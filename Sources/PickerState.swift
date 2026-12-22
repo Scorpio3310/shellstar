@@ -221,6 +221,8 @@ final class PickerState {
     /// Block Internet or Quiet switched for a running chat, until the chat has started again with them. See
     /// PickerState+Network.swift.
     @ObservationIgnored var networkRestarts: [UUID: NetworkRestart] = [:]
+    /// The programs outside a chat's sandbox that the person stopped once already (see `noticeStrays`).
+    @ObservationIgnored var strayStops: Set<NetStray.ID> = []
     /// Switches that wait for a chat's reply to end (`NetworkHub.waiting`): who watches for its end, and the start under way.
     @ObservationIgnored var switchWatches: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var switchStarts: [UUID: Task<Void, Never>] = [:]
@@ -913,6 +915,7 @@ final class PickerState {
                 await observe()
                 await remember()
                 await watchGateways()
+                await noticeStrays()
                 await settleUpdates()
                 await noticeInstall()
                 try? await Task.sleep(for: .seconds(2))
@@ -2395,7 +2398,7 @@ final class PickerState {
         guard updateChecks, !harness.package.isEmpty, installedVersions[id] != nil,
               stamp - (newestAsked[id] ?? 0) >= 24 * 3600 else { return }
         newestAsked[id] = stamp
-        guard let newest = await services.newest(harness.package) else {
+        guard let newest = await services.newest(harness.package(for: installedVersions[id])) else {
             // No answer, as without a network. Ask again in half an hour, not in a day.
             newestAsked[id] = stamp - 24 * 3600 + 1800
             return
@@ -3551,6 +3554,8 @@ final class PickerState {
         if shown, place != chat.folder, projects.contains(where: { $0.path == place }) { touched &+= 1; path = place }
         browsers.close(chat.id)
         network.forget(chat.id)
+        let id = chat.id
+        Task.detached(priority: .utility) { ProcessKin.shared.forget(id) }
         networkRestarts[chat.id] = nil
         switchWatches.removeValue(forKey: chat.id)?.cancel()
         // Its project's details show what it left: the changed files and the conversation to resume.

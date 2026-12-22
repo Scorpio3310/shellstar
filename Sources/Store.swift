@@ -230,10 +230,12 @@ enum ViewChatPresence: Sendable, Equatable {
         func file(_ there: Bool, root: URL) -> ViewChatPresence {
             there ? .there : fm.fileExists(atPath: root.path) ? .gone : .unknown
         }
-        func row(_ database: URL, _ table: String) -> ViewChatPresence {
+        func row(_ database: URL, _ tables: String...) -> ViewChatPresence {
             let found: Bool? = Usage.consult(database) { database in
-                guard Histories.columns(of: table, in: database).contains("id") else { return nil }
-                return Histories.rows(database, "SELECT 1 FROM \(table) WHERE id = ?1", [session]) { _ in true }.map { !$0.isEmpty }
+                let there = tables.filter { Histories.columns(of: $0, in: database).contains("id") }
+                    .map { Histories.rows(database, "SELECT 1 FROM \($0) WHERE id = ?1", [session]) { _ in true }.map { !$0.isEmpty } }
+                if there.contains(true) { return true }
+                return there.isEmpty || there.contains(nil) ? nil : false
             }
             return found.map { $0 ? .there : .gone } ?? .unknown
         }
@@ -259,7 +261,7 @@ enum ViewChatPresence: Sendable, Equatable {
             let name = session + ".jsonl"
             let folders = (try? fm.contentsOfDirectory(atPath: projects.path)) ?? []
             return file(folders.contains { fm.fileExists(atPath: projects.appendingPathComponent("\($0)/chats/\(name)").path) }, root: projects)
-        case "opencode": return Fence.began(session, harness: "opencode", in: record.folder) == true ? .there : row(places.acp.opencode, "session")
+        case "opencode": return Fence.began(session, harness: "opencode", in: record.folder) == true ? .there : row(places.acp.opencode, "session_v2", "session")
         case "hermes": return row(places.acp.hermes, "sessions")
         case "goose": return row(places.acp.goose, "sessions")
         default: return .unknown
@@ -317,6 +319,8 @@ struct Store {
     static let viewChatsRead = 4 << 20
     /// The conversations' own Block Internet and Quiet, newest first. See `ChatSwitches`.
     static let chatSwitches = "chat-switches.json"
+    /// What chats left running in the background, by number and start, for the app's next run (see `ProcessKin`).
+    static let leftRunning = "left-running.json"
     /// A record that could not be read, put aside. While it is there, a conversation the record does not have starts with
     /// Block Internet: it may have been one that was to be kept off the internet.
     static let chatSwitchesUnread = "chat-switches-unread.json"
@@ -608,6 +612,21 @@ struct Store {
             encoder.dateEncodingStrategy = .iso8601
             let list = Array(viewChats.sorted { $0.time > $1.time }.prefix(Store.mostViewChats))
             try encoder.encode(list).write(to: file(Store.viewChats), options: .atomic)
+        }
+    }
+    /// What the chats of the app's last run left running. None from a file that can't be read.
+    func leftRunning() -> [ProcessLeft] {
+        (try? JSONDecoder().decode([ProcessLeft].self, from: Data(contentsOf: file(Store.leftRunning))))?.filter { $0.folder.hasPrefix("/") && printable($0.folder) } ?? []
+    }
+    func record(leftRunning: [ProcessLeft]) throws {
+        try locked {
+            guard !leftRunning.isEmpty else {
+                if fm.fileExists(atPath: file(Store.leftRunning).path) { try fm.removeItem(at: file(Store.leftRunning)) }
+                return
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            try encoder.encode(leftRunning).write(to: file(Store.leftRunning), options: .atomic)
         }
     }
     /// The conversations' own switches, and whether that is all the app has written: false once a record could not be read,

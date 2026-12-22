@@ -568,7 +568,7 @@ struct ChatTurnChanges: Equatable {
         var hidden = max(0, turn.count - turn.files.count)
         // A turn that changed nothing but what is never copied has a card too, without Undo.
         if rows.isEmpty { rows = turn.aside.map { Row(path: $0.shown) } }
-        foot = [files.isEmpty ? "By commands it ran." : nil, Self.aside(turn.aside)].compactMap { $0 }.joined(separator: " ")
+        foot = [files.isEmpty ? turn.others.isEmpty ? "By a command it ran, or by you meanwhile." : "By a command it ran, or by others meanwhile." : nil, Self.aside(turn.aside)].compactMap { $0 }.joined(separator: " ")
         if foot == "" { foot = nil }
 
         if let undone = turn.undone {
@@ -599,7 +599,7 @@ struct ChatTurnChanges: Equatable {
     static func aside(_ aside: [UndoAside]) -> String? {
         func some(_ names: [String]) -> String { ChatRevert.list(names.prefix(3) + (names.count > 3 ? ["\(names.count - 3) more"] : [])) }
         let files = aside.filter { $0.why != .repository }.map(\.shown), inside = aside.filter { $0.why == .repository }.map(\.shown)
-        let said = [files.isEmpty ? nil : "Never copied, so not undone: " + some(files) + (inside.isEmpty ? "" : "."),
+        let said = [files.isEmpty ? nil : "Never copied, so not undone: " + some(files) + ".",
                     inside.isEmpty ? nil : "Changes in " + some(inside) + (inside.count == 1 ? ", a repository of its own, are not undone." : ", repositories of their own, are not undone.")]
         return said.contains { $0 != nil } ? said.compactMap { $0 }.joined(separator: " ") : nil
     }

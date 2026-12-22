@@ -198,6 +198,15 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     /// Where a chat's model runs when the engine on this Mac only passes its requests on, as Ollama does with its cloud
     /// models: that host, and the engine's name. Nil for a model that runs where the engine is. Set by the window.
     @ObservationIgnored var modelPlace: (@MainActor (UUID) -> (host: String, engine: String)?)?
+    /// What a chat started that runs outside its sandbox now, such as a server from before Block Internet was switched on: it
+    /// can still reach what the chat can't. Only for the chats that are to be kept off something (see `noticeStrays`).
+    var outside: [UUID: [NetStray]] = [:]
+    /// The same for the chats that are kept to their folder: what of theirs still runs outside that fence.
+    var unkept: [UUID: [NetStray]] = [:]
+    /// False where the app can't be sure that it knows of all of them (`ProcessKin.certain`).
+    var outsideCertain = true
+    /// Ends one of those, as the person asks. Set by the window.
+    @ObservationIgnored var stopOutside: (@MainActor (UUID, NetStray.ID) -> Void)?
     /// Told of the chats with Block Internet each time that changes. Set by the window, for the browser beside them.
     @ObservationIgnored var blocks: (@MainActor (Set<UUID>) -> Void)?
     /// The chats that run with Quiet: the harness was told, by its own settings, not to send telemetry or look for
@@ -338,6 +347,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         index[chat] = nil
         toolCalls[chat] = nil
         blocked.remove(chat)
+        outside[chat] = nil
+        unkept[chat] = nil
         quiet.remove(chat)
         waiting[chat] = nil
         allowed[chat] = nil

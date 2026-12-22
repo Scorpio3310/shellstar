@@ -96,6 +96,50 @@ extension Tests {
         check(codes.count == 4 && near(codes.first?.began, 1_797_820_796_785) && near(codes.first?.ended, 1_797_820_797_182)
               && near(codes.last?.began, 1_797_820_800_625) && near(codes.last?.ended, 1_797_820_801_019),
               "acp history: OpenCode's turns have the times of their messages: \(codes.map { ($0.began, $0.ended) })")
+        // Version 2 of OpenCode keeps its conversations in tables of its own, in the same file, also beside version 1's: what
+        // was said, what was refused, a program with what it is, a thought; the list, a chat's figures and its conversation.
+        let second = made("opencode2"), recorded = "ses_d63c72791ffeJNR4I34tnKIIi8"
+        var secondPlaces = places
+        secondPlaces.opencode = second
+        let newer = AcpHistory.read(harness: "opencode", session: recorded, folder: historyFolder, places: secondPlaces)
+        let steps = (newer?.turns ?? []).map { turn in
+            turn.items.map { item -> String in
+                switch item.content {
+                case .user(let said): "user " + said.text
+                case .assistant(let said): "text " + said.text
+                case .thinking(let said): "thought " + said.text
+                case .tool(let call): "\(call.kind) \(call.title) \(call.denied ? "denied" : "\(call.status)") \(call.output)"
+                default: "other"
+                }
+            }
+        }
+        check(steps.count == 4 && steps[0] == ["user [cmd touch made.txt] Go", "execute touch made.txt denied The user declined this tool call"]
+              && steps[1] == ["user [tool note hello] Go", "execute a program done noted: hello", "text The program said: noted: hello"]
+              && steps[2].count == 3 && steps[2][1].hasPrefix("read ") && steps[2][2].hasPrefix("edit ") && steps[2][2].hasSuffix("denied The user declined this tool call")
+              && steps[3] == ["user [think] Go", "thought The person wants a short greeting.", "text Hi! I thought about it first."]
+              && newer?.turns.map(\.stop) == [.cancelled, .endTurn, .cancelled, .endTurn] && newer?.model == "demo-model" && near(newer?.turns.first?.began, 1_797_917_302_930),
+              "acp history: OpenCode 2's conversation: \(steps) \(newer?.turns.map(\.stop) ?? [])")
+        func looks(_ url: URL, _ what: String) {
+            let chats = OpenCodeStore.list(for: historyFolder, at: url)
+            check(chats.map(\.id) == [recorded] && chats.first?.title == "Canned title" && chats.first?.tokens == 3739 && chats.first?.model == "demo-model"
+                  && OpenCodeStore.facts(of: recorded, at: url) == ChatFacts(model: "demo-model", tokens: 3739) && OpenCodeStore.has(recorded, at: url) && !OpenCodeStore.has("ses_none1", at: url)
+                  && OpenCodeStore.session(in: historyFolder, since: 1_797_917_300_000_000, at: url) == recorded && OpenCodeStore.session(in: "/elsewhere", since: 1_797_917_300_000_000, at: url) == nil,
+                  "acp history: OpenCode 2's chats are listed and known by their conversation, \(what): \(chats)")
+            var kept = ViewChatPresence.Places()
+            kept.acp.opencode = url
+            func presence(_ session: String) -> ViewChatPresence {
+                .of(ViewChat(folder: historyFolder, harness: "opencode", session: session, title: "x", time: Date()), places: kept)
+            }
+            check(presence(recorded) == .there && presence("ses_gone1") == .gone, "acp history: and one that is not there any more is told, \(what)")
+        }
+        looks(second, "alone")
+        // As a file that version 2 took over from version 1 may have both: a conversation in both is listed once, as version 2 has it.
+        let brought = temp.appendingPathComponent("brought.db")
+        try fm.copyItem(at: second, to: brought)
+        sqlite3_close(database(brought, ["CREATE TABLE session (id text PRIMARY KEY, parent_id text, directory text NOT NULL, title text NOT NULL, time_updated integer NOT NULL, time_archived integer)",
+                                         "CREATE TABLE message (id text PRIMARY KEY, session_id text NOT NULL, time_created integer NOT NULL, data text NOT NULL)",
+                                         "INSERT INTO session VALUES ('\(recorded)', NULL, '\(historyFolder)', 'As version 1 had it', 1797917999999, NULL)"]))
+        looks(brought, "beside version 1's")
         let vibeSession = "7e6f1860-f0fe-d9f8-11ea-1822725548e6"
         let vibe = temp.appendingPathComponent("vibe-times", isDirectory: true)
         try fm.createDirectory(at: vibe.appendingPathComponent("unified"), withIntermediateDirectories: true)

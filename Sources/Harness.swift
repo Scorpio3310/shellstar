@@ -52,6 +52,12 @@ struct Harness: Identifiable, Equatable, Sendable {
     static let standard = "claude"
     /// Programs with a window of their own. oMLX sets them up too, but they are not a chat in a folder.
     static let apps: Set<String> = ["claude_desktop", "codex_app", "dsh"]
+    /// Its package in the npm registry for the version that is installed: OpenCode 2 is one of its own, `@opencode/cli`, and
+    /// `opencode-ai` stays at version 1.
+    func package(for installed: String?) -> String {
+        guard id == "opencode", let installed, HarnessVersion.plain(installed), !HarnessVersion.newer("2.0", than: installed) else { return package }
+        return "@opencode/cli"
+    }
     /// The ones oMLX starts in a terminal, in its own order, then those the app starts itself on every engine.
     static let known: [Harness] = [
         Harness(id: "claude", name: "Claude Code", continues: ["--continue"], resumes: ["--resume"], opens: ["--resume"],

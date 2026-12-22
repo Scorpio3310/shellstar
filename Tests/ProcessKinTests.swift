@@ -108,8 +108,12 @@ extension Tests {
             check(ProcessTree.alive(entry) && strays.contains { $0.entry == entry && $0.kind == .own }, "\(one.name): it has lost its parent, and is known as the chat's own")
             check(ProcessTree.members(of: leader.pid, in: table).contains(entry) || kin.owns(entry, leader: leader, in: table), "\(one.name): the watch and the chat's proxy count it as the chat's")
         }
-        // What was asked before: the mark in the environment, which macOS does not show of its own programs.
-        let before = ProcessTree.strays(mark), missed = all.filter { one in started[one.name].map { !before.contains($0) } ?? false }.map(\.name)
+        // How they were looked for before: by the mark in the environment, which macOS does not show of its own programs, and
+        // leaving out whatever is in an app's folder, as macOS's own python3 is.
+        let before = table.filter { entry in
+            ProcessTree.environment(of: entry.pid).contains(mark) && ProcessTree.executable(of: entry.pid)?.contains(".app/Contents/MacOS/") != true
+        }
+        let missed = all.filter { one in started[one.name].map { !before.contains($0) } ?? false }.map(\.name)
         check(missed.contains("nohup") && missed.contains("daemon") && missed.allSatisfy { name in !all.first { $0.name == name }!.shown },
               "By the mark in their environment alone these were not found: \(missed)")
         check(ProcessTree.members(of: leader.pid, in: ProcessTree.table()).allSatisfy { $0 != started["daemon"] }, "nor was a daemon with a session of its own by the tree")

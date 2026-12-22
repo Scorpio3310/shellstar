@@ -87,6 +87,8 @@ struct KeptChat: Codable, Equatable, Sendable {
     var quiet: Bool? = nil
     /// Keep to This Folder, switched on for this chat alone. Nil: as its project says.
     var kept: Bool? = nil
+    /// An older version left it, and whether Block Internet was on in it is not known: the person has not answered yet.
+    var older: Bool? = nil
 
     /// A name that can be handed to a harness on its command line: letters, digits, hyphens and underscores.
     static func named(_ session: String) -> Bool {
@@ -180,10 +182,12 @@ struct ChatSwitches: Codable, Equatable, Sendable {
     /// The conversation, by its harness's own name for it.
     var session: String
     var folder: String
+    /// Empty for one that ran with this version and has none of its own: it is known, and nobody is asked about it
+    /// (`Store.chatSwitchesSince`).
     var own: OwnSwitches
     var time: Date
 
-    var sound: Bool { Harness.valid(harness) && KeptChat.named(session) && folder.hasPrefix("/") && printable(folder) && !own.isEmpty }
+    var sound: Bool { Harness.valid(harness) && KeptChat.named(session) && folder.hasPrefix("/") && printable(folder) }
     static func key(_ harness: String, _ session: String) -> String { harness + "\u{0}" + session }
     var key: String { Self.key(harness, session) }
 }
@@ -305,6 +309,10 @@ struct Store {
     /// A record that could not be read, put aside. While it is there, a conversation the record does not have starts with
     /// Block Internet: it may have been one that was to be kept off the internet.
     static let chatSwitchesUnread = "chat-switches-unread.json"
+    /// When this version first ran over the chats of an older one that kept no switches, for a person who had used Block
+    /// Internet: in seconds since 1970. A conversation last at work before then, which the record does not have, may have
+    /// been one to keep off the internet, and the person is asked once (`PickerState.olderChat`).
+    static let chatSwitchesSince = "chat-switches-since"
     /// No more of them than this are kept, the newest: a hundred bytes and some each.
     static let mostChatSwitches = 5_000
     /// Which facts the status bar shows, and in what order. See `statusItems`.
@@ -639,6 +647,16 @@ struct Store {
             : list.first { $0.harness == harness && $0.session == session }?.own
     }
     /// Writes the record: the newest `mostChatSwitches` of it.
+    func olderChats() -> Date? {
+        let url = file(Store.chatSwitchesSince)
+        guard fm.fileExists(atPath: url.path) else { return nil }
+        // One that can't be read is one that is there: every conversation without a record is asked about.
+        let said = (try? String(contentsOf: url, encoding: .utf8)).flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        return said.map { Date(timeIntervalSince1970: $0) } ?? .distantFuture
+    }
+    func note(olderChats date: Date) throws {
+        try locked { try String(Int(date.timeIntervalSince1970.rounded(.up))).write(to: file(Store.chatSwitchesSince), atomically: true, encoding: .utf8) }
+    }
     func record(chatSwitches: [ChatSwitches]) throws {
         guard chatSwitches.allSatisfy(\.sound) else { throw LauncherError.invalid }
         try locked {

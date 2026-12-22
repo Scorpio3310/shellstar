@@ -273,13 +273,13 @@ final class ChatChecker {
     var banner: Banner? {
         guard let newest, let check = runs[newest]?.check else { return nil }
         if loop.going { return Banner(title: "Fixing until \(check.name) passes", text: "Try \(loop.sent) of \(loop.tries)", action: .stop) }
-        return ended.flatMap { Self.banner($0, check: check, sent: loop.sent, tests: !(runs[newest]?.tests.isEmpty ?? true)) }
+        return ended.flatMap { Self.banner($0, check: check, sent: loop.sent, tests: !(runs[newest]?.tests.isEmpty ?? true), blocked: runs[newest]?.blocked) }
     }
     /// What a notification about a chat out of sight says of the end of a loop, in the place of "is done". Nil where the
     /// turn's own end says it.
     func call(_ end: CheckLoop.End) -> ChatCall? {
         guard let newest, let run = runs[newest] else { return nil }
-        if let banner = Self.banner(end, check: run.check, sent: loop.sent, tests: !run.tests.isEmpty) { return ChatCall(headline: banner.title, stopped: banner.warning) }
+        if let banner = Self.banner(end, check: run.check, sent: loop.sent, tests: !run.tests.isEmpty, blocked: run.blocked) { return ChatCall(headline: banner.title, stopped: banner.warning) }
         // The person ended it, and is there.
         if [.stopped, .message].contains(end) { return nil }
         // The line says it, to one who looks at the chat. "Is done" would tell another that all is well.
@@ -290,7 +290,8 @@ final class ChatChecker {
         }
     }
     /// The endings that are told. The others are plain to see: the line says it, or the person did it.
-    static func banner(_ end: CheckLoop.End, check: ProjectCheck, sent: Int, tests: Bool) -> Banner? {
+    /// `blocked`: the newest run's hosts (`CheckRun.blocked`).
+    static func banner(_ end: CheckLoop.End, check: ProjectCheck, sent: Int, tests: Bool, blocked: [String]? = nil) -> Banner? {
         let tries = sent == 1 ? "1 try" : "\(sent) tries"
         switch end {
         case .passed: return Banner(title: "\(check.name) passed after \(tries)")
@@ -300,6 +301,11 @@ final class ChatChecker {
             return Banner(title: "Stopped: same failure twice", text: "Tell the chat what you know about it.", warning: true, action: .sendBack)
         case .unchanged:
             return Banner(title: "Stopped: the chat changed nothing", text: "The last failure stands. Tell the chat what you know about it.", warning: true, action: .sendBack)
+        case .blocked:
+            return blocked.map { hosts in
+                let words = CheckRun.unreached(hosts)
+                return Banner(title: check.name + " " + words.prefix(1).lowercased() + words.dropFirst(), text: "Blocked for this chat, so the failure was not sent back.", warning: true)
+            }
         case .message, .queued, .typing, .stopped, .turnFailed, .stuck, .background, .late, .unstarted, .unsent, .gone: return nil
         }
     }
@@ -350,6 +356,8 @@ final class ChatChecker {
         run.tests = runs[turn]?.tests ?? []
         runs[turn] = run
         guard !closed else { return }
+        // Told whoever ran it: the line alone would look like the code's own failure.
+        if run.blocked != nil, story == self.story { ended = .blocked }
         guard !byPerson, story == self.story else {
             // The person ran it again and it passed: what the banner says is no longer so.
             if byPerson, run.state == .passed {

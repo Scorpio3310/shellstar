@@ -241,6 +241,8 @@ struct LaterResult: Equatable, Sendable, Codable {
     var slept: [Sleep] = []
     /// What it asked, or the end of what the failed check printed. The chat has both only until the app quits.
     var note: String?
+    /// Why it had to ask: something of it was not kept to its folder.
+    var because: String?
 
     /// The last lines a failed check printed, as plain text.
     static func tail(_ output: String) -> String? {
@@ -709,8 +711,9 @@ struct LaterSight: Equatable, Sendable {
         var same = false
     }
     var doing: Doing
-    /// What it asks, while it does.
+    /// What it asks, while it does, and why it asks at all, where Don't Ask in This Folder would have answered.
     var asks: String?
+    var because: String?
     var proof = LaterProof.holds
     /// The chat is kept off the internet.
     var blocked = true

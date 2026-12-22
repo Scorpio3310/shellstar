@@ -79,10 +79,12 @@ enum AcpHistory {
     }
 
     /// Whether a failed call's few words say it was cancelled or interrupted, rather than that it went wrong. Qwen Code
-    /// says more, after a mark of its own, and Oh My Pi puts one behind what a command had printed.
+    /// says more, after a mark of its own, and Oh My Pi puts one behind what a command had printed, as OpenCode 2 does with
+    /// a line that names the command's shell.
     static func stopped(_ output: String) -> Bool {
         let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("[Operation Cancelled]") || text.hasSuffix("[aborted]") { return true }
+        if let last = text.split(separator: "\n").last, last.wholeMatch(of: /Command interrupted by the user \(shell ID: \w+\)\.?/) != nil { return true }
         guard !text.isEmpty, text.count <= 200 else { return false }
         return text.firstMatch(of: /(?i)\b(cancell?ed|interrupted)\b/) != nil
     }

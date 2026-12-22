@@ -32,7 +32,8 @@ extension PickerState {
             tell: { [weak self] title, text in
                 guard let self, self.terminals.notifies else { return }
                 self.terminals.effects.notify(ChatNotice(id: Self.laterNotice, project: title, call: ChatCall(headline: text), sound: true))
-            })
+            },
+            moment: laterMoment)
     }
 
     /// The engine a task runs on, as it is set up now. Nil when it is not any more: an endpoint with another address.
@@ -271,7 +272,7 @@ extension PickerState {
         guard let state, let chat, state.terminals.chats.contains(where: { $0 === chat }) else { return LaterSight(doing: .gone, proof: .nothing) }
         // Moved to its terminal: whoever did that goes on with it.
         guard let conversation = chat.conversation else { return LaterSight(doing: .working, proof: proof(chat), blocked: blocked(chat), person: true) }
-        return LaterSight(doing: doing(conversation), asks: asks(conversation), proof: proof(chat), blocked: blocked(chat), stuck: chat.circles, person: conversation.sends > conversation.passes)
+        return LaterSight(doing: doing(conversation), asks: asks(conversation), because: because(chat, conversation), proof: proof(chat), blocked: blocked(chat), stuck: chat.circles, person: conversation.sends > conversation.passes)
     }
     private func proof(_ chat: OpenChat) -> LaterProof {
         guard let fence = chat.fence, !fence.over else { return .nothing }
@@ -297,6 +298,14 @@ extension PickerState {
             }.joined(separator: "\n")
         }
         return nil
+    }
+    /// Why a card is there that Don't Ask in This Folder would have answered: something of the chat is not kept, as a
+    /// program that the person's shell files start.
+    private func because(_ chat: OpenChat, _ conversation: ChatSessionController) -> String? {
+        guard let state, conversation.permission == .inFolder, conversation.pendingApproval != nil, let why = state.whyLoose(chat) else { return nil }
+        let loose = state.unkept(chat)
+        guard !loose.isEmpty else { return "It had to ask: " + why + "." }
+        return (loose.count == 1 ? "\(ChatMarks.shown(loose[0].name)) runs" : "\(loose.count) programs run") + " outside its folder, so it had to ask."
     }
     private func doing(_ conversation: ChatSessionController) -> LaterSight.Doing {
         if conversation.folderTrust != nil { return .asking }
@@ -339,7 +348,8 @@ extension PickerState {
         guard let chat else { return true }
         let program = chat.process
         await chat.conversation?.end()
-        let ended = if let program { await ProcessTree.end(ProcessTree.targets(for: program), grace: .zero).isEmpty } else { true }
+        var ended = if let program { await ProcessTree.end(ProcessTree.targets(for: program), grace: .zero).isEmpty } else { true }
+        if await !Self.sweep(chat.id) { ended = false }
         // The check is a program of its own. One at work ends with the task, and so does one that would begin only now,
         // once the files of the last turn are known. The list waits for this for so long and then stops.
         while let checker = chat.conversation?.checker, !checker.resting {
@@ -349,6 +359,15 @@ extension PickerState {
         // The chat stays in the sidebar, and calls the person as any other from here on.
         chat.unattended = false
         return ended
+    }
+    /// Ends what the task left running that has gone from its tree, as a server behind `nohup`: it would run on beside the
+    /// next one. Only what began inside the task's fence. A program that the person's own shell files start is outside it, and
+    /// may serve their other shells; what may hold somebody's work (`ProcessStray.Kind.person`) stays too.
+    @concurrent nonisolated static func sweep(_ chat: UUID, kin: ProcessKin = .shared) async -> Bool {
+        let own = kin.strays(of: chat).filter { $0.kind == .own && NetworkBlock.sandboxed($0.entry.pid) }
+        guard !own.isEmpty else { return true }
+        let left = await ProcessKin.end(own, patience: .seconds(3))
+        return left.isEmpty ? true : await ProcessTree.end(ProcessTree.Targets(leftovers: left.map(\.entry)), grace: .zero).isEmpty
     }
     func handOver() { chat?.unattended = false }
 }

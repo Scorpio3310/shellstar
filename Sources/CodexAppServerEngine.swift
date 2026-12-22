@@ -731,6 +731,7 @@ actor CodexAppServerEngine: ChatEngine {
     func end(command id: String) async -> Bool {
         guard let one = running[id] else { return true }
         halting.insert(id)
+        pressed.insert(id)
         await end([id], in: one.thread)
         guard surviving.contains(id) else { return true }
         // Codex may not have said yet that it is over.
@@ -740,22 +741,23 @@ actor CodexAppServerEngine: ChatEngine {
         emit(.notice(id: "runs:" + id, ChatNote(level: .info, text: "Stopped: \(Self.brief(one.command))")))
         return true
     }
-    /// Commands whose processes the app has ended.
-    private var endedByHand: Set<String> = []
+    /// Commands whose processes the app has ended, and those whose own Stop the person pressed.
+    private var endedByHand: Set<String> = [], pressed: Set<String> = []
 
-    /// A command is over: one that the person's Stop ended reads Stopped, whatever its status, and one that got to its end
-    /// all the same, as finished.
+    /// A command is over, and what comes of it is said before its end is: one whose own Stop was pressed reads Stopped,
+    /// however it ended and whether Codex says that before or after it answers the Stop. One that ended with a stopped turn
+    /// does too, unless it got to its end all the same: then it is finished.
     private func over(_ command: CodexAppServer.CommandExecution) {
         running[command.id] = nil
         awaited.remove(command.id)
         endedByHand.remove(command.id)
         unstarted.remove(command.id)
         let halted = halting.remove(command.id) != nil, outlived = outliving.remove(command.id) != nil
-        let stopped = halted ? command.status != .completed || (command.exitCode ?? 0) != 0 : outlived && Self.signalled(command.exitCode)
+        let stopped = pressed.remove(command.id) != nil || (halted ? command.status != .completed || (command.exitCode ?? 0) != 0 : outlived && Self.signalled(command.exitCode))
         if surviving.remove(command.id) != nil {
             emit(.notice(id: "runs:" + command.id, ChatNote(level: .info, text: (stopped ? "Stopped: " : "It has ended by now: ") + Self.brief(command.command))))
         }
-        if stopped { emit(.toolUpdated(id: command.id, ChatToolUpdate(status: .cancelled))) }
+        if stopped { emit(.toolUpdated(id: command.id, ChatToolUpdate(stopped: true))) }
     }
     /// Whether a command was ended from outside, by the number it ended with: Codex says a signal's as a shell does, or -1.
     static func signalled(_ exit: Int?) -> Bool { exit.map { $0 < 0 || $0 > 128 } ?? false }
@@ -853,13 +855,13 @@ actor CodexAppServerEngine: ChatEngine {
             started(event.item, turn: event.turnId)
         case .itemCompleted(let event):
             guard ours(event.threadId) else {
-                childFinished(event.item)
                 if case .commandExecution(let command) = event.item { nested(event.threadId) { over(command) } }
+                childFinished(event.item)
                 return
             }
             join(event.turnId)
-            finished(event.item, turn: event.turnId)
             if case .commandExecution(let command) = event.item { over(command) }
+            finished(event.item, turn: event.turnId)
         case .agentMessageDelta(let delta):
             guard ours(delta.threadId) else { return }
             join(delta.turnId)
@@ -1467,7 +1469,7 @@ actor CodexAppServerEngine: ChatEngine {
 
     private func finish(error: String?) {
         guard !ended else { return }
-        (running, unstarted, awaited, halting, surviving, outliving, endedByHand) = ([:], [], [], [], [], [], [])
+        (running, unstarted, awaited, halting, surviving, outliving, endedByHand, pressed) = ([:], [], [], [], [], [], [], [])
         ended = true
         reason = error
         _ = correlator.abandon()

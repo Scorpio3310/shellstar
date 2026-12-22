@@ -27,6 +27,8 @@ enum ChatHeader {
         var engine: Engine
         /// What is said beside the engine's dot or spinner.
         var words: String
+        /// What is wrong alone, without the engine's name, for a bar that has no room for `words`.
+        var short: String
         /// The capsule's button: Start where the app can start the engine, else Reload.
         var action: Action?
         /// The engine's name.
@@ -44,17 +46,24 @@ enum ChatHeader {
             // One that did not answer a chat is asked again: it is not called running until it has answered.
             let waiting = starting || [.checking, .loading].contains(catalog.state) || doubted && catalog.state == .ready && !unresponsive
             if waiting {
-                (engine, words) = (.waiting, name)
+                (engine, words, short) = (.waiting, name, starting ? "Starting…" : name)
             } else if catalog.state == .ready && !unresponsive {
-                (engine, words) = (.running, name)
+                (engine, words, short) = (.running, name, name)
             } else if unresponsive || catalog.state == .timeout {
-                (engine, words) = (.trouble, "\(name) not answering")
+                (engine, words, short) = (.trouble, "\(name) not answering", "Not answering")
             } else if catalog.state == .offline {
                 // "Stopped" is for what the app can start again. A server it does not start is only offline.
                 (engine, words) = (.trouble, absent ? "\(name) not installed" : startable ? "\(name) stopped" : "\(name) offline")
+                short = absent ? "Not installed" : startable ? "Stopped" : "Offline"
             } else {
                 // A key, an address or the models: the words of the status, which say what to look at.
                 (engine, words) = (.trouble, status)
+                short = switch catalog.state {
+                case .auth: "Check key"
+                case .empty: "No chat model"
+                case .localOnly: "Check address"
+                default: "Check settings"
+                }
             }
             // There is nothing to start while the engine is not installed, or not one the app starts. Reload looks again.
             if !waiting && catalog.state == .offline && !absent && startable {
@@ -122,8 +131,9 @@ extension PickerState {
 /// toolbar has no capsule: the status bar's first item says what the chat runs on.
 struct EngineCapsule: View {
     let state: PickerState
-    /// The most it may take of the bar over a chat (`HeaderPlan`): longer words are shortened in their middle, and are whole
-    /// in the tooltip and for VoiceOver. Nil: as much as it takes.
+    /// The most it may take of the bar over a chat (`HeaderPlan`). With less than all of its words take, it says only what is
+    /// wrong (`ChatHeader.Facts.short`), and never a part of a word; the tooltip and VoiceOver have the engine's name. Nil: as
+    /// much as it takes.
     var most: CGFloat?
     /// Reload was pressed and the engine is being asked again: a spinner for the dot, and the button says so until the
     /// answer is in, and a moment longer, so that an answer that comes at once is seen to have been asked for.
@@ -139,35 +149,36 @@ struct EngineCapsule: View {
     static func width(_ facts: ChatHeader.Facts) -> CGFloat {
         around(facts) + HeaderText.width(facts.words, NSFont.preferredFont(forTextStyle: .callout))
     }
-    static func least(_ facts: ChatHeader.Facts) -> CGFloat { min(width(facts), around(facts) + 62) }
-    /// Its dot, its button at the widest that one gets, and the space between.
-    private static func around(_ facts: ChatHeader.Facts) -> CGFloat {
+    static func least(_ facts: ChatHeader.Facts) -> CGFloat {
+        min(width(facts), around(facts, cut: true) + HeaderText.width(facts.short, NSFont.preferredFont(forTextStyle: .callout)))
+    }
+    /// Its dot, its button at the widest that one gets, and the space between. `cut`: with the short words the button stays
+    /// Reload while the engine is asked again, and the spinner alone says so.
+    private static func around(_ facts: ChatHeader.Facts, cut: Bool = false) -> CGFloat {
         let font = NSFont.preferredFont(forTextStyle: .callout), bold = NSFont.systemFont(ofSize: font.pointSize, weight: .semibold)
         let button: CGFloat = switch facts.action {
         case .start: HeaderText.width("Start", bold) + 18 + 8
-        case .reload: HeaderText.width("Checking…", bold) + 18 + 8
+        case .reload: HeaderText.width(cut ? "Reload" : "Checking…", bold) + 18 + 8
         case nil: 0
         }
         return 12 + 16 + 5 + button + (facts.action == nil ? 12 : 8)
     }
 
     var body: some View {
-        let facts = ChatHeader.Facts(state)
+        let facts = ChatHeader.Facts(state), cut = most.map { $0 < Self.width(facts) } ?? false
         HStack(spacing: 8) {
             HStack(spacing: 5) {
                 EngineDot(engine: checking ? .waiting : facts.engine)
                 // In label colours, legible on the glass in either appearance: the dot says that something is wrong,
                 // and the words say what.
-                Text(facts.words).lineLimit(1).truncationMode(.middle)
+                Text(cut ? facts.short : facts.words).lineLimit(1).fixedSize()
                     .foregroundStyle(facts.engine == .trouble ? .primary : .secondary)
-                    .frame(maxWidth: most.map { max(0, $0 - Self.around(facts)) })
-                    .fixedSize(horizontal: true, vertical: false)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isStaticText)
             .accessibilityLabel("\(facts.name) status")
             .accessibilityValue(facts.status)
-            .help(most.map { $0 < Self.width(facts) } == true && facts.help != facts.words ? "\(facts.words). \(facts.help)" : facts.help)
+            .help(cut && facts.help != facts.words ? "\(facts.words). \(facts.help)" : facts.help)
             switch facts.action {
             case .start:
                 Button("Start") { state.startServer() }
@@ -175,7 +186,7 @@ struct EngineCapsule: View {
                     .accessibilityLabel("Start \(facts.name)")
                     .help("Start \(facts.name)")
             case .reload:
-                Button(checking ? "Checking…" : "Reload") {
+                Button(checking && !cut ? "Checking…" : "Reload") {
                     checking = true
                     state.perform(.reload)
                     Task {
@@ -187,6 +198,7 @@ struct EngineCapsule: View {
                 }
                 .buttonStyle(CapsuleButtonStyle())
                 .disabled(checking)
+                .accessibilityLabel(checking ? "Checking…" : "Reload")
                 .help(checking ? "Asking \(facts.name) again…" : "Reload (⌘R)")
             case nil:
                 EmptyView()

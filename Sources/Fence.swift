@@ -278,7 +278,9 @@ enum Fence {
     /// Caches in the shared temporary folders that programs outside the fence run code from, by the name's beginning:
     /// `xcrun_db` says which `git` and `clang` macOS starts, `jiti` and `tsx` hold translated scripts, `bunx` programs. A
     /// chat has its own of each, in its own temporary folder, so it loses nothing.
-    static let sharedCaches = #"(xcrun_db$|(node-)?jiti|node-compile-cache|v8-compile-cache|tsx-|ts-node|bunx-|babel-|metro-|haste-map|esbuild|claude-|codex|shellstar|tmux-|com\.apple|vscode)"#
+    static let sharedCaches = #"(xcrun_db$|(node-)?jiti|node-compile-cache|v8-compile-cache|tsx-|ts-node|bunx-|babel-|metro-|haste-map|esbuild|claude-|codex|shellstar|tmux-|com\.apple|vscode"#
+        // Where terminals' servers, editors and SSH's agent have their sockets and pipes, for those that start later than the chat.
+        + #"|\.screen|uscreens|zellij-|ssh-|nvim|emacs[0-9]|kitty|wezterm)"#
     /// In a project: files that git, a harness or an editor runs something from later, outside the fence.
     static let guardedFiles = [".git", ".git/config", ".git/config.worktree", ".git/commondir", ".mcp.json", "opencode.json", "opencode.jsonc",
                                ".envrc", ".github", "mise.toml", ".mise.toml", "mise.local.toml", ".mise.local.toml"]
@@ -292,6 +294,24 @@ enum Fence {
         guard fm.fileExists(atPath: path) else { return true }
         guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
         return text.range(of: "_auth|_password|token|username|email|key|cert", options: [.regularExpression, .caseInsensitive]) == nil
+    }
+
+    /// What programs outside listen at in the shared temporary folders, sockets and named pipes, with each folder on the way.
+    /// The fence lets no chat use them there. But it allows a chat its own, by their place, so one that moved such a folder in
+    /// among its own could: these folders stay where they are. Looked at anew at each start. A general rule against moving
+    /// folders there can't be told from one against removing them, and tools make and remove their own all the time.
+    static func doors(in shared: [String], but own: [String]) -> [String] {
+        let user = getuid(), roots = shared.map(real), own = own.map(real)
+        var found = Set<String>()
+        for entry in ProcessTree.table() where entry.user == user && !entry.zombie {
+            let sockets = NetSockets.unix(of: entry.pid).compactMap { path in path.hasPrefix("/") ? path : ProcessTree.folder(of: entry.pid).map { $0 + "/" + path } }
+            for path in sockets + ProcessTree.pipes(of: entry.pid) {
+                var place = real((path as NSString).deletingLastPathComponent) + "/" + (path as NSString).lastPathComponent
+                guard let root = roots.first(where: { place.hasPrefix($0 + "/") }), !own.contains(where: { within(place, $0) }) else { continue }
+                while place != root, found.insert(place).inserted { place = (place as NSString).deletingLastPathComponent }
+            }
+        }
+        return found.sorted()
     }
 
     // MARK: Building the profile
@@ -468,7 +488,7 @@ enum Fence {
         say("allow file-write*", try [sub(proj), sub(cache)])
         say("deny file-write* \(no)", try guards(proj))
         let areas = ["/private/tmp", temp, proj] + extras + [common].compactMap { $0 }
-        let fixed = (still + still.flatMap(above) + held.flatMap(above)).filter { path in areas.contains { within(path, $0) } }
+        let fixed = (still + still.flatMap(above) + held.flatMap(above) + plan.doors).filter { path in areas.contains { within(path, $0) } }
         say("deny file-write-unlink \(no)", try fixed.map(lit))
 
         // 3. Reads: nothing in the home folder, on other disks or in the folder accounts share, but for what is named.
@@ -501,6 +521,14 @@ enum Fence {
                  rx("^" + pattern(folder) + #"/((pi|omp)-(provider|chat)\.js|omp-(chat-)?config\.yml|claude-(kept-)?endpoint-settings\.json|(qwen|copilot|codex)-[a-z]+(-[0-9a-f]+)?\.json)$"#)]
         })
         say("deny file-write* \(no)", try held.map(sub))
+        // A named pipe leads to whatever reads it, such as a terminal's server that starts what it is told, outside. The chat's
+        // own lie in its folders, where `TMPDIR` leads, and where macOS's `mktemp` makes its places, which goes by no `TMPDIR`:
+        // a name, a dot and ten characters. `/dev/fd` is what a program has open already, as a shell's `>( )` hands it on.
+        // Anywhere else none is opened, made or moved, and nowhere one that another program had open as the chat began.
+        let made = #"/[^/]+\."# + String(repeating: "[A-Za-z0-9]", count: 10) + "(/|$)"
+        let ours = try ([proj, cache] + extras).map(sub) + [rx("^/dev/fd/"), rx("^/private/tmp" + made), rx("^" + pattern(temp) + made)]
+        lines.append("(deny file-read-data file-write* \(no) (require-all (vnode-type FIFO) " + ours.map { "(require-not \($0))" }.joined(separator: " ") + "))")
+        if !plan.doors.isEmpty { lines.append("(deny file-read-data file-write* \(no) (require-all (vnode-type FIFO) (require-any " + (try plan.doors.map(lit)).joined(separator: " ") + ")))") }
 
         // 5. Preferences, other programs, apps and Apple events.
         // macOS's service for settings gives any program's to who asks, whatever the rules on their files say; tools read
@@ -769,6 +797,8 @@ enum Fence {
     /// Makes the folders a chat needs before the fence is up, so that no rule has to let it make one, and gives its start.
     static func start(_ plan: FencePlan) throws -> Start {
         guard !holdsHome(plan.project, home: plan.home, account: plan.account) else { throw Fault.home(real(plan.project)) }
+        var plan = plan
+        plan.doors += doors(in: ["/private/tmp", plan.temporary], but: [plan.project, plan.cache] + plan.extra)
         let mine = plan.harnesses[plan.harness] ?? FenceHarness(), cache = URL(fileURLWithPath: plan.cache)
         let open: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
         try fm.createDirectory(at: cache, withIntermediateDirectories: true, attributes: open)
@@ -1225,6 +1255,8 @@ struct FencePlan: Equatable, Sendable {
     /// The ports on this Mac it does not reach, whether the internet is open or not (`LocalServices.shut`).
     var shut: [Int: LocalServices.Kind] = [:]
     var run: String? = nil
+    /// Other programs' sockets and pipes in the shared temporary folders, and the folders they lie in (`Fence.doors`).
+    var doors: [String] = []
     /// Block Internet on too: one profile holds both, as sandboxes don't nest.
     var offline = false
     var home: String = Fence.home

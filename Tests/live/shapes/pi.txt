@@ -94,12 +94,14 @@ message_start  message.content[].text: string
 message_start  message.content[].type: string
 message_start  message.details: object
 message_start  message.durationMs: number
+message_start  message.errorMessage: string
 message_start  message.isError: bool
 message_start  message.model: string
 message_start  message.provider: string
 message_start  message.role: string
 message_start  message.sections: object
 message_start  message.stopReason: string
+message_start  message.thinkingLevel: string
 message_start  message.timestamp: number
 message_start  message.toolCallId: string
 message_start  message.toolName: string

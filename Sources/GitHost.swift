@@ -21,9 +21,10 @@ extension PickerState {
         git.check = { [weak conversation] in conversation?.checker?.last.flatMap { GitCheck($0.run, stale: $0.stale) } }
         // After a merge, in the folder it went into. The merge's sheet says what came of it.
         if !checks.isEmpty, let check = check(for: chat.folder), check.on, check.sound {
-            git.runCheck = { [weak self] folder in
-                let editor = self?.checkEditor(for: folder)
-                editor?.tryNow()
+            git.runCheck = { [weak self, weak chat] folder in
+                guard let self, let chat else { return nil }
+                let editor = checkEditor(for: folder, after: chat)
+                editor.tryNow()
                 return editor
             }
         }
@@ -95,7 +96,11 @@ extension PickerState {
             let setting = store.fence(for: project.path)
             return (folder: project.path, fence: setting.on ? Self.gitFence(project.path, also: setting.also, offline: false) : nil)
         }
-        Task { await git.recover(folders) }
+        Task {
+            await git.recover(folders)
+            // The menus go by how the folders stood while there was one.
+            lookAtGit()
+        }
     }
 
     /// What the menu bar's Chat menu says of the chat shown. Nil for every other command, and where there is nothing to say.

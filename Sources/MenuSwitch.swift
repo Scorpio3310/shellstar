@@ -1,13 +1,14 @@
 import SwiftUI
 
 // Items of a menu with a second line that says what they mean. SwiftUI hands that line over as the item's subtitle, which
-// macOS 26 leaves out, room and all, once the item's title has a style of its own, and that comes with the second time a menu
-// opens. So there both lines are the title. A check (`headerMenus`) finds a switch or a button with two lines that is not made
+// macOS leaves out, room and all, once the item's title has a style of its own. macOS 26 gives every title one with the
+// second time a menu opens, so there both lines are the title. On macOS 27 a title of plain words has none, and these take no
+// other: a symbol in a title is a style. A check (`headerMenus`) finds a switch or a button with two lines that is not made
 // with these.
 
 /// The label of such an item.
 struct MenuLines: View {
-    let title: Text
+    let title: String
     let note: String?
     var symbol: String?
     var joined = HeaderRoom.wide
@@ -21,7 +22,7 @@ struct MenuLines: View {
     }
 
     var body: some View {
-        let first = if joined, let note { Text("\(title)\n\(Text(Self.line(note)))") } else { title }
+        let first = if joined, let note { Text("\(Text(verbatim: title))\n\(Text(Self.line(note)))") } else { Text(verbatim: title) }
         if let symbol { Label { first } icon: { Image(systemName: symbol) } } else { first }
         if let note, !joined { Text(note) }
     }
@@ -29,22 +30,11 @@ struct MenuLines: View {
 
 /// A switch or a choice.
 struct MenuSwitch: View {
-    let title: Text
+    let title: String
     let note: String?
     @Binding var on: Bool
-    let off: Bool, joined: Bool
-
-    /// `title`: with symbols in it, as a model's badges.
-    init(_ title: Text, note: String?, on: Binding<Bool>, off: Bool = false, joined: Bool = HeaderRoom.wide) {
-        self.title = title
-        self.note = note
-        _on = on
-        self.off = off
-        self.joined = joined
-    }
-    init(title: String, note: String?, on: Binding<Bool>, off: Bool = false, joined: Bool = HeaderRoom.wide) {
-        self.init(Text(title), note: note, on: on, off: off, joined: joined)
-    }
+    var off = false
+    var joined = HeaderRoom.wide
 
     var body: some View {
         Toggle(isOn: $on) { MenuLines(title: title, note: note, joined: joined) }.disabled(off)
@@ -61,6 +51,6 @@ struct MenuButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) { MenuLines(title: Text(title), note: note, symbol: symbol, joined: joined) }.disabled(off)
+        Button(action: action) { MenuLines(title: title, note: note, symbol: symbol, joined: joined) }.disabled(off)
     }
 }

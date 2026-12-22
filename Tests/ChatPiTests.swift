@@ -953,6 +953,7 @@ extension Tests {
         check(engine.efforts == ["off", "minimal", "low", "medium", "high"] && engine.capabilities.effort && engine.capabilities.exactContext
               && engine.models.map(\.id) == ["shellstar/demo", "shellstar/other"] && engine.models.map(\.engineModel) == ["demo", "other"],
               "pi: the thinking levels are the efforts, the engine's models Pi has are the chat's, and the effort asked for is set")
+        check(engine.effortStanding == .init(now: "high", own: "medium"), "pi: it says the level it is at, and the one it began at is its own: \(engine.effortStanding)")
         try await engine.send(ChatUserMessage(text: "Go"))
         var chat = await watch.wait(.seconds(5)) { $0.pendingApproval != nil }
         let call = chat.openTurn?.piCalls.first

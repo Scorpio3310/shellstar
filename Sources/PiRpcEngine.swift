@@ -56,6 +56,7 @@ actor PiRpcEngine: ChatEngine {
     /// What the engine offers, read without waiting for the actor.
     private struct Offered: Sendable {
         var efforts: [String] = []
+        var standing = ChatEffort.Standing()
         var modes: [ChatModeOption] = []
         var models: [ChatModelOption] = []
         var commands: [ChatCommand] = PiRpc.builtIns
@@ -63,6 +64,7 @@ actor PiRpcEngine: ChatEngine {
     }
     private let offered: Mutex<Offered>
     nonisolated var efforts: [String] { offered.withLock { $0.efforts } }
+    nonisolated var effortStanding: ChatEffort.Standing { offered.withLock { $0.standing } }
     nonisolated var modes: [ChatModeOption] { offered.withLock { $0.modes } }
     nonisolated var models: [ChatModelOption] { offered.withLock { $0.models } }
     nonisolated var capabilities: ChatCapabilities { offered.withLock { $0.capabilities } }
@@ -85,7 +87,9 @@ actor PiRpcEngine: ChatEngine {
     private var allowed: Set<String> = []
     /// Pi has the extension loaded, as its commands say: without it nothing asks.
     private var guarded = false
-    private var effort: String?
+    private var effort: String? { didSet { offered.withLock { $0.standing.now = effort } } }
+    /// The chat has heard of the session: a change of the effort is then said with another `.session`.
+    private var introduced = false
     private var window: Int?
     private var images = false
     /// The model on the chat's engine that Pi runs, by the engine's id for it.
@@ -222,6 +226,8 @@ actor PiRpcEngine: ChatEngine {
         window = model?["contextWindow"]?.int
         images = model?["input"]?.array?.contains(.string("image")) ?? false
         effort = state["thinkingLevel"]?.string
+        // A conversation gone on with is at the level it was left at, which may be another than Pi's own.
+        if start.resume == nil { offered.withLock { $0.standing.own = $0.standing.now } }
         let levels = (try? await request("get_available_thinking_levels"))?["levels"]?.array?.compactMap(\.string) ?? []
         let listed = (try? await request("get_available_models"))?["models"]?.array ?? []
         let known = (try? await request("get_commands"))?["commands"], commands = PiRpc.commands(known)
@@ -249,6 +255,7 @@ actor PiRpcEngine: ChatEngine {
         if start.resume != nil, !quiet { try await replay() }
         if ended { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
         emit(.session(id: id, model: doubt == nil ? start.model : nil, permission: extensionFile == nil ? start.permission : ChatPermission(rawValue: mode)))
+        introduced = true
         emit(.commands(commands))
         if let doubt { emit(.notice(id: nil, doubt)) }
     }
@@ -411,8 +418,9 @@ actor PiRpcEngine: ChatEngine {
         mode = wanted
     }
 
-    func setEffort(_ next: String) async throws {
+    func setEffort(_ level: String?) async throws {
         guard connection != nil, !ended else { throw ChatEngineError.notRunning }
+        guard let next = level ?? effortStanding.own else { throw ChatEngineError.unsupported("go back to an effort of its own, which it does not say") }
         guard efforts.contains(next) else { throw ChatEngineError.unsupported("think at “\(next)”") }
         _ = try await request("set_thinking_level", ["level": .string(next)])
         effort = next
@@ -720,7 +728,9 @@ actor PiRpcEngine: ChatEngine {
         case "session_info_changed":
             if let name = event["name"]?.string, !name.isEmpty { emit(.title(name)) }
         case "thinking_level_changed":
-            if let level = event["level"]?.string { effort = level }
+            guard let level = event["level"]?.string, level != effort else { return }
+            effort = level
+            if introduced, !quiet { emit(.session(id: nil, model: nil, permission: nil)) }
         case "extension_error":
             let words = event["error"]?.string ?? ""
             let file = event["extensionPath"]?.string.map { ($0 as NSString).lastPathComponent } ?? "An extension"

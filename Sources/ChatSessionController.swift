@@ -166,6 +166,9 @@ final class ChatSessionController {
     /// The reasoning efforts the engine offers for the model, least first, and the one chosen. Empty while it offers none.
     private(set) var efforts: [String] = []
     private(set) var effort: String?
+    /// What the harness says of its effort now (`ChatEffort.choices`).
+    private(set) var effortStanding = ChatEffort.Standing()
+    var effortChoices: [ChatEffort.Choice] { ChatEffort.choices(efforts, chosen: effort, standing: effortStanding) }
     /// The modes the harness offers in its own words, and its models on the chat's engine, as the engine said them last
     /// (see ChatOptions.swift). No modes for a harness the app has its own words for.
     private(set) var modes: [ChatModeOption] = []
@@ -402,7 +405,7 @@ final class ChatSessionController {
     /// What the line under the chat says of the conversation, as it reads it from the records for a chat in its terminal.
     var facts: ChatFacts? {
         guard usage != nil || effort != nil else { return nil }
-        return ChatFacts(model: transcript.session.model, effort: effort ?? "", tokens: usage?.context ?? 0)
+        return ChatFacts(model: transcript.session.model, effort: effort.map { effortStanding.now ?? $0 } ?? "", tokens: usage?.context ?? 0)
     }
     /// The turns that changed files, oldest first, with what each changed.
     var changes: [ChatChanges] {
@@ -684,7 +687,6 @@ final class ChatSessionController {
         // A harness that says its past turns again as it goes on with a conversation has them take the place of these.
         replaying = made.capabilities.replays && start.resume != nil
         offered(by: made, said: false)
-        efforts = made.efforts
         rewinding = made.rewinding
         let events = made.events, hold = hold
         listening = Task { [weak self] in
@@ -971,10 +973,13 @@ final class ChatSessionController {
         }
         model = next
     }
-    /// The reasoning effort for the next turns, while the program runs.
-    func setEffort(_ next: String) async throws {
-        try await live().setEffort(next)
-        effort = next
+    /// The reasoning effort for the next turns, while the program runs. Nil, or the harness's own level by its name, is the
+    /// harness's own again: the chat then starts without one, as before any was chosen.
+    func setEffort(_ next: String?) async throws {
+        let engine = try live(), chosen = next == effortStanding.own ? nil : next
+        try await engine.setEffort(chosen)
+        effort = chosen
+        offered(by: engine)
     }
     /// How far the harness may go without asking, for the program that runs and for the next one.
     func setPermission(_ next: ChatPermission) async throws {
@@ -1152,6 +1157,7 @@ final class ChatSessionController {
     /// it by.
     private func offered(by engine: any ChatEngine, said: Bool = true) {
         efforts = engine.efforts
+        effortStanding = engine.effortStanding
         if said, let effort, !efforts.contains(effort) { self.effort = nil }
         if !engine.modes.isEmpty { modes = engine.modes }
         models = engine.models

@@ -1247,6 +1247,41 @@ struct ChatPermissionMode: Equatable, Sendable, Identifiable {
 
 /// A reasoning effort in words, as the harnesses spell them: "XHigh" for "xhigh", "Max" for "max".
 enum ChatEffort {
+    /// What a harness says of its effort.
+    struct Standing: Equatable, Sendable {
+        /// The level the next message goes with. Nil where the harness doesn't say.
+        var now: String?
+        /// The harness's own level, which it goes by until another is chosen. Nil where that isn't known.
+        var own: String?
+        /// The harness can be told to go by its own level again, also where it doesn't say which that is.
+        var returns = false
+    }
+
+    /// A line of the model menu's Effort.
+    struct Choice: Equatable, Identifiable {
+        /// The level. Nil is the harness's own, which it doesn't name.
+        var id: String?
+        var title: String
+        /// The next message goes with it.
+        var on: Bool
+    }
+
+    /// The levels, least first, with a mark on exactly one: what the next message goes with, as the harness says it, else as
+    /// it was chosen, else the harness's own. That one is named as the default. A harness that doesn't say its own level has
+    /// a Default instead, marked while nothing was chosen, and there to go back to.
+    static func choices(_ efforts: [String], chosen: String?, standing: Standing) -> [Choice] {
+        guard !efforts.isEmpty else { return [] }
+        let mark = standing.now ?? chosen ?? standing.own
+        // Some harnesses list their own as a level of its own, at the end.
+        var levels = efforts.filter { $0 == own } + efforts.filter { $0 != own }
+        // A level from the harness's settings, or from its terminal, may be none of those it is asked for here.
+        for level in [mark, standing.own].compactMap({ $0 }) where !levels.contains(level) { levels.append(level) }
+        let unnamed = mark == nil || standing.own == nil && standing.returns && !levels.contains(own)
+        return (unnamed ? [Choice(id: nil, title: title(own), on: mark == nil)] : [])
+            + levels.map { Choice(id: $0, title: title($0) + ($0 == standing.own && $0 != own ? " · default" : ""), on: $0 == mark) }
+    }
+    private static let own = "default"
+
     static func title(_ effort: String) -> String {
         switch effort.lowercased() {
         case "xhigh": "XHigh"

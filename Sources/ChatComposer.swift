@@ -827,60 +827,37 @@ struct ChatModelMenu: View {
     let conversation: ChatSessionController
 
     var body: some View {
-        let current = conversation.model, models = Self.models(state, chat)
-        let badges: [ModelProfile.Badge] = current.isEmpty ? [] : state.profile(of: chat, model: current).badges
-        let said: String = ([current] + badges.map(\.text)).joined(separator: ", ")
+        let current = conversation.model, effort = conversation.capabilities.effort ? conversation.effortChoices.first(where: \.on) : nil
+        let profile: ModelProfile? = current.isEmpty ? nil : state.profile(of: chat, model: current), badges = profile?.badges ?? []
+        let said: [String?] = [current, profile?.words, profile?.context.map(StatusItem.window), effort.map { "effort " + $0.title }]
         let telling = Self.telling(badges, counted: state.statusBar(under: chat, says: .context),
                                    small: state.contextGap(of: chat) != nil || state.contextShortfall(of: chat) != nil)
         // A harness that cannot change its model while it runs changes it with its next start.
         let fixed = !conversation.capabilities.modelSwitch && conversation.runningEngine != nil
-        Menu {
-            Section((chat.engine ?? state.engine).name) {
-                // Until the chat's engine has said what it has, the chat's own model alone, which stays as it is.
-                if let words = Self.unlisted(state, chat, models) {
-                    if !current.isEmpty { Toggle(current, isOn: .constant(true)) }
-                    Text(words).foregroundStyle(.secondary)
-                }
-                ForEach(models) { model in
-                    item(model, chosen: model.id == current)
-                }
-            }
-            // As far as the harness takes one here: the engine says which. In the menu itself, not a submenu of it, so
-            // that one click chooses.
-            if conversation.capabilities.effort, !conversation.efforts.isEmpty { efforts }
-        } label: {
+        Menu { ChatModelItems(state: state, chat: chat, conversation: conversation) } label: {
             ChatMenuLabel(title: current.isEmpty ? "Model" : current, symbol: "cube", badges: telling)
         }
         .menuStyle(.button).buttonStyle(ChatActionStyle()).menuIndicator(.hidden)
         .fixedSize(horizontal: false, vertical: true)
         .disabled(fixed)
-        .help(fixed ? "\(state.harness(conversation.harness).name) changes its model when it starts again" : "The model for the next message")
+        .help((fixed ? "\(state.harness(conversation.harness).name) changes its model when it starts again" : "The model for the next message")
+              + (telling.contains { $0.kind == .blind } ? ". This one can’t see pictures" : ""))
         .accessibilityLabel("Model")
-        .accessibilityValue(said)
+        .accessibilityValue(said.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
         .task(id: state.listing(chat)) { await state.keepList(for: chat) }
     }
 
     /// The badges beside the name, only what tells: a model that can't see pictures. Its window too where the status bar
-    /// does not say it, or where it is smaller than the harness needs or counts on. The menu has them all.
+    /// does not say it, or where it is smaller than the harness needs or counts on. The menu says them all, in words.
     static func telling(_ badges: [ModelProfile.Badge], counted: Bool, small: Bool) -> [ModelProfile.Badge] {
         badges.filter { $0.kind == .blind || $0.kind == .window && (!counted || small) }
     }
 
-    private var efforts: some View {
-        Section(ChatEffort.heading(turns: conversation.turns.count, local: (chat.engine ?? state.engine).local)) {
-            ForEach(conversation.efforts, id: \.self) { effort in
-                Toggle(ChatEffort.title(effort), isOn: Binding(get: { conversation.effort == effort }, set: { if $0 { choose(effort: effort) } }))
-            }
-        }
-    }
-
-    /// A model in the menu. A menu item draws symbols in its title, not under it: the badges go after the name, the
-    /// window with the rest of what is said of the model.
-    private func item(_ model: Model, chosen: Bool) -> some View {
-        let badges: [ModelProfile.Badge] = ModelProfile.of(model.id, in: state.catalog(of: chat)).badges
-        let title: Text = ChatModelBadges.title(model.id, badges)
-        let note: String = Self.note(model, conversation)
-        return MenuSwitch(title, note: note, on: Binding(get: { chosen }, set: { if $0 { choose(model.id) } }))
+    /// All that is known of a model, in words, for the line under its name, as a sign beside the name says nothing to most:
+    /// "512K · loaded · sees pictures, thinks, calls tools". Nil where nothing is known.
+    static func line(_ model: Model, _ conversation: ChatSessionController?, in catalog: Catalog) -> String? {
+        let said = [note(model, conversation), ModelProfile.of(model.id, in: catalog).words].filter { !$0.isEmpty }.joined(separator: " · ")
+        return said.isEmpty ? nil : said
     }
 
     /// What stands for the models where there are none to choose from: that the chat's engine is being asked for them, what
@@ -907,8 +884,41 @@ struct ChatModelMenu: View {
         return [theirs, model.limit.map(Catalog.size), model.cloud ? Model.elsewhere : model.loading ? "loading" : model.loaded ? "loaded" : nil].compactMap { $0 }
             .joined(separator: " · ")
     }
+}
 
-    private func choose(effort: String) {
+/// The menu's items: the models of the chat's engine, and the efforts of the one the chat is on.
+struct ChatModelItems: View {
+    let state: PickerState
+    let chat: OpenChat
+    let conversation: ChatSessionController
+
+    var body: some View {
+        let current = conversation.model, models = ChatModelMenu.models(state, chat), engine = chat.engine ?? state.engine
+        Section(engine.name) {
+            // Until the chat's engine has said what it has, the chat's own model alone, which stays as it is.
+            if let words = ChatModelMenu.unlisted(state, chat, models) {
+                if !current.isEmpty { Toggle(current, isOn: .constant(true)) }
+                Text(words).foregroundStyle(.secondary)
+            }
+            ForEach(models) { model in
+                MenuSwitch(title: model.id, note: ChatModelMenu.line(model, conversation, in: state.catalog(of: chat)),
+                           on: Binding(get: { model.id == current }, set: { if $0 { choose(model.id) } }))
+            }
+        }
+        // As far as the harness takes one here: the engine says which. In the menu itself, not a submenu of it, so
+        // that one click chooses.
+        if conversation.capabilities.effort, !conversation.efforts.isEmpty {
+            Section("Effort") {
+                ForEach(conversation.effortChoices) { effort in
+                    // What another one costs is under the one that is on, where one looks. A heading is too pale to be read.
+                    MenuSwitch(title: effort.title, note: effort.on ? ChatEffort.again(turns: conversation.turns.count, local: engine.local) : nil,
+                               on: Binding(get: { effort.on }, set: { if $0 { choose(effort: effort.id) } }))
+                }
+            }
+        }
+    }
+
+    private func choose(effort: String?) {
         Task { await conversation.asked { try await conversation.setEffort(effort) } }
     }
 
@@ -918,11 +928,11 @@ struct ChatModelMenu: View {
 }
 
 extension ChatEffort {
-    /// What the efforts stand under in the model's menu. Models' templates put the effort at the head of the prompt, so
+    /// What another effort costs, in the model's menu. Models' templates put the effort at the head of the prompt, so
     /// that after a change nothing the engine kept of the prompt fits any more. On a model that runs on this Mac,
     /// reading a long conversation again takes minutes, and the menu says so before.
-    static func heading(turns: Int, local: Bool) -> String {
-        turns > 0 && local ? "Effort · a change makes the model read the conversation again" : "Effort"
+    static func again(turns: Int, local: Bool) -> String? {
+        turns > 0 && local ? "With another, the model reads the chat again" : nil
     }
 }
 
@@ -1051,18 +1061,5 @@ struct ChatModelBadges: View {
         }
         .foregroundStyle(ChatInk.secondary)
         .fixedSize()
-    }
-
-    /// A menu item's title: the name, then the badges' symbols, which a menu draws in the title's own colour. With
-    /// `window`, the window too, for a menu that says nothing else of the model.
-    static func title(_ name: String, _ badges: [ModelProfile.Badge], window: Bool = false) -> Text {
-        var marks: Text?
-        for badge in badges {
-            let mark: Text
-            if let symbol = badge.symbol { mark = Text(Image(systemName: symbol)) } else if window { mark = Text(verbatim: badge.text) } else { continue }
-            marks = marks.map { Text("\($0) \(mark)") } ?? mark
-        }
-        guard let marks else { return Text(verbatim: name) }
-        return Text("\(Text(verbatim: name))  \(marks)")
     }
 }

@@ -31,9 +31,13 @@ final class CodexScript: Sendable {
     let output: AsyncStream<ChatPipe.Output>
     private let continuation: AsyncStream<ChatPipe.Output>.Continuation
 
-    init(_ steps: [Step], end: Int32? = nil) {
+    /// The effort of the person's Codex settings.
+    private let effort: String?
+
+    init(_ steps: [Step], end: Int32? = nil, effort: String? = nil) {
         state = Mutex(State(steps: steps))
         self.end = end
+        self.effort = effort
         (output, continuation) = AsyncStream.makeStream(of: ChatPipe.Output.self)
         state.withLock { play(&$0) }
     }
@@ -81,6 +85,12 @@ final class CodexScript: Sendable {
         state.withLock { state in
             guard !state.ended else { return false }
             let line = String(decoding: data, as: UTF8.self)
+            // Codex's settings, asked for their effort. The question is not in the recordings, which are older.
+            if let asked = codexValue(line), asked["method"]?.string == "config/read", let id = asked["id"] {
+                let level = effort.map { "\"\($0)\"" } ?? "null"
+                continuation.yield(.line(Data(#"{"id":\#(CodexAppServerEngine.text(id)),"result":{"config":{"model_reasoning_effort":\#(level)}}}"#.utf8)))
+                return true
+            }
             state.log.append(line)
             guard state.next < state.steps.count, case .app(let expected) = state.steps[state.next] else {
                 state.mismatches.append("not in the session: " + line)

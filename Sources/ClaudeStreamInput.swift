@@ -34,6 +34,10 @@ enum ClaudeStreamControl: Sendable, Equatable {
     /// `initialize`'s answer, as `--effort` sets it at the start (the `apply_flag_settings` request). Nil goes back to
     /// the default. Claude Code answers success to a level it does not have as well, and keeps the one before.
     case effort(String?)
+    /// What Claude Code runs with now, from every place its settings come from. `applied` says the model and the effort of
+    /// the next request, `effort` null for a model that takes none. Nothing else of the answer is read: it holds the
+    /// person's settings.
+    case settings
     /// Puts the files back as they were at the person's message with this id, from the copies Claude Code keeps with
     /// `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING`. With `dryRun` it only says what would change: `canRewind`,
     /// `filesChanged`, `insertions` and `deletions`.
@@ -137,6 +141,7 @@ enum ClaudeStreamInput: Sendable, Equatable {
             case .setPermissionMode(let mode): ["subtype": .string("set_permission_mode"), "mode": .string(mode.rawValue)]
             case .contextUsage: ["subtype": .string("get_context_usage")]
             case .effort(let level): ["subtype": .string("apply_flag_settings"), "settings": .object(["effortLevel": level.map { .string($0) } ?? .null])]
+            case .settings: ["subtype": .string("get_settings")]
             case .rewindFiles(let message, let dryRun): ["subtype": .string("rewind_files"), "user_message_id": .string(message), "dry_run": .bool(dryRun)]
             case .rewindConversation(let message): ["subtype": .string("rewind_conversation"), "target_message_uuid": .string(message)]
             case .other(let subtype, let fields): fields.merging(["subtype": .string(subtype)]) { _, own in own }

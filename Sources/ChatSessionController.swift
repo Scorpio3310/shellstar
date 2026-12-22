@@ -942,6 +942,11 @@ final class ChatSessionController {
         switch event {
         case .child(let parent, let inner):
             return .child(of: parent, answering(inner, run: run))
+        // An agent's engine says an approval once more as its answer goes, with the choice that was taken: that asks nothing.
+        // One that the app allowed stays allowed by the app. Asked again, the engine would not know it, and its card came back.
+        case .approval(let id, var approval) where approval.picked != nil:
+            if case .approval(let there)? = transcript.item(id)?.content { (approval.resolution, approval.unasked) = (there.resolution, there.unasked) }
+            return .approval(id: id, approval)
         case .approval(let id, var approval) where approval.pending:
             if approval.plan == nil, approval.choices.isEmpty, keeping.on() { approval.options.removeAll { $0 == .always } }
             guard allows(approval) else { return .approval(id: id, approval) }

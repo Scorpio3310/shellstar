@@ -8627,8 +8627,9 @@ extension Tests {
         enhancedAccessibility(true)
         func heard(_ role: String, _ name: String) -> Bool { elements(framed).contains { $0.role == role && $0.text == name } }
         check(await until(.seconds(5)) { heard("AXButton", "2 chats need you") && heard("AXPopUpButton", "New Chat") }, "VoiceOver hears how many chats need the person, and New Chat")
-        let asking = elements(framed).first { $0.text.hasPrefix("Waits on top") }
-        check(asking?.text.contains("Claude Code") == true, "A chat's row says its title, its harness and what it asks: \(asking?.text ?? "-")")
+        let asking = list.view(atColumn: 0, row: topRow, makeIfNecessary: true).flatMap { cell in elements(framed, from: cell).first { !$0.text.isEmpty } }
+        check(asking?.role == "AXStaticText" && asking?.text == "Waits on top, Claude Code, Approve Edit" && asking?.value == "Needs attention",
+              "A chat's row says its title, its harness, what it asks and how it is: \(asking?.role ?? "-"), \(asking?.text ?? "-"), \(asking?.value ?? "-")")
         enhancedAccessibility(false)
         state.columns = .detailOnly
         check(await until(.seconds(5)) { inBar() && edge() > 100 }, "With the sidebar hidden they are in the window's bar, and not in its menu: \(tops().count), \(edge())")

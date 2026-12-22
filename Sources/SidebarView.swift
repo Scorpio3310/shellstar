@@ -359,6 +359,8 @@ struct SidebarChatRow: View {
         }
         .onHover { hovering = $0 }
         .accessibilityElement(children: .ignore)
+        // Without a kind the row is an unknown element to VoiceOver, and what its value says is lost.
+        .accessibilityAddTraits(.isStaticText)
         .accessibilityLabel("\(title), \(chat.harness.name), \(words)")
         .accessibilityValue(chat.wakeful ? chat.status + ", keeps the Mac awake" : chat.status)
         .accessibilityAction(named: "Close Chat", close)

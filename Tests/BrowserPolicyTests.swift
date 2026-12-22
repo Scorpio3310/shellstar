@@ -475,7 +475,8 @@ extension Tests {
 
     /// The window's accessibility elements, in order. SwiftUI makes them only once something asks for enhanced
     /// accessibility, as assistive apps do.
-    static func elements(_ window: NSWindow) -> [Element] {
+    /// `root`: from this element on, such as a row of a list, which an unseen window's list does not name.
+    static func elements(_ window: NSWindow, from root: Any? = nil) -> [Element] {
         var found: [Element] = []
         func walk(_ item: Any, _ depth: Int) {
             guard depth < 60, let object = item as? NSObject else { return }
@@ -495,7 +496,7 @@ extension Tests {
             guard object.responds(to: #selector(AccessibilityNode.accessibilityChildren)) else { return }
             for child in node.accessibilityChildren?() ?? [] { walk(child, depth + 1) }
         }
-        walk(window, 0)
+        walk(root ?? window, 0)
         // A switch beside its own label, as in Settings, is a SwiftUI element over an AppKit control of the same size.
         let controls = (window.contentView.map { [$0] } ?? []).flatMap(\.descendants).compactMap { $0 as? NSControl }
             .map { (control: $0, frame: window.convertToScreen($0.convert($0.bounds, to: nil))) }

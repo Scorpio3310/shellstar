@@ -204,6 +204,10 @@ final class ChatSessionController {
     @ObservationIgnored var toldOf: [(name: String, copy: String)]?
     /// Why the program can't start as the chat is to run, asked before each start (`ChatModeHost.startRefusal`).
     @ObservationIgnored var startRefusal: (@MainActor () async -> String?)?
+    /// What the harness fetches before it answers, in words, where it does, said once a start takes `fetchLull` (see `AcpHarness.fetching`).
+    @ObservationIgnored var fetching: (@MainActor () -> String?)?
+    @ObservationIgnored var fetchLull = AcpHarness.fetchLull
+    @ObservationIgnored private var fetchSaid: String?
     /// When the turn that runs began, for the line under it. Nil while no turn runs.
     var turnBegan: Date?
     /// How long the model thought, by the thinking's id, for "Thought for 9 s". Thinking read from the records has none.
@@ -517,8 +521,9 @@ final class ChatSessionController {
     }
 
     /// What the column showed of a turn's calls that the records or the harness say otherwise or not at all: a call the
-    /// person stopped or denied, which comes back failed, as Goose's does; and the note of how the person answered a
-    /// call's question ("Allowed once", "Denied"), which no harness keeps. A call is the same one by its id, else the
+    /// person stopped or denied, which comes back failed, as Goose's does; what a file it wrote whole held before, or that
+    /// it was new; and the note of how the person answered a call's question ("Allowed once", "Denied"), which no harness
+    /// keeps. A call is the same one by its id, else the
     /// next one of the same kind and title.
     private static func carryCalls(from old: ChatTurn, into turn: inout ChatTurn, others: Set<String>) {
         func calls(_ items: [ChatItem]) -> [(id: String, call: ChatToolCall)] {
@@ -542,6 +547,13 @@ final class ChatSessionController {
                   told.status == .failed || call.denied && told.status == .cancelled, !told.denied else { continue }
             told.status = call.status
             told.denied = call.denied
+            turn.items[index].content = .tool(told)
+        }
+        // What a file held before it was written whole is known only as it is written: said again, it reads as written over.
+        for (id, call) in calls(old.items) {
+            guard let place = same[id], let index = turn.items.firstIndex(where: { $0.id == place }), case .tool(var told) = turn.items[index].content,
+                  told.diffs.count == call.diffs.count, zip(told.diffs, call.diffs).contains(where: { $0.knownBetter(by: $1) }) else { continue }
+            told.diffs = zip(told.diffs, call.diffs).map { $0.knownBetter(by: $1) ? $1 : $0 }
             turn.items[index].content = .tool(told)
         }
         let taken = others.union(turn.items.map(\.id))
@@ -674,6 +686,13 @@ final class ChatSessionController {
             for await event in events { self?.hear(event, run: run) }
             self?.takeWaiting(run)
             self?.over(run)
+        }
+        if let fetching {
+            Task { [weak self, fetchLull] in
+                try? await Task.sleep(for: fetchLull)
+                guard let self, run == self.runs, self.phase == .starting, let words = fetching() else { return }
+                (self.fetchSaid, self.notice) = (words, words)
+            }
         }
         starting = Task { [weak self] in
             await hold?.value
@@ -1219,6 +1238,8 @@ final class ChatSessionController {
         time(event, at: came)
         if !replaying {
             stamp(event)
+            // Who writes, for the count of what comes; the model may be named only as the program starts.
+            if !event.piece { meter.writer = (harness, model) }
             meter.take(event, turn: transcript.openTurn?.id, at: came)
             for (id, note) in checks.notes(after: event, in: transcript) { transcript.apply(.notice(id: id, note)) }
         }
@@ -1347,9 +1368,14 @@ final class ChatSessionController {
     /// The program has started.
     private func started(_ run: Int) {
         guard run == runs, phase == .starting else { return }
+        fetched()
         everStarted = true
         phase = .running
         heard(.started)
+    }
+    private func fetched() {
+        if fetchSaid != nil, notice == fetchSaid { notice = nil }
+        fetchSaid = nil
     }
     /// The program has gone: it said so, or its stream ended.
     private func over(_ run: Int) {
@@ -1394,6 +1420,7 @@ final class ChatSessionController {
     /// The program could not be made or started. Whatever it still says is of a run that is over.
     private func failed(_ error: any Error, run: Int) {
         guard run == runs else { return }
+        fetched()
         takeWaiting(run)
         if case ChatEngineError.setup(let problem) = error { setup = problem }
         if case ChatEngineError.unread(let loss) = error {

@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Synchronization
 
 /// Why a chat with OpenCode 1 could stand still in its first minute, and what the app does about it.
@@ -22,12 +23,83 @@ enum OpenCodePackage {
     static func note(_ version: String?) { current.withLock { $0 = version } }
     private static let current = Mutex<String?>(nil)
 
+    private static func later(_ version: String?) -> Bool {
+        version.flatMap { Int($0.prefix { $0.isASCII && $0.isNumber }) }.map { $0 != 1 } ?? false
+    }
+
     /// What a chat of OpenCode's in `folder` gets beside `base`. A version that is not known yet is taken for one that checks.
     static func environment(folder: String, base: [String: String], version: String? = version) -> [String: String] {
-        if let major = version.flatMap({ Int($0.prefix { $0.isASCII && $0.isNumber }) }), major != 1 { return [:] }
+        if later(version) { return [:] }
         // npm takes its variables in small and in capital letters.
         guard !base.keys.contains(where: { $0.lowercased() == variable }) else { return [:] }
         return places(folder: folder, environment: base).contains(where: missing) ? [variable: "false"] : [:]
+    }
+
+    // MARK: Without an internet that answers
+
+    /// Where npm gets the library.
+    static let registry = "registry.npmjs.org"
+    /// Whether a terminal that starts now has OpenCode wait for a library that can't come: as last looked, just before the start.
+    static let stranded = Mutex(false)
+
+    /// With any plugin, the app's own hooks among them, OpenCode 1 waits before its first word until the library is there.
+    /// Without an internet that goes quickly where a name is refused at once, but on a train or in a hotel nothing answers a
+    /// name at all, and npm asks again and again: 169 seconds for the first answer and as long again for the conversation, on
+    /// macOS 26. OpenCode 2 waits for nothing. The Chat view gives OpenCode no plugin (`HookWiring.environment`); its terminal
+    /// needs it, to say what the chat does. So before a terminal starts whose OpenCode still has the library to install, the
+    /// app looks whether the registry can be reached, for three seconds at most, and if not that one terminal starts without the
+    /// app's plugin. OpenCode still installs the library beside the chat once it can, and the next one has the plugin again.
+    static func look(folder: String, base: [String: String], version: String? = version, answers: @Sendable () async -> Bool) async {
+        let lost = !proxied(base) && fetches(folder: folder, base: base, version: version) ? await !answers() : false
+        stranded.withLock { $0 = lost }
+    }
+    /// Whether OpenCode still has its library to install for a chat in `folder`.
+    static func fetches(folder: String, base: [String: String], version: String? = version) -> Bool {
+        !later(version) && places(folder: folder, environment: base).contains(where: missing)
+    }
+    /// Whether a terminal in `folder` starts without the app's plugin.
+    static func strands(folder: String, base: [String: String]) -> Bool {
+        stranded.withLock { $0 } && fetches(folder: folder, base: base)
+    }
+    /// Behind a proxy, or with a registry of their own, a registry out of reach from here says nothing.
+    private static func proxied(_ base: [String: String]) -> Bool {
+        base.contains { ["https_proxy", "http_proxy", "all_proxy", "npm_config_registry", "npm_config_proxy", "npm_config_https_proxy"].contains($0.key.lowercased()) && !$0.value.isEmpty }
+    }
+    /// Whether npm's registry can be reached within `patience`. A name alone says too little: on a train the router answers
+    /// it, and nothing comes back from beyond. The connection is closed at once, and nothing is sent on it.
+    static func answers(_ name: String = registry, patience: Duration = .seconds(3), reach: @escaping @Sendable (String) async -> Bool = reaches) async -> Bool {
+        let once = Mutex(false)
+        return await withCheckedContinuation { said in
+            @Sendable func say(_ answer: Bool) {
+                if once.withLock({ let first = !$0; $0 = true; return first }) { said.resume(returning: answer) }
+            }
+            let asking = Task { say(await reach(name)) }
+            Task {
+                try? await Task.sleep(for: patience)
+                say(false)
+                asking.cancel()
+            }
+        }
+    }
+    @Sendable private static func reaches(_ name: String) async -> Bool {
+        let connection = NWConnection(host: NWEndpoint.Host(name), port: .https, using: .tcp), once = Mutex(false)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { said in
+                @Sendable func say(_ answer: Bool) {
+                    guard once.withLock({ let first = !$0; $0 = true; return first }) else { return }
+                    said.resume(returning: answer)
+                    connection.cancel()
+                }
+                connection.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready: say(true)
+                    case .waiting, .failed, .cancelled: say(false)
+                    default: break
+                    }
+                }
+                connection.start(queue: .global(qos: .userInitiated))
+            }
+        } onCancel: { connection.cancel() }
     }
 
     /// The folders OpenCode 1 installs the library in: its own, which it makes when there is none, the `.opencode` folders from

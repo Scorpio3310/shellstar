@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 
 /// Undo a Turn as one chat has it: which turn a picture belongs to, when it asks, what its card and its sheet say, and
 /// what the harness is told. Part of SHELLSTAR_TEST_ONLY=undo (TurnUndoTests.swift).
@@ -9,6 +11,59 @@ extension Tests {
         undoPlaces()
         try await undoInAChat(root)
         try await undoWired(root)
+    }
+
+    /// One box for the whole list, as it is after a kill: nothing is ticked, and there are hundreds.
+    static func undoBox(_ root: URL) async throws {
+        _ = NSApplication.shared
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        func sheet(_ count: Int, _ asked: @escaping (Set<UndoPath>) -> Void) -> NSWindow {
+            var turn = undoTurn((1 ... count).map { undoFile("many/\($0).txt", 1, 0, .new, .unsaid) } + [undoFile("mine.txt", 1, 0, .changed, .since)])
+            turn.cut = true
+            let ask = ChatUndoAsk(id: "t", said: [], plan: UndoPlan(turn: turn, files: turn.files))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 620), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: ChatUndoSheet(ask: ask, project: "shop", harness: "Claude Code", undo: asked, close: {}))
+            window.contentView?.layoutSubtreeIfNeeded()
+            return window
+        }
+        func all(_ window: NSWindow) -> Element? { elements(window).first { $0.role == "AXCheckBox" && $0.text.hasPrefix("All ") } }
+        func until(_ window: NSWindow, _ value: String) async -> Bool {
+            let end = ContinuousClock.now + .seconds(20)
+            while all(window)?.value != value {
+                if ContinuousClock.now >= end { return false }
+                window.contentView?.layoutSubtreeIfNeeded()
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            return true
+        }
+        var asked: Set<UndoPath> = []
+        let long = sheet(302) { asked = $0 }
+        try await settle(long)
+        check(elements(long).contains { $0.role == "AXButton" && $0.text == "Undo" }, "The sheet is there as VoiceOver sees it")
+        check(await until(long, "0") && all(long)?.text == "All 302 files", "Over a long list stands one box for all of it, which is not ticked after a kill: \(all(long)?.text ?? "none")")
+        check(all(long)?.press() == true, "It can be pressed")
+        check(await until(long, "1"), "And is ticked then")
+        check(elements(long).first { $0.role == "AXButton" && $0.text == "Undo" }?.press() == true && asked == Set((1 ... 302).map { UndoPath("many/\($0).txt") }),
+              "All of them are ticked, also the ones that are not drawn, and not what stays: \(asked.count)")
+        let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: long.windowNumber, context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0)!
+        check(long.performKeyEquivalent(with: key), "Command-A is the box's")
+        let none = await until(long, "0")
+        check(none && elements(long).first { $0.role == "AXButton" && $0.text == "Undo" }?.enabled == false, "And takes all the ticks away again")
+        long.close()
+
+        let some = sheet(12) { asked = $0 }
+        _ = await until(some, "0")
+        check(elements(some).first { $0.role == "AXCheckBox" && $0.text.hasPrefix("many/3.txt") }?.press() == true, "One file is ticked by itself")
+        check(await until(some, "2"), "Then the box is neither on nor off: \(all(some)?.value ?? "none")")
+        _ = all(some)?.press()
+        check(await until(some, "1"), "And ticks the rest")
+        some.close()
+        let few = sheet(3) { _ in }
+        try await settle(few)
+        check(all(few) == nil, "A few files need no such box")
+        few.close()
     }
 
     // MARK: What the harness is told
@@ -89,8 +144,13 @@ extension Tests {
         check(all.undo == .undone && all.heading == "3 files changed · Undone" && all.rows.count == 3, "Undone")
         check(ChatTurnChanges(edited, undone, folder: folder, busy: true).blocked == ChatTurnChanges.wait, "Redo waits for a turn at work too")
         undone.undone = Undone(picture: "", files: [UndoPath("src/a.ts")], stayed: [UndoPath("package-lock.json"), UndoPath("src/b.ts")], mark: "", finished: true, at: Date())
+        // One that stayed among very many: the turn keeps the names of the first few hundred alone.
+        many.undone = Undone(picture: "", files: (0 ..< 399).map { UndoPath("f\($0)") }, stayed: [UndoPath("many/late.txt"), UndoPath("many/early.txt")], mark: "", finished: true, at: Date())
+        let named = ChatTurnChanges([], many, folder: folder)
+        check(named.rows.map(\.path) == ["many/early.txt", "many/late.txt"] && named.rows.allSatisfy { $0.badge == "Stayed" && $0.kept != nil } && named.more == 0 && named.heading == "Undone, except 2 files",
+              "The files that stayed are named, however many the turn changed: \(named.rows.map(\.path)), and \(named.more) more")
         let partly = ChatTurnChanges(edited, undone, folder: folder)
-        check(partly.undo == .partly && partly.heading == "Undone, except 2 files" && partly.rows.map(\.badge) == ["Stayed", "Stayed"] && partly.rows.map(\.path) == ["src/b.ts", "package-lock.json"], "Undone in part, with what stayed")
+        check(partly.undo == .partly && partly.heading == "Undone, except 2 files" && partly.rows.map(\.badge) == ["Stayed", "Stayed"] && partly.rows.map(\.path) == ["package-lock.json", "src/b.ts"], "Undone in part, with what stayed, by name")
         let outside = DiffModel.writing("x\n", path: "/elsewhere/x.ts")
         undone.undone = Undone(picture: "", files: turn.files.map(\.path), stayed: [], mark: "", finished: true, at: Date())
         let beyond = ChatTurnChanges(edited + [outside], undone, folder: folder)

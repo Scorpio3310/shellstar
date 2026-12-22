@@ -11,7 +11,10 @@ extension Tests {
         kinKinds()
         try await kinFollows(root)
         try await kinNet(root)
+        try await kinShell(root)
         try await kinEngines(root)
+        try await kinDoubt(root)
+        try await kinNext()
         try await kinSwitch(root)
         try await kinBuild(root)
         try await networkStrays(root)
@@ -159,6 +162,77 @@ extension Tests {
               "The switch ends all of them, and what does not end for a request is left and told of: \(left.count)")
     }
 
+    // MARK: The person's shell
+
+    /// A chat starts through the person's shell, whose files start programs of their own. Those are not the chat's; what the
+    /// harness or its commands start is, whatever its name. Here a shell stands in for it, and becomes a launcher of that name.
+    private static func kinShell(_ root: URL) async throws {
+        let ours = Shared<Set<pid_t>>([getpid()]), app = getpid()
+        let folder = root.appendingPathComponent("shell"), kin = ProcessKin(responsible: { ours.get().contains($0) ? app : $0 })
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let launcher = folder.appendingPathComponent(ProcessKin.launcher)
+        try Data("#!/bin/bash\neval \"$COMMANDS\"\nsleep 3\n".utf8).write(to: launcher)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcher.path)
+        kin.start()
+        defer { kin.stop() }
+        var all: [String: ProcessEntry] = [:]
+        defer { for entry in all.values { end(entry) } }
+        /// As a daemon does: twice forked, in a session of its own.
+        func forks(_ name: String) -> String {
+            "NAME=\(name) /usr/bin/perl -MPOSIX -e 'exit if fork; setsid(); exit if fork; open STDIN, \"/dev/null\"; open STDOUT, \">/dev/null\"; open STDERR, \">/dev/null\"; exec \"/bin/sh\", \"-c\", $ENV{BODY}'"
+        }
+        func own(_ name: String) -> String { "NAME=\(name) nohup /bin/sh -c \"$BODY\" >/dev/null 2>&1 &" }
+        /// One start: an agent and a daemon of the shell's files, a helper of theirs that starts another program once the
+        /// launcher runs, and what the launcher starts. The helper stays a moment on either side, so that a busy Mac sees it: of one
+        /// that nobody saw, what it starts later counts as the chat's.
+        func start(_ number: Int, _ id: UUID, kept: Bool, unseen: Bool = false) async throws {
+            let files = [own("agent\(number)"), forks("forks\(number)"),
+                         "/bin/sh -c 'sleep 1.5; NAME=later\(number) nohup /bin/sh -c \"$BODY\" >/dev/null 2>&1 & sleep 1' >/dev/null 2>&1 &"]
+            let pipe = try chat("sleep 0.5; " + files.joined(separator: "\n") + "\nexec '\(launcher.path)'", folder, ["COMMANDS": own("command\(number)")])
+            guard let leader = pipe.leader else { return check(false, "The shell runs") }
+            kin.follow(leader, chat: id, folder: folder.path, kept: kept)
+            for name in ["agent", "forks", "later", "command"] { if let pid = await Self.number(name + "\(number)", in: folder) { all[name + "\(number)"] = ProcessTree.entry(pid) } }
+            await over(pipe)
+            ours.update { $0.formUnion(all.values.map(\.pid)) }
+        }
+        func names(_ strays: [ProcessStray]) -> [String] { all.filter { one in strays.contains { $0.entry == one.value } }.map(\.key).sorted() }
+        let row = UUID()
+        try await start(1, row, kept: false)
+        check(all.count == 4 && all.values.allSatisfy { ProcessTree.alive($0) }, "The shell's files and the launcher have started theirs: \(all.keys.sorted())")
+        check(names(kin.strays(of: row)) == ["command1"] && names(kin.loose(of: row)) == ["command1"], "What the person's shell started is not the chat's, nor what that starts later; what a command left is: \(names(kin.strays(of: row)))")
+        try await start(2, row, kept: true)
+        check(names(kin.strays(of: row)) == ["command1", "command2"] && names(kin.loose(of: row)) == ["command1"],
+              "In the fence nothing without a sandbox is the harness's, and what a command left before still counts: \(names(kin.strays(of: row))), \(names(kin.loose(of: row)))")
+        // SSH's agent, as a harness starts it that reads the shell's files for a command.
+        let asks = try chat("sleep 0.5; /usr/bin/ssh-agent -a \"$KIN/s\" > \"$KIN/said\"; sed -n 's/.*Agent pid \\([0-9]*\\).*/\\1/p' \"$KIN/said\" > \"$KIN/ssh\"; sleep 1", URL(fileURLWithPath: "/private/tmp/kin-\(getpid())"))
+        defer { try? fm.removeItem(atPath: "/private/tmp/kin-\(getpid())") }
+        if let leader = asks.leader { kin.follow(leader, chat: row, folder: folder.path) }
+        all["ssh"] = await number("ssh", in: URL(fileURLWithPath: "/private/tmp/kin-\(getpid())")).flatMap(ProcessTree.entry)
+        await over(asks)
+        ours.update { $0.formUnion(all.values.map(\.pid)) }
+        check(all["ssh"] != nil && names(kin.strays(of: row)).contains("ssh") && names(kin.loose(of: row)) == ["command1"], "SSH's agent is what a command left, and undoes no fence: its socket is shut there: \(names(kin.loose(of: row)))")
+        end(all["command1"])
+        check(await wait { names(kin.loose(of: row)).isEmpty }, "With that one gone nothing undoes the fence")
+        let fresh = UUID()
+        try await start(3, fresh, kept: true)
+        check(names(kin.loose(of: fresh)).isEmpty && names(kin.strays(of: fresh)) == ["command3"], "Nor does anything in a chat that was kept from its first start: \(names(kin.loose(of: fresh)))")
+
+        // One that nobody saw start may be a chat's that ever ran without the fence, and no other's.
+        let pipe = try chat("sleep 1; " + forks("unseen") + "\nsleep 4", folder)
+        guard let leader = pipe.leader, let pid = await number("unseen", in: folder), let unseen = ProcessTree.entry(pid) else { return check(false, "One more runs") }
+        all["unseen"] = unseen
+        ours.update { $0.insert(pid) }
+        await over(pipe)
+        for kept in [true, false] {
+            let late = ProcessKin(responsible: { ours.get().contains($0) ? app : $0 }), id = UUID()
+            late.start()
+            defer { late.stop() }
+            late.follow(leader, chat: id, folder: "/elsewhere", kept: kept)
+            check(late.strays(of: id).contains { $0.entry == unseen && $0.kind == .unclear } && late.loose(of: id).contains { $0.entry == unseen } == !kept,
+                  kept ? "In a chat that was always kept a program that nobody saw start undoes nothing" : "In one that ever ran without the fence it does")
+        }
+    }
+
     // MARK: The net
 
     /// A program that nobody saw start, and an app that asks what its last run left.
@@ -276,13 +350,11 @@ extension Tests {
     private static func kinEngines(_ root: URL) async throws {
         let folder = root.appendingPathComponent("engines"), me = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        // Copies of this program. `models` stands for an Ollama whose file has another name.
+        // Copies of this program. `models` stands for an Ollama whose file has another name. In a full run this program itself
+        // has a name for each group, and macOS calls it by any of them.
         for name in ["ollama", "models", "llama-server"] { try fm.copyItem(at: me, to: folder.appendingPathComponent(name)) }
         /// The helper's `--run ollama start`, which waits for the answer, and the engine with a process that has the model.
-        func starts(_ file: String, as name: String, waits: Int) -> [String: String] {
-            ["SHELLSTAR_TEST_STANDIN": "engine", "SHELLSTAR_TEST_ENGINE": folder.appendingPathComponent(file).path, "SHELLSTAR_TEST_WAIT": String(waits), "NAME": name,
-             "SHELLSTAR_TEST_THEN": "echo $$ > \"$KIN/$NAME-model\"; " + loop, "ME": me.path]
-        }
+        func starts(_ file: String, as name: String, waits: Int) -> [String: String] { Self.starts(folder.appendingPathComponent(file), as: name, waits: waits, me) }
         func both(_ name: String) async -> [ProcessEntry] {
             let one = await number(name, in: folder).flatMap(ProcessTree.entry), two = await number(name + "-model", in: folder).flatMap(ProcessTree.entry)
             return [one, two].compactMap { $0 }
@@ -301,7 +373,9 @@ extension Tests {
             check(engine.count == 2 && ProcessTree.members(of: leader.pid, in: ProcessTree.table()).contains(engine[0]), "\(file): it is below the chat while the launcher waits for it")
             await ProcessTree.end(ProcessTree.targets(for: leader), grace: .milliseconds(400))
             await over(pipe)
-            check(!ProcessTree.alive(leader) && engine.allSatisfy(ProcessTree.alive), "\(file): The chat's end, and a switch, leave the engine that its launcher has just started, with its model")
+            check(!ProcessTree.alive(leader), "\(file): The chat has ended")
+            check(ProcessTree.alive(engine[0]), "\(file): The chat's end, and a switch, leave the engine that its launcher has just started")
+            check(ProcessTree.alive(engine[1]), "\(file): with the process that has its model")
             await OpenChats.sweep(id, kin: kin)
             let kinds = Dictionary(kin.strays(of: id).map { ($0.entry, $0.kind) }) { one, _ in one }
             check(engine.allSatisfy(ProcessTree.alive) && engine.allSatisfy { kinds[$0] == .person }, "\(file): and so does what looks for what the chat left: \(engine.map { String(describing: kinds[$0]) })")
@@ -366,6 +440,108 @@ extension Tests {
         await OpenChats.sweep(three, kin: late)
         check(!late.strays(of: three).contains { window.contains($0.entry) } && window.allSatisfy(ProcessTree.alive), "nor when nobody saw it start, before it has a port")
         await idle.stop(grace: .milliseconds(200))
+    }
+
+    /// What the stand-in for the helper's `--run ollama start` is given, for an engine with a process that has the model.
+    private static func starts(_ engine: URL, as name: String, waits: Int, _ me: URL) -> [String: String] {
+        ["SHELLSTAR_TEST_STANDIN": "engine", "SHELLSTAR_TEST_ENGINE": engine.path, "SHELLSTAR_TEST_WAIT": String(waits), "NAME": name,
+         "SHELLSTAR_TEST_THEN": "echo $$ > \"$KIN/$NAME-model\"; " + loop, "ME": me.path]
+    }
+
+    /// In doubt nothing is ended: a fork that nobody heard of, and a program that macOS says nothing of just then.
+    private static func kinDoubt(_ root: URL) async throws {
+        let all = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
+        check(ProcessTree.read(all, room: -300).contains { $0.pid == getpid() }, "More programs that start than there was room for are no empty list: a chat would have none, and nothing of it would be ended")
+        let folder = root.appendingPathComponent("doubt"), me = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        for name in ["models", "server"] { try fm.copyItem(at: me, to: folder.appendingPathComponent(name)) }
+        func both(_ name: String) async -> [ProcessEntry] {
+            let one = await number(name, in: folder).flatMap(ProcessTree.entry), two = await number(name + "-model", in: folder).flatMap(ProcessTree.entry)
+            return [one, two].compactMap { $0 }
+        }
+
+        // Every fork is lost. What is left is found by the chat's mark, which its launcher passes on to the engine as well.
+        let mark = "HTTPS_PROXY=http://127.0.0.1:1/" + UUID().uuidString, kin = ProcessKin(), id = UUID()
+        kin.start()
+        defer { kin.stop() }
+        kin.deafen()
+        let own = "SHELLSTAR_TEST_STANDIN=wait /usr/bin/perl -MPOSIX -e 'exit if fork; setsid(); open(F,\">\",\"$ENV{KIN}/server-number\"); print F \"$$\\n\"; close F; exec \"$ENV{KIN}/server\"'"
+        let pipe = try chat("sleep 0.5; \(own); \"$ME\" --run ollama start; sleep 60", folder,
+                            starts(folder.appendingPathComponent("models"), as: "unheard", waits: 60, me).merging(["HTTPS_PROXY": String(mark.dropFirst(12))]) { $1 })
+        guard let leader = pipe.leader else { return check(false, "The launcher runs") }
+        kin.follow(leader, chat: id, folder: folder.path, mark: mark)
+        let engine = await both("unheard"), server = await number("server-number", in: folder).flatMap(ProcessTree.entry)
+        defer { engine.forEach { end($0) }; end(server) }
+        await ProcessTree.end(ProcessTree.targets(for: leader), grace: .milliseconds(400))
+        await over(pipe)
+        check(engine.count == 2 && server.map(ProcessTree.alive) == true && !(engine.map(\.pid) + [server?.pid ?? 0]).contains(where: kin.saw), "Nobody has heard of the engine's fork, nor of the server's")
+        let kinds = Dictionary(kin.strays(of: id).map { ($0.entry, $0.kind) }) { one, _ in one }
+        await OpenChats.sweep(id, kin: kin)
+        check(engine.allSatisfy(ProcessTree.alive), "With every fork lost the switch still leaves the engine and its model")
+        check(kinds[engine[0]] == .person, "It is found by the chat's mark, and known for an engine by its own: \(String(describing: kinds[engine[0]]))")
+        check(server.map(ProcessTree.alive) == false, "and the chat's own server goes, though nobody heard of its start either")
+
+        // macOS says nothing of the launcher's helper just then, and next nothing of the engine either.
+        for quiet in ["helper", "both"] {
+            let pipe = try chat("\"$ME\" --run ollama start; sleep 60", folder, starts(folder.appendingPathComponent("models"), as: quiet, waits: 60, me))
+            guard let leader = pipe.leader else { return check(false, "The launcher runs") }
+            let engine = await both(quiet)
+            defer { engine.forEach { end($0) } }
+            guard engine.count == 2, let helper = ProcessTree.entry(engine[0].pid)?.parent, helper > 1 else { return check(false, "\(quiet): it is started") }
+            ProcessTree.silent.withLock { $0 = quiet == "both" ? [helper, engine[0].pid] : [helper] }
+            await ProcessTree.end(ProcessTree.targets(for: leader), grace: .milliseconds(400))
+            ProcessTree.silent.withLock { $0 = [] }
+            await over(pipe)
+            check(!ProcessTree.alive(leader), "\(quiet): The chat has ended")
+            check(engine.allSatisfy(ProcessTree.alive), "\(quiet): What macOS says nothing of may be an engine: the chat's end leaves it")
+        }
+
+        // macOS calls the helper by another name of its file, as it does for one that has several.
+        let other = me.deletingLastPathComponent().appendingPathComponent("other-name-\(getpid())")
+        try fm.linkItem(at: me, to: other)
+        defer { try? fm.removeItem(at: other) }
+        let named = try chat("\"$ME\" --run ollama start; sleep 60", folder, starts(folder.appendingPathComponent("models"), as: "named", waits: 60, me))
+        guard let first = named.leader else { return check(false, "The launcher runs") }
+        let two = await both("named")
+        defer { two.forEach { end($0) } }
+        guard two.count == 2, let helper = ProcessTree.entry(two[0].pid)?.parent else { return check(false, "named: it is started") }
+        _ = fm.fileExists(atPath: other.path)
+        let called = ProcessTree.executable(of: helper).map { ($0 as NSString).lastPathComponent }
+        await ProcessTree.end(ProcessTree.targets(for: first), grace: .milliseconds(400))
+        await over(named)
+        check(called != nil && !ProcessTree.alive(first) && two.allSatisfy(ProcessTree.alive), "Whatever macOS calls the helper, here \(called ?? "nothing"), the engine it has started stays")
+    }
+
+    /// One that is stopped takes nothing of the next one's: each of the checks above has its own, one after the other.
+    private static func kinNext() async throws {
+        func run(_ path: String, _ words: [String]) throws -> Process {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: path)
+            process.arguments = words
+            process.standardOutput = FileHandle.nullDevice
+            try process.run()
+            return process
+        }
+        var missed = 0
+        for _ in 0 ..< 60 {
+            let last = ProcessKin(), next = ProcessKin(), id = UUID()
+            last.start()
+            // A build and a few looks, so that the last one's thread is told of forks and has to wait as it is stopped.
+            let build = try run("/bin/sh", ["-c", "i=0; while [ $i -lt 60 ]; do /usr/bin/true; i=$((i+1)); done"])
+            if let entry = ProcessTree.entry(build.processIdentifier) { last.follow(entry, chat: id, folder: "/", mark: "KIN=next") }
+            let looks = Task.detached { for _ in 0 ..< 4 { _ = last.strays(of: id) } }
+            try await Task.sleep(for: .milliseconds(Int.random(in: 5 ... 30)))
+            last.stop()
+            next.start()
+            let one = try run("/bin/sleep", ["20"])
+            if await !wait(.seconds(20), { next.saw(one.processIdentifier) }) { missed += 1 }
+            next.stop()
+            one.terminate()
+            one.waitUntilExit()
+            build.waitUntilExit()
+            await looks.value
+        }
+        check(missed == 0, "What starts after one was stopped is seen by the next: \(missed) of 60 were not")
     }
 
     private static func umask0() -> Bool {

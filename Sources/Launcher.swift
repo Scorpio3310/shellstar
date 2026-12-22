@@ -155,7 +155,12 @@ struct Launcher {
                 dispatchMain()
             // The same for a new chat in a folder, whose project may have it so or have sites blocked.
             case "--offline" where args.count == 2:
-                if NetworkBook.closes(args[1], store: store) { print("offline") }
+                if NetworkBook.closes(args[1], store: store) { print("offline"); break }
+                Task.detached {
+                    if await NetworkBook.holdsNew(in: args[1]) == true { print("offline") }
+                    exit(0)
+                }
+                dispatchMain()
             // What the launcher script starts a harness under that is to be kept to its project, in words that each end in
             // a NUL byte. See `Fence.answer` and the script's `fence`. The other: whether a folder's chats are to be kept.
             case "--fence" where args.count == 2:
@@ -322,7 +327,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return quick
     }()
     /// Where that item gets its place from. The checks hand in none.
-    var menuBarPlace: @MainActor () -> NSStatusItem? = { MenuBarItem.system() }
+    var menuBarPlace: @MainActor () -> MenuBarItem.Place? = { MenuBarItem.system() }
     /// How long quitting waits for a change that is still being saved. One save gives up on a held lock after two seconds.
     var grace = Duration.seconds(3)
     /// The wait in `leave` is over, so the quit that follows is not to wait again.
@@ -432,6 +437,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                              resources: Bundle.main.resourcePath, chats: { [state] in state.terminals.chats })
         // Read when a chat prints an address, so that a port changed in the engine counts. Only the port is kept.
         state.browsers.modelPort = { [state] in state.engine.port() }
+        state.browsers.held = { LocalNetworkAsk.holds($0, $1) }
         state.browsers.sees = { [state] chat in state.catalog.models.first { $0.id == chat.model }?.vision }
         hooks = HookControl.start(store: state.store, helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/shellstar-hook").path,
                                   chats: { [state] in state.terminals.chats }, network: state.network)

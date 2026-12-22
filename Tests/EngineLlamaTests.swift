@@ -18,7 +18,7 @@ extension Tests {
         check(size?.text == "493 MB" && size?.help.contains("weights") == true, "The bar under its chat says how large it is, and that this is its weights alone: \(size?.help ?? "-")")
         var own = one
         own.engine = EngineKind.ollama.name
-        check(StatusItem.line(launched: "qwen3-one", facts: nil, catalog: own).first { $0.kind == .modelMemory }?.help == "Memory the model takes",
+        check(StatusItem.line(launched: "qwen3-one", facts: nil, catalog: own).first { $0.kind == .modelMemory }?.help == "Memory the model takes, as Ollama counts it",
               "Ollama's figure is all that a model takes, and is called so")
         let generic = EndpointEngine.read(models: Data(said("one model, in memory").utf8), tool: "opencode", preset: .generic)
         check(generic.models.first?.loaded == false && generic.models.first?.availability == "Available", "A server that isn't known to be one says nothing of loading")

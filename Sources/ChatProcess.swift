@@ -151,6 +151,8 @@ struct ChatLaunch: Equatable, Sendable {
     var network: ChatNetwork? = nil
     /// The words of a move from the Chat view that the harness starts with (see `moveWordsVariable`).
     var moveWords: [String] = []
+    /// Whether the harness is to run in the fence of Keep to This Folder.
+    var kept: Bool { environment.contains { $0.hasPrefix(Fence.Ask.variable + "=") } }
 
     /// The checks are the ones the hand-off to Terminal makes, and the ones the script makes itself.
     /// `tool` is the harness. One that cannot be asked for `mode`, or for one conversation by its id, starts nothing.
@@ -230,7 +232,8 @@ struct ChatLaunch: Equatable, Sendable {
         }
         // After the browser's: OpenCode's inline configuration then has both.
         if let hooks = hooking {
-            let wired = HookWiring.environment(tool: tool, setup: hooks, base: values, kept: kept)
+            let wired = HookWiring.environment(tool: tool, setup: hooks, base: values, kept: kept,
+                                               terminal: terminal && !(tool == "opencode" && OpenCodePackage.strands(folder: path, base: values)))
             values.merge(wired) { $1 }
             // Notice Stuck Chats: a key of this run's own for the fingerprints of its tool calls. The app does not keep it.
             if wired[HookWire.helperVariable] != nil, HookWiring.harnesses.contains(tool), setup.steps() {
@@ -363,6 +366,8 @@ struct ChatCall: Equatable, Sendable {
     var stopped = false
     /// The chat may be going in circles (see `StuckWatch`). It needs the person as a waiting chat does.
     var stuck = false
+    /// The headline begins with a command, which is written as it is typed wherever a line begins with it.
+    var command = false
     /// Whose words the headlines are in, until a chat says which program runs in it.
     static let program = "Claude Code"
     private static let waits = " is waiting for you"

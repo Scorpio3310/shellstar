@@ -612,7 +612,7 @@ final class ChatPipeRun: Sendable {
             // Within the lock, so that a run that ends meanwhile never leaves a proxy that counts as begun.
             if let leader = pipe.leader {
                 launch.network?.begin(chat: chat, leader: leader)
-                ProcessKin.shared.follow(leader, chat: chat, folder: launch.directory, mark: launch.network?.mark)
+                ProcessKin.shared.follow(leader, chat: chat, folder: launch.directory, mark: launch.network?.mark, kept: launch.kept)
             }
             return (false, before)
         }

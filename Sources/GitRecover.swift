@@ -95,7 +95,7 @@ struct GitRecovery: Equatable, Sendable {
     var text: String {
         let shop = GitPath.shown(shop)
         var parts = ["Shellstar was stopped while it merged \(GitPath.shown(branch)) into \(GitPath.shown(target)) in \(shop)."]
-        if let lock { parts.append("git left its lock behind: \(shortened(lock)). Delete it when no git is at work, and open Shellstar again.") }
+        if let lock { parts.append("git left its lock behind: \(shortened(lock)). Delete it when no git is at work, and choose Look Again on the project's page.") }
         if !back.isEmpty { parts.append("git had not put your own changes to \(MergeSheet.names(back)) back whole. They are as they were again.") }
         if unsure { parts.append("git could not say how \(shop) stands now. Look at it in the terminal.") }
         if lock == nil, !unsure {
@@ -106,6 +106,41 @@ struct GitRecovery: Equatable, Sendable {
             if !moved { parts.append(back.isEmpty && left.isEmpty ? "Nothing was merged, and \(shop) is as it was." : "Nothing was merged.") }
         }
         return parts.joined(separator: " ")
+    }
+}
+
+/// A merge from before the app was stopped that is not settled: git is at it still, or it could not be taken back yet.
+/// Until it is, nothing else is done in that repository.
+struct GitPending: Equatable, Sendable {
+    let shop: String, branch: String, target: String
+    /// The hook of the repository's that git is at.
+    var hook: String?
+    /// When git is stopped, if it is not done by then.
+    var until: Date?
+    /// Stops it now. Nil when git is no longer at it: then it can be looked at again.
+    var run: GitRun?
+    /// What the person can do about it in a terminal, once git is no longer at it.
+    var command: String?
+    var lock = false
+
+    static let reason = "A merge from before is not settled yet."
+    var words: String {
+        let what = "\(GitPath.shown(branch)) into \(GitPath.shown(target)) in \(GitPath.shown(shop))"
+        if let until {
+            return "git is still merging \(what), from before Shellstar was closed." + (hook.map { " The repository's \($0) hook is running." } ?? "")
+                + " If it is not done by \(until.formatted(date: .omitted, time: .shortened)), it is stopped and taken back."
+        }
+        return "The merge of \(what) is not taken back yet. " + (lock ? "git left its lock behind. This deletes it, when no git is at work:" : "git could not say how \(GitPath.shown(shop)) stands. This asks it:")
+    }
+
+    init(shop: String, branch: String, target: String, hook: String?, until: Date, run: GitRun) {
+        (self.shop, self.branch, self.target, self.hook, self.until, self.run) = (shop, branch, target, hook, until, run)
+    }
+    /// What is left to do after a merge was looked at. Nil when it is settled. `top`: the folder it went into.
+    init?(_ told: GitRecovery, top: String) {
+        guard told.lock != nil || told.unsure else { return nil }
+        (shop, branch, target, lock) = (told.shop, told.branch, told.target, told.lock != nil)
+        command = told.lock.map { "rm " + GitWork.quoted($0) } ?? "git -C \(GitWork.quoted(top)) status"
     }
 }
 
@@ -120,20 +155,24 @@ extension GitWork {
     /// Looks in a project's repository for a merge that the app was stopped in, and takes back what is left of it. Cheap
     /// where there is none: one folder's names. What a commit left behind is thrown away after a day.
     ///
-    /// `slack`: how long after git's own word that it ended something still counts as git's.
-    @concurrent func recover(_ folder: String, booted: Date = GitWork.started, slack: TimeInterval = 2) async -> [GitRecovery] {
+    /// `slack`: how long after git's own word that it ended something still counts as git's. A git that is at work still has
+    /// `given` seconds from its beginning, as it had from the app that began it, and at least `grace` from now. Then it is
+    /// stopped. `pending` hears of it while it is waited for, and of the hook it is at.
+    @concurrent func recover(_ folder: String, booted: Date = GitWork.started, slack: TimeInterval = 2, given: TimeInterval = 180, grace: TimeInterval = 20,
+                             pending: @Sendable (GitPending) async -> Void = { _ in }) async -> [GitRecovery] {
         guard let place = GitPlace.of(folder) else { return [] }
         var told: [GitRecovery] = []
         for data in Set([place.common, place.data]) {
             for name in (try? fm.contentsOfDirectory(atPath: data)) ?? [] where name.hasPrefix("shellstar-") && UUID(uuidString: String(name.dropFirst(10))) != nil {
                 let left = URL(fileURLWithPath: data).appendingPathComponent(name)
-                if let one = await recover(left, of: place, booted: booted, slack: slack) { told.append(one) }
+                if let one = await recover(left, of: place, booted: booted, slack: slack, given: given, grace: grace, pending: pending) { told.append(one) }
             }
         }
         return told
     }
 
-    private func recover(_ left: URL, of place: GitPlace, booted: Date, slack: TimeInterval) async -> GitRecovery? {
+    private func recover(_ left: URL, of place: GitPlace, booted: Date, slack: TimeInterval, given: TimeInterval, grace: TimeInterval,
+                         pending: @Sendable (GitPending) async -> Void) async -> GitRecovery? {
         func path(_ name: String) -> String { left.appendingPathComponent(name).path }
         let descriptor = open(path(GitRecord.name), O_RDWR | O_CLOEXEC)
         guard descriptor >= 0 else {
@@ -148,21 +187,38 @@ extension GitWork {
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { return nil }
         guard let data = fm.contents(atPath: path(GitRecord.name)), let record = try? PropertyListDecoder().decode(GitRecord.self, from: data) else { return nil }
         // git is a program of its own, and may be at work still, or about to begin: a shell can take its time. It is let
-        // come to its end.
-        let begun = Self.changed(path(GitRecord.name)) ?? .distantPast
-        func waits() -> Bool { working(path(GitRecord.process)) ?? (begun > booted && Date().timeIntervalSince(begun) < 300) }
-        while waits() {
+        // come to its end, but not for ever: a hook can hang.
+        let begun = Self.changed(path(GitRecord.name)) ?? .distantPast, asked = Date(), until = max(begun + given, asked + grace)
+        let run = GitRun(), shop = ((place.common as NSString).deletingLastPathComponent as NSString).lastPathComponent
+        run.follow(path("trace"))
+        var shown: GitPending?
+        while true {
+            let git = working(path(GitRecord.process))
+            guard git.map({ $0 != nil }) ?? (begun > booted && Date().timeIntervalSince(begun) < 300) else { break }
+            if let git = git ?? nil, run.stopped || Date() > until {
+                await Self.stop(git, with: [git])
+                // Nothing ends it, so nothing in this folder can be touched.
+                if working(path(GitRecord.process)) ?? nil != nil { return GitRecovery(shop: shop, branch: record.branch, target: record.target, unsure: true) }
+                continue
+            }
+            // One that is about to be done is not worth a word.
+            if Date().timeIntervalSince(asked) > 1 {
+                let now = GitPending(shop: shop, branch: record.branch, target: record.target, hook: await run.hook(), until: until, run: run)
+                if now != shown { await pending(now) }
+                shown = now
+            }
             guard (try? await Task.sleep(for: .milliseconds(200))) != nil else { return nil }
         }
         guard let first = try? await worktrees(place).first, let into = await self.place(first.path), !into.linked, into.common == place.common else { return nil }
         return await GitQueue.shared.alone(into) { await takeBack(record, left, into, begun: begun, booted: booted, slack: slack) }
     }
-    /// Whether the git with the number in this file is still there. A program that got the number later began later. Nil
+    /// The git with the number in this file, if it is still there. A program that got the number later began later. Nil
     /// while there is no number: the file is there for a moment before what is in it.
-    private func working(_ file: String) -> Bool? {
+    private func working(_ file: String) -> ProcessEntry?? {
         guard let text = try? String(contentsOfFile: file, encoding: .utf8), let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
-        guard let written = Self.changed(file), let entry = ProcessTree.entry(pid), !entry.zombie else { return false }
-        return Double(entry.started) / 1_000_000 <= written.timeIntervalSince1970 + 0.01
+        guard let written = Self.changed(file), let entry = ProcessTree.entry(pid), !entry.zombie,
+              Double(entry.started) / 1_000_000 <= written.timeIntervalSince1970 + 0.01 else { return .some(nil) }
+        return entry
     }
 
     private func takeBack(_ record: GitRecord, _ left: URL, _ into: GitPlace, begun: Date, booted: Date, slack: TimeInterval) async -> GitRecovery? {

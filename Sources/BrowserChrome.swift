@@ -245,7 +245,10 @@ struct BrowserAddressBox: View {
                 BrowserTurnMark(turn: turn, hub: hub, chat: chat)
             }
             if let site { site }
-            BrowserAddress(shown: BrowserPane.display(page.url), full: page.url?.absoluteString ?? "", focus: focus, chat: chat,
+            // One that did not open stays, to be corrected, while the pane says so.
+            let left = chat.flatMap { hub?.unreached($0) }
+            BrowserAddress(shown: left.map { typed in BrowserPane.address(typed).map(BrowserPane.display) ?? typed } ?? BrowserPane.display(page.url),
+                           full: left ?? page.url?.absoluteString ?? "", focus: focus, chat: chat,
                            editing: { editing = $0 }, submit: submit)
             // One place for both, kept while the address is edited, so that the address does not move when a page
             // starts or stops loading, nor when the person starts typing.

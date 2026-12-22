@@ -81,7 +81,7 @@ struct RunLaterSheet: View {
 
     var body: some View {
         // The hours on offer and the words "Today" and "Tomorrow" follow the clock while the sheet is open.
-        LaterRoom(height: room) { TimelineView(.everyMinute) { context in content(at ?? context.date) } }
+        SheetRoom(height: room) { TimelineView(.everyMinute) { context in content(at ?? context.date) } }
             .frame(width: Self.width)
             .task { later.look() }
             // It may have ended while the sheet was open: then that has been seen as well.
@@ -251,7 +251,8 @@ struct LaterRow: View {
     }
     private var notes: [LaterNote] {
         if let result = task.result {
-            return [result.sleeping(clock)].compactMap { $0 }.map { LaterNote(words: $0, tint: .secondary, symbol: "moon.zzz") }
+            return [result.because.map { LaterNote(words: $0, tint: .orange, symbol: "lock.open") },
+                    result.sleeping(clock).map { LaterNote(words: $0, tint: .secondary, symbol: "moon.zzz") }].compactMap { $0 }
         }
         guard task.waiting, let ready else { return [] }
         let needs = ready.words.map { words in
@@ -303,14 +304,16 @@ struct LaterRow: View {
     }
 }
 
-/// As tall as what is in it, and no taller than `height`: then what can scroll in it does.
-struct LaterRoom: Layout {
+/// A sheet as tall as what is in it, and no taller than `height`, its window's: then what can scroll in it gives way. What
+/// can't is never cut off, so that the buttons at its end stay in reach.
+struct SheetRoom: Layout {
     let height: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         subviews.reduce(CGSize.zero) { size, view in
             let whole = view.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
-            return CGSize(width: max(size.width, whole.width), height: max(size.height, min(whole.height, height)))
+            let least = whole.height > height ? view.sizeThatFits(ProposedViewSize(width: proposal.width, height: 0)).height : 0
+            return CGSize(width: max(size.width, whole.width), height: max(size.height, min(whole.height, height), least))
         }
     }
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {

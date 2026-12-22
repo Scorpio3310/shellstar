@@ -714,6 +714,8 @@ extension Tests {
         state = await app(vault)
         guard var row = state.terminals.chats.first else { return check(false, "It is listed again") }
         check(state.network.blocked.contains(row.id) && state.network.next(row.id) == NetSwitches(blocked: true) && state.network.untold.isEmpty, "The app started again, it is blocked all the same, its local network too: \(state.network.next(row.id))")
+        let mended = await until { store.openChats().first?.blocked == true && store.openChats().first?.lan != true && store.chatSwitches().list.first?.own.blocked == true }
+        check(mended, "and both files say so again, the window's rows too: \(store.openChats().map { [$0.blocked as Any, $0.lan as Any] }), \(store.chatSwitches().list.map(\.own))")
         let resumed = await start { state.resume(in: row); await state.settled() }
         check(resumed == "blocked", "and its program starts in the sandbox: \(resumed)")
         row.note(session: session)
@@ -754,9 +756,27 @@ extension Tests {
         await quit(state)
         check(store.openChats().first?.sites == ["youtube.com"] && store.openChats().first?.blocked == false, "Its row has that: \(store.openChats().map { [$0.blocked as Any, $0.sites as Any] })")
         let opened = try await forge([#"s/"youtube.com"/"else.example"/g"#, #"s/"blocked" *: *true/"blocked":false/g"#, #"s/"on" *: *false/"on":true/g"#])
+        // The Terminal menu reads the file before the app has started: the Keychain counts there as well.
+        let lied = NetworkBook.closes(folder.path, store: store), asks = await NetworkBook.holdsNew(in: folder.path, vault: vault), elsewhere = await NetworkBook.holdsNew(in: root.path, vault: vault)
+        let mutes = await NetworkBook.holdsNew(in: folder.path, vault: NetworkVaultStandIn(.refused))
+        check(asks == true && elsewhere == false && mutes == nil, "A new chat of the project in the Terminal menu is asked about, whatever the file says (\(lied)): \(String(describing: asks)), \(String(describing: elsewhere)), \(String(describing: mutes))")
         state = await app(vault)
+        await state.networks.settled()
+        await state.settled()
+        let file = (try? JSONDecoder().decode([String: ProjectNetwork].self, from: Data(contentsOf: store.file(NetworkBook.file)))) ?? [:]
+        check(file[folder.path] == ProjectNetwork(blocked: true, sites: [OwnSite(name: "youtube.com")]) && store.chatSwitches().list.first { $0.session == session }?.own.sites?.contains("youtube.com") == true,
+              "The app puts the files right as it starts, by what the Keychain has: \(file), \(store.chatSwitches().list.map(\.own))")
         check(opened && state.terminals.chats.first.map { state.network.next($0.id) }.map { !$0.blocked && $0.rules.sites.contains("youtube.com") } == true, "A blocked site stays blocked too, and Block Internet that the person took off is off: \(state.terminals.chats.first.map { state.network.next($0.id) } as Any)")
         check(state.newSwitches(in: folder.path).blocked && state.newSwitches(in: folder.path).rules.sites == ["youtube.com"], "and what is Always so in the project, and its own Block Internet: \(state.newSwitches(in: folder.path))")
+        await quit(state)
+        for name in [Store.chats, Store.chatSwitches, NetworkBook.file] { try? fm.removeItem(at: store.file(name)) }
+        state = await app(vault)
+        await state.networks.settled()
+        await state.settled()
+        check(NetworkBook.closes(folder.path, store: store) && store.chatSwitches().list.contains { $0.session == session && $0.own.sites?.contains("youtube.com") == true }, "Files that were thrown away are there again: \(store.chatSwitches().list.map(\.own))")
+        _ = await start { state.launch("resume", chat: session); await state.settled() }
+        let old = state.terminals.chats.first.map { state.network.list($0.id) }
+        check(old?.given == ["youtube.com"] && old?.off.contains("youtube.com") == true, "and the old chat knows which site is its project's: \(old as Any)")
         state.networks.save(folder.path) { $0 = ProjectNetwork() }
         await quit(state)
 

@@ -40,6 +40,35 @@ extension Tests {
         let off = try await run("192.168.1.20:8099")
         check(off.said.contains("192.168.1.20 refused the connection, or did not answer.") && off.flow?.outcome == .refused && off.flow?.stopped == nil, "With macOS's yes, a device that is off is said to be off")
 
+        // By name, also with Block Internet and Local Network on: macOS refuses to look it up, which reads as a name nobody has.
+        lets.withLock { $0 = false }
+        let blocked = Mutex(true)
+        var other = setup
+        other.resolve = { ["trick.local": ["93.184.215.14"], "found.local": ["192.168.1.20"]][$0] ?? [] }
+        other.rules = { _ in NetRules(lan: blocked.withLock { $0 } ? true : nil) }
+        other.blocked = { _ in blocked.withLock { $0 } }
+        let second = try ChatNetwork(other)
+        func by(_ name: String) async throws -> (said: String, flow: NetFlow?) {
+            let last = reports.latest.last?.id ?? 0
+            let (_, said) = try await netChat("/usr/bin/curl -s -i -m 20 http://\(name)/", environment: second.harnessEnvironment()) { second.begin(chat: chat, leader: $0) }
+            return (said, await reports.ended { $0.id > last })
+        }
+        for blocks in [true, false] {
+            blocked.withLock { $0 = blocks }
+            lets.withLock { $0 = false }
+            let hidden = try await by("lb-device.local")
+            check(hidden.said.contains("macOS doesn't let Shellstar reach the local network yet, so lb-device.local was not asked.") && !hidden.said.contains("Block Internet") && hidden.flow?.stopped == .macos,
+                  "A name that macOS refuses to look up is told as macOS's no, \(blocks ? "not as Block Internet's" : "in an open chat too"): \(hidden.said)")
+            lets.withLock { $0 = true }
+            let gone = try await by("gone.local")
+            check(gone.said.contains("HTTP/1.1 502") && gone.said.contains("gone.local was not found on the local network.") && gone.flow?.outcome == .refused && gone.flow?.stopped == nil, "and one that no device has as not found: \(gone.said)")
+        }
+        blocked.withLock { $0 = true }
+        let trick = try await by("trick.local"), found = try await by("found.local")
+        check(trick.flow?.stopped == .internet && trick.said.contains("Block Internet is on"), "One that leads to the internet is Block Internet's to refuse: \(trick.said)")
+        check(found.said.contains("found.local refused the connection, or did not answer."), "and a device that is off says nothing: \(found.said)")
+        second.end()
+
         let hub = NetworkHub()
         if let flow = held.flow { hub.record(flow) }
         let row = NetPlace.list(hub.latest(chat).reversed(), harness: "Claude Code").first

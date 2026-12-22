@@ -422,6 +422,8 @@ private enum Keys {
     /// The navigation was cancelled. Another one that starts next is followed in its place.
     var superseded = false
     var failure: BrowserError?
+    /// Where the load that failed on the way went.
+    var unreached: URL?
     /// Why a main-frame navigation was refused while this one waited.
     var refusal: String?
     var download: String?
@@ -524,12 +526,15 @@ private struct Unchecked: @unchecked Sendable {
     var persons: (() -> Bool)?
     /// Whether the page that is about to load is waited for as the person's own is.
     var patient: (() -> Bool)?
-    /// A page that a link or a script of the page's was to open did not come. What `open` and the like load says so itself.
-    var failed: ((URL, String) -> Void)?
+    /// A page did not come, and why. `asked`: by `open` or the like, which throws it as well; else a link or a script of the
+    /// page's was to open it.
+    var failed: ((_ url: URL, _ why: String, _ asked: Bool) -> Void)?
     /// Block Internet kept a load of the page's back.
     var keptOut: ((URL) -> Void)?
     /// A page is there, in place of the one before.
     var landed: ((URL) -> Void)?
+    /// Whether macOS is what keeps the app from a device (`LocalNetworkAsk`).
+    var held: ((URL) async -> Bool)?
     /// The tab a page opened this one from. Such a tab may close itself.
     private(set) var openedByPage = false
     /// The history and scroll position, kept by `close` for Reopen Closed Tab.
@@ -1600,6 +1605,7 @@ private struct Unchecked: @unchecked Sendable {
         leaves = nil
         keptOut = nil
         landed = nil
+        held = nil
         persons = nil
         patient = nil
         failed = nil
@@ -1727,7 +1733,12 @@ private struct Unchecked: @unchecked Sendable {
             if deciding > 0 { deadline += now - last }
             last = now
             if watch.finished { break }
-            if let failure = watch.failure { throw failure }
+            if let failure = watch.failure {
+                guard let url = watch.unreached else { throw failure }
+                let told = await why(url, Self.words(of: failure))
+                failed?(url, told, true)
+                throw BrowserError.navigation(told)
+            }
             // Nothing in progress any more: a refusal before the load began, or a move within the same document.
             let idle = current == nil && deciding == 0 && now - watch.begun > .milliseconds(100)
             if idle, let words = watch.download ?? watch.refusal { throw BrowserError.navigation(words) }
@@ -1737,13 +1748,22 @@ private struct Unchecked: @unchecked Sendable {
             }
             if now >= deadline {
                 if watch.committed { break }
+                let words = "The page did not open within \(BrowserHub.span(limit)).", there = webView.url
                 webView.stopLoading()
-                throw BrowserError.timeout("The page did not open within \(BrowserHub.span(limit)).")
+                if let there { failed?(there, words, true) }
+                throw BrowserError.timeout(words)
             }
             await change(within: .milliseconds(20))
         }
         let left = min(deadline - clock.now, timeout, Self.afterLoad)
         if left > .zero { await settle(timeout: left) }
+    }
+
+    /// Why a page did not come. Of a device that macOS keeps the app from, WebKit says only that it is not there, or that nobody
+    /// has its name.
+    private func why(_ url: URL, _ words: String) async -> String {
+        guard BrowserWall.device(url), await held?(url) == true else { return words }
+        return LocalNetworkAsk.words
     }
 
     private func until(_ limit: Duration, _ done: () -> Bool) async {
@@ -1895,7 +1915,24 @@ private struct Unchecked: @unchecked Sendable {
             }
         }
         let error = error as NSError
+        // macOS's own words for a name that nobody has are "DNS lookup error." and longer ones that say as little.
+        if error.domain == NSURLErrorDomain, [NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed].contains(error.code) {
+            return (error.userInfo[NSURLErrorFailingURLErrorKey] as? URL).map(BrowserWall.device) == true ? "No device on your network has that name." : "That name was not found."
+        }
+        // macOS lets an app open a site by its name only over a secure connection, unless the app says otherwise. This one does not.
+        if error.domain == NSURLErrorDomain, error.code == NSURLErrorAppTransportSecurityRequiresSecureConnection {
+            let url = error.userInfo[NSURLErrorFailingURLErrorKey] as? URL, near = url?.host(percentEncoded: false).map(BrowserHub.nearby) == true
+            return (near ? "It opens" : "Sites on the internet open") + " only over a secure connection here." + (url.flatMap(secured).map { " Try \($0) instead." } ?? "")
+        }
         return error.userInfo["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription
+    }
+    /// The same address over a secure connection, to be typed: without a name and a password in it, and only the site where the
+    /// whole would be long. Nil with a port of its own, at which a server speaks one of the two.
+    static func secured(_ url: URL) -> String? {
+        guard url.scheme?.lowercased() == "http", url.port == nil || url.port == 80, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.host?.isEmpty == false else { return nil }
+        (parts.scheme, parts.port, parts.user, parts.password) = ("https", nil, nil, nil)
+        if (parts.string?.count ?? 0) > 80 { (parts.path, parts.query, parts.fragment) = ("/", nil, nil) }
+        return parts.string
     }
     private static func cancelled(_ error: Error) -> Bool {
         let error = error as NSError
@@ -2112,12 +2149,24 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
                 watch.started = current != nil
             } else {
                 watch.failure = .navigation(Self.words(of: error))
+                watch.unreached = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL
             }
         }
         let failing = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL
-        if !followed, !Self.cancelled(error), (error as NSError).domain != "WebKitErrorDomain" {
-            record("error", "Could not open \(Self.short(failing)): \(Self.words(of: error))")
-            if let failing { failed?(failing, Self.words(of: error)) }
+        // One that was asked for says it itself, once it is known what kept it (`follow`).
+        if !followed, !calledOff {
+            let words = Self.words(of: error)
+            func say(_ why: String) {
+                record("error", "Could not open \(Self.short(failing)): \(why)")
+                if let failing { failed?(failing, why, false) }
+            }
+            // A device is asked about first; of any other the words are known.
+            if let failing, BrowserWall.device(failing) {
+                Task { [weak self] in
+                    guard let told = await self?.why(failing, words), self?.closed == false else { return }
+                    say(told)
+                }
+            } else { say(words) }
         }
         activity()
         refresh()

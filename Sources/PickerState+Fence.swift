@@ -110,9 +110,8 @@ extension PickerState {
     /// The same, looked at now: before each answer that Don't Ask in This Folder gives by itself. What was so at the start of
     /// the chat, or two seconds ago, is not enough: a program from before does outside what a kept command tells it to.
     func holds(_ chat: OpenChat) -> Bool {
-        guard chat.fence?.proves() == true else { return false }
-        let found = NetStray.look([chat.id], fenced: { NetworkBlock.sandboxed($0) })
-        let strays = known(found, network.unkept)[chat.id] ?? []
+        guard let found = chat.fence?.outside(chat.id) else { return false }
+        let strays = known([chat.id: found], network.unkept)[chat.id] ?? []
         if network.unkept[chat.id] != strays { network.unkept[chat.id] = strays }
         return strays.isEmpty
     }

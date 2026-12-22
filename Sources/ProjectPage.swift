@@ -95,6 +95,9 @@ struct ProjectPage: View {
 
     @ViewBuilder private var opening: some View {
         let field = ProjectField(loose: loose, terminal: state.opensInTerminal, choosing: Binding { state.drafts.choosing } set: { state.drafts.choosing = $0 }) { if let draft = state.draft { state.begin(draft) } }
+        if let merge = state.git.pending(in: project.path) {
+            GitPendingCard(merge: merge) { state.git.lookAgain(project.path) }.padding(.bottom, 18)
+        }
         VStack(alignment: .leading, spacing: 12) {
             ChatOpening.QuestionText(words: ChatOpening.question(state.harness.name, folder: project.path))
             if !state.takesWords || state.draft == nil {

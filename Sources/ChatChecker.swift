@@ -279,13 +279,13 @@ final class ChatChecker {
     /// turn's own end says it.
     func call(_ end: CheckLoop.End) -> ChatCall? {
         guard let newest, let run = runs[newest] else { return nil }
-        if let banner = Self.banner(end, check: run.check, sent: loop.sent, tests: !run.tests.isEmpty, blocked: run.blocked) { return ChatCall(headline: banner.title, stopped: banner.warning) }
+        if let banner = Self.banner(end, check: run.check, sent: loop.sent, tests: !run.tests.isEmpty, blocked: run.blocked) { return ChatCall(headline: banner.title, stopped: banner.warning, command: banner.title.hasPrefix(run.check.name + " ")) }
         // The person ended it, and is there.
         if [.stopped, .message].contains(end) { return nil }
         // The line says it, to one who looks at the chat. "Is done" would tell another that all is well.
         switch run.state {
-        case .failed: return ChatCall(headline: "\(run.check.name) failed", stopped: true)
-        case .late, .missing, .unstarted: return ChatCall(headline: "\(run.check.name) gave no answer", stopped: true)
+        case .failed: return ChatCall(headline: "\(run.check.name) failed", stopped: true, command: true)
+        case .late, .missing, .unstarted: return ChatCall(headline: "\(run.check.name) gave no answer", stopped: true, command: true)
         case .running, .passed, .stopped: return nil
         }
     }

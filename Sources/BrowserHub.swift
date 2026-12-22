@@ -111,6 +111,9 @@ struct BrowserDoing: Sendable, Equatable {
     var near: Set<UUID> = [] {
         didSet { for chat in near.symmetricDifference(oldValue) where offline.contains(chat) { nearChanged(chat) } }
     }
+    /// Whether macOS keeps the app from a device on the local network, asked where one did not open. The app sets
+    /// `LocalNetworkAsk.holds`; a check never makes macOS ask the person.
+    @ObservationIgnored var held: @Sendable (String, Int) -> Bool = { _, _ in false }
     /// The sites blocked for each chat while the rest is open. Set by the window, as `offline` is.
     var shut: [UUID: Set<String>] = [:] {
         didSet {
@@ -2362,7 +2365,7 @@ struct BrowserDoing: Sendable, Equatable {
     private static func opening(_ error: Error, _ url: URL, seconds: Double, _ say: Speech, sight: String? = nil) -> Error {
         switch error as? BrowserError {
         // Not the server's doing.
-        case .navigation(let words)? where words.contains("only the person can"):
+        case .navigation(let words)? where words.contains("only the person can") || words.contains("over a secure connection here") || words == LocalNetworkAsk.words:
             return Stop(.failed, "Could not open \(display(url))\(aside(words)).")
         case .navigation(let words)?:
             return Stop(.failed, "Could not open \(display(url))\(aside(words)). If it is the project's dev server, check that it runs (start it in the terminal) and that the port is right.")

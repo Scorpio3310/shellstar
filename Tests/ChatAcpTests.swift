@@ -396,7 +396,7 @@ extension Tests {
         try acpStandInFolder()
         try acpSignals()
         try acpOpenCodeAsks()
-        try acpOpenCodePackage()
+        try await acpOpenCodePackage()
         try await acpOpenCodePrograms()
         try await acpQwenTool()
         try await acpOpenCodeCut()
@@ -1299,7 +1299,7 @@ enum OpenCodeReader {
 extension Tests {
     /// npm's check of the versions is off for a chat of OpenCode 1's while its plugin library is still to be installed in any
     /// of its folders, and at no other time: not once it is there, not for OpenCode 2, and never over the person's own word.
-    static func acpOpenCodePackage() throws {
+    static func acpOpenCodePackage() async throws {
         let temp = fm.temporaryDirectory.appendingPathComponent("Shellstar-checks-ocpackage-\(UUID().uuidString)", isDirectory: true)
         defer { try? fm.removeItem(at: temp) }
         let home = temp.appendingPathComponent("home"), project = home.appendingPathComponent("code/shop"), inner = project.appendingPathComponent("web")
@@ -1339,6 +1339,75 @@ extension Tests {
             try ChatLaunch.make(mode: .new, path: inner.path, model: "m", tool: tool, setup: setup).environment.contains("npm_config_audit=false")
         }
         check(try launched("opencode") && !launched("qwen"), "acp: a chat of OpenCode's starts with it, in either view, and no other harness's does")
+
+        // Nothing answers, as on a train: OpenCode 1 with a plugin would wait minutes for its library.
+        let hooks = HookWiring.Setup(helper: "/usr/bin/true", socket: temp.appendingPathComponent("h.sock").path, files: temp.appendingPathComponent("hooks").path)
+        let hooked = ChatSetup(script: { "/usr/bin/true" }, environment: ["HOME": home.path], browser: { nil }, hooks: { hooks }, steps: { false },
+                               network: { nil }, instructions: { _, _, _ in [:] })
+        func plugged(terminal: Bool) throws -> Bool {
+            try ChatLaunch.make(mode: .new, path: inner.path, model: "m", tool: "opencode", terminal: terminal, setup: hooked).environment
+                .contains { $0.hasPrefix(BrowserWiring.opencodeVariable + "=") && $0.contains("hooks/opencode") }
+        }
+        let asked = Mutex(0)
+        func look(_ answer: Bool, version: String? = "1.19.6", _ more: [String: String] = [:]) async {
+            await OpenCodePackage.look(folder: inner.path, base: base.merging(more) { $1 }, version: version) { asked.withLock { $0 += 1 }; return answer }
+        }
+        defer { OpenCodePackage.stranded.withLock { $0 = false } }
+        await look(false)
+        check(asked.withLock { $0 } == 0, "acp: npm's registry is not looked for once the library is there")
+        try fm.removeItem(at: own)
+        await look(true)
+        let usual = try (plugged(terminal: true), plugged(terminal: false))
+        await look(false)
+        let away = try (plugged(terminal: true), plugged(terminal: false))
+        check(usual == (true, false) && away == (false, false) && asked.withLock { $0 } == 2,
+              "acp: the Chat view gives OpenCode no plugin, and a terminal none where npm's registry can't be reached and the library is missing: \(usual) \(away)")
+        try install(own)
+        check(try plugged(terminal: true), "acp: and the plugin is back once the library is there")
+        try fm.removeItem(at: own)
+        await look(false, version: "2.6.6")
+        await look(false, ["HTTPS_PROXY": "http://proxy.example:3128"])
+        check(try asked.withLock { $0 } == 2 && plugged(terminal: true), "acp: OpenCode 2 waits for nothing, and behind a proxy the app can't tell: it looks for neither")
+        let began = ContinuousClock.now
+        let slow = await OpenCodePackage.answers("slow.example", patience: .milliseconds(100)) { _ in _ = await Task { try? await Task.sleep(for: .seconds(3)) }.value; return true }
+        let took = ContinuousClock.now - began
+        let quick = await OpenCodePackage.answers("there.example", patience: .seconds(20)) { $0 == "there.example" }
+        let refused = await OpenCodePackage.answers("nowhere.example", patience: .seconds(20)) { _ in false }
+        check(!slow && took < .seconds(2.5) && quick && !refused, "acp: a registry that answers late counts as out of reach, and the chat's start doesn't wait for it: \(took)")
+
+        // With plugins of the person's own it waits all the same: the chat says for what, and waits longer than for a version it doesn't know.
+        let words = AcpHarness.fetching("opencode", folder: inner.path, base: base, version: "1.19.6")
+        check(words?.contains("npm") == true && AcpHarness.fetching("opencode", folder: inner.path, base: base, version: "2.6.6") == nil
+              && AcpHarness.fetching("qwen", folder: inner.path, base: base, version: "1.19.6") == nil, "acp: OpenCode 1 fetches its library as long as it's missing, OpenCode 2 nothing")
+        let late = Mutex<[MadeProgram]>([])
+        func slowly(_ first: Duration?) async -> (error: ChatEngineError?, loss: ChatUnread.Loss?, notices: [String?]) {
+            let program = MadeProgram { program, line in
+                guard let said = AcpJSON.parse(line) else { return }
+                let answer = switch said["method"]?.string {
+                case "initialize"?: #"{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}"#
+                case "session/new"?: "{\"sessionId\":\"ses_1\",\(AcpScript.asking("opencode"))}"
+                default: "{}"
+                }
+                Task { try? await Task.sleep(for: .milliseconds(said["method"]?.string == "initialize" ? 600 : 0)); program.reply(said, answer) }
+            }
+            late.withLock { $0.append(program) }
+            let engine = AcpEngine(harness: "opencode", patience: .milliseconds(200), first: { _ in first }) { _, _ in program.agent }
+            let controller = ChatSessionController(harness: "opencode", folder: "/p", model: "demo-model", permission: .ask) { _ in engine }
+            controller.fetching = { words }
+            controller.fetchLull = .milliseconds(100)
+            let sent = Task { () -> ChatEngineError? in
+                do { _ = try await controller.ready(); return nil } catch { return error as? ChatEngineError ?? .refused("\(error)") }
+            }
+            for _ in 0 ..< 500 where controller.notice != words && controller.unfollowed == nil { try? await Task.sleep(for: .milliseconds(10)) }
+            let during = controller.notice
+            let error = await sent.value
+            let after = controller.notice
+            await engine.stop()
+            return (error, controller.unfollowed?.loss, [during, after])
+        }
+        let known = await slowly(.seconds(20)), unknown = await slowly(nil)
+        check(known.error == nil && known.loss == nil && known.notices == [words, nil], "acp: a start that waits for OpenCode's library says so, goes on by itself, and the line goes: \(known)")
+        check(unknown.error != nil && unknown.loss == .silent && unknown.notices.last == .some(nil), "acp: an agent that answers nothing for no known reason is still one the Chat view can't follow: \(unknown)")
     }
 
     /// OpenCode's agents ask before they edit or run a command in the Chat view, whichever version runs and whatever its tools

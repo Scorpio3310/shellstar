@@ -181,6 +181,7 @@ extension OpenChat {
         controller.checker = controller.checking()
         controller.keptTo = { [weak self] in self.flatMap { $0.chatMode.keptTo?($0) } }
         controller.naming = { [weak self] ref in self.flatMap { $0.chatMode.naming?($0, ref) } }
+        controller.fetching = { [tool, folder] in AcpHarness.fetching(tool, folder: folder) }
         controller.startRefusal = { [weak self] in
             guard let self, let ask = self.chatMode.startRefusal else { return nil }
             return await ask(self)

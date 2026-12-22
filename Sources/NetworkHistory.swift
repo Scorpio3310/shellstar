@@ -36,7 +36,18 @@ final class NetworkHistory: @unchecked Sendable {
     private var database: OpaquePointer?
     /// Connections waiting to be written, by the chat's run and id.
     private var pending: [FlowKey: NetFlow] = [:]
-    private var scheduled = false
+    /// When they are.
+    private var due: DispatchTime?
+    /// The open ones as they were last written.
+    private var written: [FlowKey: NetFlow] = [:]
+    /// How many seconds news waits, for more to be written with it. While a model answers, its connection's bytes change every
+    /// second, and each write is a transaction that waits for the disk: bytes alone wait longer. The checks make both small.
+    private let soon: Double, later: Double
+    #if TESTING
+    /// How often something was written.
+    private var transactions = 0
+    var writes: Int { queue.sync { transactions } }
+    #endif
     /// Each run's connections on disk, and those past the cap that wait to end before they are counted.
     private var counts: [UUID: Int] = [:]
     private var overflow: [UUID: [Int64: NetFlow]] = [:]
@@ -74,7 +85,8 @@ final class NetworkHistory: @unchecked Sendable {
     }
 
     /// Opens the history, making the file and its folder when there are none. Nil when it cannot be opened.
-    init?(file: URL = NetworkHistory.standardFile, perChat: Int = 5_000, most: Int64 = 50 << 20) {
+    init?(file: URL = NetworkHistory.standardFile, perChat: Int = 5_000, most: Int64 = 50 << 20, soon: Double = 2, later: Double = 15) {
+        (self.soon, self.later) = (soon, later)
         self.file = file
         self.perChat = perChat
         self.most = most
@@ -125,14 +137,25 @@ final class NetworkHistory: @unchecked Sendable {
             counts[chat.key] = nil
         }
     }
-    /// A connection, new or with news: written within a few seconds, with the others that came meanwhile.
+    /// A connection, new or with news: written within a few seconds, with the others that came meanwhile; one that has only
+    /// carried more, a little later.
     func keep(_ flow: NetFlow) {
         queue.async { [self] in
-            pending[FlowKey(run: Self.key(flow), id: flow.id)] = flow
-            guard !scheduled else { return }
-            scheduled = true
-            queue.asyncAfter(deadline: .now() + 2) { [self] in write() }
+            let key = FlowKey(run: Self.key(flow), id: flow.id), before = pending[key] ?? written[key]
+            pending[key] = flow
+            let time = DispatchTime.now() + (before.map { Self.onlyCarried($0, flow) } == true ? later : soon)
+            if let due, due <= time { return }
+            due = time
+            // A time that was put forward finds nothing due when it comes.
+            queue.asyncAfter(deadline: time) { [self] in
+                if let due, due <= .now() { write() }
+            }
         }
+    }
+    /// Whether nothing that is kept has changed but the bytes.
+    private static func onlyCarried(_ old: NetFlow, _ new: NetFlow) -> Bool {
+        old.ended == new.ended && old.outcome == new.outcome && old.cause == new.cause && old.host == new.host && old.address == new.address
+            && old.port == new.port && old.seenBy == new.seenBy && old.chain == new.chain && old.started == new.started
     }
     /// A run has ended, by its `Chat.key`: what waits is written, and its day totals are added up. The chat may be running
     /// again by then, as another run.
@@ -142,6 +165,7 @@ final class NetworkHistory: @unchecked Sendable {
             for (_, flow) in overflow[run] ?? [:] { count(flow) }
             overflow[run] = nil
             counts[run] = nil
+            written = written.filter { $0.key.run != run }
             _ = execute("UPDATE chats SET ended = ?2 WHERE id = ?1 AND ended IS NULL", [.text(run.uuidString), .real(time.timeIntervalSince1970)])
             // What was still open when the chat ended is closed with it.
             _ = execute("UPDATE flows SET ended = ?2, outcome = 'closed' WHERE chat = ?1 AND ended IS NULL",
@@ -153,12 +177,18 @@ final class NetworkHistory: @unchecked Sendable {
     func settle() { queue.sync { write() } }
 
     private func write() {
-        scheduled = false
+        due = nil
         guard !pending.isEmpty else { return }
+        #if TESTING
+        transactions += 1
+        #endif
         let flows = pending.values.sorted { $0.id < $1.id }
         pending = [:]
         _ = run("BEGIN")
-        for flow in flows { store(flow) }
+        for flow in flows {
+            store(flow)
+            written[FlowKey(run: Self.key(flow), id: flow.id)] = flow.ended == nil ? flow : nil
+        }
         _ = run("COMMIT")
     }
     private func store(_ flow: NetFlow) {
@@ -294,6 +324,7 @@ final class NetworkHistory: @unchecked Sendable {
     func clear() {
         queue.sync {
             pending = [:]
+            written = [:]
             overflow = [:]
             counts = [:]
             _ = run("DELETE FROM flows; DELETE FROM more; DELETE FROM daily; DELETE FROM chats")

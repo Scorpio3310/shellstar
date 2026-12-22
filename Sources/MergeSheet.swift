@@ -23,6 +23,7 @@ import AppKit
 
     let chat: GitChat
     let work: GitWork
+    let going = GitGoing()
     private(set) var phase = Phase.trying
     private(set) var problem: Problem?
     private(set) var copied = false
@@ -77,7 +78,9 @@ import AppKit
         phase = .merging(tried)
         problem = nil
         copied = false
-        switch await work.merge(tried, working: working) {
+        let end = await work.merge(tried, going: going.begin(), working: working)
+        going.end()
+        switch end {
         case .done(let before):
             phase = .done(tried, before: before)
             chat.note(.merged(tried.target))
@@ -125,6 +128,8 @@ import AppKit
 
 struct MergeSheet: View {
     @Bindable var model: MergeModel
+    /// How tall it may be: as the window it hangs in.
+    var room = CGFloat.infinity
     var commit: () -> Void = {}
     var remove: () -> Void = {}
     /// The project's check in the folder that was merged into, once it was asked for.
@@ -132,6 +137,11 @@ struct MergeSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        SheetRoom(height: room) { content }
+            // A merge that has begun is seen to its end.
+            .interactiveDismissDisabled(model.busy)
+    }
+    private var content: some View {
         GitSheetFrame(title: model.title, project: model.chat.project) {
             if let says = model.says { Text(says).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             GitBox { row }
@@ -145,30 +155,20 @@ struct MergeSheet: View {
                     Button("Send to Chat") { if model.handHook() { dismiss() } }.buttonStyle(.borderedProminent)
                 }
             case .words(let words): GitBox { GitStateRow(tone: .warning, text: words) }
-            case .half(let command?):
-                GitBox {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(command).font(.system(.callout, design: .monospaced)).lineLimit(6).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                        Button("Copy") { GitDesk.copy([command]) }.controlSize(.small)
-                    }
-                    .padding(.horizontal, 10).padding(.vertical, 8)
-                }
+            case .half(let command?): GitBox { GitCommandRow(command: command) }
             case .half(nil), nil: EmptyView()
             }
         } foot: {
+            if model.busy { GitGoingLine(going: model.going, doing: "Merging…") }
             Spacer()
-            if model.busy { ProgressView().controlSize(.small) }
             if finished {
                 Button("Done") { dismiss() }.closesSheet { dismiss() }
             } else {
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(model.busy)
+                if model.busy { GitStopButton(going: model.going) } else { Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction) }
                 Button("Merge") { Task { await model.merge() } }
                     .modifier(GitMainButton(on: !hooked)).disabled(!model.ready)
             }
         }
-        // A merge that has begun is seen to its end.
-        .interactiveDismissDisabled(model.busy)
     }
     private var hooked: Bool { if case .hook = model.problem { true } else { false } }
     private var finished: Bool { if case .done = model.phase { true } else { false } }

@@ -101,6 +101,16 @@ enum AcpHarness {
             words: "OpenCode \(version) started, and got no answer from the server it works through on this Mac.",
             advice: "That happens when this Mac has more than one OpenCode and another version answered before the start. “which -a opencode” in Terminal lists them.")
     }
+    /// Why a harness's start may take minutes, in words, and nil where nothing holds it up: OpenCode 1 with plugins or tools of
+    /// the person's own waits for its library (see `OpenCodePackage`), before its first answer and again before the
+    /// conversation. It goes on by itself then, and so does the chat: it is no version that the Chat view can't follow.
+    static func fetching(_ harness: String, folder: String, base: [String: String] = env, version: String? = OpenCodePackage.version) -> String? {
+        guard harness == "opencode", OpenCodePackage.fetches(folder: folder, base: base, version: version) else { return nil }
+        return "OpenCode is still fetching its plugin library from npm, for the plugins or tools of your own. Without internet it gives up after some minutes, and the chat goes on by itself."
+    }
+    /// How long such a start may take, and how long before the chat says why.
+    static let fetchPatience = Duration.seconds(900), fetchLull = Duration.seconds(8)
+
     /// What a chat says once of an agent that doesn't say which model it runs.
     static func modelUnsaid(_ harness: String) -> String {
         "\(Harness.named(harness).name) doesn’t say which model it runs, so Shellstar can’t confirm that it is the one this chat shows."

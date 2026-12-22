@@ -391,7 +391,7 @@ extension Tests {
             last.stop()
             next.start()
             let one = try run("/bin/sleep", ["20"])
-            if await !wait({ next.saw(one.processIdentifier) }) { missed += 1 }
+            if await !wait(.seconds(20), { next.saw(one.processIdentifier) }) { missed += 1 }
             next.stop()
             one.terminate()
             one.waitUntilExit()

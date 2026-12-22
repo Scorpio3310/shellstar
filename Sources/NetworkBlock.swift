@@ -306,6 +306,18 @@ extension NetworkHub {
         if older.contains(chat) { switches.blocked = true }
         return switches
     }
+    #if TESTING
+    /// In the app whatever starts a chat has told the hub of it. A check that adds one by hand and forgets to (`set`) has a
+    /// chat that starts blocked, and waits for the sandbox to be tried out first, which takes seconds on a busy Mac: that
+    /// check fell now and then, and stops here every time instead.
+    func mustKnow(_ chat: OpenChat) {
+        guard !told.contains(chat.id) else { return }
+        // Not a crash, which would leave a report on the Mac the checks run on.
+        fflush(stdout)
+        fputs("FAILED: a check started a chat that the network was never told of: \(chat.harness.name) in \(chat.name)\n", stderr)
+        exit(1)
+    }
+    #endif
     /// The same, for a chat whose programs are about to start with them.
     func starting(_ chat: UUID) -> NetSwitches {
         let switches = next(chat)

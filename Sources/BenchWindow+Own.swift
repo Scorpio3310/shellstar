@@ -45,6 +45,8 @@ extension BenchWindowModel {
     func delete(_ question: OwnQuestion) {
         guard let own, !ownLocked else { return }
         do { try own.delete(question.id) } catch { notice = error.localizedDescription }
+        // What its runs changed is its code too.
+        if !own.list().tasks.contains(where: { $0.task.id == question.id }) { archive.forget(task: question.id) }
         readOwn()
     }
 

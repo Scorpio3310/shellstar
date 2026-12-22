@@ -1301,7 +1301,8 @@ struct ChatChangesCard: View {
                                                                actions: conversation.checkActions(turn, state)))
                          }
                      })
-            .task(id: open) {
+            // Also for one that stayed when an open card's turn was undone.
+            .task(id: open ? changes.rows.compactMap(\.kept) : []) {
                 for path in open ? changes.rows.compactMap(\.kept) : [] where read[path] == nil { read[path] = await undo.difference(path, in: turn) }
             }
             .sheet(isPresented: $reviewing, onDismiss: { state.git.dismissed() }) {

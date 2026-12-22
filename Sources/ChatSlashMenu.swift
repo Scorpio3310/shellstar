@@ -64,6 +64,8 @@ struct ChatSlashMenu: Equatable {
             return (Row(command: command, matched: match.matched, alias: match.alias), match.score, index)
         }
         let sorted = found.sorted { a, b in
+            // The one whose name is typed in full, before longer names that begin so.
+            if (a.1 < 0) != (b.1 < 0) { return a.1 < 0 }
             let lastA = a.0.command.kind == .terminal, lastB = b.0.command.kind == .terminal
             if lastA != lastB { return lastB }
             if a.1 != b.1 { return a.1 < b.1 }
@@ -73,10 +75,12 @@ struct ChatSlashMenu: Equatable {
         sections = sorted.isEmpty ? [] : [Section(title: "Matches", note: "\(sorted.count) of \(commands.count)", rows: sorted.map(\.0))]
     }
 
-    /// How well a command matches a word, lower being better, and what of its name matched: the start of its name,
+    /// How well a command matches a word, lower being better, and what of its name matched: the whole of it, the start of its name,
     /// the start of an alias, a part of its name, a part of an alias, and last its name's letters in order.
     static func match(_ command: ChatCommand, _ word: String) -> (score: Int, matched: [Int], alias: String?)? {
         let name = command.name.lowercased()
+        if name == word { return (-2, Array(0..<word.count), nil) }
+        if let alias = command.aliases.first(where: { $0.lowercased() == word }) { return (-1, [], alias) }
         if name.hasPrefix(word) { return (0, Array(0..<word.count), nil) }
         if let alias = command.aliases.first(where: { $0.lowercased().hasPrefix(word) }) { return (1, [], alias) }
         if let range = name.range(of: word) {
@@ -194,7 +198,7 @@ struct ChatSlashMenuView: View {
                                     let index = rows.firstIndex(of: row) ?? 0
                                     ChatSlashRow(row: row, selected: index == selected, lead: narrow ? Self.least : Self.lead)
                                         .id(row.id)
-                                        .onHover { if $0 { hover(index) } }
+                                        .onContinuousHover { if case .active = $0 { hover(index) } }
                                         .onTapGesture { choose(index) }
                                 }
                             }

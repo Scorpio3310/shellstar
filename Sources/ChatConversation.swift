@@ -1651,9 +1651,13 @@ extension ChatSessionController {
             // What the person said to do instead of a refused call still goes: it is the answer to the refusal.
             let instead = queued.filter(\.instead)
             queued.removeAll(where: \.instead)
+            // A command among words would be lost in them, or take them for its own: it stays, for the person to send.
+            var commands = queued.filter { command(in: $0) != nil }
+            if queued.count == 1, draft.isEmpty { commands = [] }
+            queued.removeAll { message in commands.contains { $0.id == message.id } }
             unqueue()
+            queued = instead + commands.map { var kept = $0; kept.kept = true; return kept }
             guard !instead.isEmpty else { return }
-            queued = instead
         }
         // The answer to a card goes on at once, as the turn would have.
         if queued.contains(where: \.instead) { line?.pass() } else if line?.enter(self) == false { return }

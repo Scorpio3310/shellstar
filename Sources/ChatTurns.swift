@@ -424,12 +424,10 @@ extension ChatSessionController: ChatInLine {
                 guard transcript.openTurn == nil else { return }
                 guard !queued.isEmpty else { line?.leave(); return }
                 let command = command(in: queued[0])
-                waiting = command != nil ? [queued[0]] : Array(queued.prefix { self.command(in: $0) == nil })
+                waiting = command != nil || queued[0].slash ? [queued[0]] : Array(queued.prefix { self.command(in: $0) == nil && !$0.slash })
                 queued.removeFirst(waiting.count)
                 if let command {
-                    if command.command.name == "compact", command.arguments.isEmpty, compacts { try await compact() } else {
-                        try await run(command.command, arguments: command.arguments)
-                    }
+                    try await carryOut(command.command, arguments: command.arguments)
                     if !queued.isEmpty { afterCommand() }
                 } else {
                     try await send(waiting.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n"), attachments: waiting.flatMap(\.attachments))
@@ -444,7 +442,7 @@ extension ChatSessionController: ChatInLine {
         }
     }
     /// The harness's command a queued message is, as the composer would take it.
-    private func command(in message: ChatQueuedMessage) -> (command: ChatCommand, arguments: String)? {
+    func command(in message: ChatQueuedMessage) -> (command: ChatCommand, arguments: String)? {
         guard message.attachments.isEmpty, let typed = ChatSlashMenu.split(message.text),
               let command = commands.first(where: { $0.named(typed.name) }) else { return nil }
         switch command.kind {

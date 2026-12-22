@@ -639,6 +639,11 @@ final class ChatSessionController {
         gitLine = id
         transcript.apply(.notice(id: id, ChatNote(level: .info, text: line.text, git: line)))
     }
+    /// The app's own answer to a command: a quiet line in the conversation, and the column goes there.
+    func tell(_ words: String) {
+        transcript.apply(.notice(id: "app-" + UUID().uuidString, ChatNote(level: .info, text: words)))
+        sends += 1
+    }
     /// Says `text` over the conversation until the next turn has ended.
     func note(_ text: String?) { notice = text }
     /// The shell that starts the harness takes its time over the person's startup files (`slow`), or is done with them:

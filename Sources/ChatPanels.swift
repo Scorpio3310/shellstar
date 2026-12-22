@@ -277,6 +277,7 @@ struct ChatPanelView: View {
                                                        memory: { state.openMemoryFile(chat) }), yields: true, close: close)
                     .chatPopoverCard()
             case .model: ChatModelPanel(state: state, chat: chat, conversation: conversation, close: close)
+            case .effort: ChatEffortPanel(state: state, chat: chat, conversation: conversation, close: close)
             case .resume: ChatResumePanel(state: state, chat: chat, conversation: conversation, close: close)
             case .rename: ChatRenamePanel(state: state, chat: chat, conversation: conversation, close: close)
             case .review: ChatReviewPanel(state: state, conversation: conversation, close: close)
@@ -636,6 +637,53 @@ struct ChatModelPanel: View {
     private func choose(_ model: String) {
         close()
         Task { await conversation.asked { try await conversation.setModel(model) } }
+    }
+}
+
+/// /effort: the efforts of the model's menu, as a list.
+struct ChatEffortPanel: View {
+    let state: PickerState
+    let chat: OpenChat
+    let conversation: ChatSessionController
+    let close: () -> Void
+
+    var body: some View {
+        let efforts = conversation.capabilities.effort ? conversation.effortChoices : [], name = state.harness(conversation.harness).name
+        ChatPanelCard(symbol: "brain", title: "Effort") {
+            Text(conversation.model)
+        } content: {
+            ForEach(efforts) { effort in
+                row(effort.title, on: effort.on) { try await conversation.setEffort(effort.id) }
+            }
+            if efforts.isEmpty { ChatPanelNote(text: conversation.runningEngine == nil ? "The efforts are here once \(name) runs." : "This model takes no effort here.") }
+            if let on = conversation.ultracode {
+                if !efforts.isEmpty { Divider().padding(.vertical, 4) }
+                row(ChatEffort.ultracode, note: "Splits big tasks among agents", on: on) { try await conversation.setUltracode(!on) }
+            }
+        } foot: {
+            if efforts.count == 1 { Text("The others are here once \(name) runs").font(.caption).foregroundStyle(ChatInk.secondary) }
+            Spacer()
+            Button("Done", action: close).keyboardShortcut(.defaultAction)
+        }
+    }
+
+    private func row(_ title: String, note: String? = nil, on: Bool, _ choose: @escaping @MainActor () async throws -> Void) -> some View {
+        Button {
+            close()
+            Task { await conversation.asked(choose) }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark").opacity(on ? 1 : 0).frame(width: 14)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.callout)
+                    if let note { Text(note).font(.caption).foregroundStyle(ChatInk.secondary) }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 4).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 

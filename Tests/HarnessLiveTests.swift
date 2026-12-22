@@ -15,9 +15,10 @@ struct LiveShape: Equatable {
 
     /// Members whose own members are the model's, the project's or the Mac's, and not the protocol's.
     private static let open: Set<String> = [
-        "input", "rawInput", "rawOutput", "arguments", "args", "partialResult", "structuredContent", "tool_use_result", "modelUsage",
+        "input", "rawInput", "rawOutput", "arguments", "args", "partialResult", "structuredContent", "tool_use_result", "tool_input", "modelUsage",
         "model_usage_since_last_result", "_meta", "inputSchema", "schema", "commandActions", "result", "details", "tools", "skills", "agents",
         "slash_commands", "commands", "models", "configOptions", "availableModels", "availableModes", "mcp_servers", "plugins", "memory_files",
+        "toolsAdded", "sections",
     ]
 
     init() {}
@@ -159,131 +160,348 @@ private final class LiveWire: Sendable {
     }
 }
 
+/// One live check: the harness's command and environment, the chats on it, and how its steps went.
+@MainActor private final class LiveRun {
+    let harness: String, project: String, out: String
+    private let command: [String], environment: [String], wire = LiveWire()
+    private(set) var failed = 0, step = 0
+    private var answered: Set<String> = [], unread: [String] = []
+    /// The approvals the steps answered, for what their cards offered.
+    private(set) var approvals: [ChatApproval] = []
+
+    init?(_ given: [String: String]) throws {
+        guard let harness = given["SHELLSTAR_LIVE"], ChatSurface.offered(harness), let project = given["SHELLSTAR_LIVE_PROJECT"], let out = given["SHELLSTAR_LIVE_OUT"],
+              let command = given["SHELLSTAR_LIVE_COMMAND"].flatMap({ try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }), !command.isEmpty,
+              var values = given["SHELLSTAR_LIVE_ENV"].flatMap(fm.contents).flatMap({ try? JSONDecoder().decode([String: String].self, from: $0) }) else { return nil }
+        (self.harness, self.project, self.out, self.command) = (harness, project, out, command)
+        // What the app adds to the harness's environment in the Chat view.
+        if harness == "claude" { values.merge(ClaudeStreamEngine.environment) { $1 } }
+        if AcpHarness.harnesses.contains(harness) { values.merge(try AcpHarness.environment(harness, existing: values, folder: project)) { $1 } }
+        environment = values.map { "\($0.key)=\($0.value)" }
+        codexHome = values["CODEX_HOME"].map { URL(fileURLWithPath: $0) }
+        claudeHome = values["CLAUDE_CONFIG_DIR"].map { URL(fileURLWithPath: $0) }
+    }
+    let codexHome: URL?, claudeHome: URL?
+
+    func chat(_ session: String? = nil, permission: ChatPermission = .ask, in folder: String? = nil, trusted: Bool = false) -> ChatSessionController {
+        let harness = harness, out = out, wire = wire, command = command, environment = environment
+        let start: @Sendable ([String], String) throws -> ChatPipe = { words, folder in
+            try ChatPipe.start(command.flatMap { $0 == "{words}" ? words : [$0] }, environment: environment, directory: folder)
+        }
+        let chat = ChatSessionController(harness: harness, folder: folder ?? project, model: "demo-model", permission: permission, session: session) { _ in
+            switch harness {
+            case "claude": return ClaudeStreamEngine { begun, words in
+                // The conversation to go on with is the launcher script's to pass, after the words for the pipes.
+                let pipe = try start(words + (begun.resume.map { ["--resume", $0] } ?? []), begun.folder)
+                return ClaudeStreamLink(output: wire.output(of: pipe), send: wire.sending(to: pipe), interrupt: { pipe.interrupt() }, stop: { _ = await pipe.stop() })
+            }
+            case "codex": return CodexAppServerEngine { begun, words in
+                let pipe = try start(words, begun.folder)
+                return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() })
+            }
+            case "pi": return PiRpcEngine(files: out) { begun, words in
+                let pipe = try start(words, begun.folder)
+                return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() })
+            }
+            default: return AcpEngine(harness: harness) { begun, words in
+                let pipe = try start(words, begun.folder)
+                return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() })
+            }
+            }
+        }
+        // As the app's gate does for a folder the person has said Trust and Continue to.
+        if trusted { chat.gate = ChatFolderGate(ask: { _, _ in nil }, keep: { _ in }) }
+        return chat
+    }
+
+    func say(_ name: String, _ fine: Bool, _ detail: String = "") {
+        step += 1
+        if !fine { failed += 1 }
+        print("LIVE \(harness) \(step) \(name) \(fine ? "ok" : "FAIL")\(detail.isEmpty ? "" : " " + detail)")
+        fflush(stdout)
+    }
+    func until(_ limit: Duration = .seconds(90), _ done: () -> Bool) async -> Bool {
+        let clock = ContinuousClock(), end = clock.now + limit
+        while !done() {
+            if clock.now >= end { return false }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return true
+    }
+    /// Sends a prompt and answers what it asks with `option`, until its turn has ended. Returns how many it asked.
+    func turn(_ chat: ChatSessionController, _ prompt: String, _ option: ChatApproval.Option = .once) async -> (asked: Int, ended: Bool) {
+        // A harness that says the turns so far again as it goes on has them all ended: they are heard out first.
+        _ = try? await chat.ready()
+        let before = chat.turns.count { $0.stop != nil }
+        do { try await chat.send(prompt) } catch { return (0, false) }
+        return await answer(chat, option, after: before)
+    }
+    /// Answers what a turn asks until one more than `before` have ended.
+    func answer(_ chat: ChatSessionController, _ option: ChatApproval.Option = .once, after before: Int) async -> (asked: Int, ended: Bool) {
+        var asked = 0
+        let ended = await until {
+            if let pending = chat.pendingApproval, !answered.contains(pending.id) {
+                answered.insert(pending.id)
+                approvals.append(pending.approval)
+                asked += 1
+                Task { do { try await chat.approve(pending.id, option) } catch { print("LIVE \(harness) could not answer: \(error)") } }
+            }
+            return chat.turns.count { $0.stop != nil } > before || !chat.active
+        }
+        return (asked, ended && chat.active)
+    }
+    func last(_ chat: ChatSessionController) -> String {
+        let turn = chat.turns.last
+        let words = turn?.items.compactMap { if case .assistant(let text) = $0.content { text.text } else { nil } }.joined(separator: " ") ?? ""
+        return "stop \(turn?.stop.map { "\($0)" } ?? "-") said \(words.prefix(60).debugDescription)" + (chat.unfollowed.map { " NOT FOLLOWED: \($0.loss)" } ?? "")
+    }
+    func file(_ name: String) -> String? { try? String(contentsOfFile: project + "/" + name, encoding: .utf8) }
+    /// Waits for words of a slow reply.
+    func words(_ chat: ChatSessionController, after turns: Int) async {
+        _ = await until(.seconds(60)) {
+            chat.turns.count > turns && chat.turns.last?.items.contains { if case .assistant(let text) = $0.content { text.text.count > 20 } else { false } } == true
+        }
+    }
+    /// The chat's program ends, and what it said that the app does not know is noted.
+    func end(_ chat: ChatSessionController) async {
+        unread += chat.following.unread.lines
+        await chat.end()
+    }
+    /// The lines written to the harness so far that have `text` in them.
+    func wrote(_ text: String) -> [String] { wire.text.split(separator: "\n").filter { $0.hasPrefix("> ") && $0.contains(text) }.map(String.init) }
+
+    /// Types `steps` into the harness's own terminal (Tests/live/terminal.py), and returns what it showed, nil when a step's
+    /// words never came.
+    func terminal(_ steps: [String]) async -> (fine: Bool, shown: String) {
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = ["-I", fm.currentDirectoryPath + "/Tests/live/terminal.py"] + steps + ["--"] + command.filter { $0 != "{words}" }
+        process.environment = Dictionary(environment.map { entry in
+            let parts = entry.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            return (parts[0], parts.count > 1 ? parts[1] : "")
+        }) { first, _ in first }
+        process.currentDirectoryURL = URL(fileURLWithPath: project)
+        process.standardOutput = output
+        process.standardError = output
+        process.standardInput = FileHandle.nullDevice
+        do { try process.run() } catch { return (false, "\(error)") }
+        let handle = output.fileHandleForReading
+        let data = await Task.detached { handle.readDataToEndOfFile() }.value
+        process.waitUntilExit()
+        return (process.terminationStatus == 0, String(decoding: data, as: UTF8.self))
+    }
+
+    /// Writes the wire and its shape down, compares it with the recorded one, and ends the program with the result.
+    func finish(shape earlier: LiveShape?, compared: Bool) throws -> Never {
+        for line in unread { print("LIVE \(harness) unread \(line)") }
+        let text = wire.text, shape = LiveShape(recording: text)
+        try text.write(toFile: out + "/wire.jsonl", atomically: true, encoding: .utf8)
+        try (shape.lines.sorted().joined(separator: "\n") + "\n").write(toFile: out + "/shape.txt", atomically: true, encoding: .utf8)
+        let new = compared ? shape.beyond(try earlier ?? LiveShape.recorded(harness)) : [], missing = compared ? earlier?.beyond(shape) ?? [] : []
+        for line in new { print("LIVE \(harness) new \(line)") }
+        for line in missing { print("LIVE \(harness) missing \(line)") }
+        let result = LiveResult(failed: failed, new: new, missing: missing)
+        print("LIVE \(harness) RESULT \(result.word) \(failed) of \(step) steps failed, \(new.count) new, \(missing.count) missing")
+        exit(result.status)
+    }
+}
+
 extension Tests {
     /// SHELLSTAR_TEST_ONLY=live, as Tests/live/run.sh starts it: SHELLSTAR_LIVE is the harness, SHELLSTAR_LIVE_COMMAND its
     /// command as a JSON array, where "{words}" stands for the engine's words, SHELLSTAR_LIVE_ENV a file with its
     /// environment as a JSON object, SHELLSTAR_LIVE_PROJECT the folder it works in and SHELLSTAR_LIVE_OUT the folder that
     /// gets wire.jsonl and shape.txt. SHELLSTAR_LIVE_SHAPE is the shape of an earlier green run, where there is one: what
     /// it has and this run has not is missing. One line to a step, "LIVE claude 3 allowed ok …", and the result last.
+    /// SHELLSTAR_LIVE_STEPS=more goes through what Claude Code and Codex alone have, and compares no shape.
     @MainActor static func harnessLive() async throws {
         let given = ProcessInfo.processInfo.environment
         guard virtual else { print("LIVE: real harnesses run only in a virtual machine"); exit(2) }
-        guard let harness = given["SHELLSTAR_LIVE"], ChatSurface.offered(harness), let project = given["SHELLSTAR_LIVE_PROJECT"], let out = given["SHELLSTAR_LIVE_OUT"],
-              let command = given["SHELLSTAR_LIVE_COMMAND"].flatMap({ try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }), !command.isEmpty,
-              var values = given["SHELLSTAR_LIVE_ENV"].flatMap(fm.contents).flatMap({ try? JSONDecoder().decode([String: String].self, from: $0) }) else {
-            print("LIVE: SHELLSTAR_LIVE, _COMMAND, _ENV, _PROJECT and _OUT are needed")
-            exit(2)
+        guard let run = try LiveRun(given) else { print("LIVE: SHELLSTAR_LIVE, _COMMAND, _ENV, _PROJECT and _OUT are needed"); exit(2) }
+        if given["SHELLSTAR_LIVE_STEPS"] == "more" {
+            if run.harness == "codex" { await liveCodex(run) } else if run.harness == "claude" { await liveClaude(run) }
+            try run.finish(shape: nil, compared: false)
         }
-        // What the app adds to the harness's environment in the Chat view.
-        if harness == "claude" { values.merge(ClaudeStreamEngine.environment) { $1 } }
-        if AcpHarness.harnesses.contains(harness) { values.merge(try AcpHarness.environment(harness, existing: values, folder: project)) { $1 } }
-        let environment = values.map { "\($0.key)=\($0.value)" }, wire = LiveWire()
-        let start: @Sendable ([String], String) throws -> ChatPipe = { words, folder in
-            try ChatPipe.start(command.flatMap { $0 == "{words}" ? words : [$0] }, environment: environment, directory: folder)
-        }
-        func chat(_ session: String? = nil) -> ChatSessionController {
-            ChatSessionController(harness: harness, folder: project, model: "demo-model", permission: .ask, session: session) { _ in
-                switch harness {
-                case "claude": return ClaudeStreamEngine { begun, words in
-                    // The conversation to go on with is the launcher script's to pass, after the words for the pipes.
-                    let pipe = try start(words + (begun.resume.map { ["--resume", $0] } ?? []), begun.folder)
-                    return ClaudeStreamLink(output: wire.output(of: pipe), send: wire.sending(to: pipe), interrupt: { pipe.interrupt() }, stop: { _ = await pipe.stop() })
-                }
-                case "codex": return CodexAppServerEngine { begun, words in
-                    let pipe = try start(words, begun.folder)
-                    return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() })
-                }
-                case "pi": return PiRpcEngine(files: out) { begun, words in
-                    let pipe = try start(words, begun.folder)
-                    return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() })
-                }
-                default: return AcpEngine(harness: harness) { begun, words in
-                    let pipe = try start(words, begun.folder)
-                    return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() })
-                }
-                }
-            }
-        }
-        var failed = 0, step = 0, answered: Set<String> = []
-        func say(_ name: String, _ fine: Bool, _ detail: String = "") {
-            step += 1
-            if !fine { failed += 1 }
-            print("LIVE \(harness) \(step) \(name) \(fine ? "ok" : "FAIL")\(detail.isEmpty ? "" : " " + detail)")
-            fflush(stdout)
-        }
-        func until(_ limit: Duration = .seconds(90), _ done: () -> Bool) async -> Bool {
-            let clock = ContinuousClock(), end = clock.now + limit
-            while !done() {
-                if clock.now >= end { return false }
-                try? await Task.sleep(for: .milliseconds(20))
-            }
-            return true
-        }
-        /// Sends a prompt and answers what it asks with `option`, until its turn has ended. Returns how many it asked.
-        func turn(_ chat: ChatSessionController, _ prompt: String, _ option: ChatApproval.Option = .once) async -> (asked: Int, ended: Bool) {
-            let before = chat.turns.count { $0.stop != nil }
-            do { try await chat.send(prompt) } catch { return (0, false) }
-            var asked = 0
-            let ended = await until {
-                if let pending = chat.pendingApproval, !answered.contains(pending.id) {
-                    answered.insert(pending.id)
-                    asked += 1
-                    Task { try? await chat.approve(pending.id, option) }
-                }
-                return chat.turns.count { $0.stop != nil } > before || !chat.active
-            }
-            return (asked, ended && chat.active)
-        }
-        func last(_ chat: ChatSessionController) -> String {
-            let turn = chat.turns.last
-            let words = turn?.items.compactMap { if case .assistant(let text) = $0.content { text.text } else { nil } }.joined(separator: " ") ?? ""
-            return "stop \(turn?.stop.map { "\($0)" } ?? "-") said \(words.prefix(60).debugDescription)" + (chat.unfollowed.map { " NOT FOLLOWED: \($0.loss)" } ?? "")
-        }
-        func file(_ name: String) -> String? { try? String(contentsOfFile: project + "/" + name, encoding: .utf8) }
-        // Claude Code takes whole paths alone.
-        func path(_ name: String) -> String { harness == "claude" ? project + "/" + name : name }
-        let run = harness == "claude" ? "bash" : "cmd"
+        await liveSteps(run)
+        try run.finish(shape: given["SHELLSTAR_LIVE_SHAPE"].flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }.map(LiveShape.init(kept:)), compared: true)
+    }
 
-        let first = chat()
+    /// The seven things every chat does.
+    @MainActor private static func liveSteps(_ run: LiveRun) async {
+        let harness = run.harness, command = harness == "claude" ? "bash" : "cmd"
+        // Claude Code takes whole paths alone.
+        func path(_ name: String) -> String { harness == "claude" ? run.project + "/" + name : name }
+        let first = run.chat()
         first.begin()
-        _ = await until { first.running || !first.active }
-        say("start", first.running && first.unfollowed == nil, "\(first.phase)")
-        _ = await turn(first, "Say hello")
-        say("words", first.turns.last?.stop == .endTurn && last(first).contains("Hello") && first.unfollowed == nil, last(first))
+        _ = await run.until { first.running || !first.active }
+        run.say("start", first.running && first.unfollowed == nil, "\(first.phase)")
+        _ = await run.turn(first, "Say hello")
+        run.say("words", first.turns.last?.stop == .endTurn && run.last(first).contains("Hello") && first.unfollowed == nil, run.last(first))
         // Hermes Agent asks before edits, and runs commands without.
         let asks = harness != "hermes"
-        var went = await turn(first, "[\(run) echo made > made.txt && echo made] Run it")
-        say("allowed", went.ended && file("made.txt") != nil && (went.asked > 0 || !asks), "asked \(went.asked) \(last(first))")
-        went = await turn(first, "[\(run) echo no > denied.txt] Run this one", .deny)
-        say("denied", went.ended && (file("denied.txt") == nil && went.asked > 0 || !asks), "asked \(went.asked) \(last(first))")
-        went = await turn(first, harness == "codex" ? "[patch added.txt] Add the file" : "[edit \(path("edit-me.txt"))] Edit the file")
-        let edited = harness == "codex" ? file("added.txt") != nil : file("edit-me.txt")?.contains("edited line") == true
-        say("edit", went.ended && edited && !first.changes.isEmpty, "asked \(went.asked) changes \(first.changes.flatMap(\.files).count) \(last(first))")
+        var went = await run.turn(first, "[\(command) echo made > made.txt && echo made] Run it")
+        run.say("allowed", went.ended && run.file("made.txt") != nil && (went.asked > 0 || !asks), "asked \(went.asked) \(run.last(first))")
+        went = await run.turn(first, "[\(command) echo no > denied.txt] Run this one", .deny)
+        run.say("denied", went.ended && (run.file("denied.txt") == nil && went.asked > 0 || !asks), "asked \(went.asked) \(run.last(first))")
+        went = await run.turn(first, harness == "codex" ? "[patch added.txt] Add the file" : "[edit \(path("edit-me.txt"))] Edit the file")
+        let edited = harness == "codex" ? run.file("added.txt") != nil : run.file("edit-me.txt")?.contains("edited line") == true
+        run.say("edit", went.ended && edited && !first.changes.isEmpty, "asked \(went.asked) changes \(first.changes.flatMap(\.files).count) \(run.last(first))")
         let turns = first.turns.count
         Task { try? await first.send("[slow] Write a long story") }
-        _ = await until(.seconds(60)) { first.turns.count > turns && first.turns.last?.items.contains { if case .assistant(let text) = $0.content { text.text.count > 20 } else { false } } == true }
+        await run.words(first, after: turns)
         await first.stop()
-        _ = await until(.seconds(20)) { first.turns.last?.stop != nil && !first.busy }
-        say("stop", first.turns.last?.stop == .cancelled && first.running, last(first))
+        _ = await run.until(.seconds(20)) { first.turns.last?.stop != nil && !first.busy }
+        run.say("stop", first.turns.last?.stop == .cancelled && first.running, run.last(first))
         let session = first.session
-        await first.end()
+        await run.end(first)
 
-        let second = chat(session)
-        _ = await turn(second, "After going on, say hello")
-        say("resume", session != nil && second.session == session && second.turns.last?.stop == .endTurn && last(second).contains("Hello"), last(second))
-        await second.end()
+        let second = run.chat(session)
+        _ = await run.turn(second, "After going on, say hello")
+        run.say("resume", session != nil && second.session == session && second.turns.last?.stop == .endTurn && run.last(second).contains("Hello"), run.last(second))
+        await run.end(second)
+    }
 
-        for line in first.following.unread.lines + second.following.unread.lines { print("LIVE \(harness) unread \(line)") }
-        let text = wire.text, shape = LiveShape(recording: text)
-        try text.write(toFile: out + "/wire.jsonl", atomically: true, encoding: .utf8)
-        try (shape.lines.sorted().joined(separator: "\n") + "\n").write(toFile: out + "/shape.txt", atomically: true, encoding: .utf8)
-        let earlier = given["SHELLSTAR_LIVE_SHAPE"].flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }.map(LiveShape.init(kept:))
-        let new = shape.beyond(try earlier ?? LiveShape.recorded(harness)), missing = earlier?.beyond(shape) ?? []
-        for line in new { print("LIVE \(harness) new \(line)") }
-        for line in missing { print("LIVE \(harness) missing \(line)") }
-        let result = LiveResult(failed: failed, new: new, missing: missing)
-        print("LIVE \(harness) RESULT \(result.word) \(failed) of \(step) steps failed, \(new.count) new, \(missing.count) missing")
-        exit(result.status)
+    // MARK: What Claude Code alone has
+
+    @MainActor private static func liveClaude(_ run: LiveRun) async {
+        // Never Ask, chosen in a chat that runs: Claude Code starts again on the same conversation, and asks nothing.
+        let chat = run.chat()
+        _ = await run.turn(chat, "Say hello")
+        let session = chat.session
+        let slow = chat.turns.count
+        Task { try? await chat.send("[slow] Write a long story") }
+        await run.words(chat, after: slow)
+        var refusal = ""
+        do { try await chat.setPermission(.bypass) } catch { refusal = (error as? LocalizedError)?.errorDescription ?? "\(error)" }
+        run.say("never ask in a turn", refusal.contains("Wait for the turn to end") && chat.permission == .ask, refusal)
+        await chat.stop()
+        _ = await run.until(.seconds(20)) { !chat.busy }
+        do { try await chat.setPermission(.bypass) } catch { run.say("never ask", false, "\(error)") }
+        var went = await run.turn(chat, "[bash echo free > free.txt] Run it")
+        run.say("never ask", went.asked == 0 && went.ended && run.file("free.txt") != nil && chat.session == session && chat.permission == .bypass && chat.turns.count == 3,
+                "asked \(went.asked) turns \(chat.turns.count) \(run.last(chat))")
+        await run.end(chat)
+
+        // A message sent into the turn with Send Now, and Stop before Claude Code has read it.
+        let sending = run.chat()
+        _ = await run.turn(sending, "Say hello")
+        let before = sending.turns.count
+        Task { try? await sending.send("[slow] Write a long story") }
+        await run.words(sending, after: before)
+        sending.draft = "[bash echo late > late.txt] And this"
+        sending.queue()
+        if let waiting = sending.queued.first { try? await sending.sendNow(waiting.id) }
+        await sending.stop()
+        _ = await run.until(.seconds(20)) { !sending.busy }
+        try? await Task.sleep(for: .seconds(6))
+        let notes = sending.items.compactMap { if case .notice(let note) = $0.content { note.text } else { nil } }
+        run.say("send now, then stop", !run.wrote(#""cancel_queued":true"#).isEmpty && sending.turns.count == before + 1 && sending.turns.last?.stop == .cancelled
+                && !sending.busy && run.file("late.txt") == nil && sending.pendingApproval == nil && notes.contains { $0.contains("Stopped before Claude Code read") },
+                "turns \(sending.turns.count) notes \(notes) \(run.last(sending))")
+        await run.end(sending)
+
+        // The project's allow rules, in a folder that is trusted in the app alone and in one nobody trusts.
+        let rules = #"{"permissions":{"allow":["Bash(touch allowed-*)"],"deny":["Bash(touch forbidden-*)"]}}"#
+        for trusted in [true, false] {
+            let name = trusted ? "trusted" : "untrusted", folder = run.project + "/" + name
+            try? fm.createDirectory(atPath: folder + "/.claude", withIntermediateDirectories: true)
+            try? rules.write(toFile: folder + "/.claude/settings.json", atomically: true, encoding: .utf8)
+            let ruled = run.chat(in: folder, trusted: trusted)
+            went = await run.turn(ruled, "[bash touch allowed-1.txt] Run it")
+            run.say("allow rule, \(name)", went.ended && went.asked == (trusted ? 0 : 1) && run.file(name + "/allowed-1.txt") != nil, "asked \(went.asked) \(run.last(ruled))")
+            went = await run.turn(ruled, "[bash touch forbidden-1.txt] Run it")
+            run.say("deny rule, \(name)", went.ended && went.asked == 0 && run.file(name + "/forbidden-1.txt") == nil, "asked \(went.asked) \(run.last(ruled))")
+            await run.end(ruled)
+        }
+    }
+
+    // MARK: What Codex alone has
+
+    @MainActor private static func liveCodex(_ run: LiveRun) async {
+        func users(_ turns: [ChatTurn]) -> [String] { turns.flatMap(\.items).compactMap { if case .user(let message) = $0.content { message.text } else { nil } } }
+        // An earlier message written again: Codex goes on in a new file, which the app's records follow.
+        let chat = run.chat()
+        for text in ["First, say hello", "Second, say hello", "Third, say hello"] { _ = await run.turn(chat, text) }
+        let session = chat.session ?? "-"
+        let second = chat.items.last { if case .user(let message) = $0.content { message.text.hasPrefix("Second") } else { false } }
+        chat.edit(second?.id ?? "")
+        chat.draft = "Changed, say hello"
+        let ended = chat.turns.count
+        do { try await chat.submit() } catch { print("LIVE codex edit: \(error)") }
+        _ = await run.until { chat.turns.count == 2 && chat.turns.last?.stop != nil && users(chat.turns).last == "Changed, say hello" }
+        let wanted = ["First, say hello", "Changed, say hello"]
+        run.say("edit and resend", users(chat.turns) == wanted && ended == 3 && chat.session == session, "\(users(chat.turns)) \(run.last(chat))")
+        await run.end(chat)
+        let root = run.codexHome ?? CodexStore.root
+        func rollouts() -> [URL] {
+            let sessions = root.appendingPathComponent("sessions")
+            return (fm.enumerator(at: sessions, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []).filter { $0.pathExtension == "jsonl" }
+        }
+        let files = rollouts()
+        let read = ChatHistory.read(harness: "codex", folder: run.project, session: session, codex: root)
+        run.say("its records", read.map { users($0.turns) } == wanted, "\(read.map { users($0.turns) } ?? []) in \(files.count) files \(files.map(\.lastPathComponent))")
+        let again = run.chat(session)
+        _ = await run.turn(again, "After going on, say hello")
+        run.say("gone on with", users(again.turns) == wanted + ["After going on, say hello"], "\(users(again.turns))")
+        await run.end(again)
+
+        // The same in Codex's own terminal, with Esc Esc: the last message comes back into its field, and goes changed.
+        let known = Set(rollouts())
+        let said = "wait:Hello from the canned model."
+        let typed = await run.terminal(["sleep:4", "First, say hello", "key:return", said, "sleep:1", "Second, say hello", "key:return", said, "sleep:1",
+                                        "key:esc", "key:esc", "sleep:1", "key:return", "sleep:1", " and more", "key:return", said, "sleep:2", "key:ctrl-c", "key:ctrl-c"])
+        let made = rollouts().filter { !known.contains($0) }, ids = Set(made.compactMap(CodexStore.id(of:)))
+        let back = ids.map { id in (ChatHistory.read(harness: "codex", folder: run.project, session: id, codex: root)?.turns).map(users) ?? [] }
+        let gone = typed.fine && back.count == 1 && back.first?.first == "First, say hello" && back.first?.count == 2 && back.first?.last?.hasSuffix("and more") == true
+        run.say("esc esc in the terminal", gone, "\(back) in \(made.count) files" + (gone ? "" : "\n" + typed.shown))
+
+        // A tool of an MCP server: asked about, once, for the chat, and for good. Whether it ran is in the call's own output.
+        func noted(_ chat: ChatSessionController, _ words: String) -> Bool {
+            chat.turns.last?.items.contains { if case .tool(let call) = $0.content { call.status == .done && call.output.contains("noted: " + words) } else { false } } == true
+        }
+        let tools = run.chat()
+        var went = await run.turn(tools, "[tool note one] Note it")
+        let card = run.approvals.last
+        run.say("MCP tool, once", went.asked == 1 && went.ended && noted(tools, "one") && card?.offered.map(\.option) == [.once, .session, .always, .deny],
+                "asked \(went.asked) card \(card.map { "\($0.summary) | \($0.detail ?? "-") | \($0.offered.map(\.option))" } ?? "-") \(run.last(tools))")
+        went = await run.turn(tools, "[tool note two] Note it", .deny)
+        run.say("MCP tool, denied", went.asked == 1 && went.ended && !noted(tools, "two"), "asked \(went.asked) \(run.last(tools))")
+        went = await run.turn(tools, "[tool note three] Note it", .session)
+        let next = await run.turn(tools, "[tool note four] Note it")
+        run.say("MCP tool, for this chat", went.asked == 1 && next.asked == 0 && next.ended && noted(tools, "four"), "asked \(went.asked), then \(next.asked) \(run.last(tools))")
+        await run.end(tools)
+        let always = run.chat()
+        went = await run.turn(always, "[tool note five] Note it", .always)
+        await run.end(always)
+        let later = run.chat()
+        let last = await run.turn(later, "[tool note six] Note it")
+        let config = run.codexHome.flatMap { try? String(contentsOf: $0.appendingPathComponent("config.toml"), encoding: .utf8) } ?? ""
+        run.say("MCP tool, always", went.asked == 1 && last.asked == 0 && last.ended && noted(later, "six"), "asked \(went.asked), then \(last.asked) config \(config.split(separator: "\n").filter { $0.contains("note") || $0.contains("approv") })")
+        await run.end(later)
+
+        // A subagent that asks from a thread of its own.
+        let parent = run.chat()
+        let turns = parent.turns.count { $0.stop != nil }
+        do { try await parent.send("[agent cmd touch child.txt] Use a subagent") } catch { print("LIVE codex subagent: \(error)") }
+        went = await run.answer(parent, after: turns)
+        _ = await run.until(.seconds(30)) { run.file("child.txt") != nil }
+        let asked = run.approvals.last
+        run.say("a subagent's approval", went.asked == 1 && asked?.detail?.contains("A subagent asks.") == true && run.file("child.txt") != nil && !parent.busy,
+                "asked \(went.asked) card \(asked.map { "\($0.summary) | \($0.detail ?? "-")" } ?? "-") \(run.last(parent))")
+        await run.end(parent)
+
+        // A review after the mode changed runs in the new mode: Codex starts again in it.
+        let reviewing = run.chat(permission: .auto)
+        _ = await run.turn(reviewing, "Say hello")
+        do {
+            try await reviewing.setPermission(.plan)
+            let count = reviewing.turns.count { $0.stop != nil }
+            try await reviewing.review(.object(["type": .string("uncommittedChanges")]))
+            _ = await run.until { reviewing.turns.count { $0.stop != nil } > count && !reviewing.busy }
+        } catch { print("LIVE codex review: \(error)") }
+        let resumed = run.wrote(#""method":"thread/resume""#).last ?? "", review = run.wrote(#""method":"review/start""#)
+        run.say("review after a mode change", resumed.contains(#""read-only""#) && review.count == 1 && reviewing.permission == .plan && reviewing.turns.last?.stop == .endTurn,
+                "\(resumed.prefix(220)) \(run.last(reviewing))")
+        await run.end(reviewing)
     }
 
     /// Whether this is a virtual machine: only there does a real harness run.
@@ -319,6 +537,10 @@ extension Tests {
         for harness in ChatSurface.harnesses.sorted() {
             let shape = try LiveShape.recorded(harness)
             check(shape.lines.count > 30, "Live: \(harness) has a recorded shape to compare with (\(shape.lines.count) lines)")
+        }
+        for harness in ChatSurface.harnesses.sorted() {
+            let kept = try LiveShape(kept: String(contentsOfFile: "Tests/live/shapes/\(harness).txt", encoding: .utf8))
+            check(kept.lines.count > 100 && kept.lines.allSatisfy { !$0.contains("/Users") && !$0.contains("sk-") }, "Live: \(harness) has the shape of a run whose every step went, with no path or key in it")
         }
         // The script sets up every harness the Chat view drives, installed as the app says it is.
         let script = try String(contentsOfFile: "Tests/live/run.sh", encoding: .utf8)

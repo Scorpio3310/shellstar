@@ -395,6 +395,65 @@ struct LaterTaskCard: View {
     }
 }
 
+/// The card of a task in the project's place, as a click on its row in the sidebar shows it.
+struct LaterTaskPage: View {
+    let state: PickerState
+    let id: LaterTask.ID
+
+    var body: some View {
+        ScrollView {
+            LaterTaskCard(later: state.later, id: id, actions: state.laterActions())
+                .padding(16).background(ChatColumn.page, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .frame(maxWidth: 560).padding(24).frame(maxWidth: .infinity)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+}
+
+/// A task that waits, under its project's chats: a clock, its name, and its place in the list.
+struct SidebarLaterRow: View {
+    let task: LaterTask
+    /// "Later, 2nd".
+    let line: String
+    var chosen = false
+    /// Its harness is named: it isn't the one its project uses.
+    var named = false
+    /// Where the middle of the clock is, as a chat's mark is measured (`SidebarChatRow`).
+    @State private var centre: CGFloat = 0
+    @Environment(\.sidebarRowSize) private var size
+    @Environment(\.sidebarLit) private var lit
+
+    var body: some View {
+        let small = SidebarText.small(size), quiet = SidebarTone.quiet(lit), harness = Harness.named(task.harness)
+        Label {
+            Label {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(task.name).fontWeight(chosen ? .medium : .regular).lineLimit(1).truncationMode(.tail).foregroundStyle(lit ? .white : .primary)
+                        Spacer(minLength: 4)
+                        if named { Text(harness.short).font(small).foregroundStyle(quiet).lineLimit(1).fixedSize() }
+                    }
+                    Text(line).font(small).foregroundStyle(quiet).lineLimit(1)
+                }
+            } icon: {
+                Image(systemName: "circle.fill").foregroundStyle(.clear)
+                    .overlay { Image(systemName: "clock").foregroundStyle(lit ? .white : SidebarTone.grey).fixedSize() }
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("SidebarLaterRow")).midX } action: { middle in
+                        if abs(middle - centre) > 0.75 { centre = middle.rounded() }
+                    }
+            }
+            .coordinateSpace(.named("SidebarLaterRow"))
+            .padding(.leading, -centre)
+        } icon: {
+            Image(systemName: "folder").hidden()
+        }
+        .help(task.message)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(task.name), \(harness.name)")
+        .accessibilityValue(line)
+    }
+}
+
 private extension View {
     /// The look of a group of rows in the app's sheets.
     func laterBox() -> some View {

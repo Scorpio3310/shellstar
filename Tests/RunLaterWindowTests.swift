@@ -136,12 +136,29 @@ extension Tests {
         // The list is of every project, so it opens with none selected, and asks for no folder.
         picker.show(.projects)
         terminals.show(nil)
-        let kept = picker.path
+        let chosen = picker.path
         picker.path = ""
         let asked = ScreenGuard.noting { picker.perform(.runLater) }
         check(asked.isEmpty && picker.screen == .later, "File › Run Later… opens the list also with no project selected: \(asked)")
         picker.show(.projects)
-        picker.path = kept
+        picker.path = chosen
+
+        // The rows of the tasks that wait.
+        func rows() -> [String] { picker.sidebarRows.filter { $0.group.project.path == folder.path }.map { $0.task?.name ?? ($0.chat == nil ? "project" : "chat") } }
+        check(rows() == ["project", "Fix the sum", "And tidy up"], "The tasks stand under their project, in the list's order: \(rows())")
+        let second = picker.later.list.tasks[1]
+        picker.show(second)
+        check(picker.laterTask?.id == second.id && picker.sidebarSelection == SidebarRow.tag(later: second.id) && terminals.shown == nil, "A click on one shows its card, and its row is the one selected")
+        picker.move(-1)
+        check(picker.laterTask?.name == "Fix the sum", "The arrows go through them: \(picker.laterTask?.name ?? "-")")
+        picker.fold(folder.path, true, every: false)
+        check(rows() == ["project"] && picker.sidebar.first { $0.project.path == folder.path }?.hidden == 2, "Folded, the project says how many it hides: \(rows())")
+        picker.fold(folder.path, false, every: false)
+        picker.select(Project(path: folder.path))
+        check(picker.laterTask == nil && picker.sidebarSelection == folder.path, "The project's own row shows its page again")
+        picker.search = "tidy"
+        check(rows() == ["project", "And tidy up"], "A search finds a task by its name: \(rows())")
+        picker.search = ""
 
         // A quit, and one that did not come to it.
         picker.look(later: 2)
@@ -176,8 +193,14 @@ extension Tests {
             if said?.ending.status != 0 { fatalError("FAILED: git \(words): \(said?.errors ?? "")") }
         }
         try bench.store.setFence(shop.path, Fence.Setting(.keepUnasked))
-        let engine = LaterEngine()
+        var engine = LaterEngine()
         var holds = true, started: [String] = []
+        // The project's check as the window runs it, with a fence that makes no folders on this Mac.
+        terminals.chatMode.checker = { chat, conversation in
+            var port = picker.checkPort(for: chat, conversation)
+            port.fence = { .open }
+            return ChatChecker(port: port, runner: CheckRunner(shell: ChatShell(path: "/bin/sh", flags: []), environment: values))
+        }
         terminals.chatMode.engine = { chat, start in
             let run = FenceRun(project: chat.folder, harness: chat.tool)
             chat.fence = ChatFence(run, leader: { 2 }, keeps: { _, _ in holds })
@@ -220,6 +243,33 @@ extension Tests {
         check(await until { picker.git.sheet != nil }, "and Commit… the sheet that asks before anything is committed")
         picker.git.sheet = nil
 
+        // With the project's check. A failure goes back by itself, also in a project that sends none back, and only the run
+        // that saw the last change counts.
+        try bench.store.assign(shop.path, check: ProjectCheck(command: "grep -q right two.txt", tries: 0))
+        engine = LaterEngine()
+        let sure = LaterTask(folder: shop.path, message: "Make it right", harness: "pi", model: large, engine: picker.engine.identity, engineName: picker.engine.name)
+        _ = picker.later.add(sure)
+        check(await until { picker.later.ready[sure.id]?.level == .ready }, "With a check the task will be checked: \(String(describing: picker.later.ready[sure.id]))")
+        picker.later.start()
+        _ = await until(.seconds(30)) { picker.later.list[sure.id]?.work?.used == true && picker.later.live?.doing != nil }
+        let place = picker.later.list[sure.id]?.work?.folder ?? root.path
+        func turn(_ id: String, _ text: String) async throws {
+            await engine.say(.turnStarted(id: id))
+            try text.write(toFile: place + "/two.txt", atomically: true, encoding: .utf8)
+            await engine.say(.toolStarted(id: id + "-edit", name: "Write", kind: .edit, title: "two.txt"))
+            await engine.say(.toolUpdated(id: id + "-edit", ChatToolUpdate(diffs: [DiffModel.writing(text, path: "two.txt")])))
+            await engine.say(.toolFinished(id: id + "-edit", output: nil, failed: false))
+            await engine.say(.turnEnded(.endTurn, usage: nil))
+        }
+        try await turn("t1", "wrong\n")
+        var back = await engine.sent
+        for _ in 0 ..< 400 where back.count < 2 { try? await Task.sleep(for: .milliseconds(25)); back = await engine.sent }
+        check(back.count == 2 && CheckMessage.isOne(back.last ?? "") && picker.later.running && picker.later.list[sure.id]?.result == nil,
+              "Its failure goes back to the model, and the task goes on: \(back.count)")
+        try await turn("t2", "right\n")
+        check(await until(.seconds(40)) { !picker.later.running }, "It is over once its check has passed")
+        check(picker.later.list[sure.id]?.result?.kind == .passed && notices.last?.body == "1 of 1 passed its check", "and says so: \(picker.later.list[sure.id]?.result?.words() ?? "-"), \(notices.last?.body ?? "-")")
+
         // The project's setting is taken away before the next one: nothing of it starts.
         let next = LaterTask(folder: shop.path, message: "Write three", harness: "pi", model: large, engine: picker.engine.identity, engineName: picker.engine.name)
         _ = picker.later.add(next)
@@ -227,7 +277,7 @@ extension Tests {
         holds = false
         try bench.store.setFence(shop.path, Fence.Setting(.keep))
         picker.later.start()
-        check(await until(.seconds(30)) { !picker.later.running } && picker.later.list[next.id]?.result?.words().hasPrefix("Not started: needs Keep to This Folder") == true && started.count == 1,
+        check(await until(.seconds(30)) { !picker.later.running } && picker.later.list[next.id]?.result?.words().hasPrefix("Not started: needs Keep to This Folder") == true && started.count == 2,
               "Without the project's word no harness starts: \(picker.later.list[next.id]?.result?.words() ?? "-")")
         await terminals.closeAll()
     }

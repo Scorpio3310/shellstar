@@ -377,6 +377,10 @@ final class PickerState {
     /// Where a task's worktree is made, and what the list looks at of this Mac. The checks hand in their own.
     @ObservationIgnored var laterGround = LaterGround()
     @ObservationIgnored var laterMac: @MainActor ([String]) -> LaterMac = { LaterMac.now($0) }
+    /// The task whose card is shown in the project's place, until something else is.
+    var laterShown: LaterTask.ID?
+    /// The list Run Later comes back once the sheet that it opened has closed.
+    @ObservationIgnored var laterWaits = false
     /// The task's chat whose changes the Review sheet shows, asked for on the list.
     var laterReview: OpenChat?
     /// The sheet Keep to This Folder over the window, for the project that is selected.
@@ -1471,6 +1475,7 @@ final class PickerState {
     func select(_ project: Project) {
         if screen != .projects { show(.projects) }
         terminals.show(nil)
+        laterShown = nil
         touched &+= 1
         let again = path == project.path
         path = project.path
@@ -1507,6 +1512,7 @@ final class PickerState {
         if !aside || terminals.shown?.running != true {
             show(.projects)
             terminals.show(nil)
+            laterShown = nil
         }
         search = ""
         // A folder that is new to the list goes to the top of the sidebar's projects. One that is there already stays.
@@ -3223,6 +3229,7 @@ final class PickerState {
         guard terminals.chats.contains(where: { $0 === chat }) else { return }
         if screen != .projects { show(.projects) }
         drafts.passing = nil
+        laterShown = nil
         terminals.show(chat, focus: focus)
         // The line under the chat is about this one now.
         if chatFacts[chat.id] == nil { Task { await observe() } }
@@ -3724,7 +3731,8 @@ final class PickerState {
     /// Shows the chat or the project of a row of the sidebar.
     private func go(to row: String) {
         if let chat = terminals.chats.first(where: { SidebarRow.tag($0.id) == row }) { show(chat) }
-        else { drafts.passing = row; terminals.show(nil); path = row; pendingPath = nil; touched &+= 1 }
+        else if let task = later.list.waiting.first(where: { SidebarRow.tag(later: $0.id) == row }) { show(task) }
+        else { laterShown = nil; drafts.passing = row; terminals.show(nil); path = row; pendingPath = nil; touched &+= 1 }
     }
     /// The window's own keys. A project's page is there to write on, so a letter is never a command of the window's: each
     /// command is in the menu bar. The menu bar handles everything with Command, and returns false here.
@@ -3818,6 +3826,7 @@ final class PickerState {
             } else if screen == .chats {
                 if let chat = chatOptions.first(where: { $0.key == highlightedChat }) { resume(chat) }
             } else if let hit = inside.hit { open(found: hit) }
+            else if laterTask != nil { show(.later) }
             else if !matches.isEmpty || search.isEmpty {
                 // Beside words in the page's field an empty chat is not what is meant: the keyboard goes to them.
                 if drafted(path), !opensInTerminal { drafts.focus = path } else { launch("new") }

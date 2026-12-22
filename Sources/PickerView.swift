@@ -23,6 +23,7 @@ struct PickerView: View {
                 state.show(chat, focus: [.leftMouseDown, .leftMouseUp].contains(NSApp.currentEvent?.type))
                 return
             }
+            if let task = state.later.list.waiting.first(where: { SidebarRow.tag(later: $0.id) == tag }) { return state.show(task) }
             // A search finds a project by its chats too, so the project is looked up among all of them.
             guard let item = state.projects.first(where: { $0.path == tag }) else { return }
             // The list moves its own selection with the arrow keys while it has the keyboard, and they go on through it. A
@@ -54,6 +55,7 @@ struct PickerView: View {
             // An open chat brings its own terminal. Nothing here makes one or keeps one.
             Group {
                 if let chat = state.terminals.shown { ChatDetail(state: state, chat: chat) }
+                else if let task = state.laterTask { LaterTaskPage(state: state, id: task.id).id(task.id) }
                 else { ProjectDetail(state: state) }
             }
                 .safeAreaInset(edge: .top, spacing: 0) {
@@ -104,7 +106,7 @@ struct PickerView: View {
         .sheet(isPresented: presented(.options)) { LaunchOptionsSheet(state: state) }
         .sheet(isPresented: presented(.worktree)) { WorktreeSheet(state: state) }
         .sheet(isPresented: presented(.instructions)) { InstructionsSheet(state: state) }
-        .sheet(isPresented: presented(.check), onDismiss: { state.closeCheck() }) {
+        .sheet(isPresented: presented(.check), onDismiss: { state.closeCheck(); state.laterBack() }) {
             if let editor = state.checkEditor {
                 CheckSheet(editor: editor, project: URL(fileURLWithPath: editor.path).lastPathComponent,
                            remove: { state.saveCheck(nil) }, cancel: { state.show(.projects) }, save: { state.saveCheck($0) })

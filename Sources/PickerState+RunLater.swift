@@ -2,19 +2,12 @@ import Foundation
 
 // Run Later in the window: what the list asks of the app (`RunLater.Port`), a task's chat as the list sees it, and what the
 // sheet's buttons do.
-//
-// GAP, feature 3 (Check After Each Turn) is not wired yet. Until it is, no task is checked and every one that ends well is
-// "Done, not checked". When it is, four places here change, each marked GAP 3:
-//  - `laterFacts`: the project's check, instead of nil;
-//  - `LaterWindowChat.doing`: `.checking` while the chat's checker runs, and `.working` while its loop goes on;
-//  - `LaterWindowChat.rest`: the run that followed the last change, its tries, and whether the same failure came again;
-//  - `laterChat`: `RunLater.tries` for a project whose check sends nothing back; and `laterFix`, the sheet for a check.
 
 extension PickerState {
     /// The list's notification has a name that never changes, so that a click on it can be told from one on a chat's.
     static let laterNotice = UUID(uuidString: "5E11E57A-0000-4000-8000-000000000003")!
-    /// What the sheet can put right here and now. GAP 3: with a check's sheet, `.check` as well.
-    static let laterFixes: Set<LaterReadiness.Fix> = [.fence]
+    /// What the sheet can put right here and now.
+    static let laterFixes: Set<LaterReadiness.Fix> = [.fence, .check]
 
     func laterPort() -> RunLater.Port {
         RunLater.Port(
@@ -54,7 +47,7 @@ extension PickerState {
         let asks = terminals.chatMode.trust != nil
         let place = (try? Git.plan(for: task.folder, branch: task.branches[0]))?.project
         let engine = laterEngine(task)
-        var facts = await LaterFacts.look(task, keeping: store.fence(for: task.folder), check: nil /* GAP 3 */,
+        var facts = await LaterFacts.look(task, keeping: store.fence(for: task.folder), check: store.check(for: task.folder),
                                           distrust: asks ? LaterTrust.project(task.harness, task.folder) : nil,
                                           covered: !asks || place.map { LaterTrust.covers(task.harness, $0) } ?? true,
                                           host: engine.flatMap { $0.local ? nil : Self.host(of: $0) })
@@ -99,7 +92,7 @@ extension PickerState {
     // MARK: What the person does
 
     /// The chat whose first message Chat › Run Later takes: the one shown, or what is written on the project's page.
-    var laterChat: OpenChat? { terminals.shown ?? draft }
+    var laterChat: OpenChat? { terminals.shown ?? (laterTask == nil ? draft : nil) }
     /// Run Later is offered for a new chat's first message, in a project.
     func canRunLater(_ chat: OpenChat) -> Bool {
         guard let conversation = chat.conversation, conversation.fresh, !conversation.model.isEmpty, !conversation.busy, conversation.queued.isEmpty, conversation.editing == nil,
@@ -125,6 +118,21 @@ extension PickerState {
         if first { show(.later) } else { notice = "Added to Run Later, \(LaterClock.ordinal(later.list.place(task.id) ?? 1)) in the list." }
     }
 
+    /// The task whose card is shown: while it waits, and nothing else was chosen since.
+    var laterTask: LaterTask? {
+        guard terminals.shownID == nil, let id = laterShown else { return nil }
+        return later.list.waiting.first { $0.id == id }
+    }
+    /// A click on a task's row: its card, with its project selected behind it.
+    func show(_ task: LaterTask) {
+        if screen != .projects { show(.projects) }
+        terminals.show(nil)
+        if path != task.folder, projects.contains(where: { $0.path == task.folder }) { path = task.folder }
+        touched &+= 1
+        notice = ""
+        laterShown = task.id
+    }
+
     func laterActions() -> LaterActions {
         LaterActions(fix: { [weak self] in self?.laterFix($0, $1) }, act: { [weak self] in self?.laterAct($0, $1) },
                      show: { [weak self] in self?.laterShow($0) }, list: { [weak self] in self?.show(.later) },
@@ -132,13 +140,21 @@ extension PickerState {
     }
     /// Turn On…: the project's own sheet, where the person chooses. The list comes back once it has closed.
     private func laterFix(_ task: LaterTask, _ fix: LaterReadiness.Fix) {
-        guard fix == .fence else { return }
         choose(task.folder)
         Task {
             // The list's sheet closes first: a window has one sheet at a time.
             try? await Task.sleep(for: .milliseconds(50))
-            fencing = true
+            if fix == .fence { fencing = true } else {
+                laterWaits = true
+                showCheck(task.folder)
+            }
         }
+    }
+    /// The project's check was asked for by a task that has none: the list comes back once its sheet has closed.
+    func laterBack() {
+        guard laterWaits else { return }
+        laterWaits = false
+        show(.later)
     }
     /// Review and Commit… of a result: its chat, with the sheet its turn's card has. Nothing is committed without that sheet.
     private func laterAct(_ task: LaterTask, _ action: LaterResult.Action) {
@@ -221,7 +237,8 @@ extension PickerState {
         }
         if let held = conversation.held { return .waiting(String(held.line.dropFirst("Waiting for ".count))) }
         if conversation.opening || conversation.queued.contains(where: { !$0.kept }) { return .working }
-        // GAP 3: `.checking` while the chat's checker runs, and `.working` while its loop goes on.
+        // The project's check follows the turn, and a failure goes back to the model: the task isn't over before both are.
+        if let checker = conversation.checker, !checker.resting { return checker.running ? .checking : .working }
         return .resting(rest(conversation))
     }
     /// How the turn that followed the message ended. One the program did not live to end is no turn the person stopped.
@@ -233,8 +250,11 @@ extension PickerState {
         }
         var stop = turn.stop ?? .cancelled
         if case .ended(let error) = conversation.phase, stop == .cancelled { stop = .error(error ?? "\(chat?.harness.name ?? "The harness") ended by itself") }
-        // GAP 3: `check` is the run that followed the last change, with `tries` and `same` as the loop has them.
-        return LaterSight.Rest(turn: turn.id, stop: stop)
+        guard let checker = conversation.checker else { return LaterSight.Rest(turn: turn.id, stop: stop) }
+        // Only a run that saw the last change says anything of it.
+        let run = checker.seen, loop = checker.loop
+        return LaterSight.Rest(turn: turn.id, stop: stop, check: run, unchecked: run == nil && checker.last != nil ? "its check did not see the last change" : nil,
+                               tries: loop.sent - (loop.end == .unsent ? 1 : 0), same: loop.end == .same)
     }
 
     func send(_ message: String, _ files: [KeptComposer.File]) async -> Bool {

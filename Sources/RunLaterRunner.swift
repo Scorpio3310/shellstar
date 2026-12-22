@@ -1,30 +1,6 @@
 import Foundation
 
-// STEP 2, what joins this to the app. Each line is a file, a function, and what goes there. To be taken out with it.
-//  - PickerState.swift, `init`: `later = RunLater.open(store.file(LaterFile.name), port: laterPort())`, in a file of its
-//    own, PickerState+RunLater.swift. `facts`: `LaterFacts.look`, with `store.fence(for:)`, the project's check, the folder's
-//    trust and `engine.local`. `ground` and `changed`: `LaterGround()`.
-//    `answers`: as `PickerState.answers` asks. `awake`: a `KeepAwake(reason: RunLater.reason)` of its own.
-//  - PickerState+ChatMode.swift, `openInChat`: `quietly: true` does not show the chat, and leaves its notifications out;
-//    the permission is `.inFolder`, the fence `.kept`, `NetSwitches` as `blocked` says. One that can't be kept throws.
-//  - The chat's side of `LaterChat`, in the same file. `proof`: `chat.fence` over or not there yet is `.nothing`, else
-//    `proves()`. `waiting`: `conversation.held`. `asking`: `SidebarMood.of(chat) == .waiting`, before anything else.
-//    `checking`: the checker runs. `working`: busy, opening, a queue, or `checker.loop.going`. `resting` only without all of
-//    these, with the turn that followed the message. `person`: a message that did not come through `send`.
-//  - OpenChat.swift: `var circles: StuckFinding? { watch.shown }`. `stuck` is nil where Notice Stuck Chats is off, and a
-//    task must not depend on that.
-//  - ChatChecker.swift: `var standing: CheckRun? { owed || running ? nil : newest.flatMap { runs[$0] } }`, the only run that
-//    may become `Rest.check`; and in a task's chat the check has `RunLater.tries` where it has none.
-//  - ChatTurns.swift: `Fact.later`, true for a task's chat. In `ChatWaiter.order` it comes last, also when it was passed over
-//    twice, as the person's own chats go before it.
-//  - The app's quit (Launcher.swift, `agreed` and what follows): `later.quit()` before the chats are ended, and the
-//    question names the list while it runs or is set for a time. SoftwareUpdate.swift: no relaunch then.
-//    BenchCoordinator.swift, `start`: refused while it runs.
-//  - ChatFolderTrust.swift: a worktree made here is asked about as a new folder, and then no task of a project with
-//    settings of its own starts. Whether the project's yes counts for its last commit is the owner's to say.
-//  - ChatComposer.swift, Commands.swift, Sidebar.swift, SidebarView.swift, ChatNotifier.swift: the Send button's menu and
-//    ⌥⌘Return, Run Later in Chat and File, the rows (`LaterList.line`) with a click that shows `LaterTaskCard` with
-//    `.id(task.id)`, and one notification with an id of its own that opens `RunLaterSheet`.
+// Works through the list (RunLater.swift). What it needs of the app is in PickerState+RunLater.swift.
 
 /// The chat a task runs in, as the list works with it. It can write to it, look at it and end its program, and that is
 /// all: there is no way here to answer a question, so none is ever answered because nobody came.

@@ -1267,18 +1267,18 @@ enum ChatEffort {
     }
 
     /// The levels, least first, with a mark on exactly one: what the next message goes with, as the harness says it, else as
-    /// it was chosen, else the harness's own. That one is named as the default. A harness that doesn't say its own level has
-    /// a Default instead, marked while nothing was chosen, and there to go back to.
+    /// it was chosen. The harness's own is named as the default. While it goes by one that it doesn't say, or where its own
+    /// isn't known, there is a Default instead, marked while nothing was chosen, and there to go back to.
     static func choices(_ efforts: [String], chosen: String?, standing: Standing) -> [Choice] {
         guard !efforts.isEmpty else { return [] }
-        let mark = standing.now ?? chosen ?? standing.own
         // Some harnesses list their own as a level of its own, at the end.
+        let mark = standing.now ?? chosen ?? (efforts.contains(own) ? own : nil)
         var levels = efforts.filter { $0 == own } + efforts.filter { $0 != own }
         // A level from the harness's settings, or from its terminal, may be none of those it is asked for here.
         for level in [mark, standing.own].compactMap({ $0 }) where !levels.contains(level) { levels.append(level) }
         let unnamed = mark == nil || standing.own == nil && standing.returns && !levels.contains(own)
         return (unnamed ? [Choice(id: nil, title: title(own), on: mark == nil)] : [])
-            + levels.map { Choice(id: $0, title: title($0) + ($0 == standing.own && $0 != own ? " · default" : ""), on: $0 == mark) }
+            + levels.map { Choice(id: $0, title: title($0) + ($0 == standing.own && $0 != own && !unnamed ? " · default" : ""), on: $0 == mark) }
     }
     private static let own = "default"
 

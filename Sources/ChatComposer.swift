@@ -907,11 +907,14 @@ struct ChatModelItems: View {
         }
         // As far as the harness takes one here: the engine says which. In the menu itself, not a submenu of it, so
         // that one click chooses.
-        if conversation.capabilities.effort, !conversation.efforts.isEmpty {
+        let efforts = conversation.capabilities.effort ? conversation.effortChoices : []
+        if !efforts.isEmpty {
+            // What another one costs is under the one that is on, where one looks. A heading is too pale to be read.
+            let note = efforts.count == 1 ? "The others are here once \(state.harness(conversation.harness).name) runs"
+                : ChatEffort.again(turns: conversation.turns.count, local: engine.local)
             Section("Effort") {
-                ForEach(conversation.effortChoices) { effort in
-                    // What another one costs is under the one that is on, where one looks. A heading is too pale to be read.
-                    MenuSwitch(title: effort.title, note: effort.on ? ChatEffort.again(turns: conversation.turns.count, local: engine.local) : nil,
+                ForEach(efforts) { effort in
+                    MenuSwitch(title: effort.title, note: effort.on ? note : nil,
                                on: Binding(get: { effort.on }, set: { if $0 { choose(effort: effort.id) } }))
                 }
             }
@@ -932,7 +935,7 @@ extension ChatEffort {
     /// that after a change nothing the engine kept of the prompt fits any more. On a model that runs on this Mac,
     /// reading a long conversation again takes minutes, and the menu says so before.
     static func again(turns: Int, local: Bool) -> String? {
-        turns > 0 && local ? "With another, the model reads the chat again" : nil
+        turns > 0 && local ? "Changing it makes the model read the chat again" : nil
     }
 }
 

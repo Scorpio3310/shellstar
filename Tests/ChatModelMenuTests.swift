@@ -73,6 +73,12 @@ extension Tests {
         check(await chatModelSoon { said(codex) == ["✓ Default", "Low", "Medium", "High"] } && codex.effort == nil, "And going back marks it again: \(said(codex))")
         await codex.end()
 
+        // After a quit nothing runs, and which efforts there are isn't known: the one of the records stands alone.
+        let resting = ChatSessionController(harness: "claude", folder: folder, model: sees) { _ in FakeChatEngine(efforts: levels) }
+        check(said(resting).isEmpty, "Before a new chat's program has said its efforts, there are none")
+        resting.load(ChatHistory(turns: [], effort: "low"))
+        check(said(resting) == ["✓ Low"] && efforts(resting)[0].line?.hasSuffix("once Claude Code runs") == true, "A chat from last time says the one it goes on with: \(said(resting))")
+
         // What another effort costs is under the one that is on, once there is something to read again.
         check(ChatEffort.again(turns: 0, local: true) == nil && ChatEffort.again(turns: 3, local: false) == nil && ChatEffort.again(turns: 1, local: true) != nil,
               "Another effort costs a reading once there is a conversation and the model runs on this Mac")
@@ -99,10 +105,12 @@ extension Tests {
         let lists: [[String]] = [["low", "medium", "high"], ["off", "minimal", "low"], ["low", "high", "default"]], levels: [String?] = [nil, "low", "high", "off", "xhigh", "default"]
         var wrong: [String] = []
         for efforts in lists {
+            // Only a harness that lists its own as a level says that it is at that one.
+            let levels = levels.filter { $0 != "default" || efforts.contains("default") }
             for chosen in levels { for now in levels { for own in levels { for returns in [false, true] {
                 let lines = ChatEffort.choices(efforts, chosen: chosen, standing: .init(now: now, own: own, returns: returns)), on = lines.filter(\.on)
                 let ids = lines.map { $0.id ?? "" }
-                if on.count != 1 || on[0].id != (now ?? chosen ?? own) || Set(ids).count != ids.count || !efforts.allSatisfy(ids.contains) || lines.filter({ $0.title.hasSuffix("default") }).count > 1 {
+                if on.count != 1 || on[0].id != (now ?? chosen ?? (efforts.contains("default") ? "default" : nil)) || Set(ids).count != ids.count || !efforts.allSatisfy(ids.contains) || lines.filter({ $0.title.lowercased().hasSuffix("default") }).count > 1 {
                     wrong.append("\(efforts) \(chosen ?? "-") \(now ?? "-") \(own ?? "-") \(returns): \(lines.map(\.title))")
                 }
             } } } }

@@ -168,7 +168,11 @@ final class ChatSessionController {
     private(set) var effort: String?
     /// What the harness says of its effort now (`ChatEffort.choices`).
     private(set) var effortStanding = ChatEffort.Standing()
-    var effortChoices: [ChatEffort.Choice] { ChatEffort.choices(efforts, chosen: effort, standing: effortStanding) }
+    /// Before the program has said which efforts there are, as after a quit, the one it will begin with stands alone.
+    var effortChoices: [ChatEffort.Choice] {
+        if efforts.isEmpty, engine == nil, let effort { return [ChatEffort.Choice(id: effort, title: ChatEffort.title(effort), on: true)] }
+        return ChatEffort.choices(efforts, chosen: effort, standing: effortStanding)
+    }
     /// The modes the harness offers in its own words, and its models on the chat's engine, as the engine said them last
     /// (see ChatOptions.swift). No modes for a harness the app has its own words for.
     private(set) var modes: [ChatModeOption] = []

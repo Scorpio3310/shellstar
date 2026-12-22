@@ -53,6 +53,8 @@ What the recordings settled, for the engine:
   medium, high, xhigh, max), a local model's too. The request's `output_config.effort` is the level of `--effort` and
   then of `apply_flag_settings` `{settings:{effortLevel}}`, which Claude Code answers success without a body; it
   answers success to a level it does not have too, and keeps the one before, and null goes back to the default.
+  `get_settings` (not in these recordings) answers `applied` {model, effort, …}: "high" before anything was chosen, the
+  level of `--effort` or of the last `apply_flag_settings` after, and null for a model that takes none.
   set_max_thinking_tokens answers success and changes nothing in the request.
 - TodoWrite is not among the tools in -p (2.1.353): the model's call of it fails with "No such tool available", and the
   engine shows no plan for it.

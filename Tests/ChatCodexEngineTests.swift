@@ -1016,7 +1016,7 @@ extension Tests {
             case .app(let line), .server(let line), .error(let line): !line.hasPrefix(#"{"id":3,"#) && !line.hasPrefix(#"{"id":4,"#)
             }
         }
-        let script = CodexScript(steps)
+        let script = CodexScript(steps, effort: "high")
         let (engine, _) = codexEngine(script)
         let watch = CodexWatch(engine, model: "other-model")
         try await engine.start(ChatStart(folder: codexProject, model: "other-model", permission: .auto, resume: codexThread))
@@ -1026,12 +1026,17 @@ extension Tests {
               && chat.turns.first?.items.map(\.id) == ["item-user-1", "item-agent-1"]
               && chat.item("item-user-1")?.content == .user(ChatUserMessage(text: "Why does the contrast check fail?")),
               "Codex: a resumed thread keeps its model and shows the turns it had")
+        let clock = ContinuousClock(), end = clock.now + .seconds(5)
+        while engine.effortStanding.own == nil, clock.now < end { try await Task.sleep(for: .milliseconds(5)) }
+        check(engine.effortStanding == .init(now: nil, own: "high", returns: true),
+              "Codex: a thread gone on with says the effort it was left at, here none, and Codex's settings say its own: \(engine.effortStanding)")
         try await engine.send(ChatUserMessage(text: "And on light?"))
         chat = await watch.wait { $0.turns.count == 2 && $0.turns[1].stop != nil }
         await engine.stop()
-        check(script.written == [codexHello()[0], codexHello()[1],
-                                 codexValue(#"{"id":2,"method":"thread/resume","params":{"threadId":"\#(codexThread)","approvalPolicy":"on-request","sandbox":"workspace-write"}}"#),
-                                 codexTurn(3, "And on light?")]
+        // The number between them is the question about Codex's settings, which goes on its own.
+        check(script.written.dropLast() == [codexHello()[0], codexHello()[1],
+                                            codexValue(#"{"id":2,"method":"thread/resume","params":{"threadId":"\#(codexThread)","approvalPolicy":"on-request","sandbox":"workspace-write"}}"#)]
+              && [codexTurn(3, "And on light?"), codexTurn(4, "And on light?")].contains(script.written.last ?? nil)
               && script.mismatches.isEmpty && script.done,
               "Codex: a thread is resumed by its id with the chat's permission, and goes on with a turn")
         check(chat.turns[1].items.map(\.id) == ["message-1", "item-agent-5"] && chat.turns[1].stop == .endTurn

@@ -1134,7 +1134,8 @@ actor AcpEngine: ChatEngine {
         let all = params["options"]?.array ?? [], options = all.filter { Self.kind($0) != nil }
         for option in all where Self.kind(option) == nil { emit(.unread(.init(.choice, option["kind"]?.string ?? ""))) }
         let kinds = options.compactMap(Self.kind)
-        let mapped = ChatApprovalChoice.options(for: kinds)
+        let everywhere = options.indices.filter { AcpHarness.everywhere(options[$0]["name"]?.string, id: options[$0]["optionId"]?.string) }
+        let mapped = ChatApprovalChoice.options(for: kinds, everywhere: Set(everywhere))
         var choices: [ChatApprovalChoice] = []
         for (index, option) in options.enumerated() {
             guard let id = option["optionId"]?.string, !choices.contains(where: { $0.id == id }) else { continue }

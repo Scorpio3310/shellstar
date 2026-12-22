@@ -571,13 +571,14 @@ enum ChatApprovalWords {
         }
     }
 
-    /// The buttons at the right end of the card, the one that allows least last: it is the default. Two at most: of
-    /// remembering for this chat and for good, Claude Code's card offers the rule it would keep and Codex's this chat,
-    /// as each does in its terminal. The other goes in the card's menu (`more`).
+    /// The buttons at the right end of the card, the one that allows least last: it is the default. Two at most: of two
+    /// answers that are remembered, the narrower stands out and the wider goes in the card's menu (`more`), so that one
+    /// press never allows something in every project: Qwen Code's is this project, and Codex's, Mistral Vibe's and Hermes
+    /// Agent's this chat. Claude Code's wider one is for this project alone, and is the one that lasts.
     static func allowing(_ approval: ChatApproval, harness: String) -> [ChatApproval.Option] {
         let all = approval.options.filter { $0 != .deny }
         guard all.contains(.session), all.contains(.always) else { return all.reversed() }
-        return all.filter { $0 != (harness == "codex" ? .always : .session) }.reversed()
+        return all.filter { $0 != (harness == "claude" ? .session : .always) }.reversed()
     }
     static func more(_ approval: ChatApproval, harness: String) -> [ChatApproval.Option] {
         let shown = allowing(approval, harness: harness)

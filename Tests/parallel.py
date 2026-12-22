@@ -41,7 +41,7 @@ GROUPS = {
     "watching": "watching", "updater": "updater", "engines": "engines", "terminal": "terminal", "terminalUse": "terminaluse",
     "sidebarList": "sidebar", "statusBarChecks": "statusbar", "composerChecks": "composer", "chatTurns": "turns",
     "header": "header", "settingsWindow": "settings",
-    "benchmark": "bench", "benchMatrix": "bench", "benchTrust": "benchtrust", "benchFit": "benchfit", "benchSee": "benchsee", "browser": "browser", "hooks": "hooks",
+    "benchmark": "bench", "benchMatrix": "bench", "benchTrust": "benchtrust", "benchSee": "benchsee", "benchFit": "benchfit", "browser": "browser", "hooks": "hooks",
     "chatClaude": "chatclaude", "network": "network",
     "checkSetup": "checksetup", "contextReports": "context", "chatModel": "chatmodel", "chatCodex": "chatcodex",
     "chatCommands": "chatcommands", "acp": "acp", "chatPi": "pi", "chatAttachments": "attach", "chatSyntax": "syntax",
@@ -49,7 +49,7 @@ GROUPS = {
     "instructions": "instructions", "security": "security", "harnessTables": "tables", "fence": "fence",
     "projectCheck": "projectcheck", "gitWork": "gitwork", "gitSheets": "gitsheets", "looseChats": "loosechats", "screenGuard": "screen",
     "turnUndo": "undo", "benchOwn": "benchown", "chatIndex": "search", "runLater": "runlater", "gitCrashes": "gitcrashes",
-    "projectPage": "page", "fileMask": "filemask", "processKin": "kin",
+    "projectPage": "page", "escapeCloses": "escape", "windowKeyboard": "keyboard", "fileMask": "filemask", "processKin": "kin",
 }
 # The groups that run the helpers that the app's build compiles, or the app itself: they wait for it too.
 NEEDS_APP = {"browser", "hooks", "updater"}

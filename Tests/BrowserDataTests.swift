@@ -384,9 +384,9 @@ extension Tests {
                              characters: code == 53 ? "\u{1b}" : "a", charactersIgnoringModifiers: code == 53 ? "\u{1b}" : "a",
                              isARepeat: false, keyCode: code)!
         }
-        check(BrowserPopoverEscape.Watcher.escape(key(53)) && BrowserPopoverEscape.Watcher.escape(key(53, .capsLock))
-              && !BrowserPopoverEscape.Watcher.escape(key(53, .command)) && !BrowserPopoverEscape.Watcher.escape(key(53, .option))
-              && !BrowserPopoverEscape.Watcher.escape(key(0)),
+        check(PopoverEscape.escape(key(53)) && PopoverEscape.escape(key(53, .capsLock))
+              && !PopoverEscape.escape(key(53, .command)) && !PopoverEscape.escape(key(53, .option))
+              && !PopoverEscape.escape(key(0)),
               "Escape alone closes the popover; with a modifier, or another key, it does not")
         let question = BrowserClearQuestionView(question: BrowserClearQuestion(sites: ["github.com"], kinds: [.cookies, .storage]),
                                                 harness: "Codex") { _ in }

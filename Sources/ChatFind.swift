@@ -201,5 +201,7 @@ struct ChatFindBar: View {
 
     private func close() {
         conversation.find.close()
+        // Its field goes, and what is typed next is a message.
+        ChatAttachments.focus(conversation)
     }
 }

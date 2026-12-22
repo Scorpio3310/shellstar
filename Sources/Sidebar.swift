@@ -507,7 +507,7 @@ extension PickerState {
         }
         if left, row.chat != nil || row.task != nil {
             guard !row.group.unlisted else { return false }
-            select(row.group.project)
+            visit(row.group.project, click: false)
             return true
         }
         guard !row.group.empty, row.group.folded != left else { return false }

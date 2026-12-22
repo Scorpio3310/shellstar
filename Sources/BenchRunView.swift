@@ -92,8 +92,9 @@ struct BenchRunWhy: View {
             } trailing: {
                 if run.steps.count > latest, !summary { BenchMore(all: $allSteps, count: run.steps.count) }
             }
-        } else if run.outcome != .unstarted, run.outcome != .infra, run.tools.calls > 0 {
-            BenchPart(title: "Last steps") { quiet("The harness reported no steps.") }
+        } else if run.outcome != .unstarted, run.outcome != .infra {
+            if run.tools.calls > 0 { BenchPart(title: "Last steps") { quiet("The harness reported no steps.") } }
+            else if run.diff == nil, notes == nil { quiet("This result has no steps of the run and not what it changed: it is from an earlier version, or git was missing.") }
         }
     }
     @ViewBuilder private var change: some View {
@@ -173,8 +174,16 @@ struct BenchMore: View {
 struct BenchTaskHead: View {
     let task: String
     var tasks: [String: BenchTask] = [:]
-    var words = BenchWords.shipped
+    var words = BenchTaskHead.standard
     @State private var ticket: String?
+
+    #if TESTING
+    /// The words for a picture: a check has no app around it to read them from.
+    static var checked: BenchWords?
+    static var standard: BenchWords { checked ?? .shipped }
+    #else
+    static var standard: BenchWords { .shipped }
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -184,7 +193,7 @@ struct BenchTaskHead: View {
             if let info = tasks[task] {
                 Button("Show Ticket") { ticket = (try? info.instruction()) ?? "The ticket can't be read." }.buttonStyle(.link).font(.callout)
                     .help("The words that every harness gets")
-                    .popover(isPresented: Binding(get: { ticket != nil }, set: { if !$0 { ticket = nil } }), arrowEdge: .leading) {
+                    .panel(isPresented: Binding(get: { ticket != nil }, set: { if !$0 { ticket = nil } }), arrowEdge: .leading) {
                         ScrollView {
                             Text(ticket ?? "").font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(16)
                         }
@@ -226,7 +235,7 @@ struct BenchRunDetail: View {
                         Spacer(minLength: 0)
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        BenchCellMark(outcome: run.outcome, partial: BenchStats.partial(run)).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
+                        BenchTileMark(tile: BenchTile(runs: [run])).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
                         Text(who).font(.callout)
                         Spacer(minLength: 8)
                         Text(BenchWhy.outcome(run)).font(.callout).foregroundStyle(ChatInk.secondary)

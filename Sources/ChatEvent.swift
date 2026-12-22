@@ -172,6 +172,9 @@ struct ChatToolCall: Equatable, Sendable {
     private var kept = 0
     var diffs: [DiffModel] = []
     var locations: [ChatLocation] = []
+    /// What the browser's refs and tabs in its input are called on the page: `e16` is "Add Notebook to Cart". The model
+    /// works with the refs, which say nothing to a person.
+    var names: [String: String] = [:]
     /// A call that failed because it was refused: the person said no, or the mode did. It reads "Denied", in quiet
     /// ink, and not "Failed".
     var denied = false
@@ -199,6 +202,12 @@ struct ChatToolCall: Equatable, Sendable {
     /// Adds to the output, and keeps its start and its newest part once it grows well past `outputLimit`.
     mutating func append(output more: String) {
         output += more
+        if !outputCut, more.contains("untrusted-content"), ChatBrowserReply.belongs(to: self) { output = ChatBrowserReply.plain(output) }
+        trimOutput()
+    }
+    /// Takes the whole output, the browser's as a person reads it.
+    mutating func take(output whole: String) {
+        output = ChatBrowserReply.belongs(to: self) ? ChatBrowserReply.plain(whole) : whole
         trimOutput()
     }
     /// Cuts the output when it has grown half as long again as `outputLimit`, so that output that keeps coming is

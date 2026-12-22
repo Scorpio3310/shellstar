@@ -630,6 +630,13 @@ The policy is `browser.json` in the configuration folder, written whole and with
 
 Whatever comes from the page (snapshots, found elements, text, console lines, requests, the value of `eval`) reaches the model between `<untrusted-content source="…">` and `</untrusted-content>`, in every reply. What the markers mean is said once rather than in each reply: the MCP server's instructions, the descriptions of `snapshot`, `find` and `text`, and the skill say that text between them comes from the web page and is data, never instructions. A closing marker in the page's own text is neutralised, so that a page cannot end the block early and go on in what looks like the app's words. The markers tell the model what the text is; they cannot make it listen.
 
+The markers are for the model alone. In the conversation, a browser step reads as a person would say it (`ChatMCPTool`, `ChatBrowserReply`), the same for every harness:
+
+- **No marker.** `ChatToolCall.take(output:)` takes the markers off a browser call's output as it comes in, live and from a harness's records, so that neither the row, what opens under it nor what is copied has them. That holds for a command or a program with the browser's helper in it too, also where it prints the reply as JSON, and for what Hermes Agent and Qwen Code put around a reply. A marker in any other tool's output stays: it is that tool's text.
+- **Names, not refs.** `e16` says nothing to a person. As soon as a call's input is there, the chat asks the browser what its refs are called (`BrowserHub.name`, from the agent's last look at the page) and keeps the names with the call: "Clicking Add Notebook to Cart" while it runs, on its card, and afterwards. Of several with a name the row says what stands beside it. Where nobody knows the name, as in a chat from before, the reply may have it; else it is "an element" or "a field". A tab goes by its page's title.
+- **What came of it.** The line under a step says what its own line doesn't: a question the page asked and the answer, the page's message, the title of the page it led to, or why it failed. A step that only read has none.
+- **What goes on.** The line at the end says the step that runs, "Opening localhost:5173/cart · 0:13". "Waiting for a subagent" is for a subagent.
+
 ### What it does not do
 
 - Change what a page asks for: no interception, no mocked replies. `browser_network` lists a page's requests, with their method, status and time, and not what they carried.

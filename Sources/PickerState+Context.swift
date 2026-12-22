@@ -65,6 +65,8 @@ extension PickerState {
         guard let conversation = chat.conversation else { return }
         let text = ChatSummary.text(turns: conversation.turns, plan: conversation.plan, files: conversation.chatDiff.map(\.path),
                                     title: chat.title, harness: chat.harness.name)
+        // What an older chat had, its summary's has too.
+        if network.older.contains(chat.id) { return askOlder(.row(chat.id), harness: chat.harness.name) { [self] in newChatFromSummary(chat) } }
         let switches = network.next(chat.id)
         let model = conversation.model.isEmpty ? chat.model : conversation.model
         let begin = { [self] in

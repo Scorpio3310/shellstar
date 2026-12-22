@@ -13,24 +13,13 @@ enum AcpHarness {
         known[harness] ?? []
     }
 
-    /// A mode the agent offers, in the app's words where it knows the mode, else in the agent's.
+    /// A mode the agent offers, in the app's words where it knows the mode, else in the agent's. The app knows a harness's
+    /// modes by their ids, as its recorded sessions say them, and never guesses from a name what another one does: an
+    /// "auto" may be the mode that never asks, and a "yolo" one that does.
     static func mode(_ id: String, name: String, description: String?, harness: String) -> ChatModeOption {
         if let known = known[harness]?.first(where: { $0.id == id }) { return known }
         let named = name.isEmpty || name == id ? ChatPermissionMode.title(id) : name
-        return ChatModeOption(id: id, name: named, description: description.flatMap { $0.isEmpty ? nil : $0 }, nearest: nearest(id))
-    }
-
-    /// The app's mode that a mode the app does not know comes nearest to, by its id.
-    static func nearest(_ id: String) -> ChatPermission? {
-        let word = id.lowercased()
-        if word.contains("plan") { return .plan }
-        if ["yolo", "bypass", "allow-all", "allow_all", "auto-approve", "auto_approve", "autopilot", "full"].contains(where: { word.contains($0) }) {
-            return .bypass
-        }
-        if word.contains("accept") || word.contains("edit") { return .acceptEdits }
-        if word.contains("auto") || word.contains("smart") || word.contains("dont") { return .auto }
-        if ["default", "ask", "approve", "agent", "build", "manual", "normal"].contains(where: { word.contains($0) }) { return .ask }
-        return nil
+        return ChatModeOption(id: id, name: named, description: description.flatMap { $0.isEmpty ? nil : $0 }, nearest: nil)
     }
 
     // MARK: How far a mode goes
@@ -38,16 +27,27 @@ enum AcpHarness {
     /// The app's modes from the one that goes least far without asking to the one that goes furthest.
     static let reaches: [ChatPermission] = [.plan, .ask, .acceptEdits, .auto, .bypass]
 
-    /// How far a mode goes without asking, as its place in `reaches`: one of the agent's, by the app's mode it is
-    /// nearest to, or one of the app's. Nil for a mode the app can't place, which may go as far as any.
-    static func reach(_ permission: ChatPermission, in modes: [ChatModeOption]) -> Int? {
-        let nearest: ChatPermission?
-        if let known = modes.first(where: { $0.id == permission.rawValue }) {
-            nearest = known.nearest
-        } else {
-            nearest = reaches.contains(permission) ? permission : Self.nearest(permission.rawValue)
-        }
+    /// How far a mode goes without asking, as its place in `reaches`: one of the harness's, by the app's mode it is
+    /// nearest to, or one of the app's. Nil for a mode the app does not know, which may go as far as any.
+    static func reach(_ permission: ChatPermission, in modes: [ChatModeOption], harness: String) -> Int? {
+        let own = modes.first { $0.id == permission.rawValue } ?? known[harness]?.first { $0.id == permission.rawValue }
+        let nearest = own.map(\.nearest) ?? (reaches.contains(permission) ? permission : nil)
         return nearest.flatMap { reaches.firstIndex(of: $0) }
+    }
+    /// The mode a chat goes on in when its agent has none like the chat's and runs in one that may ask less, or that the
+    /// app does not know: of the ones it offers that the app knows, the one nearest below the chat's.
+    static func fallback(_ permission: ChatPermission, in modes: [ChatModeOption], harness: String) -> ChatModeOption? {
+        let most = reach(permission, in: modes, harness: harness) ?? 0
+        return modes.compactMap { mode in reach(mode.permission, in: modes, harness: harness).map { (mode, $0) } }
+            .filter { $0.1 <= most }.max { $0.1 < $1.1 }?.0
+    }
+    /// What a chat says of modes that the app does not know, once it is in one it knows, or after the agent went to one.
+    static func modeUnknown(_ harness: String, _ names: [String], stays: String) -> String {
+        "This version of \(Harness.named(harness).name) has " + (names.count == 1 ? "a mode" : "modes") + " that Shellstar doesn’t know ("
+            + names.joined(separator: ", ") + "), so the chat is in \(stays), which asks as much or more than the one you chose."
+    }
+    static func modeStrayed(_ harness: String, _ name: String) -> String {
+        "\(Harness.named(harness).name) changed to \(name), a mode that Shellstar doesn’t know. It may ask less than the one you chose."
     }
 
     /// A mode by the name the composer's menu gives it.
@@ -141,8 +141,9 @@ enum AcpHarness {
     /// serve, such as Copilot's Auto, OpenCode's own free models and Mistral's. Each harness names the engine's model
     /// in its own way: by its provider ("shellstar/…", "omlx/…", Hermes Agent's "custom:…"), by Mistral Vibe's alias
     /// for the address and model (whose name is the model), or as Qwen Code does, "$runtime|openai|…(openai)". Goose
-    /// lists the models it knows of its provider, which are no engine's, beside the one it runs, `current`.
-    static func engineModel(_ id: String, name: String, harness: String, current: String? = nil) -> String? {
+    /// lists the models it knows of its provider, which are no engine's, beside the one it runs, `current`. An "omlx" beside
+    /// the app's own provider among `listed` is one of the person's, on whatever server they gave it, and not the chat's.
+    static func engineModel(_ id: String, name: String, harness: String, current: String? = nil, listed: [String] = []) -> String? {
         switch harness {
         case "goose":
             return id == current ? id : nil
@@ -154,6 +155,7 @@ enum AcpHarness {
             if model.hasSuffix(")"), let open = model.lastIndex(of: "(") { model = String(model[..<open]) }
             return model.isEmpty ? nil : model
         default:
+            if id.hasPrefix("omlx/"), listed.contains(where: { $0.hasPrefix(Recipe.provider + "/") }) { return nil }
             let model = bare(model: id)
             return model != id && !model.isEmpty ? model : nil
         }
@@ -402,8 +404,8 @@ enum AcpHarness {
         }
         guard harness == "opencode" else { return [:] }
         let variable = BrowserWiring.opencodeVariable
-        guard let config = OpenCodeRules.config(existing: existing[variable], files: OpenCodeRules.files(folder: folder, environment: existing))
-        else { throw ChatEngineError.setup(OpenCodeRules.unreadable) }
+        guard let config = OpenCodeRules.config(existing: existing[variable], files: OpenCodeRules.files(folder: folder, environment: existing),
+                                                environment: existing) else { throw ChatEngineError.setup(OpenCodeRules.unreadable) }
         return [variable: config, OpenCodeRules.ownVariable: config]
     }
 
@@ -443,7 +445,7 @@ enum AcpHarness {
             ChatModeOption(id: "auto", name: ChatPermissionMode.neverAsk, description: "Goose’s Auto: never asks before it acts", nearest: .bypass),
         ],
         "opencode": [
-            ChatModeOption(id: "build", name: "Build", description: "Asks before it changes files or runs commands", nearest: .ask),
+            ChatModeOption(id: "build", name: "Build", description: "Asks before it changes files, runs commands or uses added tools", nearest: .ask),
             ChatModeOption(id: "plan", name: "Plan", description: "Reads and plans, and changes nothing", nearest: .plan),
         ],
         "hermes": [

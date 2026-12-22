@@ -363,6 +363,7 @@ enum EngineRun {
             // the mask of the thread that becomes it. With SIGCHLD blocked Goose never hears that a command it ran has
             // ended, and leaves it running for good; with HUP and TERM blocked no harness hears the app stop it.
             unblockSignals()
+            FileMask.giveBack()
             execve(program, argv, envp)
             fputs("Could not start \(program): \(String(cString: strerror(errno)))\n", stderr)
             exit(127)

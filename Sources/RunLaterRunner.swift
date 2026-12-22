@@ -1,30 +1,6 @@
 import Foundation
 
-// STEP 2, what joins this to the app. Each line is a file, a function, and what goes there. To be taken out with it.
-//  - PickerState.swift, `init`: `later = RunLater.open(store.file(LaterFile.name), port: laterPort())`, in a file of its
-//    own, PickerState+RunLater.swift. `facts`: `LaterFacts.look`, with `store.fence(for:)`, the project's check, the folder's
-//    trust and `engine.local`. `ground` and `changed`: `LaterGround()`.
-//    `answers`: as `PickerState.answers` asks. `awake`: a `KeepAwake(reason: RunLater.reason)` of its own.
-//  - PickerState+ChatMode.swift, `openInChat`: `quietly: true` does not show the chat, and leaves its notifications out;
-//    the permission is `.inFolder`, the fence `.kept`, `NetSwitches` as `blocked` says. One that can't be kept throws.
-//  - The chat's side of `LaterChat`, in the same file. `proof`: `chat.fence` over or not there yet is `.nothing`, else
-//    `proves()`. `waiting`: `conversation.held`. `asking`: `SidebarMood.of(chat) == .waiting`, before anything else.
-//    `checking`: the checker runs. `working`: busy, opening, a queue, or `checker.loop.going`. `resting` only without all of
-//    these, with the turn that followed the message. `person`: a message that did not come through `send`.
-//  - OpenChat.swift: `var circles: StuckFinding? { watch.shown }`. `stuck` is nil where Notice Stuck Chats is off, and a
-//    task must not depend on that.
-//  - ChatChecker.swift: `var standing: CheckRun? { owed || running ? nil : newest.flatMap { runs[$0] } }`, the only run that
-//    may become `Rest.check`; and in a task's chat the check has `RunLater.tries` where it has none.
-//  - ChatTurns.swift: `Fact.later`, true for a task's chat. In `ChatWaiter.order` it comes last, also when it was passed over
-//    twice, as the person's own chats go before it.
-//  - The app's quit (Launcher.swift, `agreed` and what follows): `later.quit()` before the chats are ended, and the
-//    question names the list while it runs or is set for a time. SoftwareUpdate.swift: no relaunch then.
-//    BenchCoordinator.swift, `start`: refused while it runs.
-//  - ChatFolderTrust.swift: a worktree made here is asked about as a new folder, and then no task of a project with
-//    settings of its own starts. Whether the project's yes counts for its last commit is the owner's to say.
-//  - ChatComposer.swift, Commands.swift, Sidebar.swift, SidebarView.swift, ChatNotifier.swift: the Send button's menu and
-//    ⌥⌘Return, Run Later in Chat and File, the rows (`LaterList.line`) with a click that shows `LaterTaskCard` with
-//    `.id(task.id)`, and one notification with an id of its own that opens `RunLaterSheet`.
+// Works through the list (RunLater.swift). What it needs of the app is in PickerState+RunLater.swift.
 
 /// The chat a task runs in, as the list works with it. It can write to it, look at it and end its program, and that is
 /// all: there is no way here to answer a question, so none is ever answered because nobody came.
@@ -38,6 +14,8 @@ import Foundation
     func send(_ message: String, _ files: [KeptComposer.File]) async -> Bool
     /// Ends the turn and the harness's program. The chat stays in the sidebar, at rest. False: something of it still runs.
     func end() async -> Bool
+    /// The chat is the person's from now on, as it asks them something or they wrote in it: it calls them as any other.
+    func handOver()
 }
 
 /// The list Run Later, and its work: one task after the other, each as a chat in a worktree of its own, until the list is
@@ -247,6 +225,8 @@ final class RunLater {
         live = nil
         port.awake(false)
     }
+    /// The app stays after all, as it does when its window is asked for on the way out. What ran is over.
+    func stay() { closed = false }
 
     // MARK: The night
 
@@ -440,7 +420,7 @@ final class RunLater {
             asking[id] = chat
             followAsking()
         }
-        if end.ends { await self.end(chat, name) }
+        if end.ends { await self.end(chat, name) } else { chat.handOver() }
         guard !closed else { return nil }
         let changed = await changes(work)
         let kind: LaterResult.Kind = switch end {
@@ -673,6 +653,13 @@ struct LaterGround: Sendable {
         var seen = Set<String>()
         return (known + new).split(separator: "\0").map(String.init).filter { seen.insert($0).inserted }
     }
+    /// Those of the paths, or the files in them, that the last commit has otherwise than the folder does. One that git does
+    /// not have is no part of a copy. When git can't say, that is found out in the copy itself.
+    @concurrent func uncommitted(_ paths: [String], in top: String) async -> [String] {
+        guard !paths.isEmpty, let said = await ask(["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "HEAD", "--"]
+            + paths.map { ":(top,literal)" + $0 }, in: top) else { return [] }
+        return said.split(separator: "\0").map(String.init)
+    }
     /// Nil when git fails, or says more than there is room for.
     private func ask(_ words: [String], in folder: String) async -> String? {
         guard let tool else { return nil }
@@ -687,10 +674,11 @@ struct LaterGround: Sendable {
 
 extension LaterFacts {
     /// Looks at a task's project. What the app keeps of it comes in: this reads the project's folder and changes nothing.
-    @concurrent static func look(_ task: LaterTask, keeping: Fence.Setting, check: ProjectCheck?, trusted: Bool, host: String?,
+    /// `distrust`: what the person said of the project (`LaterTrust.project`). `covered`: a copy beside it is trusted anyway.
+    @concurrent static func look(_ task: LaterTask, keeping: Fence.Setting, check: ProjectCheck?, distrust: LaterTrust.Refusal?, covered: Bool, host: String?,
                                  home: String = Fence.home, harnesses: [String: FenceHarness] = Fence.harnesses, tool: String? = Git.tool()) async -> LaterFacts {
         var facts = LaterFacts(there: folder(task.folder), view: ChatSurface.begins(task.harness),
-                               fence: Fence.availability(task.harness, home: home, harnesses: harnesses), keeping: keeping, trusted: trusted, check: check, host: host)
+                               fence: Fence.availability(task.harness, home: home, harnesses: harnesses), keeping: keeping, distrust: distrust, check: check, host: host)
         guard facts.there else { return facts }
         facts.fenceable = !Fence.holdsHome(task.folder, home: home) && !Fence.holdsKeys(task.folder, home: home)
         facts.repository = Git.place(for: task.folder) != nil
@@ -699,6 +687,11 @@ extension LaterFacts {
             facts.commit = (error as? WorktreePlan.Fault)?.text.contains("has no commit yet") != true
         }
         facts.uncommitted = await Git.changes(task.folder, tool: tool) ?? 0
+        // What a task's copy will not have as the project has it, told in the evening and not in the morning.
+        if facts.distrust == nil, !covered, let top = Git.place(for: task.folder)?.top.path,
+           let file = await LaterGround(tool: tool).uncommitted(LaterTrust.names(task.harness, folder: URL(fileURLWithPath: task.folder).standardizedFileURL.path, top: top), in: top).first {
+            facts.distrust = .uncommitted(file)
+        }
         return facts
     }
 }

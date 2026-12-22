@@ -603,10 +603,7 @@ struct ChatSendButton: View {
     }
     @ViewBuilder static func choices(send: @escaping () -> Void, later: @escaping () -> Void) -> some View {
         Button("Send", action: send)
-        Button(action: later) {
-            Text("Run Later")
-            Text("Runs tonight, or when you start the list")
-        }
+        MenuButton(title: "Run Later", note: "Runs tonight, or when you start the list", action: later)
     }
     private var face: some View {
         HStack(spacing: 7) {

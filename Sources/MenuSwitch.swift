@@ -1,8 +1,10 @@
 import SwiftUI
 
-/// A switch or a choice in a menu, with a second line that says what it means. macOS 26 keeps the room of a switch's second
-/// line and draws nothing there, so on it the line is an item of its own under the switch. A check (`headerMenus`) finds a
-/// `Toggle` with two lines that is not made with this.
+// Items of a menu with a second line that says what they mean. macOS 26 keeps the room of that line and draws nothing there,
+// so on it the line is an item of its own under them. A check (`headerMenus`) finds a switch or a button with two lines that
+// is not made with these.
+
+/// A switch or a choice.
 struct MenuSwitch: View {
     let title: Text
     let note: String?
@@ -24,6 +26,24 @@ struct MenuSwitch: View {
     var body: some View {
         Toggle(isOn: $on) {
             title
+            if let note, !apart { Text(note) }
+        }
+        .disabled(off)
+        if let note, apart { Text(note) }
+    }
+}
+
+/// A button. One that is off with the reason under a `Label`, as in `GitMenuItems`, has its line on macOS 26 too.
+struct MenuButton: View {
+    let title: String
+    let note: String?
+    var off = false
+    var apart = HeaderRoom.wide
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
             if let note, !apart { Text(note) }
         }
         .disabled(off)

@@ -49,6 +49,7 @@ extension Tests {
         try await engineLocal(temp)
         try await launchFenced(temp)
         try await launchStandIn(temp)
+        try launchSearch(temp)
     }
 
     // MARK: A first start, on a Mac with one engine or another

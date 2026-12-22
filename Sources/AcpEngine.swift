@@ -754,6 +754,10 @@ actor AcpEngine: ChatEngine {
             if data.elementsEqual(Self.refusalMark) { refused = OpenCodeRules.shellUnreadable; return }
             read(Acp.read(data))
         case .errorLine(let text):
+            if let note = ChatLaunch.note(text) {
+                if !quiet { emit(.notice(id: nil, note)) }
+                return
+            }
             // The launcher's word that it left out the folder's own words for the harness's terminal.
             if text.hasPrefix(Self.leftOutMark) {
                 let words = text.dropFirst(Self.leftOutMark.count).trimmingCharacters(in: .whitespaces)

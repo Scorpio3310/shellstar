@@ -503,6 +503,14 @@ extension ChatLaunch {
             + "options, which its Chat view does not take: \(words)")
     }
 
+    /// The launcher's word before a sentence of the app's that the chat is to show as it starts (the script's `search_path`).
+    static let noteMark = "shellstar-note: "
+    static func note(_ line: String) -> ChatNote? {
+        guard line.hasPrefix(noteMark) else { return nil }
+        let text = line.dropFirst(noteMark.count).trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : ChatNote(level: .info, text: text)
+    }
+
     /// What the pipe of a chat waits for. Nil for a launch that `piped` did not make.
     var gate: ChatPipe.Gate? {
         guard let word = values[Self.readyVariable], !word.isEmpty else { return nil }

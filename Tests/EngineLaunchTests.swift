@@ -91,6 +91,68 @@ extension Tests {
         check(clock.now - began < .seconds(3), "and are read in no time: \(clock.now - began)")
     }
 
+    /// ripgrep for OpenCode's searches in a chat that can't fetch it: where the app finds one, what the launch says, and what
+    /// the script makes of it once it knows the person's `PATH`.
+    static func launchSearch(_ temp: URL) throws {
+        let fm = FileManager.default, root = temp.appendingPathComponent("search"), caches = root.appendingPathComponent("cache"), none = root.appendingPathComponent("none")
+        func program(_ path: String) throws {
+            let file = root.appendingPathComponent(path)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("#!/bin/sh\necho \(path)\n".utf8).write(to: file)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        }
+        // Only OpenCode 2 has run on this Mac: its copy is where 1.x does not look.
+        try program("cache/opencode/bin/ripgrep/15.1.0-aarch64-apple-darwin/rg")
+        guard let word = OpenCodeSearch.word(version: "1.19.6", caches: caches) else { return check(false, "OpenCode's search has a ripgrep to use") }
+        check(word.hasSuffix("/cache/opencode/bin/ripgrep/15.1.0-aarch64-apple-darwin"), "OpenCode 1 is given the ripgrep that OpenCode 2 has unpacked: \(word)")
+        check(OpenCodeSearch.word(version: "1.19.6", caches: none) == OpenCodeSearch.missing && OpenCodeSearch.missing.contains("brew install ripgrep") && printable(OpenCodeSearch.missing),
+              "Where this Mac has none, the chat says so, and what to do")
+        check(OpenCodeSearch.word(version: "2.6.6", caches: none) == nil && OpenCodeSearch.word(version: "2.6.6", caches: caches) == nil, "OpenCode 2 brings its own along")
+        check(OpenCodeSearch.word(version: nil, caches: none) == nil && OpenCodeSearch.word(version: nil, caches: caches) == word, "Of a version that isn't known nothing is claimed")
+
+        // The launch: only OpenCode's, and only for a chat that can't fetch it.
+        let project = root.appendingPathComponent("project"), script = root.appendingPathComponent("script")
+        try fm.createDirectory(at: project, withIntermediateDirectories: true)
+        try program("script")
+        var setup = ChatSetup()
+        setup.script = { [path = script.path] in path }
+        setup.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin", "TMPDIR": root.path + "/", OpenCodeSearch.variable: "left over"]
+        setup.browser = { nil }
+        setup.hooks = { nil }
+        setup.network = { nil }
+        setup.instructions = { _, _, _ in [:] }
+        setup.kept = { _ in false }
+        setup.search = { word }
+        func given(_ tool: String, _ switches: NetSwitches) throws -> String? {
+            let list = try ChatLaunch.make(mode: .new, path: project.path, model: "m", tool: tool, switches: switches, setup: setup).environment
+            return list.first { $0.hasPrefix(OpenCodeSearch.variable + "=") }.map { String($0.dropFirst(OpenCodeSearch.variable.count + 1)) }
+        }
+        let blocked = NetSwitches(blocked: true, quiet: false)
+        check(try given("opencode", blocked) == word && given("opencode", NetSwitches()) == nil && given("codex", blocked) == nil,
+              "Only an OpenCode chat that can't fetch it is told, and nothing comes in from elsewhere")
+
+        // The script, in a chat of the window's.
+        try program("bin/rg")
+        func ran(_ word: String, path: String, piped: Bool = false, embedded: Bool = true) throws -> (path: String, lacks: String, said: String, left: String) {
+            let body = "EMBEDDED=\(embedded ? 1 : 0); PIPED=\(piped ? 1 : 0); search_path; printf '%s\\036%s\\036%s' \"$PATH\" \"$SEARCH_LACKS\" \"${SHELLSTAR_SEARCH-gone}\""
+            let (output, errors) = try scriptPart(["whole_paths() {", "search_path() {"], body, environment: ["PATH": path, OpenCodeSearch.variable: word])
+            let parts = output.components(separatedBy: "\u{1E}")
+            return (parts[0], parts.count > 1 ? parts[1] : "", errors, parts.count > 2 ? parts[2] : "")
+        }
+        let plain = "/usr/bin:/bin", with = root.path + "/bin:" + plain
+        let found = try ran(word, path: plain)
+        check(found == (plain + ":" + word, "", "", "gone"), "Without one on the PATH the folder goes to its end: \(found)")
+        check(try ran(word, path: with) == (with, "", "", "gone") && ran(OpenCodeSearch.missing, path: with) == (with, "", "", "gone"), "The person's own comes first, and then nothing is said")
+        check(try ran(word, path: "bin:" + plain).path == "bin:" + plain + ":" + word, "One that is only in the folder a program happens to be in does not count")
+        check(try ran(none.path, path: plain).path == plain, "A folder that has none any more is not added")
+        check(try ran(OpenCodeSearch.missing, path: plain) == (plain, OpenCodeSearch.missing, "", "gone"), "What is missing stands in the card of a chat in its terminal")
+        let told = try ran(OpenCodeSearch.missing, path: plain, piped: true)
+        check(told == (plain, "", "shellstar-note: " + OpenCodeSearch.missing + "\n", "gone")
+              && ChatLaunch.note(String(told.said.dropLast())) == ChatNote(level: .info, text: OpenCodeSearch.missing) && ChatLaunch.note("note: x") == nil,
+              "and in the Chat view as the chat begins")
+        check(try ran(word, path: plain, embedded: false) == (plain, "", "", "gone"), "A chat in Terminal, which can be neither, is left as it is")
+    }
+
     /// The harness's stand-in: what it hands on, what the harness runs under, and that nothing starts without it when it has to.
     static func launchStandIn(_ temp: URL) async throws {
         let fm = FileManager.default, made = temp.appendingPathComponent("stand-in")

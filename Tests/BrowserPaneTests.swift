@@ -399,11 +399,11 @@ extension Tests {
     /// in the window's toolbar, and Point at Element with the sizes folded into ⋯ where the address needs the room.
     static func browserPaneToolbar(_ root: URL, state: PickerState) async throws {
         check(BrowserToolbar.fit(1000) == BrowserToolbar.Fit() && BrowserToolbar.fit(580) == BrowserToolbar.Fit()
-              && BrowserToolbar.fit(579) == BrowserToolbar.Fit(compact: true) && BrowserToolbar.fit(480) == BrowserToolbar.Fit(compact: true)
-              && BrowserToolbar.fit(479) == BrowserToolbar.Fit(compact: true, folded: true) && BrowserToolbar.fit(380) == BrowserToolbar.Fit(compact: true, folded: true)
+              && BrowserToolbar.fit(579) == BrowserToolbar.Fit(compact: true) && BrowserToolbar.fit(510) == BrowserToolbar.Fit(compact: true)
+              && BrowserToolbar.fit(509) == BrowserToolbar.Fit(compact: true, folded: true) && BrowserToolbar.fit(380) == BrowserToolbar.Fit(compact: true, folded: true)
               && BrowserToolbar.fit(379) == BrowserToolbar.Fit(compact: true, folded: true, least: true)
               && BrowserToolbar.fit(300) == BrowserToolbar.Fit(compact: true, folded: true, least: true),
-              "Take Over says its words from a pane of 600 points on, Point at Element and the sizes fold into ⋯ under 500, and New Tab and Expand Browser join them under 400")
+              "Take Over says its words from a pane of 600 points on, Point at Element, the sizes and Open in Default Browser fold into ⋯ under 530, and New Tab and Expand Browser join them under 400")
         enhancedAccessibility(true)
         defer { enhancedAccessibility(false) }
         let chat = OpenChat.still(folder: root.path, model: large, tool: "codex", phase: .running, title: "Check the cart")
@@ -426,7 +426,7 @@ extension Tests {
             return (window, field?.bounds.width ?? 0, elements(window))
         }
         var widths: [CGFloat: CGFloat] = [:]
-        for pane in [BrowserSplit.pane, 380, 399, 400, 450, 499, 500, 503, 599, 600, 640, 1000] as [CGFloat] {
+        for pane in [BrowserSplit.pane, 380, 399, 400, 450, 500, 529, 530, 599, 600, 640, 1000] as [CGFloat] {
             let (window, field, found) = try await toolbar(pane)
             defer { window.contentView = nil; window.close() }
             widths[pane] = field
@@ -438,6 +438,8 @@ extension Tests {
             check(more == fit.folded && point != fit.folded && size != fit.folded,
                   "At a pane of \(Int(pane)) points, Point at Element and Page Size are " + (fit.folded ? "folded into ⋯" : "buttons of their own")
                   + ": \(found.map { $0.text.isEmpty ? $0.help : $0.text }.filter { !$0.isEmpty })")
+            check(found.contains { $0.role == "AXButton" && $0.text == BrowserOutside.title } != fit.folded,
+                  "At a pane of \(Int(pane)) points, Open in Default Browser is " + (fit.folded ? "in ⋯" : "a button of its own"))
             let plus = found.first { $0.role == "AXButton" && $0.text == "New Tab" }, expand = found.first { $0.role == "AXButton" && $0.text == "Expand Browser" }
             if fit.least {
                 check(plus == nil && expand == nil, "At a pane of \(Int(pane)) points, New Tab and Expand Browser are in ⋯ as well")
@@ -458,7 +460,7 @@ extension Tests {
         print("Address field by pane width: \(widths.sorted { $0.key < $1.key }.map { "\(Int($0.key)) → \(Int($0.value))" }.joined(separator: ", "))")
 
         // Expand Browser in the pane does what View › Expand Browser does.
-        let (window, _, found) = try await toolbar(503)
+        let (window, _, found) = try await toolbar(533)
         defer { window.contentView = nil; window.close() }
         check(found.first { $0.role == "AXButton" && $0.text == "Expand Browser" }?.help == "Give the browser the chat's whole area (⇧⌥⌘B)",
               "Its help names the menu's key")

@@ -81,8 +81,8 @@ struct BrowserChromeButtonStyle: ButtonStyle {
 // MARK: The toolbar
 
 /// The row above the tabs: Back and Forward, the address with whoever has the browser in it, Point at Element and
-/// Page Size, and New Tab with Expand Browser, each group in a capsule of glass. In a narrow pane Take Over or Hand
-/// Back is its symbol alone; narrower still Point at Element and the sizes fold into one menu, ⋯, and the buttons
+/// Page Size, and Open in Default Browser with New Tab and Expand Browser, each group in a capsule of glass. In a narrow pane Take Over or Hand
+/// Back is its symbol alone; narrower still Point at Element, the sizes and Open in Default Browser fold into one menu, ⋯, and the buttons
 /// close up a little; and at the narrowest New Tab and Expand Browser join them there, so that the address keeps
 /// its room.
 struct BrowserToolbar: View {
@@ -112,7 +112,7 @@ struct BrowserToolbar: View {
     struct Fit: Equatable {
         /// Take Over or Hand Back as its symbol alone.
         var compact = false
-        /// Point at Element and Page Size in one menu, ⋯, and Back, Forward and ⋯ a little narrower, closer together.
+        /// Point at Element, Page Size and Open in Default Browser in one menu, ⋯, and Back, Forward and ⋯ a little narrower, closer together.
         var folded = false
         /// New Tab and Expand Browser in ⋯ too.
         var least = false
@@ -123,8 +123,8 @@ struct BrowserToolbar: View {
     }
     /// Take Over and Hand Back say their words from this width of the toolbar on, a pane of 600 points.
     nonisolated static let wordsFrom: CGFloat = 580
-    /// Point at Element and the sizes fold into ⋯ under this width of the toolbar, a pane of 500 points.
-    nonisolated static let foldUnder: CGFloat = 480
+    /// Point at Element, the sizes and Open in Default Browser fold into ⋯ under this width of the toolbar, a pane of 530 points.
+    nonisolated static let foldUnder: CGFloat = 510
     /// New Tab and Expand Browser join them under this width, a pane of 400 points.
     nonisolated static let leastUnder: CGFloat = 380
     nonisolated static func fit(_ width: CGFloat) -> Fit {
@@ -161,6 +161,7 @@ struct BrowserToolbar: View {
                 }
                 if !fit.least {
                     HStack(spacing: 0) {
+                        if !fit.folded { BrowserOutsideButton(state: state, chat: chat) }
                         BrowserNewTabButton(state: state, chat: chat)
                         BrowserExpandButton(state: state, chat: chat)
                     }
@@ -369,7 +370,7 @@ struct BrowserExpandButton: View {
     }
 }
 
-/// Point at Element and the sizes in one menu, in a pane too narrow for both buttons: the address needs the room. At
+/// Point at Element, the sizes and Open in Default Browser in one menu, in a pane too narrow for their buttons: the address needs the room. At
 /// the narrowest, New Tab and Expand Browser are there too.
 struct BrowserMoreMenu: View {
     let state: PickerState
@@ -380,8 +381,8 @@ struct BrowserMoreMenu: View {
     @Environment(\.browserHub) private var standIn
     @State private var choosing = false
 
-    static let title = "Point at Element and Page Size"
-    static let everything = "Point at Element, Page Size, New Tab and Expand Browser"
+    static let title = "Point at Element, Page Size and Open in Default Browser"
+    static let everything = "Point at Element, Page Size, Open in Default Browser, New Tab and Expand Browser"
 
     var body: some View {
         let hub = standIn ?? state.browsers
@@ -405,6 +406,9 @@ struct BrowserMoreMenu: View {
                     }
                 }
             }
+            Divider()
+            Button { hub.openOutside(chat.id) } label: { Label(BrowserOutside.title, systemImage: BrowserOutside.symbol) }
+                .disabled(BrowserOutside.page(hub, chat.id) == nil)
             if all {
                 Divider()
                 Button { hub.newTab(chat) } label: { Label("New Tab", systemImage: "plus") }

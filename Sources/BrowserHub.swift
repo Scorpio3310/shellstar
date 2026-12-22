@@ -160,6 +160,8 @@ struct BrowserDoing: Sendable, Equatable {
     @ObservationIgnored var answers: (@Sendable (URL) async -> Bool)?
     /// The addresses that are being tried, by chat.
     @ObservationIgnored var trying: Set<String> = []
+    /// Opens a page in the person's own browser, and says whether it could. The checks hand in one that only notes it.
+    @ObservationIgnored var outside: @MainActor (URL) -> Bool = BrowserOutside.open
 
     /// False in the checks: every project then gets a store that keeps nothing on disk.
     let persistent: Bool

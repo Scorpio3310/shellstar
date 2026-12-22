@@ -201,6 +201,12 @@ extension Tests {
         walk.same("The files a folder is asked about for", "Sources/ChatFolderTrust.swift",
                   Set(walk.ids.filter { !ChatFolderTrust.found($0, folder: project.path, top: nil, from: project.path).isEmpty }),
                   asked, "`ChatFolderTrust.asked`")
+        // Whether that yes counts in the worktree of a task of Run Later, which nobody is asked about at night.
+        let later = "Sources/RunLaterTrust.swift"
+        walk.table("What else is compared in a task's worktree", later, of: asked,
+                   none: ["omp": "its extensions, hooks, tools and plugins are among the files it is asked about for"]) { !LaterTrust.also($0).isEmpty }
+        walk.cases("Trusted by the harness's own record", later, from: "static func covers(", to: "default:",
+                   asked.subtracting(["opencode", "omp"]), "the harnesses that keep a record of trusted folders; for the others there is the app's")
     }
 
     // MARK: What a chat is given as it starts

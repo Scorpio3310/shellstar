@@ -88,6 +88,9 @@ extension Tests {
               && (provider?["options"] as? [String: Any])?["baseURL"] as? String == "http://127.0.0.1:8080/v1"
               && (entry?["limit"] as? [String: Any])?["context"] as? Int == 65536 && (entry?["limit"] as? [String: Any])?["output"] as? Int == 16384,
               "OpenCode's provider joins the browser in the configuration of this run")
+        let second = try plan(["opencode", "--model", "qwen3-0.6b", "--", "--standalone", "--continue"])
+        check(second.arguments == ["--standalone", "--continue"] && second.environment[BrowserWiring.opencodeVariable]?.contains(#""model":"shellstar/qwen3-0.6b""#) == true,
+              "OpenCode 2's screen is not given -m, which it stops at: the configuration names the model")
         let told = try plan(["opencode", "--model", "qwen3-0.6b", "--", "run", "--format", "json", "-m", "shellstar/qwen3-0.6b", "Fix it"])
         check(told.arguments == ["run", "--format", "json", "-m", "shellstar/qwen3-0.6b", "Fix it"],
               "Words that name OpenCode's model already get no second one, which it would read as a list")
@@ -382,7 +385,7 @@ extension Tests {
         check(claudeHooks?.arguments.last == "--settings=" + hookFiles.appendingPathComponent(HookWiring.claudeFile).path
               && codexHooks?.arguments.contains { $0.hasPrefix("hooks.Stop=") } == true
               && codexHooks?.arguments.contains("model_provider=\"shellstar\"") == true
-              && opencodeConfig.contains(hookFiles.appendingPathComponent(HookWiring.opencodeFile).lastPathComponent)
+              && opencodeConfig.contains(hookFiles.appendingPathComponent(HookWiring.opencodeFolder).lastPathComponent)
               && opencodeConfig.contains(#""shellstar-browser""#) && opencodeConfig.contains(#""npm":"@ai-sdk/openai-compatible""#)
               && piHooks?.arguments.filter { $0 == "-e" }.count == 2
               && piHooks?.arguments.contains(hookFiles.appendingPathComponent(HookWiring.piFile).path) == true

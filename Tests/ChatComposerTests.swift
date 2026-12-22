@@ -493,6 +493,22 @@ extension Tests {
         try render(window, "ChatView-CmpQueue-" + suffix, Self.chatViewSize)
         terminals.close(running)
 
+        // A file from outside the project, for a chat that is kept to it, and what is said of a folder.
+        let (given, takes) = chat("Fix the total, then run the cart tests.", events: editing + [.turnEnded(.endTurn, usage: nil)])
+        spin { takes.status == .idle }
+        takes.turnBegan = nil
+        let report = FileManager.default.temporaryDirectory.appendingPathComponent("Totals from accounting.csv")
+        try? Data(repeating: 65, count: 18_400).write(to: report)
+        takes.keptTo = { KeptFiles(readable: [folder], into: "/nowhere", tells: false, aside: true) }
+        takes.attachments = [ChatAttachment(path: report.path, kind: .file)]
+        takes.draft = "Use these totals."
+        state.show(given)
+        rest(0.3)
+        try alone(given, takes, "Composer-CopyWide", CGSize(width: 720, height: 420))
+        takes.attachmentNote = LooseFiles.shut("Invoices", aside: true)
+        try alone(given, takes, "Composer-CopyLeast", CGSize(width: 360, height: 560))
+        terminals.close(given)
+
         // A message that waits for the engine, while a chat in another project has it.
         let (ahead, _) = chat("Update the button docs", folder: state.projects[1].path, events: testing)
         spin { ahead.activity == .working }

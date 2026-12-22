@@ -117,6 +117,7 @@ struct Launcher {
         guard let first = args.first, first.hasPrefix("--"), first != "--window" else {
             FileMask.close()
             let app = NSApplication.shared
+            NetworkBook.vault = NetworkKeychain()
             let delegate = AppDelegate(forceWindow: args.first == "--window")
             app.delegate = delegate
             withExtendedLifetime(delegate) { app.run() }
@@ -145,6 +146,9 @@ struct Launcher {
             // conversation or an empty word for the newest, and the folder.
             case "--offline" where args.count == 4:
                 if store.keptOffline(args[1], args[2], folder: args[3]) { print("offline") }
+            // The same for a new chat in a folder, whose project may have it so or have sites blocked.
+            case "--offline" where args.count == 2:
+                if NetworkBook.closes(args[1], store: store) { print("offline") }
             // What the launcher script starts a harness under that is to be kept to its project, in words that each end in
             // a NUL byte. See `Fence.answer` and the script's `fence`. The other: whether a folder's chats are to be kept.
             case "--fence" where args.count == 2:
@@ -422,11 +426,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // Each chat started from now on gets its own proxy while Watch Network Traffic is on.
         networkWatch = NetworkWatch.start(hub: state.network)
         networkHistory = HubNetworkHistory(hub: state.network)
-        // The copies kept for Undo: at the start and once a day, what is too old or too much goes.
+        // The copies kept for Undo, and those of files that went with messages: at the start and once a day, what is too old
+        // or too much goes.
         state.undoKeeper = .shared
-        Task(priority: .background) {
+        Task(priority: .background) { [state] in
             while !Task.isCancelled {
                 await UndoKeeper.shared.tidy()
+                await state.sweepCopies()
                 try? await Task.sleep(for: .seconds(24 * 60 * 60))
             }
         }

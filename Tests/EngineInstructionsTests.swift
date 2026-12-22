@@ -120,6 +120,10 @@ extension Tests {
         let worktree = base.appendingPathComponent("repo-fix")
         try fm.createDirectory(at: worktree.appendingPathComponent("web"), withIntermediateDirectories: true)
         try put("gitdir: \(repository.path)/.git/worktrees/fix\n", worktree.appendingPathComponent(".git"))
+        // Its word alone does not make it one: a folder that came with a download could say the same.
+        check(ProjectInstructions.owner(worktree.appendingPathComponent("web").path) == worktree.appendingPathComponent("web").path, "A folder that only says it is a worktree has its own instructions")
+        // As git keeps it: its data in the repository names the worktree back.
+        try put("\(worktree.path)/.git\n", repository.appendingPathComponent(".git/worktrees/fix/gitdir"))
         check(ProjectInstructions.owner(worktree.appendingPathComponent("web").path) == repository.appendingPathComponent("web").path
               && ProjectInstructions.owner(inside.path) == inside.path && ProjectInstructions.owner(empty.path) == empty.path,
               "A worktree's folder has its repository's instructions, at the same place in it")

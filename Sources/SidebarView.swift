@@ -49,14 +49,13 @@ struct SidebarList: View {
                 }
             }
             .task(id: state.path) {
-                // AppKit must finish updating the list before a scroll request.
-                await Task.yield()
+                await listed()
                 guard !Task.isCancelled, !state.path.isEmpty, state.terminals.shownID == nil else { return }
                 reveal(state.sidebarSelection ?? state.path, proxy)
             }
             // A chat shown from the menu bar, a notification, the capsule or the keys is scrolled to where it is.
             .task(id: state.terminals.shownID) {
-                await Task.yield()
+                await listed()
                 guard !Task.isCancelled, let id = state.terminals.shownID else { return }
                 reveal(SidebarRow.tag(id), proxy)
             }
@@ -94,6 +93,12 @@ struct SidebarList: View {
         }
     }
 
+    /// Until the list can be asked to scroll: AppKit has finished updating it, and a new one has said which rows are in
+    /// view. Asked before, it would move for a row that is there.
+    private func listed() async {
+        await Task.yield()
+        for _ in 0 ..< 10 where state.sidebarSpan == nil && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+    }
     /// Scrolls a row into the middle of the list, unless it is in view already. The list's own scrolling would leave a
     /// row at its edge under the bar at the bottom, and the list would move under the pointer for a row that is there.
     private func reveal(_ id: String, _ proxy: ScrollViewProxy) {
@@ -440,7 +445,9 @@ struct SidebarCapsule: View {
                                                      (NSView.frameDidChangeNotification, found), (NSView.frameDidChangeNotification, scroll)]
         for (name, view) in watched {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: view, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.measure() }
+                // Not at once: on the main thread the block runs in the middle of what posted it, and the outline view must
+                // not be asked about its rows while it is putting them in place.
+                MainActor.assumeIsolated { self?.soon() }
             })
         }
         soon()

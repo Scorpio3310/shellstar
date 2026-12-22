@@ -57,6 +57,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     @ObservationIgnored private(set) var wrote = false
     /// When its terminal's program started.
     @ObservationIgnored private(set) var began: Date?
+    /// Its program has said in this run that it works on a turn.
+    @ObservationIgnored private(set) var worked = false
     /// It began a new conversation in this run, and nobody knows which: perhaps none yet.
     var unknown: Bool { mode == .new && session == nil && !dormant }
     /// What the terminal was called before its program took the name away, as Codex and OpenCode do while they quit.
@@ -442,6 +444,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         let old = discard()
         mixed = false
         wrote = false
+        worked = false
         called = ""
         // Another run, and perhaps another conversation: what the last one was is known only when the launch names it.
         self.session = session
@@ -1000,6 +1003,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         }
     }
     private func move(to next: ChatActivity?) {
+        if next == .working { worked = true }
         guard next != activity else { return }
         let before = activity
         activity = next

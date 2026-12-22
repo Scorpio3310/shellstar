@@ -3298,8 +3298,8 @@ final class PickerState {
     /// that writes a conversation down late, or never after a crash, has none by then.
     func whose(_ chat: OpenChat) async -> Whose {
         guard chat.unknown else { return .untold }
-        // Called by what was said in it: something was, whether a record says so or not.
-        let silent = SidebarWords.own(chat) == nil
+        // Called by what was said in it, or at work on a turn: something was said, whether a record says so or not.
+        let silent = SidebarWords.own(chat) == nil && !chat.worked
         guard Histories.readable.contains(chat.tool) else { return chat.wrote || !silent ? .untold : .nobody }
         guard let began = chat.began else { return .untold }
         let read = chatSource(for: chat.tool), folder = chat.folder, others = Set(terminals.beside(chat).compactMap(\.conversationID))

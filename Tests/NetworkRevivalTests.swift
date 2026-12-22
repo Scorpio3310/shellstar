@@ -328,7 +328,10 @@ extension Tests {
                 ways.append(await start {
                     switch way {
                     case 0: block(lone)
-                    case 1: state.network.change(lone.id, blocked: false, quiet: false)
+                    case 1:
+                        // Off waits where a reply may be under way, until the person says now.
+                        state.network.change(lone.id, blocked: false, quiet: false)
+                        state.switchNow(lone.id)
                     case 2:
                         await state.terminals.halt(lone)
                         state.resume(in: lone)
@@ -349,12 +352,12 @@ extension Tests {
             for chat in state.terminals.chats { state.terminals.close(chat) }
             _ = await until { !state.terminals.busy }
             _ = await start { state.launch("new"); await state.settled() }
-            guard let lone = state.terminals.chats.first, await until(.seconds(15), { lone.running && screen(lone).contains("RAN:") }) else { return check(false, "A chat opens") }
+            guard let speaking = state.terminals.chats.first, await until(.seconds(15), { speaking.running && screen(speaking).contains("RAN:") }) else { return check(false, "A chat opens") }
             // Something was said by now.
             known.withLock { $0 = [Chat(id: session, title: "Its own", time: Date().addingTimeInterval(60)), older] }
-            press(lone)
-            let said = await start { block(lone) }
-            check(said == "resume:terminal:blocked" && lone.session == session, "Once it has a conversation of its own it goes on with that one: \(said), \(lone.session ?? "none")")
+            press(speaking)
+            let said = await start { block(speaking) }
+            check(said == "resume:terminal:blocked" && speaking.session == session, "Once it has a conversation of its own it goes on with that one: \(said), \(speaking.session ?? "none")")
             known.withLock { $0 = [older] }
         }
         for chat in state.terminals.chats { state.terminals.close(chat) }
@@ -595,7 +598,7 @@ extension Tests {
         defer { server.stop() }
         let words = ["-m", "hermes_cli.main", "gateway", "run"]
         /// What a program that the gateway runs gets of the chat's proxy, and what the list says of it.
-        func ask(_ tool: String = "hermes", _ program: String = "python3", _ words: [String], blocked: Bool = false, handedOn: Bool = false, under: [String] = []) async throws -> (String, NetFlow?) {
+        func ask(_ words: [String], tool: String = "hermes", program: String = "python3", blocked: Bool = false, handedOn: Bool = false, under: [String] = []) async throws -> (String, NetFlow?) {
             var setup = netSetup(reports)
             let port = server.port, chat = UUID()
             setup.tool = tool
@@ -627,8 +630,8 @@ extension Tests {
               "macOS's curl below Hermes's gateway goes through the proxy of the chat it was told of: \(fine), \(String(describing: flow?.chain))")
         let (every, shared) = try await ask(words, handedOn: true)
         check(every == "200" && server.requests == 2 && shared?.detail == NetworkGateway.shared("hermes"), "With the proxy from the gateway's own environment it goes too, and the list says that it may be another chat's: \(every), \(shared?.detail ?? "none")")
-        for (what, answer) in [("a Python that is no gateway", try await ask(["-m", "hermes_cli.main", "gateway", "status"])), ("another program with the gateway's words", try await ask("hermes", "someone", words)),
-                               ("the gateway of another harness", try await ask("claude", words)),
+        for (what, answer) in [("a Python that is no gateway", try await ask(["-m", "hermes_cli.main", "gateway", "status"])), ("another program with the gateway's words", try await ask(words, program: "someone")),
+                               ("the gateway of another harness", try await ask(words, tool: "claude")),
                                ("a gateway that a sandbox keeps off the internet", try await ask(words, under: [NetworkBlock.sandbox, "-p", try NetworkBlock.profile(sockets: [])]))] {
             check(answer.0 == "403" && answer.1 == nil && server.requests == 2, "Not taken: a command of \(what) (\(answer.0))")
         }

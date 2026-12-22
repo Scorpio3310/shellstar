@@ -23,7 +23,12 @@ PROGRAMS=$REAL/.local/bin:$REAL/.npm-global/bin:/usr/bin:/bin:/usr/sbin:/sbin
 left() { ps -axEww -o pid=,command= | while read -r p rest; do case " $rest " in *" HOME=$H "*) case " $rest" in *run.sh*|*SwiftTests*|*canned.js*|*front.js*|*omlx*) ;; *) kill "$p" 2>/dev/null && echo "stopped $p ${rest%% HOME=*}" | cut -c1-100 >&2 ;; esac ;; esac; done; }
 if [ "${1:-}" = --down ]; then
   for l in $L $L-run $L-front $L-omlx; do launchctl bootout $ME/$l 2>/dev/null; done
-  left; rm -rf "$R"; exit
+  # Hermes Agent's gateway is a launchd job too: only those that launchd was given from this check's own home.
+  for l in $(launchctl list | awk '$3 ~ /^com\.nousresearch\.hermes\./ {print $3}'); do
+    launchctl print $ME/$l 2>/dev/null | grep -q "path = $H/" && launchctl bootout $ME/$l 2>/dev/null
+  done
+  # Vibe makes the files of its plugins read-only.
+  left; [ ! -d "$R" ] || chmod -R u+w "$R"; rm -rf "$R"; exit
 fi
 mkdir -p $R/{logs,project,run,bodies,chats} $H/.config/shellstar $H/.hermes; chmod 700 $H/.config/shellstar
 # The newest build and scripts from the folder this is in.

@@ -12,6 +12,7 @@ extension Tests {
         headerPlan()
         await headerPlaces()
         headerPane()
+        headerMenus()
         try await headerWindow(temp)
     }
 
@@ -480,12 +481,16 @@ extension Tests {
         for apart in [false, true] {
             let list = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 200), styleMask: .borderless, backing: .buffered, defer: false)
             list.isReleasedWhenClosed = false
-            list.contentView = NSHostingView(rootView: VStack { MenuSwitch(title: "Keep to This Folder", note: "Changes files only in shop", on: .constant(true), apart: apart) })
+            list.contentView = NSHostingView(rootView: VStack {
+                MenuSwitch(title: "Keep to This Folder", note: "Changes files only in shop", on: .constant(true), apart: apart)
+                MenuButton(title: "In a New Worktree…", note: "On a branch of its own", off: true, apart: apart) {}
+            })
             defer { list.contentView = nil; list.close() }
             try await settle(list)
-            let parts = elements(list), own = parts.filter { $0.text == "Changes files only in shop" }
-            check(parts.contains { $0.role == "AXCheckBox" && $0.text.hasPrefix("Keep to This Folder") } && own.isEmpty != apart,
-                  "A switch in a menu has its second line \(apart ? "as a line of its own" : "in it"): \(parts.map { "\($0.role) \($0.text)" })")
+            let parts = elements(list), own = parts.filter { ["Changes files only in shop", "On a branch of its own"].contains($0.text) }
+            check(parts.contains { $0.role == "AXCheckBox" && $0.text.hasPrefix("Keep to This Folder") } && own.count == (apart ? 2 : 0)
+                  && parts.contains { $0.role == "AXButton" && $0.text.hasPrefix("In a New Worktree…") && !$0.enabled },
+                  "A switch and a button in a menu have their second line \(apart ? "as a line of its own" : "in them"): \(parts.map { "\($0.role) \($0.text)" })")
         }
         // The menu under the name, drawn as a column, as a menu is only there while it is open.
         func menu(_ chat: OpenChat) async throws -> [Element] {

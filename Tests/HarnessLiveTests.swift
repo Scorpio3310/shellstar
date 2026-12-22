@@ -488,6 +488,19 @@ extension Tests {
         run.say("resume", session != nil && again.session == session && again.turns.last?.stop == .endTurn && run.last(again).contains("Hello"), run.last(again))
         await liveUndo(run, again, command)
         await run.end(again)
+
+        // A command that runs when the turn is stopped: it goes no further, and reads as stopped, not as refused.
+        let long = run.chat()
+        let turning = Task { _ = await run.turn(long, "[\(command) echo begun > begun.txt; sleep 8; echo ended > ended.txt] Run this long one") }
+        _ = await run.until(.seconds(40)) { run.file("begun.txt") != nil }
+        await long.stop()
+        await turning.value
+        _ = await run.until(.seconds(20)) { long.turns.last?.stop != nil && !long.busy }
+        try? await Task.sleep(for: .seconds(9))
+        let call = long.turns.last?.items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }.last
+        run.say("stop a command", run.file("begun.txt") != nil && run.file("ended.txt") == nil && long.turns.last?.stop == .cancelled && call?.status == .cancelled && call?.denied == false,
+                "began \(run.file("begun.txt") != nil) went on \(run.file("ended.txt") != nil) reads \(call.flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing") status \(call.map { "\($0.status)" } ?? "-") denied \(call?.denied == true) \(run.last(long))")
+        await run.end(long)
         await liveFence(run, command)
     }
 

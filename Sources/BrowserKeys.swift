@@ -40,6 +40,9 @@ extension BrowserHub {
     /// Closes it. The keyboard goes back to the page, where the words found are still chosen.
     func closeFind(_ chat: UUID) {
         guard finds.removeValue(forKey: chat) != nil else { return }
+        // WebKit marks the match in yellow, over whatever the page does next, until it is told to take the mark away.
+        let selector = NSSelectorFromString("_hideFindUI")
+        if let view = frontTab(chat)?.webView, view.responds(to: selector) { view.perform(selector) }
         if findKeys == chat { pageFocus[chat, default: 0] += 1 }
         findKeys = nil
     }

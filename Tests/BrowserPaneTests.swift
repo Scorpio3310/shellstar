@@ -60,11 +60,10 @@ extension Tests {
         // MARK: Words
 
         check(BrowserPane.emptyLine(Harness.named("codex")) == "Codex opens pages here. You can also type an address above."
-              && BrowserPane.emptyLine(Harness.named("pi")).contains("with the shellstar-browser command")
               && BrowserPane.emptyLine(Harness.named("hermes"), hermesSkill: true).contains("with the shellstar-browser command")
               && BrowserPane.emptyLine(Harness.named("hermes")).contains("Settings › Browser for Agents › Browser Skill for Hermes Agent")
               && BrowserPane.emptyLine(Harness.named("openclaw")).hasPrefix("OpenClaw cannot use the browser")
-              && ["qwen", "omp", "goose"].allSatisfy { BrowserPane.emptyLine(Harness.named($0)).hasPrefix(Harness.named($0).name + " opens pages here") }
+              && ["qwen", "omp", "goose", "pi", "vibe"].allSatisfy { BrowserPane.emptyLine(Harness.named($0)).hasPrefix(Harness.named($0).name + " opens pages here") }
               && BrowserPane.emptyLine(Harness.named("hermes"), chatView: true) == "Hermes Agent opens pages here. You can also type an address above.",
               "Before any page the pane says how pages are opened, in words for the harness at hand")
         check(BrowserPane.words(BrowserError.navigation("Could not connect to the server")) == "Could not connect to the server."

@@ -63,6 +63,8 @@ final class ChatChecker {
     @ObservationIgnored private var story = 0
     /// Files changed, and no check has seen them yet: the one after that turn did not run, or was stopped by a message.
     @ObservationIgnored private var owed = false
+    /// A turn was undone, and no check has run since.
+    @ObservationIgnored private var outdated = false
     /// The tests changed since the person's last message. A turn that weakened them and failed is followed by one that
     /// passes, and that pass is not green either.
     @ObservationIgnored private var tests: [String] = []
@@ -166,9 +168,9 @@ final class ChatChecker {
     }
     /// The program has gone, with a turn or between two. Nothing goes back by itself to one that is not there.
     func lost() { over(.turnFailed) }
-    /// The files of a turn are as they were before it: what its check said is not about them any more.
-    func undone(_ turn: String) {
-        guard turn == newest else { return }
+    /// The files of a turn are as they were before it: what the check said, or says next, is not about them any more.
+    func undone() {
+        outdated = true
         story += 1
         stop?.set(.person)
         loop.finish(.stopped)
@@ -187,6 +189,8 @@ final class ChatChecker {
     // MARK: What the person does
 
     var running: Bool { stop != nil }
+    /// The newest run, and whether files that it did not see have changed since, as far as the chat knows.
+    var last: (run: CheckRun, stale: Bool)? { newest.flatMap { runs[$0] }.map { ($0, owed || outdated) } }
     /// Whether there is something to run now.
     var ready: Bool { !closed && !running && !port.busy() && port.check().map { $0.sound && $0.on } == true }
     /// Run Check in the menu, and Run Again: the check on the folder as it is now, in the line of `turn`. What
@@ -274,6 +278,7 @@ final class ChatChecker {
         let stop = CheckStop(), story = story, folder = port.folder(), runner = runner, port = port
         self.stop = stop
         owed = false
+        outdated = false
         newest = turn
         runs[turn] = CheckRun(check, tests: tests)
         returned.remove(turn)

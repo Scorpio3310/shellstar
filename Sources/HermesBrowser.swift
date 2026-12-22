@@ -69,16 +69,26 @@ enum HermesBrowser {
             return [:]
         }
         let path = base["PATH"].flatMap { $0.isEmpty ? nil : $0 } ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-        return ["PATH": pass.folder + ":" + path, pathVariable: pass.folder]
+        let folders = self.folders(pass)
+        // Best effort: without it the browser works in this chat, and not once its conversation is resumed in another.
+        _ = BrowserWiring.save(Data(script(helper: setup.helper, socket: setup.socket, pass: nil).utf8), as: name, in: shared(pass), mode: 0o700)
+        return ["PATH": folders + ":" + path, pathVariable: pass.folder]
+    }
+    /// What goes in front of `PATH`: the chat's folder, and one of every chat's, whose script carries no pass. Hermes keeps a
+    /// session's `PATH` as it was when the session began. In a chat that resumes it later the first folder has gone, and
+    /// the command is found in the second: which chat it is of, the session says that Hermes names to it.
+    static func folders(_ pass: Pass) -> String { pass.folder + ":" + shared(pass) }
+    private static func shared(_ pass: Pass) -> String {
+        ((pass.folder as NSString).deletingLastPathComponent as NSString).appendingPathComponent("session")
     }
 
     /// The `shellstar-browser` command a Hermes chat's commands find first on `PATH`: the helper, with the socket and
     /// the pass, which the gateway does not hand on from the chat.
-    static func script(helper: String, socket: String, pass: String) -> String {
+    static func script(helper: String, socket: String, pass: String?) -> String {
         "#!/bin/sh\n"
-            + "# Shellstar's browser for one Hermes Agent chat. It goes when the chat ends.\n"
+            + "# Shellstar's browser for " + (pass == nil ? "a conversation of Hermes Agent's that goes on in another chat.\n" : "one Hermes Agent chat. It goes when the chat ends.\n")
             + "export \(BrowserWire.socketVariable)=\(quoted(socket))\n"
-            + "export \(BrowserWire.passVariable)=\(quoted(pass))\n"
+            + (pass.map { "export \(BrowserWire.passVariable)=\(quoted($0))\n" } ?? "")
             + "exec \(quoted(helper)) \"$@\"\n"
     }
     /// A word for `sh` in single quotes, which keep every character but the single quote as it is.

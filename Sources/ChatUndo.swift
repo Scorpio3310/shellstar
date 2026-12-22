@@ -16,8 +16,8 @@ final class ChatUndo {
     let folder: String
     /// The chat's name, for another chat's sheet: "*Fix the header* worked here at the same time".
     @ObservationIgnored var name: () -> String = { "Another chat" }
-    /// The files of a turn are as they were before it, by its id in the chat.
-    @ObservationIgnored var undone: @MainActor (String) -> Void = { _ in }
+    /// The files of a turn are as they were before it.
+    @ObservationIgnored var undone: @MainActor () -> Void = {}
     /// The conversation's id. The turns kept so far are the conversation's from the moment it has one.
     @ObservationIgnored var session: String? { didSet { if let session, session != oldValue { adopt(session) } } }
 
@@ -356,7 +356,7 @@ final class ChatUndo {
             put(outcome.turn)
             if !outcome.done.isEmpty {
                 keeper.company.changed(store.folder, chat: chat, name: name())
-                undone(id)
+                undone()
             }
             // What could not be put back is said in the sheet, which opens for it.
             if outcome.failed.isEmpty { asking = nil } else {

@@ -1077,6 +1077,9 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "projectcheck" { try await projectCheck(temp); return }
         // SHELLSTAR_TEST_ONLY=gitwork runs the checks of committing, merging back and removing worktrees alone, and
         // =gitsheets those of their sheets, their question and the draft of a message.
+        // =gitcrashes those of a merge that the app is stopped in. =gitcrash is only for them: a merge in a program of its own, which they end by force.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitcrash" { try await gitCrash(); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitcrashes" { try await gitCrashes(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitwork" { try await gitWork(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitsheets" { try await gitSheets(temp); return }
         // SHELLSTAR_TEST_ONLY=undo runs the checks of Undo a Turn alone.
@@ -1737,7 +1740,7 @@ struct Tests {
                     + (flags.contains(.shift) ? "⇧" : "") + (flags.contains(.command) ? "⌘" : "") + item.keyEquivalent.uppercased()
             }
         }
-        check(menus.bar.items.map(\.title) == ["Shellstar", "File", "Edit", "View", "Project", "Window", "Help"],
+        check(menus.bar.items.map(\.title) == ["Shellstar", "File", "Edit", "View", "Project", "Chat", "Window", "Help"],
               "Menus in the standard order")
         let helpItems = menus.help.items.filter { !$0.isSeparatorItem }, repository = "https://github.com/Scorpio3310/shellstar"
         check(helpItems.map(\.title) == ["Shellstar Guide", "Release Notes", "Report an Issue…"]
@@ -1762,6 +1765,8 @@ struct Tests {
         let projectMenu = menus.bar.items.first { $0.title == "Project" }?.submenu?.items.map(\.title) ?? []
         check(projectMenu.prefix(2) == ["Change Model…", "Load Model"] && shortcut("Load Model") == "⌘L"
               && shortcut("Open in Editor") == "", "Load Model follows Change Model, with Command-L")
+        let chatMenu = menus.bar.items.first { $0.title == "Chat" }?.submenu?.items.map(\.title) ?? []
+        check(chatMenu == ["Commit…", "Merge Back…", "Remove Worktree…", "", "Go On in a Project…"], "The Chat menu has what comes of a chat: its changes home, or the chat into a project: \(chatMenu)")
         let fileMenu = menus.bar.items.first { $0.title == "File" }?.submenu?.items.map(\.title) ?? []
         check(fileMenu.prefix(2) == ["New Chat", "New Chat in Worktree…"] && shortcut("New Chat in Worktree…") == "⌥⌘N"
               && projectMenu.prefix(3).last == "Launch Options…" && shortcut("Launch Options…") == "",
@@ -1771,11 +1776,11 @@ struct Tests {
         // Three commands move between open chats, three are about the chat that is shown, two go on finding in it and four
         // are about its browser's tabs, and none is open here. A worktree is of a repository, and this folder is in none. No harness has said
         // its version yet, so none is offered an update.
-        let needChat: [Command] = [.nextChat, .previousChat, .nextNeeding, .keepAwake, .goOn, .chatView, .findNext, .findPrevious, .newTab, .reopenTab, .previousTab, .nextTab]
+        let needChat: [Command] = [.nextChat, .previousChat, .nextNeeding, .keepAwake, .goOn, .chatView, .findNext, .findPrevious, .newTab, .reopenTab, .previousTab, .nextTab, .commit, .mergeBack, .removeWorktree]
         check(Command.allCases.filter { !(needChat + [.worktreeChat, .updateHarness]).contains($0) }.allSatisfy(picker.enabled)
               && !needChat.contains(where: picker.enabled) && !picker.checked(.keepAwake) && !picker.enabled(.worktreeChat)
               && !picker.enabled(.updateHarness),
-              "With a project, a model and oMLX, every command is enabled except the twelve that need an open chat, the one that needs a repository and the harness update before its version is known")
+              "With a project, a model and oMLX, every command is enabled except the fifteen that need an open chat, the one that needs a repository and the harness update before its version is known")
         picker.show(.models)
         check(Command.allCases.filter(picker.enabled) == [.find, .reload, .settings], "A sheet leaves only Find, Reload and Settings enabled")
         picker.perform(.newChat)
@@ -1949,6 +1954,7 @@ struct Tests {
         try await looseChats(temp)
         try await turnUndo(temp)
         try await benchOwn(temp)
+        try await gitCrashes(temp)
         try await chatIndex(temp)
         try await runLater(temp)
     }

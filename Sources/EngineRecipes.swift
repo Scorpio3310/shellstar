@@ -106,16 +106,6 @@ enum Recipe {
     static var ompChatConfig: [String: Any] {
         ompConfig.merging(["tools": ["approval": NSNull()], "bash": ["patterns": [Any]()]]) { $1 }
     }
-    /// The same for a chat with the app's browser, whose server comes with its session.
-    /// - The browser's helper is known by the chat it runs below: Oh My Pi's shared program would start it outside every chat.
-    /// - Its tools are there from the first message on: Oh My Pi goes on without them after a quarter of a second otherwise.
-    /// - They are tools. Oh My Pi otherwise lists a server's as commands for its shell, and puts such a command in the
-    ///   background while its step waits for the person's answer.
-    static let ompBrowserConfigFile = "omp-chat-browser-config.yml"
-    static var ompBrowserConfig: [String: Any] {
-        ompChatConfig.merging(["tools": ["approval": NSNull(), "commands": false] as [String: Any],
-                               "mcp": ["shared": false, "startupTimeoutMs": 5000] as [String: Any]]) { $1 }
-    }
     /// Whether Oh My Pi starts for the Chat view: its ACP server, `--mode acp`.
     static func ompChat(_ words: [String]) -> Bool {
         words.contains("--mode=acp") || zip(words, words.dropFirst()).contains { $0 == "--mode" && $1 == "acp" }
@@ -386,11 +376,9 @@ enum Recipe {
                     profile: ModelProfile? = nil, describe: (String) -> [String: Any] = { piModel(ModelProfile(id: $0), context: nil) }) throws -> EngineRun.Plan {
         let model = launch.model
         let chat = ompChat(launch.words)
-        let browser = chat && !(environment[BrowserWire.helperVariable] ?? "").isEmpty
-        let file = folder.appendingPathComponent(ompFile)
-        let config = folder.appendingPathComponent(browser ? ompBrowserConfigFile : chat ? ompChatConfigFile : ompConfigFile)
+        let file = folder.appendingPathComponent(ompFile), config = folder.appendingPathComponent(chat ? ompChatConfigFile : ompConfigFile)
         try write(Data(ompExtension.utf8), to: file)
-        try write(Data(try text(browser ? ompBrowserConfig : chat ? ompChatConfig : ompConfig).utf8), to: config)
+        try write(Data(try text(chat ? ompChatConfig : ompConfig).utf8), to: config)
         let entry = piModel(profile ?? ModelProfile(id: model, context: context), context: context)
         let named = environment[ompEarlierVariable].flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) } ?? []
         let earlier = chat ? named.filter { $0 != model }.map(describe) : []
@@ -518,8 +506,13 @@ enum Recipe {
             settings["modelProviders"] = providers
             // The chat's browser, beside the servers of the Mac's settings here and of the person's and the project's own.
             if let given = environment[BrowserWiring.qwenVariable],
-               let servers = try? JSONSerialization.jsonObject(with: Data(given.utf8)) as? [String: Any] {
-                settings["mcpServers"] = (settings["mcpServers"] as? [String: Any] ?? [:]).merging(servers) { $1 }
+               let browser = try? JSONSerialization.jsonObject(with: Data(given.utf8)) as? [String: Any] {
+                settings["mcpServers"] = (settings["mcpServers"] as? [String: Any] ?? [:]).merging(browser["mcpServers"] as? [String: Any] ?? [:]) { $1 }
+                if let allowed = (browser["permissions"] as? [String: Any])?["allow"] as? [String] {
+                    var permissions = settings["permissions"] as? [String: Any] ?? [:]
+                    permissions["allow"] = (permissions["allow"] as? [Any] ?? []) + allowed
+                    settings["permissions"] = permissions
+                }
             }
             if [HookWire.helperVariable, HookWire.socketVariable].allSatisfy({ environment[$0]?.hasPrefix("/") == true }) {
                 var hooks = settings["hooks"] as? [String: Any] ?? [:]

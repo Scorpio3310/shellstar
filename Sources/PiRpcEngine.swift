@@ -968,9 +968,9 @@ actor PiRpcEngine: ChatEngine {
         if tools[call] == nil { self.call(call, name: tool, input: nil, parent: parent) }
         let parent = tools[call]?.parent
         let input = tools[call]?.input
-        // A step in the app's browser comes as a command of the skill's. Its card says the step, with the command under it.
-        let given = tool == "bash" ? input.flatMap { ChatToolCall.object($0.text) } : nil
-        let step = given.flatMap { ChatMCPTool.step(tool, input: $0) }
+        // The card of a step in the app's browser says the step.
+        let given = input.flatMap { ChatToolCall.object($0.text) }
+        let step = ChatMCPTool.step(tool, input: given)
         if step != nil, connection?.unasked == true, ChatMCPTool.certain(tool, input: given), write(PiRpc.answer(request, value: ChatApprovalChoice.Kind.allowOnce.rawValue)) {
             if tools[call]?.done == false { emit(.toolUpdated(id: call, ChatToolUpdate(status: .running)), under: parent) }
             return

@@ -8,8 +8,8 @@ extension PickerState {
     func check(for path: String) -> ProjectCheck? {
         path.hasPrefix("/") ? ProjectChecks.check(for: path, in: checks) : nil
     }
-    /// The sheet, for a project's folder or a chat's; the project shown without one.
-    func showCheck(_ folder: String? = nil) {
+    /// The sheet, for a project's folder or a chat's; the project shown without one. `trying`: as if Try Now was pressed.
+    func showCheck(_ folder: String? = nil, trying: Bool = false) {
         let target = folder ?? path
         guard target.hasPrefix("/") else { return }
         checkEditor?.close()
@@ -17,6 +17,7 @@ extension PickerState {
                                   port: .init(trusted: { [weak self] in self?.trusts(target) ?? false },
                                               fence: { [weak self] in self?.checkFence(in: target) ?? .unproved("The project was closed.") }, runner: checkRunner))
         if selected == nil { touched &+= 1; screen = .check } else { show(.check) }
+        if trying { checkEditor?.tryNow() }
     }
     /// What the sheet says. Nil is Remove: the project's row says Off from then on, and nothing runs, Run Check neither.
     func saveCheck(_ check: ProjectCheck?) {
@@ -96,4 +97,19 @@ extension PickerState {
     }
     /// Whether the person trusts a folder, as its chats would ask.
     private func trusts(_ folder: String) -> Bool { terminals.chatMode.trust.map { $0.ask(harness(in: folder).id, folder) == nil } ?? false }
+}
+
+extension GitCheck {
+    /// What the commit sheet says of a run. Nil of one that gave no answer, or one that does not agree with its own output:
+    /// the line in the chat says that.
+    init?(_ run: CheckRun, stale: Bool) {
+        let result: Result
+        switch run.state {
+        case .passed where run.clean: result = .passed
+        case .passed where !run.tests.isEmpty: result = .weakened
+        case .failed: result = .failed
+        default: return nil
+        }
+        self.init(command: run.check.command, result: stale ? .stale : result)
+    }
 }

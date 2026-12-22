@@ -1267,7 +1267,11 @@ struct ChatChangesCard: View {
                      undo: { Task { await undo.undo(turn, edits: conversation.turns.first { $0.id == turn }.map(ChatUndo.edits) ?? []) } },
                      redo: { Task { await undo.redo(turn) } },
                      review: reviews ? { reviewing = true } : nil,
-                     extra: {}, check: {
+                     extra: {
+                         // A chat without a project has Go On in a Project… where a project's has Commit….
+                         GoOnButton(state: state, conversation: conversation)
+                         if let chat = state.chat(of: conversation) { GitCommitButton(desk: state.git, chat: state.gitChat(chat)) }
+                     }, check: {
                          if let checker = conversation.checker, let run = checker.runs[turn] {
                              ChatCheckFoot(line: ChatCheckLine(run: run, open: conversation.checkOpen(turn), acts: checker.acts(turn),
                                                                actions: conversation.checkActions(turn, state)))
@@ -1276,7 +1280,7 @@ struct ChatChangesCard: View {
             .task(id: open) {
                 for path in open ? changes.rows.compactMap(\.kept) : [] where read[path] == nil { read[path] = await undo.difference(path, in: turn) }
             }
-            .sheet(isPresented: $reviewing) {
+            .sheet(isPresented: $reviewing, onDismiss: { state.git.dismissed() }) {
                 ChatReviewSheet(state: state, conversation: conversation)
             }
             .background {
@@ -1284,8 +1288,6 @@ struct ChatChangesCard: View {
                     ChatUndoSheet(ask: ask, project: URL(fileURLWithPath: conversation.folder).lastPathComponent, harness: Harness.named(conversation.harness).name,
                                   working: undo.working == turn, slow: undo.slow) { only in Task { await undo.confirm(only) } } close: { undo.asking = nil }
                 }
-                // In a chat without a project, where a project's card has Commit….
-                GoOnButton(state: state, conversation: conversation)
             }
     }
 }

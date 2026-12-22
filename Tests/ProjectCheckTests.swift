@@ -833,6 +833,20 @@ extension Tests {
         state.perform(.runCheck)
         check(await until(.seconds(120)) { !checker.running && checker.runs[turn]?.state == .passed } && checker.runs[turn]?.words == "3 passed", "It runs in the line of the newest turn: \(String(describing: checker.runs[turn]))")
 
+        // The commit sheet says what came of it, for as long as it is about these files.
+        check(state.gitChat(chat).check() == GitCheck(command: saved.command, result: .passed), "It passed: \(String(describing: state.gitChat(chat).check()))")
+        checker.undone()
+        check(state.gitChat(chat).check()?.result == .stale, "Of other files since a turn was undone")
+        func says(_ state: CheckRun.State, _ output: String = "", _ tests: [String] = []) -> GitCheck.Result? { GitCheck(CheckRun(saved, state: state, output: output, tests: tests), stale: false)?.result }
+        check(says(.passed) == .passed && says(.passed, "", ["a.test.ts"]) == .weakened && says(.passed, "Tests: 3 failed, 10 passed") == nil && says(.failed(1)) == .failed && says(.late) == nil && says(.running) == nil,
+              "A pass on changed tests says so, and what gave no answer says nothing")
+        // After a merge: the sheet of the folder it went into, trying it.
+        state.gitChat(chat).runCheck?(project.path)
+        check(state.screen == .check && state.checkEditor?.path == project.path && state.checkEditor?.trying == true, "Run Check after a merge opens the project's sheet at work")
+        _ = await until(.seconds(120)) { state.checkEditor?.trying == false }
+        state.show(.projects)
+        state.closeCheck()
+
         // What holds the chat holds its check.
         check(state.fenceOfCheck(chat) == .open, "Nothing holds this one")
         state.network.set(chat.id, NetSwitches(blocked: true))
@@ -855,7 +869,7 @@ extension Tests {
         state.showCheck(project.path)
         check(state.checkEditor?.kept == true && state.checkEditor?.command == saved.command, "The sheet has what is saved, and says that the project is kept")
         state.saveCheck(nil)
-        check(state.check(for: project.path)?.on == false && !state.can(.runCheck), "Removed")
+        check(state.check(for: project.path)?.on == false && !state.can(.runCheck) && state.gitChat(chat).runCheck == nil, "Removed")
         try await conversation.send("Once more")
         _ = await until(.seconds(120)) { conversation.busy }
         await engine.say(.turnDiff(diff))

@@ -184,6 +184,8 @@ enum ChatBlock: Identifiable, Equatable {
                   case .tool(let call)? = turn.items.last(where: { $0.id == tool })?.content, ChatApprovalWords.shows(call, of: approval) else { continue }
             told.insert(tool)
         }
+        // What the person committed or merged came after the turn, so it stands under the turn's card.
+        var steps: [ChatBlock] = []
         for item in turn.items where !told.contains(item.id) {
             if item.parent != nil {
                 // A subagent's approval or question is the person's to answer, in the column: its card names the agent.
@@ -226,6 +228,7 @@ enum ChatBlock: Identifiable, Equatable {
                 // A plan that changes is shown once, where it is now.
                 blocks.removeAll { if case .plan(let old, _) = $0 { old.id == item.id } else { false } }
                 close(); blocks.append(.plan(item, todos))
+            case .notice(let note) where note.git != nil: steps.append(.notice(item, note))
             case .notice(let note):
                 flush(); blocks.append(.notice(item, note))
             case .compaction(let compaction):
@@ -244,6 +247,7 @@ enum ChatBlock: Identifiable, Equatable {
         } else if turn.stop != nil, checked {
             blocks.append(.check(turn: turn.id))
         }
+        blocks += steps
         // A turn the person stopped says so under what it got to, said or not (see `ChatReplyFooter`).
         if turn.stop != nil, let words = ChatCopy.reply(turn) ?? (turn.stop == .cancelled ? "" : nil) {
             blocks.append(.footer(turn: turn.id, words: words))

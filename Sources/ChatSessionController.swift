@@ -289,7 +289,7 @@ final class ChatSessionController {
         modes = Self.modes(harness)
         rewinding = ChatRewinding.standard(harness)
         transcript = ChatTranscript(session: ChatSession(id: session, harness: harness, folder: folder, model: model, permission: permission))
-        undo.undone = { [weak self] in self?.checker?.undone($0) }
+        undo.undone = { [weak self] in self?.checker?.undone() }
     }
 
     /// How far a harness goes without asking until the person says otherwise: as each does in its terminal.
@@ -540,6 +540,10 @@ final class ChatSessionController {
         return true
     }
     func refuse(_ words: String) { refusal = words }
+    /// The person committed or merged what the chat did: a quiet line after its last turn, with the next step.
+    func note(_ line: GitLine) {
+        transcript.apply(.notice(id: "git-" + UUID().uuidString, ChatNote(level: .info, text: line.text, git: line)))
+    }
     /// Says `text` over the conversation until the next turn has ended.
     func note(_ text: String?) { notice = text }
     /// The shell that starts the harness takes its time over the person's startup files (`slow`), or is done with them:

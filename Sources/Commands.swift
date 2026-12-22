@@ -13,6 +13,7 @@ enum Command: Int, CaseIterable {
     case chatView, nextNeeding, runCheck
     case findNext, findPrevious
     case looseChat, goOn
+    case commit, mergeBack, removeWorktree
 
     var title: String {
         switch self {
@@ -54,6 +55,9 @@ enum Command: Int, CaseIterable {
         case .runCheck: "Run Check"
         case .looseChat: "New Chat Without a Project"
         case .goOn: GoOnButton.title
+        case .commit: "Commit…"
+        case .mergeBack: "Merge Back…"
+        case .removeWorktree: "Remove Worktree…"
         }
     }
     /// Command shortcuts for the menu bar. The bare keys of the window are handled in `PickerState.key`.
@@ -95,7 +99,8 @@ enum Command: Int, CaseIterable {
         case .chatView: ("j", .command)
         // A as in attention. With Option, as the other moves between chats.
         case .nextNeeding: ("a", [.command, .option])
-        case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions, .goOn, .runCheck: nil
+        case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions, .goOn,
+             .commit, .mergeBack, .removeWorktree, .runCheck: nil
         }
     }
 }
@@ -268,8 +273,8 @@ enum MainMenu {
         opening.representedObject = recents
         add(.terminal, to: file)
         file.addItem(.separator())
-        // For the chat that is shown, with a checkmark while it is on, and from a chat without a project into one.
-        add(.keepAwake, .goOn, to: file)
+        // For the chat that is shown, with a checkmark while it is on.
+        add(.keepAwake, to: file)
         file.addItem(.separator())
         // The browser beside the chat shown.
         add(.newTab, .reopenTab, to: file)
@@ -335,8 +340,6 @@ enum MainMenu {
 
         let project = menu("Project")
         add(.changeModel, .load, .launchOptions, to: project)
-        // Of the chat shown: its place is the Chat menu, once there is one.
-        add(.runCheck, to: project)
         project.addItem(.separator())
         // Named after the shown project's harness.
         add(.updateHarness, to: project)
@@ -344,6 +347,14 @@ enum MainMenu {
         add(.pin, .showInFinder, .editor, to: project)
         project.addItem(.separator())
         add(.remove, to: project)
+
+        // What comes of the chat that is shown: its changes into the project, and a chat without a project into one.
+        let chat = menu("Chat")
+        add(.commit, .mergeBack, .removeWorktree, to: chat)
+        chat.addItem(.separator())
+        add(.runCheck, to: chat)
+        chat.addItem(.separator())
+        add(.goOn, to: chat)
 
         let windows = menu("Window")
         standard("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m", to: windows)

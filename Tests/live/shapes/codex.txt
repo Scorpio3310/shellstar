@@ -268,6 +268,34 @@ item/completed fileChange  params.item: object
 item/completed fileChange  params.threadId: string
 item/completed fileChange  params.turnId: string
 item/completed fileChange  params: object
+item/completed mcpToolCall
+item/completed mcpToolCall  emittedAtMs: number
+item/completed mcpToolCall  method: string
+item/completed mcpToolCall  params.completedAtMs: number
+item/completed mcpToolCall  params.contentTokenCount: null
+item/completed mcpToolCall  params.item.appContext: null
+item/completed mcpToolCall  params.item.arguments: object
+item/completed mcpToolCall  params.item.completedAtMs: number
+item/completed mcpToolCall  params.item.durationMs: number
+item/completed mcpToolCall  params.item.environmentId: null
+item/completed mcpToolCall  params.item.error.message: string
+item/completed mcpToolCall  params.item.error: null
+item/completed mcpToolCall  params.item.error: object
+item/completed mcpToolCall  params.item.id: string
+item/completed mcpToolCall  params.item.mcpAppUi: null
+item/completed mcpToolCall  params.item.pluginId: null
+item/completed mcpToolCall  params.item.readOnlyHint: null
+item/completed mcpToolCall  params.item.result: null
+item/completed mcpToolCall  params.item.result: object
+item/completed mcpToolCall  params.item.server: string
+item/completed mcpToolCall  params.item.startedAtMs: number
+item/completed mcpToolCall  params.item.status: string
+item/completed mcpToolCall  params.item.tool: string
+item/completed mcpToolCall  params.item.type: string
+item/completed mcpToolCall  params.item: object
+item/completed mcpToolCall  params.threadId: string
+item/completed mcpToolCall  params.turnId: string
+item/completed mcpToolCall  params: object
 item/completed userMessage
 item/completed userMessage  emittedAtMs: number
 item/completed userMessage  method: string
@@ -345,6 +373,30 @@ item/started fileChange  params.startedAtMs: number
 item/started fileChange  params.threadId: string
 item/started fileChange  params.turnId: string
 item/started fileChange  params: object
+item/started mcpToolCall
+item/started mcpToolCall  emittedAtMs: number
+item/started mcpToolCall  method: string
+item/started mcpToolCall  params.item.appContext: null
+item/started mcpToolCall  params.item.arguments: object
+item/started mcpToolCall  params.item.completedAtMs: null
+item/started mcpToolCall  params.item.durationMs: null
+item/started mcpToolCall  params.item.environmentId: null
+item/started mcpToolCall  params.item.error: null
+item/started mcpToolCall  params.item.id: string
+item/started mcpToolCall  params.item.mcpAppUi: null
+item/started mcpToolCall  params.item.pluginId: null
+item/started mcpToolCall  params.item.readOnlyHint: null
+item/started mcpToolCall  params.item.result: null
+item/started mcpToolCall  params.item.server: string
+item/started mcpToolCall  params.item.startedAtMs: number
+item/started mcpToolCall  params.item.status: string
+item/started mcpToolCall  params.item.tool: string
+item/started mcpToolCall  params.item.type: string
+item/started mcpToolCall  params.item: object
+item/started mcpToolCall  params.startedAtMs: number
+item/started mcpToolCall  params.threadId: string
+item/started mcpToolCall  params.turnId: string
+item/started mcpToolCall  params: object
 item/started userMessage
 item/started userMessage  emittedAtMs: number
 item/started userMessage  method: string
@@ -362,6 +414,18 @@ item/started userMessage  params.startedAtMs: number
 item/started userMessage  params.threadId: string
 item/started userMessage  params.turnId: string
 item/started userMessage  params: object
+mcpServer/startupStatus/updated
+mcpServer/startupStatus/updated  emittedAtMs: number
+mcpServer/startupStatus/updated  method: string
+mcpServer/startupStatus/updated  params.durationMs: null
+mcpServer/startupStatus/updated  params.durationMs: number
+mcpServer/startupStatus/updated  params.environmentId: null
+mcpServer/startupStatus/updated  params.error: null
+mcpServer/startupStatus/updated  params.failureReason: null
+mcpServer/startupStatus/updated  params.name: string
+mcpServer/startupStatus/updated  params.status: string
+mcpServer/startupStatus/updated  params.threadId: string
+mcpServer/startupStatus/updated  params: object
 remoteControl/status/changed
 remoteControl/status/changed  emittedAtMs: number
 remoteControl/status/changed  method: string
@@ -397,6 +461,20 @@ request item/fileChange/requestApproval  params.startedAtMs: number
 request item/fileChange/requestApproval  params.threadId: string
 request item/fileChange/requestApproval  params.turnId: string
 request item/fileChange/requestApproval  params: object
+request mcpServer/elicitation/request
+request mcpServer/elicitation/request  id: number
+request mcpServer/elicitation/request  method: string
+request mcpServer/elicitation/request  params._meta: object
+request mcpServer/elicitation/request  params.environmentId: null
+request mcpServer/elicitation/request  params.message: string
+request mcpServer/elicitation/request  params.mode: string
+request mcpServer/elicitation/request  params.requestedSchema.properties: object
+request mcpServer/elicitation/request  params.requestedSchema.type: string
+request mcpServer/elicitation/request  params.requestedSchema: object
+request mcpServer/elicitation/request  params.serverName: string
+request mcpServer/elicitation/request  params.threadId: string
+request mcpServer/elicitation/request  params.turnId: string
+request mcpServer/elicitation/request  params: object
 serverRequest/resolved
 serverRequest/resolved  emittedAtMs: number
 serverRequest/resolved  method: string

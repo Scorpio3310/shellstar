@@ -68,9 +68,16 @@ for step in steps:
         os.write(fd, KEYS[rest])
         read(0.4)
     else:
+        # Typed once the program has drawn what it had to: a Return that comes before is taken for a part of the text.
+        still = time.time() + 20
+        while time.time() < still:
+            before = len(raw)
+            read(1.2)
+            if len(raw) == before:
+                break
         os.write(fd, step.encode())
         # A program takes keys that come all at once for a paste, and a Return right after them for a line of it.
-        read(0.8)
+        read(1.5)
 read(1)
 try:
     os.killpg(pid, signal.SIGHUP)

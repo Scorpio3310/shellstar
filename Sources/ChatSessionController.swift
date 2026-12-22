@@ -99,6 +99,10 @@ final class ChatSessionController {
     /// A line for the person over the conversation, such as what a move from the terminal costs. It goes once the next
     /// reply begins, or the turn after it has ended.
     private(set) var notice: String?
+    /// Why the chat did not do what the person last asked of it, for the line under the chat. It goes with its reason: once
+    /// the chat does what is asked next, its harness starts, as when the folder is trusted, or the turn it was in the way
+    /// of is over.
+    private(set) var refusal: String?
     @ObservationIgnored private var beforeShell: String?
     /// What the person is writing. The browser's Point at Element adds to it, as it types into a terminal.
     var draft = ""
@@ -111,8 +115,17 @@ final class ChatSessionController {
     var attachmentNote: String?
     /// Whether the model takes pictures, as the engine's model list says. Pictures go to one that does not as their paths.
     var vision = ChatVision.unknown
-    /// What the person sent while a turn ran, oldest first: it goes once the turn has ended (see `queue`).
-    var queued: [ChatQueuedMessage] = []
+    /// What the person sent while a turn ran, oldest first: it goes once the turn has ended (see `queue`), and what waits
+    /// for the engine once it is the chat's turn (see ChatTurns.swift).
+    var queued: [ChatQueuedMessage] = [] {
+        didSet { if queued.isEmpty { waitsNoMore() } }
+    }
+    /// What the queue waits for while another chat, or the benchmark, has the engine. Nil while it does not.
+    var held: ChatHeld?
+    /// The chat's place in its engine's line. Nil for a chat whose messages never wait.
+    @ObservationIgnored var line: ChatLinePlace?
+    /// How long a command that waited has to begin a turn, before what stood behind it goes.
+    @ObservationIgnored var commandLull = Duration.seconds(3)
     /// The message sent last, until the model has answered it or its turn has ended. A program that goes before then
     /// gives it back to the composer (see `giveBack`).
     @ObservationIgnored var unanswered: ChatUserMessage?
@@ -195,6 +208,11 @@ final class ChatSessionController {
     @ObservationIgnored private var hold: Task<Void, Never>?
     /// The program is being ended to start again (see `restart`). A message waits for the next one.
     @ObservationIgnored private var restarting: Task<Void, Never>?
+    /// The conversation is being moved here from its terminal (see `arrive`). A message waits for its turns.
+    @ObservationIgnored private var arriving: Task<Void, Never>?
+    @ObservationIgnored private var left = false
+    /// How long `end` waits for a program and what it says last. The program itself is killed after two seconds.
+    @ObservationIgnored var patience = Duration.seconds(8)
     @ObservationIgnored private var runs = 0
     /// Whether a program of the conversation has started since the app did. One whose every start failed has not.
     @ObservationIgnored private(set) var everStarted = false
@@ -210,7 +228,7 @@ final class ChatSessionController {
     /// Codex is saying the conversation's past turns again, which the chat has heard of already.
     @ObservationIgnored private var replaying = false
     /// When the engine last said anything.
-    @ObservationIgnored private var heardAt = ContinuousClock.now
+    @ObservationIgnored private(set) var heardAt = ContinuousClock.now
     /// The ended runs' newest tokens, or the records'.
     @ObservationIgnored private var before: ChatUsage?
     @ObservationIgnored private var stopping = false
@@ -476,6 +494,16 @@ final class ChatSessionController {
         transcript.apply(.title(title))
         if let named = transcript.title { heard(.title(named)) }
     }
+    /// Does what the person asks of the chat, and says under it why where it does not. Returns whether it did.
+    @discardableResult func asked(_ work: () async throws -> Void) async -> Bool {
+        do { try await work() } catch {
+            refuse(chatWords(error))
+            return false
+        }
+        refusal = nil
+        return true
+    }
+    func refuse(_ words: String) { refusal = words }
     /// Says `text` over the conversation until the next turn has ended.
     func note(_ text: String?) { notice = text }
     /// The shell that starts the harness takes its time over the person's startup files (`slow`), or is done with them:
@@ -492,6 +520,14 @@ final class ChatSessionController {
     static let shellSlow = "Your shell is still running its startup files. The chat starts when they are done."
     /// The next program waits for `task`.
     func hold(until task: Task<Void, Never>) { hold = task }
+    /// The conversation is on its way here from its terminal. A message sent before `task` is over starts nothing: the
+    /// turns so far are not read yet, nor is it known whether there are any.
+    func arrive(_ task: Task<Void, Never>) { arriving = task }
+    /// The chat has closed or gone to its terminal. Nothing starts here any more, also not for a message that waited.
+    func leave() {
+        left = true
+        heard = { _ in }
+    }
 
     /// A conversation from the last time the app ran whose turns no records the app reads show, as an ACP agent's: only
     /// its program says them again as it goes on with it (`ChatCapabilities.replays`, `session/load`). Nothing has run
@@ -509,7 +545,7 @@ final class ChatSessionController {
 
     /// Starts the harness on the conversation, resumed by its id when it has one. Nothing happens while a run is on.
     func begin() {
-        guard engine == nil else { return }
+        guard engine == nil, !left else { return }
         // A folder the person has not trusted yet: the card asks first, and nothing of it runs before the answer. Asked at
         // every start, as a folder that brought nothing to run at the first can bring a plugin by the next.
         if let asked = gate?.ask(harness, folder) {
@@ -517,6 +553,7 @@ final class ChatSessionController {
             return
         }
         folderTrust = nil
+        refusal = nil
         runs += 1
         opening = false
         // A message the last run had has the conversation written down.
@@ -575,25 +612,36 @@ final class ChatSessionController {
         }
     }
 
-    /// Sends the person's message. A chat with nothing running starts its harness first.
+    /// Sends the person's message. A chat with nothing running starts its harness first. While another chat has the engine
+    /// the message goes into the queue instead, and by itself once it is the chat's turn (see `mayGo`).
     func send(_ text: String, attachments: [ChatAttachment] = []) async throws {
+        let engine = try await ready()
+        guard mayGo(text, attachments) else { return }
         let files = untold
-        try await ready().send(ChatUserMessage(text: ChatRevert.told(text, files: files), attachments: Self.seen(attachments, by: sight)))
+        do {
+            try await engine.send(ChatUserMessage(text: ChatRevert.told(text, files: files), attachments: Self.seen(attachments, by: sight)))
+        } catch {
+            line?.leave()
+            throw error
+        }
         untold.removeAll { files.contains($0) }
         unanswered = ChatUserMessage(text: text, attachments: attachments)
         // The program was lost as the message went to it.
-        if engine == nil, unfollowed != nil { giveBack() }
+        if self.engine == nil, unfollowed != nil { giveBack() }
         if transcript.title == nil { heard(.prompted(text)) }
     }
     /// Gives the harness one of its commands, or one of the app's that its engine does with a request of its program's
-    /// (see `ChatEngine.run`). A chat with nothing running starts its harness first.
+    /// (see `ChatEngine.run`). A chat with nothing running starts its harness first. It waits for the engine as a message does.
     func run(_ command: ChatCommand, arguments: String = "") async throws {
-        try await ready().run(command, arguments: arguments)
+        let engine = try await ready()
+        guard mayGo(command.line(arguments), command: true) else { return }
+        try await engine.run(command, arguments: arguments)
     }
     /// The engine, once its program has started and taken what it says as it starts. A chat with nothing running
     /// starts its harness.
     func ready() async throws -> any ChatEngine {
         if let restarting { await restarting.value }
+        if let arriving { await arriving.value }
         if engine == nil { begin() }
         if engine == nil, let folderTrust { throw ChatEngineError.refused(folderTrust.waiting) }
         guard let engine, let starting else { throw ChatEngineError.notRunning }
@@ -624,6 +672,7 @@ final class ChatSessionController {
         guard compacts else { throw ChatEngineError.unsupported("compact the conversation in the Chat view") }
         guard !busy else { throw ChatEngineError.refused("Compact works when the chat is idle.") }
         let engine = try await ready()
+        guard mayGo("/compact", command: true) else { return }
         // The harness's own compact command, as it said it; else the engine's way (Claude Code's /compact as a message).
         if let command = transcript.commands.first(where: { $0.name == "compact" }) {
             try await engine.run(command, arguments: "")
@@ -673,8 +722,12 @@ final class ChatSessionController {
         }
     }
 
-    /// Stops the turn that runs. The program stays, for the next message.
-    func stop() async { await engine?.interrupt() }
+    /// Stops the turn that runs. The program stays, for the next message. What waits for the engine goes back into the
+    /// composer.
+    func stop() async {
+        if held != nil { return unqueue() }
+        await engine?.interrupt()
+    }
     func approve(_ id: String, _ option: ChatApproval.Option = .once) async throws { try await live().respond(to: id, with: option) }
     /// Answers an approval with one of its choices (`ChatApproval.offered`), by the choice's id.
     func approve(_ id: String, choosing choice: String) async throws { try await live().respond(to: id, choosing: choice) }
@@ -756,14 +809,13 @@ final class ChatSessionController {
         let run = runs
         stopping = true
         let listening = listening
-        await engine.stop()
-        // The program has gone. What it said last is on its way, and a stream that never ends keeps nobody waiting.
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { await listening?.value }
-            group.addTask { try? await Task.sleep(for: .seconds(5)) }
-            await group.next()
-            group.cancelAll()
+        // Once the program has gone, what it said last is on its way. One that does not go, and a stream that never
+        // ends, keep nobody waiting: neither a move to the terminal, nor a quit.
+        let ending = Task {
+            await engine.stop()
+            await listening?.value
         }
+        _ = await ending.finishes(within: patience)
         // The run is over then, whatever its stream did, and the next one may begin.
         over(run)
     }
@@ -879,6 +931,7 @@ final class ChatSessionController {
         case .turnEnded(let stop, let usage):
             if let usage { report(usage, request: false) }
             if !replaying, notice != nil { notice = nil }
+            if !replaying, refusal != nil { refusal = nil }
             if !replaying { turnOver(stop) }
         case .ended:
             over(run)
@@ -905,6 +958,7 @@ final class ChatSessionController {
             thought = [:]
             thinkingSince = [:]
             notice = nil
+            refusal = nil
             if harness == "claude" { recorded = false }
             if let id, KeptChat.named(id), id != session {
                 session = id
@@ -980,7 +1034,9 @@ final class ChatSessionController {
         turnBegan = nil
         hookTrust = nil
         phase = .ended(error: error)
-        unqueue()
+        line?.leave()
+        // What waits for the engine waits on while the program only starts again.
+        if held == nil || restarting == nil { unqueue() }
         // Also after an end without an error, as long as the app did not ask for it: the message had no answer.
         if error != nil || unfollowed != nil || !stopping { giveBack() } else { unanswered = nil }
         settleLoss()
@@ -1225,5 +1281,23 @@ struct ChatChanges: Equatable, Sendable {
             files[index] = file
         }
         return files
+    }
+}
+
+extension Task where Success == Void, Failure == Never {
+    /// Whether it is over within `limit`. It goes on after that, and nobody waits for it: a task group would, as a task
+    /// that waits for another's end does not stop waiting when it is cancelled.
+    func finishes(within limit: Duration) async -> Bool {
+        let (first, say) = AsyncStream.makeStream(of: Bool.self)
+        let timer = Task<Void, Never> {
+            try? await Task<Never, Never>.sleep(for: limit)
+            say.yield(false)
+        }
+        _ = Task<Void, Never> {
+            await value
+            say.yield(true)
+        }
+        defer { timer.cancel() }
+        return await first.first { _ in true } ?? false
     }
 }

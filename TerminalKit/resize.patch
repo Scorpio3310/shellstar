@@ -1,0 +1,97 @@
+Two fixes for SwiftTerm 1.99.6, carried here until a release has them. Without them a resize could leave a row of the
+screen narrower than the terminal, and the next full line printed there ended the whole app.
+
+1. Every row that the buffer holds is widened, not only the counted ones.
+   https://github.com/migueldeicaza/SwiftTerm/pull/840, by RyuX51, at 76404f482cc5354f7262d49e838aad2fbd39c540
+2. The alternate screen's buffer takes its new length also while it is empty.
+   https://github.com/migueldeicaza/SwiftTerm/pull/911, by noahjohnson0, at 983587005d127614c91ddadfd8324a051c61b6db
+
+Both are offered to SwiftTerm under its own MIT licence (THIRD-PARTY-NOTICES.md). Only their changes to the library are
+here, not their tests; Tests/ChatTerminalTests.swift has a check for each. TerminalKit/build.sh applies this file to the
+pinned sources and stops when it does not fit. Once a release has both, this file goes with the new pin.
+
+diff --git a/Sources/SwiftTerm/Buffer.swift b/Sources/SwiftTerm/Buffer.swift
+index 12c7ad4..8e41a9e 100644
+--- a/Sources/SwiftTerm/Buffer.swift
++++ b/Sources/SwiftTerm/Buffer.swift
+@@ -1068,21 +1068,25 @@ public final class Buffer {
+         marginLeft = 0
+         marginRight = newCols - 1
+         let newMaxLength = getCorrectBufferLength(newRows)
+-        if newMaxLength > lines.maxLength {
++        // An empty buffer (the alternate buffer while it is not shown) takes the new
++        // length now: the shrink below only runs for a buffer that has lines.
++        if newMaxLength > lines.maxLength || lines.count == 0 {
+             lines.maxLength = newMaxLength
+         }
+         if lines.count > 0 {
+             // Deal with columns increasing (reducing needs to happen after reflow)
+             
+             if cols < newCols {
+-                // Iterate only the lines that exist: touching every capacity slot
+-                // materializes a BufferLine per empty slot (the CircularList subscript
+-                // calls makeEmpty), making resize O(scrollback capacity). Empty slots
+-                // are created on demand at the buffer's current cols, so they never
+-                // need resizing here.
+-                for i in 0..<lines.count {
+-                    lines[i].resize(cols: newCols,
+-                                    fill: defaultBlank)
++                // Widen every line the ring holds, not only the counted ones:
++                // a row below `lines.count` that a program wrote to was created
++                // at the width of that time and is not counted, and a later
++                // print into it at the new width ran past its cells (a trap in
++                // insertAsciiRun). Empty slots stay empty (touching them through
++                // the subscript would create a BufferLine per slot, making
++                // resize O(scrollback capacity)); they are created on demand at
++                // the buffer's current cols.
++                lines.forEachHeldLine { line in
++                    line.resize(cols: newCols, fill: defaultBlank)
+                 }
+ 
+             }
+@@ -1169,6 +1173,17 @@ public final class Buffer {
+             }
+         }
+         
++        // A row created while this method ran (reflow reads rows through the
++        // subscript, which fills an empty slot) took the old `cols`, which
++        // changes only below. Bring those to the new width as well.
++        if cols < newCols {
++            lines.forEachHeldLine { line in
++                if line.count < newCols {
++                    line.resize(cols: newCols, fill: defaultBlank)
++                }
++            }
++        }
++
+         // DEBUG: Post-condition
+         if lines.count > 0 {
+             // lines.count, not lines.maxLength: checking every capacity slot would
+diff --git a/Sources/SwiftTerm/CircularList.swift b/Sources/SwiftTerm/CircularList.swift
+index e3aa818..e48cb05 100644
+--- a/Sources/SwiftTerm/CircularList.swift
++++ b/Sources/SwiftTerm/CircularList.swift
+@@ -381,6 +381,23 @@ internal final class CircularBufferLineList {
+       }
+     }
+ 
++    /// Calls `body` with every line the ring holds, counted or not.
++    ///
++    /// A row below the counted lines is created by the subscript on first use
++    /// and stays in its slot without being counted, and `pop`, `trimStart` and
++    /// a smaller `count` leave their lines behind. All of them come back as
++    /// screen rows once `yBase + rows` reaches past `count`, so whatever must
++    /// hold for a screen row (its width, above all) must hold for them too.
++    /// Empty slots are not created.
++    func forEachHeldLine(_ body: (BufferLine) -> Void)
++    {
++        for index in 0..<capacity {
++            if let line = storage[index] {
++                body(line)
++            }
++        }
++    }
++
+     func push (_ value: BufferLine)
+     {
+ #if SWIFTTERM_EMBEDDED

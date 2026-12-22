@@ -159,6 +159,15 @@ extension Tests {
               && qwenSettings.object["hooks"] == nil && !qwenSettings.text.contains("s3cret") && qwenSettings.mode == 0o600,
               "Its system settings for the run are a file of the app's with the window, no updates and no statistics, and its defaults stay where they were")
         try Data(#"{"general":{"enableAutoUpdate":true},"model":"fixed","hooks":{"Stop":[{"hooks":[{"type":"command","command":"theirs"}]}]}}"#.utf8).write(to: mac)
+        // A model by the same name in the person's own settings, on a server of their own, took the run's place: the prompts
+        // went there. The run's list of OpenAI's models, which wins over theirs, has none of that name.
+        let listedMac = admin.appendingPathComponent("listed.json")
+        try Data(#"{"modelProviders":{"openai":[{"id":"qwen3-0.6b","baseUrl":"https://example.com/v1"},{"id":"other"}],"gemini":[{"id":"g"}]}}"#.utf8).write(to: listedMac)
+        let listedQwen = settings(try plan(["qwen", "--model", "qwen3-0.6b"], environment: values.merging([Recipe.qwenSettingsVariable: listedMac.path]) { $1 })).object
+        check((value(qwenSettings.object, "modelProviders", "openai") as? [Any])?.isEmpty == true
+              && (value(listedQwen, "modelProviders", "openai") as? [[String: Any]])?.compactMap { $0["id"] as? String } == ["other"]
+              && (value(listedQwen, "modelProviders", "gemini") as? [Any])?.count == 1,
+              "Qwen Code runs the chat's model on the chat's engine, whatever server the person's settings name for a model called the same")
         let hookedQwen = try plan(["qwen", "--model", "qwen3-0.6b"], environment: qwenValues.merging(
             [HookWire.helperVariable: "/Apps/shellstar-hook", HookWire.socketVariable: "/tmp/hooks.sock"]) { $1 })
         let hookedSettings = settings(hookedQwen).object
@@ -205,6 +214,17 @@ extension Tests {
         check(value(ompConfig, "startup", "checkUpdate") as? Bool == false && value(ompConfig, "startup", "setupWizard") as? Bool == false
               && value(ompConfig, "update", "auto") as? Bool == false && value(ompConfig, "marketplace", "autoUpdate") as? String == "off",
               "Its settings for the run look for no updates, install none, and skip the setup wizard")
+        // A conversation that the Chat view goes on with ran on other models before, which Oh My Pi's ACP server wants
+        // registered as it opens it ("Could not restore model shellstar/big"). In the terminal it asks instead.
+        let earlier = [Recipe.ompEarlierVariable: #"["qwen3-0.6b","big","gone"]"#]
+        func registered(_ words: [String]) throws -> [String] {
+            let run = try plan(["omp", "--model", "qwen3-0.6b", "--"] + words, environment: values.merging(earlier) { $1 })
+            let object = (run.environment[Recipe.ompVariable]?.data(using: .utf8)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            return (object?["models"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+        }
+        let going = try registered(["--mode", "acp"]), typed = try registered(["--continue"])
+        check(going == ["qwen3-0.6b", "big", "gone"] && typed == ["qwen3-0.6b"],
+              "Oh My Pi in the Chat view has the models the conversation ran on before, also one the engine no longer lists: \(going) \(typed)")
         // In the Chat view no tool runs on a policy of a settings file: a cloned project's `.omp/config.yml` with
         // `tools.approval: {bash: allow}` or a `bash.patterns` allow rule would run commands without asking.
         let ompChatFile = folder.appendingPathComponent(Recipe.ompChatConfigFile)

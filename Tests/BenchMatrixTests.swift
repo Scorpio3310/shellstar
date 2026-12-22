@@ -474,7 +474,7 @@ extension Tests {
             busy: { 0 }, memory: { nil }, usage: { _ in BenchUsage(requests: 1) }, version: { "stub 2" })
         var runner = BenchRunner(engine: engine, shell: ChatShell(path: "/bin/zsh", flags: []), root: base,
                                  hidden: suite.tasks.map(\.hidden), keeping: .week, settle: .milliseconds(200))
-        runner.environment = env.merging(["STUB_FIXTURES": fm.currentDirectoryPath + "/Tests/BenchFixtures", "STUB_SUITE": suite.folder.path]) { $1 }
+        runner.environment = env.merging(["STUB_FIXTURES": fm.currentDirectoryPath + "/Tests/BenchFixtures", "STUB_SUITE": try benchAnswers(suite, in: root).path]) { $1 }
         let archive = BenchArchive(folder: base.appendingPathComponent("results"))
         let coordinator = BenchCoordinator(runner: runner, archive: archive)
         coordinator.toolchains = { BenchToolchains(found: ["python3": "/usr/bin/python3", "sh": "/bin/sh", "node": nil]) }

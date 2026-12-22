@@ -529,7 +529,7 @@ extension Tests {
             let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: tool, engine: runs, switches: switches, setup: setup)
             let browser = BrowserWiring.session(tool, launch: launch, setup: setup.browser())
             let link = AcpEngine.Connection.pipe(try run.start(browser.servers.isEmpty ? launch : launch.without(BrowserWire.wordsVariable), words: words,
-                                                               adding: try AcpHarness.environment(tool, existing: launch.values, folder: start.folder)), browser: browser)
+                                                               adding: try AcpHarness.environment(tool, existing: launch.values, folder: start.folder, session: start.resume)), browser: browser)
             return record.map { Self.recorded(link, in: $0, program: words) } ?? link })
         }
         let chat = Chat(run: run, engine: made, harness: tool, folder: project)

@@ -63,6 +63,8 @@ enum SidebarMood: Int, Comparable {
     case starting
     /// Its program runs and is not at work: idle, or done and seen, or a program that says nothing about itself.
     case running
+    /// Its message waits for the engine, which another chat has.
+    case held
     case working
     /// Its turn has finished while nobody looked.
     case done
@@ -88,6 +90,7 @@ enum SidebarMood: Int, Comparable {
         // The Chat view asks whether to trust the folder before its harness starts.
         if chat.conversation?.folderTrust != nil { return .waiting }
         if chat.stuck != nil { return .stuck }
+        if chat.conversation?.held != nil { return .held }
         if chat.dormant { return .dormant }
         if chat.over { return .ended }
         if chat.phase == .starting { return .starting }
@@ -114,9 +117,14 @@ enum SidebarWords {
         return nil
     }
     /// A title without what its program leads every title with: OpenCode's terminal says "OC | " before its
-    /// conversation's.
+    /// conversation's. Codex says "[ ! ] Action Required" before it while it asks, with the sign blinking: the row's mark
+    /// says that.
     static func unmarked(_ title: String, harness: String) -> Substring {
-        harness == "opencode" && title.hasPrefix("OC | ") ? title.dropFirst(5) : Substring(title)
+        switch harness {
+        case "opencode": title.hasPrefix("OC | ") ? title.dropFirst(5) : Substring(title)
+        case "codex": title.prefixMatch(of: /\[ . \] Action Required(?: \| )?/).map { title[$0.range.upperBound...] } ?? Substring(title)
+        default: Substring(title)
+        }
     }
     /// The name a harness gives a conversation until it has one: OpenCode's "New session - " and the time it began.
     static func untitled(_ title: String, harness: String) -> Bool {
@@ -146,6 +154,7 @@ enum SidebarWords {
         case .waiting: capitalized(((chat.attention ? chat.call : nil) ?? chat.waiting)?.line ?? chat.status)
         case .stuck: chat.stuck.map(StuckWords.line) ?? (chat.call?.line ?? chat.status)
         case .done: "Done"
+        case .held: chat.conversation?.held?.line ?? "Running"
         case .working: "Working"
         case .running:
             chat.crowded ? OpenChat.crowdedLine : chat.activity == .done ? "Done" : chat.activity == .idle ? "Idle" : "Running"

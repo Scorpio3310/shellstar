@@ -80,6 +80,9 @@ final class OpenChats {
     /// A page on this Mac that a chat's program printed, or that the person clicked in the terminal. True: it
     /// opened in the chat's browser, and the terminal does nothing more with it.
     @ObservationIgnored var devServer: (OpenChat, URL, DevServerSource) -> Bool = { _, _, _ in false }
+    /// A file whose path the person clicked in a chat's terminal, and its line where one was named (see
+    /// `TerminalGate.opensFile`). True: it was opened.
+    @ObservationIgnored var opensFile: (OpenChat, URL, Int?, _ refused: Bool) -> Bool = { _, _, _, _ in false }
     /// The person pressed Return in a chat's terminal: they wrote to its program.
     @ObservationIgnored var submitted: (OpenChat) -> Void = { _ in }
     /// A chat's turn ended, well or not. The files in its folder may have changed, and its conversation is saved.
@@ -88,6 +91,10 @@ final class OpenChats {
     @ObservationIgnored var counted: (OpenChat) -> Void = { _ in }
     /// What a chat in Chat mode needs of the app: each chat gets it as it is listed.
     @ObservationIgnored var chatMode = ChatModeHost()
+    /// The chats on one engine take turns.
+    @ObservationIgnored let turns = ChatTurns()
+    /// The engine a chat's model runs on. Nil for one that needs none here: an update, or a model on another computer.
+    @ObservationIgnored var engine: @MainActor (OpenChat) -> (any Engine)? = { $0.mode == .update ? nil : $0.engine }
     /// Processes of closed chats that are still being ended. Quitting waits for them.
     @ObservationIgnored private var ending: [Task<Void, Never>] = []
     /// How Claude Code's newest turn in a chat ended, from its transcript: given the chat's shell, its folder and the
@@ -102,6 +109,28 @@ final class OpenChats {
     /// of the Mac's (SHELLSTAR_OTHER_WRITERS=none), and hand in their own.
     @ObservationIgnored var outside: (_ harness: String, _ session: String, _ own: Set<pid_t>) -> pid_t? = {
         env["SHELLSTAR_OTHER_WRITERS"] == "none" ? nil : ChatWriters.outside($0, session: $1, own: $2)
+    }
+
+    init() {
+        turns.facts = { [weak self] in self?.facts() ?? [] }
+        turns.shown = { [weak self] in self?.shownID }
+    }
+    /// How the chats are at this moment, for the engines' lines. A turn whose end the app may have missed holds nobody.
+    private func facts() -> [ChatTurns.Fact] {
+        chats.map { chat in
+            var fact = ChatTurns.Fact(id: chat.id, name: chat.name, folder: chat.folder, engine: engine(chat))
+            if chat.running, chat.conversation?.unfollowed == nil {
+                switch chat.activity {
+                case .working: fact.state = .working
+                case .waiting: fact.state = .asking
+                default: break
+                }
+            }
+            fact.terminal = chat.conversation == nil
+            fact.sign = chat.conversation.map { Date() - ($0.heardAt.duration(to: .now) / .seconds(1)) } ?? chat.spoke
+            fact.title = { SidebarWords.own(chat) }
+            return fact
+        }
     }
 
     var shown: OpenChat? { chats.first { $0.id == shownID } }
@@ -134,9 +163,11 @@ final class OpenChats {
     func add(_ chat: OpenChat) {
         var host = chatMode
         if host.retire == nil { host.retire = { [weak self] in await self?.end($0)?.value } }
+        if host.release == nil { host.release = { [weak self] in await self?.end(OpenChat.Retired(conversation: $0))?.value } }
         if host.writing == nil {
             host.writing = { [weak self] chat, id in self?.writing(id, tool: chat.tool, harness: chat.harness.name, for: chat) }
         }
+        if host.turns == nil { host.turns = turns }
         chat.chatMode = host
         chat.signalled = { [weak self] in self?.signalled($0, $1) }
         chat.calmed = { [weak self] in self?.calmed($0) }
@@ -146,13 +177,28 @@ final class OpenChats {
         chat.ended = { [weak self] in self?.ended($0) }
         chat.bell = effects.bell
         chat.devServer = { [weak self] in self?.devServer($0, $1, $2) ?? false }
+        chat.opensFile = { [weak self] in self?.opensFile($0, $1, $2, $3) ?? false }
         chat.submitted = { [weak self] in self?.submitted($0) }
         chat.counted = { [weak self] in self?.counted($0) }
         if chats.isEmpty { makeRoom() }
+        if !chat.dormant { mix(chat) }
         chats.append(chat)
         // A row from the last run has nothing to wait for yet.
         if notifies && !chat.dormant { effects.prepare() }
         report()
+    }
+    /// A program starts in `chat`. From now on the newest conversation of its harness in the folder may be this chat's for
+    /// every other chat there, and the other way round for the ones that run: nothing may take it for their own.
+    private func mix(_ chat: OpenChat) {
+        guard chat.mode != .update else { return }
+        for other in beside(chat) {
+            other.mixed = true
+            if !other.over { chat.mixed = true }
+        }
+    }
+    /// The other chats of its harness in its folder.
+    func beside(_ chat: OpenChat) -> [OpenChat] {
+        chats.filter { $0 !== chat && $0.tool == chat.tool && $0.folder == chat.folder && $0.mode != .update }
     }
     /// Notice Stuck Chats, on or off. Off takes away what the chats show of it.
     func setNoticesStuck(_ on: Bool) {
@@ -178,8 +224,10 @@ final class OpenChats {
         if let ending = end(chat.restart(launch, mode: mode, model: model, tool: tool, session: session, engine: engine, font: font, theme: theme)) {
             chat.hold(until: ending)
         }
+        mix(chat)
         if notifies { effects.prepare() }
-        show(chat, focus: true)
+        // One that moves once its reply has ended leaves the person where they are by then.
+        if chat.moving == nil || shownID == chat.id { show(chat, focus: true) }
         startSoon(chat)
     }
     /// Lists the chats of the last run again, under the ones that are open. None of them is shown
@@ -385,16 +433,20 @@ final class OpenChats {
         theme = next
         for chat in chats { chat.setTheme(next) }
     }
-    /// The find bar that SwiftTerm brings. It takes its order from a menu item's tag.
-    func find() {
+    /// The find bar that SwiftTerm brings, and its next and previous match. It takes its order from a menu item's tag.
+    func find(_ action: NSFindPanelAction = .showFindPanel) {
         // A chat in the Chat view looks through its conversation.
         if let shown, shown.surface == .chat, let conversation = shown.conversation {
-            conversation.find.open()
+            switch action {
+            case .next: conversation.find.steps += 1
+            case .previous: conversation.find.steps -= 1
+            default: conversation.find.open()
+            }
             return
         }
         guard let view = shown?.view else { return }
         let item = NSMenuItem()
-        item.tag = Int(NSFindPanelAction.showFindPanel.rawValue)
+        item.tag = Int(action.rawValue)
         view.performFindPanelAction(item)
     }
     /// Keys that the app answers before the terminal sees them.

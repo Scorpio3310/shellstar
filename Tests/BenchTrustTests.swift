@@ -251,7 +251,7 @@ extension Tests {
             version: { stage.state.withLock { $0.engine } })
         var runner = BenchRunner(engine: engine, shell: ChatShell(path: "/bin/zsh", flags: []), root: base,
                                  hidden: suite.tasks.map(\.hidden), keeping: .week, settle: .milliseconds(200))
-        runner.environment = env.merging(["STUB_FIXTURES": fm.currentDirectoryPath + "/Tests/BenchFixtures", "STUB_SUITE": suite.folder.path]) { $1 }
+        runner.environment = env.merging(["STUB_FIXTURES": fm.currentDirectoryPath + "/Tests/BenchFixtures", "STUB_SUITE": try benchAnswers(suite, in: root).path]) { $1 }
         let coordinator = BenchCoordinator(runner: runner, archive: BenchArchive(folder: base.appendingPathComponent("results")))
         coordinator.toolchains = { BenchToolchains(found: ["python3": "/usr/bin/python3", "sh": "/bin/sh", "node": nil]) }
         coordinator.versions = { id in stage.state.withLock { $0.versions[id] } }

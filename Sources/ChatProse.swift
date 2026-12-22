@@ -69,16 +69,29 @@ extension ChatMarkdown {
 /// hanging indents, quotes behind a bar.
 enum ChatProse {
     struct Style: Equatable, Sendable {
-        /// The size of the text, the body's by default; headings are larger.
-        var size: CGFloat = 13
+        /// The size of the text, the words' by default; headings are larger.
+        var size: CGFloat = ChatType.standard.words
         var secondary = false
         /// Headings a step smaller, as in a report inside the column.
         var compact = false
     }
 
-    static let lineSpacing: CGFloat = 2.5
-    static let paragraphSpacing: CGFloat = 9
+    /// Between paragraphs, on top of a line's own room. The text is a size larger than the system's and an answer of
+    /// words alone still no more than a tenth taller than it was at that size.
+    static let paragraphSpacing: CGFloat = 8
     static let itemSpacing: CGFloat = 4
+    /// Between running text and the code or the table after it.
+    static let partSpacing: CGFloat = 10
+    /// How far the ground of inline code reaches past its letters on each side.
+    static let codeEdge: CGFloat = 3
+    /// How far quoted words stand in from their bar's left edge.
+    static let quoteIndent: CGFloat = 14
+
+    /// How tall a line of `font` is by itself, and the room under it that makes it `ChatType.leading` times its size.
+    static func line(_ font: NSFont) -> (height: CGFloat, spacing: CGFloat) {
+        let height = (font.ascender - font.descender + font.leading).rounded(.up)
+        return (height, max(2, (font.pointSize * ChatType.leading).rounded() - height))
+    }
 
     /// The text that `attributed` draws, without its styles: what find looks through.
     static func string(_ blocks: [ChatMarkdown.Block]) -> String { attributed(blocks, style: Style()).string }
@@ -90,12 +103,15 @@ enum ChatProse {
                            first: Int = 0, folder: String? = nil) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let base = NSFont.systemFont(ofSize: style.size)
-        let colour: NSColor = style.secondary ? .secondaryLabelColor : .labelColor
-        var quote: NSTextBlock?, quotes = 0
+        let colour: NSColor = style.secondary ? ChatInk.secondaryColor : .labelColor
+        let (height, spacing) = line(base)
+        var quote: Int?
         for (index, block) in blocks.enumerated() {
             let last = index == blocks.count - 1
             let paragraph = NSMutableParagraphStyle()
-            paragraph.lineSpacing = lineSpacing
+            paragraph.lineSpacing = spacing
+            // A line that is all code is as tall as the others.
+            paragraph.minimumLineHeight = height
             let listed = isItem(block) && !last && isItem(blocks[index + 1])
             paragraph.paragraphSpacing = last ? 0 : listed ? itemSpacing : paragraphSpacing
             var line = NSMutableAttributedString()
@@ -104,37 +120,39 @@ enum ChatProse {
             case .paragraph(let words):
                 line = inline(words, font: base, colour: colour, folder: folder)
             case .heading(let level, let words):
-                let size = style.compact ? (level <= 2 ? style.size : style.size - 1) : level == 1 ? style.size + 4 : level == 2 ? style.size + 2 : style.size
-                if index > 0 { paragraph.paragraphSpacingBefore = 4 }
-                line = inline(words, font: NSFont.systemFont(ofSize: size, weight: level <= 2 || style.compact ? .bold : .semibold), colour: colour, folder: folder)
+                let size = style.size + (style.compact ? (level <= 2 ? 0 : -1) : level == 1 ? 5 : level == 2 ? 3 : level == 3 ? 1 : 0)
+                // A heading stands apart from what is before it and close to what it heads.
+                if index > 0 { paragraph.paragraphSpacingBefore = style.compact ? 4 : level <= 2 ? 12 : 8 }
+                if !last { paragraph.paragraphSpacing = 4 }
+                line = inline(words, font: NSFont.systemFont(ofSize: size, weight: .semibold), colour: colour, folder: folder)
             case .bullet(let words, let depth):
-                let indent = CGFloat(depth) * 16 + 2, text = indent + 14
+                let indent = CGFloat(depth) * 18 + 2, text = indent + 16
                 paragraph.firstLineHeadIndent = indent
                 paragraph.headIndent = text
                 paragraph.tabStops = [NSTextTab(textAlignment: .left, location: text)]
                 line = NSMutableAttributedString(string: (depth == 0 ? "•" : "◦") + "\t",
-                                                 attributes: [.font: base, .foregroundColor: NSColor.secondaryLabelColor])
+                                                 attributes: [.font: NSFont.systemFont(ofSize: style.size, weight: .bold), .foregroundColor: ChatInk.secondaryColor])
                 line.append(inline(words, font: base, colour: colour, folder: folder))
             case .numbered(let number, let words):
                 let label = number + "."
                 let width = (label as NSString).size(withAttributes: [.font: base.withMonospacedDigits]).width
-                let text = max(18, ceil(width) + 6)
+                let text = max(20, ceil(width) + 8)
                 paragraph.headIndent = text
                 paragraph.tabStops = [NSTextTab(textAlignment: .left, location: text)]
                 line = NSMutableAttributedString(string: label + "\t",
-                                                 attributes: [.font: base.withMonospacedDigits, .foregroundColor: NSColor.secondaryLabelColor])
+                                                 attributes: [.font: base.withMonospacedDigits, .foregroundColor: ChatInk.secondaryColor])
                 line.append(inline(words, font: base, colour: colour, folder: folder))
             case .quote(let words):
                 // Quotes one after another share their bar.
-                let bar = quote ?? bars[quotes % bars.count]
-                if quote == nil { quotes += 1 }
-                quote = bar
-                paragraph.textBlocks = [bar]
-                line = inline(words, font: base, colour: .secondaryLabelColor, folder: folder)
+                quote = quote ?? index
+                paragraph.firstLineHeadIndent = quoteIndent
+                paragraph.headIndent = quoteIndent
+                line = inline(words, font: base, colour: ChatInk.secondaryColor, folder: folder)
             case .code, .table, .rule:
                 continue
             }
             if !last { line.append(NSAttributedString(string: "\n", attributes: [.font: base, .foregroundColor: colour])) }
+            if let quote { line.addAttribute(.chatQuote, value: quote, range: NSRange(location: 0, length: line.length)) }
             line.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: line.length))
             out.append(line)
         }
@@ -143,16 +161,6 @@ enum ChatProse {
         }
         ChatFinding.mark(out, mark, first: first)
         return out
-    }
-
-    /// The bars of a text's quotes, by their order. The same ones each time: a quote behind a bar of its own would be
-    /// another one at every word that comes after it (see `ChatShownText`).
-    nonisolated(unsafe) private static let bars: [NSTextBlock] = (0 ..< 8).map { _ in
-        let bar = NSTextBlock()
-        bar.setWidth(3, type: .absoluteValueType, for: .border, edge: .minX)
-        bar.setBorderColor(ChatColumn.lineColor, for: .minX)
-        bar.setWidth(10, type: .absoluteValueType, for: .padding, edge: .minX)
-        return bar
     }
 
     private static func isItem(_ block: ChatMarkdown.Block) -> Bool {
@@ -174,7 +182,9 @@ enum ChatProse {
             var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: colour]
             if intent.contains(.code) {
                 used = NSFont.monospacedSystemFont(ofSize: font.pointSize * 0.92, weight: .regular)
-                attributes[.backgroundColor] = ChatColumn.wellColor
+                attributes[.chatCode] = out.length
+                // Room for the ground's edges, before the code and after it, without a character of its own.
+                if out.length > 0 { out.addAttribute(.kern, value: codeEdge, range: NSRange(location: out.length - 1, length: 1)) }
             }
             var traits: NSFontDescriptor.SymbolicTraits = []
             if intent.contains(.stronglyEmphasized) { traits.insert(.bold) }
@@ -193,6 +203,9 @@ enum ChatProse {
             }
             attributes[.font] = used
             out.append(NSAttributedString(string: text, attributes: attributes))
+            if intent.contains(.code), !text.isEmpty {
+                out.addAttribute(.kern, value: codeEdge, range: NSRange(location: out.length - 1, length: 1))
+            }
         }
         return out
     }
@@ -204,6 +217,63 @@ enum ChatProse {
         guard trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://"), !trimmed.contains(" "),
               let url = URL(string: trimmed), url.host() != nil else { return nil }
         return url
+    }
+}
+
+extension NSAttributedString.Key {
+    /// Inline code, by where it begins in its paragraph: `ChatProseLayout` draws its ground.
+    static let chatCode = NSAttributedString.Key("shellstar.code")
+    /// Quoted words, by the number of their quote: they stand behind a bar.
+    static let chatQuote = NSAttributedString.Key("shellstar.quote")
+}
+
+/// Draws what running text has under its letters: the ground of inline code, rounded, a little wider than the letters and
+/// as tall as they are, not as the line; and the bar beside a quote. Only what is on the lines that are drawn is worked
+/// out, but by where it is in the whole text: a part that is drawn again looks as it did.
+final class ChatProseLayout: NSLayoutManager {
+    override func drawBackground(forGlyphRange glyphs: NSRange, at origin: NSPoint) {
+        if let storage = textStorage, let container = textContainers.first, storage.length > 0 {
+            let all = NSRange(location: 0, length: storage.length), shown = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            /// The whole stretch that has the attribute, for each stretch that is drawn.
+            func each(_ key: NSAttributedString.Key, _ body: (NSRange) -> Void) {
+                storage.enumerateAttribute(key, in: shown) { value, range, _ in
+                    guard value != nil else { return }
+                    var whole = range
+                    _ = storage.attribute(key, at: range.location, longestEffectiveRange: &whole, in: all)
+                    body(whole)
+                }
+            }
+            each(.chatCode) { ground($0, of: storage, in: container, drawing: glyphs, at: origin) }
+            each(.chatQuote) { range in
+                let quoted = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+                let first = lineFragmentUsedRect(forGlyphAt: quoted.location, effectiveRange: nil)
+                let last = lineFragmentUsedRect(forGlyphAt: max(quoted.location, NSMaxRange(quoted) - 1), effectiveRange: nil)
+                ChatColumn.barColor.setFill()
+                NSBezierPath(roundedRect: NSRect(x: origin.x + container.lineFragmentPadding, y: origin.y + first.minY, width: 3, height: last.maxY - first.minY),
+                             xRadius: 1.5, yRadius: 1.5).fill()
+            }
+        }
+        super.drawBackground(forGlyphRange: glyphs, at: origin)
+    }
+
+    private func ground(_ range: NSRange, of storage: NSTextStorage, in container: NSTextContainer, drawing glyphs: NSRange, at origin: NSPoint) {
+        guard let font = storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont else { return }
+        let words = storage.string as NSString, code = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        enumerateLineFragments(forGlyphRange: code) { [self] fragment, used, _, line, _ in
+            guard let part = code.intersection(line), line.intersection(glyphs) != nil else { return }
+            // Code that goes on in the next line has its ground end with its letters, not with the space after them.
+            let letters = characterRange(forGlyphRange: part, actualGlyphRange: nil), ended = NSMaxRange(letters) == NSMaxRange(range)
+            var end = NSMaxRange(letters)
+            if !ended { while end > letters.location + 1, words.character(at: end - 1) == 32 { end -= 1 } }
+            let first = location(forGlyphAt: part.location), after = glyphIndexForCharacter(at: end)
+            // The code's last letter has the edge's room after it (see `ChatProse.inline`).
+            let right = (end < storage.length && after < NSMaxRange(line) ? fragment.minX + location(forGlyphAt: after).x
+                         : used.maxX - container.lineFragmentPadding) + (ended ? 0 : ChatProse.codeEdge)
+            let left = fragment.minX + first.x - ChatProse.codeEdge
+            let rect = NSRect(x: left, y: fragment.minY + first.y - font.ascender - 0.5, width: right - left, height: font.ascender - font.descender + 1)
+            ChatColumn.wellColor.setFill()
+            NSBezierPath(roundedRect: rect.offsetBy(dx: origin.x, dy: origin.y), xRadius: 4, yRadius: 4).fill()
+        }
     }
 }
 
@@ -246,10 +316,11 @@ struct ChatProseText: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> ChatProseTextView {
-        let storage = NSTextStorage(), layout = NSLayoutManager()
+        let storage = NSTextStorage(), layout = ChatProseLayout()
         storage.addLayoutManager(layout)
         let container = NSTextContainer(size: NSSize(width: ChatColumn.width, height: .greatestFiniteMagnitude))
-        container.lineFragmentPadding = 0
+        // Room for the ground of code that begins or ends a line; the column draws the text that much wider.
+        container.lineFragmentPadding = ChatProse.codeEdge
         container.widthTracksTextView = true
         layout.addTextContainer(container)
         let view = ChatProseTextView(frame: .zero, textContainer: container)

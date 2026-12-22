@@ -112,6 +112,10 @@ enum ChatMCPTool {
             let point = (input["x"] as? NSNumber).flatMap { x in (input["y"] as? NSNumber).map { "at \(x.intValue), \($0.intValue)" } }
             return said("Click", "Clicking", "Clicked", clicked(output) ?? element() ?? point)
         case .fill:
+            // A form: the fields by name. What goes into them may be a password.
+            if let fields = input["fields"] as? [String: Any], !fields.isEmpty {
+                return said("Fill", "Filling", "Filled", line(fields.keys.sorted().joined(separator: ", "), 80))
+            }
             let clears = (input["text"] as? String)?.isEmpty == true
             return clears ? said("Clear", "Clearing", "Cleared", element()) : said("Fill", "Filling", "Filled", element())
         // What was typed may be a password's: its length says enough, as in the browser pane.
@@ -245,6 +249,7 @@ enum BrowserStepCommand {
         switch tool.parameters.first(where: { $0.name == name })?.type {
         case "integer", "number": Double(word).map { NSNumber(value: $0) } ?? word
         case "boolean": word == "true"
+        case "object": ChatToolCall.object(word) ?? word
         default: word
         }
     }

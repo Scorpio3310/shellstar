@@ -4,6 +4,16 @@ import Foundation
 // put in another order, and the words not sent yet, which are kept with the chat across a quit.
 
 extension ChatSessionController {
+    /// What of the composer is to be kept when the conversation is left: what it holds. While an earlier message is
+    /// written again that is a message of the conversation, so it is what the composer held before, and after that the
+    /// new words, if they are any.
+    var unsent: (text: String, files: [ChatAttachment]) {
+        guard let edit = editing else { return (draft, attachments) }
+        let changed = draft != ChatRevert.parted(edit.text).text
+        return ([edit.held, changed ? draft : ""].filter { !$0.isEmpty }.joined(separator: "\n\n"),
+                edit.heldFiles + (changed ? attachments.filter { file in !edit.heldFiles.contains { $0.id == file.id } } : []))
+    }
+
     /// Takes a queued message back into the composer, before what it holds, to be changed and sent again.
     func editQueued(_ id: UUID) {
         guard let index = queued.firstIndex(where: { $0.id == id }) else { return }
@@ -21,12 +31,16 @@ extension ChatSessionController {
 
     /// Sends a queued message now. While a turn runs it goes into that turn where the harness takes one mid-turn
     /// (`ChatEngine.steer`: Codex's `turn/steer`, Claude Code's own queue); elsewhere the turn is stopped, and the
-    /// message goes as the next one, alone. The others wait for the end of the turn.
+    /// message goes as the next one, alone. The others wait for the end of the turn. One that waits for the engine no
+    /// longer does.
     func sendNow(_ id: UUID) async throws {
         guard let index = queued.firstIndex(where: { $0.id == id }) else { return }
+        let waits = held != nil
         let message = queued.remove(at: index)
         sends += 1
         guard ChatComposerAction.of(status, draft: "") == .stop else {
+            // Now, whoever has the engine: the person sees for whom it waits.
+            if waits { line?.pass() }
             do { try await send(message.text, attachments: message.attachments) } catch {
                 queued.insert(message, at: 0)
                 throw error
@@ -52,6 +66,7 @@ extension ChatSessionController {
     func sendJumping() -> Bool {
         guard let message = jumping else { return false }
         jumping = nil
+        line?.pass()
         Task {
             do { try await send(message.text, attachments: message.attachments) } catch {
                 queued.insert(message, at: 0)
@@ -102,7 +117,7 @@ struct KeptComposer: Codable, Equatable, Sendable {
     /// What the conversation's composer holds, or nil when it holds nothing.
     @MainActor init?(_ conversation: ChatSessionController?) {
         guard let conversation else { return nil }
-        let draft = Message(Self.prefix(conversation.draft, bytes: Self.budget), conversation.attachments)
+        let held = conversation.unsent, draft = Message(Self.prefix(held.text, bytes: Self.budget), held.files)
         var room = Self.budget - draft.text.utf8.count, queued: [Message] = []
         for message in conversation.queued.prefix(Self.most) {
             let kept = Message(message.text, message.attachments)
@@ -116,6 +131,16 @@ struct KeptComposer: Codable, Equatable, Sendable {
         self.queued = queued
         self.reverted = reverted.isEmpty ? nil : Array(reverted)
         self.untold = untold.isEmpty ? nil : Array(untold)
+    }
+
+    /// What the person wrote and added, without what they took back in the Review sheet, which belongs to a conversation
+    /// (`ChatLeft`). Nil when there is nothing.
+    var words: KeptComposer? {
+        guard !draft.empty || !queued.isEmpty else { return nil }
+        var words = self
+        words.reverted = nil
+        words.untold = nil
+        return words
     }
 
     /// The text's first characters, in no more than `bytes` bytes of UTF-8.

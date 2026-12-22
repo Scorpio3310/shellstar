@@ -7,6 +7,8 @@
 //   [think]          a reasoning summary, then text
 //   [ask]            a request_user_input call (offered or not), then text that repeats the answer; [ask two] two
 //                    questions
+//   [tool <name> <text>]  a call of the tool by that name, an MCP server's too, with the text as its words, then text
+//   [agent <word …>]  a subagent whose own prompt is the rest in brackets, "[agent cmd touch x]" one that runs a command
 //   [slow]           text that streams for about 15 seconds (for interrupts)
 //   anything else    one line of text; a title request gets a title
 // Every request's body goes to bodies/ in its folder, one line each to requests.log.
@@ -35,11 +37,22 @@ function scene(body) {
 // Paths in the text it writes back are cut to their last part, so that no path is split between two deltas.
 const short = (t) => t.replace(/\/(?:Users|private|var|tmp)\/[^\s"'`)]*\/([^\s"'`)/]+)/g, '$1');
 function toolNames(body) { return (body.tools || []).map((t) => ({ name: t.name || (t.function && t.function.name), type: t.type })); }
+// Every tool with its schema, those of a namespace (an MCP server's) with its name.
+const allTools = (body) => (body.tools || []).flatMap((t) => Array.isArray(t.tools) ? t.tools.map((n) => ({ ...n, namespace: t.name })) : [t]);
+// The words for a tool, in the members that take words; what else it needs gets its first choice, or a word.
+function filled(tool, text) {
+  const schema = tool.parameters || tool.input_schema || {}, out = {};
+  for (const [key, member] of Object.entries(schema.properties || {})) {
+    if (/^(message|prompt|task|input|text)$/.test(key) && member.type !== 'array') out[key] = text;
+    else if ((schema.required || []).includes(key)) out[key] = member.enum ? member.enum[0] : member.type === 'array' ? [] : member.type === 'boolean' ? false : member.type === 'number' || member.type === 'integer' ? 1 : 'check';
+  }
+  return JSON.stringify(out);
+}
 function plan(body) {
   const schema = body.text && body.text.format && body.text.format.schema;
   if (schema && schema.properties && schema.properties.title) return [{ kind: 'text', text: JSON.stringify({ title: 'Canned title' }) }];
   const { prompt, results, last } = scene(body);
-  const m = prompt.match(/\[(cmd|patch|think|slow|ask)(?:\s+([^\]]+))?\]/) || [];
+  const m = prompt.match(/\[(cmd|patch|think|slow|ask|tool|agent)(?:\s+([^\]]+))?\]/) || [];
   const arg = (m[2] || '').trim(), tools = toolNames(body), call = 'call_fake' + String(count).padStart(4, '0');
   switch (m[1]) {
     case 'cmd': {
@@ -68,6 +81,13 @@ function plan(body) {
       const size = { id: 'size', header: 'Size', question: 'How big should it be?',
         options: [{ label: 'Small', description: 'As the others' }, { label: 'Large', description: 'Twice as big' }] };
       return [{ kind: 'call', name: 'request_user_input', call, arguments: JSON.stringify({ questions: arg === 'two' ? [colour, size] : [colour] }) }];
+    }
+    case 'tool': case 'agent': {
+      if (results) return [{ kind: 'text', text: (m[1] === 'tool' ? 'The tool said: ' : 'The subagent said: ') + last.slice(0, 120) }];
+      const [, name, text] = m[1] === 'agent' ? [0, 'spawn_agent', '[' + arg + '] Do this'] : arg.match(/^(\S+)\s*(.*)$/) || [0, arg, ''];
+      const t = allTools(body).find((t) => t.name === name || (t.name || '').endsWith('__' + name));
+      if (!t) return [{ kind: 'text', text: 'There is no tool ' + name + ' among: ' + allTools(body).map((t) => (t.namespace ? t.namespace + '/' : '') + (t.name || t.type)).join(', ') }];
+      return [{ kind: 'call', name: t.name, namespace: t.namespace, call, arguments: filled(t, text) }];
     }
     case 'think': return [{ kind: 'reasoning', text: '**Greeting**\n\nThe person wants a short greeting.' }, { kind: 'text', text: 'Hi! I thought about it first.' }];
     case 'slow': return [{ kind: 'text', text: Array.from({ length: 50 }, (_, i) => 'word' + i).join(' ') + '.', slow: true }];
@@ -108,10 +128,10 @@ async function responses(body, res, k) {
       const item = { id, type: 'reasoning', summary: [{ type: 'summary_text', text: p.text }] };
       ev('response.output_item.done', { output_index: i, item }); done.push(item);
     } else if (p.kind === 'call') {
-      ev('response.output_item.added', { output_index: i, item: { id, type: 'function_call', status: 'in_progress', call_id: p.call, name: p.name, arguments: '' } });
+      ev('response.output_item.added', { output_index: i, item: { id, type: 'function_call', status: 'in_progress', call_id: p.call, name: p.name, ...(p.namespace && { namespace: p.namespace }), arguments: '' } });
       for (const c of chunks(p.arguments, 20)) ev('response.function_call_arguments.delta', { item_id: id, output_index: i, delta: c });
       ev('response.function_call_arguments.done', { item_id: id, output_index: i, arguments: p.arguments });
-      const item = { id, type: 'function_call', status: 'completed', call_id: p.call, name: p.name, arguments: p.arguments };
+      const item = { id, type: 'function_call', status: 'completed', call_id: p.call, name: p.name, ...(p.namespace && { namespace: p.namespace }), arguments: p.arguments };
       ev('response.output_item.done', { output_index: i, item }); done.push(item);
     } else if (p.kind === 'custom') {
       ev('response.output_item.added', { output_index: i, item: { id, type: 'custom_tool_call', status: 'in_progress', call_id: p.call, name: p.name, input: '' } });

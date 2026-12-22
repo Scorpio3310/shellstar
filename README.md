@@ -118,7 +118,7 @@ It needs:
 
 ### The Chat view
 
-A new chat opens as a conversation. Its steps fold into rows that say what each came to, such as "12 passed". Approvals, questions and plans are cards in the flow. The composer chooses the model and the mode, adds a file with `@` and a picture you paste, and lists the commands at `/`. A turn that changed files ends with **Review**, where you can take back what you don't want. **Chat | Terminal** (⌘J) shows the same conversation in its terminal and back; OpenClaw alone stays in its terminal.
+A new chat opens as a conversation. Its steps fold into rows that say what each came to, such as "12 passed". Approvals, questions and plans are cards, with the whole command or the edit's diff. A turn that changed files ends with **Review**, where you can take back what you don't want. The composer has the model, the mode, `@` for files and `/` for commands. **Chat | Terminal** (⌘J) shows the same conversation in its terminal and back; OpenClaw alone stays in its terminal.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.png">
@@ -127,7 +127,7 @@ A new chat opens as a conversation. Its steps fold into rows that say what each 
 
 ### Many chats at once
 
-Each chat stays in the sidebar under its project until you close it. One that asks, finishes or stops while you are elsewhere gets a mark, a number on the Dock icon and a notification that takes you there. One that stopped says why and offers what helps, and one that [goes in circles](docs/guide.md#when-a-chat-may-be-stuck) can be interrupted. **Recent Chats** lists the earlier conversations of every harness, each one click away. **Worktree…** (⌥⌘N) starts a chat on a branch of its own, so that two chats can change one project.
+Each chat stays in the sidebar under its project until you close it. One that asks, finishes, stops or [goes in circles](docs/guide.md#when-a-chat-may-be-stuck) while you are elsewhere gets a mark, a number on the Dock icon and a notification that takes you there. **Recent Chats** has the earlier conversations of every harness, each one click away. **Worktree…** (⌥⌘N) starts a chat on a branch of its own, so that two chats can change one project.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/plan-dark.png">
@@ -136,11 +136,11 @@ Each chat stays in the sidebar under its project until you close it. One that as
 
 ### Engines, harnesses and instructions
 
-Every project has its own [engine](docs/guide.md#engines), [harness](docs/guide.md#harnesses), model and [instructions](docs/guide.md#instructions), chosen in its details. oMLX, Ollama and a server such as llama-server or LM Studio run the models. The harnesses are Claude Code, Codex, OpenCode, OpenClaw, Hermes Agent, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose; where npm has a newer version of one, the project says so, and **Update…** runs the harness's own update.
+Every project has its own [engine](docs/guide.md#engines), [harness](docs/guide.md#harnesses), model and [instructions](docs/guide.md#instructions). oMLX, Ollama and a server such as llama-server or LM Studio run the models. The harnesses are Claude Code, Codex, OpenCode, OpenClaw, Hermes Agent, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose; where npm has a newer version of one, the project says so, and **Update…** runs the harness's own update. When the Chat view can't follow a new version, the chat [goes on in its terminal](docs/guide.md#updating-a-harness).
 
 ### Models, memory and the status bar
 
-The model list (M) shows every model with its size and speed, the memory in use, and which one needs more than the engine may take. Under a running chat the status bar has the engine and the model, how much of the context window the conversation takes, tokens a second, and the Mac's CPU, GPU and memory. Click the context to see what fills it; right-click the bar to choose what it shows.
+The model list (M) shows every model with its size and speed, the memory in use, and which one needs more than the engine may take. The status bar under a chat says in words how full the context is, how fast the model writes, and what the Mac's CPU, GPU and memory are doing. Click the context to see what fills it.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/models-dark.png">
@@ -158,7 +158,7 @@ The model list (M) shows every model with its size and speed, the memory in use,
 
 ### Browser for agents
 
-A chat can have a browser beside it (⌥⌘B). The agent opens your dev server there, reads the page, clicks, types, and reads the console, so that it can check what it builds. A second pointer with the harness's name shows each step. **Take Over** makes the browser yours at any time, and **Point at Element** (⇧⌘C) types a line about the element you click into the chat. Pages on your Mac open at once; any other site asks you first. OpenClaw, Qwen Code, Oh My Pi and Goose can't use it yet.
+A chat can have a browser beside it (⌥⌘B). The agent opens your dev server there, reads the page, clicks, types and reads the console, while a second pointer with the harness's name shows each step. **Take Over** makes the browser yours at any time, and **Point at Element** (⇧⌘C) tells the agent which element you mean. Pages on your Mac open at once; any other site asks you first. OpenClaw, Qwen Code, Oh My Pi and Goose can't use it yet.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/browser-dark.png">
@@ -167,7 +167,7 @@ A chat can have a browser beside it (⌥⌘B). The agent opens your dev server t
 
 ### Network
 
-The Network button shows what the chat has reached: the hosts off your Mac, why each was reached, and how much went each way. **Block Internet** runs the harness and the programs it starts in a sandbox that reaches this Mac and the local model alone. It doesn't cover Hermes Agent's tools, which run outside the chat, or a proxy or tunnel that already runs on this Mac, and [the guide](docs/guide.md#network) says what else is outside it. **Quiet** asks the harness, through its own switches, not to send telemetry or look for updates. **Window › Network History…** sums it up over days and months.
+The Network button shows the hosts a chat has reached, why each was reached, and how much went each way. **Block Internet** runs the harness and the programs it starts in a sandbox that reaches this Mac and the local model alone. It doesn't cover Hermes Agent's tools, which run outside the chat, or a proxy or tunnel that already runs on this Mac; [the guide](docs/guide.md#network) says what else is outside it. **Quiet** asks the harness, through its own switches, not to send telemetry or look for updates.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/network-dark.png">
@@ -176,7 +176,7 @@ The Network button shows what the chat has reached: the hosts off your Mac, why 
 
 ### Harness Benchmark
 
-**Window › Harness Benchmark** (⇧⌘B) gives harnesses the same coding tasks on your Mac, on one model or several. Each run works in a sandbox, and hidden tests score what it left. **Quick**, the default, takes four tasks and about half an hour per harness. The result says what each harness solved, its time and tokens per task, what it broke, and what that means in a few plain sentences. [How the benchmark works](docs/guide.md#how-the-benchmark-works) says what a result can and can't tell you.
+**Window › Harness Benchmark** (⇧⌘B) gives harnesses the same coding tasks on your Mac, on one model or several. Each run works in a sandbox, and hidden tests score what it left. **Quick**, the default, takes four tasks and about half an hour per harness. The result says in plain sentences what each solved, its time and its tokens, and [what that can and can't tell you](docs/guide.md#how-the-benchmark-works).
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.png">
@@ -187,16 +187,13 @@ The [full guide](docs/guide.md) has the rest: every key, the Terminal menu, laun
 
 ## What stays on your Mac
 
-- The app talks to oMLX and Ollama on this Mac alone. Ollama's cloud models are marked **Cloud** and never chosen for you, as their prompts go to ollama.com. A custom endpoint on another computer gets nothing until you agree that chats go there. Its key is kept in the Keychain and given only to that server and to the harnesses whose chats run on it.
-- It reads the harnesses' records of conversations and oMLX's usage history read-only, and takes of a conversation only what it shows, such as its title, size, model and token counts.
-- Its own state is in `~/.config/shellstar`: your projects and their settings, the open chats with what each Chat view's composer holds (words you have not sent and queued messages) and its last few turns that were stopped or failed, the titles of Chat-view conversations, and the pictures you paste or drop into a chat, kept in `attachments` for 30 days and readable by you alone.
-- For a project's branch and changes it runs `git status` with the repository's own hooks and filters switched off, so that looking at a folder runs no code from it.
-- The hooks through which a harness says that its chat waits pass on only the state, one short line and token counts, never a prompt, a reply or a tool's output, over a socket that only your user can open. To notice a chat that goes in circles they add fingerprints of each tool call, made with a key of that run's own, the tool's name, a command's first words and an edited file's name. The notification is made on your Mac and sent nowhere.
-- Check Setup's test of tool calls is one short request with a fixed prompt to the project's engine, sent only to a model that is loaded already or when you press **Test**. Of the harnesses' settings files it keeps only the names of keys, never a value.
-- The browser for agents keeps each project's website data apart from Safari and from other projects, clears it when you ask, and a program outside the window's chats gets no browser. The one exception is a command Hermes Agent runs for one of its chats there, which carries a pass for that chat's project. Hermes's skills folder gets the browser's skill only when you turn it on in Settings.
-- Two requests leave your Mac on their own, once a day each: to the npm registry for the newest version of the harness you are looking at, and to GitHub for Shellstar's releases. Each names only the package or the repository, and each has its switch in Settings.
-- The Harness Benchmark runs only when you press **Start**, in a sandbox where a run reaches the engine's model and nothing else, and a result leaves the Mac only when you export it and send it yourself.
-- What Claude Code, its tools and your project scripts connect to is up to them. **Watch Network Traffic** shows you what that is, through a proxy on this Mac of each chat's own that sees hosts and bytes and never what is inside, and **Block Internet** keeps the harness, and what it runs in the chat, to this Mac.
+- **Your code and your conversations.** The model runs on your Mac, and the app itself sends neither anywhere. Ollama's cloud models are marked **Cloud** and never chosen for you. A server of yours on another computer gets nothing until you agree that chats go there, and its key stays in the Keychain.
+- **What the app reads.** The harnesses' records of conversations and oMLX's usage history, read-only. It takes what it shows, such as titles, sizes, models and token counts. For a project's branch and changes it runs `git status` with the repository's own hooks and filters switched off.
+- **What it keeps.** Its state is in `~/.config/shellstar`, readable by you alone: your projects and their settings, the open chats with what each composer holds and their last turns that failed or were stopped, and the pictures you add to a chat, for 30 days. The network history and the benchmark's results stay on this Mac as well, until you export one.
+- **What it asks the internet by itself.** Two things a day, each with its switch in Settings: the npm registry for the newest version of the harness you are looking at, and GitHub for Shellstar's releases. The requests name the package, or the repository and Shellstar's version, and nothing else.
+- **What harnesses report to it.** That a chat works, waits, finished or failed, with one short line and token counts, and of a tool call its name, a command's first words, an edited file's name and a fingerprint. Never a prompt, a reply or a tool's output. It comes over a socket that only your user can open.
+- **The agent's browser** keeps each project's website data apart from Safari and from other projects, and clears it when you ask.
+- **What a harness, its tools and your scripts connect to is up to them.** The Network button shows you, and **Block Internet** keeps a harness and what it runs to this Mac, within the limits above.
 
 [What stays on your Mac](docs/guide.md#what-stays-on-your-mac) in the guide names every file the app reads and every request it makes.
 

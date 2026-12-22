@@ -377,8 +377,8 @@ extension Tests {
             _ = try await PageScripts.target(evaluate, ref: frame.ref)
         }
         await bench.open("targets")
-        // Refs start again on every page, so only the hub, by the tab's generation, can tell an old ref from a new one
-        // with the same number. The library refuses what this page has not given.
+        // Alone, the library counts from one on every page and refuses what this page has not given. Through a tab it
+        // is told where the page before stopped (`PageScripts.evaluator`).
         await expect(.noElement("This page has no \(email.ref): take a snapshot to get refs."),
                      "A ref from the page before a navigation is not one this page gave") {
             _ = try await PageScripts.element(evaluate, ref: email.ref)

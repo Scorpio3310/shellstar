@@ -151,6 +151,10 @@ extension Tests {
             check(row(name, #"{"ref":"@e12"}"#, clicked) == "Clicked | Add Mug to Cart", "\(name) reads as the browser's step: \(row(name, #"{"ref":"@e12"}"#, clicked))")
         }
         let browser = "mcp__shellstar-browser__browser_"
+        // A form in one call: its fields by name, and never what goes into them.
+        let form: [String: Any] = ["fields": ["Password": "orange-42", "Email": "a@b.c"]]
+        check(ChatMCPTool.words(browser + "fill", input: form) == ChatMCPTool.Words(verb: "Filled", title: "Email, Password")
+              && ChatMCPTool.summary(browser + "fill", input: form) == "Fill Email, Password in the browser", "A form that is filled is named by its fields, without their values")
         check(row(browser + "open", #"{"url":"http://127.0.0.1:5173/products"}"#) == "Opened | 127.0.0.1:5173/products"
               && row(browser + "open", #"{"url":"http://127.0.0.1:5173/products"}"#, "", .running) == "Opening | 127.0.0.1:5173/products"
               && row(browser + "click", #"{"ref":"@e12"}"#, "", .running) == "Clicking | e12"
@@ -188,6 +192,9 @@ extension Tests {
             ("mcp__shellstar_browser_browser_fill --ref e1 --text=Ada", "Filled | e1"), ("shellstar-browser tabs new http://localhost:5173/stats", "Opened | a new tab at localhost:5173/stats"),
             (#""$SHELLSTAR_BROWSER_HELPER" click e4 --dialog accept"#, "Clicked | e4"), (#""$SHELLSTAR_BROWSER_HELPER" network --failed"#, "Read | the requests"),
         ] { check(row(command) == said, "\(command) reads as the step: \(row(command))") }
+        let form = #""$SHELLSTAR_BROWSER_HELPER" fill --fields '{"Email": "ada@example.test", "Password": "test-password"}'"#
+        check(row(form) == (ChatMCPTool.words("mcp__shellstar-browser__browser_fill", input: ["fields": ["Email": "ada@example.test", "Password": "test-password"]]).map { $0.verb + " | " + $0.title } ?? "-")
+              && !row(form).contains("test-password") && !row(form).hasPrefix("Ran"), "A whole form reads as with the tool, without what went in: \(row(form))")
         let helper = #""$SHELLSTAR_BROWSER_HELPER" "#
         for command in [helper + "open http://localhost:1; rm -rf x", helper + "click e1 && make", helper + "text | sh", helper + "text > ~/.zshrc", helper + "open $(whoami)",
                         helper + "open `whoami`", helper + #"open "$(whoami)""#, helper + #"open "$HOME""#, helper + "click e1\nmake", helper + "click e1 & make", helper + "click e1 #x",
@@ -412,8 +419,12 @@ extension Tests {
         conversation.edit("user-2")
         _ = await waitFor { conversation.editing?.preview != nil }
         check(conversation.attachments.isEmpty, "The composer holds only the message that is written again")
+        // A quit now: the message is in the conversation, what the composer held before is not.
+        let held = KeptComposer(conversation)?.draft
+        check(held?.text == "kept words" && held?.files.map(\.path) == [note.path], "A quit while a message is written again keeps what the composer held before")
         conversation.editing?.files = true
         conversation.draft = "Second, better"
+        check(KeptComposer(conversation)?.draft.text == "kept words\n\nSecond, better", "and the new words after it")
         try await conversation.submit()
         let resent = await waitFor { await engine.asked.last == "send Second, better" }
         let rewound = await engine.asked.contains("rewind user-2 turn-2 files")

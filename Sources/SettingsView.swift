@@ -131,6 +131,11 @@ struct PaneTile: View {
     }
 }
 
+extension PickerState {
+    /// Whether a row has anything to choose now.
+    func offers(_ row: SettingText) -> Bool { row.id != Store.turns || offersTurns }
+}
+
 /// One pane: its sections, each a group of rows under a small heading, with a footer where a rule needs explaining.
 struct SettingsPaneView: View {
     let state: PickerState
@@ -145,7 +150,7 @@ struct SettingsPaneView: View {
                         Text(section.note).font(.subheadline).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    ForEach(section.rows) { SettingsRow(state: state, text: $0) }
+                    ForEach(section.rows.filter(state.offers)) { SettingsRow(state: state, text: $0) }
                 } header: {
                     VStack(alignment: .leading, spacing: 0) {
                         if pane == .about && section == sections.first { AboutHero().padding(.bottom, 20) }
@@ -168,7 +173,10 @@ struct SettingsResults: View {
     let query: String
 
     var body: some View {
-        let found = SettingsCatalog.search(query)
+        let found = SettingsCatalog.search(query).compactMap { group in
+            let rows = group.rows.filter(state.offers)
+            return rows.isEmpty ? nil : (pane: group.pane, rows: rows)
+        }
         if found.isEmpty {
             ContentUnavailableView.search(text: query)
         } else {
@@ -316,6 +324,8 @@ struct SettingsRow: View {
                 }
                 .labelsHidden().pickerStyle(.menu).fixedSize()
             }
+        case Store.turns:
+            toggle(Binding(get: { state.takesTurns(state.defaultEngine) }, set: { state.setTakesTurns(state.defaultEngine, $0) }))
         case EndpointSettings.file:
             // Once there is an address, the line is the address and what the server was found to be.
             let line = state.endpoint.map { endpoint in

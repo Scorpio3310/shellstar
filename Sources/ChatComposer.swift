@@ -54,26 +54,39 @@ struct ChatComposer: View {
         return ChatSlashMenu(commands: conversation.commands, query: query)
     }
 
+    /// The messages that wait, for the turn's end or for the engine, over the field.
+    @ViewBuilder private var queue: some View {
+        let queued = conversation.queued, held = conversation.held
+        VStack(alignment: .leading, spacing: 0) {
+            Group {
+                if let held {
+                    ChatHeldLine(held: held)
+                } else {
+                    Text(ChatQueuedRow.header(queued.count, harness: chat.harness.name, starting: conversation.runningEngine == nil))
+                }
+            }
+            .font(.system(size: type.meta)).foregroundStyle(ChatInk.secondary)
+            .frame(minHeight: 18)
+            ForEach(Array(queued.enumerated()), id: \.element.id) { place, message in
+                // All that waits for the engine goes with its first message, as it would by itself.
+                let anyway: (() -> Void)? = held != nil && place == 0 ? { conversation.sendAnyway() } : nil
+                ChatQueuedRow(message: message, place: place, count: queued.count,
+                              edit: { conversation.editQueued(message.id); focused = true },
+                              held: held != nil, anyway: anyway,
+                              sendNow: { sendNow(message.id) },
+                              move: { conversation.moveQueued(message.id, to: $0) },
+                              remove: { conversation.unqueue(message.id) })
+            }
+        }
+        Rectangle().fill(ChatColumn.line).frame(height: 1).padding(.top, -4).accessibilityHidden(true)
+    }
+
     var body: some View {
         let menu = menu, mentions = mentions
         VStack(alignment: .leading, spacing: 10) {
             // What waits for the turn to end, oldest first: each can be taken back to change it, sent now, moved or
             // taken out.
-            if !conversation.queued.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(ChatQueuedRow.header(conversation.queued.count, harness: chat.harness.name, starting: conversation.runningEngine == nil))
-                        .font(.system(size: type.meta)).foregroundStyle(ChatInk.secondary)
-                        .frame(minHeight: 18)
-                    ForEach(Array(conversation.queued.enumerated()), id: \.element.id) { place, message in
-                        ChatQueuedRow(message: message, place: place, count: conversation.queued.count,
-                                      edit: { conversation.editQueued(message.id); focused = true },
-                                      sendNow: { sendNow(message.id) },
-                                      move: { conversation.moveQueued(message.id, to: $0) },
-                                      remove: { conversation.unqueue(message.id) })
-                    }
-                }
-                Rectangle().fill(ChatColumn.line).frame(height: 1).padding(.top, -4).accessibilityHidden(true)
-            }
+            if !conversation.queued.isEmpty { queue }
             if !noticed { ChatContextNote(state: state, chat: chat, conversation: conversation) }
             ChatAttachmentTray(conversation: conversation)
             TextField("Message", text: $conversation.draft, prompt: Text(hint).foregroundStyle(ChatInk.secondary), axis: .vertical)
@@ -138,7 +151,8 @@ struct ChatComposer: View {
                     if self.menu != nil || self.mentions != nil { closedAt = conversation.draft; return .handled }
                     // A message written again is left as it was, as the banner's Cancel leaves it.
                     if conversation.editing != nil { conversation.cancelEdit(); return .handled }
-                    guard ChatComposerAction.of(conversation.status, draft: "") == .stop, !ChatComposerKeys.composing() else { return .ignored }
+                    guard ChatComposerAction.of(conversation.status, draft: "") == .stop || conversation.held != nil,
+                          !ChatComposerKeys.composing() else { return .ignored }
                     chat.interrupt()
                     return .handled
                 }
@@ -293,13 +307,12 @@ struct ChatComposer: View {
         }
     }
 
-    /// Runs what a command does. What fails goes back into the field, before what is written there since, and the notice
-    /// line says why.
+    /// Runs what a command does. What fails goes back into the field, before what is written there since, and the line
+    /// under the chat says why.
     private func act(_ command: ChatCommand, _ words: String, _ work: @escaping @MainActor () async throws -> Void) {
         Task {
-            do { try await work() } catch {
+            if await !conversation.asked(work) {
                 conversation.draft = [command.line(words), conversation.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
-                state.notice = chatWords(error)
             }
         }
     }
@@ -307,13 +320,19 @@ struct ChatComposer: View {
     /// Moves the chat to its terminal and types a command there, for the person to send: one only the terminal has.
     /// The terminal's program takes a moment to start, and the line waits for it.
     static func typeInTerminal(_ line: String, state: PickerState, chat: OpenChat) async {
+        // The move would stop the reply that is being written. The command waits in the field.
+        if chat.replying, let conversation = chat.conversation {
+            conversation.draft = [line, conversation.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            conversation.refuse("This command works only in \(chat.harness.name)'s terminal, and moving there would stop the reply. Send it once the reply has ended.")
+            return
+        }
         await state.move(chat, to: .terminal)
         let clock = ContinuousClock(), end = clock.now + .seconds(20)
-        while clock.now < end {
-            guard let shown = state.terminals.shown, shown.folder == chat.folder else { return }
-            if shown.surface == .terminal, shown.running {
+        // The chat keeps its row as it moves. The line is for this one, whichever the person looks at by then.
+        while clock.now < end, state.terminals.chats.contains(where: { $0 === chat }) {
+            if chat.surface == .terminal, chat.running {
                 try? await Task.sleep(for: .seconds(1.5))
-                if shown.insert(line) { state.terminals.focus() }
+                if chat.insert(line), state.terminals.shownID == chat.id { state.terminals.focus() }
                 return
             }
             try? await Task.sleep(for: .milliseconds(200))
@@ -333,17 +352,11 @@ struct ChatComposer: View {
             perform(command, arguments: typed.arguments)
             return
         }
-        Task {
-            do { try await conversation.enter() } catch {
-                state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            }
-        }
+        Task { await conversation.asked { try await conversation.enter() } }
     }
 
     private func sendNow(_ id: UUID) {
-        Task {
-            do { try await conversation.sendNow(id) } catch { state.notice = chatWords(error) }
-        }
+        Task { await conversation.asked { try await conversation.sendNow(id) } }
     }
 
     private func attach() {
@@ -524,6 +537,23 @@ struct ChatSendButton: View {
     }
 }
 
+/// For whom the messages under it wait, and how long already: "Waiting for design-system · 1:12". A long name gives way,
+/// the time never does.
+struct ChatHeldLine: View {
+    let held: ChatHeld
+
+    var body: some View {
+        TimelineView(.periodic(from: held.since, by: 1)) { moment in
+            HStack(spacing: 0) {
+                Text(held.words).lineLimit(1).truncationMode(.middle)
+                if let waited = held.waited(at: moment.date) { Text(" · " + waited).monospacedDigit().fixedSize() }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(held.words)
+    }
+}
+
 /// A message that waits for the turn to end, over the composer: its words, and Edit, Send Now and Remove, quiet until
 /// the pointer is over one. With more than one, a handle on the left drags it elsewhere in the queue.
 struct ChatQueuedRow: View {
@@ -531,6 +561,10 @@ struct ChatQueuedRow: View {
     let place: Int
     let count: Int
     let edit: () -> Void
+    /// It waits for the engine: it is the message that goes next, and stands out as the one to act on.
+    var held = false
+    /// Send Anyway, on the first message of those that wait for the engine.
+    var anyway: (() -> Void)? = nil
     let sendNow: () -> Void
     let move: (Int) -> Void
     let remove: () -> Void
@@ -552,7 +586,7 @@ struct ChatQueuedRow: View {
         let words: String = ChatComposerKeys.line(message)
         HStack(spacing: 6) {
             if count > 1 { handle }
-            Text(words).lineLimit(1).truncationMode(.tail).foregroundStyle(.primary)
+            Text(words).lineLimit(1).truncationMode(.tail).foregroundStyle(held ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.primary))
             Spacer(minLength: 4)
             buttons
         }
@@ -569,7 +603,7 @@ struct ChatQueuedRow: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Queued: " + words)
         .accessibilityAction(named: "Edit", edit)
-        .accessibilityAction(named: "Send Now", sendNow)
+        .accessibilityAction(named: anyway == nil ? "Send Now" : "Send Anyway", anyway ?? sendNow)
         .accessibilityAction(named: "Remove", remove)
     }
 
@@ -593,16 +627,21 @@ struct ChatQueuedRow: View {
     /// Edit, Send Now and Remove, each as large as a reply's actions.
     private var buttons: some View {
         HStack(spacing: 0) {
+            if let anyway {
+                Button("Send Anyway", action: anyway).buttonStyle(.bordered).controlSize(.small).fixedSize()
+                    .foregroundStyle(Color.primary).padding(.trailing, 4)
+                    .help("Sends it now, beside the chat that is at work. Both are slower then.")
+            }
             ChatIconButton(symbol: "pencil", label: "Edit: take it back into the field", action: edit)
-            ChatIconButton(symbol: "arrow.up", label: "Send Now", action: sendNow)
+            if anyway == nil { ChatIconButton(symbol: "arrow.up", label: "Send Now", action: sendNow) }
             ChatIconButton(symbol: "xmark", label: "Remove: don’t send it", action: remove)
         }
-        .opacity(hovered ? 1 : 0.75)
+        .opacity(hovered || anyway != nil ? 1 : 0.75)
     }
 
     @ViewBuilder private var menu: some View {
         Button("Edit", action: edit)
-        Button("Send Now", action: sendNow)
+        if let anyway { Button("Send Anyway", action: anyway) } else { Button("Send Now", action: sendNow) }
         Divider()
         Button("Move Up") { move(place - 1) }.disabled(place == 0)
         Button("Move Down") { move(place + 1) }.disabled(place >= count - 1)
@@ -650,15 +689,15 @@ enum ChatComposerKeys {
     }
 }
 
-/// The model for the next message: the engine's models, each with its context and whether it is loaded. A harness
-/// that names its own models (an ACP agent's `ChatEngine.models`) has those of them that run on the engine.
+/// The model for the next message: the engine's models, each with its context and whether it is loaded, also one that
+/// the harness doesn't list: most are started with the chat's model alone, and start again on another (`setModel`).
 struct ChatModelMenu: View {
     let state: PickerState
     let chat: OpenChat
     let conversation: ChatSessionController
 
     var body: some View {
-        let current = conversation.model, models = Self.models(state, chat, conversation)
+        let current = conversation.model, models = Self.models(state, chat)
         let badges: [ModelProfile.Badge] = current.isEmpty ? [] : state.profile(of: chat, model: current).badges
         let said: String = ([current] + badges.map(\.text)).joined(separator: ", ")
         let telling = Self.telling(badges, counted: state.statusBar(under: chat, says: .context),
@@ -666,12 +705,12 @@ struct ChatModelMenu: View {
         // A harness that cannot change its model while it runs changes it with its next start.
         let fixed = !conversation.capabilities.modelSwitch && conversation.runningEngine != nil
         Menu {
-            Section(state.engine.name) {
+            Section((chat.engine ?? state.engine).name) {
                 ForEach(models) { model in
                     item(model, chosen: model.id == current)
                 }
             }
-            if models.isEmpty { Text("\(state.engine.name) lists no models").foregroundStyle(.secondary) }
+            if models.isEmpty { Text(Self.none(state, chat)).foregroundStyle(.secondary) }
             // As far as the harness takes one here: the engine says which. In the menu itself, not a submenu of it, so
             // that one click chooses.
             if conversation.capabilities.effort, !conversation.efforts.isEmpty { efforts }
@@ -712,37 +751,36 @@ struct ChatModelMenu: View {
         }
     }
 
-    /// The engine's models the chat can have: all of them, or those the harness offers when it names its own. With Block
-    /// Internet on, only this Mac's: the engine, which no block of the chat's holds back, would send a cloud model's
-    /// prompts out, and a change here needs no new start that could refuse it.
-    static func models(_ state: PickerState, _ chat: OpenChat, _ conversation: ChatSessionController) -> [Model] {
-        let offered = ChatModelOption.local(conversation.models), fenced = state.network.switches(of: chat.id).blocked
-        return state.catalog.models.filter { model in
-            !model.blocked && !(model.cloud && fenced) && (offered.isEmpty || offered.contains { $0.engineModel == model.id })
-        }
+    /// The engine's models the chat can have. With Block Internet on, only this Mac's: the engine, which no block of the
+    /// chat's holds back, would send a cloud model's prompts out, and a change here needs no new start that could refuse it.
+    /// None while the window lists another engine's than the chat runs on.
+    static func models(_ state: PickerState, _ chat: OpenChat) -> [Model] {
+        guard listed(state, chat) else { return [] }
+        let fenced = state.network.switches(of: chat.id).blocked
+        return state.catalog.models.filter { !$0.blocked && !($0.cloud && fenced) }
     }
 
-    /// "128K · loaded", and the harness's own name for the model where it has one.
+    private static func listed(_ state: PickerState, _ chat: OpenChat) -> Bool { (chat.engine ?? state.engine).identity == state.engine.identity }
+    /// What stands for the models when there are none.
+    static func none(_ state: PickerState, _ chat: OpenChat) -> String {
+        let name = (chat.engine ?? state.engine).name
+        return listed(state, chat) ? "\(name) lists no models" : "Choose \(name) as the project’s engine to see its models"
+    }
+
+    /// "128K · loaded", or "128K · in the cloud", as the status bar says it, and the harness's own name for the model where
+    /// it has one.
     static func note(_ model: Model, _ conversation: ChatSessionController? = nil) -> String {
         let theirs = conversation?.models.first { $0.engineModel == model.id && $0.name != model.id }?.name
-        return [theirs, model.limit.map(Catalog.size), model.loading ? "loading" : model.loaded ? "loaded" : nil].compactMap { $0 }
+        return [theirs, model.limit.map(Catalog.size), model.cloud ? Model.elsewhere : model.loading ? "loading" : model.loaded ? "loaded" : nil].compactMap { $0 }
             .joined(separator: " · ")
     }
 
     private func choose(effort: String) {
-        Task {
-            do { try await conversation.setEffort(effort) } catch {
-                state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            }
-        }
+        Task { await conversation.asked { try await conversation.setEffort(effort) } }
     }
 
     private func choose(_ model: String) {
-        Task {
-            do { try await conversation.setModel(model) } catch {
-                state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            }
-        }
+        Task { await conversation.asked { try await conversation.setModel(model) } }
     }
 }
 
@@ -783,11 +821,9 @@ struct ChatModeMenu: View {
 
     private func choose(_ permission: ChatPermission) {
         Task {
-            do {
+            await conversation.asked {
                 // A harness with modes of its own is put in one by its id; the others take the app's permission.
                 if conversation.modes.isEmpty { try await conversation.setPermission(permission) } else { try await conversation.setMode(permission.rawValue) }
-            } catch {
-                state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             }
         }
     }

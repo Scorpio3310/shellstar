@@ -337,6 +337,9 @@ func acpReplayed(_ harness: String, _ name: String, program: Int = 0, answers: [
         }
     }
     await watch.quiet()
+    // What was recorded is what the app knows: a name it does not know there would be told of in every chat.
+    let unknown = watch.events.compactMap { if case .unread(let name) = $0 { name.words } else { nil } }
+    if !unknown.isEmpty { throw ChatEngineError.refused("\(harness)'s recording has messages the engine does not know: \(Set(unknown).sorted())") }
     return AcpReplay(script: script, watch: watch, engine: engine)
 }
 
@@ -404,6 +407,11 @@ extension Tests {
         try await acpAfterStop()
         try await acpAsksAnother()
         try await acpOwnTurns()
+        try await acpBackgroundTasks()
+        try await acpEarlierModel()
+        try acpEarlierModels()
+        try await acpEmptySession()
+        try await acpNarrowest()
         try await acpWithdrawn()
     }
 
@@ -1696,6 +1704,108 @@ extension Tests {
                   "acp: \(harness)'s size is not the model's window: \(String(describing: chat.usage))")
             await engine.stop()
         }
+    }
+
+    /// The models of one harness's real agent, started by the app's own launcher script as the Chat view starts it, on the
+    /// engine of the settings folder in this HOME: SHELLSTAR_ACP_HARNESS, SHELLSTAR_ACP_SCRIPT (the script in the app),
+    /// SHELLSTAR_ACP_PROJECT and SHELLSTAR_ACP_MODELS, two of the engine's models. A chat begins on the first, changes to
+    /// the second, is opened again on it and then on the first, and says each time what its agent runs, with the model
+    /// that SHELLSTAR_ACP_LOG, the canned server's log, has last. SHELLSTAR_ACP_SESSION opens that conversation alone.
+    /// Only in the VM, with a throwaway home.
+    static func acpLiveModels() async throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let harness = given["SHELLSTAR_ACP_HARNESS"], let project = given["SHELLSTAR_ACP_PROJECT"], let script = given["SHELLSTAR_ACP_SCRIPT"],
+              let models = given["SHELLSTAR_ACP_MODELS"]?.split(separator: ",").map(String.init), models.count == 2 else {
+            print("LIVE: SHELLSTAR_ACP_HARNESS, _PROJECT, _SCRIPT and _MODELS are needed"); exit(2)
+        }
+        // Without what the checks set as they start; SHELLSTAR_ACP_SET_<NAME> sets NAME for the chat.
+        var values = given.filter { key, _ in !["SHELLSTAR_", "CLAUDE_", "GIT_", "HERMES_"].contains(where: key.hasPrefix) }
+        for (key, value) in given where key.hasPrefix("SHELLSTAR_ACP_SET_") { values[String(key.dropFirst("SHELLSTAR_ACP_SET_".count))] = value }
+        let setup = ChatSetup(script: { script }, environment: values, browser: { nil }, hooks: { nil }, steps: { false }, network: { nil },
+                              instructions: { _, _, _ in [:] })
+        var failed = 0
+        func say(_ step: String, _ fine: Bool, _ detail: String) {
+            if !fine { failed += 1 }
+            print("LIVE \(harness) \(step) \(fine ? "ok" : "FAIL") \(detail)")
+        }
+        // SHELLSTAR_ACP_ALIASES: "alias=model", as oMLX has them. The checks' home is not the harness's: HOME says it.
+        let aliases = Dictionary((given["SHELLSTAR_ACP_ALIASES"] ?? "").split(separator: ",").compactMap { pair -> (String, String)? in
+            let parts = pair.split(separator: "=").map(String.init)
+            return parts.count == 2 ? (parts[0], parts[1]) : nil
+        }) { first, _ in first }
+        /// The model of the last request, by its id, over whichever of OpenAI's two ways the harness uses.
+        func served() -> String {
+            let log = given["SHELLSTAR_ACP_LOG"].flatMap { try? String(contentsOfFile: $0, encoding: .utf8) } ?? ""
+            let line = log.split(separator: "\n").last { $0.contains("chat/completions") || $0.contains("/v1/responses") } ?? ""
+            let name = line.split(separator: " ").first { $0.hasPrefix("model=") }.map { String($0.dropFirst(6)) } ?? "-"
+            return aliases[name] ?? name
+        }
+        var found = AcpHistory.Places()
+        if let home = given["HOME"] { found.omp = URL(fileURLWithPath: home).appendingPathComponent(".omp/agent/sessions") }
+        let places = found
+        // SHELLSTAR_ACP_SAY: words that make the agent ask, whose question is left alone for SHELLSTAR_ACP_LEAVE seconds at most.
+        if let words = given["SHELLSTAR_ACP_SAY"] {
+            let engine = AcpEngine(harness: harness, aliases: { aliases }, connect: { start, given in
+                let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: harness, setup: setup)
+                return .pipe(try ChatPipe.start(try launch.piped(given, adding: try AcpHarness.environment(harness, existing: launch.values, folder: start.folder))))
+            })
+            let watch = AcpWatch(engine, folder: project)
+            do { try await engine.start(ChatStart(folder: project, model: models[0], permission: .ask)) } catch { say("left", false, "\(error)"); exit(1) }
+            try await engine.send(ChatUserMessage(text: words))
+            @Sendable func pending(_ chat: ChatTranscript) -> Int { chat.turns.flatMap(\.items).filter { if case .approval(let asked) = $0.content { asked.pending } else { false } }.count }
+            let asked = await watch.wait(.seconds(60)) { pending($0) > 0 || acpEnded($0) > 0 }
+            say("asks", pending(asked) == 1, "status \(asked.session.status)")
+            let clock = ContinuousClock(), since = clock.now
+            let gone = await watch.wait(.seconds(Double(given["SHELLSTAR_ACP_LEAVE"] ?? "") ?? 360)) { pending($0) == 0 }
+            say("left", pending(gone) == 0, "after \((clock.now - since).components.seconds) s, status \(gone.session.status)")
+            let over = await watch.wait(.seconds(60)) { acpEnded($0) > 0 }
+            say("goes-on", acpEnded(over) > 0 && over.session.status == .idle, "\(over.turns.last?.items.map { "\($0.content)".prefix(300) } ?? [])")
+            await engine.stop()
+            exit(failed == 0 ? 0 : 1)
+        }
+        /// A run of the chat: opened on `model`, perhaps put on `early` before a word, asked, perhaps put on another and asked again.
+        func run(_ step: String, on model: String, session: String?, early: String? = nil, then next: String? = nil) async -> String? {
+            let engine = AcpEngine(harness: harness, aliases: { aliases }, connect: { start, words in
+                let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: harness, setup: setup)
+                return .pipe(try ChatPipe.start(try launch.piped(words, adding: try AcpHarness.environment(harness, existing: launch.values, folder: start.folder,
+                                                                                                             session: start.resume, places: places))))
+            })
+            let watch = AcpWatch(engine, folder: project)
+            do { try await engine.start(ChatStart(folder: project, model: model, permission: .ask, resume: session)) } catch {
+                say(step, false, "\(error)"); return session
+            }
+            await watch.quiet(.milliseconds(300))
+            let id = watch.chat.session.id
+            func hello(_ step: String, _ model: String) async {
+                let ended = acpEnded(watch.chat)
+                do { try await engine.send(ChatUserMessage(text: "Say hello")) } catch { say(step, false, "\(error)"); return }
+                let chat = await watch.wait(.seconds(90)) { acpEnded($0) > ended }
+                // An agent may tell a failed request as its reply, and end the turn as any other: "Error: …", "[API Error: …]".
+                let reply = (chat.turns.last?.items ?? []).compactMap { if case .assistant(let text) = $0.content { text.text } else { nil } }.joined(separator: " ")
+                let answered = !reply.isEmpty && reply.firstMatch(of: /^\s*\[?(?:API )?Error\b/) == nil
+                say(step, acpEnded(chat) > ended && chat.turns.last?.stop == .endTurn && served() == model && answered,
+                    "asked \(model), served \(served()), said \"\(reply.prefix(60))\", stop \(chat.turns.last?.stop.map { "\($0)" } ?? "-"), offers \(engine.models.map { "\($0.id)=\($0.engineModel ?? "-")" }), notices \(chat.acpNotices.map(\.text))")
+            }
+            if let early {
+                do { try await engine.setModel(early) } catch { say(step, false, "\(error)"); await engine.stop(); return id }
+            }
+            await hello(step, early ?? model)
+            if let next {
+                do { try await engine.setModel(next); await hello(step + "-then", next) } catch { say(step + "-then", false, "\(error)") }
+            }
+            await engine.stop()
+            return id
+        }
+        if let session = given["SHELLSTAR_ACP_SESSION"] {
+            _ = await run("reopen", on: models[0], session: session)
+        } else {
+            let session = await run("new", on: models[0], session: nil, then: models[1])
+            _ = await run("reopen-same", on: models[1], session: session)
+            _ = await run("reopen-other", on: models[0], session: session)
+            _ = await run("early", on: models[0], session: nil, early: models[1])
+        }
+        print("LIVE \(harness) done, \(failed) failed")
+        exit(failed == 0 ? 0 : 1)
     }
 
     /// One harness's real agent, run with the canned model server: SHELLSTAR_ACP_HARNESS names it, SHELLSTAR_ACP_COMMAND

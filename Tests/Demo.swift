@@ -1185,10 +1185,11 @@ enum Wake {
         case "/hang":
             // What a tool that has stopped responding looks like from outside: only SIGKILL ends it.
             // It lasts as long as the program that started it, so that none is left behind for good.
-            say([remark("A pretend hang: no key is read from here on, and SIGHUP and SIGTERM are ignored.")])
-            refresh()
+            // It says so once it is true: whoever reads it may send a signal at once.
             signal(SIGHUP, SIG_IGN)
             signal(SIGTERM, SIG_IGN)
+            say([remark("A pretend hang: no key is read from here on, and SIGHUP and SIGTERM are ignored.")])
+            refresh()
             while getppid() != 1 { sleep(1) }
             exit(1)
         case "/ask", "/permit":

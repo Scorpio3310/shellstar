@@ -1118,6 +1118,7 @@ final class PickerState {
         inspect()
         // Files may have changed, or a folder gone, while the person was in another app.
         if let chat = terminals.shown { lookAtGit([chat]) }
+        places.again()
         measure()
     }
     private func look() {

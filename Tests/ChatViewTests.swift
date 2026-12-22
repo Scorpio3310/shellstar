@@ -909,7 +909,8 @@ extension Tests {
         state.show(chat)
         check(state.enabled(.chatView) && state.title(.chatView) == "Show in Chat View", "A Claude Code chat in its terminal can move to the Chat view")
         state.perform(.chatView)
-        check(await soon { chat.surface == .chat && chat.running } && state.title(.chatView) == "Show in Terminal" && state.enabled(.chatView),
+        // The item is off until the move is through, as another one can't begin before that.
+        check(await soon { chat.surface == .chat && chat.running && chat.moving == nil } && state.title(.chatView) == "Show in Terminal" && state.enabled(.chatView),
               "Show in Chat View moves it there, and the item becomes Show in Terminal")
 
         await chatEngine.say(.usage(ChatUsage(input: 1200, cachedInput: 52_000, output: 310, context: 54 * 1024, window: 128 * 1024)))

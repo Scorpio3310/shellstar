@@ -209,8 +209,12 @@ extension ChatProgress {
             return call
         }
         guard let last = running.last else { return nil }
-        let agents = running.count(where: ChatToolWords.prose)
+        let agents = running.count(where: ChatToolWords.delegated)
         if agents > 0 { return agents == 1 ? "Waiting for a subagent" : "Waiting for \(agents) subagents" }
+        // A step in the browser in its own words: "Clicking Add Notebook to Cart".
+        if ChatMCPTool.browser(last.name, input: last.arguments) != nil, let words = ChatMCPTool.words(last) {
+            return ChatMarks.shown(TerminalText.plain(words.title.isEmpty ? words.verb : words.verb + " " + words.title, limit: 70))
+        }
         switch last.kind {
         case .execute: return "Running a command"
         case .read: return "Reading a file"

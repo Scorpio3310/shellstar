@@ -595,10 +595,11 @@ enum ChatToolWords {
         return name.isEmpty ? "Tool" : name
     }
 
-    /// Whether the call's line is said in words rather than a command or a path: what a subagent was set to do.
-    static func prose(_ call: ChatToolCall) -> Bool {
-        call.kind == .other && delegates.contains(call.name) || ChatMCPTool.browser(call.name, input: call.arguments) != nil
-    }
+    /// Whether the call set a subagent to work.
+    static func delegated(_ call: ChatToolCall) -> Bool { call.kind == .other && delegates.contains(call.name) }
+    /// Whether the call's line is said in words rather than a command or a path: what a subagent was set to do, or a step in
+    /// the browser.
+    static func prose(_ call: ChatToolCall) -> Bool { delegated(call) || ChatMCPTool.browser(call.name, input: call.arguments) != nil }
 
     /// What a change does to its files: makes them ("Add"), deletes them ("Delete"), or else changes them ("Edit").
     static func change(_ call: ChatToolCall) -> String {

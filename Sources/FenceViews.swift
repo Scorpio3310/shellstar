@@ -5,6 +5,47 @@ import AppKit
 // what the fence kept the chat out of, and the card for a chat that did not start. The sheet that edits the setting is in
 // FenceSheet.swift, its line on the project's page in ProjectSettings.swift, and Check Setup's row in CheckSetup.swift.
 
+/// What is said of a kept chat's programs that its fence does not hold.
+enum FenceWords {
+    /// In the bar's words, the mode's and the menu's: "2 programs from before are not kept".
+    static func loose(_ count: Int) -> String { count == 1 ? "1 program from before is not kept" : "\(count) programs from before are not kept" }
+    /// Under Keep to This Folder on the Network page.
+    static func page(places: Int, loose: Int) -> String {
+        (loose > 0 ? "On, but \(Self.loose(loose))." : "On.") + (places == 0 ? "" : " Kept out of \(places) place\(places == 1 ? "" : "s").")
+    }
+    static func title(_ strays: [NetStray], folder: String) -> String {
+        strays.count == 1 ? "\(ChatMarks.shown(strays[0].name)) is not kept to \(folder)" : "\(strays.count) programs are not kept to \(folder)"
+    }
+    static func text(_ strays: [NetStray]) -> String {
+        (strays.count == 1 ? "It has run" : "They have run") + " since before this chat was kept, and can still read and change whatever you can."
+    }
+}
+
+/// Over the composer, and over a chat's terminal: the programs from before that Keep to This Folder does not hold, each with
+/// Stop, in the rows in which the Network page lists those that Block Internet doesn't. While one runs the lock is off,
+/// whether this is put away or not.
+struct UnkeptNotice: View {
+    let state: PickerState
+    let chat: OpenChat
+    let strays: [NetStray]
+    /// The hub of a check's own.
+    var network: NetworkHub?
+    /// More of them than this scroll: the notice must not push the conversation away.
+    static let most = 3
+
+    var body: some View {
+        let hub = network ?? state.network
+        ChatBanner(symbol: "lock.open", title: FenceWords.title(strays, folder: chat.name), text: FenceWords.text(strays), tone: .warning,
+                   close: { chat.fence?.putAway.formUnion(strays.map(\.id)) }, closeHelp: "Hide this. The lock stays off while one of them runs") {
+            EmptyView()
+        } detail: {
+            let rows = NetStrays(strays: strays, stops: hub.strayStops, framed: false) { hub.stopOutside?(chat.id, $0) }
+            // Each name stands under the title, and its Stop under the ×.
+            Group { if strays.count <= Self.most { rows } else { ScrollView { rows }.frame(height: 176) } }.padding(.horizontal, -12)
+        }
+    }
+}
+
 /// Keep to This Folder for one chat, at the end of its mode menu. Where it can't be switched it says why.
 struct FenceToggle: View {
     let state: PickerState
@@ -12,12 +53,12 @@ struct FenceToggle: View {
     let on: Bool
     var body: some View {
         let why = state.unfenceable(chat)
-        MenuSwitch(title: "Keep to This Folder", note: Self.note(why, on: on, folder: chat.name),
+        MenuSwitch(title: "Keep to This Folder", note: Self.note(why, on: on, folder: chat.name, loose: state.unkept(chat).count),
                    on: Binding(get: { on }, set: { state.switchFence(chat, on: $0) }), off: why != nil)
     }
     /// `why`: what speaks against switching it.
-    static func note(_ why: String?, on: Bool, folder: String) -> String {
-        why ?? (on ? "Changes files only in \(folder)" : "Starts the chat again; the conversation stays")
+    static func note(_ why: String?, on: Bool, folder: String, loose: Int = 0) -> String {
+        why ?? (on ? loose > 0 ? FenceWords.loose(loose) : "Changes files only in \(folder)" : "Starts the chat again; the conversation stays")
     }
 }
 

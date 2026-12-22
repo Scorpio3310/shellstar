@@ -95,6 +95,22 @@ extension PickerState {
             fence.ended = { [fenceLog] in fenceLog.leave(run) }
         }
         chat.fence = fence
+        // What was started before the fence stays outside it. The lock waits for the first look since this start.
+        network.unkept[chat.id] = nil
+        if run != nil { Task { await noticeStrays() } }
+    }
+
+    // MARK: What the lock may say
+
+    /// The programs that a kept chat started before and that still run outside its fence, or that may be the chat's.
+    func unkept(_ chat: OpenChat) -> [NetStray] { chat.fence?.on == true ? network.unkept[chat.id] ?? [] : [] }
+    /// Whether the lock shows: macOS says that the harness is kept, and the app has looked and found nothing of the chat
+    /// outside. Before the first look (nil) it would say more than is known.
+    func locked(_ chat: OpenChat) -> Bool { chat.fence?.held == true && network.unkept[chat.id]?.isEmpty == true }
+    /// The programs a notice names now: not those that the person has put away. A new one brings it back.
+    func unkeptNotice(_ chat: OpenChat) -> [NetStray] {
+        let all = unkept(chat), away = chat.fence?.putAway ?? []
+        return all.allSatisfy { away.contains($0.id) } ? [] : all
     }
 
     /// What a chat's conversation asks of its fence.
@@ -103,7 +119,8 @@ extension PickerState {
             guard let self, let chat else { return false }
             if let fence = chat.fence, !fence.over { return fence.on }
             return self.fence(of: chat).on
-        }, held: { [weak chat] in chat?.fence?.held == true },
+        }, held: { [weak self, weak chat] in chat.map { self?.locked($0) == true } ?? false },
+           loose: { [weak self, weak chat] in chat.map { self?.unkept($0).count ?? 0 } ?? 0 },
            look: { [weak chat] in chat?.fence?.proves() == true },
            refused: { [weak self, weak chat] in
             guard let self, let run = chat?.fence?.run else { return [] }

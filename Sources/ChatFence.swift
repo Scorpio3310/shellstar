@@ -45,6 +45,8 @@ final class FenceRun: Sendable {
     @ObservationIgnored private let pause: Duration
     @ObservationIgnored private var looking: Task<Void, Never>?
     @ObservationIgnored private(set) var over = false
+    /// The programs from before this run whose notice the person has put away (`PickerState.unkept`).
+    var putAway: Set<NetStray.ID> = []
     /// The run is over, for what listens for its refusals.
     @ObservationIgnored var ended: () -> Void = {}
 
@@ -93,8 +95,10 @@ final class FenceRun: Sendable {
 struct ChatKeeping {
     /// Whether the chat is kept to its folder: the run that goes on, else the next one.
     var on: @MainActor () -> Bool = { false }
-    /// The last look at the run that goes on, for the lock.
+    /// The last look at the run that goes on, for the lock: all of the chat is kept (`PickerState.locked`).
     var held: @MainActor () -> Bool = { false }
+    /// How many programs of the chat still run outside the fence, from before it.
+    var loose: @MainActor () -> Int = { 0 }
     /// A look now, before an answer that is not asked.
     var look: @MainActor () -> Bool = { false }
     @discardableResult @MainActor func proves() -> Bool { look() }

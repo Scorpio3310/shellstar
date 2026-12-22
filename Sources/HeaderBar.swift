@@ -14,8 +14,10 @@ import AppKit
 struct HeaderLine: Equatable {
     /// The project's name, or "Chats" for a chat without one.
     var place: String
-    /// The program that runs is kept to its folder, and macOS says so (`ChatFence.held`). Never for a setting alone.
+    /// All of the chat is kept to its folder, and macOS says so (`PickerState.locked`). Never for a setting alone.
     var kept = false
+    /// How many of its programs still run outside the fence, from before it. There is no lock then.
+    var loose = 0
     var branch: String?
     /// How many files are not committed. Nil while nobody has counted, and nothing is said of none.
     var changes: Int?
@@ -43,7 +45,7 @@ struct HeaderLine: Equatable {
     var words: String { ([place] + rest).joined(separator: " · ") }
     /// What VoiceOver says of it.
     var spoken: String {
-        [kept ? "\(place), kept to this folder" : place, branch.map { "branch \($0)" }, count, model.map { "model \($0)" }]
+        [kept ? "\(place), kept to this folder" : loose > 0 ? "\(place), \(FenceWords.loose(loose))" : place, branch.map { "branch \($0)" }, count, model.map { "model \($0)" }]
             .compactMap { $0 }.joined(separator: ", ")
     }
 }

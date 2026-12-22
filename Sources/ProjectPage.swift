@@ -30,7 +30,6 @@ struct ProjectPage: View {
     let state: PickerState
     let project: Project
     /// The panel of harness, model and engine, and the popover of the project's settings.
-    @State private var choosing = false
     @State private var setting = false
     /// The sheet of Keep to This Folder.
     @State private var keeping = false
@@ -63,7 +62,7 @@ struct ProjectPage: View {
         .environment(\.chatType, .beside(terminal: state.terminals.fontSize))
         // The chat that is written here is the project's as it is now: its harness, its model and its engine.
         .onChange(of: Basis(state), initial: true) { state.settleDraft() }
-        .onChange(of: project.path) { choosing = false; setting = false }
+        .onChange(of: project.path) { state.drafts.choosing = false; setting = false }
         .task(id: project.path) {
             let path = project.path
             state.refreshInstructions(path)
@@ -82,7 +81,7 @@ struct ProjectPage: View {
     }
 
     @ViewBuilder private var opening: some View {
-        let field = ProjectField(loose: loose, terminal: state.opensInTerminal, choosing: $choosing) { if let draft = state.draft { state.begin(draft) } }
+        let field = ProjectField(loose: loose, terminal: state.opensInTerminal, choosing: Binding { state.drafts.choosing } set: { state.drafts.choosing = $0 }) { if let draft = state.draft { state.begin(draft) } }
         VStack(alignment: .leading, spacing: 12) {
             ChatOpening.QuestionText(words: ChatOpening.question(state.harness.name, folder: project.path))
             if !state.takesWords || state.draft == nil {
@@ -95,6 +94,8 @@ struct ProjectPage: View {
                         (state.drafts.focus, state.drafts.passing) = (nil, nil)
                         ChatAttachments.focus(conversation)
                     }
+                    // The panel gives the keyboard back.
+                    .onChange(of: state.drafts.choosing) { _, open in if !open, state.screen == .projects { ChatAttachments.focus(conversation) } }
                     // Another project's page, in the same place.
                     .onChange(of: project.path) { if state.drafts.passing != project.path { ChatAttachments.focus(conversation) } }
             }
@@ -124,7 +125,7 @@ struct ProjectPage: View {
     }
     private func row(_ word: ProjectWord, facts: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 16) {
-            if facts { ProjectWordView(state: state, word: word) { choosing = true }.fixedSize() } else { ProjectWordView(state: state, word: word) { choosing = true } }
+            if facts { ProjectWordView(state: state, word: word) { state.drafts.choosing = true }.fixedSize() } else { ProjectWordView(state: state, word: word) { state.drafts.choosing = true } }
             if facts, !loose, let name = state.instructionsName {
                 Button { open(.instructions) } label: {
                     HStack(spacing: 5) { Image(systemName: "doc.text").font(.system(size: 11.5)); Text(name) }.fixedSize().contentShape(Rectangle())

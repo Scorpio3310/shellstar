@@ -30,6 +30,8 @@ struct ProjectRuns: Equatable {
     }
     var harnesses: [Group]
     var models: [Row]
+    /// The engines, side by side over the two lists.
+    var engines: [Row] = []
     /// Every row that can be chosen, for the arrow keys: a column's rows, top to bottom.
     var columns: [[String]] {
         [harnesses.flatMap(\.rows).filter { $0.refusal == nil }.map(\.id), models.filter { $0.refusal == nil }.map(\.id)]
@@ -38,6 +40,7 @@ struct ProjectRuns: Equatable {
     @MainActor init(_ state: PickerState) {
         let used = Set(state.chats.map(\.harness))
         self.init(harnesses: state.harnesses, chosen: state.tool, used: used, model: state.chosen, catalog: state.catalog, engine: state.engine.name)
+        engines = EngineKind.allCases.map { Row(id: $0.rawValue, name: $0.name, chosen: $0 == state.projectEngine) }
         if models.isEmpty, !state.modelID.isEmpty {
             models = [Row(id: state.modelID, name: state.modelID, note: "chosen last", chosen: true, refusal: "\(state.engine.name) does not list it now")]
         }
@@ -74,7 +77,8 @@ struct ProjectRuns: Equatable {
         }
     }
 
-    /// Where the arrows go in the panel: in the harnesses or the models, by the row's id.
+    /// Where the arrows go in the panel: in the harnesses (0) or the models (1), by the row's id, or among the engines (2),
+    /// which are one step up from the top of either list.
     struct Spot: Equatable { var column: Int, id: String }
     /// The next row that can be chosen. Without a place yet it is the chosen row of the first column.
     func moved(_ spot: Spot?, down: Int = 0, across: Int = 0) -> Spot? {
@@ -84,6 +88,12 @@ struct ProjectRuns: Equatable {
             return rows.first { $0.chosen && $0.refusal == nil }?.id ?? columns[column].first
         }
         guard let spot else { return chosen(0).map { Spot(column: 0, id: $0) } ?? chosen(1).map { Spot(column: 1, id: $0) } }
+        if spot.column == 2 {
+            if down > 0 { return self.moved(nil) }
+            guard let at = engines.firstIndex(where: { $0.id == spot.id }) else { return self.moved(nil) }
+            return Spot(column: 2, id: engines[min(max(at + across, 0), engines.count - 1)].id)
+        }
+        if down < 0, spot.id == columns[spot.column].first, let engine = engines.first(where: \.chosen) ?? engines.first { return Spot(column: 2, id: engine.id) }
         if across != 0 {
             let next = min(max(spot.column + across, 0), 1)
             return next == spot.column ? spot : chosen(next).map { Spot(column: next, id: $0) } ?? spot
@@ -113,7 +123,6 @@ struct ProjectRunsPanel: View {
     /// Before something else opens over the window: a sheet can't hang on a popover that closes.
     let close: () -> Void
     @State private var spot: ProjectRuns.Spot?
-    @FocusState private var keys: Bool
     static let width: CGFloat = 520, row: CGFloat = 26
 
     var body: some View {
@@ -145,21 +154,28 @@ struct ProjectRunsPanel: View {
         }
         .font(.system(size: 13))
         .frame(width: Self.width)
-        .focusable().focusEffectDisabled().focused($keys)
-        .onAppear { keys = true }
-        .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow], phases: [.down, .repeat]) { press in
-            spot = runs.moved(spot, down: press.key == .upArrow ? -1 : press.key == .downArrow ? 1 : 0,
-                              across: press.key == .leftArrow ? -1 : press.key == .rightArrow ? 1 : 0)
-            return .handled
+        .background(ProjectRunsKeys { press($0, runs) })
+    }
+
+    /// The arrows go through the lists. Return chooses, and closes the panel on what is chosen already; Escape closes it.
+    private func press(_ code: UInt16, _ runs: ProjectRuns) -> Bool {
+        switch code {
+        case 125: spot = runs.moved(spot, down: 1)
+        case 126: spot = runs.moved(spot, down: -1)
+        case 123: spot = runs.moved(spot, across: -1)
+        case 124: spot = runs.moved(spot, across: 1)
+        case 36, 76, 49:
+            let rows = switch spot?.column { case 0: runs.harnesses.flatMap(\.rows); case 1: runs.models; default: runs.engines }
+            guard let spot, let row = rows.first(where: { $0.id == spot.id }), !row.chosen else { close(); break }
+            switch spot.column {
+            case 0: pick(harness: row)
+            case 1: state.pickModel(row.id)
+            default: if let kind = EngineKind(rawValue: row.id) { state.pickEngine(kind) }
+            }
+        case 53: close()
+        default: return false
         }
-        // Return chooses, and on what is chosen already it closes.
-        .onKeyPress(.return, phases: .down) { _ in
-            guard let spot else { close(); return .handled }
-            let row = (spot.column == 0 ? runs.harnesses.flatMap(\.rows) : runs.models).first { $0.id == spot.id }
-            guard let row, !row.chosen else { close(); return .handled }
-            if spot.column == 0 { pick(harness: row) } else { state.pickModel(row.id) }
-            return .handled
-        }
+        return true
     }
 
     private func pick(harness row: ProjectRuns.Row) {
@@ -178,6 +194,7 @@ struct ProjectRunsPanel: View {
                     Text(kind.name).fontWeight(on ? .semibold : .regular)
                         .padding(.horizontal, 11).frame(height: 24)
                         .background(on ? ChatColumn.well : .clear, in: Capsule()).contentShape(Capsule())
+                        .overlay { if spot == .init(column: 2, id: kind.rawValue) { Capsule().strokeBorder(Color.accentColor, lineWidth: 1.5) } }
                 }
                 .buttonStyle(.plain).foregroundStyle(on ? .primary : ChatInk.secondary)
                 .help(state.engineTitle(kind) == kind.name ? "Runs this project's new chats on \(kind.name)" : state.engineTitle(kind))
@@ -245,6 +262,31 @@ struct ProjectRunsPanel: View {
             pick()
         }
         .id("\(column) \(row.id)")
+    }
+}
+
+/// The panel's keys. A popover's window takes none until something in it has them, and SwiftUI's own focus doesn't stay
+/// there: the arrows went to the projects behind it.
+private struct ProjectRunsKeys: NSViewRepresentable {
+    /// A key by its code. False for one that is not the panel's.
+    let press: (UInt16) -> Bool
+
+    func makeNSView(context: Context) -> Taker { Taker() }
+    func updateNSView(_ view: Taker, context: Context) { view.press = press }
+
+    final class Taker: NSView {
+        var press: (UInt16) -> Bool = { _ in false }
+        override var acceptsFirstResponder: Bool { true }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // Once the popover is up: its window can be the key one then.
+            Task { [weak self] in
+                guard let self, let window, window is NSPanel || window.parent != nil else { return }
+                window.makeKey()
+                window.makeFirstResponder(self)
+            }
+        }
+        override func keyDown(with event: NSEvent) { if !press(event.keyCode) { super.keyDown(with: event) } }
     }
 }
 

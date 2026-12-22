@@ -9,7 +9,8 @@ struct ProjectChats: View {
     static let most = 8
 
     /// `open`: the project's open chats, newest first. An earlier chat that is open already is not listed twice.
-    @MainActor static func entries(open: [OpenChat], earlier: [Chat], most: Int = most) -> (open: [OpenChat], earlier: [Chat]) {
+    /// `more`: there are others than the page shows.
+    @MainActor static func entries(open: [OpenChat], earlier: [Chat], most: Int = most) -> (open: [OpenChat], earlier: [Chat], more: Bool) {
         func rank(_ chat: OpenChat) -> Int {
             switch SidebarMood.of(chat) {
             case .waiting: 0
@@ -23,7 +24,8 @@ struct ProjectChats: View {
         let open = open.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
         let there = Set(open.compactMap { chat in chat.conversationID.map { chat.tool + "\u{0}" + $0 } })
         let rest = earlier.filter { !there.contains($0.harness + "\u{0}" + $0.id) }
-        return (open, Array(rest.prefix(max(3, most - open.count))))
+        let listed = Array(rest.prefix(max(3, most - open.count)))
+        return (open, listed, rest.count > listed.count)
     }
 
     var body: some View {
@@ -32,7 +34,7 @@ struct ProjectChats: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Chats").font(.system(size: 13, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
-                if state.chats.count > shown.earlier.count, !state.chats.isEmpty {
+                if shown.more {
                     Button("Show All \(state.chats.count)") { state.show(.chats) }
                         .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
                         .help("Browse and search all \(state.chats.count) chats (⇧⌘O)")
@@ -142,7 +144,7 @@ struct ProjectChatRow<Mark: View>: View {
 
 }
 
-enum ProjectAge {
+@MainActor enum ProjectAge {
     /// "4 min", "3 h", "2 d", "5 wk": how long ago.
     static func words(_ time: Date, now: Date = Date()) -> String {
         let ago = now.timeIntervalSince(time), days = Int(ago / 86_400)

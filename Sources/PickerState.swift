@@ -3518,6 +3518,7 @@ final class PickerState {
         case .continueChat: return usable && continues(in: target)
         // The list of earlier chats, or the harness's own when the launcher cannot read its chats.
         case .resume: return usable && (harness(in: target).lists || (chat == nil && !chats.isEmpty))
+        case .changeRuns: return selected != nil && chat == nil && screen == .projects && available(path)
         case .changeModel, .remove, .launchOptions: return selected != nil && chat == nil
         // The chats without a project have their place, first in the list.
         case .pin: return selected != nil && chat == nil && !LooseChats.is(path)
@@ -3588,6 +3589,7 @@ final class PickerState {
         case .openFolder: chooseFolder()
         case .terminal: openTerminal()
         case .changeModel: show(.models)
+        case .changeRuns: drafts.choosing = true
         case .launchOptions: show(.options)
         case .worktreeChat:
             // A chat's project may not have been looked at yet, so the repository's own files are asked here.

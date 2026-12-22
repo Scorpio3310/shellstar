@@ -883,8 +883,11 @@ final class ChatSessionController {
     /// composer.
     func stop() async {
         if held != nil { return unqueue() }
+        if engine != nil { transcript.stop() }
         await engine?.interrupt()
     }
+    /// Stop on the note about a command that outlived its turn.
+    func end(command id: String) async { _ = await engine?.end(command: id) }
     func approve(_ id: String, _ option: ChatApproval.Option = .once) async throws { try await live().respond(to: id, with: option) }
     /// Answers an approval with one of its choices (`ChatApproval.offered`), by the choice's id.
     func approve(_ id: String, choosing choice: String) async throws { try await live().respond(to: id, choosing: choice) }

@@ -12,7 +12,7 @@ extension Tests {
         let root = temp.appendingPathComponent("search-speed", isDirectory: true), folder = root.appendingPathComponent("Search")
         var acp = AcpHistory.Places()
         (acp.copilot, acp.qwen, acp.vibe, acp.omp) = (root, root, root, root)
-        (acp.hermes, acp.goose, acp.opencode) = (root.appendingPathComponent("a"), root.appendingPathComponent("b"), root.appendingPathComponent("c"))
+        (acp.hermes, acp.goose, acp.opencode, acp.fence) = (root.appendingPathComponent("a"), root.appendingPathComponent("b"), root.appendingPathComponent("c"), root.appendingPathComponent("d"))
         let places = ChatRecords.Places(claude: root, codex: root, pi: root, acp: acp, home: root.path)
         let index = ChatIndex(folder: folder, places: places, free: { _ in .max })
         index.look([], views: [], make: true)
@@ -70,7 +70,7 @@ extension Tests {
                     all: ChatIndex.Answer? = nil, chosen: String? = nil) -> ChatSearch {
             let none = temp.appendingPathComponent("nothing")
             var acp = AcpHistory.Places()
-            (acp.copilot, acp.qwen, acp.vibe, acp.omp, acp.hermes, acp.goose, acp.opencode) = (none, none, none, none, none, none, none)
+            (acp.copilot, acp.qwen, acp.vibe, acp.omp, acp.hermes, acp.goose, acp.opencode, acp.fence) = (none, none, none, none, none, none, none, none)
             let search = ChatSearch(folder: none, places: .init(claude: none, codex: none, pi: none, acp: acp, home: none.path), defaults: defaults)
             search.pretend(on: on, typed: typed, answer: on ? .init(typed: typed, hits: hits, chats: chats ?? hits.count) : nil, standing: standing, all: all, chosen: chosen)
             return search

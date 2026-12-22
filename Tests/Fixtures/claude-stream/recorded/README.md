@@ -19,6 +19,9 @@ placeholders that keep the shape ("Bundled command 3.", "(removed) Bundled comma
 - ask: AskUserQuestion answered as the engine answers it: a choice, several, the person's own words, a skip, one of two
   skipped, both skipped, and a stop at the question. ask-shapes: other shapes of an answer, to see what the model reads.
 - effort: --effort low at the start, then the apply_flag_settings request with effortLevel medium and max.
+- stopped, stopped.transcript: a command that was allowed and is stopped while it runs, on the stream and in the
+  transcript's records of the conversation. Claude Code gives it a refusal's words and corrects them in the same text;
+  `tool_result_meta[].call_ended` and the record's `toolCallEnded` say "stopped_during_run".
 - interrupted.transcript: not a stream but Claude Code's own transcript, its conversation's records only, of a turn
   interrupted before the model said anything (`[late]`, which answers after ten seconds), the run ended there, and the
   conversation resumed with `--resume` and one more message. As it resumed, Claude Code wrote a `<synthetic>` reply

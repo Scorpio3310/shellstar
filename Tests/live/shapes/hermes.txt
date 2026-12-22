@@ -4,6 +4,7 @@ answer to initialize  jsonrpc: string
 answer to initialize  result.agentCapabilities.loadSession: bool
 answer to initialize  result.agentCapabilities.promptCapabilities.image: bool
 answer to initialize  result.agentCapabilities.promptCapabilities: object
+answer to initialize  result.agentCapabilities.sessionCapabilities.close: object
 answer to initialize  result.agentCapabilities.sessionCapabilities.fork: object
 answer to initialize  result.agentCapabilities.sessionCapabilities.list: object
 answer to initialize  result.agentCapabilities.sessionCapabilities.resume: object
@@ -122,6 +123,7 @@ session/update tool_call  params.update.content[].type: string
 session/update tool_call  params.update.kind: string
 session/update tool_call  params.update.locations: list
 session/update tool_call  params.update.locations[].path: string
+session/update tool_call  params.update.rawInput: object
 session/update tool_call  params.update.sessionUpdate: string
 session/update tool_call  params.update.title: string
 session/update tool_call  params.update.toolCallId: string

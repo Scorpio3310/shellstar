@@ -1091,6 +1091,7 @@ actor AcpEngine: ChatEngine {
                 toldOfSearch = true
                 emit(.notice(id: nil, ChatNote(level: .info, text: OpenCodeSearch.failure)))
             }
+            if status == .done, harness == "opencode", let output, AcpHistory.aborted(output) { emit(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled))) }
             // A call the person or the mode refused reads Denied, also said again as a session loads, where no question
             // came with it (Oh My Pi's "Tool call rejected by user"). One the person stopped, said again, comes as one
             // that failed, as the records keep it (Goose's "Tool call was interrupted before completing"), and reads

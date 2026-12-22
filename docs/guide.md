@@ -466,7 +466,7 @@ Claude Code is what a folder starts until you choose otherwise. The panel that o
 
 oMLX starts a harness with the harness's own updater switched off. Claude Code, for one, neither updates itself nor says that it could when it is started that way, so a harness you only ever start from here stays at the version you installed. The app fills that gap:
 
-- It asks the harness of the project you are looking at which version it is (`claude --version`, through your login shell), and once a day it asks the npm registry which version is the newest. When yours is older, a line under the field says so, "Claude Code 2.1.354 is available", and adds "not checked yet" when this Shellstar was not tried with that version.
+- It asks the harness of the project you are looking at which version it is (`claude --version`, through your login shell), and once a day it asks the npm registry which version is the newest. When yours is older, a line under the field says so, "Claude Code 2.1.355 is available", and adds "not checked yet" when this Shellstar was not tried with that version.
 - **Update…** on that line runs the harness's own update command in the window, after asking: `claude update`, `codex update`, `opencode upgrade`, and so on. You see what it prints and can answer when it asks. **Project › Update *Harness*…** does the same at any time.
 - The update is for your whole account, not for one project. Chats that are running keep the version they started with. When it has finished, **New Chat** under it starts one with the new version.
 - Hermes, Mistral Vibe and Goose are not on npm, so the app cannot say when they have something newer. Their update command is offered all the same: `hermes update`, `vibe update`, `goose update`. Qwen Code and Oh My Pi are asked for at npm (`@qwen-code/qwen-code`, `@oh-my-pi/pi-coding-agent`) and updated with `qwen update` and `omp update`.
@@ -474,7 +474,7 @@ oMLX starts a harness with the harness's own updater switched off. Claude Code, 
 
 A harness that changes can change how it speaks, too:
 
-- The Chat view was checked with Claude Code 2.1.353, Codex 0.179.0, Pi 1.10.0, Copilot CLI 1.0.129, Qwen Code 0.30.3, Mistral Vibe 3.2.4, Oh My Pi 19.7, Goose 1.63.0, OpenCode 1.19.6 and Hermes Agent 1.0.4, and the terminal with OpenClaw 2026.12.12. A newer version usually works. **Check Setup** says when yours is newer.
+- The Chat view was checked with Claude Code 2.1.355, Codex 0.179.0, Pi 1.11.0, Copilot CLI 1.0.129, Qwen Code 0.31.0, Mistral Vibe 3.2.7, Oh My Pi 19.8.9, Goose 1.64.0, OpenCode 2.6.6 and 1.19.6, and Hermes Agent 1.0.8, and the terminal with OpenClaw 2026.12.12. A newer version usually works. **Check Setup** says when yours is newer.
 - When the Chat view can't follow a version, the chat says so on a card, with **Open in Terminal**, where the conversation goes on. That harness's new chats then begin in the terminal, and the line under the project's field says so, until the harness or Shellstar is updated or you press **Try Chat Again** there.
 - A mode that Shellstar doesn't know is never guessed from its name. The chat goes on in one it knows that asks as much or more, and says so; where there is none, it doesn't start.
 - **Copy Details** on that card copies the versions and the names of the messages that were not understood, never anything of the conversation, for a report.

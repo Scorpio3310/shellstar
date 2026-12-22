@@ -110,7 +110,10 @@ struct PiReplay {
                 ?? PiRpc.diffs(call.tool, input: call.input, folder: folder)
             if !diffs.isEmpty { emit(.toolUpdated(id: id, ChatToolUpdate(diffs: diffs))) }
         }
-        emit(.toolFinished(id: id, output: PiRpc.output(message), failed: failed))
+        let output = PiRpc.output(message)
+        emit(.toolFinished(id: id, output: output, failed: failed))
+        // One that the person stopped has failed for Pi, and says so at its end.
+        if failed, let output, ["Command aborted", "Operation aborted"].contains(where: output.hasSuffix) { emit(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled))) }
     }
 
     private mutating func open() {

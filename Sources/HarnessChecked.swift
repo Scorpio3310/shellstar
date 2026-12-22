@@ -11,7 +11,7 @@ enum HarnessChecked {
     /// for its terminal, the only place it runs in.
     static let versions = [
         "claude": "2.1.354", "codex": "0.179.0", "pi": "1.11.0", "copilot": "1.0.129", "qwen": "0.30.9", "vibe": "3.2.7",
-        "omp": "19.8.9", "goose": "1.64.0", "opencode": "1.19.6", "hermes": "1.0.8", "openclaw": "2026.12.12",
+        "omp": "19.8.9", "goose": "1.64.0", "opencode": "2.6.6", "hermes": "1.0.8", "openclaw": "2026.12.12",
     ]
     /// The oldest version the Chat view can drive, where a try has shown that the ones before it can't be. None has yet: a
     /// version nobody tried is not said to be too old.

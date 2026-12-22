@@ -317,6 +317,13 @@ struct UndoPlan: Equatable, Identifiable, Sendable {
     var aside: [UndoAside] = []
 
     func files(_ group: UndoFile.Group) -> [UndoFile] { files.filter { $0.group == group } }
+    /// Of the files the harness said it edited, only the ones in `sure` are at the turn's end just as it left them. The
+    /// others changed without its saying so as well.
+    mutating func doubt(but sure: Set<UndoPath>, folds: Bool) {
+        for index in files.indices where files[index].group == .said && !sure.contains(folds ? files[index].path.folded : files[index].path) {
+            files[index].group = .unsaid
+        }
+    }
     var repositories: [String] { aside.filter { $0.why == .repository }.map(\.shown) }
     /// Whether it is not sure whose changes all of these are, or the person has to know of something first.
     var asks: Bool { files.contains { $0.group != .said } || turn.committed || !turn.others.isEmpty || !repositories.isEmpty }
@@ -578,6 +585,40 @@ actor TurnUndo {
                 let said = try git(["diff-tree", "-p", "-r", "--no-commit-id", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", turn.before + ":files", turn.after + ":files", "--", path.text],
                                    until: .now + limits.later)
                 return String(decoding: said.prefix(2_000_000), as: UTF8.self)
+            })
+        } catch { return .failure(error) }
+    }
+
+    /// The files at `paths`, which the harness said it edited in the turn, as text before it and after it (`UndoEdits`).
+    func texts(_ id: UUID, _ paths: [String]) -> Result<UndoTexts, UndoReason> {
+        do throws(UndoReason) {
+            return .success(try held { () throws(UndoReason) in
+                guard let turn = try opened().turns.first(where: { $0.id == id }) else { throw .gone }
+                let before = try scene(turn.before), after = try scene(turn.after)
+                var texts = UndoTexts(folds: try folds())
+                let places = Dictionary(paths.map { ($0, local($0).map(texts.key)) }) { $1 }, wanted = Set(places.values.joined())
+                func states(_ scene: UndoScene) -> [UndoPath: UndoState] {
+                    var states: [UndoPath: UndoState] = [:]
+                    for (path, state) in scene.files { let key = texts.key(path); if wanted.contains(key) { states[key] = state } }
+                    return states
+                }
+                let old = states(before), new = states(after)
+                // Through a link, the file it leads to is the one that was edited.
+                for (path, places) in places { texts.names[path] = places.first { old[$0] != new[$0] } ?? places.first }
+                let names = Set(texts.names.values), files = names.flatMap { [old[$0], new[$0]].compactMap(\.self) }.filter { $0.kind != .link }
+                let sizes = try sizes(of: files.map(\.blob)), copies = try contents(of: files.map(\.blob).filter { sizes[$0] ?? .max <= UndoTexts.most })
+                func side(_ name: UndoPath, _ state: UndoState?, _ scene: UndoScene) -> UndoTexts.Side {
+                    guard let state else { return scene.maybe(name) ? .other : .absent }
+                    return state.kind == .link ? .other : copies[state.blob].map { .text($0) } ?? .other
+                }
+                for name in names {
+                    texts.before[name] = side(name, old[name], before)
+                    texts.after[name] = side(name, new[name], after)
+                    // No edit changes what a file may be used for: somebody else did.
+                    guard let new = new[name] else { continue }
+                    if let old = old[name] { if old.kind != new.kind || old.perms != new.perms { texts.after[name] = .other } } else if new.kind != .file { texts.after[name] = .other }
+                }
+                return texts
             })
         } catch { return .failure(error) }
     }

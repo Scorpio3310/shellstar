@@ -350,10 +350,13 @@ struct ChatOutputView: View {
             lineStart = end < styled.endIndex ? styled.index(afterCharacter: end) : end
         }
         for (word, colour) in [("failed", ChatColumn.removed), ("passed", ChatColumn.added)] {
-            for found in text.ranges(of: try! Regex("[0-9]+ \(word)")) {
-                let from = text.distance(from: text.startIndex, to: found.lowerBound), length = text.distance(from: found.lowerBound, to: found.upperBound)
-                let start = styled.index(styled.startIndex, offsetByCharacters: from)
-                styled[start ..< styled.index(start, offsetByCharacters: length)].foregroundColor = colour
+            // From one to the next, so that a long output is gone through once.
+            var last = text.startIndex, place = styled.startIndex
+            for found in ChatToolSummary.counts(of: word, in: text) {
+                let start = styled.index(place, offsetByCharacters: text.distance(from: last, to: found.lowerBound))
+                let end = styled.index(start, offsetByCharacters: text.distance(from: found.lowerBound, to: found.upperBound))
+                styled[start ..< end].foregroundColor = colour
+                (last, place) = (found.upperBound, end)
             }
         }
         return styled
@@ -1238,76 +1241,46 @@ struct ChatQuestionCard: View {
 }
 
 /// What a finished turn changed: how many files, the lines added and removed, and each file, one outside the project
-/// marked so. The line opens to the diffs; Review opens the chat's changes in the Review sheet, to take back what the
-/// person doesn't want. While the turn runs, the strip over the composer says this instead (`ChatChangesStrip`).
+/// marked so (`ChatTurnCard`). The line opens to the diffs; Undo puts the turn's files back as they were before it;
+/// Review opens the chat's changes in the Review sheet, to take back what the person doesn't want. While the turn runs,
+/// the strip over the composer says this instead (`ChatChangesStrip`).
 struct ChatChangesCard: View {
     let state: PickerState
     let conversation: ChatSessionController
-    let id: String
+    let turn: String
+    /// The files the harness said it edited.
     let files: [DiffModel]
+    /// A turn runs, so nothing is undone. The column says it: asked here, the card would be gone through at every word.
+    let busy: Bool
     @State private var reviewing = false
-    @Environment(\.chatType) private var type
+    /// The changes a command made, read once the card is open.
+    @State private var read: [UndoPath: DiffModel] = [:]
 
     var body: some View {
-        let open = conversation.folds.shows(id, standard: false), one = files.count == 1 ? files[0] : nil
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Button {
-                    withAnimation(ChatMotion.snappy) { conversation.folds.flip(id) }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "plusminus").foregroundStyle(ChatInk.secondary).frame(width: ChatStep.mark).accessibilityHidden(true)
-                        // One file is named here, and has no line of its own under it.
-                        Text(one == nil ? "\(files.count) files changed" : "Changed").fontWeight(.medium).fixedSize()
-                        if let one {
-                            Text(ChatToolWords.short(one.path, folder: conversation.folder)).font(type.outputFont).foregroundStyle(ChatInk.secondary)
-                                .lineLimit(1).truncationMode(.middle)
-                        }
-                        ChatCounts(added: files.reduce(0) { $0 + $1.added }, removed: files.reduce(0) { $0 + $1.removed })
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                            .rotationEffect(.degrees(open ? 90 : 0))
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint(open ? "Hides the changes" : "Shows the changes")
-                if let one, ChatChanges.outside(one.path, folder: conversation.folder) { ChatFileBadge(words: ChatFileBadge.outsideWords) }
-                Spacer(minLength: 8)
-                // With nothing taken back, what this turn changed stands. The whole chat's changes are not worked out for
-                // that: they are other ones at every word that comes.
-                if conversation.reverted.isEmpty || !conversation.standing.isEmpty {
-                    Button("Review") { reviewing = true }
-                        .controlSize(.small)
-                        .help("Read what the chat changed, and take back what you don’t want")
-                }
+        let undo = conversation.undo, changes = undo.card(turn, files: files, busy: busy)
+        let id = "changes:" + turn, open = conversation.folds.shows(id, standard: false)
+        // With nothing taken back, what the harness said of this turn stands. The whole chat's changes are not worked out for
+        // that: they are other ones at every word that comes.
+        let reviews = !files.isEmpty && (conversation.reverted.isEmpty || !conversation.standing.isEmpty)
+        ChatTurnCard(changes: changes, folder: conversation.folder, open: open, read: read,
+                     toggle: { withAnimation(ChatMotion.snappy) { conversation.folds.flip(id) } },
+                     undo: { Task { await undo.undo(turn, edits: conversation.turns.first { $0.id == turn }.map(ChatUndo.edits) ?? []) } },
+                     redo: { Task { await undo.redo(turn) } },
+                     review: reviews ? { reviewing = true } : nil,
+                     extra: {}, check: {})
+            .task(id: open) {
+                for path in open ? changes.rows.compactMap(\.kept) : [] where read[path] == nil { read[path] = await undo.difference(path, in: turn) }
             }
-            .font(type.stepFont)
-            if one == nil { VStack(alignment: .leading, spacing: 4) {
-                ForEach(files, id: \.path) { file in
-                    HStack {
-                        ChatPathLink(path: file.path, shown: ChatToolWords.short(file.path, folder: conversation.folder))
-                            .font(type.codeFont).foregroundStyle(ChatInk.secondary)
-                            .lineLimit(1).truncationMode(.middle)
-                        // A write outside the chat's folder is the one to see, and Review does not take it back.
-                        if ChatChanges.outside(file.path, folder: conversation.folder) {
-                            ChatFileBadge(words: ChatFileBadge.outsideWords)
-                        }
-                        Spacer(minLength: 8)
-                        ChatCounts(added: file.added, removed: file.removed).font(type.stepFont)
-                    }
+            .sheet(isPresented: $reviewing) {
+                ChatReviewSheet(state: state, conversation: conversation)
+            }
+            .background {
+                Color.clear.sheet(item: Binding(get: { undo.asking.flatMap { $0.id == turn ? $0 : nil } }, set: { if $0 == nil { undo.asking = nil } })) { ask in
+                    ChatUndoSheet(ask: ask, project: URL(fileURLWithPath: conversation.folder).lastPathComponent, harness: Harness.named(conversation.harness).name,
+                                  working: undo.working == turn, slow: undo.slow) { only in Task { await undo.confirm(only) } } close: { undo.asking = nil }
                 }
+                // In a chat without a project, where a project's card has Commit….
+                GoOnButton(state: state, conversation: conversation)
             }
-            .padding(.leading, ChatStep.indent) }
-            if open {
-                ForEach(files, id: \.path) { file in ChatDiffView(diff: file, path: true, folder: conversation.folder) }
-            }
-        }
-        .padding(12)
-        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
-        .sheet(isPresented: $reviewing) {
-            ChatReviewSheet(state: state, conversation: conversation)
-        }
     }
 }

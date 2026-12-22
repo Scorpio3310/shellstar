@@ -34,13 +34,17 @@ struct SidebarList: View {
                             .tag(row.id)
                     }
                 }
-                if groups.isEmpty {
+                if groups.isEmpty, state.inside.below != .chats {
                     Text(state.filter.isEmpty ? "No projects" : "No results")
                         .foregroundStyle(.secondary).selectionDisabled()
+                }
+                ChatSearchRows(search: state.inside, project: projectName, available: state.available, open: state.open(found:)) {
+                    Task { await state.inside.showAll() }
                 }
             }
             .listStyle(.sidebar)
             .contextMenu(forSelectionType: String.self) { ids in menu(for: ids, rows: rows) } primaryAction: { ids in
+                if let hit = state.inside.hits.first(where: { ids.contains($0.tag) }) { return state.open(found: hit) }
                 guard let row = rows.first(where: { ids.contains($0.id) }) else { return }
                 if let chat = row.chat {
                     state.show(chat, focus: true)
@@ -59,6 +63,15 @@ struct SidebarList: View {
                 await Task.yield()
                 guard !Task.isCancelled, let id = state.terminals.shownID else { return }
                 reveal(SidebarRow.tag(id), proxy)
+            }
+            // The arrows went to a row of In Chats.
+            .task(id: state.inside.chosen) {
+                await Task.yield()
+                guard !Task.isCancelled, let id = state.inside.chosen else { return }
+                proxy.scrollTo(ChatHit.tag(id))
+            }
+            .sheet(isPresented: Binding(get: { state.inside.all != nil }, set: { if !$0 { state.inside.closeAll() } })) {
+                ChatSearchAll(search: state.inside, project: projectName, available: state.available, open: state.open(found:)) { state.inside.closeAll() }
             }
             // Under the list, as Reminders has Add List: a new folder joins the projects here. Beside the chat's own
             // buttons in the toolbar it looked like something to do with that chat. The bar fades the rows that scroll
@@ -86,6 +99,7 @@ struct SidebarList: View {
             }
             // Rows that come, go or fold above the rows in view move them without a scroll: the list is measured again.
             .onChange(of: rows.map(\.id), initial: true) { _, ids in watch.listed(ids) }
+            .onChange(of: state.inside.below != .nothing, initial: true) { _, more in watch.more = more }
             .onAppear {
                 watch.changed = { span in if state.sidebarSpan != span { state.sidebarSpan = span } }
                 // The list may have been found before this: it is measured again for the state.
@@ -102,6 +116,11 @@ struct SidebarList: View {
         proxy.scrollTo(id, anchor: .center)
     }
 
+    /// A folder's project, as its row is called.
+    private func projectName(_ path: String) -> String {
+        state.projects.first { $0.path == path }?.name ?? (path as NSString).lastPathComponent
+    }
+
     private func newChat(in project: Project) {
         state.select(project)
         state.launch("new")
@@ -115,9 +134,17 @@ struct SidebarList: View {
 
     @ViewBuilder
     private func menu(for ids: Set<String>, rows: [SidebarRow]) -> some View {
-        if let row = rows.first(where: { ids.contains($0.id) }) {
+        if let hit = state.inside.hits.first(where: { ids.contains($0.tag) }) {
+            Button("Open Chat", systemImage: "bubble.left") { state.open(found: hit) }
+            Button("Show in Finder", systemImage: "folder") { state.reveal(Project(path: hit.folder)) }
+                .disabled(!state.available(hit.folder))
+        } else if let row = rows.first(where: { ids.contains($0.id) }) {
             if let chat = row.chat {
-                Button("Show in Finder", systemImage: "folder") { state.reveal(Project(path: chat.folder)) }
+                if LooseChats.is(chat.folder) {
+                    Button(GoOnButton.title, systemImage: "arrow.right.circle") { state.askGoOn(chat) }.disabled(state.goOnRefusal(chat) != nil)
+                    Divider()
+                }
+                Button("Show in Finder", systemImage: "folder") { if LooseChats.is(chat.folder) { state.revealLoose() } else { state.reveal(Project(path: chat.folder)) } }
                 KeepAwakeToggle(state: state, chat: chat)
                 // The Chat view has it in the composer's mode menu.
                 if chat.conversation == nil, chat.mode != .update, !chat.over { FenceToggle(state: state, chat: chat, on: chat.fence?.on == true) }
@@ -145,12 +172,14 @@ struct SidebarList: View {
             }
             Divider()
         }
-        Button("Show in Finder", systemImage: "folder") { state.reveal(item ?? group.project) }
+        Button("Show in Finder", systemImage: "folder") { if LooseChats.is(path) { state.revealLoose() } else { state.reveal(item ?? group.project) } }
             .disabled(!state.available(path))
         if let item {
             Button(state.title(.editor), systemImage: "chevron.left.forwardslash.chevron.right") { state.openInEditor(item) }
                 .disabled(state.editor == nil || !state.available(path))
-            Button(item.pinned ? "Unpin" : "Pin", systemImage: item.pinned ? "pin.slash" : "pin") { state.edit(item, remove: false) }
+            if !LooseChats.is(path) {
+                Button(item.pinned ? "Unpin" : "Pin", systemImage: item.pinned ? "pin.slash" : "pin") { state.edit(item, remove: false) }
+            }
         }
         if !group.chats.isEmpty {
             Divider()
@@ -184,7 +213,7 @@ struct SidebarProjectRow: View {
     var body: some View {
         let project = group.project, over = hovering || pointer == project.path
         HStack(spacing: 4) {
-            Label(project.name, systemImage: available ? "folder" : "externaldrive.badge.exclamationmark")
+            Label(project.name, systemImage: group.loose ? LooseChats.symbol : available ? "folder" : "externaldrive.badge.exclamationmark")
                 .lineLimit(1).truncationMode(.middle)
                 // On the folder and its name alone. Over the whole row it was the only tooltip, also over the buttons
                 // that come under the pointer, which have their own.
@@ -210,7 +239,7 @@ struct SidebarProjectRow: View {
                     Text("\(group.hidden)").font(SidebarText.small(size)).monospacedDigit().foregroundStyle(.secondary)
                         .accessibilityHidden(true)
                 }
-                if project.pinned {
+                if project.pinned, !group.loose {
                     Image(systemName: "pin").font(SidebarText.small(size)).foregroundStyle(.secondary).accessibilityHidden(true)
                 }
             }
@@ -426,6 +455,8 @@ struct SidebarCapsule: View {
     private var pending = false
     /// The ids of the list's rows, top to bottom, as the list has been given them.
     private var ids: [String] = []
+    /// Rows of In Chats follow under them.
+    var more = false { didSet { if more != oldValue { soon() } } }
     /// Measures that wait for the outline view to have the rows it was given, and for its rows to settle.
     private var later: Task<Void, Never>?
 
@@ -480,7 +511,7 @@ struct SidebarCapsule: View {
         guard let table, let scroll = table.enclosingScrollView else { return }
         guard !ids.isEmpty, table.numberOfRows > 0 else { changed(nil); return }
         // The outline view has not been given the rows yet. What was said before still names rows by what they are.
-        guard table.numberOfRows == ids.count else { return }
+        guard more ? table.numberOfRows >= ids.count : table.numberOfRows == ids.count else { return }
         let clip = scroll.contentView, insets = scroll.contentInsets
         var area = clip.bounds
         // The clip view is flipped as the table is: its top inset is at the top of its bounds.
@@ -498,6 +529,10 @@ struct SidebarCapsule: View {
         }
         if first < last && !shows(first) { first += 1 }
         if last > first && !shows(last) { last -= 1 }
+        if more {
+            guard first < ids.count else { changed(nil); return }
+            last = min(last, ids.count - 1)
+        }
         guard first >= 0, last < ids.count else { return }
         changed(SidebarSpan(first: ids[first], last: ids[last]))
     }

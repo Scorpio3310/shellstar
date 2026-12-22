@@ -278,7 +278,7 @@ struct NetworkPage: View {
     @State private var fencing = false
     /// A group shows this many rows, and at each click so many more: a chat can have reached thousands of places.
     static let most = 5, page = 100
-    /// The page's margins: its text stands in line with the pane's tabs.
+    /// The page's margins.
     static let margin: CGFloat = 16
 
     /// `opened`: the rows that are open at first, for the pictures.

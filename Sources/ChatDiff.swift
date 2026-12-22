@@ -72,6 +72,18 @@ struct DiffModel: Equatable, Sendable {
                          overwritten: previous == nil && existed != false)
     }
 
+    /// Whether this is a file written whole over nobody knows what, and `seen` the very same write, made by one who saw what
+    /// was there: each line that `seen` has of the new file stands here in its place.
+    func knownBetter(by seen: DiffModel) -> Bool {
+        guard overwritten, !seen.overwritten, !seen.deleted, !seen.binary, seen.numbered, seen.path == path else { return false }
+        let whole = hunks.flatMap(\.lines).filter { $0.kind != .removed }.map(\.text)
+        if seen.created, seen.added != whole.count { return false }
+        return seen.hunks.allSatisfy { hunk in
+            let lines = hunk.lines.filter { $0.kind != .removed }.map(\.text), start = max(hunk.newStart, 1) - 1
+            return lines.isEmpty || start + lines.count <= whole.count && lines == Array(whole[start ..< start + lines.count])
+        }
+    }
+
     /// Text as lines, without their ends. The break at the end of the last one does not make another. "\r\n" is one
     /// character in Swift, and not "\n": a file with Windows line ends, or with some, has its lines too.
     static func split(_ text: String) -> [Substring] {

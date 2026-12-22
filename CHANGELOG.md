@@ -40,6 +40,7 @@ Shellstar is a Mac app for coding agents on a model of your own. It starts Claud
 - **Nothing gets lost.** What you write is there after a quit, Resume opens the right conversation, and moving a chat asks before it stops a reply.
 - **A failure is said once,** in plain words, with the step that helps: "oMLX did not answer", and **Start oMLX**.
 - **Quicker.** Long code and long conversations keep up with the model.
+- **How fast the model writes,** while it writes, on every engine: Shellstar counts it where the engine doesn't say, and marks it with ≈.
 - **More engines work.** LM Studio loads a model with room enough for every harness, mlx-lm can be used, and Ollama's cloud models are never chosen for you.
 - **The benchmark** shows in a table where each model solves the tasks and where not, and says why a run failed. A slow model gets more time, and a **Hard** suite is there in preview.
 

@@ -306,7 +306,7 @@ enum SettingsCatalog {
         case .context: "Tokens the conversation takes, of the model's context window."
         case .speed: "Tokens generated a second, live while the model writes."
         case .prefill: "Prompt tokens read a second, live while the engine reads them."
-        case .modelMemory: "The memory the model takes in the engine."
+        case .modelMemory: "The memory the model takes, or its whole server on this Mac."
         case .cpu: "How busy this Mac's processors are."
         case .gpu: "How busy this Mac's graphics processor is."
         case .memory: "This Mac's memory in use, of all it has."

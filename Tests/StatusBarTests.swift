@@ -10,6 +10,7 @@ extension Tests {
         wordChecks()
         let root = temp.appendingPathComponent("statusbar", isDirectory: true)
         try await countChecks(root)
+        try await countedChecks(root)
         try await silenceChecks(root)
         try await memoryChecks(root)
         try await otherEngineChecks(root)
@@ -139,6 +140,49 @@ extension Tests {
 
         let typed = OpenChat.still(folder: root.path, model: medium, phase: .ended(0), engine: state.engine)
         check(!state.statusBar(under: typed), "Under a terminal that ended the bar goes, as ever")
+    }
+
+    /// While a reply comes, on an engine that never says how fast it writes, on one that does and on one that should.
+    @MainActor private static func countedChecks(_ root: URL) async throws {
+        let ollama = OllamaEngine(base: URL(string: "http://127.0.0.1:1")!, helper: "/nowhere", folder: URL(fileURLWithPath: "/nowhere"))
+        let server = EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:1", preset: .llama), key: "", helper: "/nowhere", live: EndpointLive())
+        for (words, engine, says) in [("Ollama", ollama as any Engine, nil as Pace?), ("llama-server", server, Pace(generation: 52)), ("a llama-server without its slots", server, nil)] {
+            let asked = Shared(0), pace = Shared<[String: Pace]?>(says == nil && engine.kind == .endpoint ? [:] : nil)
+            var services = inert
+            services.pace = { _ in asked.update { $0 += 1 }; return pace.get() }
+            let (state, chat, talk, _) = try windowed(root, "claude", services: services, catalog: oneModel, window: engine)
+            state.attended = true
+            state.onScreen = true
+            func speed() -> StatusItem? { state.status(of: chat).first { $0.kind == .speed } }
+            try await talk.send("Hi")
+            check(await until { talk.turnBegan != nil && talk.transcript.openTurn?.items.isEmpty == false } && state.followEvery == .seconds(1) && speed() == nil, "\(words): a turn begins, and the bar is looked at every second")
+            // Forty tokens a second for ten, in time of the check's own: the window looks once a second.
+            let began = Date(), meter = talk.meter, turn = talk.transcript.openTurn?.id
+            var shown: [String] = [], now = began
+            for index in 1 ... 400 {
+                now = began.addingTimeInterval(2 + Double(index) / 40)
+                meter.take(.textDelta(id: "m", index % 2 == 0 ? " so" : " far"), turn: turn, at: now)
+                guard index % 40 == 0 else { continue }
+                if let says, index == 40 { pace.set([medium: says]) }
+                await state.follow(at: now)
+                shown.append((speed()?.live == true ? "" : "not ") + "now " + (speed()?.text ?? "nothing"))
+            }
+            let wanted = says != nil ? Array(repeating: "now 52 tok/s", count: 10)
+                : (engine.kind == .ollama ? ["not now nothing"] : Array(repeating: "not now nothing", count: 4)) + Array(repeating: "now ≈ 40 tok/s", count: engine.kind == .ollama ? 9 : 6)
+            check(shown == wanted, "\(words): \(says != nil ? "the engine's own figure and never the app's" : "the app's count, and one that should say it is waited for"): \(shown)")
+            check(asked.get() == (engine.kind == .ollama ? 5 : 10), "\(words): an engine that never says is not asked every second: \(asked.get())")
+            pace.set(engine.kind == .ollama ? nil : [:])
+            meter.take(.usage(ChatUsage(input: 4000, output: 400)), turn: turn, at: now)
+            meter.take(.turnEnded(.endTurn, usage: nil), turn: nil, at: now)
+            await state.follow(at: now.addingTimeInterval(1))
+            check(speed()?.text == "40 tok/s" && speed()?.live == false && speed()?.help == "Tokens generated a second, as Shellstar measured with the newest reply",
+                  "\(words): the measured speed takes its place: \(speed()?.text ?? "-"), \(speed()?.help ?? "-")")
+            // The window away, or the bar without its speed: nobody counts for nothing.
+            state.onScreen = false
+            for index in 1 ... 200 { meter.take(.textDelta(id: "n", " so"), turn: "u", at: now.addingTimeInterval(Double(index) / 40)) }
+            await state.follow(at: now.addingTimeInterval(5))
+            check(meter.counted == nil, "\(words): while nobody sees the window nothing is worked out")
+        }
     }
 
     /// An engine that does not answer: said once and in the same words by the card, the row and the notification, and the

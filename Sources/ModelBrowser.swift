@@ -17,7 +17,7 @@ struct ModelBrowser: View {
     private func caption(_ model: Model) -> String {
         let place = state.loading(model) ? "Loading…" : state.unloading(model) ? "Unloading…"
             : !model.loaded && !state.catalog.fits(model) ? "Too large" : model.availability
-        return [place, model.note, state.speed(model)?.text ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [place, model.slowness, model.note, state.speed(model)?.text ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     var body: some View {
@@ -93,6 +93,10 @@ struct ModelBrowser: View {
                     Text("\(Catalog.share(state.catalog.used, of: ceiling)) in use")
                         .font(.callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                         .help("The memory \(state.engine.name)'s loaded models take, and the most it allows them")
+                } else if state.catalog.used > 0 {
+                    Text("\(Catalog.bytes(state.catalog.used)) in use")
+                        .font(.callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                        .help("The memory \(state.engine.name)'s loaded models take together")
                 }
                 Spacer()
                 Button("Cancel") { state.show(.projects) }.keyboardShortcut(.cancelAction)

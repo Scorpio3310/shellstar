@@ -106,6 +106,8 @@ struct CheckSheet: View {
     @Bindable var editor: CheckEditor
     /// The project's name.
     let project: String
+    /// How tall it may be: as the window it hangs in.
+    var room = CGFloat.infinity
     var remove: @MainActor () -> Void = {}
     var cancel: @MainActor () -> Void = {}
     var save: @MainActor (ProjectCheck) -> Void = { _ in }
@@ -113,6 +115,12 @@ struct CheckSheet: View {
     static let title = "Check After Each Turn", width: CGFloat = 540
 
     var body: some View {
+        SheetRoom(height: room) { content }
+            .frame(width: Self.width)
+            .task { await editor.look() }
+            .onDisappear { editor.close() }
+    }
+    private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
                 Text(Self.title).font(.title2.bold())
@@ -142,9 +150,6 @@ struct CheckSheet: View {
             }
             .padding(16)
         }
-        .frame(width: Self.width)
-        .task { await editor.look() }
-        .onDisappear { editor.close() }
     }
 
     private var command: some View {
@@ -240,7 +245,7 @@ struct CheckTried: View {
                 Label { Text(words).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: symbol).foregroundStyle(tint) }
                     .help(run.detail ?? "")
                 if run.failed || run.blocked != nil, !run.output.isEmpty {
-                    ChatOutputView(output: run.output, tail: true, command: run.check.command).frame(maxHeight: 160)
+                    ChatOutputView(output: run.output, tail: true, command: run.check.command, yields: true)
                 }
             }
         }

@@ -102,6 +102,10 @@ final class ProcessKin: Sendable {
             state.tell = tell
             guard queue >= 0 else { return }
             Self.ask(queue, app)
+            #if TESTING
+            var word = Event(ident: 0, filter: Int16(EVFILT_USER), flags: UInt16(EV_ADD | EV_CLEAR), fflags: 0, data: 0, udata: nil)
+            _ = kevent(queue, &word, 1, nil, 0, nil)
+            #endif
         }
         guard queue >= 0 else { return }
         let thread = Thread { [self] in listen(queue) }
@@ -111,10 +115,13 @@ final class ProcessKin: Sendable {
         thread.start()
     }
     #if TESTING
-    /// Follows nothing any more, so that the checks after it are not slowed down.
+    /// Follows nothing any more, so that the checks after it are not slowed down. The thread that listens closes its queue
+    /// itself: closed from here, the queue's number would be the next one's, and a thread that was not waiting just then would
+    /// go on with that, and take the forks that the next one is told of.
     func stop() {
         state.withLock { state in
-            if state.queue >= 0 { close(state.queue) }
+            var word = Event(ident: 0, filter: Int16(EVFILT_USER), flags: 0, fflags: 0x0100_0000, data: 0, udata: nil)
+            if state.queue >= 0 { _ = kevent(state.queue, &word, 1, nil, 0, nil) }
             state = State()
         }
     }
@@ -166,6 +173,9 @@ final class ProcessKin: Sendable {
             var wait = timespec(tv_sec: 2, tv_nsec: 0)
             let count = ContinuousClock.now < busy ? kevent(queue, nil, 0, &events, 256, &wait) : kevent(queue, nil, 0, &events, 256, nil)
             if count < 0 { if errno == EINTR { continue } else { return } }
+            #if TESTING
+            guard state.withLock({ $0.queue == queue }) else { close(queue); return }
+            #endif
             if count > 0 { busy = .now + Self.settled + .seconds(3) }
             state.withLock { state in
                 for event in events.prefix(Int(count)) {

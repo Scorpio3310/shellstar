@@ -397,6 +397,7 @@ extension Tests {
         try acpOpenCodePackage()
         try await acpOpenCodePrograms()
         try await acpQwenTool()
+        try await acpOpenCodeCut()
         try await acpOpenCodeShell()
         try await acpQwenRetries()
         try await acpProposedEdits()
@@ -1533,6 +1534,27 @@ extension Tests {
                 let last = await watch.wait { $0.acpCalls.last?.status == .failed }.acpCalls.last
                 check(last?.denied == true, "acp: a program the person refused reads Denied: \(last.map { "\($0.status) \($0.denied)" } ?? "-")")
             }
+            await engine.stop()
+        }
+    }
+
+    /// OpenCode 1's agent answers `end_turn` for a reply that stopped at its limit. Its records say so, and the chat then does.
+    static func acpOpenCodeCut() async throws {
+        for cut in [true, false] {
+            let asked = Mutex<[String]>([])
+            let engine = AcpEngine(harness: "opencode", cut: { session, folder in asked.withLock { $0.append(session + " " + folder) }; return cut }) { _, _ in
+                MadeProgram.acp(AcpScript.asking("opencode")) { program, method, said in
+                    guard method == "session/prompt" else { return false }
+                    program.reply(said, #"{"stopReason":"end_turn"}"#)
+                    return true
+                }.agent
+            }
+            let watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: "/Users/someone/project", model: "demo-model", permission: .ask))
+            try await engine.send(ChatUserMessage(text: "Go"))
+            let stop = await watch.wait { $0.turns.last?.stop != nil }.turns.last?.stop
+            check(stop == (cut ? .maxTokens : .endTurn) && asked.withLock { $0 } == ["ses_1 /Users/someone/project"],
+                  "acp: OpenCode's reply that was cut says so, and another ends as it did: \(String(describing: stop)) \(asked.withLock { $0 })")
             await engine.stop()
         }
     }

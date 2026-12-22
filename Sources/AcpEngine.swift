@@ -85,6 +85,9 @@ actor AcpEngine: ChatEngine {
     /// The chat has heard of the session: a change of what the engine can do is then said with another `.session`.
     private var introduced = false
     private var session: String?
+    /// Whether the newest reply of a conversation in a folder stopped at its limit, for an agent that says only that its
+    /// turn ended (`OpenCodeStore.cut`).
+    private let cut: @Sendable (String, String) -> Bool
     private var agent = Acp.Agent()
     private var offer = Acp.Offer()
     /// The session's mode, model and effort by the agent's ids for them.
@@ -177,10 +180,11 @@ actor AcpEngine: ChatEngine {
     /// by their other names, under which a recipe may register them, as oMLX's does for Copilot CLI: it is asked only
     /// where the agent runs a model that isn't the chat's by its name, or offers none by it.
     init(harness: String, messages: String? = nil, patience: Duration = .seconds(120), grace: Duration = .seconds(5), lull: Duration = .seconds(30),
-         aliases: @escaping @Sendable () async -> [String: String] = { [:] },
+         aliases: @escaping @Sendable () async -> [String: String] = { [:] }, cut: @escaping @Sendable (String, String) -> Bool = { _, _ in false },
          connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
         self.harness = harness
         names = aliases
+        self.cut = cut
         self.connect = connect
         self.patience = patience
         self.grace = grace
@@ -821,7 +825,9 @@ actor AcpEngine: ChatEngine {
         guard prompts.values.contains(turn) == false, self.turn == turn else { return }
         let stop: ChatTurn.Stop
         switch result {
-        case .success(let value): stop = Acp.stop(value["stopReason"]?.string)
+        case .success(let value):
+            let said = Acp.stop(value["stopReason"]?.string)
+            stop = said == .endTurn && session.map { cut($0, begun?.folder ?? "") } == true ? .maxTokens : said
         case .failure(let failure): stop = .error(failure.code == Acp.authRequired ? failure.said : failure.words)
         }
         close(stop)

@@ -355,13 +355,14 @@ struct Tests {
         services.history = { tool, _ in histories.get()[tool] ?? [] }
         /// SHELLSTAR_RENDER_ONLY=browser draws only the pictures of the browser pane, =chats draws only the pictures of chats in several harnesses, =header only those of the
         /// window's header, =sidebar only those of the sidebar with many chats, =stuck only those of chats that may be
-        /// going in circles, =chatview only those of the Chat view, =network only those of the chats' connections, and
-        /// =checksetup only Check Setup's, which is quicker. =context draws only those of the context's item in the status
+        /// going in circles, =chatview only those of the Chat view, =reading those of its conversation in every state,
+        /// =network only those of the chats' connections, and =checksetup only Check Setup's, which is quicker. =context draws only those of the context's item in the status
         /// bar and of its popover, =attachments only those of what goes with a message in the Chat view, =bench only the
         /// Harness Benchmark's, =instructions those of a project's instructions on its page and in their sheet, =projects
         /// those of the window with its projects, its sheets and Settings, and =welcome only those of a first start and of a
         /// project with no model.
         /// =projectcheck draws only those of a project's own check after a turn.
+        /// =gitwork draws only those of that group.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "browser" { try renderBrowser(Store(store.dir.appendingPathComponent("browser-pictures"))); return }
@@ -773,6 +774,10 @@ struct Tests {
                 try renderChatView(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "reading" {
+                try renderReading(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "attachments" {
                 try renderChatAttachments(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -816,6 +821,10 @@ struct Tests {
             }
             if only == "projectcheck" {
                 try renderProjectCheck(suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
+            if only == "gitwork" {
+                try renderGitWork(suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
             if only == "instructions" {
@@ -1012,6 +1021,10 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "fence" { try await fence(temp); return }
         // SHELLSTAR_TEST_ONLY=projectcheck runs the checks of a project's own check after a turn alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "projectcheck" { try await projectCheck(temp); return }
+        // SHELLSTAR_TEST_ONLY=gitwork runs the checks of committing, merging back and removing worktrees alone, and
+        // =gitsheets those of their sheets, their question and the draft of a message.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitwork" { try await gitWork(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitsheets" { try await gitSheets(temp); return }
         // SHELLSTAR_TEST_ONLY=chatcodex runs the checks of the Chat view's wire to Codex alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcodex" { try await chatCodex(); return }
         // SHELLSTAR_TEST_ONLY=acp runs the checks of the Chat view's ACP engine alone.
@@ -1863,6 +1876,8 @@ struct Tests {
         try harnessTables(temp)
         try await fence(temp)
         try await projectCheck(temp)
+        try await gitWork(temp)
+        try await gitSheets(temp)
     }
 
     // MARK: Which version a harness is, and its update
@@ -3865,6 +3880,21 @@ struct Tests {
         window.edit(project(c), remove: false)
         await window.settled()
         check(window.path == c && project(c).pinned, "With nothing pressed in between, pinning a row still selects it")
+
+        // The chats of a folder take as long to read as its transcripts are large.
+        let held = Shared(true)
+        let slow = PickerState(store: store, handoff: { _ in }, chats: { folder in
+            while held.get() { Thread.sleep(forTimeInterval: 0.005) }
+            return folder == a ? sample : []
+        }, fetch: { _, _ in catalog }, services: inert)
+        slow.catalog = catalog
+        slow.reload()
+        slow.select(project(a))
+        check(slow.readingChats && slow.chatOptions.isEmpty, "While a folder's chats are read, an empty list does not say that it has none")
+        held.set(false)
+        check(await until { !slow.readingChats } && slow.chatOptions.count == sample.count, "Then its chats are there")
+        slow.select(project(b))
+        check(await until { !slow.readingChats } && slow.chatOptions.isEmpty, "Of a folder without any it is said once they were looked for")
 
         // A model picked in place, then R before it is saved.
         window.select(project(a))

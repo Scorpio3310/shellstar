@@ -98,7 +98,13 @@ struct ChatBrowser: View {
                     proxy.scrollTo(state.highlightedChat)
                 }
                 .overlay {
-                    if state.chatOptions.isEmpty {
+                    if state.chatOptions.isEmpty, state.readingChats {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Reading the chats…").foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                    } else if state.chatOptions.isEmpty {
                         ContentUnavailableView {
                             Label(state.chatSearch.isEmpty ? "No Earlier Chats" : "No Matching Chats",
                                   systemImage: "bubble.left.and.bubble.right")

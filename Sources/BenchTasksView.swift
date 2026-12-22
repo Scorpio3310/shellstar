@@ -180,15 +180,17 @@ struct BenchTasksView: View {
                     Text(best.line).font(.title3.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                     if !best.note.isEmpty, !tight { quiet(best.note) }
                 }
-                if !tight { BenchFacts(result: result, installed: installed, brief: space.height < 620) }
+                let left = BenchAdvisor.leftOut(result), told = tight ? [] : left.filter(result.says)
+                if !tight { BenchFacts(result: result, installed: installed, brief: space.height < 620, anyway: told.isEmpty ? nil : anyway) }
                 ForEach(BenchAdvisor.dead(result)) { item in
                     Label(item.line ?? item.text, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(ChatInk.warning).fixedSize(horizontal: false, vertical: true)
                         .help(item.text)
                 }
-                ForEach(BenchAdvisor.leftOut(result)) { item in
+                ForEach(left.filter { item in !told.contains { $0.id == item.id } }) { item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Label(item.line ?? item.text, systemImage: "minus.circle").font(.callout).foregroundStyle(ChatInk.warning).fixedSize(horizontal: false, vertical: true)
-                        if let anyway { Button("Run It Anyway", action: anyway).controlSize(.small).help("Runs its tasks all the same, into this result") }
+                        // One button runs all that was left out: it stands at the first place that says so.
+                        if let anyway, told.isEmpty { BenchAnyway(run: anyway) }
                     }
                 }
             }
@@ -387,7 +389,7 @@ struct BenchTasksView: View {
                 let tile = table.tile(task, column)
                 // With the pane beside it there is room for the reason in a few words, and the pane has the sentence.
                 let why = tile.runs.count == 1 && !layout.beside ? BenchWhy.line(tile.runs[0]) ?? "" : BenchWhy.reasons(tile.runs)
-                Text(tile.left ?? (tile.state == .solved ? Self.brief(BenchStats.median(tile.runs.map(\.wall))) : why.prefix(1).uppercased() + why.dropFirst()))
+                Text(table.gone(column) ? "" : tile.left ?? (tile.state == .solved ? Self.brief(BenchStats.median(tile.runs.map(\.wall))) : why.prefix(1).uppercased() + why.dropFirst()))
                     .font(.callout).foregroundStyle(ChatInk.secondary).lineLimit(2).padding(.leading, 6).accessibilityHidden(true)
             }
         }
@@ -539,6 +541,11 @@ private struct BenchLiveSteps: View {
     }
 }
 
+struct BenchAnyway: View {
+    let run: () -> Void
+    var body: some View { Button("Run It Anyway", action: run).controlSize(.small).help("Runs its tasks all the same, into this result") }
+}
+
 /// The facts of a result in a line or two: its tasks, repeats, day and Mac, whether it ran by the standard rules, and what
 /// went wrong with it.
 struct BenchFacts: View {
@@ -546,6 +553,8 @@ struct BenchFacts: View {
     var installed: [String: String] = [:]
     /// Without the sentence on what Preview means, which the facts name: in a low window the table needs the room.
     var brief = false
+    /// Runs what was left out, where the result's problem is that nothing else ran.
+    var anyway: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -558,7 +567,10 @@ struct BenchFacts: View {
                     .foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let problem = result.problem, result.state != .finished {
-                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(ChatInk.warning).fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(ChatInk.warning).fixedSize(horizontal: false, vertical: true)
+                    if let anyway { BenchAnyway(run: anyway) }
+                }
             }
         }
         .font(.callout)

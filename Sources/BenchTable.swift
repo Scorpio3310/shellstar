@@ -140,6 +140,8 @@ struct BenchTable {
         groups = arranged(order, all: result.suite.tasks, words: words, by: by)
     }
 
+    /// Whether nothing of a column ran, as its harnesses were left out: what stands over the table says why.
+    func gone(_ column: Column) -> Bool { out.contains(column.id) }
     func tile(_ task: String, _ column: Column) -> BenchTile {
         BenchTile(runs: runs[task + "|" + column.id] ?? [], left: left[task] ?? (out.contains(column.id) ? "left out after its warm-up" : nil))
     }

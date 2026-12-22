@@ -310,6 +310,7 @@ final class PickerState {
                 self?.measureContext(chat)
             }
             self?.lookAtGit([chat])
+            self?.folderWorkedIn(chat)
             guard let self, chat.folder == self.path else { return }
             self.loadChats()
             self.inspect()
@@ -1316,6 +1317,22 @@ final class PickerState {
             found?.changes = count
             self.keep(found, for: target)
         }
+    }
+    /// The app itself has changed files or a repository: Commit, Merge Back, Undo, Redo, or a file taken back in Review. No
+    /// count from before is true any more. The folder of the chat that shows and the chosen project's are read again at once,
+    /// the others as they are shown.
+    func filesMoved() {
+        places.forget()
+        for folder in repositories.keys where repositories[folder]?.changes != nil { repositories[folder]?.changes = nil }
+        places.again()
+        inspect()
+        if let chat = terminals.shown { lookAtGit([chat]) }
+    }
+    /// A turn has ended, of any chat, and may have changed its folder. The chat that shows reads its own again by itself
+    /// (`placeKey`), but not when it was another one's turn.
+    private func folderWorkedIn(_ chat: OpenChat) {
+        guard let shown = terminals.shown, shown !== chat else { return }
+        if shown.folder == chat.folder { places.again() } else { places.forget(chat.folder) }
     }
     private func keep(_ found: Repository?, for target: String) {
         repositories[target] = found

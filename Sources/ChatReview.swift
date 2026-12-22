@@ -313,6 +313,7 @@ extension ChatSessionController {
             let path = ChatRevert.relative(path, folder: folder)
             if !untold.contains(path) { untold.append(path) }
         }
+        undo.moved()
     }
 }
 

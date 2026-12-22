@@ -28,9 +28,13 @@ extension PickerState {
                 return editor
             }
         }
+        // Said once a commit or a merge is done, in the terminal too.
+        git.note = { [weak self, weak conversation] in
+            conversation?.note($0)
+            self?.filesMoved()
+        }
         git.reveal = { NSWorkspace.shared.activateFileViewerSelecting($0) }
         if let conversation {
-            git.note = { [weak conversation] in conversation?.note($0) }
             let folder = chat.folder
             git.commanded = { [weak conversation] in
                 guard let conversation else { return [] }

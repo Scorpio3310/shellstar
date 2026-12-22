@@ -202,14 +202,14 @@ extension Tests {
         let command = quick(), asked = command.before()
         check(asked != nil && command.before() == nil, "A message on its way is one")
         // The next message, sent while the picture for the first is taken, does not overtake it.
-        var order: [String] = []
-        async let second: Void = { @MainActor in await command.wait(nil); order.append("second") }()
+        let order = UndoOrder()
+        let second = Task { @MainActor in await command.wait(nil); order.went.append("second") }
         await command.wait(asked)
         for _ in 0 ..< 20 { await Task.yield() }
-        order.append("first")
+        order.went.append("first")
         command.sent(asked)
-        await second
-        check(order == ["first", "second"], "A message waits for the one before it to go: \(order)")
+        await second.value
+        check(order.went == ["first", "second"], "A message waits for the one before it to go: \(order.went)")
         let next = command.before()
         check(next != nil && next !== asked, "One that has gone and began no turn is over, and the next has a picture of its own")
         command.sent(next)
@@ -271,3 +271,6 @@ extension Tests {
 private extension UndoTurn {
     func with(_ turn: String) -> UndoTurn { var copy = self; copy.turn = turn; return copy }
 }
+
+/// What went, in its order.
+@MainActor private final class UndoOrder { var went: [String] = [] }

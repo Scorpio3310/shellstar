@@ -3495,7 +3495,7 @@ final class PickerState {
     /// conversation.
     func resumesElsewhere(_ chat: OpenChat) -> Bool {
         guard !chat.dormant, goesOn(chat), resumes(chat) || newestIsOwn(chat) else { return false }
-        return chat.running ? chat.trouble != nil || chat.stuck != nil : chat.stop != nil
+        return chat.running ? chat.trouble != nil || chat.stuck != nil : chat.stop != nil || chat.halted
     }
     /// Resume with Another Model: the model sheet, and with the model chosen there the chat's conversation goes on
     /// in its place, as Resume does. A program that still runs in it ends then, not before.

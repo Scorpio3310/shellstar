@@ -631,7 +631,34 @@ extension Tests {
                                             "sh", socket[0], "/var/run/mDNSResponder"], environment: ["PATH": "/usr/bin:/bin"], patience: .seconds(30))
         check(probe?.output.contains("own") == true && probe?.output.contains("other") == false && probe?.output.contains("not permitted") == true,
               "The chat reaches that socket, and no other program's, nor the internet: \(probe?.output ?? "none")")
-        guard case .fenced(let left) = state() else { return check(false, "The gateway runs") }
+        // One whose queue is full is there all the same: macOS refuses a connection to it as to a socket that nobody has.
+        let crowded = home.path + "/full.sock", waiting = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        var spot = sockaddr_un()
+        spot.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        spot.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &spot.sun_path) { $0.copyBytes(from: Array(crowded.utf8)) }
+        func with(_ call: (UnsafePointer<sockaddr>, socklen_t) -> Int32) -> Int32 {
+            withUnsafePointer(to: &spot) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { call($0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+        }
+        check(with { Darwin.bind(waiting, $0, $1) } == 0 && Darwin.listen(waiting, 1) == 0, "A socket with a short queue")
+        var queued: [Int32] = [], refused = false
+        while !refused, queued.count < 64 {
+            let one = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            refused = with { Darwin.connect(one, $0, $1) } != 0 && errno == ECONNREFUSED
+            queued.append(one)
+        }
+        let taker = Thread {
+            usleep(70_000)
+            for _ in 0 ..< 4 { let taken = accept(waiting, nil, nil); if taken >= 0 { close(taken) } }
+        }
+        taker.start()
+        let answers = await Task.detached { NetworkGateway.listener(crowded) }.value
+        check(refused && answers == getpid(), "A gateway whose queue is full for a moment is not taken for none: \(refused), \(answers ?? -1)")
+        for one in queued { close(one) }
+        close(waiting)
+        check(NetworkGateway.listener(crowded) == nil, "and a socket that its program left is")
+
+        guard await until(.seconds(15), { if case .fenced = state() { true } else { false } }), case .fenced(let left) = state() else { return check(false, "The gateway runs: \(state())") }
         let went = await NetworkGateway.retire(left)
         check(went && state() == .none, "One that a chat left behind is ended for a chat that is to have the internet")
         try? fm.removeItem(atPath: socket[0])

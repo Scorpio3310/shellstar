@@ -158,24 +158,45 @@ enum NetworkGateway {
         "\(Harness.named(tool).name) runs the commands of all its chats in one gateway, so this may be another chat’s."
     }
     /// The process that listens at a socket's path: 0 for one that is not known, nil when nobody does.
+    ///
+    /// macOS says "refused" of a socket whose queue is full too, as of one that nobody has: a busy gateway is there all the
+    /// same. So nobody is there only when it says so three times.
     static func listener(_ path: String) -> pid_t? {
+        for attempt in 0 ..< 3 {
+            if attempt > 0 { usleep(60_000) }
+            switch ask(path) {
+            case .listens(let pid): return pid
+            case .nobody: return nil
+            case .refused: continue
+            }
+        }
+        return nil
+    }
+    private enum Listener { case listens(pid_t), nobody, refused }
+    private static func ask(_ path: String) -> Listener {
         var address = sockaddr_un()
         let bytes = Array(path.utf8)
-        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return nil }
+        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return .nobody }
         address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
         address.sun_family = sa_family_t(AF_UNIX)
         withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
         let made = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard made >= 0 else { return 0 }
+        guard made >= 0 else { return .listens(0) }
         defer { Darwin.close(made) }
         let reached = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(made, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
         // Nobody listens at a socket that is not there or that a program left as it ended. Any other answer is of one that is.
-        guard reached == 0 else { return errno == ENOENT || errno == ECONNREFUSED || errno == ENOTSOCK || errno == ENOTDIR ? nil : 0 }
+        if reached != 0 {
+            switch errno {
+            case ECONNREFUSED: return .refused
+            case ENOENT, ENOTSOCK, ENOTDIR: return .nobody
+            default: return .listens(0)
+            }
+        }
         var pid: pid_t = 0, size = socklen_t(MemoryLayout<pid_t>.size)
         // SOL_LOCAL and LOCAL_PEERPID, which Swift does not import.
-        return getsockopt(made, 0, 2, &pid, &size) == 0 && pid > 0 ? pid : 0
+        return .listens(getsockopt(made, 0, 2, &pid, &size) == 0 && pid > 0 ? pid : 0)
     }
 
     // MARK: OpenClaw

@@ -433,9 +433,12 @@ final class ChatNetwork: Sendable, Equatable {
                 + "Connection: close\r\n\r\n"
             return Array(head.utf8) + body
         }
-        private func refuse(_ client: Int32, _ status: Int, _ text: String) {
+        /// `unheard`: nothing was read of the client yet. On a busy Mac a program may ask a while after it has connected, and one
+        /// whose connection has closed by then never learns why: curl says that it could not connect.
+        private func refuse(_ client: Int32, _ status: Int, _ text: String, unheard: Bool = false) {
             _ = Wire.send(client, Core.answer(status, text), within: 5)
             shutdown(client, SHUT_WR)
+            if unheard, Wire.receive(client, patience: 3) == nil { return }
             Wire.drain(client, most: 1 << 20, patience: 0.5)
         }
 
@@ -500,12 +503,12 @@ final class ChatNetwork: Sendable, Equatable {
             let started = Date()
             keepAlive(client)
             guard let (chat, leader) = state.withLock({ state in state.chat.flatMap { chat in state.leader.map { (chat, $0) } } }) else {
-                return refuse(client, 403, "This proxy serves one \(appName) chat, which has not started.")
+                return refuse(client, 403, "This proxy serves one \(appName) chat, which has not started.", unheard: true)
             }
             guard let peer = Core.peerPort(client),
                   let origin = NetChain.client(port: peer, proxyPort: port, leader: leader, mark: "HTTPS_PROXY=http://127.0.0.1:\(port)",
                                                tool: setup.tool) else {
-                return refuse(client, 403, "This proxy serves one \(appName) chat, and this program is not part of it.")
+                return refuse(client, 403, "This proxy serves one \(appName) chat, and this program is not part of it.", unheard: true)
             }
             var buffer: [UInt8] = []
             guard case .found(let end) = Wire.head(client, &buffer, limit: 64 << 10, patience: 60) else { return }

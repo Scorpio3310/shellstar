@@ -66,6 +66,22 @@ extension Tests {
         BenchSandbox.Helpers.checks([:]).map(\.name)
             .filter { $0 != "connect to an SMB folder" || FileManager.default.fileExists(atPath: "/dev/nsmb0") }.map { "could " + $0 }
     }
+    /// A launch of a blocked chat, as the app makes it.
+    enum ChatLaunchPorts {
+        @MainActor static func launch(_ root: URL, tool: String) throws -> (values: [String: String], profile: String) {
+            var setup = ChatSetup()
+            setup.script = { "/usr/bin/true" }
+            setup.shell = ChatShell(path: "/bin/sh", flags: [])
+            setup.release = "1.0.0"
+            setup.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin", "TERM": "dumb", "TMPDIR": root.path + "/"]
+            setup.browser = { nil }
+            setup.hooks = { nil }
+            setup.network = { nil }
+            let launch = try ChatLaunch.make(mode: .new, path: root.path, model: "m", tool: tool, switches: NetSwitches(blocked: true), fence: .off, setup: setup)
+            let values = Dictionary(launch.environment.compactMap { line in line.firstIndex(of: "=").map { (String(line[..<$0]), String(line[line.index(after: $0)...])) } }) { $1 }
+            return (values, values[NetworkBlock.profileVariable] ?? "")
+        }
+    }
     /// The person's services on this Mac that would run a command for a blocked chat, outside its sandbox.
     static func blockServices(_ root: URL) async throws {
         let home = root.appendingPathComponent("services"), server = try StubServer(), other = try StubServer()
@@ -97,6 +113,20 @@ extension Tests {
         check(claude.written == ["Library/new.txt"], "Nothing is left for launchd to start at the next sign-in: \(claude.written)")
         let profile = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(blocked: true), sockets: [], home: home.path, temporary: home.path)[NetworkBlock.profileVariable] ?? ""
         check(profile.contains(#"(deny network-outbound (remote tcp "*:22"))"#) && profile.contains(#"(deny network-outbound (remote tcp "*:2375"))"#), "Nor is SSH to this Mac, or Docker's port")
+        // Another chat's harness that listens for commands: from the pool, or as last looked. The chat's own server, and a dev
+        // server that a chat's command started, are reached.
+        let mine = HarnessPort.take() ?? 0, theirs = HarnessPort.take() ?? 0
+        HarnessPort.others.withLock { $0 = [other.port] }
+        defer { HarnessPort.others.withLock { $0 = [] } }
+        let shut = LocalServices.shut(tool: "opencode", home: home.path, own: mine), beside = LocalServices.shut(tool: "claude", home: home.path)
+        check(mine != theirs && HarnessPort.pool.contains(mine) && !shut.contains(mine) && shut.contains(theirs) && shut.contains(other.port) && !shut.contains(4096) && beside.contains(mine) && beside.contains(4096),
+              "Every held chat has the ports of the app's harnesses shut, but for its own")
+        let now = try await seen("claude")
+        check(now.ports.isEmpty, "The server of another chat's harness is not reached: \(now.ports)")
+        let made = try ChatLaunchPorts.launch(root, tool: "opencode"), given = Int(made.values[HarnessPort.variable] ?? "") ?? 0
+        check(HarnessPort.pool.contains(given) && made.profile.contains("(remote tcp \"*:\(theirs)\")") && !made.profile.contains("(remote tcp \"*:\(given)\")"),
+              "OpenCode is told its port, and only that one of them is open to it: \(given)")
+
         let held = try NetworkBlock.program(in: root.path, home: home.path, temporary: home.path)
         check(held.command.prefix(2) == [NetworkBlock.sandbox, "-p"] && held.command.last?.contains("*:22") == true && held.environment["TMPDIR"]?.hasSuffix("/shellstar-block/") == true
               && held.environment["JUPYTER_RUNTIME_DIR"]?.hasSuffix("/shellstar-block/jupyter") == true, "A project's check runs under the same, with a temporary folder of its own")

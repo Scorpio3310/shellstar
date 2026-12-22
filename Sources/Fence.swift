@@ -513,7 +513,6 @@ enum Fence {
             lines.append("(allow network-outbound (remote ip \"localhost:*\"))")
             lines.append("(allow network-bind (local ip \"localhost:*\"))")
             lines.append("(allow network-inbound (local ip \"localhost:*\"))")
-            lines += LocalServices.ports(tool: plan.harness, home: home)
             lines.append("(allow network-bind (local unix-socket \(try sub(cache))))")
             say("allow network-outbound", ["(remote unix-socket \(try sub(cache)))"] + sockets)
         } else {
@@ -521,6 +520,8 @@ enum Fence {
             say("allow network-outbound", ["(remote unix-socket (path-literal \"/private/var/run/mDNSResponder\"))"]
                 + (try [proj, cache].map { "(remote unix-socket \(try sub($0)))" }) + sockets)
         }
+        // The services and the other harnesses on this Mac that would run its commands outside.
+        lines += LocalServices.rules(plan.shut)
         lines.append("(deny mach-lookup \(no))")
         let offline = plan.offline || mine.offline
         say("allow mach-lookup", (services + (offline ? [] : [certificates]) + mine.mach).map { "(global-name \"\($0)\")" })
@@ -554,6 +555,8 @@ enum Fence {
         var harness: String
         var sockets: [String] = []
         var offline = false
+        /// The ports on this Mac it does not reach (`LocalServices.shut`).
+        var shut: [Int]? = nil
 
         static let variable = "SHELLSTAR_FENCE"
         /// A nonce is part of a file's name.
@@ -592,7 +595,8 @@ enum Fence {
         }
         let cache = cacheFolder(for: ask.project, harness: ask.harness, root: root), git = gitFencing(for: ask.project, home: home, account: account)
         let made = try start(FencePlan(project: ask.project, extra: ask.also, cache: cache.path, short: (short ?? (root == nil ? shortRoot : nil))?.path, tag: tag(ask.chat), harness: ask.harness, common: git.common,
-                                       worktree: git.worktree, sockets: ask.sockets, offline: ask.offline || environment[NetworkBlock.profileVariable] != nil, home: home, account: account,
+                                       worktree: git.worktree, sockets: ask.sockets, shut: ask.shut ?? LocalServices.shut(tool: ask.harness, home: home, environment: environment),
+                                       offline: ask.offline || environment[NetworkBlock.profileVariable] != nil, home: home, account: account,
                                        path: (environment["PATH"] ?? "").split(separator: ":").map(String.init)))
         let outside = (root ?? cacheRoot).appendingPathComponent("outside")
         try fm.createDirectory(at: outside, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -1116,6 +1120,8 @@ struct FencePlan: Equatable, Sendable {
     var worktree: String? = nil
     /// The app's own sockets the chat may talk to: the hooks' and the browser's.
     var sockets: [String] = []
+    /// The ports on this Mac it does not reach, whether the internet is open or not (`LocalServices.shut`).
+    var shut: [Int] = []
     /// Block Internet on too: one profile holds both, as sandboxes don't nest.
     var offline = false
     var home: String = Fence.home

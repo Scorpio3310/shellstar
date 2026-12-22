@@ -333,6 +333,10 @@ extension PickerState {
     /// listed already. A gateway that a chat with Block Internet left behind is ended for one that is to have the internet.
     func startProblem(_ tool: String, _ switches: NetSwitches, _ engine: any Engine, _ names: [String] = [], for chat: OpenChat? = nil) async -> String? {
         if switches.blocked, let problem = await blockProblem(engine, names) { return problem }
+        // What a held chat has shut from its start: the ports that the other chats' harnesses listen at now.
+        let others = terminals.chats.filter { $0 !== chat && !$0.over }.compactMap { chat in chat.process.map { ($0, chat.tool) } }
+        let ports = others.isEmpty ? [] : await HarnessPort.listening(others)
+        HarnessPort.others.withLock { $0 = ports }
         guard NetworkGateway.harnesses.contains(tool) else { return nil }
         let state = await services.gateway(tool)
         if case .fenced(let left) = state, !switches.blocked {

@@ -101,10 +101,10 @@ enum NetworkBlock {
     }
 
     /// What a chat's environment gets for Block Internet and Quiet: the profile for the launcher script, and the
-    /// harness's own switches. `sockets` are the app's sockets the chat may talk to, `folder` its project, and `temporary`
-    /// the account's temporary folder.
+    /// harness's own switches. `sockets` are the app's sockets the chat may talk to, `folder` its project, `temporary` the
+    /// account's temporary folder, and `port` the one its harness's own server gets (`HarnessPort`).
     static func environment(tool: String, switches: NetSwitches, sockets: [String], folder: String? = nil, home: String = homeURL.path,
-                            temporary: String? = nil) throws -> [String: String] {
+                            temporary: String? = nil, port: Int? = nil) throws -> [String: String] {
         var result: [String: String] = [:]
         if switches.quiet {
             result.merge(NetworkQuiet.values[tool] ?? [:]) { $1 }
@@ -116,7 +116,8 @@ enum NetworkBlock {
             let project = folder.flatMap { Fence.holdsHome($0, home: home) || Fence.holdsKeys($0, home: home) ? nil : $0 }
             let gateway = tool == HermesBrowser.tool ? NetworkGateway.sockets(hermes: HermesBrowser.current, environment: env.merging(["TMPDIR": temporary]) { $1 }) : []
             result[profileVariable] = try profile(sockets: sockets, gateway: gateway, realms: [realm?.folder, temporary, project].compactMap { $0 },
-                                                  services: LocalServices.lines(tool: tool, home: home))
+                                                  services: LocalServices.lines(tool: tool, home: home)
+                                                      + LocalServices.rules(LocalServices.shut(tool: tool, home: home, own: port)))
             result[setsVariable] = (["TMPDIR=" + temporary + "/", LocalServices.runtime(in: temporary)] + (realm.map { [$0.variable + "=" + $0.folder] } ?? [])).joined(separator: "\n")
         }
         return result

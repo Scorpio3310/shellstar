@@ -113,7 +113,8 @@ enum Recipe {
 
     /// Claude Code's settings for a chat in the window on an engine with a key: the app's hooks' settings with
     /// `apiKeyHelper`, which asks the app for the key through its helper. In the app's folder.
-    static let claudeFile = "claude-endpoint-settings.json", claudeKeptFile = "claude-kept-endpoint-settings.json"
+    static let claudeFile = claudeName(kept: false, blocked: false)
+    static func claudeName(kept: Bool, blocked: Bool) -> String { HookWiring.claudeName(kept: kept, blocked: blocked, "-endpoint-settings.json") }
     /// What Claude Code's `apiKeyHelper` runs: the app's helper, by the variable that names it in a chat with hooks.
     static let keyCommand = HookWiring.command + " key"
 
@@ -325,11 +326,13 @@ enum Recipe {
         if let folder, asks(target, environment: environment) {
             func hooks(_ name: String) -> String { "--settings=" + folder.appendingPathComponent("hooks").appendingPathComponent(name).path }
             let last = words.lastIndex { $0 == "--settings" || $0.hasPrefix("--settings=") }
-            // A chat that is kept to its folder has settings of its own, with the key in a file of its own too.
-            let kept = last.map { words[$0] == hooks(HookWiring.claudeKeptFile) } ?? false
-            if last == nil || kept || words[last!] == hooks(HookWiring.claudeFile) {
-                guard let data = HookWiring.claude(key: keyCommand, kept: kept) else { throw CocoaError(.fileWriteUnknown) }
-                let file = folder.appendingPathComponent(kept ? claudeKeptFile : claudeFile)
+            // A chat that is kept to its folder has settings of its own, with the key in a file of its own too. So has a blocked one.
+            let kinds = [(false, false), (true, false), (false, true), (true, true)]
+            let mine = last.flatMap { last in kinds.first { words[last] == hooks(HookWiring.claudeName(kept: $0.0, blocked: $0.1)) } }
+            if last == nil || mine != nil {
+                let (kept, blocked) = mine ?? (false, false)
+                guard let data = HookWiring.claude(key: keyCommand, kept: kept, blocked: blocked) else { throw CocoaError(.fileWriteUnknown) }
+                let file = folder.appendingPathComponent(claudeName(kept: kept, blocked: blocked))
                 try write(data, to: file)
                 if let last { words[last] = "--settings=" + file.path } else { words.insert("--settings=" + file.path, at: 0) }
                 asking = true

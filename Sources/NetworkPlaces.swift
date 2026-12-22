@@ -103,7 +103,7 @@ struct NetPlace: Identifiable, Equatable {
         case .model: "Your prompts and the replies"
         case .command(let words): words
         case .tool(let name): name == "WebFetch" ? part == .stopped ? "WebFetch wanted to read a page" : "WebFetch read a page" : "The tool \(name)"
-        case .mcp(let name): name + (flow.detail == NetToolServer.project ? ", a tool from this project’s settings" : ", a tool you added")
+        case .mcp(let name): name + (flow.detail == NetToolServer.project ? ", a tool from this project’s settings" : flow.detail.flatMap(NetToolServer.plugin).map { ", from your plugin \($0)" } ?? ", a tool you added")
         case .harness(let what?): said(what, harness)
         // Its own program, or one that it started: which one is all that is known.
         case .harness(nil), .unknown: flow.chain.count > 1 ? "\(harness)’s program \(flow.process)" : "\(harness) itself"
@@ -113,6 +113,7 @@ struct NetPlace: Identifiable, Equatable {
         switch what {
         case "telemetry": "\(harness)’s usage statistics"
         case "update": "\(harness) looks for updates"
+        case "sign-in": "\(harness) renews its sign-in"
         case "model list": "\(harness)’s list of models"
         case "plugins", "plugin marketplace": "\(harness)’s plugins"
         default: "\(harness): \(what)"
@@ -158,7 +159,8 @@ extension [NetPlace] {
     }
 }
 
-/// What the person chose for single sites of a chat: let through while the internet is blocked, or blocked while it is open.
+/// What the person chose for single sites of a chat: let through while the internet is blocked, by the site's own name and for
+/// whom, or blocked.
 struct NetChoices: Equatable {
     var passes: Set<NetAllowance> = []
     var shut: Set<String> = []
@@ -166,14 +168,15 @@ struct NetChoices: Equatable {
     enum Rule: Equatable { case allowed(NetAllowance), blocked(String) }
     /// The choice that a row is under. A blocked site takes the names under it with it.
     func of(_ place: NetPlace) -> Rule? {
-        if let pass = place.latest.lazy.compactMap(\.allowance).first(where: passes.contains) { return .allowed(pass) }
+        if let asked = place.latest.lazy.compactMap(\.allowance).first(where: { asked in passes.contains { $0.host == asked.site && $0.commands == asked.commands } }) { return .allowed(asked) }
         guard !shut.isEmpty, let host = place.latest.first?.host, let name = NetAllowance.name(host) else { return nil }
         return shut.filter { name == $0 || name.hasSuffix("." + $0) }.max { $0.count < $1.count }.map(Rule.blocked)
     }
     /// The site is let through, but not for whoever asked in this row.
     func other(_ place: NetPlace) -> NetAllowance? {
-        guard let asked = place.latest.lazy.compactMap(\.allowance).first, !passes.contains(asked) else { return nil }
-        return passes.first { $0.host == asked.host }
+        guard let asked = place.latest.lazy.compactMap(\.allowance).first else { return nil }
+        let same = passes.filter { $0.host == asked.site }
+        return same.contains { $0.commands == asked.commands } ? nil : same.first
     }
 }
 

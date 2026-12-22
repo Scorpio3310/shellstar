@@ -17,8 +17,9 @@ extension NetworkWords {
         return [now, from].compactMap { $0 }.joined(separator: " · ")
     }
     /// Whose word a site is: the project's only once it is stored as that.
-    static func from(_ project: String?, _ keeping: NetworkBook.Keeping) -> String {
-        guard let project else { return "this chat" }
+    /// `passes`: it is let through, which is kept nowhere but in the Keychain.
+    static func from(_ project: String?, _ keeping: NetworkBook.Keeping, passes: Bool = false) -> String {
+        guard let project else { return passes && keeping == .unkept ? "this chat, only until \(appName) quits" : "this chat" }
         return switch keeping {
         case .kept: project
         case .waiting: "this chat, storing it for \(project)…"
@@ -147,7 +148,7 @@ struct YourSites: View {
     private func above(_ stand: SiteStand) -> String? { off.filter { stand.name.hasSuffix("." + $0) }.max { $0.count < $1.count } }
     private func row(_ stand: SiteStand) -> some View {
         let above = above(stand), on = stand.reached(blocked: blocked, above: above), choices = choices(stand)
-        let line = NetworkWords.site(stand, above: above, blocked: blocked, from: stand.here || !whose && stand.keeping == .kept ? nil : NetworkWords.from(stand.always ? project : nil, stand.keeping), harness: harness)
+        let line = NetworkWords.site(stand, above: above, blocked: blocked, from: stand.here || !whose && stand.keeping == .kept ? nil : NetworkWords.from(stand.always ? project : nil, stand.keeping, passes: stand.allowed), harness: harness)
         // A name of this Mac that the person blocked needs no more than to be unblocked: nothing of it goes out.
         let asks = blocked && !LocalNames.here(stand.name)
         // Switched on it would stay blocked with the site above it, or can't be let through at all.

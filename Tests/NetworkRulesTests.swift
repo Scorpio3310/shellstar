@@ -14,6 +14,8 @@ extension Tests {
         try await networkRulesOpen(root)
         try await networkRulesLAN(root)
         try await networkRulesHeld()
+        try await networkRulesPorts(root)
+        try await networkRulesPortsKept(root)
         try await networkRulesSandbox(root)
     }
 
@@ -80,12 +82,12 @@ extension Tests {
     }
 
     /// A TLS hello as a program sends it, with other fields around the name.
-    nonisolated static func hello(_ names: [String], record: Int = 16_000, lists: Bool = false) -> [UInt8] {
+    nonisolated static func hello(_ names: [String], record: Int = 16_000, lists: Bool = false, hidden: Bool = false) -> [UInt8] {
         func sized(_ bytes: [UInt8], _ size: Int) -> [UInt8] { (0 ..< size).reversed().map { UInt8(truncatingIfNeeded: bytes.count >> (8 * $0)) } + bytes }
         func field(_ kind: Int, _ body: [UInt8]) -> [UInt8] { [UInt8(kind >> 8), UInt8(kind & 255)] + sized(body, 2) }
         let said = names.map { [UInt8(0)] + sized(Array($0.utf8), 2) }
         let sites = lists ? field(0, sized(said.flatMap { $0 }, 2)) : said.flatMap { field(0, sized($0, 2)) }
-        let fields = field(10, [0, 2, 0, 29]) + sites + field(43, [2, 3, 4]) + field(51, [UInt8](repeating: 7, count: 1_200))
+        let fields = field(10, [0, 2, 0, 29]) + sites + field(43, [2, 3, 4]) + field(51, [UInt8](repeating: 7, count: 1_200)) + (hidden ? field(0xFE0D, [UInt8](repeating: 5, count: 180)) : [])
         let body = [3, 3] + [UInt8](repeating: 9, count: 32) + sized([UInt8](repeating: 1, count: 32), 1) + sized([0x13, 1, 0x13, 2], 2) + sized([0], 1) + sized(fields, 2)
         let message = [1] + sized(body, 3)
         return stride(from: 0, to: message.count, by: record).flatMap { [0x16, 3, 1] + sized(Array(message[$0 ..< min($0 + record, message.count)]), 2) }
@@ -97,6 +99,7 @@ extension Tests {
               "The site is read from the TLS hello")
         check((0 ..< whole.count).allSatisfy { NetHello.read(Array(whole[..<$0])) == .more } && NetHello.read(hello(["shop.example"], record: 3)) == .tls("shop.example"),
               "also when it comes in pieces, and in many records")
+        check(NetHello.read(hello(["shop.example"], hidden: true)) == .hidden("shop.example"), "A second one hidden in it is seen, and not what it says")
         check([hello(["a.example", "b.example"]), hello(["a.example", "b.example"], lists: true), hello(["ａ.example"]), hello(["a.example\0.b"]), [0x16, 3, 1, 0, 0],
                [0x16, 3, 1, 0, 1, 2, 0x16, 3, 1, 0, 4, 0, 0, 1, 0], Array(whole[..<100]) + [0x15] + whole, [0x16, 9, 9, 9, 9, 9]].allSatisfy { NetHello.read($0) == .broken },
               "One that names two sites, or can't be read, is none")
@@ -214,6 +217,85 @@ extension Tests {
         setup.allowed = { _, pass in log.allowed.withLock { $0.contains(pass) } }
         setup.rules = { _ in log.rules.withLock { $0 } }
         return try ChatNetwork(setup)
+    }
+
+    /// What a chat's sandbox shuts of this Mac its proxy does not open for it: SSH, Docker's port, another chat's harness, a name
+    /// server. By whatever name or number this Mac is asked for, in a tunnel or without.
+    private static func networkRulesPorts(_ root: URL) async throws {
+        let server = try NetServer(size: 300), reports = NetReports(), log = RulesLog(), chat = UUID(), program = try tunnelProgram(root)
+        defer { server.stop() }
+        let turns = Mutex(0)
+        let network = try rulesNetwork(reports, log, port: server.port, addresses: { name in
+            switch name {
+            case "here.example": ["127.0.0.1"]
+            case "six.example": ["::1"]
+            // First on the internet, and at the next question here.
+            case "turns.example": turns.withLock { $0 += 1; return $0 } == 1 ? ["93.184.215.14"] : ["127.0.0.1"]
+            case "127.1", "0", "2130706433", "0x7f.1", "017700000001": ["127.0.0.1"]
+            default: ["93.184.215.14"]
+            }
+        })
+        defer { network.end() }
+        func ask(_ words: String) async throws -> (said: String, flow: NetFlow?) {
+            log.reset()
+            let last = reports.latest.last?.id ?? 0
+            let (_, said) = try await netChat(words, environment: network.harnessEnvironment()) { network.begin(chat: chat, leader: $0) }
+            return (said, await reports.ended { $0.id > last })
+        }
+        let own = NetSockets.ownAddresses().sorted().first { NetAddress.near($0) && !$0.contains(":") }
+        let ways = ["127.0.0.1", "localhost", "app.localhost", "[::1]", "0.0.0.0", "127.9.9.9", "[::ffff:127.0.0.1]", "[::]", "127.1", "0", "2130706433", "0x7f.1", "017700000001"] + [own].compactMap { $0 }
+        for (state, blocked, rules, names) in [("Block Internet", true, NetRules(), []), ("Block Internet and Local Network", true, NetRules(lan: true), []),
+                                               ("a site blocked", false, NetRules(sites: ["video.example"]), ["here.example", "six.example", "turns.example"]),
+                                               ("the local network off", false, NetRules(lan: false), ["here.example", "six.example"])] as [(String, Bool, NetRules, [String])] {
+            reports.blocked.withLock { $0 = blocked ? [chat] : [] }
+            log.rules.withLock { $0 = rules }
+            var through: [String] = []
+            for way in ways + names {
+                for port in way == "127.0.0.1" ? [22, 53, 2375, 4096] : [22] {
+                    turns.withLock { $0 = 0 }
+                    let (said, _) = try await ask("/usr/bin/perl \(program) '\(way):\(port)' \(hex(Array("GET / HTTP/1.0\r\n\r\n".utf8)))")
+                    // One that said an address on the internet is connected to that one, and not asked again.
+                    if way == "turns.example" ? log.reached != ["93.184.215.14:22"] || log.lookedUp.count != 1 : !said.hasSuffix("none/403") || !log.reached.isEmpty { through.append("\(way):\(port) \(said.suffix(12)) \(log.reached)") }
+                }
+            }
+            check(through.isEmpty, "With \(state) the proxy opens no port of this Mac that the sandbox has shut, however it is asked: \(through)")
+        }
+        reports.blocked.withLock { $0 = [chat] }
+        log.rules.withLock { $0 = NetRules() }
+        let (plain, flow) = try await ask("/usr/bin/curl -s -m 20 --noproxy '' http://127.0.0.1:2375/version")
+        check(plain.contains("Docker") && log.reached.isEmpty && flow?.service == .docker && flow?.outcome == .blocked, "Nor without a tunnel, and the program and the page say why: \(plain)")
+        let (dev, _) = try await ask("/usr/bin/curl -s -m 20 -o /dev/null -w '%{http_code}' --noproxy '' http://127.0.0.1:3000/")
+        check(dev == "200" && log.reached == ["127.0.0.1:3000"], "A dev server on this Mac is reached as before: \(dev), \(log.reached)")
+        // Nothing holds the chat: nothing is shut.
+        reports.blocked.withLock { $0 = [] }
+        let (free, _) = try await ask("/usr/bin/curl -s -m 20 -o /dev/null -w '%{http_code}' --noproxy '' http://127.0.0.1:2375/version")
+        check(free == "200" && log.reached == ["127.0.0.1:2375"], "In an open chat this Mac is open: \(free)")
+    }
+    /// The same of a chat that is kept to its folder, with the internet open: its fence has the services shut, and not the name servers.
+    private static func networkRulesPortsKept(_ root: URL) async throws {
+        let server = try NetServer(size: 300), reports = NetReports(), log = RulesLog(), chat = UUID(), program = try tunnelProgram(root), port = server.port
+        defer { server.stop() }
+        var setup = netSetup(reports)
+        setup.kept = true
+        setup.resolve = { ["here.example": ["127.0.0.1"], "127.1": ["127.0.0.1"], "0": ["0.0.0.0"]][$0] ?? ["93.184.215.14"] }
+        setup.connect = { address, asked in log.connected.withLock { $0.append("\(address):\(asked)") }; return Wire.connect("127.0.0.1", port, patience: 5) }
+        let mine = 47_340, home = root.path
+        setup.shut = { LocalServices.shut(tool: "opencode", home: home, own: [mine], closed: $0) }
+        let network = try ChatNetwork(setup)
+        defer { network.end() }
+        func ask(_ target: String) async throws -> String {
+            log.reset()
+            let (_, said) = try await netChat("/usr/bin/perl \(program) '\(target)' \(hex(Array("GET / HTTP/1.0\r\n\r\n".utf8)))", environment: network.harnessEnvironment()) { network.begin(chat: chat, leader: $0) }
+            return said.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        for target in ["127.0.0.1:22", "here.example:22", "127.1:2375", "0:22", "[::ffff:127.0.0.1]:22", "localhost:4096"] {
+            let said = try await ask(target)
+            check(said.hasSuffix("none/403") && log.reached.isEmpty, "Kept to its folder, a chat gets no shut port by way of its proxy: \(target) (\(said), \(log.reached))")
+        }
+        for (target, reached) in [("shop.example:22", "93.184.215.14:22"), ("127.0.0.1:53", "127.0.0.1:53"), ("127.0.0.1:\(mine)", "127.0.0.1:\(mine)")] {
+            let said = try await ask(target)
+            check(said.hasSuffix("/200") && log.reached == [reached], "and git over SSH elsewhere, a name server and its own harness's port are open: \(target) (\(said), \(log.reached))")
+        }
     }
 
     /// Some sites blocked, the rest open.

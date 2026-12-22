@@ -110,10 +110,10 @@ enum NetworkBlock {
 
     /// What a chat's environment gets for Block Internet and Quiet: the profile for the launcher script, and the
     /// harness's own switches. `sockets` are the app's sockets the chat may talk to, `folder` its project, `temporary` the
-    /// account's temporary folder, `port` the one its harness's own server gets (`HarnessPort`),
+    /// account's temporary folder, `own` the ports of its harness's own server (`HarnessPort`) and of its engine,
     /// and `tag` the word by which macOS's log tells its refusals from another chat's.
     static func environment(tool: String, switches: NetSwitches, sockets: [String], folder: String? = nil, home: String = homeURL.path,
-                            temporary: String? = nil, port: Int? = nil, tag: String? = nil) throws -> [String: String] {
+                            temporary: String? = nil, own: Set<Int> = [], tag: String? = nil) throws -> [String: String] {
         var result: [String: String] = [:]
         if switches.quiet {
             result.merge(NetworkQuiet.values[tool] ?? [:]) { $1 }
@@ -126,7 +126,7 @@ enum NetworkBlock {
             let gateway = tool == HermesBrowser.tool ? NetworkGateway.sockets(hermes: HermesBrowser.current, environment: env.merging(["TMPDIR": temporary]) { $1 }) : []
             result[profileVariable] = try profile(sockets: sockets, gateway: gateway, realms: [realm?.folder, temporary, project].compactMap { $0 },
                                                   shut: LocalServices.lines(tool: tool, home: home, tag: tag)
-                                                      + LocalServices.rules(LocalServices.shut(tool: tool, home: home, own: port), tag: tag))
+                                                      + LocalServices.rules(LocalServices.shut(tool: tool, home: home, own: own, closed: true), tag: tag))
             result[setsVariable] = (["TMPDIR=" + temporary + "/", LocalServices.runtime(in: temporary)] + (realm.map { [$0.variable + "=" + $0.folder] } ?? [])).joined(separator: "\n")
         }
         return result
@@ -279,8 +279,6 @@ extension NetworkHub {
         if switches.quiet { quiet.insert(chat) } else { quiet.remove(chat) }
         if switches.enclosed { enclosed.insert(chat) } else { enclosed.remove(chat) }
         if rules[chat] ?? NetRules() != switches.rules { rules[chat] = switches.rules.isEmpty ? nil : switches.rules }
-        // A site let through is so while the rest is blocked. Blocked again, the chat begins with none.
-        if !switches.blocked { allowed[chat] = nil }
         // Whatever started the chat's programs, it took what waited (`next`).
         if waiting[chat] != nil { said.insert(chat) }
         waiting[chat] = nil

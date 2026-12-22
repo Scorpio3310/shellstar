@@ -53,7 +53,7 @@ struct NetFlow: Sendable, Equatable, Identifiable, Codable {
     /// from others here: only what was asked for is looked at.
     var near: Bool {
         guard online, !modelElsewhere, let asked = (host ?? NetworkHistory.hostOnly(address)).lowercased() as String? else { return false }
-        return asked.hasSuffix(".local") || NetFlow.near(asked)
+        return asked.hasSuffix(".local") || NetFlow.near(asked) || LocalNames.known(asked) && NetFlow.near(NetworkHistory.hostOnly(address))
     }
     /// Whether an address by its number is of a network like the one at home or at work, or of one cable or radio.
     static func near(_ address: String) -> Bool {
@@ -78,7 +78,7 @@ struct NetFlow: Sendable, Equatable, Identifiable, Codable {
     /// its own name. Not a name that only starts like one: `127.example.com` is somewhere else.
     static func local(_ host: String) -> Bool {
         let name = NetEngine.bare(NetworkHistory.hostOnly(host))
-        return ChatNetwork.here(name) || !name.isEmpty && name == NetSockets.ownName
+        return ChatNetwork.here(name) || !name.isEmpty && (name == NetSockets.ownName || LocalNames.here(name))
     }
 }
 
@@ -136,6 +136,7 @@ enum NetCause: Sendable, Equatable, Hashable, Codable {
         case "update": "Looks for updates"
         case "model list": "Its list of models"
         case "plugins", "plugin marketplace": "Its plugins"
+        case "sign-in": "Renews its sign-in"
         default: what.prefix(1).uppercased() + what.dropFirst()
         }
     }
@@ -251,17 +252,19 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     /// The switches that wait for a running chat's reply to end (see `NetworkWait`). Its programs run on as `blocked` and
     /// `quiet` say, which is what every view shows of it.
     var waiting: [UUID: NetworkWait] = [:]
-    /// The sites that the person lets a chat with Block Internet reach (see `NetAllowance`). Only `allow` adds one. They go
-    /// with the chat, and with Block Internet.
-    var allowed: [UUID: Set<NetAllowance>] = [:] {
-        didSet { if allowed != oldValue { allowances?(allowed) } }
+    /// The sites that the person lets a chat with Block Internet reach, and for whom (see `NetAllowance`). They are in its list,
+    /// and rest while Block Internet is off.
+    var allowed: [UUID: Set<NetAllowance>] {
+        listed.compactMapValues { list in list.passes.isEmpty ? nil : list.passes.reduce(into: []) { $0.formUnion($1.value.passes($1.key)) } }
     }
     /// Each chat's blocked sites, and the local network (see `NetRules`). `block`, `unblock` and `setLAN` change them.
     var rules: [UUID: NetRules] = [:] {
         didSet { if rules != oldValue { gates?(rules); walls?(rules) } }
     }
     /// What a chat's list has beside its rules: the sites that are on, and which it has from its project (see `list`).
-    var listed: [UUID: ChatSites] = [:]
+    var listed: [UUID: ChatSites] = [:] {
+        didSet { if listed != oldValue { allowances?(listed.mapValues(\.passes)) } }
+    }
     /// The chats whose programs started in the sandbox of Block Internet, for that or for their rules.
     var enclosed: Set<UUID> = []
     /// Told of the rules at once, for the chats' proxies and browsers. Set by the watch and the window.
@@ -274,9 +277,11 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     /// What new chats of the chat's project start with, but for its sites. Set by the window.
     @ObservationIgnored var usual: (@MainActor (UUID) -> NetSwitches?)?
     /// Told of them at once, for the chats' proxies: what is taken back ends there. Set by the watch.
-    @ObservationIgnored var allowances: (@MainActor ([UUID: Set<NetAllowance>]) -> Void)?
+    @ObservationIgnored var allowances: (@MainActor ([UUID: [String: SitePass]]) -> Void)?
     /// Whether a site is one that no chat may be let through to: where a cloud model runs. Set by the window.
     @ObservationIgnored var refuses: (@MainActor (String) -> Bool)?
+    /// Why a chat can have no site let through at all, in a sentence. Set by the window, which knows its harness.
+    @ObservationIgnored var allowsNone: (@MainActor (UUID) -> String?)?
     /// Why the app cannot watch, when it cannot. Nil while it can.
     var problem: String?
     /// What may be watched and kept, and how new chats start.
@@ -386,7 +391,6 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         unkept[chat] = nil
         quiet.remove(chat)
         waiting[chat] = nil
-        allowed[chat] = nil
         rules[chat] = nil
         listed[chat] = nil
         enclosed.remove(chat)

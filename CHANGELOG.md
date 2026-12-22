@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1
+
+- **Block Internet closes more.** A chat with it no longer reaches a name server on this Mac, such as the one Laravel Valet and Herd install, nor your own proxy here, and its Network page lists it when a program tries. What it shuts on this Mac, such as SSH and Docker, is now shut in every way a chat can ask for it, and so it is for a chat that is kept to its folder.
+- **Allow single sites with Block Internet on.** Click **Allow…** at a site the chat was kept from, or use **Add Site…**: for this chat, or always in its project. It counts at once. The app tries the site first and tells you when its provider would let other sites through with it.
+- **Your own local names just work.** With Block Internet on, a chat reaches `shop.test` and the like: the names in your `/etc/hosts`, and those of Laravel Valet, Herd or your own `dnsmasq`.
+- **The Network page says more:** that Claude Code renews its sign-in, and which plugin an MCP server comes from.
+
 ## 1.0.0
 
 Shellstar is a Mac app for coding agents on a model of your own. It starts Claude Code, Codex, OpenCode and eight more harnesses on oMLX, Ollama or your own server, and keeps every project and every chat in one native window. No API key, no bill per token, and your code is not sent to a cloud model. This is its first stable version.

@@ -248,7 +248,7 @@ struct NetworkPage: View {
         let idle = NetworkWords.idle(runs: runs, wanted: wanted, place: place)
         return VStack(alignment: .leading, spacing: 0) {
             control("Block Internet",
-                    hub.untold[id].flatMap { runs.blocked && wanted.blocked ? NetworkWords.untold(state.networks.reading, new: $0.new) : nil } ?? NetworkWords.block(on: runs.blocked, wait: wanted.blocked == runs.blocked ? nil : wait, place: place, allowed: allowed, lan: hub.lan(id) == true, harness: chat.tool),
+                    hub.untold[id].flatMap { runs.blocked && wanted.blocked ? state.networks.replaced ? NetworkBook.replacedWords : NetworkWords.untold(state.networks.reading, new: $0.new) : nil } ?? NetworkWords.block(on: runs.blocked, wait: wanted.blocked == runs.blocked ? nil : wait, place: place, allowed: allowed, lan: hub.lan(id) == true, harness: chat.tool),
                     help: NetworkWords.blockHelp, on: wanted.blocked, waits: wanted.blocked != runs.blocked, now: wanted.blocked ? "Block Now" : "Now") {
                 hub.change(id, blocked: $0, quiet: wanted.quiet)
             }
@@ -428,12 +428,12 @@ struct NetworkPage: View {
 
     private func row(_ place: NetPlace, hub: NetworkHub, rules: NetChoices, stands: [SiteStand]) -> some View {
         let rule = rules.of(place), project = state.projectName(of: chat)
-        let step: NetPlaceRow.Step? = if case .allowed(let pass) = rule { .takeBack(pass.host) }
+        let step: NetPlaceRow.Step? = if case .allowed(let pass) = rule { .takeBack(pass.site) }
             else if let offer = place.latest.lazy.compactMap(hub.offer).first { .allow(offer) }
             else if case .blocked(let site) = rule { .unblock(site) }
             else { place.latest.lazy.compactMap(hub.canBlock).first.map { .block($0, asks: state.startsAgain(chat, on: hub)) } }
         // What is said of the site already, which could be the project's word as well.
-        let said: String? = switch rule { case .allowed(let pass): pass.host; case .blocked(let site): site; case nil: nil }
+        let said: String? = switch rule { case .allowed(let pass): pass.site; case .blocked(let site): site; case nil: nil }
         let stand = said.flatMap { said in stands.first { $0.name == said } }
         var notes: [String] = []
         if step == nil, place.part == .stopped, place.latest.first?.service == nil, let why = place.latest.lazy.compactMap(hub.unoffered).first { notes.append(why) }

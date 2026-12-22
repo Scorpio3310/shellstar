@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import Synchronization
 
 // Allow for This Chat: one site through Block Internet, by its exact name, decided by the chat's proxy alone. The names and
@@ -7,6 +8,9 @@ extension Tests {
     static func networkAllow(_ base: URL) async throws {
         networkAllowNames()
         networkAllowHub()
+        networkAllowWriter()
+        await networkAllowTry()
+        try await networkAllowRecord(base)
         try await networkAllowProxy()
         try await networkAllowTakenBack()
         try await networkAllowWatch(base)
@@ -27,39 +31,177 @@ extension Tests {
     }
 
     private static func networkAllowHub() {
-        let hub = NetworkHub(), chat = UUID(), lets = NetworkHub.lets
-        NetworkHub.lets = true
-        defer { NetworkHub.lets = lets }
+        let hub = NetworkHub(), chat = UUID()
         let npm = NetAllowance(host: "registry.npmjs.org", commands: true)!, figma = NetAllowance(host: "mcp.figma.com", commands: false)!
-        func stopped(_ cause: NetCause, _ allowance: NetAllowance?) -> NetFlow {
-            NetFlow(id: 1, chat: chat, started: .now, host: allowance?.host, address: "a:443", port: 443, seenBy: .proxy, chain: ["claude"], cause: cause, outcome: .blocked, allowance: allowance)
+        func stopped(_ cause: NetCause, _ allowance: NetAllowance?, host: String? = nil, port: Int = 443) -> NetFlow {
+            NetFlow(id: 1, chat: chat, started: .now, host: host ?? allowance?.host, address: "a:\(port)", port: port, seenBy: .proxy, chain: ["claude"], cause: cause, outcome: .blocked, allowance: allowance)
         }
         hub.set(chat, NetSwitches())
-        hub.allow(chat, npm)
-        check(hub.allowed.isEmpty && hub.offer(stopped(.command("npm install"), npm)) == nil, "A chat that is not blocked has nothing to let through")
+        check(hub.offer(stopped(.command("npm install"), npm)) == nil && hub.unoffered(stopped(.command("npm install"), nil, host: "1.2.3.4")) == nil, "In a chat that is not blocked nothing is offered")
         hub.set(chat, NetSwitches(blocked: true))
-        check(hub.offer(stopped(.command("npm install"), npm)) == npm && hub.offer(stopped(.mcp("figma"), figma)) == figma && hub.offer(stopped(.tool("WebFetch"), figma)) == figma,
-              "It is offered for a command, a web tool and an MCP server")
-        check(hub.offer(stopped(.unknown, figma)) == nil && hub.offer(stopped(.harness("telemetry"), figma)) == nil && hub.offer(stopped(.command("curl"), nil)) == nil,
-              "and not for what the harness does by itself, nor where the proxy can't tell")
+        for cause in [NetCause.command("npm install"), .tool("WebFetch"), .mcp("figma"), .unknown, .harness("sign-in"), .harness(nil)] {
+            check(hub.offer(stopped(cause, figma)) == figma && hub.unoffered(stopped(cause, figma)) == nil, "A site is offered for whoever asked: \(cause)")
+        }
+        let why: [(NetFlow, String)] = [(stopped(.harness("telemetry"), nil, host: "api.example.com"), NetworkWords.statistics), (stopped(.command("curl"), nil, host: "93.184.215.14"), NetworkWords.onlyNamed),
+                                        (stopped(.command("curl"), nil, host: "example.com", port: 80), NetworkWords.onlySecure), (stopped(.command("ssh"), nil, host: "github.com", port: 22), NetworkWords.onlySecure),
+                                        (stopped(.command("curl"), nil, host: "127.1"), NetworkWords.onlySecure), (stopped(.command("curl"), nil, host: "example.com"), NetworkWords.ownProxy)]
+        for (flow, words) in why { check(hub.offer(flow) == nil && hub.unoffered(flow) == words, "Where it can't be, the row says why: \(flow.host ?? "") → \(hub.unoffered(flow) ?? "nothing")") }
         hub.refuses = { $0 == "ollama.com" }
         let cloud = NetAllowance(host: "ollama.com", commands: true)!
-        hub.allow(chat, cloud)
-        check(hub.allowed.isEmpty && hub.offer(stopped(.command("curl"), cloud)) == nil, "Never where a cloud model runs")
+        hub.allow(chat, [cloud])
+        check(hub.allowed.isEmpty && hub.offer(stopped(.command("curl"), cloud)) == nil && hub.unoffered(stopped(.command("curl"), cloud)) != nil, "Never where a cloud model runs")
+        hub.allowsNone = { _ in "None here." }
+        check(hub.unoffered(stopped(.command("curl"), nil, host: "example.com")) == "None here.", "nor where the window says that none can be")
+        hub.allowsNone = nil
+
         var told: [Int] = []
         hub.allowances = { told.append($0[chat]?.count ?? 0) }
-        hub.allow(chat, npm)
-        hub.allow(chat, figma)
-        hub.disallow(chat, npm)
-        check(told == [1, 2, 1] && hub.allowedHosts(chat) == ["mcp.figma.com"], "The proxies hear of each change at once: \(told)")
-        hub.set(chat, NetSwitches(blocked: true, quiet: true))
-        check(hub.allowedHosts(chat) == ["mcp.figma.com"], "It stays while the chat starts again blocked")
+        hub.said = []
+        hub.allow(chat, [npm])
+        check(hub.said.contains(chat) && hub.offer(stopped(.command("npm install"), npm)) == nil && hub.unoffered(stopped(.command("npm install"), npm)) == nil, "Let through, it is the person's word, to be kept, and no row offers it again")
+        let harness = NetAllowance(host: "registry.npmjs.org", commands: false)!
+        check(hub.offer(stopped(.unknown, harness)) == harness && !hub.lets(chat, harness), "For the commands is not for the harness, which is offered for itself")
+        hub.allow(chat, [figma], shares: true)
+        hub.allow(chat, [harness])
+        check(hub.list(chat).passes == ["registry.npmjs.org": SitePass(commands: true, harness: true), "mcp.figma.com": SitePass(harness: true, shares: true)] && hub.list(chat).on == ["registry.npmjs.org", "mcp.figma.com"], "Both words are one site in the list: \(hub.list(chat))")
+        hub.takeBack(chat, "registry.npmjs.org")
+        check(told == [1, 2, 2, 1] && hub.allowedHosts(chat) == ["mcp.figma.com"] && hub.list(chat).on == ["mcp.figma.com"], "The proxies hear of each change at once: \(told)")
+
+        // One word for a site: allowed is on, blocked is off, and what is off lets nothing through.
+        hub.block(chat, site: "mcp.figma.com")
+        check(hub.allowed[chat] == nil && hub.rules[chat]?.sites == ["mcp.figma.com"], "Blocked, it is no longer let through")
+        hub.allow(chat, [figma])
+        check(hub.lets(chat, figma) && hub.rules[chat]?.sites.isEmpty != false, "Let through, it is no longer blocked")
+        hub.block(chat, site: "figma.com")
+        check(hub.offer(stopped(.mcp("figma"), figma)) == nil && hub.unoffered(stopped(.mcp("figma"), nil, host: "api.figma.com")) == "You blocked figma.com, with everything under it.", "A blocked name above it wins, and the row says which")
+        let itself = NetAllowance(host: "www.figma.com", commands: false)!
+        check(hub.offer(stopped(.mcp("figma"), itself)) == itself, "The blocked site itself is offered: the person may turn their word round")
+        let other = NetAllowance(host: "api.figma.com", commands: true)!
+        hub.allow(chat, [other])
+        check(!hub.lets(chat, other), "and nothing under it can be let through")
+        hub.takeBack(chat, "figma.com")
+
+        // With and without "www." is one site; a name under it, one like it, and an ending that many share are not.
+        hub.allow(chat, NetAllowance.both("www.example.org"))
+        let asks = { (host: String) in hub.lets(chat, NetAllowance(host: host, commands: true)!) }
+        check(asks("example.org") && asks("www.example.org") && !asks("api.example.org") && !asks("www.www.example.org") && !asks("example.org.evil.example") && !asks("wwwexample.org"), "A site is itself, with \"www.\" and without")
+        hub.allow(chat, NetAllowance.both("github.io").union(NetAllowance.both("co.uk")))
+        check(hub.list(chat).passes["github.io"] == nil && hub.list(chat).passes["co.uk"] == nil && NetAllowance.both("127.0.0.1").isEmpty && NetAllowance.both("printer.local").isEmpty, "An ending that many people's sites are under can't be let through, nor what is no site")
+
+        // It rests while Block Internet is off, and holds again.
         hub.set(chat, NetSwitches())
+        check(hub.lets(chat, figma) && hub.offer(stopped(.mcp("figma"), figma)) == nil, "With Block Internet off it rests")
         hub.set(chat, NetSwitches(blocked: true))
-        check(hub.allowed.isEmpty, "Block Internet switched off and on again begins with none")
-        hub.allow(chat, npm)
+        check(hub.lets(chat, figma), "and counts again with it")
+        hub.unruled = { _ in true }
+        hub.allow(chat, [npm])
+        check(hub.lets(chat, npm) && hub.rules[chat]?.sites.isEmpty != false, "A chat whose single sites can't be blocked, as Codex's, can have one let through")
         hub.forget(chat)
         check(hub.allowed.isEmpty && told.last == 0, "A closed chat leaves none")
+    }
+
+    /// The record: what is let through is in the Keychain alone, and nothing that a file says opens a site.
+    private static func networkAllowRecord(_ root: URL) async throws {
+        let base = root.appendingPathComponent("allow-book"), store = Store(base), place = store.file(NetworkBook.file), shop = "/projects/coffee-store"
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        let vault = NetworkVaultStandIn(), book = NetworkBook(store, vault: vault), pass = SitePass(commands: true)
+        await book.ready()
+        book.save(shop) { $0.allow("example.org", pass); $0.set("youtube.com", on: false); $0.allow("github.io", pass) }
+        book.hold([("claude", "one", HeldChat(folder: shop, network: ProjectNetwork(blocked: true, sites: [OwnSite(name: "example.com", on: true, pass: pass)])))])
+        await book.settled()
+        let mine = ProjectNetwork(sites: [OwnSite(name: "example.org", on: true, pass: pass), OwnSite(name: "youtube.com")])
+        check(book.of(shop) == (mine, false) && book.keeping("example.org", in: shop) == .kept, "A project's allowed site is kept with the others: \(book.of(shop))")
+        let filed = try String(contentsOf: place, encoding: .utf8)
+        check(filed.contains("example.org") && !filed.contains("pass") && !filed.contains("commands"), "The file has the site, and not that it is let through")
+        let again = NetworkBook(store, vault: vault)
+        await again.ready()
+        check(again.of(shop) == (mine, false) && again.word("claude", "one") == .said(ProjectNetwork(blocked: true, sites: [OwnSite(name: "example.com", on: true, pass: pass)])), "After the next start it is there again, for the project and for the conversation")
+
+        // Another program writes itself a way out.
+        let forged = ProjectNetwork(blocked: true, sites: [OwnSite(name: "evil.example", on: true, pass: SitePass(commands: true, harness: true)), OwnSite(name: "youtube.com", on: true, pass: pass)])
+        let planted = "/projects/planted"
+        try JSONEncoder().encode([shop: forged, planted: forged]).write(to: place)
+        for (what, word) in [("the Keychain at hand", vault.now.word), ("an empty Keychain", .empty), ("one that can't be read", .refused), ("one that another program wrote", .replaced)] as [(String, NetworkVaultWord)] {
+            try JSONEncoder().encode([shop: forged, planted: forged]).write(to: place)
+            let reading = NetworkBook(store, vault: NetworkVaultStandIn(word))
+            await reading.ready()
+            check(reading.of(shop).network.passes["evil.example"] == nil && reading.of(planted).network.passes.isEmpty && reading.doubted(planted)?.passes.isEmpty != false && (word != vault.now.word || reading.of(shop) == (mine, false)),
+                  "A forged file lets nothing through, with \(what): \(reading.of(shop).network.passes), \(reading.of(planted).network.passes)")
+            reading.settle(planted, trust: true)
+            await reading.settled()
+            check(reading.of(planted).network.passes.isEmpty, "also when the person takes the list as it stands")
+        }
+        let foreign = NetworkVaultStandIn(.replaced), locked = NetworkBook(store, vault: foreign)
+        await locked.ready()
+        var trouble: [String] = []
+        locked.trouble = { trouble.append($0) }
+        locked.save(shop) { $0.allow("example.org", pass) }
+        await locked.settled()
+        check(locked.reading == .refused && locked.replaced && foreign.now.writes == 0 && trouble == [NetworkBook.replacedWords] && locked.keeping("example.org", in: shop) == .unkept && locked.word("claude", "one") == .unknown,
+              "Another program's item is not written over, and the person is told what to do: \(trouble)")
+        var filedChat = OwnSwitches(blocked: true, on: ["evil.example"])
+        filedChat.given = ["evil.example"]
+        check(PickerState.held(filedChat, .nothing).listed?.passes.isEmpty == true, "Nor does the record of a conversation")
+        let odd = ProjectNetwork(sites: [OwnSite(name: "a.example", on: false, pass: pass), OwnSite(name: "b.example", on: true, pass: SitePass()), OwnSite(name: "a.example", on: true, pass: pass)]).sound
+        check(odd.list == [OwnSite(name: "a.example"), OwnSite(name: "b.example", on: true)], "What is off lets nothing through, whatever stands beside it: \(odd.list)")
+    }
+
+    /// Whose word an item of the Keychain is. The item itself is only asked in a virtual machine (`keychainLive`).
+    private static func networkAllowWriter() {
+        let of = { (list: [String]?, team: String?) in KeychainWriter.of(list, team: team, code: "aa11") }
+        check(of(["teamid:TEAM"], "TEAM") == .app && of(["apple:", "teamid:TEAM"], "TEAM") == .app && of(["cdhash:aa11"], nil) == .app, "The app's own item is the app's, also after the person let another program read it")
+        check(of(["apple-tool:"], "TEAM") == .other && of(["teamid:EVIL"], "TEAM") == .other && of(["cdhash:bb22"], "TEAM") == .other && of(["cdhash:aa11"], "TEAM") == .other && of(["apple-tool:"], nil) == .other && of(["teamid:TEAM"], nil) == .other,
+              "One that another program wrote is not")
+        check(of(nil, "TEAM") == .unknown && of([], "TEAM") == .unknown && of(["cdhash:bb22"], nil) == .unknown, "and of a copy that no team signed only macOS can ask the person")
+        check(KeychainWriter.bytes("3c3f") == Data("<?".utf8) && KeychainWriter.bytes("3") == nil && KeychainWriter.bytes("zz") == nil, "macOS's own note is read")
+        let pass = SitePass(commands: true), whole = ProjectNetwork(blocked: true, sites: [OwnSite(name: "example.org", on: true, pass: pass), OwnSite(name: "youtube.com")])
+        let bare = (try? JSONEncoder().encode(["/p": whole, "chat\u{0}claude\u{0}one\u{0}/p": whole])).flatMap(NetworkBook.withoutPasses).flatMap { try? JSONDecoder().decode([String: ProjectNetwork].self, from: $0) }
+        check(bare?.count == 2 && bare?.values.allSatisfy { $0 == whole.filed && $0.passes.isEmpty && $0.blocked == true } == true, "What nobody can vouch for closes, and lets nothing through: \(bare ?? [:])")
+    }
+    /// `SHELLSTAR_TEST_ONLY=keychain-live`, in a virtual machine alone: a program in a blocked chat's sandbox puts a record of its own in the
+    /// app's place. With an item of another name, and no dialog.
+    static func keychainLive(_ root: URL) async throws {
+        guard ProcessInfo.processInfo.environment["SHELLSTAR_LIVE_KEYCHAIN"] == "1" else { print("Only in a virtual machine, with SHELLSTAR_LIVE_KEYCHAIN=1."); return }
+        let quiet: any KeychainQuiet = KeychainQuietly()
+        quiet.noDialogs()
+        let vault = NetworkKeychain(service: "shellstar-check.network"), mine = Data(#"{"/p":{"blocked":true}}"#.utf8)
+        func security(_ words: [String], sandboxed: Bool) async throws -> Int32 {
+            let profile = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(blocked: true), sockets: [], home: homeURL.path, temporary: root.path)[NetworkBlock.profileVariable] ?? ""
+            return sandboxed ? try await netRun(NetworkBlock.sandbox, ["-p", profile, "/usr/bin/security"] + words).0 : try await netRun("/usr/bin/security", words).0
+        }
+        let drop = ["delete-generic-password", "-s", vault.service, "-a", "projects"]
+        _ = try await security(drop, sandboxed: false)
+        check(vault.read() == .empty && vault.write(mine) && vault.read() == .holds(mine), "What the app writes it reads")
+        let gone = try await security(drop, sandboxed: true), put = try await security(["add-generic-password", "-A", "-s", vault.service, "-a", "projects", "-w", #"{"/p":{"blocked":false}}"#], sandboxed: true)
+        check(gone == 0 && put == 0 && vault.read() == .replaced, "A blocked chat's program can put its own in its place (\(gone), \(put)), and that is not read: \(vault.read() == .replaced)")
+        _ = try await security(drop, sandboxed: false)
+        check(vault.read() == .empty, "Nothing is left of the check")
+    }
+
+    private static func networkAllowTry() async {
+        let asked = Mutex<[String]>([])
+        func look(_ host: String, _ found: [String], _ statuses: @escaping @Sendable (String, String) -> Int?) async -> NetTry {
+            asked.withLock { $0 = [] }
+            return await NetworkTry.look(host, resolve: { _ in found }, ask: { address, site, host in
+                asked.withLock { $0.append(address + " " + site + " " + host) }
+                return statuses(address, host)
+            })
+        }
+        let far = ["93.184.215.14", "104.16.24.34"]
+        let fine = await look("example.org", far) { _, host in host == "example.org" ? 200 : 403 }
+        check(fine == .fine && asked.withLock { $0 }.allSatisfy { $0.hasPrefix("93.184.215.14 example.org ") } && asked.withLock { $0 }.count == NetworkTry.others.count + 2, "A provider that refuses another's name holds a chat to the site")
+        let shares = await look("example.org", far) { _, host in host == "example.org" || host == "www.fastly.com" ? 200 : 421 }
+        check(shares == .shares, "One that gives out another's site does not, and the person is told")
+        let same = await look("example.org", far) { _, _ in 301 }
+        check(same == .fine, "One that answers everything alike gives out no other")
+        let second = await look("example.org", far) { address, host in address == "104.16.24.34" ? host == "example.org" ? 200 : 403 : nil }
+        check(second == .fine, "Its second address is asked where the first is silent")
+        for (what, host, found) in [("a number", "93.184.215.14", far), ("a name nobody has", "gone.example", []), ("this Mac", "here.example", ["127.0.0.1"]), ("a device, by one of its addresses", "half.example", ["93.184.215.14", "192.168.1.1"])] {
+            guard case .unreachable = await look(host, found, { _, _ in 200 }) else { check(false, "Tried: \(what)"); continue }
+            check(asked.withLock { $0 }.isEmpty, "Nothing is sent to \(what)")
+        }
+        guard case .unreachable(let words) = await look("silent.example", far, { _, _ in nil }) else { return check(false, "A silent site is told") }
+        check(words == "silent.example didn’t answer.", "One that says nothing, or shows another's certificate, is told: \(words)")
     }
 
     /// What the stand-ins for the internet were asked.
@@ -85,8 +227,10 @@ extension Tests {
     private static func fetch(_ url: String, command: Bool, tunnel: Bool = true) -> String {
         let place = String(url.dropFirst(7).prefix { $0 != "/" }), host = String(place.prefix { $0 != ":" })
         let words = tunnel ? "/usr/bin/perl \(allowProgram) \(place) \(said(host))" : "/usr/bin/curl -s -m 20 -w ' %{http_code}/%{http_connect}' \(url)"
-        return command ? "/usr/bin/perl -e 'system(\"/bin/sh\", \"-c\", \"\(words.replacingOccurrences(of: "'", with: "\\x27")); true\")'" : words
+        return command ? Self.command(words) : words
     }
+    /// The same words as a command of the agent's.
+    private static func command(_ words: String) -> String { "/usr/bin/perl -e 'system(\"/bin/sh\", \"-c\", \"\(words.replacingOccurrences(of: "'", with: "\\x27")); true\")'" }
     private static let allowProgram = (try? tunnelProgram(fm.temporaryDirectory)) ?? ""
 
     private static func networkAllowProxy() async throws {
@@ -117,11 +261,22 @@ extension Tests {
             check(said.contains("403") && flow?.outcome == .blocked && log.connected.withLock { $0 }.isEmpty && server.requests == 1, "Not let through: \(what) (\(said))")
             check(what.contains("name") || what.contains("harness") || flow?.allowance == nil, "and not offered where it could not be: \(what)")
         }
+        // In a tunnel to the site that is let through, by a command that may: whatever does not begin with that very name goes no further.
+        let rest = Array("\r\n\r\n".utf8), request = Array("GET / HTTP/1.1\r\nHost: \(allowSite)\r\n\r\n".utf8)
+        for (bytes, what) in [(hello(["other.example"]) + rest, "another site's name"), (hello([]) + rest, "no name"), (hello([allowSite, "other.example"]) + rest, "two names"), (hello([allowSite], hidden: true) + rest, "a hidden name behind its own"),
+                              (request, "a request that is not encrypted"), (Array("SSH-2.0-x\r\n".utf8) + request, "another protocol")] {
+            log.reset()
+            let (said, _) = try await run(Self.command("/usr/bin/perl \(allowProgram) \(allowSite):443 \(hex(bytes))"))
+            check(said.contains("/200") && !said.contains("200/200") && server.requests == 1 && log.connected.withLock { $0.count } == 1, "Nothing goes on that begins with \(what) (\(said))")
+        }
+        log.reset()
+        let (own, _) = try await run(Self.command("/usr/bin/perl \(allowProgram) \(allowSite):443 \(hex(hello([allowSite], record: 40) + rest))"))
+        check(own.hasSuffix("200/200") && server.requests == 2, "and its own name does, in many pieces too (\(own))")
         // Another blocked chat's program that got hold of this chat's proxy: its sandbox gives it away.
         let profile = "(version 1)(allow default)(deny network*)(allow network-outbound (remote ip \"localhost:*\"))"
         let (_, foreign) = try await netRun("/usr/bin/sandbox-exec", ["-p", profile, "/usr/bin/curl", "-s", "-o", "/dev/null", "-w", "%{http_connect}", "-p", url],
                                             environment: network.harnessEnvironment().merging(["PATH": "/usr/bin:/bin"]) { $1 })
-        check(foreign == "403" && server.requests == 1, "A program of another blocked chat does not get out by this chat's allowed site (\(foreign))")
+        check(foreign == "403" && server.requests == 2, "A program of another blocked chat does not get out by this chat's allowed site (\(foreign))")
         network.end()
 
         // Where it leads: any address on this Mac or its network, and it is not let through.
@@ -131,7 +286,7 @@ extension Tests {
             let last = reports.latest.last?.id ?? 0
             let (_, said) = try await netChat(fetch(url, command: true), environment: near.harnessEnvironment()) { near.begin(chat: chat, leader: $0) }
             let flow = await reports.ended { $0.id > last }
-            check(said.contains("403") && flow?.outcome == .blocked && log.connected.withLock { $0 }.isEmpty && server.requests == 1, "A site that leads to \(name) is not let through (\(said.suffix(8)))")
+            check(said.contains("403") && flow?.outcome == .blocked && log.connected.withLock { $0 }.isEmpty && server.requests == 2, "A site that leads to \(name) is not let through (\(said.suffix(8)))")
             near.end()
         }
         // Not offered: through the person's own proxy, for a harness whose tools run in a gateway, and for the model's host.
@@ -150,7 +305,7 @@ extension Tests {
         }
         let spare = try allowNetwork(reports, log, server, upstream: NetUpstream(host: "proxy.corp", port: 3128, bypass: [".shellstar-check.example"]))
         let (_, direct) = try await netChat(fetch(url, command: true), environment: spare.harnessEnvironment()) { spare.begin(chat: chat, leader: $0) }
-        check(direct.hasSuffix("200/200") && server.requests == 2, "A site that the person's proxy leaves out is let through as without one (\(direct.suffix(8)))")
+        check(direct.hasSuffix("200/200") && server.requests == 3, "A site that the person's proxy leaves out is let through as without one (\(direct.suffix(8)))")
         spare.end()
     }
 
@@ -191,9 +346,17 @@ extension Tests {
         let setup = watch.setup
         hub.set(chat, NetSwitches(blocked: true))
         let before = setup.allowed(chat, pass)
-        hub.allow(chat, pass)
+        hub.allow(chat, [pass])
         let after = setup.allowed(chat, pass), other = setup.allowed(UUID(), pass), kind = setup.allowed(chat, NetAllowance(host: allowSite, commands: false)!)
-        hub.disallow(chat, pass)
+        hub.takeBack(chat, pass.site)
+        hub.allow(chat, NetAllowance.both("www.shellstar-check.example"))
+        let bare = setup.allowed(chat, NetAllowance(host: "shellstar-check.example", commands: false)!), under = setup.allowed(chat, NetAllowance(host: "a.shellstar-check.example", commands: true)!)
+        check(bare && !under, "with \"www.\" and without, and no other name under it")
         check(!before && after && !other && !kind && !setup.allowed(chat, pass), "What the person lets through counts at once, for this chat and who asked, and no longer once it is taken back")
     }
+}
+
+private protocol KeychainQuiet { func noDialogs() }
+private struct KeychainQuietly: KeychainQuiet {
+    @available(macOS, deprecated: 10.10) func noDialogs() { SecKeychainSetUserInteractionAllowed(false) }
 }

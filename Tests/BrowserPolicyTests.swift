@@ -72,16 +72,16 @@ extension Tests {
             ("http://l\u{043E}\u{0441}alhost/", .ask),
         ]
         // As Valet and Herd set a Mac up.
-        TestNames.files.withLock { $0 = ("127.0.0.1 localhost", "nameserver 127.0.0.1\n") }
-        defer { TestNames.files.withLock { $0 = nil } }
+        LocalNames.standIn(hosts: "127.0.0.1 localhost", resolvers: ["test": "nameserver 127.0.0.1\n"])
+        defer { LocalNames.stand.withLock { $0 = nil } }
         check(misjudged(names, policy, project: project).isEmpty, "Names under localhost and .test open, and every look-alike, other address and disguise asks"
               + failures(misjudged(names, policy, project: project)))
         check(names.allSatisfy { BrowserPolicy.local(address($0.0)!, project: project) == ($0.1 == .allow) },
               "Local means exactly the pages that open without asking")
-        TestNames.files.withLock { $0 = ("127.0.0.1 localhost\n::1 localhost", "") }
+        LocalNames.standIn(hosts: "127.0.0.1 localhost\n::1 localhost")
         let shop = [("http://shop.test/", BrowserVerdict.ask), ("https://api.shop.test:8443/", .ask), ("http://shop.localhost/", .allow)]
         check(misjudged(shop, policy, project: project).isEmpty, "On a Mac that does not answer for .test names itself, the network would: they ask" + failures(misjudged(shop, policy, project: project)))
-        let here = { (hosts: String, resolver: String) in TestNames.here("Shop.test", hosts: hosts, resolver: resolver) }
+        let here = { (hosts: String, resolver: String) in LocalNames.here("Shop.test", in: LocalNames.Book(LocalNames.Files(hosts: hosts, resolvers: ["test": resolver]))) }
         check(here("127.0.0.1\tshop.test www.shop.test # the shop", "") && here("::1 shop.test", "") && here("", "# Herd\nnameserver 127.0.0.1\nport 5353")
               && here("10.0.0.2 other.test", "nameserver ::1"), "A line for the name, or a name server on this Mac, makes it this Mac's")
         check(!here("", "") && !here("# 127.0.0.1 shop.test", "") && !here("127.0.0.1 shop.test.example", "") && !here("10.0.0.2 shop.test", "nameserver 127.0.0.1")

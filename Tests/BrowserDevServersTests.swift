@@ -55,8 +55,8 @@ extension Tests {
     /// The address finder on the lines dev servers print, and on what is not a page on this Mac.
     static func devServerAddresses() {
         func found(_ line: String) -> [String] { DevServerWatch.addresses(in: line).map(\.absoluteString) }
-        TestNames.files.withLock { $0 = ("", "nameserver 127.0.0.1") }
-        defer { TestNames.files.withLock { $0 = nil } }
+        LocalNames.standIn(resolvers: ["test": "nameserver 127.0.0.1"])
+        defer { LocalNames.stand.withLock { $0 = nil } }
         let table: [(String, [String], String)] = [
             ("  ➜  Local:   http://localhost:5173/", ["http://localhost:5173/"], "Vite"),
             ("  ➜  Network: use --host to expose", [], "Vite's line without an address"),

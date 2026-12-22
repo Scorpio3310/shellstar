@@ -101,7 +101,7 @@ extension NetworkWords {
         switch moment {
         case .asks, .tries: "For \(audience(whom, harness)). Anything the chat can read could be sent there."
         case .shares: "The provider of \(site) answers for its other sites too, so those can be reached through it as well."
-        case .fails(_, let why): why + (why.hasSuffix(".") ? "" : ".") + " So it isn’t known what else could be reached through \(site)."
+        case .fails(_, let why): why + (why.last.map(".?!".contains) == true ? "" : ".") + " So it isn’t known what else could be reached through \(site)."
         }
     }
     static func audience(_ whom: Set<NetAllowance>, _ harness: String) -> String {

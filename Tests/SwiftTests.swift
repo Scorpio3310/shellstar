@@ -141,10 +141,13 @@ final class FakeServer: Sendable {
     }
 }
 
-/// The application object of the checks. It cannot quit, answer a quit or show in the Dock: it writes down
-/// what it was asked instead, so that the app delegate can be tried as it runs in the app.
+/// The application object of the checks. It cannot quit, answer a quit, show in the Dock or come to the front, where it
+/// would take the keyboard from whoever works on this Mac: it writes down what it was asked instead, so that the app
+/// delegate can be tried as it runs in the app.
 final class TestApp: NSApplication {
-    var quits = 0
+    var quits = 0, fronts = 0
+    override func activate() { fronts += 1 }
+    override func activate(ignoringOtherApps flag: Bool) { fronts += 1 }
     var replies: [Bool] = []
     override func terminate(_ sender: Any?) { quits += 1 }
     override func reply(toApplicationShouldTerminate shouldTerminate: Bool) { replies.append(shouldTerminate) }
@@ -4161,10 +4164,13 @@ struct Tests {
               "A copy that comes through a symlink is refused the window, and names the settings folder as the first copy does")
         let second = AppDelegate(forceWindow: true, state: state(aliased))
         second.front = { _, _ in fatalError("FAILED: A second copy must not put up a window") }
+        // The first copy is this program here, which must not come to the front.
+        var yielded: [pid_t] = []
+        second.yield = { yielded.append($0.processIdentifier) }
         let shown = fronted.count, quits = app.quits
         second.application(app, open: [URL(fileURLWithPath: paths[3])])
         try await wait { fronted.count > shown && app.quits > quits }
-        check(fronted.count == shown + 1 && fronted.last === window && app.quits == quits + 1 && desk.path == paths[3],
+        check(fronted.count == shown + 1 && fronted.last === window && app.quits == quits + 1 && desk.path == paths[3] && yielded == [getpid()],
               "It summons the first copy, hands it the folder it was asked to open, and quits")
 
         // Quitting while a change is still being saved.
@@ -7172,8 +7178,9 @@ extension Tests {
               "Choosing a chat in the menu brings the window back, whatever app is in front, and shows that chat")
         check(barDelegate.applicationShouldTerminate(app) == .terminateCancel && barQuestions == ["Quit and end 3 running chats?"] && barChat.running,
               "Quit still asks about the chats that run")
+        let barFronts = app.fronts
         barChoose("Quit Shellstar")
-        check(app.quits == barQuits + 1, "Quit in the menu is the app's Quit")
+        check(app.quits == barQuits + 1 && app.fronts == barFronts + 1, "Quit in the menu is the app's Quit, which comes forward first: its question would not be seen behind")
         for chat in [barWorking, barWaiting, barChat] { barState.terminals.close(chat) }
         check(await until { !barState.terminals.busy && barItem.tally == ChatTally() } && barTitles().first == "No Open Chats",
               "Closed chats leave the item and its menu")

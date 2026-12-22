@@ -5,8 +5,11 @@ import Synchronization
 /// whoever runs the checks, with their keyboard in it, and the program would wait there for an answer, as one did for
 /// eight minutes. The program stops with FAILED instead, and says which check it was.
 ///
-/// The checks' own windows are never ordered in, so one that is, off screen or not, is a mistake. What the app opens by a
-/// program, `open` and `osascript`, is caught where Foundation's `Process` starts it; not what a shell script starts.
+/// The checks' own windows are never ordered in, so one that is, off screen or not, is a mistake.
+///
+/// NOT CAUGHT: what a shell script starts, what a program in a sandbox or a harness starts, and what is started past
+/// Foundation's `Process` (`posix_spawn`, a launchd job). `open` and `osascript` are caught only where `Process` itself
+/// starts them. A check that runs such things sees to it itself, or runs in a virtual machine.
 enum ScreenGuard {
     /// What was asked for while a check looks at it, instead of stopping the program.
     private static let noted = Mutex<[String]?>(nil)
@@ -39,7 +42,11 @@ enum ScreenGuard {
     @MainActor static func passed(_ label: String) {
         last.withLock { $0 = label }
         // Not `NSApplication.shared`: a check that needs none is given none.
-        if let app = NSApp, let window = app.windows.first(where: \.isVisible) { met("\(type(of: window)) “\(window.title)”") }
+        guard let app = NSApp else { return }
+        // As NSWindow itself has it: the browser's window for its pages says that it is in view and never is.
+        typealias Seen = @convention(c) (NSWindow, Selector) -> Bool
+        let selector = #selector(getter: NSWindow.isVisible), seen = unsafeBitCast(class_getMethodImplementation(NSWindow.self, selector), to: Seen.self)
+        if let window = app.windows.first(where: { seen($0, selector) }) { met("\(type(of: window)) “\(window.title)”") }
     }
     /// What `work` would have shown. Nothing of it is.
     static func noting(_ work: () throws -> Void) rethrows -> [String] {
@@ -149,13 +156,18 @@ extension Tests {
             window.makeKeyAndOrderFront(nil)
             window.order(.above, relativeTo: 0)
             window.beginSheet(NSWindow()) { _ in }
-            app.activate()
-            app.activate(ignoringOtherApps: true)
             app.orderFrontStandardAboutPanel(options: [:])
             _ = NSRunningApplication.current.activate(options: [])
             _ = NSMenu().popUp(positioning: nil, at: .zero, in: nil)
         }
-        check(windows.count == 11 && !window.isVisible, "So does a window that comes up, a menu, and an app that comes to the front: \(windows)")
+        check(windows.count == 9 && !window.isVisible, "So does a window that comes up, a menu, and an app that comes to the front: \(windows)")
+        // The checks' own application object writes down that it was asked to come forward, and stays where it is.
+        let asked = (app as? TestApp)?.fronts
+        let still = ScreenGuard.noting {
+            app.activate()
+            app.activate(ignoringOtherApps: true)
+        }
+        check(app is TestApp ? still.isEmpty && (app as? TestApp)?.fronts == asked.map { $0 + 2 } : still.count == 2, "The checks' application stays behind: \(still)")
         let opened = ScreenGuard.noting {
             _ = NSWorkspace.shared.open(page)
             NSWorkspace.shared.open(page, configuration: NSWorkspace.OpenConfiguration()) { _, _ in }

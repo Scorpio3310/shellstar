@@ -174,8 +174,29 @@ struct BenchTable {
         }
     }
 
-    /// How many of the tasks a column solved in every run.
-    func solved(_ column: Column) -> Int { tasks.count { tile($0, column).state == .solved } }
+    /// How many of the tasks a column solved in every run. Nil where none of them has run: a 0 says that it tried.
+    func solved(_ column: Column) -> Int? { ran(column) > 0 ? tasks.count { tile($0, column).state == .solved } : nil }
+    /// How many of the tasks have a run of a column that counts.
+    func ran(_ column: Column) -> Int { tasks.count { !tile($0, column).runs.isEmpty } }
+    /// Whether every column that has begun is through with every task, so that one number says what all of them are out of.
+    var through: Bool { columns.allSatisfy { [0, tasks.count].contains(ran($0)) } }
+    /// What stands before the columns' numbers, and each column's: "Solved, of 11" with "9", "0" and "–", or where some have
+    /// run only a part, "Solved, of those run" with "4/6".
+    var heading: String {
+        let repeated = columns.contains { column in tasks.contains { tile($0, column).runs.count > 1 } }
+        return (repeated ? "Solved every time" : "Solved") + (through ? ", of \(tasks.count)" : ", of those run")
+    }
+    func score(_ column: Column) -> String {
+        guard let solved = solved(column) else { return "–" }
+        return through ? "\(solved)" : "\(solved)/\(ran(column))"
+    }
+    /// The same for VoiceOver, with the time.
+    func spoken(_ column: Column) -> String {
+        guard let solved = solved(column) else { return "None of its tasks has run" }
+        let ran = ran(column)
+        return "Solved \(solved) of " + (ran == tasks.count ? "\(ran) \(ran == 1 ? "task" : "tasks")" : "the \(ran) \(ran == 1 ? "task" : "tasks") that ran")
+            + (perSolved(column).map { ", \(BenchFormat.duration($0)) for each" } ?? "")
+    }
     /// Seconds spent for each task solved, the runs that failed counted too, and each task once however often it ran.
     func perSolved(_ column: Column) -> Double? {
         var wall = 0.0, solved = 0.0

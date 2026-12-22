@@ -166,6 +166,7 @@ final class ChatUndo {
         let own = ticket.id, id = turn.id, chat = chat, company = keeper.company
         guard keeper.keeps, off == nil else { return drop(ticket) }
         (made.session, made.turn, made.prompt, made.ended) = (session, id, Self.prompt(turn), Date())
+        made.returned = Self.returned(turn) ? true : nil
         let record = made, ran = Self.ran(turn), edited = !Self.edits(turn).isEmpty
         ending.insert(id)
         Task { [weak self] in
@@ -292,6 +293,12 @@ final class ChatUndo {
     /// Whether the harness ran something in the turn that may have changed files without its saying which.
     nonisolated static func ran(_ turn: ChatTurn) -> Bool {
         turn.items.contains { if case .tool(let call) = $0.content { [.execute, .other].contains(call.kind) && call.status != .pending } else { false } }
+    }
+
+    /// Whether the app's own message began the turn, with a failure of the project's check.
+    nonisolated static func returned(_ turn: ChatTurn) -> Bool {
+        for item in turn.items where item.parent == nil { if case .user(let message) = item.content { return CheckMessage.isOne(message.text) } }
+        return false
     }
 
     // MARK: What others ask
@@ -547,7 +554,7 @@ struct ChatUndoAsk: Identifiable, Equatable {
 
     /// What the sheet says above the files, for as many as are ticked.
     func intro(_ count: Int, harness: String, now: Date = Date()) -> String {
-        let when = ChatTimes.short(plan.turn.began, now: now), before = plan.turn.prompt == nil ? "this turn began at \(when)" : "your message at \(when)"
+        let when = ChatTimes.short(plan.turn.began, now: now), before = plan.turn.prompt == nil ? "this turn began at \(when)" : plan.turn.returned == true ? "the failure went back at \(when)" : "your message at \(when)"
         let puts = count == 0 ? "Puts the files you choose back as they were before \(before)." : count == 1 ? "Puts 1 file back as it was before \(before)." : "Puts \(count) files back as they were before \(before)."
         return puts + " The conversation stays, and \(harness) is told with your next message."
     }

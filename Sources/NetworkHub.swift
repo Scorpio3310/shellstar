@@ -275,8 +275,6 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     var policy = NetworkPolicy()
     /// The chats whose pane beside the terminal shows the Network tab rather than the browser. See `NetworkTab`.
     var tabs: Set<UUID> = []
-    /// The chats whose pane had the Network page last. The pane's button opens it there again (`SidePane`).
-    @ObservationIgnored var last: Set<UUID> = []
     /// The chats that run without a proxy of their own, whose connections the app does not see: started while Watch
     /// Network Traffic was off, or when their proxy could not start.
     var unwatched: Set<UUID> = [] {
@@ -389,7 +387,6 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         own[chat] = nil
         revived.remove(chat)
         tabs.remove(chat)
-        last.remove(chat)
         unwatched.remove(chat)
     }
 }

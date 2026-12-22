@@ -19,7 +19,11 @@ extension OwnDesk {
     /// `model` makes the benchmark when it is first asked for. A turn is tried there, where a benchmark would check it.
     init(model: @escaping @MainActor () -> BenchWindowModel?, show: @escaping @MainActor () -> Void) {
         self.init(keep: { await model()?.keep($0, stop: $1, say: $2) ?? .stopped }, count: { model()?.listing.tasks.count ?? 0 }, open: {
-            if let model = model(), !model.coordinator.phase.busy { model.suiteChoice = .own }
+            if let model = model(), !model.coordinator.phase.busy {
+                model.suiteChoice = .own
+                model.selection = .new
+                model.revealing = true
+            }
             show()
         })
     }

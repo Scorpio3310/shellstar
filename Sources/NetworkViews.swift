@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 // What the window says of a chat's connections outside the page that lists them: sizes, how a chat stands with the network,
-// for the bar and the side pane's button, and the chips by which the history tells causes apart. The page is in
+// for the bar and the side pane's sign, and the chips by which the history tells causes apart. The page is in
 // NetworkPage.swift, which of the pane's pages shows in SidePane.swift, the history in NetworkHistoryWindow.swift.
 
 // MARK: Words and numbers
@@ -30,8 +30,8 @@ enum NetBytes {
     static func spoken(sent: Int64, received: Int64) -> String { "sent \(text(sent)), received \(text(received))" }
 }
 
-/// How a chat stands with the network: its symbol, a number, its colour and its words. The side pane's button and its
-/// Network page say it.
+/// How a chat stands with the network: its symbol, a number, its colour and its words. The bar's facts and
+/// the side pane's sign say it.
 struct NetworkStatus: Equatable {
     enum Mode: Equatable {
         /// Block Internet is on: only this Mac and the local model can be reached.

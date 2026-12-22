@@ -73,6 +73,8 @@ final class BenchWindowModel {
     /// How many results in the folder can't be read, as after going back to an older version of the app.
     private(set) var unread = 0
     var selection = Selection.new
+    /// The setup is to show its tasks, as someone comes for them.
+    var revealing = false
     var page = Page.tasks
     /// The model, the first of a run on several.
     var model = ""
@@ -346,7 +348,7 @@ final class BenchWindowModel {
         }
         let cells = plan.cells(run: "", skipping: skipped).count
         let each = lineup.count > 1 ? " on each model" : ""
-        parts.append("Runs \(BenchAdvisor.list(plan.harnesses.map(\.name))) on \(plan.suite.tasks.count - skipped.count) tasks"
+        parts.append("Runs \(BenchAdvisor.list(plan.harnesses.map(\.name))) on \(BenchFormat.tasks(plan.suite.tasks.count - skipped.count))"
             + (plan.repeats > 1 ? ", \(plan.repeats) times each" : "") + each + ": \(cells) runs, one at a time, after a warm-up of each" + each + ".")
         if !plan.patienceText.isEmpty { parts.append(plan.patienceText) }
         let folder = (BenchSandbox.root.path as NSString).abbreviatingWithTildeInPath
@@ -808,9 +810,23 @@ struct BenchHistoryRow: View {
 struct BenchSetupView: View {
     let model: BenchWindowModel
 
+    /// A choice of tasks: its name, and how many they are and how long they take. That is the app's own quiet ink, as the
+    /// system's has no more than 4.5:1 on a light form.
+    static func choice(_ name: String, _ detail: String) -> Text { Text("\(name)   \(Text(detail).foregroundStyle(ChatInk.secondary))") }
+
     var body: some View {
+        ScrollViewReader { proxy in
+            form.onChange(of: model.revealing, initial: true) {
+                guard model.revealing else { return }
+                model.revealing = false
+                Task { proxy.scrollTo(Self.tasks, anchor: .top) }
+            }
+        }
+    }
+    private static let tasks = "tasks"
+    private var form: some View {
         @Bindable var model = model
-        Form {
+        return Form {
             Section {
                 Text("Runs coding harnesses on the same model and the same tasks, one at a time, and compares what each solved, how long it took, the tokens it used and how its tool calls went.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -867,11 +883,12 @@ struct BenchSetupView: View {
             Section {
                 Picker("Tasks", selection: $model.suiteChoice) {
                     ForEach(model.choices) { choice in
-                        Text("\(model.name(choice))   \(Text(model.detail(choice)).foregroundStyle(.secondary))").tag(choice)
+                        Self.choice(model.name(choice), model.detail(choice)).tag(choice)
                     }
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
+                .id(Self.tasks)
                 .help("The tiers are nested: Standard has Quick's tasks and more, Full has Standard's. Hard is a suite of its own, of tasks meant to be harder. Classic is the suite of before, for comparing with its results.")
                 if model.own != nil { OwnTasksRows(model: model) }
                 if !model.preview.isEmpty {

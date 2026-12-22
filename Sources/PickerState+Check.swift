@@ -13,16 +13,21 @@ extension PickerState {
         checkOwners[path] = owner
         return checks[owner]
     }
-    /// The sheet, for a project's folder or a chat's; the project shown without one. `trying`: as if Try Now was pressed.
-    func showCheck(_ folder: String? = nil, trying: Bool = false) {
+    /// The sheet, for a project's folder or a chat's; the project shown without one.
+    func showCheck(_ folder: String? = nil) {
         let target = folder ?? path
         guard target.hasPrefix("/") else { return }
         checkEditor?.close()
-        checkEditor = CheckEditor(path: target, saved: store.check(for: target), kept: fence(for: target).on,
-                                  port: .init(trusted: { [weak self] in self?.trusts(target) ?? false },
-                                              fence: { [weak self] in self?.checkFence(in: target) ?? .unproved("The project was closed.") }, runner: checkRunner))
+        checkEditor = checkEditor(for: target)
         if selected == nil { touched &+= 1; screen = .check } else { show(.check) }
-        if trying { checkEditor?.tryNow() }
+    }
+    /// A folder's check as it is saved, to be tried there: in the sheet, and after a merge in the merge's own.
+    func checkEditor(for target: String) -> CheckEditor {
+        CheckEditor(path: target, saved: store.check(for: target), kept: fence(for: target).on,
+                    port: .init(trusted: { [weak self] in self?.trusts(target) ?? false },
+                                fence: { [weak self] in self?.checkFence(in: target) ?? .unproved("The project was closed.") }, runner: checkRunner,
+                                question: { [weak self] in self.flatMap { $0.terminals.chatMode.trust?.ask($0.harness(in: target).id, target) } },
+                                trust: { [weak self] in self?.terminals.chatMode.trust?.keep($0) }))
     }
     /// What the sheet says. Nil is Remove: the project's row says Off from then on, and nothing runs, Run Check neither.
     func saveCheck(_ check: ProjectCheck?) {
@@ -80,7 +85,8 @@ extension PickerState {
             send: { [weak conversation] in await conversation?.sendCheck($0, asked: $1) ?? false },
             interrupt: { [weak conversation] in Task { await conversation?.stop() } },
             after: { [weak conversation] in _ = await conversation?.undo.extend($0) },
-            settled: { [weak conversation] in conversation?.checkSettled($0) })
+            settled: { [weak conversation] in conversation?.checkSettled($0) },
+            passed: { [weak conversation] in conversation?.checkPassed() })
     }
     /// As a chat's programs start: the person's own shell, and the variables a chat gets.
     private var checkRunner: CheckRunner {

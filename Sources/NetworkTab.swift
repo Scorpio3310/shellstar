@@ -1,8 +1,9 @@
 import SwiftUI
 import AppKit
 
-// The pane beside a chat's terminal holds the browser or the chat's connections, one at a time, with both as words on its
-// top (SidePane.swift). With the browser off in Settings the pane holds the connections alone.
+// The pane beside a chat's terminal holds the browser or the chat's connections, one at a time. Two signs at the bar's end
+// choose between them (SidePane.swift), and the pane itself has no row for it. With the browser off in Settings it holds the
+// connections alone.
 
 // MARK: Which one shows
 
@@ -17,7 +18,6 @@ enum NetworkTab {
     /// on, keeps its place behind the tab, and comes back to the front with one press.
     @MainActor static func show(_ chat: UUID, _ on: Bool, network: NetworkHub, browsers: BrowserHub) {
         if on {
-            network.last.insert(chat)
             network.tabs.insert(chat)
             if browsers.policy.enabled { browsers.shown.insert(chat) }
         } else {
@@ -38,9 +38,10 @@ struct ChatSidePane: View {
     var body: some View {
         let browsers = browserStandIn ?? state.browsers, network = networkStandIn ?? state.network
         VStack(spacing: 0) {
-            SidePaneTabs(state: state, chat: chat)
             if network.tabs.contains(chat.id) {
-                NetworkPage(state: state, chat: chat)
+                // The headline stands where the browser has its address, so that nothing jumps from one page to the other. A list
+                // that touches the bar takes the bar's line away over the chat, so this one begins a point under it.
+                NetworkPage(state: state, chat: chat).contentMargins(.top, 2, for: .scrollContent).padding(.top, 1)
             } else {
                 BrowserPane(state: state, chat: chat)
             }
@@ -53,6 +54,8 @@ struct ChatSidePane: View {
 }
 
 extension PickerState {
+    /// The pane beside the chat that is shown.
+    var sidePane: SidePane? { terminals.shown.map { SidePane(chat: $0.id, network: network, browsers: browsers) } }
     /// Whether the chat that is shown has its connections beside its terminal.
     var networkShown: Bool { terminals.shown.map { network.tabs.contains($0.id) } ?? false }
     var networkTitle: String { networkShown ? "Hide Network" : "Show Network" }
@@ -60,7 +63,6 @@ extension PickerState {
     var networkEnabled: Bool { closeRequest == nil && screen == .projects && terminals.shown != nil }
     /// Shows the shown chat's connections beside its terminal, in the browser's place, or hides the pane.
     func toggleNetwork() {
-        guard let chat = terminals.shown else { return }
-        NetworkTab.show(chat.id, !network.tabs.contains(chat.id), network: network, browsers: browsers)
+        sidePane?.press(.network, self)
     }
 }

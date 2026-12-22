@@ -1,6 +1,6 @@
 ---
 name: shellstar-browser
-description: Use the browser beside this chat in Shellstar to open the project's web pages (usually its dev server on localhost), read them as text, click, fill in forms, wait for results and read console errors. Use it whenever you need to see or check a web page. Start with `"$SHELLSTAR_BROWSER_HELPER" open <url>`, whose reply lists the page. Read this skill for the other commands.
+description: See, test and show web pages in the browser beside this chat. For any page, also on localhost, use bash to run `"$SHELLSTAR_BROWSER_HELPER" open <url>` instead of curl or open. The reply lists the page. Read this skill to click, fill in forms and read console errors.
 ---
 
 # The browser beside this chat

@@ -275,7 +275,7 @@ Claude Code in auto mode, Codex, Copilot CLI, Mistral Vibe and Qwen Code ask the
 
 ### The tools
 
-The MCP server and the command are made from one table in `Sources/BrowserProtocol.swift`, `BrowserTool.all`, which also holds the descriptions the model reads. The descriptions are short and say each thing once: the loop (open, act by name or ref, read the reply) is in the server's instructions, and the schema gives a parameter's default and its minimum, so that a small model is not drawn into filling it in.
+The MCP server and the command are made from one table in `Sources/BrowserProtocol.swift`, `BrowserTool.all`, which also holds the descriptions the model reads. The descriptions are short and say each thing once: when a task calls for the browser, and the loop (open, act by name or ref, read the reply), are in the server's instructions. Copilot CLI and Mistral Vibe do not pass those on to the model, so the description of `browser_open` says when to take it as well. Both name `curl`: it is what a small model reaches for instead, and Claude Code's `WebFetch` answers for `localhost` that `curl` is the way. The schema gives a parameter's default and its minimum, so that a small model is not drawn into filling it in.
 
 | Tool | Command | What it does |
 | --- | --- | --- |

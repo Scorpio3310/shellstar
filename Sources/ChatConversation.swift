@@ -483,6 +483,8 @@ struct ChatToolSummary: Equatable, Sendable {
         switch call.status {
         case .pending, .running: return nil
         case .cancelled: return ChatToolSummary(text: "Stopped", tone: .plain)
+        case .runsOn: return ChatToolSummary(text: "Still running", tone: .plain)
+        case .ranOn: return ChatToolSummary(text: "Was still running", tone: .plain)
         case .done, .failed: break
         }
         let failed = call.status == .failed
@@ -506,6 +508,12 @@ struct ChatToolSummary: Equatable, Sendable {
         let tail = output.split(separator: "\n").suffix(40).joined(separator: "\n")
         func count(_ word: String) -> Int? {
             counts(of: word, in: tail).last.flatMap { Int(tail[$0].prefix(while: \.isNumber)) }
+        }
+        // Node's own runner says it the other way round: "ℹ fail 2", and "# fail 2" where nobody looks on.
+        var node: [Substring: Int] = [:]
+        for line in tail.split(separator: "\n") { if let found = line.wholeMatch(of: /\s*[ℹ#] (pass|fail) ([0-9]{1,9})\s*/) { node[found.1] = Int(found.2) } }
+        if let failed = node["fail"], let passed = node["pass"], failed + passed > 0 {
+            return failed > 0 ? ChatToolSummary(text: "\(failed) failed", tone: .bad) : ChatToolSummary(text: "\(passed) passed", tone: .good)
         }
         if let failed = count("failed"), failed > 0 { return ChatToolSummary(text: "\(failed) failed", tone: .bad) }
         if let passed = count("passed"), passed > 0 { return ChatToolSummary(text: "\(passed) passed", tone: .good) }
@@ -542,7 +550,7 @@ enum ChatToolWords {
         switch step.call.status {
         case .pending, .running:
             return step.inner.last.map { verb($0) + " " + title($0, folder: folder) } ?? (step.call.status == .running ? "Starting" : nil)
-        case .done, .failed, .cancelled:
+        case .done, .failed, .cancelled, .runsOn, .ranOn:
             let first = step.call.output.prefix(2_000).split(whereSeparator: \.isNewline).first { $0.contains(where: \.isLetter) }
             return first.map { ChatMarks.shown($0.trimmingCharacters(in: CharacterSet(charactersIn: " #*->")).replacing("**", with: "").replacing("`", with: "")) }
         }
@@ -999,7 +1007,7 @@ enum ChatApprovalWords {
         switch call.status {
         case .done: "Plan accepted"
         case .failed: "Kept planning"
-        case .pending, .running: "Plan"
+        case .pending, .running, .runsOn, .ranOn: "Plan"
         case .cancelled: "Plan not answered"
         }
     }
@@ -1413,7 +1421,7 @@ extension ChatSessionController {
             return waiting.approval.plan != nil ? "Tell \(name) what to change in the plan…" : "Tell \(name) what to do instead…"
         }
         if ChatComposerAction.of(status, draft: "") == .stop { return "Queue a message for \(name)…" }
-        guard loaded, turns.isEmpty else { return "Reply to \(name)…" }
+        guard loaded, said.isEmpty else { return "Reply to \(name)…" }
         return Self.opening(folder, fits)
     }
     /// The hint of a field for a first message, in a chat and on its project's page.

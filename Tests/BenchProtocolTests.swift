@@ -474,12 +474,40 @@ extension Tests {
 
         runner.environment["STUB_KEEP"] = "1"
         cell.repeat = 2
-        let clock = ContinuousClock(), began = clock.now
-        let kept = await runner.run(cell)
-        let took = BenchRunner.seconds(clock.now - began)
-        check(kept.outcome == .failed && kept.limit == "turns" && took < 30 && kept.server?.requests == 2,
-              "A harness that keeps asking after it is refused is ended once its grace is over, and its run ran out of turns"
-              + (kept.limit == "turns" ? "" : ": \(kept.outcome) \(kept.error ?? "") \(took)"))
+        // How far apart this Mac's own pace lets two looks at the harness be, measured while it is looked at.
+        let pace = Task {
+            var longest = 0.0
+            while !Task.isCancelled {
+                let slept = ContinuousClock.now
+                try? await Task.sleep(for: .milliseconds(50))
+                longest = max(longest, BenchRunner.seconds(ContinuousClock.now - slept))
+            }
+            return longest
+        }
+        let since = Date(), kept = await runner.run(cell)
+        pace.cancel()
+        let stall = await pace.value
+        // From the first request to the first refusal, by the proxy: the rest of the harness's time is its start and what
+        // it did after. The first run stopped at the refusal, so what this one took longer is what it was let go on for.
+        func refused(_ records: [BenchProxy.Record]) -> Double {
+            guard let first = records.first, let over = records.first(where: { $0.overTurns == true }) else { return -1 }
+            return over.started.timeIntervalSince(first.started)
+        }
+        let before = refused(fronted.proxy!.records.filter { $0.started < since }), after = refused(fronted.proxy!.records(since: since))
+        let gone = kept.wall - after, late = gone - (ran.wall - before), most = 2 + 8 * stall
+        let conditions: [(name: String, holds: Bool)] = [
+            ("the outcome is \(kept.outcome), \(kept.error ?? "without a word")", kept.outcome == .failed),
+            ("the limit is \(kept.limit ?? "none")", kept.limit == "turns"),
+            ("\(kept.server?.requests ?? -1) requests are counted", kept.server?.requests == 2),
+            ("\(replay.heads.withLock { $0.count } - 2) requests reached the engine", replay.heads.withLock { $0.count } == 4),
+            ("the harness ended by itself, with \(kept.exit)", kept.exit > 128),
+            ("no refusal is on record", before >= 0 && after >= 0),
+            ("it was ended \(gone) s after the refusal, before its grace of 1 s was over", gone >= 1),
+            ("it was ended \(late) s after the refusal, past the \(most) s that this Mac's pace allows", late <= most),
+        ]
+        let fallen = conditions.filter { !$0.holds }.map(\.name)
+        check(fallen.isEmpty, "A harness that keeps asking after it is refused is ended once its grace is over, and its run ran out of turns"
+              + (fallen.isEmpty ? "" : ": " + fallen.joined(separator: "; ")))
         runner.environment["STUB_KEEP"] = "0"
         let unlimited = await runner.warmUp(BenchHarness.named("pi")!, model: "m", window: 32768, run: "budget")
         check(fronted.proxy!.budget.spent == 0 && !unlimited.setup && replay.heads.withLock { $0.count } == 10,

@@ -54,7 +54,14 @@ import AppKit
     @ObservationIgnored private var wanted: String?
     /// The column let go of its end for something that is to open or has opened, and nobody has moved it since.
     @ObservationIgnored private var unfolded = Unfolded.no
-    private enum Unfolded { case no, asked, open }
+    private enum Unfolded: Equatable {
+        case no
+        /// The column was so tall before.
+        case asked(CGFloat)
+        /// It has been laid out anew since. It takes many frames to its new length, and one that shows whole in the first of
+        /// them may not in the last.
+        case open
+    }
     /// Until when the column moves for a bar that comes over it or goes (see `bar`).
     @ObservationIgnored private var barring: ContinuousClock.Instant?
     /// The column was moved up while it was laid out: by SwiftUI, unless a wheel says that it was the person's.
@@ -110,7 +117,18 @@ import AppKit
     /// The person opens something in the column, or closes it. What opens is read from its header on, which stays under the
     /// pointer: the column lets go of its end. Closed again, with the end where it was, the column keeps to it as before.
     func fold(opens: Bool, _ change: () -> Void) {
-        if opens, keeps { keep(false); unfolded = .asked }
+        if opens, keeps {
+            keep(false)
+            unfolded = .asked(rows.heights.column)
+            // Where there was nothing to open after all.
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(700)) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, case .asked(let before) = self.unfolded, self.rows.heights.column == before else { return }
+                    self.unfolded = .open
+                    self.look()
+                }
+            }
+        }
         withAnimation(ChatMotion.snappy, change)
     }
     /// To the end, and keeping to it from then on: the button to the latest, a message sent, turns that were read.
@@ -222,14 +240,16 @@ import AppKit
             guard !now.reached else { return }
             keep(false)
         }
+        // Something was opened. While it is not laid out yet, or the column is on its way to another length, nothing is
+        // decided by the length of the moment.
+        if case .asked(let before) = unfolded, rows.heights.column != before { unfolded = .open }
+        if unfolded != .no {
+            guard unfolded == .open, abs((view?.documentView?.frame.height ?? 0) - rows.heights.column) < 1 else { return }
+            // It is closed again, and the end is where it was.
+            if now.gap <= 1 { keep(true) }
+        }
         // All of it shows: that is its end, and there is nothing for the button to go to.
         if now.short, !keeps { keep(true) }
-        // What was opened is closed again, and the end is where it was.
-        switch unfolded {
-        case .asked where now.gap > 1: unfolded = .open
-        case .open where now.gap <= 1: keep(true)
-        default: break
-        }
         // Past the end, with nothing under the last lines, the column goes back to it whether it keeps to it or not, as
         // when it was guessed longer than it is; not while the person pulls it there.
         guard keeps ? !now.exact : now.gap < -1 && !now.short, !(scrolling && now.gap < 0) else { return }

@@ -73,6 +73,8 @@ final class BenchWindowModel {
     /// How many results in the folder can't be read, as after going back to an older version of the app.
     private(set) var unread = 0
     var selection = Selection.new
+    /// The setup is to show its tasks, as someone comes for them.
+    var revealing = false
     var page = Page.tasks
     /// The model, the first of a run on several.
     var model = ""
@@ -346,7 +348,7 @@ final class BenchWindowModel {
         }
         let cells = plan.cells(run: "", skipping: skipped).count
         let each = lineup.count > 1 ? " on each model" : ""
-        parts.append("Runs \(BenchAdvisor.list(plan.harnesses.map(\.name))) on \(plan.suite.tasks.count - skipped.count) tasks"
+        parts.append("Runs \(BenchAdvisor.list(plan.harnesses.map(\.name))) on \(BenchFormat.tasks(plan.suite.tasks.count - skipped.count))"
             + (plan.repeats > 1 ? ", \(plan.repeats) times each" : "") + each + ": \(cells) runs, one at a time, after a warm-up of each" + each + ".")
         if !plan.patienceText.isEmpty { parts.append(plan.patienceText) }
         let folder = (BenchSandbox.root.path as NSString).abbreviatingWithTildeInPath
@@ -809,8 +811,18 @@ struct BenchSetupView: View {
     let model: BenchWindowModel
 
     var body: some View {
+        ScrollViewReader { proxy in
+            form.onChange(of: model.revealing, initial: true) {
+                guard model.revealing else { return }
+                model.revealing = false
+                Task { proxy.scrollTo(Self.tasks, anchor: .top) }
+            }
+        }
+    }
+    private static let tasks = "tasks"
+    private var form: some View {
         @Bindable var model = model
-        Form {
+        return Form {
             Section {
                 Text("Runs coding harnesses on the same model and the same tasks, one at a time, and compares what each solved, how long it took, the tokens it used and how its tool calls went.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -872,6 +884,7 @@ struct BenchSetupView: View {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
+                .id(Self.tasks)
                 .help("The tiers are nested: Standard has Quick's tasks and more, Full has Standard's. Hard is a suite of its own, of tasks meant to be harder. Classic is the suite of before, for comparing with its results.")
                 if model.own != nil { OwnTasksRows(model: model) }
                 if !model.preview.isEmpty {
@@ -1056,7 +1069,7 @@ struct BenchResultView: View {
     }
 
     var body: some View {
-        let advice = BenchReading.keep("advice", of: result, installed: installed) { BenchAdvisor.advise(result, installed: installed) }
+        let advice = BenchReading.keep("advice", of: result, installed: installed) { BenchAdvisor.advise(result, installed: installed) }.filter { !result.says($0) }
         let rows = BenchSummary.make(result, model: model).map(BenchRow.init).sorted(using: order)
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -1383,6 +1396,8 @@ struct BenchSummaryTable: View {
     let rows: [BenchRow]
     let best: [String: String]
     @Binding var order: [KeyPathComparator<BenchRow>]
+    /// Whether the tokens have those from the cache beside them.
+    private var cached: Bool { rows.contains { ($0.summary.cachedPerSolved ?? 0) >= 1 } }
 
     var body: some View {
         Table(rows, sortOrder: $order) {
@@ -1402,20 +1417,21 @@ struct BenchSummaryTable: View {
                 cell(BenchFormat.duration(row.summary.perSolved), "perSolved", row)
                     .help("The time of every run, those that failed too, over the tasks solved")
             }
-            .width(min: 64, ideal: 72)
+            .width(min: 76, ideal: 80)
             TableColumn("Time", value: \.timeKey) { row in
                 cell(BenchFormat.duration(row.summary.medianPassed), "time", row)
                     .help("The median time of a run that passed")
             }
-            .width(min: 64, ideal: 72)
+            .width(min: 76, ideal: 80)
             TableColumn("Tokens", value: \.tokensKey) { row in
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     cell(BenchFormat.tokens(row.summary.workedPerSolved), "tokens", row)
                     if let cached = row.summary.cachedPerSolved, cached >= 1 { Text("+ \(BenchFormat.tokens(cached))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                 }
+                .fixedSize()
                 .help(tokensHelp(row.summary))
             }
-            .width(min: 46, ideal: rows.contains { ($0.summary.cachedPerSolved ?? 0) >= 1 } ? 88 : 52)
+            .width(min: cached ? 90 : 46, ideal: cached ? 94 : 52)
             TableColumn("Broke", value: \.brokeKey) { row in
                 cell(BenchFormat.broke(row.summary), "broke", row)
                     .help(row.summary.measured == 0 ? "These tasks' tests do not say what a run broke"
@@ -1428,7 +1444,7 @@ struct BenchSummaryTable: View {
                           : "Runs that ran the project's tests, and that ended with them passing"
                             + (row.summary.doneWhileRed > 0 ? ". In \(row.summary.doneWhileRed) it said it was done while its own last test run was red." : ""))
             }
-            .width(min: 72, ideal: 88)
+            .width(min: 112, ideal: 114)
             TableColumn("Tool Errors", value: \.toolsKey) { row in
                 cell(BenchRow.errors(row.summary), "tools", row)
                     .help(BenchRow.errorsHelp(row.summary))
@@ -1459,6 +1475,8 @@ struct BenchSummaryTable: View {
         }
         // No stripes: the table's height is reckoned from its rows, and stripes would draw an empty row in what is left.
         .tableStyle(.inset(alternatesRowBackgrounds: false))
+        // A table keeps the widths it began with, also for the next result: one whose tokens need more room gets its own.
+        .id(cached)
     }
     /// The share solved and what it is over, its interval, pass^k and pass@k, what was left out and why runs failed:
     /// "100% of 11 tasks, 3 runs each (33 of 33 runs). 95% interval, by task: 88–100%. …"

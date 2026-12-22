@@ -55,9 +55,9 @@ import SwiftUI
         looking?.cancel()
         guard !project.isEmpty else { looked = false; return }
         looked = false
-        let names = files.map(\.name), from = from, project = project
+        let names = files.map(\.name), from = from, project = project, given = GoOnFile.sources(files)
         looking = Task { [weak self] in
-            let left = await Task.detached { LooseCopy.look(names, from: from, to: project) }.value
+            let left = await Task.detached { LooseCopy.look(names, from: from, to: project, given: given) }.value
             guard let self, !Task.isCancelled, self.project == project else { return }
             self.left = left
             self.looked = true
@@ -73,7 +73,7 @@ import SwiftUI
     }
 }
 
-/// Go On in a Project: which one, and the files this chat made, each with a tick.
+/// Go On in a Project: which one, and the files this chat made or was given, each with a tick.
 struct GoOnSheet: View {
     let state: PickerState
     @Bindable var editor: GoOnEditor
@@ -199,14 +199,17 @@ struct GoOnFileRow: View {
                 if let note { Text(note).font(.subheadline).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true) }
             }
             Spacer(minLength: 8)
-            ChatCounts(added: file.added, removed: file.removed).font(.callout).opacity(note == nil ? 1 : 0.55)
+            Group {
+                if file.given { Text("From you").foregroundStyle(ChatInk.secondary) } else { ChatCounts(added: file.added, removed: file.removed) }
+            }
+            .font(.callout).opacity(note == nil ? 1 : 0.55)
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
         .accessibilityElement(children: .combine)
     }
 }
 
-/// On the card of what a turn changed, in a chat without a project: Go On in a Project…, where a project's card has
+/// On the card of what a turn changed, the newest one, in a chat without a project: Go On in a Project…, where a project's card has
 /// Commit….
 struct GoOnButton: View {
     nonisolated static let title = "Go On in a Project…"
@@ -218,7 +221,7 @@ struct GoOnButton: View {
             let refusal = state.goOnRefusal(chat)
             Button(Self.title) { state.askGoOn(chat) }
                 .controlSize(.small).disabled(refusal != nil)
-                .help(refusal ?? "Opens a new chat in a project, with a summary of this one and the files it made")
+                .help(refusal ?? "Opens a new chat in a project, with a summary of this one and its files")
         }
     }
 }
@@ -256,7 +259,7 @@ struct JustChatButton: View {
     var body: some View {
         Button("Just Chat") { state.chatWithoutProject() }
             .disabled(!LooseChats.ready(state.requirements))
-            .help(LooseChats.need(state.requirements) ?? "Starts a chat without a project (⌃⌘N)")
+            .help(LooseChats.need(state.requirements) ?? "Ask something without choosing a folder (⌃⌘N)")
     }
 }
 

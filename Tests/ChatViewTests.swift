@@ -542,6 +542,29 @@ extension Tests {
             let calls = turns.flatMap(\.items).compactMap { if case .tool(let call) = $0.content { call } else { nil } }
             check(turns.map(\.stop) == [.cancelled] && calls.map(\.status) == [.cancelled] && calls.allSatisfy { !$0.denied }, "\(name): a stopped command reads Stopped from the records too: \(calls.map(\.status)) \(turns.map(\.stop))")
         }
+        // A server that ran on after its turn, and what came of it: ended with the chat, as it was recorded, by itself, by a
+        // fault of its own, or nobody knows.
+        let outlived = ((try? String(contentsOfFile: "Tests/Fixtures/codex-rollout/outlived.jsonl", encoding: .utf8)) ?? "").split(separator: "\n")
+        let last = String(outlived.last ?? ""), whole = last.contains(#""exit_code":-1"#) && last.contains(#""status":"failed""#)
+        for (ending, status, words) in [(last, ChatToolCall.Status.cancelled, "Stopped"),
+                                        (last.replacing(#""exit_code":-1"#, with: #""exit_code":0"#).replacing(#""status":"failed""#, with: #""status":"completed""#), .done, nil),
+                                        (last.replacing(#""exit_code":-1"#, with: #""exit_code":1"#), .failed, "Failed"), ("", .ranOn, "Was still running")] as [(String, ChatToolCall.Status, String?)] {
+            let turns = ChatHistory.of(CodexHistory.events(outlived.dropLast() + (ending.isEmpty ? [] : [Substring(ending)])), harness: "codex", folder: "/p").turns
+            let server = turns.first?.items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }.last
+            check(whole && turns.map(\.stop) == [.endTurn, .cancelled] && server?.status == status && server.flatMap(ChatToolSummary.of)?.text == words,
+                  "codex: a command that outlived its turn says what came of it: \(server.map { "\($0.status)" } ?? "none") for \(status), \(turns.map(\.stop))")
+        }
+        var going = ChatTranscript(session: ChatSession(harness: "codex", folder: "/p", model: "m", permission: .ask))
+        for event in [.turnStarted(id: "t"), .toolStarted(id: "s", name: "commandExecution", kind: .execute, title: "npm run dev"), .toolUpdated(id: "s", ChatToolUpdate(status: .runsOn)),
+                      .turnEnded(.endTurn, usage: nil)] as [ChatEvent] { going.apply(event) }
+        let line = call("s", going)
+        check(line.map(ChatToolWords.verb) == "Ran" && line.flatMap(ChatToolSummary.of)?.text == "Still running" && ChatProgress.step(going.turns.last) == nil && going.session.status == .idle,
+              "A command that runs on says so on its line, and the chat is idle")
+        for (error, status) in [(nil, ChatToolCall.Status.cancelled), ("It crashed", .ranOn)] as [(String?, ChatToolCall.Status)] {
+            var gone = going
+            gone.apply(.ended(error: error))
+            check(call("s", gone)?.status == status, "and goes with its program, or nobody knows: \(status)")
+        }
         check(AcpHistory.stopped("[Operation Cancelled] Reason: User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.\n\nCommand was cancelled by user before it could complete. There was no output before it was cancelled.")
               && AcpHistory.stopped("begun\n[aborted]") && !AcpHistory.stopped(String(repeating: "The order was cancelled. ", count: 20)), "Qwen Code's and Oh My Pi's words for it are known")
 
@@ -555,6 +578,12 @@ extension Tests {
               && ClaudeStreamTools.refused("[Request interrupted by user for tool use]") == ChatToolUpdate(status: .cancelled)
               && ClaudeStreamTools.refused("npm ERR! missing script: test") == nil,
               "Claude Code's words for a refused or stopped call are known")
+        // An address that the chat's proxy refused, as Claude Code 2.1.353 tells the model of it.
+        func shown(_ text: String, failed: Bool = true) -> String { ClaudeStreamTools.output(ClaudeStreamToolResult(toolUseID: "fetch-1", content: [.text(text)], isError: failed)) }
+        let told = #"{"error_type":"EGRESS_BLOCKED","domain":"www.youtube.com","message":"Access to www.youtube.com is blocked by the network egress proxy."}"#
+        check(shown(told) == "www.youtube.com is blocked for this chat. See its Network page." && shown("Error: " + told) == shown(told), "A blocked address is told to the person in a sentence: \(shown(told))")
+        check([shown(told, failed: false) == told, shown("It says " + told) == "It says " + told, shown(#"{"error_type":"OTHER","domain":"a.example"}"#).hasPrefix("{"), shown("exit 1") == "exit 1"].allSatisfy { $0 },
+              "and nothing else that a tool gives back is changed")
         // Goose keeps a call stopped with the turn as one that failed, in a few words.
         var built = AcpHistory.Builder("goose")
         built.prompt("Sleep a while")
@@ -664,6 +693,11 @@ extension Tests {
               "Each note of the person's answer is back under its call: \(turn.items.map(\.id))")
         let tools = turn.items.compactMap { if case .approval(let approval) = $0.content { approval.tool } else { nil } }
         check(tools == ["goose-tool-sleep", "call_touch", "call_test"] && turn.stop == .cancelled, "And names the call by its id as said again")
+        // What the person committed is the app's own line, and stays once.
+        var lined = shown
+        lined[0].items.append(ChatItem(id: "git-1", content: .notice(ChatNote(level: .info, text: "Committed", git: .merged("main")))))
+        let kept = ChatSessionController.carried(lined, into: said).turns, still = ChatSessionController.carried(lined, into: kept).turns
+        check(kept[0].items.last?.id == "git-1" && still[0].items.count { $0.id == "git-1" } == 1, "A commit's line stays with its turn when the harness says the turns again")
         let twice = ChatSessionController.carried(shown, into: [turn]).turns[0]
         check(twice == turn, "Carried twice, a turn is as after once")
         // Notes the records already have, as Codex's for a declined call, are not said twice.

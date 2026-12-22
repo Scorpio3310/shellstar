@@ -105,9 +105,11 @@ extension PickerState {
     }
 
     /// Return on the page: the chat begins with what its composer holds. With nothing written it begins empty, as New Chat
-    /// does. What stands in the way is said, and the words stay in the field.
+    /// does, but not among the chats without a project, which begin with a question. What stands in the way is said, and the
+    /// words stay in the field.
     func begin(_ chat: OpenChat) {
         guard drafts.chats[chat.folder] === chat, chat.folder == path, !launchPending, let conversation = chat.conversation else { return }
+        if LooseChats.is(chat.folder), !drafted(chat.folder) { return }
         // A picture just pasted goes with it.
         if ChatAdding.busy(conversation) {
             Task { if await ChatAdding.done(conversation) { begin(chat) } }

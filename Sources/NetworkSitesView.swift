@@ -12,6 +12,15 @@ extension NetworkWords {
             else { "Not blocked now" }
         return [now, from].compactMap { $0 }.joined(separator: " · ")
     }
+    /// Whose word a site is: the project's only once it is stored as that.
+    static func from(_ project: String?, _ keeping: NetworkBook.Keeping) -> String {
+        guard let project else { return "this chat" }
+        return switch keeping {
+        case .kept: project
+        case .waiting: "this chat, storing it for \(project)…"
+        case .unkept: "\(project), only until \(appName) quits"
+        }
+    }
     static let noSites = "Block a site here while the rest stays open."
     /// What the first blocked site costs a chat that runs.
     static func costs(_ harness: String) -> String {

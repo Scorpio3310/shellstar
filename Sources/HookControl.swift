@@ -36,7 +36,8 @@ import Foundation
         }
         keys = { id in
             guard let engine = chats().first(where: { $0.id == id })?.engine else { return nil }
-            if let endpoint = engine as? EndpointEngine { return endpoint.key }
+            // A chat may have started before the Keychain had answered.
+            if let endpoint = engine as? EndpointEngine { return endpoint.key.isEmpty ? EndpointKeys.word(endpoint.settings.account).key : endpoint.key }
             // oMLX's, from its settings, for a harness the app starts on oMLX itself. `omlx-cli` reads the same.
             guard engine.kind == .omlx, let token = (try? LocalSettings.load())?.token, !token.isEmpty else { return nil }
             return token

@@ -60,26 +60,45 @@ enum LooseFiles {
         var errorDescription: String? { words }
     }
 
+    /// Why a file of the person's is not opened.
+    enum Shut: Error { case key, gone, folder, unreadable }
+    /// Opens a file of the person's to read, wherever it is: a plain file, and never one of keys, whatever a link says by the
+    /// time it is opened.
+    static func open(_ path: String) throws(Shut) -> Int32 {
+        guard !Fence.isKey(path) else { throw .key }
+        let source = Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard source >= 0 else { throw errno == ENOENT ? .gone : .unreadable }
+        var info = stat(), name = [CChar](repeating: 0, count: Int(MAXPATHLEN)), why: Shut?
+        // Asked again of the file that is open: a link may lead elsewhere by now.
+        if fstat(source, &info) != 0 || fcntl(source, F_GETPATH, &name) != 0 { why = .unreadable }
+        else if Fence.isKey(place(name)) { why = .key }
+        else if info.st_mode & S_IFMT == S_IFDIR { why = .folder }
+        else if info.st_mode & S_IFMT != S_IFREG { why = .unreadable }
+        if let why { close(source); throw why }
+        return source
+    }
+    private static func place(_ name: [CChar]) -> String { String(decoding: name.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) }
+
     /// Copies a file into the folder, under its own name or, where that is taken, one of its own. `known`: the copy an
     /// earlier message had of it, which goes again while neither file has changed since. `aside`: the folder is the app's
     /// (`KeptFiles.aside`). `inside`: the folder that the file must lie in, whatever a link says by the time it is opened.
     static func bring(_ path: String, named wanted: String, into folder: String, known: Copy? = nil, aside: Bool = false, inside: String? = nil) throws(Refusal) -> Copy {
         // The fence keeps the keys shut even inside a folder that a chat may read, and a copy would open them. The path of one
         // may come from the conversation, which the chat writes: a message with it, written again, would hand it over.
-        let key = Refusal(words: "\(wanted) is where keys are kept, and a chat that is kept to its folder never reads those.")
-        guard !Fence.isKey(path) else { throw key }
-        let source = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-        guard source >= 0 else { throw Refusal(words: errno == ENOENT ? "\(wanted) is no longer there." : "Can't read \(wanted).") }
+        let source: Int32
+        do throws(Shut) { source = try open(path) } catch {
+            let why = switch error {
+            case .key: "\(wanted) is where keys are kept, and a chat that is kept to its folder never reads those."
+            case .gone: "\(wanted) is no longer there."
+            case .folder: shut(wanted, aside: aside)
+            case .unreadable: "Can't read \(wanted)."
+            }
+            throw Refusal(words: why)
+        }
         defer { close(source) }
-        var info = stat()
-        // Asked again of the file that is open: a link may lead elsewhere by now.
-        var name = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        var info = stat(), name = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         guard fstat(source, &info) == 0, fcntl(source, F_GETPATH, &name) == 0 else { throw Refusal(words: "Can't read \(wanted).") }
-        let opened = String(decoding: name.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
-        guard !Fence.isKey(opened) else { throw key }
-        if let inside, !Fence.within(Fence.real(opened), Fence.real(inside)) { throw Refusal(words: planted(wanted)) }
-        if info.st_mode & S_IFMT == S_IFDIR { throw Refusal(words: shut(wanted, aside: aside)) }
-        guard info.st_mode & S_IFMT == S_IFREG else { throw Refusal(words: "Can't read \(wanted).") }
+        if let inside, !Fence.within(Fence.real(place(name)), Fence.real(inside)) { throw Refusal(words: planted(wanted)) }
         let original = Stamp(info)
         if let known, known.original == original, lstat(known.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, Stamp(info) == known.copy { return known }
 
@@ -87,7 +106,7 @@ enum LooseFiles {
             Refusal(words: "\(wanted) could not be copied " + (aside ? "for this chat. " : "into this chat's folder. ") + LooseChats.words(code, folder))
         }
         if aside { do { try ChatCopies.make(folder) } catch { throw failed((error as NSError).domain == NSPOSIXErrorDomain ? Int32((error as NSError).code) : EACCES) } }
-        let root = open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        let root = Darwin.open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard root >= 0 else { throw failed(errno) }
         defer { close(root) }
         for name in names(wanted) {

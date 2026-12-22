@@ -7,6 +7,8 @@ struct ChatCheckActions {
     var runAgain: @MainActor () -> Void = {}
     var sendBack: @MainActor () -> Void = {}
     var edit: @MainActor () -> Void = {}
+    /// Brings the packages that a worktree lacks, by their folder's name, and runs the check again.
+    var bring: @MainActor (String) -> Void = { _ in }
 }
 
 /// How a project's check went after a turn, in the look of a tool's line: the last line of the card with the turn's
@@ -18,6 +20,8 @@ struct ChatCheckLine: View {
     @Environment(\.chatScroll) private var scroll
     /// It is the newest run and nothing is at work: only then there is something to do about it.
     var acts = true
+    /// Send Failure Back is here. Not while the banner over the composer has it: once is enough.
+    var sends = true
     var actions = ChatCheckActions()
     @Environment(\.chatType) private var type
 
@@ -83,8 +87,9 @@ struct ChatCheckLine: View {
     private var button: (title: String, action: @MainActor () -> Void)? {
         guard acts else { return nil }
         switch run.state {
-        case .late, .stopped(.person): return ("Run Again", actions.runAgain)
-        case .missing, .unstarted(.broken): return ("Edit Check…", actions.edit)
+        case .unstarted(.lacking(let folder)) where ProjectNeeds.names.contains(folder): return ("Take It Along", { actions.bring(folder) })
+        case .late, .stopped(.person), .unstarted(.lacking): return ("Run Again", actions.runAgain)
+        case .missing, .unstarted(.broken), .unstarted(.nested): return ("Edit Check…", actions.edit)
         default: return nil
         }
     }
@@ -103,7 +108,7 @@ struct ChatCheckLine: View {
                 HStack(spacing: 8) {
                     Button("Run Again", action: actions.runAgain)
                     Spacer(minLength: 8)
-                    if run.failed {
+                    if run.failed, sends {
                         Button("Send Failure Back", action: actions.sendBack).buttonStyle(.borderedProminent)
                             .help("Sends the end of this output to the chat and asks it to fix the cause")
                     }
@@ -134,9 +139,10 @@ struct ChatCheckCard: View {
     let run: CheckRun
     var open = false
     var acts = true
+    var sends = true
     var actions = ChatCheckActions()
     var body: some View {
-        ChatCheckLine(run: run, open: open, acts: acts, actions: actions)
+        ChatCheckLine(run: run, open: open, acts: acts, sends: sends, actions: actions)
             .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
     }

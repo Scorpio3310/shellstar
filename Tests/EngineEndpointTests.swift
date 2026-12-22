@@ -5,6 +5,7 @@ import Synchronization
 final class MemoryKeys: KeyStore, Sendable {
     let keys = Mutex<[String: String]>([:])
     func key(for account: String) -> String? { keys.withLock { $0[account] } }
+    func read(_ account: String) -> EndpointKeyWord { key(for: account).map(EndpointKeyWord.has) ?? .none }
     func set(_ key: String, for account: String) -> Bool {
         keys.withLock { $0[account] = key.isEmpty ? nil : key }
         return true
@@ -80,12 +81,14 @@ extension Tests {
         let files = try FileManager.default.subpathsOfDirectory(atPath: store.dir.path)
         let everything = files.compactMap { try? String(contentsOf: store.dir.appendingPathComponent($0), encoding: .utf8) }.joined()
         check(!everything.contains(secret) && !everything.contains("sk-"), "The key is never written to the settings folder")
+        _ = await EndpointKeys.answer(saved.account)
         let made = EndpointEngine.make(store: store)
         check(made.key == secret && made.kind == .endpoint && made.name == "Custom Endpoint" && made.target?.key == secret
               && made.target?.wires == [.messages, .chat] && made.target?.name == "llama-server"
               && made.target?.base == "http://127.0.0.1:8080" && !made.identity.contains(secret),
               "The engine takes its key from the Keychain, for its own address, and names it nowhere else")
-        check(EndpointKeys.current.key(for: "http://other:8080") == nil, "A key goes to no other address than its own")
+        let elsewhere = await EndpointKeys.answer("http://other:8080")
+        check(elsewhere == .none, "A key goes to no other address than its own")
         try store.saveEndpoint(nil)
         check(EndpointSettings.read(store) == nil && EndpointEngine.make(store: store).target == nil,
               "Without an address there is nothing to start harnesses on")

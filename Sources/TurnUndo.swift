@@ -296,6 +296,8 @@ struct UndoTurn: Codable, Equatable, Identifiable, Sendable {
     /// digest of the message that began it.
     var turn: String
     var prompt: String?
+    /// The message was the app's, with a failure of the project's check. Nil for the person's.
+    var returned: Bool?
     var began: Date
     var ended: Date
     /// The pictures before it and after it, and where the project is in them.

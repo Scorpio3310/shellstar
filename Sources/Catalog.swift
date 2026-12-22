@@ -197,6 +197,8 @@ struct Catalog {
     var defaultID = ""
     /// Why no model can be used, when one tier model is the cause.
     var issue = ""
+    /// Why the engine got no key, when it wants one and there may be one.
+    var trouble = ""
     /// The memory oMLX allows its models, in bytes. Nil when it sets no limit.
     var ceiling: Int? = nil
     /// What the loaded models take together.
@@ -240,7 +242,7 @@ struct Catalog {
         case .loading: return "Loading models"
         case .offline: return "\(engine) is not running"
         case .timeout: return "\(engine) is not responding"
-        case .auth: return "Check the \(engine) API key"
+        case .auth: return trouble.isEmpty ? "Check the \(engine) API key" : trouble
         case .invalid:
             return engine == EngineKind.endpoint.name ? "Check the endpoint's address in Settings" : "Check \(engine) settings and server response"
         case .empty: return "\(engine) lists no chat model"

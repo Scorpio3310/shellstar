@@ -872,7 +872,7 @@ actor ClaudeStreamEngine: ChatEngine {
         let id = result.toolUseID
         guard var call = calls[id] else {
             // A call from before this run, as when a chat is resumed in the middle of one.
-            item(.toolFinished(id: id, output: result.text, failed: result.isError), parent: user.parentToolUseID)
+            item(.toolFinished(id: id, output: ClaudeStreamTools.output(result), failed: result.isError), parent: user.parentToolUseID)
             if result.isError, let refused = ClaudeStreamTools.refused(result.text, live: true) { item(.toolUpdated(id: id, refused), parent: user.parentToolUseID) }
             return
         }
@@ -900,7 +900,7 @@ actor ClaudeStreamEngine: ChatEngine {
             let line = patch.hunks.first.map { max($0.newStart, 1) }
             item(.toolUpdated(id: id, ChatToolUpdate(diffs: diffs, locations: [ChatLocation(path: patch.filePath, line: line)])), parent: call.parent)
         }
-        item(.toolFinished(id: id, output: result.text, failed: result.isError), parent: call.parent)
+        item(.toolFinished(id: id, output: ClaudeStreamTools.output(result), failed: result.isError), parent: call.parent)
         if result.isError, let refused = ClaudeStreamTools.refused(result.text, live: true) { item(.toolUpdated(id: id, refused), parent: call.parent) }
     }
 
@@ -1215,6 +1215,15 @@ enum ClaudeStreamTools {
             return live || text.contains("this call was stopped while running") ? ChatToolUpdate(status: .cancelled) : ChatToolUpdate(denied: true)
         }
         return nil
+    }
+
+    /// What a call gave back, for the person. An address that the chat's proxy refused comes from WebFetch as a line of JSON for
+    /// the model (`ChatNetwork.Core.answer`): it reads as a sentence that says where to look.
+    static func output(_ result: ClaudeStreamToolResult) -> String {
+        guard result.isError, result.text.count < 2_000, let start = result.text.firstIndex(of: "{"), ["", "Error: "].contains(result.text[..<start]),
+              let told = try? JSONSerialization.jsonObject(with: Data(result.text[start...].utf8)) as? [String: Any],
+              told["error_type"] as? String == "EGRESS_BLOCKED", let site = told["domain"] as? String, !site.isEmpty, site.count < 254 else { return result.text }
+        return "\(site) is blocked for this chat. See its Network page."
     }
 
     static func kind(_ name: String) -> ChatToolCall.Kind {

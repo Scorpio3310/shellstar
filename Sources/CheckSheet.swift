@@ -24,7 +24,12 @@ final class CheckEditor {
         var trusted: @MainActor () -> Bool
         var fence: @MainActor () async -> CheckFence
         var runner: CheckRunner
+        /// What a chat here would ask before it starts, and the person's yes to it.
+        var question: @MainActor () -> ChatFolderTrust? = { nil }
+        var trust: @MainActor (ChatFolderTrust) -> Void = { _ in }
     }
+    /// Whether the person trusts the folder, asked by Try Now in one where nothing has run yet.
+    private(set) var asking: ChatFolderTrust?
     @ObservationIgnored private let port: Port
     @ObservationIgnored private var stop: CheckStop?
 
@@ -59,6 +64,8 @@ final class CheckEditor {
     var trying: Bool { stop != nil }
     func tryNow() {
         guard !trying, let check else { return }
+        asking = port.trusted() ? nil : port.question()
+        guard asking == nil else { tried = nil; return }
         let stop = CheckStop(), path = path, port = port
         self.stop = stop
         tried = CheckRun(check)
@@ -74,6 +81,13 @@ final class CheckEditor {
             tried = done
         }
     }
+    func trustAndTry() {
+        guard let asking else { return }
+        port.trust(asking)
+        self.asking = nil
+        tryNow()
+    }
+    func putOff() { asking = nil }
     func stopTrying() { stop?.set(.person) }
     /// The sheet closes: nothing of it runs on.
     func close() {
@@ -155,9 +169,7 @@ struct CheckSheet: View {
                     }
                     .font(.callout)
                 }
-            } else if let run = editor.result {
-                CheckTried(run: run)
-            }
+            } else { CheckAnswer(editor: editor) }
         }
     }
 
@@ -192,6 +204,20 @@ struct CheckSheet: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quinary.opacity(0.7), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+}
+
+/// What stands under a command that is tried: the question of trust before it, and then what came of it.
+struct CheckAnswer: View {
+    let editor: CheckEditor
+    var body: some View {
+        if let trust = editor.asking {
+            ChatFolderQuestion(trust: trust) {
+                Button("Not Now") { editor.putOff() }.help("Nothing runs")
+                Button("Trust and Try") { editor.trustAndTry() }
+                    .help("Trusts this folder for \(trust.name) in the Chat view, and runs the command")
+            }
+        } else if let run = editor.result { CheckTried(run: run) }
     }
 }
 

@@ -288,7 +288,7 @@ extension GitWork {
 
     /// Whether a file of the person's is plainly what git made of it: nothing, the beginning of what it was, or what the
     /// last commit has.
-    private func cut(_ path: GitPath, _ kept: GitKept, _ base: String, _ into: GitPlace) async -> Bool {
+    func cut(_ path: GitPath, _ kept: GitKept, _ base: String, _ into: GitPlace) async -> Bool {
         guard let now = Self.contents(into.file(path)) else { return Self.changed(into.file(path)) == nil }
         if let copy = kept.files[path].flatMap({ Self.contents($0.path) }), copy.starts(with: now) { return true }
         let blob = await ask(["rev-parse", "--verify", "--quiet", base + ":" + path.text], into)

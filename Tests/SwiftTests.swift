@@ -813,7 +813,7 @@ struct Tests {
             }
             if only == "projectcheck" {
                 try renderProjectCheck(suffix) { try render($0, $1, $2, appearance) }
-                return
+                continue
             }
             if only == "gitwork" {
                 try renderGitWork(suffix) { try render($0, $1, $2, appearance) }

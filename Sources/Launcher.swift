@@ -104,12 +104,13 @@ enum TerminalApp {
 @main
 struct Launcher {
     @MainActor static func main() {
-        umask(0o077)
+        FileMask.begin()
         let args = Array(CommandLine.arguments.dropFirst())
         // The worker of an update is a copy of this program that swaps the apps once this one has quit. It needs
         // nothing of the app: no window, no settings, no application object.
         if args.first == UpdateWorker.argument { exit(UpdateWorker.main(Array(args.dropFirst()))) }
         guard let first = args.first, first.hasPrefix("--"), first != "--window" else {
+            FileMask.close()
             let app = NSApplication.shared
             let delegate = AppDelegate(forceWindow: args.first == "--window")
             app.delegate = delegate

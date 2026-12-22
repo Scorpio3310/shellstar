@@ -283,6 +283,7 @@ struct Tests {
         // A stand-in for the app's helper as it becomes a harness (`EngineRun.perform`, from a task): it becomes the
         // program its words name, with SHELLSTAR_TEST_THEN as this variable. See `acpSignals`.
         if getenv("SHELLSTAR_TEST_STANDIN").map({ String(cString: $0) }) == "become" {
+            FileMask.begin()
             var values = ProcessInfo.processInfo.environment
             values["SHELLSTAR_TEST_STANDIN"] = values.removeValue(forKey: "SHELLSTAR_TEST_THEN")
             let words = Array(CommandLine.arguments.dropFirst())
@@ -1081,6 +1082,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "context" { try await contextReports(temp); return }
         // SHELLSTAR_TEST_ONLY=instructions runs the checks of the projects' instructions alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "instructions" { try await instructions(temp); return }
+        // SHELLSTAR_TEST_ONLY=filemask runs the checks of who may read what the app and its programs make.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "filemask" { try await fileMask(temp); return }
         // SHELLSTAR_TEST_ONLY=loosechats runs the checks of the chats without a project, and of the shortcut's small window, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "loosechats" { try await looseChats(temp); return }
         // SHELLSTAR_TEST_ONLY=page runs the checks of a project's page, and of the chat written there, alone.
@@ -1972,6 +1975,7 @@ struct Tests {
         try await harnessUpdates(temp)
         try await harnessLosses(temp)
         try await instructions(temp)
+        try await fileMask(temp)
         try await security(temp)
         try harnessTables(temp)
         try await fence(temp)

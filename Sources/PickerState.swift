@@ -3029,6 +3029,7 @@ final class PickerState {
                     if let first, let draft { wentToTerminal(first, from: draft, as: started) }
                     // The project goes to the top of the sidebar. Not for a chat that started again for Block Internet or Quiet.
                     if switched == nil { self.started(in: project.path) }
+                    if let chat { network.heldAs[started.id] = chat }
                     // What the person had switched for the conversation stays its own, off as well as on.
                     if let own = chat.map({ ownSwitches(harness.id, $0) }), !own.isEmpty, started !== replacing {
                         network.own[started.id] = own

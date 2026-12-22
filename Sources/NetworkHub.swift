@@ -213,7 +213,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     var untold: [UUID: (own: OwnSwitches, older: Bool)] = [:]
     /// The chats whose switches the person has just used, until that is written down.
     @ObservationIgnored var said: Set<UUID> = []
-    /// The conversation each chat had when that was last written down.
+    /// The conversation each chat was opened with, or had when that was last written down.
     @ObservationIgnored var heldAs: [UUID: String] = [:]
     /// The chats that a connection to another computer may have been of, whose program was over before anybody could tell.
     private(set) var untraced: Set<UUID> = []

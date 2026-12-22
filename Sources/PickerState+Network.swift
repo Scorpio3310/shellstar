@@ -520,6 +520,7 @@ extension PickerState {
     /// Gives a chat that is listed again what counts of what the files say of it (`filed`).
     func takeUp(_ chat: OpenChat, _ filed: OwnSwitches, session: String?, older: Bool) {
         let word = session.map { networks.word(chat.tool, $0) } ?? .nothing, own = Self.held(filed, word)
+        network.heldAs[chat.id] = session
         network.revive(chat.id, own, usual: usualSwitches(in: chat.folder))
         if word == .unknown { network.untold[chat.id] = (filed, older) } else if own.blocked == nil, older { network.older.insert(chat.id) }
         network.listed[chat.id] = own.listed

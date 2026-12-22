@@ -81,6 +81,8 @@ final class ProcessKin: Sendable {
         /// The chats' programs, as last told of.
         var told: Set<ProcessLeft> = []
         var tell: (@Sendable ([ProcessLeft]) -> Void)?
+        /// Only in the checks: every fork that macOS tells of is lost.
+        var deaf = false
     }
     private let state = Mutex(State())
     private static let remembered: Duration = .seconds(30)
@@ -115,6 +117,8 @@ final class ProcessKin: Sendable {
         thread.start()
     }
     #if TESTING
+    /// From now on no fork is heard of, as if each had been over too quickly.
+    func deafen() { state.withLock { $0.deaf = true } }
     /// Follows nothing any more, so that the checks after it are not slowed down. The thread that listens closes its queue
     /// itself: closed from here, the queue's number would be the next one's, and a thread that was not waiting just then would
     /// go on with that, and take the forks that the next one is told of.
@@ -180,7 +184,7 @@ final class ProcessKin: Sendable {
             state.withLock { state in
                 for event in events.prefix(Int(count)) {
                     let pid = pid_t(truncatingIfNeeded: event.ident)
-                    if event.fflags & Self.forked != 0 { look(under: pid, &state) }
+                    if event.fflags & Self.forked != 0, !state.deaf { look(under: pid, &state) }
                     if event.fflags & Self.exited != 0, let chat = state.whose.removeValue(forKey: pid), let member = state.families[chat]?.members.removeValue(forKey: pid) {
                         state.ended[pid] = (member.under == nil ? chat : apps, member.entry, .now)
                     }
@@ -212,7 +216,7 @@ final class ProcessKin: Sendable {
     private func under(_ parent: Member, in chat: UUID, _ state: State) -> ProcessStray.Kind? {
         if let under = parent.under { return under }
         guard chat != apps else { return nil }
-        return Self.begins(parent.entry.pid) ? .person : Self.apart(parent.entry, runs: state.families[chat]?.runs ?? [])
+        return Self.begins(parent.entry.pid) != false ? .person : Self.apart(parent.entry, runs: state.families[chat]?.runs ?? [])
     }
     private func take(_ entry: ProcessEntry, root: pid_t, under: ProcessStray.Kind?, into chat: UUID, _ state: inout State) {
         guard entry.pid > 1, entry.pid != state.app, !entry.zombie else { return }
@@ -417,7 +421,10 @@ final class ProcessKin: Sendable {
     /// Why a program that has left its chat's tree is not the chat's alone. `runs`: only for one that is no longer below one
     /// of these, as the harness itself is in its own chat.
     private static func apart(_ entry: ProcessEntry, runs: [ProcessEntry]) -> ProcessStray.Kind? {
-        let path = ProcessTree.executable(of: entry.pid) ?? "", words = ProcessTree.arguments(of: entry.pid)
+        // Of one that runs macOS said nothing: it may be an engine.
+        guard let told = ProcessTree.told(entry.pid) else { return ProcessTree.alive(entry) ? .person : nil }
+        if told.environment.contains(EngineRun.mark) { return .person }
+        let words = told.arguments, path = ProcessTree.executable(of: entry.pid) ?? words.first ?? ""
         guard let kind = kind(path, words) else { return nil }
         // An engine is nobody's from its start, also while the launcher in a chat still waits below that chat for it to answer.
         if serves(path, words) { return kind }
@@ -453,25 +460,42 @@ final class ProcessKin: Sendable {
         (path as NSString).lastPathComponent.lowercased() == "llama-server" || words.dropFirst().prefix(2).contains { ($0 as NSString).lastPathComponent == "mlx_lm.server" }
     }
     /// Whether it is the app's own helper that starts an engine, `--run ollama start`: what it starts is an engine from its
-    /// first moment, whatever its file is called.
-    private static func begins(_ pid: pid_t) -> Bool {
-        guard let path = ProcessTree.executable(of: pid), (path as NSString).lastPathComponent == NetChain.helper else { return false }
-        let words = ProcessTree.arguments(of: pid).dropFirst()
-        return words.count == 3 && words.first == "--run" && words.last == "start"
+    /// first moment, whatever its file is called. Nil while macOS doesn't say it of one that runs.
+    private static func begins(_ pid: pid_t) -> Bool? {
+        guard let entry = ProcessTree.entry(pid), !entry.zombie else { return false }
+        guard let told = ProcessTree.told(pid) else { return ProcessTree.alive(entry) ? nil : false }
+        let words = told.arguments.dropFirst(), path = ProcessTree.executable(of: pid) ?? told.arguments.first ?? ""
+        return words.count == 3 && words.first == "--run" && words.last == "start" && (path as NSString).lastPathComponent == NetChain.helper
+    }
+    /// Whether it is an engine that the helper has started, or one by its name. Nil while macOS doesn't say.
+    private static func engine(_ entry: ProcessEntry) -> Bool? {
+        guard let told = ProcessTree.told(entry.pid) else { return ProcessTree.alive(entry) ? nil : false }
+        if told.environment.contains(EngineRun.mark) || serves(ProcessTree.executable(of: entry.pid) ?? told.arguments.first ?? "", told.arguments) { return true }
+        return begins(entry.parent)
     }
     /// The engines among a chat's processes, and what works below them. The launcher in a chat can start one, and until it
     /// answers it is below that chat; a moment later it is nobody's. Each leads a session of its own (`EngineRun.detach`): one
-    /// that was typed into the chat's terminal ends with it, as anything else there.
-    static func engines(among entries: [ProcessEntry]) -> Set<ProcessEntry> {
-        var found = Set(entries.filter { entry in
-            getsid(entry.pid) == entry.pid && (begins(entry.parent) || serves(ProcessTree.executable(of: entry.pid) ?? "", ProcessTree.arguments(of: entry.pid)))
-        })
-        var numbers = Set(found.map(\.pid)), grew = !found.isEmpty
-        while grew {
-            grew = false
-            for entry in entries where numbers.contains(entry.parent) && numbers.insert(entry.pid).inserted { found.insert(entry); grew = true }
+    /// that was typed into the chat's terminal ends with it, as anything else there. `known`: those of an earlier look, for
+    /// what they have started since. `unsaid`: of these macOS doesn't say it just now.
+    static func engines(among entries: [ProcessEntry], with known: Set<ProcessEntry> = []) -> (engines: Set<ProcessEntry>, unsaid: Set<ProcessEntry>) {
+        var found = known, unsaid: Set<ProcessEntry> = []
+        for entry in entries where !known.contains(entry) && getsid(entry.pid) == entry.pid {
+            switch engine(entry) {
+            case true?: found.insert(entry)
+            case nil: unsaid.insert(entry)
+            case false?: break
+            }
         }
-        return found
+        func below(_ some: inout Set<ProcessEntry>) {
+            var numbers = Set(some.map(\.pid)), grew = !some.isEmpty
+            while grew {
+                grew = false
+                for entry in entries where numbers.contains(entry.parent) && numbers.insert(entry.pid).inserted { some.insert(entry); grew = true }
+            }
+        }
+        below(&found)
+        below(&unsaid)
+        return (found, unsaid.subtracting(found))
     }
     /// A terminal's server, which the person may be attached to, and virtual machines, whose disk a kill can damage.
     private static let holders: Set<String> = ["tmux", "screen", "zellij", "abduco", "dtach", "colima", "lima", "limactl", "vfkit", "krunkit", "podman", "docker", "orbstack", "orb"]

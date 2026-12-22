@@ -12,6 +12,7 @@ extension Tests {
         try await kinFollows(root)
         try await kinNet(root)
         try await kinEngines(root)
+        try await kinDoubt(root)
         try await kinNext()
         try await kinSwitch(root)
         try await kinBuild(root)
@@ -280,10 +281,7 @@ extension Tests {
         // Copies of this program. `models` stands for an Ollama whose file has another name.
         for name in ["ollama", "models", "llama-server"] { try fm.copyItem(at: me, to: folder.appendingPathComponent(name)) }
         /// The helper's `--run ollama start`, which waits for the answer, and the engine with a process that has the model.
-        func starts(_ file: String, as name: String, waits: Int) -> [String: String] {
-            ["SHELLSTAR_TEST_STANDIN": "engine", "SHELLSTAR_TEST_ENGINE": folder.appendingPathComponent(file).path, "SHELLSTAR_TEST_WAIT": String(waits), "NAME": name,
-             "SHELLSTAR_TEST_THEN": "echo $$ > \"$KIN/$NAME-model\"; " + loop, "ME": me.path]
-        }
+        func starts(_ file: String, as name: String, waits: Int) -> [String: String] { Self.starts(folder.appendingPathComponent(file), as: name, waits: waits, me) }
         func both(_ name: String) async -> [ProcessEntry] {
             let one = await number(name, in: folder).flatMap(ProcessTree.entry), two = await number(name + "-model", in: folder).flatMap(ProcessTree.entry)
             return [one, two].compactMap { $0 }
@@ -367,6 +365,60 @@ extension Tests {
         await OpenChats.sweep(three, kin: late)
         check(!late.strays(of: three).contains { window.contains($0.entry) } && window.allSatisfy(ProcessTree.alive), "nor when nobody saw it start, before it has a port")
         await idle.stop(grace: .milliseconds(200))
+    }
+
+    /// What the stand-in for the helper's `--run ollama start` is given, for an engine with a process that has the model.
+    private static func starts(_ engine: URL, as name: String, waits: Int, _ me: URL) -> [String: String] {
+        ["SHELLSTAR_TEST_STANDIN": "engine", "SHELLSTAR_TEST_ENGINE": engine.path, "SHELLSTAR_TEST_WAIT": String(waits), "NAME": name,
+         "SHELLSTAR_TEST_THEN": "echo $$ > \"$KIN/$NAME-model\"; " + loop, "ME": me.path]
+    }
+
+    /// In doubt nothing is ended: a fork that nobody heard of, and a program that macOS says nothing of just then.
+    private static func kinDoubt(_ root: URL) async throws {
+        let all = [CTL_KERN, KERN_PROC, KERN_PROC_ALL]
+        check(ProcessTree.read(all, room: -300).contains { $0.pid == getpid() }, "More programs that start than there was room for are no empty list: a chat would have none, and nothing of it would be ended")
+        let folder = root.appendingPathComponent("doubt"), me = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        for name in ["models", "server"] { try fm.copyItem(at: me, to: folder.appendingPathComponent(name)) }
+        func both(_ name: String) async -> [ProcessEntry] {
+            let one = await number(name, in: folder).flatMap(ProcessTree.entry), two = await number(name + "-model", in: folder).flatMap(ProcessTree.entry)
+            return [one, two].compactMap { $0 }
+        }
+
+        // Every fork is lost. What is left is found by the chat's mark, which its launcher passes on to the engine as well.
+        let mark = "HTTPS_PROXY=http://127.0.0.1:1/" + UUID().uuidString, kin = ProcessKin(), id = UUID()
+        kin.start()
+        defer { kin.stop() }
+        kin.deafen()
+        let own = "SHELLSTAR_TEST_STANDIN=wait /usr/bin/perl -MPOSIX -e 'exit if fork; setsid(); open(F,\">\",\"$ENV{KIN}/server-number\"); print F \"$$\\n\"; close F; exec \"$ENV{KIN}/server\"'"
+        let pipe = try chat("sleep 0.5; \(own); \"$ME\" --run ollama start; sleep 60", folder,
+                            starts(folder.appendingPathComponent("models"), as: "unheard", waits: 60, me).merging(["HTTPS_PROXY": String(mark.dropFirst(12))]) { $1 })
+        guard let leader = pipe.leader else { return check(false, "The launcher runs") }
+        kin.follow(leader, chat: id, folder: folder.path, mark: mark)
+        let engine = await both("unheard"), server = await number("server-number", in: folder).flatMap(ProcessTree.entry)
+        defer { engine.forEach { end($0) }; end(server) }
+        await ProcessTree.end(ProcessTree.targets(for: leader), grace: .milliseconds(400))
+        await over(pipe)
+        check(engine.count == 2 && server.map(ProcessTree.alive) == true && !(engine.map(\.pid) + [server?.pid ?? 0]).contains(where: kin.saw), "Nobody has heard of the engine's fork, nor of the server's")
+        let kinds = Dictionary(kin.strays(of: id).map { ($0.entry, $0.kind) }) { one, _ in one }
+        await OpenChats.sweep(id, kin: kin)
+        check(engine.allSatisfy(ProcessTree.alive), "With every fork lost the switch still leaves the engine and its model")
+        check(kinds[engine[0]] == .person, "It is found by the chat's mark, and known for an engine by its own: \(String(describing: kinds[engine[0]]))")
+        check(server.map(ProcessTree.alive) == false, "and the chat's own server goes, though nobody heard of its start either")
+
+        // macOS says nothing of the launcher's helper just then, and next nothing of the engine either.
+        for quiet in ["helper", "both"] {
+            let pipe = try chat("\"$ME\" --run ollama start; sleep 60", folder, starts(folder.appendingPathComponent("models"), as: quiet, waits: 60, me))
+            guard let leader = pipe.leader else { return check(false, "The launcher runs") }
+            let engine = await both(quiet)
+            defer { engine.forEach { end($0) } }
+            guard engine.count == 2, let helper = ProcessTree.entry(engine[0].pid)?.parent, helper > 1 else { return check(false, "\(quiet): it is started") }
+            ProcessTree.silent.withLock { $0 = quiet == "both" ? [helper, engine[0].pid] : [helper] }
+            await ProcessTree.end(ProcessTree.targets(for: leader), grace: .milliseconds(400))
+            ProcessTree.silent.withLock { $0 = [] }
+            await over(pipe)
+            check(!ProcessTree.alive(leader) && engine.allSatisfy(ProcessTree.alive), "\(quiet): What macOS says nothing of may be an engine: the chat's end leaves it")
+        }
     }
 
     /// One that is stopped takes nothing of the next one's: each of the checks above has its own, one after the other.

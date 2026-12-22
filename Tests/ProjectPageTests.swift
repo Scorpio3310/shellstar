@@ -221,6 +221,8 @@ extension Tests {
         var engines: [FakeChatEngine] = []
         let answers: Shared<Catalog.State>
         let repositories = Shared<Set<String>>([])
+        /// What git counts in every folder, and how long it takes over it.
+        let changes = Shared<Int?>(nil), slow = Shared(Duration.zero)
         let started = Shared(0)
         /// What the page hands to Terminal, where chats open there.
         let handed = Shared<[[String]]>([])
@@ -243,6 +245,12 @@ extension Tests {
             var services = inert
             let repositories = repositories
             services.repository = { repositories.get().contains($0) ? Repository(branch: "main") : nil }
+            services.changes = { [changes, slow] _ in
+                // As git: what it finds is from when it began.
+                let found = changes.get()
+                try? await Task.sleep(for: slow.get())
+                return Task.isCancelled ? nil : found
+            }
             services.harnesses = { _, _ in Harness.known }
             services.worktree = { plan in try? fm.createDirectory(atPath: plan.project, withIntermediateDirectories: true); return nil }
             services.plan = { path, branch in WorktreePlan(source: path, folder: path + "-" + branch, project: path + "-" + branch, branch: branch) }

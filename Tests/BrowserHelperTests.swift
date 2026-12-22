@@ -755,6 +755,21 @@ extension Tests {
         check(snapshotProperties?["amount"] == nil && snapshotProperties?["all"]?["default"] as? Bool == false
               && (snapshotProperties?["scope"]?["description"] as? String)?.contains("leave out for the whole page") == true,
               "The snapshot's schema leaves out amount, which a small model fills in and cuts the page short with, and says what leaving the rest out means")
+        check(app.requests.withLock { $0.contains { $0.command == .status && $0.client == BrowserWire.listingClient } }, "Before it lists its tools the server asks the app which are of no use in this chat")
+        app.respond { request in
+            var reply = BrowserReply.success(request.id, "")
+            reply.without = ["screenshot"]
+            return .reply(reply)
+        }
+        session.send(#"{"jsonrpc":"2.0","id":"blind","method":"tools/list"}"#)
+        check(await until { session.answer("blind") != nil }, "The server lists its tools for a model that takes no pictures")
+        let blind = ((session.answer("blind")?["result"] as? [String: Any])?["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String } ?? []
+        check(blind == BrowserTool.all.map(\.command.toolName).filter { $0 != "browser_screenshot" }, "It is not offered the tool that takes one: \(blind)")
+        app.respond { _ in .hangUp }
+        session.send(#"{"jsonrpc":"2.0","id":"alone","method":"tools/list"}"#)
+        check(await until { session.answer("alone") != nil }
+              && ((session.answer("alone")?["result"] as? [String: Any])?["tools"] as? [Any])?.count == BrowserTool.all.count, "Without the app's word every tool is listed")
+        app.respond { .reply(.success($0.id, "did \($0.command.rawValue)")) }
         let listLine = session.output.get().first { $0.contains(#""id":2"#) } ?? ""
         check(listLine.contains(#""name":"browser_snapshot","description":"#) && listLine.contains(#""properties":{"scope":{"#)
               && listLine.contains(#""properties":{"direction":{"#),

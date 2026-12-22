@@ -163,7 +163,7 @@ final class MCPServer: @unchecked Sendable {
         switch method {
         case "initialize": answer(Self.result(identified, initialize(params)))
         case "ping": answer(Self.result(identified, .object([])))
-        case "tools/list": answer(Self.result(identified, Self.toolList))
+        case "tools/list": list(identified, answer: answer)
         case "tools/call": call(identified, params, answer: answer)
         default: answer(Self.error(identified, Code.method, "Method not found: \(method)"))
         }
@@ -188,7 +188,19 @@ final class MCPServer: @unchecked Sendable {
         ])
     }
 
-    static let toolList: JSONValue = .object(["tools": .array(BrowserTool.all.map { tool in
+    /// The tools, without those the app says are of no use in this chat. The app is asked once a list, for two seconds at
+    /// most: without its word every tool is listed. A chat's list stays as it is, since a model reads its whole prompt
+    /// again when it changes.
+    private func list(_ id: JSONValue, answer: @escaping @Sendable (JSONValue?) -> Void) {
+        let request = BrowserRequest(id: lock.withLock { counter += 1; return counter }, command: .status, client: BrowserWire.listingClient)
+        let link = link
+        Thread.detachNewThread {
+            let without = Set((try? link.send(request, patience: 2).get())?.without ?? [])
+            answer(Self.result(id, Self.toolList(BrowserTool.all.filter { !without.contains($0.command.rawValue) })))
+        }
+    }
+
+    static func toolList(_ tools: [BrowserTool]) -> JSONValue { .object(["tools": .array(tools.map { tool in
         .object([
             "name": .string(tool.command.toolName),
             "description": .string(tool.summary),
@@ -199,7 +211,7 @@ final class MCPServer: @unchecked Sendable {
             // whole server when Shellstar starts the chat. Here it counts for a server a person adds by hand too.
             "_meta": .object(["anthropic/alwaysLoad": .bool(true)]),
         ])
-    })])
+    })]) }
 
     private func call(_ id: JSONValue, _ params: JSONValue?, answer: @escaping @Sendable (JSONValue?) -> Void) {
         guard let name = params?["name"]?.string else {

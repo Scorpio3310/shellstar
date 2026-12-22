@@ -217,6 +217,19 @@ extension Tests {
               "A picture of a long page is its top, and says how to see the rest: \(whole.text)")
         let view = await bench.send(.screenshot)
         check(view.text == "A picture of the visible part of the page (1280×800 pixels).", "One of what shows is as ever: \(view.text)")
+        // The helper asks what this chat's model has no use for. That is no step, and no news is used up by it.
+        func without() async -> [String]? {
+            await bench.hub.perform(BrowserRequest(id: 1, command: .status, client: BrowserWire.listingClient), for: bench.chat).without
+        }
+        let steps = bench.steps.count
+        var told = await without()
+        check(told == [], "Of a model nobody knows, nothing is left out")
+        bench.hub.sees = { $0.model == "mini" ? false : nil }
+        told = await without()
+        check(told == ["screenshot"] && bench.steps.count == steps, "A model that takes no pictures is not offered one")
+        bench.hub.sees = { _ in true }
+        told = await without()
+        check(told == [], "One that sees is")
     }
 
     /// Values that are not quite this browser's, where they mean one thing.

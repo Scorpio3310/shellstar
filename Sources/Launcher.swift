@@ -369,6 +369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                              resources: Bundle.main.resourcePath, chats: { [state] in state.terminals.chats })
         // Read when a chat prints an address, so that a port changed in the engine counts. Only the port is kept.
         state.browsers.modelPort = { [state] in state.engine.port() }
+        state.browsers.sees = { [state] chat in state.catalog.models.first { $0.id == chat.model }?.vision }
         hooks = HookControl.start(store: state.store, helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/shellstar-hook").path,
                                   chats: { [state] in state.terminals.chats }, network: state.network)
         // Each chat started from now on gets its own proxy while Watch Network Traffic is on.

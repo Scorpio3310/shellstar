@@ -180,6 +180,8 @@ struct BrowserDoing: Sendable, Equatable {
     @ObservationIgnored var judge: (@MainActor (URL, String) -> BrowserVerdict)?
     /// How long a question about a site waits for the person. Then it counts as Don't Allow.
     @ObservationIgnored var patience: Duration = .seconds(120)
+    /// Whether a chat's model takes pictures, as its engine's list of models says. Nil when that is not known.
+    @ObservationIgnored var sees: @MainActor (OpenChat) -> Bool? = { _ in nil }
     /// How long an action's `wait_for` waits for its text, as `wait` does by default.
     @ObservationIgnored var expecting: Duration = .seconds(10)
 
@@ -712,6 +714,12 @@ struct BrowserDoing: Sendable, Equatable {
             return .failure(request.id, .version,
                             "This shellstar-browser speaks version \(request.version) of the browser protocol and Shellstar speaks version "
                             + "\(BrowserWire.version). Start the chat again from Shellstar's window, so that it uses the helper that comes with this Shellstar.")
+        }
+        if request.command == .status, request.client == BrowserWire.listingClient {
+            var reply = BrowserReply.success(request.id, "")
+            // A picture is no use to a model that takes none, and some engines refuse the whole request for it.
+            reply.without = sees(chat) == false ? [BrowserCommand.screenshot.rawValue] : []
+            return reply
         }
         prune()
         // Questions about the browser itself never wait for a command that runs, such as a site the person is asked about.

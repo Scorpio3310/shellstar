@@ -2,83 +2,43 @@
 
 ## 1.0.0
 
-The first stable version. Shellstar runs eleven coding harnesses on a model on your own Mac, and every one but OpenClaw now has a native **Chat view** beside its terminal. New chats begin there.
+Shellstar is a Mac app for coding agents on a model of your own. It starts Claude Code, Codex, OpenCode and eight more harnesses on oMLX, Ollama or your own server, and keeps every project and every chat in one native window. No API key, no bill per token, and your code is not sent to a cloud model. This is its first stable version.
+
+### What it does
+
+- **Any harness, any model.** Each project remembers its engine, harness and model, and Return starts a chat. **Check Setup** (⇧⌘K) tests that they work together, with the fix beside each problem.
+- **A chat you can read.** Steps fold into lines that say what each came to, approvals show the whole command or the edit's diff, and **Review** takes back what you don't want. ⌘J shows the same chat in its terminal.
+- **Many chats at once.** The sidebar says which one works, waits for you, has finished or goes in circles, and a notification takes you there. **Worktree…** gives a chat a branch of its own.
+- **Made for local models.** You see a model load, read the prompt and write, how fast it is, how full its context is, and how busy the Mac is.
+- **You see what goes online.** Each chat lists the hosts it reaches, and why. **Block Internet** keeps a harness and what it runs to this Mac, and **Quiet** asks it not to send telemetry.
+- **A browser for the agent.** It opens your dev server beside the chat and clicks through it while you watch. You can take over at any time.
+- **Which harness suits your model?** The **Harness Benchmark** (⇧⌘B) gives them the same tasks in a sandbox and compares what each solved, its time and its tokens.
+
+### New since the last beta
+
+- **The Chat view.** Every harness but OpenClaw now opens as a conversation, and new chats begin there. If you'd rather have the terminal, choose it in **Settings › Chats › Open New Chats In**, or hold ⌥ as you start a chat.
+- **A harness can update without breaking your chats.** Shellstar says when yours is newer than the one it was checked with. When the Chat view can't follow a version, the chat goes on in its terminal, and new ones begin there until either is updated.
+- **Instructions for a project,** once for every harness: its `AGENTS.md`, and notes that are yours alone.
+- **What fills the context.** Click it in the status bar, for Claude Code and Codex. When it is almost full, compact it or go on in a new chat with a summary.
+
+### Better than in the betas
+
+- **Safer to say yes.** A command is there whole, and ⌘↩ allows a long one only at its end. Characters that don't show are marked, and a command with a key in it is never remembered. In the Chat view, nothing a project brings along runs before you trust its folder.
+- **Block Internet holds in more places:** background downloads, web views, another chat's proxy and the browser beside the chat. A model that runs elsewhere is named as one, and with Block Internet on a chat on it doesn't start.
+- **A failure is said once,** in plain words, with the step that helps: "oMLX did not answer", and **Start oMLX**.
+- **Nothing gets lost on the way.** Resume opens the right conversation, and moving a chat between its two views asks before it stops a reply and keeps your draft.
+- **A calmer composer.** One card over it with at most one notice, a word on the button when it does something else than send, and a few ideas to begin a new chat with.
+- **A status bar in words:** "Writes 58 tok/s", "Memory 38 of 64 GB".
+- **Quicker.** Long code and long conversations keep up with the model, and the marks of a chat at work hardly cost the Mac anything.
+- **More engines work.** LM Studio loads a model with room enough for every harness, mlx-lm can be used, and Ollama's cloud models are marked and never chosen for you.
+- **The benchmark** has a **Hard** suite in preview. It waits when the engine is gone, and doesn't count the time the Mac sleeps.
+
+### Good to know
 
 - **Updating.** From beta 3 to beta 8, **Shellstar › Check for Updates…** installs this version. From beta 1, beta 2 or 0.6.1, download the disk image below and drag Shellstar to Applications. It takes nothing over from 0.6.1, and leaves that version's folder as it is. From now on your copy gets final versions only, unless you choose Beta in **Settings › About › Update Channel**.
-- **If you'd rather have the terminal,** choose it in **Settings › Chats › Open New Chats In**, or hold ⌥ as you start a chat. **Chat | Terminal** (⌘J) moves a chat between the two at any time.
-- **Known limits.** Hermes Agent asks only before edits and commands it thinks dangerous, and Block Internet doesn't cover its tools, which run outside the chat. A chat that opens in Terminal can't be kept off the internet. OpenClaw stays in its terminal. Qwen Code, Oh My Pi, Goose and OpenClaw have no browser for agents.
+- **Known limits.** Hermes Agent asks only before edits and commands it thinks dangerous, and Block Internet doesn't cover its tools, which run outside the chat; [the guide](https://github.com/Scorpio3310/shellstar/blob/main/docs/guide.md#network) says what else that leaves open. A chat that opens in Terminal can't be kept off the internet. Qwen Code, Oh My Pi, Goose and OpenClaw have no browser for agents.
 
-This is the short version. [Every change, in full](https://github.com/Scorpio3310/shellstar/blob/main/docs/history/1.0.0-betas.md) has the rest.
-
-### New since beta 8
-
-**The Chat view**
-
-- **A conversation instead of a terminal.** Your messages are bubbles, the model's words are formatted text, and tool calls fold into short lines with what each came to: "84 lines", "1 failed".
-- **You decide on a card.** Approvals show the whole command, or the edit's diff, with Deny, Allow Once and the answer the harness can remember. Questions show their choices. ⌘↩ allows once, after a long command's end was in view, and Esc denies.
-- **A composer with everything at hand.** The model, the mode and the effort, `/` for commands, `@` for files, and pictures by paste or drop. What you send while a turn runs waits in a queue you can edit.
-- **Changes you can review.** A strip counts the changed files and lines. **Review** shows the diffs and takes back a part, a file or everything.
-- **Made for local models.** While a slow model loads or reads the prompt, the chat says which, and how far it is. A finished turn has its speed and tokens under it, and a note says when a model writes a tool call as text or goes round in circles.
-- **Room in the context.** From 85%, a strip offers **Compact Now** and **New Chat from Summary**, which takes your messages, the plan and the changed files to a fresh chat.
-- **It asks before it trusts a folder.** Before a harness starts in a folder that can run code of its own (hooks, MCP servers, plugins), a card says what is there and waits for your yes. A click on a file or a link in the chat never runs or installs anything.
-- **One conversation, one program.** A conversation that another chat or a terminal has open is not opened a second time, so neither loses messages.
-
-**Around it**
-
-- **Instructions for a project.** One sheet for the project's `AGENTS.md` and for notes that are yours alone, with **Read By**, which says what each harness makes of them.
-- **What fills the context.** Click the context in the status bar: tools, memory files, messages and free space, each with its tokens. For Claude Code and Codex.
-- **A quieter toolbar.** The engine and the model lead the status bar as one menu. The toolbar keeps **Chat | Terminal**, **Keep Mac Awake**, **Network** and the browser.
-- **Next Chat Needing You** (⌥⌘A) goes round the chats that wait, finished or stopped.
-- **The first start goes by what is on your Mac.** With Ollama and no oMLX, projects run on Ollama at once. Where a model is missing or too small, the window says why and what to do.
-- **The benchmark** has a **Hard** suite in preview: six tasks that a local model often fails. It offers only models on this Mac and asks before it mixes versions of a harness. When the engine is gone it waits, then pauses, and the time the Mac sleeps doesn't count.
-
-### New since 0.6.1
-
-**A new icon and a fresh start**
-
-- The icon is `>*`: a shell's prompt, and the asterisk that stands for whichever harness you choose. In the menu bar it turns while a chat works.
-- Shellstar keeps its settings in `~/.config/shellstar` and is a new app to macOS, which asks again about notifications and folders. It runs on macOS 26 and 27.
-
-**Engines and harnesses**
-
-- **Ollama, or a server of your own,** beside oMLX: llama-server, LM Studio and any other with OpenAI's model list. Each project chooses its engine. A server on another computer is used only once you agree.
-- **Qwen Code, Oh My Pi and Goose** are new. The app sets them up for the chat alone and writes none of their files.
-- **Check Setup** (⇧⌘K) tests what a project's chats need: the engine, the model and its memory, tool calls, the harnesses and this Mac. Each problem has its fix beside it.
-- **Settings that send Claude Code elsewhere** are found and named: an `env` block in one of its files can win over the local model.
-
-**Chats and projects**
-
-- **One sidebar.** Each project has its chats under it, with their state, title and harness.
-- **Recent Chats of every harness,** newest first. A click goes on with that conversation in the harness it ran in.
-- **You know when a chat needs you.** Marks, the Dock's number and notifications work for Codex, Copilot CLI, OpenCode, Pi, Qwen Code and Oh My Pi as they do for Claude Code.
-- **A chat that stops says why,** and offers what helps: **Compact**, **Unload Other Models…** or **Resume with Another Model…**
-- **A chat that goes in circles is noticed:** the same failing command, the same edit in vain, or one reply that takes minutes.
-- **A watch while chats run** tells you when an engine stops answering or the Mac runs short of memory, also with the window closed.
-
-**Network**
-
-- **See what each chat reaches:** the hosts, why each was reached, and how much went each way. **Network History** sums it up over days and months.
-- **Block Internet** keeps a harness and the programs it starts to this Mac and the local model. **Quiet** asks the harness not to send telemetry or look for updates.
-
-**The browser for agents**
-
-- **You see what the agent does:** its pointer in its own colour, with what it clicks and types in words.
-- **Your click asks before it takes over,** and Return in the chat gives the browser back.
-- **Tabs,** up to eight a chat, a look closer to Safari's, and **Clear Website Data…** for each project.
-- **Shorter answers for small models:** after each step the agent reads only what changed on the page.
-- **Hermes Agent** can use it too, once you turn on its skill in **Settings › Browser for Agents**.
-
-**Harness Benchmark**
-
-- **Which harness suits your model?** Window › Harness Benchmark (⇧⌘B) gives them the same tasks and compares what each solved, its time, tokens and tool errors, on one model or several.
-- **Real work, hidden tests.** Tickets in TypeScript, Python, Go and Rust projects, in three sizes: **Quick**, **Standard** and **Full**.
-- **Each run is shut in a sandbox** that reaches the model and nothing else, and never sees your engine's key.
-
-**Settings, status bar and updates**
-
-- **A new Settings window,** with a sidebar, a line under each choice and a search (⌘F).
-- **The Mac's load in the status bar:** CPU, GPU and memory beside the model, its speed and its context. Right-click it to choose what it shows.
-- **Shellstar updates itself.** Once a day it asks GitHub. **Install and Relaunch** checks the download's signature and Apple's notarization first. **Settings › About › Update Channel** chooses Stable or Beta.
+[Every change since 0.6.1, in full](https://github.com/Scorpio3310/shellstar/blob/main/docs/history/1.0.0-betas.md) has the rest.
 
 ## 0.6.1
 

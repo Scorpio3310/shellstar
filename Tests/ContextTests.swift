@@ -621,6 +621,8 @@ extension Tests {
         check(none.total == 20_000 && none.rows.isEmpty && none.room.map(\.tokens) == [111_072] && !none.totalTag
               && none.footer == ["Window 131,072 tokens from oMLX.", "What fills it is read after the next reply"],
               "A chat whose file has not been read yet shows the status bar's total and the free space")
+        check(none.segments == [ContextPanel.Segment(kind: .messages, tokens: 20_000), ContextPanel.Segment(kind: .freeSpace, tokens: 111_072)],
+              "and its bar is as full as its total says, not empty: \(none.segments.map(\.tokens))")
         let chat = ContextReport.total(54_000, window: 131_072, harnessWindow: true, at: at)
         let chatMode = ContextPanel.make(chat, contextFacts(window: nil, chatMode: true))
         check(chat?.source == .total && chat?.exact == true && chat?.categories == [ContextReport.Part(kind: .freeSpace, tokens: 77_072, exact: true)]
@@ -630,6 +632,11 @@ extension Tests {
               && ContextPanel.make(chat, contextFacts("codex", window: nil, chatMode: true)).footer.last
                 == "The Chat view reports the total alone · updated \(clock)",
               "In the Chat view the engine's count is the total alone until Claude Code says its parts, and the window the harness said")
+        let alone = ContextPanel.make(ContextReport.total(54_000, window: nil, at: at), contextFacts("codex", window: nil, chatMode: true))
+        check(chatMode.segments.map(\.tokens) == [54_000, 77_072] && chatMode.segments.first?.kind == .messages
+              && alone.segments.map(\.tokens) == [54_000] && own.segments.reduce(0) { $0 + $1.tokens } == 131_072
+              && ContextPanel.make(nil, contextFacts()).segments.allSatisfy { $0.kind == .freeSpace },
+              "With the total alone the bar is filled to it, without a window it is full, and with nothing used it is empty")
 
         // The buttons.
         check(own.compact.enabled && own.note == nil && own.compact.help.hasPrefix("Types /compact into the chat")
@@ -1394,6 +1401,8 @@ extension Tests {
               && own.note == "Compact works when the chat is idle." && (!madeUp || own.memory.enabled && own.mcp.enabled)
               && own.footer.first == "Window 131,072 tokens from oMLX; Claude Code agrees.",
               "Over a Claude Code chat at work: its own count, Compact waiting for it, and the project's files · " + suffix)
+        // The total alone, as while Claude Code's first turn runs: the bar is as full as the number over it says.
+        if let total = ContextReport.total(54_000, window: 131_072, at: at) { try picture(working, total, "Total", open: []) }
         // The estimate from its transcript, idle, with the messages opened, and Claude Code's room for compacting by its rule.
         try picture(claude, state.compacted(contextEstimateReport(at, folder: project.path)), "Estimate", open: ["messages"])
         check(state.contextPanel(claude).compact.enabled && state.contextPanel(claude).totalTag

@@ -153,6 +153,8 @@ extension ContextPanel {
                 segments.append(Segment(kind: part.kind, tokens: part.tokens))
             }
         }
+        // While nobody has said what fills the window, the bar has the total alone, in the blue of the status bar's.
+        if segments.isEmpty, total > 0 { segments.append(Segment(kind: .messages, tokens: total)) }
         // Free space first, the room kept for compacting at the window's end.
         room.sort { $0.kind == .freeSpace && $1.kind != .freeSpace }
         segments += room.map { Segment(kind: $0.kind ?? .freeSpace, tokens: $0.tokens) }
@@ -612,7 +614,7 @@ struct ContextTag: View {
 }
 
 /// The parts side by side over the window, the free space as the track and the room kept for compacting hatched at the
-/// end. Without a window, the parts over the total.
+/// end. Without a window, the parts over the total. Where only the total is known, one stretch for it.
 struct ContextBar: View {
     let panel: ContextPanel
 

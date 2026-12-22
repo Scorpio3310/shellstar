@@ -37,11 +37,6 @@ struct SidebarList: View {
                     case .chat(let chat, let group):
                         SidebarChatRow(chat: chat, named: state.namesHarness(chat, in: group), chosen: row.id == chosen,
                                        since: state.terminals.waits.since[chat.id], result: results[chat.id]) { state.requestClose(chat) }
-                            // The list says nothing of a click on the row that is chosen already: that leads to what the chat asks.
-                            .contentShape(Rectangle())
-                            .simultaneousGesture(TapGesture().onEnded {
-                                if row.id == chosen, chat.conversation?.question != nil, state.closeRequest == nil { state.show(chat, focus: true) }
-                            })
                             .environment(\.sidebarLit, lit && row.id == chosen)
                             .listRowBackground(SidebarGround(chosen: row.id == chosen, lit: lit))
                             .tag(row.id)
@@ -116,6 +111,7 @@ struct SidebarList: View {
             .onAppear {
                 watch.changed = { span in if state.sidebarSpan != span { state.sidebarSpan = span } }
                 state.sidebarKeys = { [weak keys = watch.keys] in keys?.moved() }
+                watch.keys.again = { [weak state] in state?.clickedAgain() }
                 // The list may have been found before this: it is measured again for the state.
                 watch.soon()
             }

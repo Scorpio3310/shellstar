@@ -7,14 +7,15 @@
 #
 # LIVE_VIEWS=chat or terminal, LIVE_ONLY=killed,blocked (rows), LIVE_LIMIT=170 (seconds for one harness), LIVE_BODIES=1 (keeps
 # every request), LIVE_WIRE=1 (no window, a made-up page: all harnesses in a minute), LIVE_SHELL='export …' (a line
-# more in the person's shell file, such as a proxy), LIVE_WATCH=true (the chats go through the app's own proxy, as at first), LIVE_RECORD=1 (with LIVE_WIRE, an ACP agent's
+# more in the person's shell file, such as a proxy), LIVE_WATCH=true (the chats go through the app's own proxy, as at first), LIVE_TAP=1 (what the app and an ACP
+# agent say to each other, with the times, in tap/logs, and what the agent's program does when it falls silent), LIVE_RECORD=1 (with LIVE_WIRE, an ACP agent's
 # messages in logs/HARNESS.wire.jsonl, as Tests/Fixtures/acp has them). The harnesses have to be installed; the model is canned (canned.js). Everything is in ~/shellstar-check/br-harness:
 # a home of its own, so no harness reads or writes the account's. Never run it on a Mac with chats of one's own.
 set -uo pipefail
 S=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" = --stage ]; then
   root=$(cd "$S/../.." && pwd); to=$2; app=${3:-$(ls -d "$root"/build/Shellstar-*.app | tail -1)}
-  mkdir -p "$to"; rm -rf "$to/Shellstar.app"; ditto "$app" "$to/Shellstar.app"; cp "$root/build/SwiftTests" "$S/run.sh" "$S/canned.js" "$S/front.js" "$S/omlx.sh" "$to/"
+  mkdir -p "$to"; rm -rf "$to/Shellstar.app"; ditto "$app" "$to/Shellstar.app"; cp "$root/build/SwiftTests" "$S/run.sh" "$S/canned.js" "$S/front.js" "$S/omlx.sh" "$S/tap.py" "$to/"
   echo "In the virtual machine: $to/run.sh"; exit
 fi
 R=$HOME/shellstar-check/br-harness; H=$R/home; PORT=${LIVE_PORT:-18590}; L=si.shellstar.check.br-harness; REAL=$HOME; ME=gui/$(id -u)
@@ -34,6 +35,7 @@ mkdir -p $R/{logs,project,run,bodies,chats} $H/.config/shellstar $H/.hermes; chm
 # The newest build and scripts from the folder this is in.
 rsync -a --delete "$S/Shellstar.app/" $R/Shellstar.app/; for f in SwiftTests canned.js front.js; do cmp -s "$S/$f" $R/$f || cp "$S/$f" $R/$f; done
 echo "export PATH=$PROGRAMS" > $H/.zprofile; cp $H/.zprofile $H/.zshrc; [ -z "${LIVE_SHELL:-}" ] || echo "$LIVE_SHELL" >> $H/.zshrc
+rm -rf $R/tap; [ -z "${LIVE_TAP:-}" ] || { mkdir -p $R/tap/logs; for p in opencode copilot qwen goose omp hermes; do cp "$S/tap.py" $R/tap/$p; done; chmod +x $R/tap/*; PROGRAMS=$R/tap:$PROGRAMS; echo "export PATH=$PROGRAMS" >> $H/.zshrc; }
 [ -f $H/.claude.json ] || echo '{"hasCompletedOnboarding":true,"theme":"light","numStartups":3,"projects":{"'$R/project'":{"hasTrustDialogAccepted":true}}}' > $H/.claude.json
 C=$H/.config/shellstar
 echo '{"url":"http://127.0.0.1:'$PORT'","wires":["messages","responses","chat"]}' > $C/endpoint

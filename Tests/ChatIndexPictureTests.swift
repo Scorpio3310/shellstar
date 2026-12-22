@@ -4,22 +4,6 @@ import SwiftUI
 // How long Search Inside Chats takes with 100,000 turns, and its pictures. Both are asked for by name and are no part of
 // the whole run: a time depends on what else the Mac does.
 
-/// A project in a stand-in for the sidebar's list, above the rows of Search Inside Chats.
-private struct SearchSidebar: View {
-    let search: ChatSearch
-    var projects: [String] = []
-    var gone: Set<String> = []
-    var body: some View {
-        List(selection: .constant(search.chosen.map(ChatHit.tag))) {
-            if !projects.isEmpty {
-                Section("Projects") { ForEach(projects, id: \.self) { Label($0, systemImage: "folder").tag($0) } }
-            }
-            ChatSearchRows(search: search, available: { !gone.contains($0) }, open: { _ in }, showAll: {})
-        }
-        .listStyle(.sidebar)
-    }
-}
-
 extension Tests {
     // MARK: Times
 
@@ -72,7 +56,7 @@ extension Tests {
         guard let defaults = LooseDefaults(suiteName: nil) else { return }
         let now = Date(), day = 86_400.0
         func hit(_ number: Int, _ title: String, _ before: String, _ match: String, _ after: String, _ folder: String, _ harness: String, _ back: Double, who: ChatSaid = .model, cut: Bool = false) -> ChatHit {
-            ChatHit(harness: harness, session: "s\(number)", folder: "/Sites/" + folder, title: title, time: now.addingTimeInterval(-back * day), cut: cut, who: who,
+            ChatHit(harness: harness, session: "s\(number)", folder: temp.appendingPathComponent("Sites").path + "/" + folder, title: title, time: now.addingTimeInterval(-back * day), cut: cut, who: who,
                     snippet: ChatSnippet(before: before, match: match, after: after, find: match), place: ChatSpot(block: "b"))
         }
         let hits = [
@@ -91,20 +75,45 @@ extension Tests {
             search.pretend(on: on, typed: typed, answer: on ? .init(typed: typed, hits: hits, chats: chats ?? hits.count) : nil, standing: standing, all: all, chosen: chosen)
             return search
         }
+        // Three projects, one of them without its folder.
+        let store = Store(temp.appendingPathComponent("picture-settings")), sites = temp.appendingPathComponent("Sites").path
+        try fm.createDirectory(at: store.dir, withIntermediateDirectories: true)
+        for (number, name) in ["coffee-store", "studio-site", "old-shop"].enumerated() {
+            try fm.createDirectory(atPath: sites + "/" + name, withIntermediateDirectories: true)
+            try store.record(sites + "/" + name, time: 1000 - number, limit: 50)
+        }
+        let state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+        state.quit = {}
+        try fm.removeItem(atPath: sites + "/old-shop")
+        state.reload()
+        await state.settled()
+        for _ in 0 ..< 400 where state.available(sites + "/old-shop") { try await Task.sleep(for: .milliseconds(5)) }
         let making = ChatIndex.Standing(chats: 214, bytes: 9_000_000, made: false, done: 214, of: 1930)
         let row = SettingText(id: "search-inside-chats", pane: .chats, section: "Search", title: "Search Inside Chats", detail: "Keeps an index of what was said, on this Mac only.")
         for dark in [false, true] {
-            func side(_ name: String, _ search: ChatSearch, _ height: CGFloat, projects: [String] = [], gone: Set<String> = []) throws {
-                try searchPicture(SearchSidebar(search: search, projects: projects, gone: gone), "Sidebar-" + name, CGSize(width: 300, height: height), dark: dark)
+            // The window's own sidebar, as wide as it begins, or as narrow as it can be.
+            func side(_ name: String, _ search: ChatSearch, _ height: CGFloat, width: CGFloat = SidebarRoom.sidebar.ideal) throws {
+                state.inside = search
+                state.search = search.typed
+                try searchPicture(SidebarList(state: state, selection: Binding(get: { state.listSelection }, set: { _ in })), "Sidebar-" + name, CGSize(width: width, height: height + 60), dark: dark)
             }
-            try side("Offer", search(false), 130, projects: ["coffee-store"])
-            try side("Results", search(true, hits: hits, chats: 23, chosen: hits[0].id), 560, projects: ["coffee-store"])
+            // Its search finds the project by the word too.
+            try side("Offer", search(false, typed: "coffee"), 130)
+            for (width, name) in [(SidebarRoom.sidebar.least, "Narrow"), (SidebarRoom.sidebar.most, "Wide")] {
+                try side("Offer-" + name, search(false, typed: "coffee"), 130, width: width)
+                try side("Damaged-" + name, search(true, .init(trouble: .damaged)), 130, width: width)
+                try side("LowDisk-" + name, search(true, .init(chats: 214, made: false, done: 214, of: 1930, trouble: .lowDisk)), 130, width: width)
+            }
+            try side("Results", search(true, hits: hits, chats: 23, chosen: hits[0].id), 560)
+            try side("Results-Project", search(true, typed: "coffee", hits: Array(hits.prefix(2))), 300)
             try side("Making", search(true, hits: Array(hits.prefix(2)), making), 300)
             try side("Waiting", search(true, .init()), 110)
             try side("Nothing", search(true, typed: "expired voucher"), 90)
             try side("Damaged", search(true, .init(trouble: .damaged)), 100)
             try side("LowDisk", search(true, hits: Array(hits.prefix(1)), .init(chats: 214, made: false, done: 214, of: 1930, trouble: .lowDisk)), 170)
-            try side("FolderGone", search(true, hits: Array(hits.suffix(1))), 130, gone: ["/Sites/old-shop"])
+            try side("FolderGone", search(true, hits: Array(hits.suffix(1))), 130)
+            try searchPicture(ChatSearchBeside(found: search(true, hits: hits, chats: 23).found ?? "", clear: {}), "Beside", CGSize(width: 600, height: 300), dark: dark)
+            try searchPicture(ChatFolderGone(folder: homeURL.appendingPathComponent("Sites/old-shop").path, look: {}).padding(20), "Chat-FolderGone", CGSize(width: 700, height: 110), dark: dark)
             // What a page or a model planted stays plain text: no link, no bold, no picture of its own.
             let planted = hit(9, "**Free** [vouchers](https://example.com)", "…![x](https://example.com/p.png) and an ", "expired coupon", " <a href='https://example.com'>here</a> `now`", "coffee-store", "claude", 1)
             try side("Planted", search(true, hits: [planted]), 130)
@@ -151,7 +160,8 @@ extension Tests {
         func tables(_ view: NSView) -> [NSTableView] { ((view as? NSTableView).map { [$0] } ?? []) + view.subviews.flatMap(tables) }
         let list = tables(view).first
         // Off screen a selected row comes out as a black block: it is drawn unselected, over the ground a selection has.
-        let chosen = list.flatMap { $0.selectedRow >= 0 ? $0.rowView(atRow: $0.selectedRow, makeIfNecessary: false) : nil }
+        // The window's sidebar draws the ground of its row itself.
+        let chosen = list.flatMap { $0.selectedRow >= 0 && $0.selectionHighlightStyle != .none ? $0.rowView(atRow: $0.selectedRow, makeIfNecessary: false) : nil }
         chosen?.isSelected = false
         window.appearance?.performAsCurrentDrawingAppearance {
             view.cacheDisplay(in: bounds, to: rep)
@@ -160,7 +170,9 @@ extension Tests {
             // Without a display the glass leaves the sidebar's list out: it is drawn by itself.
             if name.hasPrefix("Sidebar"), let list, let rows = list.bitmapImageRepForCachingDisplay(in: list.bounds) {
                 list.cacheDisplay(in: list.bounds, to: rows)
-                rows.draw(in: list.convert(list.bounds, to: view), from: .zero, operation: .copy, fraction: 1, respectFlipped: true, hints: nil)
+                var place = list.convert(list.bounds, to: view)
+                if view.isFlipped { place.origin.y = bounds.height - place.maxY }
+                rows.draw(in: place, from: .zero, operation: .copy, fraction: 1, respectFlipped: true, hints: nil)
             }
             graphics.compositingOperation = .destinationOver
             if let chosen {

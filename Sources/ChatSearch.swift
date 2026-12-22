@@ -282,6 +282,12 @@ import Observation
         guard on, !standing.made, standing.trouble == nil else { return nil }
         return Double(standing.done) / Double(max(standing.of, 1))
     }
+    /// In how many chats the words were said: "Found in 3 Chats". Nil when in none, and where that is not known yet.
+    var found: String? {
+        guard !hits.isEmpty, let answer else { return nil }
+        // Of words that were said very often only the newest places were weighed (`ChatIndex.weighed`).
+        return answer.capped ? "Found in Chats" : answer.chats == 1 ? "Found in 1 Chat" : "Found in \(answer.chats.formatted(.number.locale(Locale(identifier: "en_US")))) Chats"
+    }
     var hits: [ChatHit] { below == .chats ? answer?.hits ?? [] : [] }
     var hit: ChatHit? { (all?.hits ?? hits).first { $0.id == chosen } }
 

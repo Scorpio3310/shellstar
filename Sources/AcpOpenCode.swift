@@ -16,7 +16,8 @@ import Foundation
 /// 2. The person's rules for tools the app does not know, such as an MCP server's.
 /// 3. The tools the app knows (`tools`). Those that change files or run commands ask for every pattern, unless the person's
 ///    last rule for every pattern refuses, and then come the person's narrower rules: a refusal stays a refusal, and a
-///    command they let run stays let. The others, which read or look up, are as OpenCode and the person have them.
+///    command they let run stays let. Those that fetch a page or search the web ask unless the person's rules let them. The
+///    others, which read or look up in the project, are as OpenCode and the person have them.
 /// They stand at the top level, for an agent the app has not found, and at the level of each agent it knows: OpenCode's own,
 /// and the project's and the person's, from their files and their Markdown (`agents(in:)`). An agent that the person let
 /// run every command asks too, as Build hands it work. An agent with rules in a legacy `mode`, which version 1 merges in
@@ -114,7 +115,9 @@ enum OpenCodeRules {
         case "question": return ["general", "explore"].contains(agent) ? deny : allow
         case "todowrite": return ["general", "explore"].contains(agent) ? deny : allow
         case "task": return agent == "explore" ? deny : allow + (agent == "plan" ? [Rule("general", "deny")] : [])
-        case "glob", "grep", "list", "webfetch", "websearch": return allow
+        case "glob", "grep", "list": return allow
+        // What leaves the Mac asks: in version 2 a program of the model's fetches by this rule, and it can send as well.
+        case "webfetch", "websearch", "codesearch": return [Rule("*", "ask")]
         default: return agent == "explore" ? deny : allow
         }
     }

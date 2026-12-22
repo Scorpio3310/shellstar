@@ -1278,7 +1278,7 @@ enum ChatEffort {
         for level in [mark, standing.own].compactMap({ $0 }) where !levels.contains(level) { levels.append(level) }
         let unnamed = mark == nil || standing.own == nil && standing.returns && !levels.contains(own)
         return (unnamed ? [Choice(id: nil, title: title(own), on: mark == nil)] : [])
-            + levels.map { Choice(id: $0, title: title($0) + ($0 == standing.own && $0 != own && !unnamed ? " · default" : ""), on: $0 == mark) }
+            + levels.map { Choice(id: $0, title: title($0) + ($0 == standing.own && !levels.contains(own) && !unnamed ? " · default" : ""), on: $0 == mark) }
     }
     private static let own = "default"
 

@@ -980,6 +980,7 @@ extension Tests {
               && notes.contains { $0.level == .warning && $0.text == "Pi's extension ext.js failed: boom" }
               && chat.title == "Made" && chat.turns.last?.stop == .error("Connection error.") && chat.turns.last?.piTexts == ["Half done"],
               "pi: a try again, an extension's failure, the name, and a reply that ended in an error, which ends the turn")
+        check(engine.effortStanding == .init(now: "low", own: "medium"), "pi: a level it changes to by itself is the one it is at: \(engine.effortStanding)")
 
         try await engine.send(ChatUserMessage(text: "Again"))
         chat = await watch.wait(.seconds(5)) { $0.openTurn?.piCalls.first?.status == .running && $0.pendingQuestion != nil }

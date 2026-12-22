@@ -90,6 +90,11 @@ private final class ClaudeRecording: Sendable {
                     return true
                 }
                 if request?["subtype"]?.string == "apply_flag_settings" { state.effort = request?["settings"]?["effortLevel"]?.string ?? "high" }
+                // After the recording's end, another effort or model is taken as Claude Code takes one.
+                if state.next == state.steps.count, ["apply_flag_settings", "set_model"].contains(request?["subtype"]?.string ?? "") {
+                    continuation.yield(.line(Data(#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(id)","response":{}}}"#.utf8)))
+                    return true
+                }
             }
             state.log.append(line)
             guard state.next < state.steps.count, case .app(let expected) = state.steps[state.next] else {
@@ -430,6 +435,20 @@ extension Tests {
         let plain = try await replayed("session")
         check(plain.mismatches.isEmpty && plain.engine.effortStanding == .init(now: "high", own: "high", returns: true),
               "Begun without one, the level it says is its own: \(plain.engine.effortStanding) \(plain.mismatches.prefix(1))")
+        // And on from the recording's end: back to its own, another, and another model.
+        let further = try await replayed("effort", effort: "low", stopping: false).engine
+        func stands(_ wanted: ChatEffort.Standing) async -> Bool {
+            let clock = ContinuousClock(), end = clock.now + .seconds(5)
+            while further.effortStanding != wanted, clock.now < end { try? await Task.sleep(for: .milliseconds(5)) }
+            return further.effortStanding == wanted
+        }
+        try await further.setEffort(nil)
+        check(await stands(.init(now: "high", own: "high", returns: true)), "Back at its own, Claude Code says which that is: \(further.effortStanding)")
+        try await further.setEffort("medium")
+        check(await stands(.init(now: "medium", own: "high", returns: true)), "Its own is known from then on: \(further.effortStanding)")
+        try await further.setModel("demo-two")
+        check(await stands(.init(now: "medium", own: nil, returns: true)), "Another model keeps the effort asked for, and has one of its own that isn't known: \(further.effortStanding)")
+        await further.stop()
         do {
             try await replay.engine.setEffort("turbo")
             check(false, "A level the model does not take is refused, which Claude Code would answer success to and pass over")

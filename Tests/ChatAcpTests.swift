@@ -639,6 +639,7 @@ extension Tests {
         check(chat.acpCalls.contains { $0.kind == .execute && $0.status == .failed }, "vibe: the refused command failed")
         check(run.engine.efforts == ["off", "low", "medium", "high", "max"] && run.engine.models.map(\.engineModel) == ["demo-model"],
               "vibe: its efforts, and its model on the engine alone: \(run.engine.models)")
+        check(run.engine.effortStanding == .init(now: "low", own: "off"), "vibe: the effort chosen, and its own: \(run.engine.effortStanding)")
         await run.engine.stop()
         let loaded = try await acpReplayed("vibe", "vibe", program: 1)
         check(loaded.faithful, "vibe: loading: \(loaded.problems)")
@@ -717,6 +718,7 @@ extension Tests {
         check(run.engine.models.map(\.engineModel) == ["demo-model"], "opencode: its free models are left out: \(run.engine.models)")
         check(run.engine.efforts == ["low", "medium", "high", "default"] && run.engine.modes.map(\.id) == ["build", "plan"],
               "opencode: efforts and modes from its options")
+        check(run.engine.effortStanding.own == "default" && run.engine.effortStanding.now != nil, "opencode: its own effort is the one it calls that: \(run.engine.effortStanding)")
         await run.engine.stop()
         let loaded = try await acpReplayed("opencode", "opencode", program: 1)
         check(loaded.faithful, "opencode: loading: \(loaded.problems)")
@@ -736,6 +738,7 @@ extension Tests {
         check(asked?.status == .done && asked?.diffs.isEmpty == false, "hermes: the approval's card shows the diff, and ends")
         check(run.engine.efforts.contains("max") && run.engine.modes.map(\.id) == ["default", "accept_edits", "dont_ask"],
               "hermes: its efforts and modes")
+        check(run.engine.effortStanding == .init(now: "none", own: "default"), "hermes: the effort chosen, and its own: \(run.engine.effortStanding)")
         await run.engine.stop()
         let loaded = try await acpReplayed("hermes", "hermes", program: 1)
         check(loaded.faithful, "hermes: loading: \(loaded.problems)")

@@ -24,6 +24,8 @@ final class CodexScript: Sendable {
         var log: [String] = []
         var mismatches: [String] = []
         var ended = false
+        /// The numbers of the questions about Codex's settings, which the sessions don't have.
+        var aside: [Int64] = []
     }
     private let state: Mutex<State>
     /// The exit status the program ends with once every step has been played, or nil to run until it is stopped.
@@ -88,10 +90,11 @@ final class CodexScript: Sendable {
             // Codex's settings, asked for their effort. The question is not in the recordings, which are older.
             if let asked = codexValue(line), asked["method"]?.string == "config/read", let id = asked["id"] {
                 let level = effort.map { "\"\($0)\"" } ?? "null"
+                if case .int(let number) = id { state.aside.append(number) }
                 continuation.yield(.line(Data(#"{"id":\#(CodexAppServerEngine.text(id)),"result":{"config":{"model_reasoning_effort":\#(level)}}}"#.utf8)))
                 return true
             }
-            state.log.append(line)
+            state.log.append(Self.counted(line, without: state.aside))
             guard state.next < state.steps.count, case .app(let expected) = state.steps[state.next] else {
                 state.mismatches.append("not in the session: " + line)
                 return true
@@ -109,6 +112,13 @@ final class CodexScript: Sendable {
             play(&state)
             return true
         }
+    }
+
+    /// A request with the number it would have had without the questions the script answers by itself.
+    private static func counted(_ line: String, without aside: [Int64]) -> String {
+        guard !aside.isEmpty, case .object(var members)? = codexValue(line), members["method"] != nil, case .int(let id)? = members["id"] else { return line }
+        members["id"] = .int(id - Int64(aside.count { $0 < id }))
+        return CodexAppServerEngine.text(.object(members))
     }
 
     private func play(_ state: inout State) {
@@ -1033,10 +1043,9 @@ extension Tests {
         try await engine.send(ChatUserMessage(text: "And on light?"))
         chat = await watch.wait { $0.turns.count == 2 && $0.turns[1].stop != nil }
         await engine.stop()
-        // The number between them is the question about Codex's settings, which goes on its own.
-        check(script.written.dropLast() == [codexHello()[0], codexHello()[1],
-                                            codexValue(#"{"id":2,"method":"thread/resume","params":{"threadId":"\#(codexThread)","approvalPolicy":"on-request","sandbox":"workspace-write"}}"#)]
-              && [codexTurn(3, "And on light?"), codexTurn(4, "And on light?")].contains(script.written.last ?? nil)
+        check(script.written == [codexHello()[0], codexHello()[1],
+                                 codexValue(#"{"id":2,"method":"thread/resume","params":{"threadId":"\#(codexThread)","approvalPolicy":"on-request","sandbox":"workspace-write"}}"#),
+                                 codexTurn(3, "And on light?")]
               && script.mismatches.isEmpty && script.done,
               "Codex: a thread is resumed by its id with the chat's permission, and goes on with a turn")
         check(chat.turns[1].items.map(\.id) == ["message-1", "item-agent-5"] && chat.turns[1].stop == .endTurn

@@ -1,10 +1,11 @@
 import SwiftUI
 
-// Items of a menu with a second line that says what they mean. SwiftUI hands that line over as the item's subtitle, which
-// macOS leaves out, room and all, once the item's title has a style of its own. macOS 26 gives every title one with the
-// second time a menu opens, so there both lines are the title. On macOS 27 a title of plain words has none, and these take no
-// other: a symbol in a title is a style. A check (`headerMenus`) finds a switch or a button with two lines that is not made
-// with these.
+// Items of a menu with a second line that says what they mean. SwiftUI hands that line over as the item's subtitle.
+//
+// macOS 26 leaves it out, room and all, once the item's title has a style of its own, and gives every title one with the
+// second time a menu opens: so there both lines are the title. macOS 27 keeps the room, but under a title with symbols in it
+// the line shows only once the pointer has been over the item. A title of plain words has its line from the start: so these
+// take no other. A check (`headerMenus`) finds a switch or a button with two lines that is not made with these.
 
 /// The label of such an item.
 struct MenuLines: View {

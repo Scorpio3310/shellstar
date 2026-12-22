@@ -491,7 +491,15 @@ extension Tests {
 
         // The other way, and what each harness lets the app know.
         let place = try bench.project("asks-terminal", ""), id = "4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a71"
-        let waiting = bench.still(place, "claude", activity: .waiting(ChatCall(text: "Approve Bash")), session: id)
+        let unbegun = bench.still(place, "claude", activity: .waiting(ChatCall(text: "Trust this folder?")))
+        check(!unbegun.replying, "A chat that asks something before its first turn has no reply to lose")
+        terminals.close(unbegun)
+        // This one has worked on a turn, and then asks.
+        let waiting = bench.still(place, "claude", session: id)
+        waiting.view.feed(text: "\u{1B}]7501;state=working:app=claude-code\u{1B}\\")
+        check(await until { waiting.activity == .working && waiting.replying }, "One at work on a turn has")
+        waiting.view.feed(text: "\u{1B}]7501;state=blocked:app=claude-code:kind=permission\u{1B}\\")
+        check(await until { if case .waiting = waiting.activity { waiting.replying } else { false } }, "and still has as it asks: \(String(describing: waiting.activity))")
         picker.requestMove(waiting, to: .chat)
         check(picker.moveRequest?.asks == true && picker.moveRequest?.words.contains("waiting for your answer") == true && waiting.surface == .terminal,
               "A chat that waits for an answer is asked about too, on its way from the terminal")

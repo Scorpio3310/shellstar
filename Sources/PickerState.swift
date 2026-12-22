@@ -3,7 +3,7 @@ import AppKit
 import SwiftTerm
 
 /// What the window shows over the list: nothing, or one sheet.
-enum Screen { case projects, models, chats, options, worktree, instructions }
+enum Screen { case projects, models, chats, options, worktree, instructions, check }
 
 /// Where the keyboard is when a key arrives. The window's bare keys apply only when nothing else wants them.
 enum KeyFocus {
@@ -340,6 +340,9 @@ final class PickerState {
     var catalog = Catalog(state: .checking)
     /// The harness per folder, as saved. A project without one uses the config's.
     var uses: [String: String] = [:]
+    /// The projects' checks after each turn, and the sheet while it is open (see PickerState+Check.swift).
+    var checks: [String: ProjectCheck] = [:]
+    var checkEditor: CheckEditor?
     /// The extra words per harness and folder, as they were typed. See `LaunchOptions`.
     private(set) var extras: [String: String] = [:]
     /// What the sheet's field holds while the options are being changed.
@@ -1027,6 +1030,7 @@ final class PickerState {
         }
         if menuSaves == 0 { menuBar = store.menuBar }
         uses = store.harnesses()
+        checks = store.checks()
         extras = store.launchOptions()
         fallbackTool = store.tool
         readEngines()
@@ -3534,6 +3538,8 @@ final class PickerState {
         case .smallerText: return terminals.fontSize > TerminalFont.sizes.lowerBound
         case .nextChat, .previousChat: return terminals.chats.count > (chat == nil ? 0 : 1)
         case .nextNeeding: return nextNeeding != nil
+        // On the folder as it is now, in the line of the chat's newest turn.
+        case .runCheck: return chat.map(canCheck) == true
         // An ended chat has nothing running to stay awake for.
         case .keepAwake: return chat.map { !$0.over } == true
         // The browser beside the chat shown.
@@ -3610,6 +3616,7 @@ final class PickerState {
         case .nextChat: stepChat(1)
         case .previousChat: stepChat(-1)
         case .nextNeeding: if let next = nextNeeding { show(next, focus: true) }
+        case .runCheck: if let chat { runCheck(chat) }
         case .keepAwake: if let chat { terminals.keepAwake(chat, !chat.keepsAwake) }
         case .newTab: if let chat { browsers.newTab(chat) }
         case .reopenTab: if let chat { browsers.reopenClosedTab(chat) }
@@ -3648,7 +3655,7 @@ final class PickerState {
         case .chats: chatSearching = true
         case .projects: columns = .all; searching = true
         // These sheets have nothing to search.
-        case .options, .worktree, .instructions: break
+        case .options, .worktree, .instructions, .check: break
         }
     }
 
@@ -3681,7 +3688,7 @@ final class PickerState {
             if stepInside(step, above: { go(to: $0.id) }) { return }
             ids = sidebarRows.filter(\.selectable).map(\.id)
             current = sidebarSelection ?? ""
-        case .options, .worktree, .instructions: return
+        case .options, .worktree, .instructions, .check: return
         }
         guard !ids.isEmpty else { return }
         let i = screen == .projects
@@ -3691,7 +3698,7 @@ final class PickerState {
         case .models: highlightedModel = ids[i]
         case .chats: highlightedChat = ids[i]
         case .projects: go(to: ids[i])
-        case .options, .worktree, .instructions: break
+        case .options, .worktree, .instructions, .check: break
         }
     }
     /// Shows the chat or the project of a row of the sidebar.
@@ -3760,7 +3767,7 @@ final class PickerState {
             return true
         }
         // A sheet with a field and buttons of its own takes every other key itself.
-        if [.options, .worktree, .instructions].contains(screen) { return false }
+        if [.options, .worktree, .instructions, .check].contains(screen) { return false }
         // While a chat is shown, the sidebar keeps the arrow keys and Return, and the letters do nothing:
         // a stray key next to a running chat must not start, pin or remove anything.
         if screen == .projects && terminals.shown != nil && !inSearch {

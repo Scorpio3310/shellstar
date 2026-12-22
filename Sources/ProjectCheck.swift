@@ -430,7 +430,7 @@ enum CheckMessage {
 
     /// Whether a message is one of these: its words from the start, and its block as its end.
     static func isOne(_ message: String) -> Bool {
-        let text = ChatRevert.parted(message).text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = ChatUndo.parted(message).text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.hasPrefix("The check `"), let found = text.firstRange(of: rule),
               text[..<found.lowerBound].firstMatch(of: /`+ failed \(exit [0-9]+\)$/) != nil else { return false }
         let rest = text[found.upperBound...]

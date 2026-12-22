@@ -106,6 +106,12 @@ struct PickerView: View {
         .sheet(isPresented: Binding(get: { reviewing != nil }, set: { if !$0 { reviewed = nil } }), onDismiss: { state.git.dismissed() }) {
             if let reviewing { ChatReviewSheet(state: state, conversation: reviewing) }
         }
+        .sheet(isPresented: presented(.check), onDismiss: { state.closeCheck() }) {
+            if let editor = state.checkEditor {
+                CheckSheet(editor: editor, project: URL(fileURLWithPath: editor.path).lastPathComponent,
+                           remove: { state.saveCheck(nil) }, cancel: { state.show(.projects) }, save: { state.saveCheck($0) })
+            }
+        }
         .sheet(item: Binding(get: { state.loose.going }, set: { state.loose.going = $0 })) { GoOnSheet(state: state, editor: $0) }
         .modifier(CloseConfirmation(state: state))
         .modifier(MoveConfirmation(state: state))

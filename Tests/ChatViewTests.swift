@@ -168,6 +168,7 @@ extension Tests {
             case .notice: "notice"
             case .compaction: "compaction"
             case .changes(_, let files): "changes \(files.count)"
+            case .check: "check"
             case .proposal: "proposal"
             case .planned: "planned"
             case .footer: "footer"

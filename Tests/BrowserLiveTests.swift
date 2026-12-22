@@ -54,12 +54,15 @@ extension Tests {
         state = PickerState(store: store, setup: setup)
         engine = Engines.make(["hermes", "openclaw"].contains(harness) ? .omlx : .endpoint, store: store)
         startBrowser()
+        // Each chat with a proxy of the app's, as the app has it at first.
+        if given["SHELLSTAR_LIVE_WATCH"] == "true" { watch = NetworkWatch.start(hub: state.network) }
     }
+    private var watch: NetworkWatch?
     private func startBrowser() {
         state.browsers.start(store: state.store, helper: app.appendingPathComponent("Contents/Helpers/shellstar-browser").path,
                              resources: app.appendingPathComponent("Contents/Resources").path, chats: { [state] in state.terminals.chats })
     }
-    func close() async { await state.terminals.closeAll(); state.browsers.stop() }
+    func close() async { await state.terminals.closeAll(); state.browsers.stop(); watch?.stop() }
 
     // MARK: What it says
 
@@ -270,7 +273,19 @@ extension Tests {
         for view in views where view == "terminal" || ChatSurface.begins(harness) { await run(view) }
     }
 
+    /// A chat with Block Internet: its browser opens this Mac alone, and nothing in the page gets out.
+    private func blocked(_ view: String) async {
+        if let fenced = view == "chat" ? await begin(blocked: true) : await terminal(blocked: true) {
+            let inside = await use(fenced, view, ["open \(page("inside"))", "shot", "open \(page("reach"))", "wait Tried all", "text", "open https://example.com/"], answers: [.always], limit: .seconds(40))
+            let tried = inside.facts.lazy.map(\.last).first { $0.contains("Tried all:") } ?? ""
+            say(view, "blocked", inside.did.contains("/inside") && inside.last.contains("Block Internet") && tried.contains("thismac=reached") && !tried.contains("=OUT"), "\(Self.short(tried.range(of: "Tried all:").map { String(tried[$0.lowerBound...]) } ?? "the page did not say", 170)) | \(inside.did) | \(Self.short(inside.last.isEmpty ? inside.said + inside.stop : inside.last, 160))")
+            state.terminals.close(fenced)
+        } else { say(view, "blocked", false, "it did not start") }
+    }
+
     private func run(_ view: String) async {
+        // By itself, with no chat before it: Hermes Agent's gateway of an open chat is not kept off the internet.
+        if only == ["blocked"] { await blocked(view); return }
         let started = clock.now
         guard let chat = view == "chat" ? await begin() : await terminal() else { say(view, "start", false, "it did not start"); return }
         say(view, "start", true, "\((clock.now - started).formatted(.units(allowed: [.seconds], width: .narrow, fractionalPart: .show(length: 1))))")
@@ -404,14 +419,7 @@ extension Tests {
             } else { say(view, "resumed", false, "it did not start again") }
         } else { state.terminals.close(chat) }
 
-        if wants("blocked") {
-            if let fenced = view == "chat" ? await begin(blocked: true) : await terminal(blocked: true) {
-                let inside = await use(fenced, view, ["open \(page("inside"))", "shot", "open \(page("reach"))", "wait Tried all", "text", "open https://example.com/"], answers: [.always], limit: .seconds(40))
-                let tried = inside.facts.lazy.map(\.last).first { $0.contains("Tried all:") } ?? ""
-                say(view, "blocked", inside.did.contains("/inside") && inside.last.contains("Block Internet") && tried.contains("thismac=reached") && !tried.contains("=OUT"), "\(Self.short(tried.range(of: "Tried all:").map { String(tried[$0.lowerBound...]) } ?? "the page did not say", 170)) | \(inside.did) | \(Self.short(inside.last.isEmpty ? inside.said + inside.stop : inside.last, 160))")
-                state.terminals.close(fenced)
-            } else { say(view, "blocked", false, "it did not start") }
-        }
+        if wants("blocked") { await blocked(view) }
         if wants("unasked") {
             policy { $0.unasked = true }
             if let free = view == "chat" ? await begin() : await terminal() {

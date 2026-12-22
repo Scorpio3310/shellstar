@@ -6,11 +6,13 @@ import Foundation
 /// model as a picture.
 ///
 /// Before, both had the skill, which teaches the helper's commands. A small model hardly ever read it: Qwen3 4B solved
-/// none of 20 tasks with it, and 11 with the tools.
+/// none of 20 tasks with it, and 11 with such tools in a first try.
 enum BrowserExtension {
     static let file = "pi-browser.js"
-    /// What the tools' names begin with, before the helper's `browser_`: an extension of the person's own may have a
-    /// `browser_open` too, and the app has to know its own (see `ChatMCPTool`).
+    /// What the tools' names begin with, before the helper's `browser_`. An extension of the person's own may have a
+    /// `browser_open` too, and the app has to know its own for certain: Use Browser Tools Without Asking lets them through
+    /// without a card (see `ChatMCPTool.certain`). It costs a small model nothing that shows: Qwen3 4B solved 14 of 20 tasks
+    /// with these names, and 15 with the bare ones.
     static let prefix = "shellstar_"
 
     static func source(_ setup: BrowserWiring.Setup) -> String? {

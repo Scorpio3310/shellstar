@@ -11,6 +11,7 @@ extension Tests {
         let root = temp.appendingPathComponent("statusbar", isDirectory: true)
         try await countChecks(root)
         try await silenceChecks(root)
+        try await otherEngineChecks(root)
     }
 
     /// What the bar says, the composer leaves out.
@@ -70,16 +71,16 @@ extension Tests {
     /// A window of the app with one chat in the Chat view, run by `engine`.
     @MainActor private static func windowed(_ root: URL, _ harness: String, session: String? = nil, services: Services = inert, catalog: Catalog,
                                             fetch: (@Sendable () async -> Catalog)? = nil, notify: @escaping @MainActor (ChatNotice) -> Void = { _ in },
-                                            active: @escaping @MainActor () -> Bool = { true })
+                                            active: @escaping @MainActor () -> Bool = { true }, window: (any Engine)? = nil, runs: (any Engine)? = nil)
         throws -> (PickerState, OpenChat, ChatSessionController, FakeChatEngine) {
         let folder = root.appendingPathComponent("site-" + UUID().uuidString.prefix(6), isDirectory: true)
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         let state = PickerState(store: Store(root.appendingPathComponent("config-" + UUID().uuidString.prefix(6))), handoff: { _ in }, chats: { _ in [] },
-                                fetch: { _, _ in await fetch?() ?? catalog }, services: services)
+                                fetch: { _, _ in await fetch?() ?? catalog }, services: services, engines: { window ?? Engines.make($0, store: $1) })
         state.catalog = catalog
         state.terminals.effects = ChatEffects(active: active, bounce: {}, badge: { _ in }, bell: { _ in }, notify: notify)
         let engine = FakeChatEngine(harness: harness)
-        let chat = OpenChat.still(folder: folder.path, model: medium, tool: harness, phase: .running, engine: state.engine)
+        let chat = OpenChat.still(folder: folder.path, model: medium, tool: harness, phase: .running, engine: runs ?? state.engine)
         state.terminals.add(chat)
         let talk = ChatSessionController(harness: harness, folder: folder.path, model: medium, permission: .ask, session: session) { _ in engine }
         chat.enterChat(talk, resting: false)
@@ -214,6 +215,83 @@ extension Tests {
         answer.set(known)
         await state.refresh()
         check(dot().engine == .running && !state.doubted, "Until it answers")
+        for each in state.terminals.chats { state.terminals.close(each) }
+    }
+
+    /// A chat on another engine than the window's: the bar's engine menu is that engine's, says how it is as far as the
+    /// watch knows, starts it, and says what it can't do for it.
+    @MainActor private static func otherEngineChecks(_ root: URL) async throws {
+        // Start runs the engine's own tool: a stand-in that notes that it ran, waits to be let go, and fails when told to.
+        let note = root.appendingPathComponent("other-started").path, go = root.appendingPathComponent("other-go").path
+        let fails = root.appendingPathComponent("other-fails").path, tool = root.appendingPathComponent("other-cli").path
+        try "#!/bin/sh\necho \"$@\" >> '\(note)'\nwhile [ ! -e '\(go)' ]; do sleep 0.01; done\n[ ! -e '\(fails)' ]\n".write(toFile: tool, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tool)
+        let window = FakeEngine(kind: .ollama, capabilities: [.details, .start], answer: { _ in Catalog(state: .ready) })
+        let runs = FakeEngine(kind: .omlx, capabilities: [.details, .start], runner: [tool], answer: { _ in Catalog(state: .ready) })
+        var known = oneModel
+        known.engine = window.name
+        let answer = Shared(Catalog.State.ready), held = Shared(false)
+        var services = inert
+        services.present = { _ in true }
+        services.health = { engine in
+            while held.get() { try? await Task.sleep(for: .milliseconds(2)) }
+            return engine.identity == runs.identity ? answer.get() : .ready
+        }
+        let (state, chat, talk, program) = try windowed(root, "pi", services: services, catalog: known, window: window, runs: runs)
+        func facts() -> ChatHeader.Facts { ChatHeader.Facts(state, of: chat) }
+        func says() -> String { "\(facts().words), \(facts().engine), \(EngineStatusMenu.state(facts()))" }
+        check(facts().name == "oMLX" && facts().engine == .unknown && facts().window == "Ollama" && EngineStatusMenu.state(facts()) == "Not asked yet",
+              "The menu is the chat's engine's, which is not called running before anything has asked it: \(says())")
+        check(EngineStatusMenu.elsewhere(facts().name, window: facts().window ?? "") == "This window is set to Ollama. It can't reload or check oMLX.",
+              "It says what it can't do for it")
+        state.watchChats()
+        await state.watch.round()
+        check(facts().engine == .running && EngineStatusMenu.state(facts()) == "Running" && facts().action == nil, "The watch has asked it: \(says())")
+
+        // As drawn, the first item of the bar names it, and not the window's.
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        let size = CGSize(width: 700, height: 60)
+        let bar = LauncherWindow.make(root: ChatStatusLine(state: state, chat: chat), size: size, minimum: size)
+        defer { bar.contentViewController = nil; bar.close() }
+        func lead() -> String {
+            bar.contentView?.layoutSubtreeIfNeeded()
+            return elements(bar).first { $0.role == "AXMenuButton" }?.value ?? "-"
+        }
+        check(await until { lead() == "oMLX" }, "The bar names the engine the chat runs on: \(lead())")
+
+        // Its request goes unanswered.
+        try await talk.send("Fix it")
+        check(await until { talk.status == .working }, "The chat asks it")
+        held.set(true)
+        answer.set(.offline)
+        await program.say(.turnEnded(.error("Connection error: could not connect to 127.0.0.1:8000"), usage: nil))
+        check(await until { chat.trouble != nil && facts().engine == .unknown }, "The turn failed for want of an answer: it is not called running any more: \(says())")
+        held.set(false)
+        check(await until { facts().words == "oMLX stopped" } && facts().action == .start && ChatHeader.Facts(state).engine == .running,
+              "It is asked at once, and has stopped, while the window's runs: \(says())")
+        check(await until { lead() == "oMLX stopped" }, "The bar says so: \(lead())")
+
+        // Start is the chat's engine's.
+        func started() -> Int { (try? String(contentsOfFile: note, encoding: .utf8))?.split(separator: "\n").count ?? 0 }
+        state.startServer(of: chat)
+        check(facts().engine == .waiting && !state.starting && EngineStatusMenu.state(facts()) == "Starting…", "Start starts it, and not the window's: \(says())")
+        check(await until { started() == 1 }, "Its own tool ran")
+        answer.set(.ready)
+        fm.createFile(atPath: go, contents: nil)
+        check(await until { facts().engine == .running } && state.notice.isEmpty, "Once started it is asked, and runs: \(says())")
+        answer.set(.offline)
+        fm.createFile(atPath: fails, contents: nil)
+        state.startServer(of: chat)
+        check(await until { facts().words == "oMLX stopped" && !state.notice.isEmpty } && started() == 2 && state.notice == "Start oMLX in Applications, then retry.",
+              "One that does not start says so in the window: \(state.notice)")
+        for (state_, words) in [(Catalog.State.timeout, "oMLX not answering"), (.auth, "Check the oMLX API key")] {
+            answer.set(state_)
+            await state.watch.round(now: Date().addingTimeInterval(120))
+            check(facts().words == words && facts().action == nil, "Nor does it offer to reload it: \(says())")
+        }
+        let own = OpenChat.still(folder: root.path, model: medium, phase: .running, engine: state.engine)
+        check(ChatHeader.Facts(state, of: own).window == nil && ChatHeader.Facts(state, of: own).name == "Ollama", "A chat on the window's engine has all of the menu")
         for each in state.terminals.chats { state.terminals.close(each) }
     }
 

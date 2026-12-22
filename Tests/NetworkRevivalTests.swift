@@ -9,6 +9,7 @@ extension Tests {
         let root = temp.appendingPathComponent("revival")
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         networkOwnSwitches(root)
+        try await networkWaits(root)
         try await networkBeginsAgain(root)
         try await networkGateways(root)
         try await networkGatewayChats(root)

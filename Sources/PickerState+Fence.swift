@@ -55,7 +55,7 @@ extension PickerState {
     /// Codex with Block Internet: its own sandbox can't start in the one that blocks the internet, and every command
     /// failed. Without a sandbox its Auto would run commands that nothing holds, so such a chat is kept to its folder,
     /// whatever its project says.
-    nonisolated static func alwaysKept(_ tool: String, _ switches: NetSwitches) -> Bool { tool == "codex" && switches.blocked }
+    nonisolated static func alwaysKept(_ tool: String, _ switches: NetSwitches) -> Bool { tool == "codex" && switches.enclosed }
     nonisolated static let keptByBlock = "Codex’s own sandbox can’t run inside Block Internet’s, so this chat is also kept to its folder"
     func alwaysKept(_ chat: OpenChat) -> Bool { Self.alwaysKept(chat.tool, network.switches(of: chat.id)) }
 
@@ -173,9 +173,9 @@ extension PickerState {
     func fenceForProgram(of chat: OpenChat) throws -> (command: [String], environment: [String: String])? {
         guard keeping(chat).on() else { return nil }
         let git = Fence.gitFencing(for: chat.folder)
-        let start = try Fence.start(FencePlan(project: chat.folder, extra: fence(of: chat).also, cache: Fence.cacheFolder(for: chat.folder, harness: "").path,
+        let start = try Fence.start(FencePlan(project: chat.folder, extra: fence(of: chat).also, cache: Fence.cacheFolder(for: chat.folder, harness: "").path, short: Fence.shortRoot.path,
                                               tag: "shellstar-check", harness: "", common: git.common, worktree: git.worktree,
-                                              offline: network.switches(of: chat.id).blocked || Fence.harnesses[chat.tool]?.offline == true))
+                                              offline: network.switches(of: chat.id).enclosed || Fence.harnesses[chat.tool]?.offline == true))
         return ([Fence.sandbox, "-p", start.profile], start.environment)
     }
     /// The same for a chat's check (Check After Each Turn). Nil when the chat is not kept.

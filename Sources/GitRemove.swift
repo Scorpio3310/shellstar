@@ -1,7 +1,8 @@
 import Foundation
 
 // Remove Worktree…: the folder of a worktree to the Trash, and its branch gone, once everything in it is committed and
-// merged. Before the question and again right before the Trash the app looks at all of it. git's own `worktree remove`
+// merged. A new file that looks like a secret doesn't count as uncommitted, or one would have to commit it: it is named, as
+// what git ignores is. Before the question and again right before the Trash the app looks at all of it. git's own `worktree remove`
 // deletes what git ignores without a word, `.env` too: here that is named first, and goes to the Trash with the folder.
 
 /// What removing a worktree would do, or why it is not offered.
@@ -113,7 +114,8 @@ extension GitWork {
             look.reason = kept.ok && kept.line == "0" ? GitState.noBranch : GitRemoval.lost
             return look
         }
-        if !state.changes.isEmpty { look.reason = GitRemoval.uncommitted(state.changes.count); return look }
+        let open = state.changes.count { !$0.aside }
+        if open > 0 { look.reason = GitRemoval.uncommitted(open); return look }
         guard let target = look.target, let tip = state.head, let base = await commit("refs/heads/" + target, place, passive: passive) else {
             look.reason = GitMergeTry.closed((look.home as NSString).lastPathComponent)
             return look
@@ -144,13 +146,13 @@ extension GitWork {
         return await ask(["rev-parse", "--verify", "--quiet", base + "^{tree}"], place, passive: passive).line == tree
     }
 
-    /// What is in the folder and not in git: the files and folders it ignores, and files that changed where git was told
-    /// not to look. What may hold a key comes first.
+    /// What is in the folder and not in git: the files and folders it ignores, new files that look like secrets, and files
+    /// that changed where git was told not to look. What may hold a key comes first.
     private func extras(_ place: GitPlace, sizes: Bool) async throws(GitFault) -> [GitRemoval.Extra] {
         let listed = await ask(["status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=dirty"], place, files: true)
         guard listed.ok else { throw GitFault(listed.fault("git could not say what it ignores.")) }
         var extras: [GitRemoval.Extra] = []
-        for entry in GitEntry.read(listed.fields).entries where entry.kind == .ignored {
+        for entry in GitEntry.read(listed.fields).entries where entry.kind == .ignored || entry.kind == .untracked && GitSecret.likely(entry.path) {
             let isFolder = entry.path.bytes.last == UInt8(ascii: "/")
             let path = isFolder ? GitPath(entry.path.bytes.dropLast()) : entry.path
             extras.append(GitRemoval.Extra(path: path, size: isFolder && sizes ? Self.size(of: place.file(path)) : nil, folder: isFolder))

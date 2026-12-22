@@ -47,8 +47,10 @@ struct HeaderRoom: NSViewRepresentable {
 
     /// The start with New Chat and the bell before the name, until it has been measured.
     nonisolated static let usual: CGFloat = 240
+    /// macOS 26 leaves more room around the bar's items than macOS 27. Measured in both.
+    nonisolated static let wide: Bool = if #available(macOS 27, *) { false } else { true }
     /// From the detail area's edge to where the name's item starts, and from the last item's end to the window's edge.
-    static let lead: CGFloat = 4, margin: CGFloat = 8
+    static let lead: CGFloat = wide ? 8 : 4, margin: CGFloat = wide ? 9 : 8
 
     /// From where the name starts to the last item's end. `detail`: where the detail area is in the window: at its left edge
     /// while the sidebar is hidden, or on its way there.
@@ -140,7 +142,7 @@ struct HeaderRoom: NSViewRepresentable {
             if title.window === window {
                 // The bell and New Chat go into the menu first when the name is too wide. It starts too far left then.
                 let gone = Self.corner(window).compactMap(\.view).filter { $0.window !== window }
-                found.start = (title.convert(title.bounds, to: nil).minX + gone.reduce(0) { $0 + $1.fittingSize.width + HeaderPlan.gap }).rounded(.up)
+                found.start = (title.convert(title.bounds, to: nil).minX + gone.reduce(0) { $0 + $1.fittingSize.width + HeaderPlan.between }).rounded(.up)
             }
             crowded = hidden.isEmpty ? 0 : crowded + 1
             // By the second look every item has been told its width for this window. New ones that don't fit either need more room.

@@ -408,8 +408,9 @@ struct ChatPermissionsPanel: View {
     private func open(_ path: String) {
         let url = URL(fileURLWithPath: path)
         if !FileManager.default.fileExists(atPath: path) {
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? FileMask.makeFolder(url.deletingLastPathComponent())
             try? Data("{\n  \"permissions\": {\n    \"allow\": [],\n    \"ask\": [],\n    \"deny\": []\n  }\n}\n".utf8).write(to: url)
+            FileMask.open(url)
         }
         if !state.openFile(url) { state.notice = "Could not open \(shortened(path))." }
     }

@@ -28,6 +28,7 @@ extension Tests {
         try await benchMeasures(root, suites: suites)
         try await benchCodex(root)
         benchStatistics()
+        benchEvidence()
         try benchResults(root)
         try await benchCoordinator(root, suite: suite)
         try await benchWindow(root, suites: suites)
@@ -771,6 +772,61 @@ extension Tests {
               && !unsaid.passed && unsaid.problem == "The tests said no score for keep."
               && !uneven.passed && plain.passed && plain.groups == nil,
               "With groups a run passes only when every group is whole and said; without them on its score alone, as before")
+        check(untouched.seconds > 0 && solved.seconds > 0 && fenced.seconds > 0 && solved.reference == nil && solved.unchecked == nil,
+              "A verdict says how long it took to reach")
+        try await benchOutOfTime(base, shell: shell)
+    }
+
+    /// Hidden tests that run out of time: the reference goes through them, and the work once more after it. The task's
+    /// tests here are a script that hangs as each case says; the work has a file `endless`, the solution a file `right`.
+    private static func benchOutOfTime(_ base: URL, shell: ChatShell) async throws {
+        @Sendable func judged(_ name: String, _ script: String, channel: Bool = false, endless: Bool = false) async throws -> BenchVerdict {
+            let cell = BenchSandbox.Cell(run: "late", task: name, harness: "pi", repeat: 1, root: base)
+            let folder = cell.folder.appendingPathComponent("task")
+            let task = BenchTask(id: name, title: name, version: 1, language: "sh", difficulty: "easy", timeout: 10, maxTurns: 1,
+                                 verify: .init(command: ["/bin/sh", "hidden_tests/test.sh"], timeout: 6, groups: channel ? ["target", "keep"] : nil,
+                                               channel: channel ? true : nil), folder: folder)
+            for place in [task.repository, task.hidden, task.solution, cell.work, cell.temporary] {
+                try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+            }
+            try Data(script.utf8).write(to: task.hidden.appendingPathComponent("test.sh"))
+            try Data("x".utf8).write(to: task.repository.appendingPathComponent("given"))
+            try Data("x".utf8).write(to: task.solution.appendingPathComponent("right"))
+            if endless { try Data("x".utf8).write(to: cell.work.appendingPathComponent("endless")) }
+            return await BenchVerifier.verify(task, cell: cell, shell: shell)
+        }
+        var finished = BenchTrace(harness: "pi")
+        finished.events = 3
+        finished.finished = true
+        func outcome(_ verdict: BenchVerdict) -> (BenchOutcome, String?) {
+            BenchRunner.outcome(trace: finished, ending: .init(status: 0), verdict: verdict, errors: "")
+        }
+        async let one = judged("endless", "[ -f endless ] && sleep 90\necho SCORE: 1/1\n", endless: true)
+        async let two = judged("busy", "sleep 90\necho SCORE: 1/1\n")
+        async let three = judged("once", "[ -f right ] || { mkdir \"$TMPDIR/once\" 2>/dev/null && sleep 90; }\necho SCORE: 1/1\n")
+        // As the runners do with the channel: they end the tests themselves, before the verifier would.
+        async let four = judged("channel", """
+            if [ -f endless ]; then
+              sleep "$SHELLSTAR_TEST_SECONDS"
+              printf 'TEST target missing a\\nTEST keep missing b\\nGROUP target: 0/1\\nGROUP keep: 0/1\\nRESOLUTION NO\\nSCORE: 0/2\\n' >&3; exit 1
+            fi
+            printf 'TEST target passed a\\nTEST keep passed b\\nGROUP target: 1/1\\nGROUP keep: 1/1\\nRESOLUTION FULL\\nSCORE: 2/2\\n' >&3
+            """, channel: true, endless: true)
+        async let five = judged("wrong", "echo SCORE: 0/1\nexit 1\n", endless: true)
+        let (endless, busy, once, channel, wrong) = try await (one, two, three, four, five)
+        check(endless.timedOut && !endless.passed && endless.reference != nil && endless.unchecked == nil && outcome(endless).0 == .failed
+              && outcome(endless).1?.hasSuffix("its change never finishes.") == true,
+              "Work that never gets through its hidden tests, twice, where the reference solution does, failed: " + (endless.problem ?? "-"))
+        check(!busy.passed && busy.unchecked == true && busy.reference == nil && outcome(busy).0 == .infra && !outcome(busy).0.counts
+              && busy.problem?.contains("could not be checked") == true && busy.problem?.contains("too busy") == true,
+              "Where the reference solution does not get through them either, the work was not checked, and the run does not count: " + (busy.problem ?? "-"))
+        check(once.passed && !once.timedOut && once.reference != nil && once.unchecked == nil && once.seconds > 5 && outcome(once).0 == .passed,
+              "Right work whose hidden tests ran out of time once passes the second time")
+        check(channel.timedOut && channel.reference != nil && channel.unchecked == nil && outcome(channel).0 == .failed,
+              "A runner that ends the tests itself at its own limit ran out of time too: " + (channel.problem ?? "-"))
+        check(!wrong.timedOut && wrong.reference == nil && wrong.problem == "0 of 1 tests passed.", "Work that fails its tests in time is not tried again")
+        let place = BenchSandbox.Cell(run: "late", task: "once", harness: "pi", repeat: 1, root: base).folder.appendingPathComponent("reference")
+        check(!FileManager.default.fileExists(atPath: place.path), "Nothing of the reference solution is left beside the run's work")
     }
 
     /// The hidden tests say their verdict on a channel of their own, descriptor 3, which the code they test never
@@ -1522,9 +1578,9 @@ extension Tests {
               && BenchExport.markdown(partial).contains("- State: paused, \(partial.done) of \(partial.planned) runs done, so the figures are partial\n"),
               "Markdown: the context window in the main window's units, and a run that did not finish says so, with how many runs it did")
         let json = BenchExport.text(result, as: .json)
-        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(json.utf8))) == result && json.contains("\"schema\" : 2")
+        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(json.utf8))) == BenchExport.placeless(result) && json.contains("\"schema\" : 2")
               && BenchExport.Kind.allCases.map(\.fileExtension) == ["csv", "json", "md", "", "json"],
-              "JSON is the result itself")
+              "JSON is the result itself, but for where its runs' folders are")
         // A result as schema 1 wrote it reads, with every field of schema 2 nil; and one of schema 2 reads back whole.
         let old = try? BenchArchive.decoder.decode(BenchResult.self, from: Data(contentsOf: URL(fileURLWithPath: "Tests/BenchFixtures/result-schema-1.json")))
         check(old?.schema == 1 && old?.runs.count == 2 && old?.setup.models == nil && old?.runs[0].verdict.groups == nil
@@ -1544,9 +1600,26 @@ extension Tests {
         matrix.runs[0].scope = BenchScope(hit: ["a.py"], missed: ["b.py"], outside: ["c.py"], tests: ["tests/test_a.py"])
         matrix.runs[0].solvedAt = 41.5
         let written = BenchExport.text(matrix, as: .json)
-        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(written.utf8))) == matrix && matrix.model(of: matrix.runs[0]) == "Qwen3-8B"
+        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(written.utf8))) == BenchExport.placeless(matrix) && matrix.model(of: matrix.runs[0]) == "Qwen3-8B"
               && matrix.model(of: matrix.runs[1]) == "Qwen3-Coder-30B" && written.contains("\"testUse\"") && written.contains("\"solvedAt\" : 41.5"),
               "A result of schema 2 with its models, and a run with every new figure, reads back the same")
+        // The rules a run was made by: a result from before them reads with each nil, and they come back as they were written.
+        check(old?.settings.patienceBy == nil && old?.settings.slowness == nil && old?.setup.effort == nil && old?.setup.toolCheck == nil
+              && old?.runs.allSatisfy { $0.effort == nil } == true && old?.harnesses.allSatisfy { $0.coldStart?.leftOut == nil } == true
+              && !json.contains("patienceBy") && !json.contains("leftOut") && !json.contains("effort"),
+              "A result from before Patience went by speed reads as it did, and nothing new is written where nothing is known")
+        matrix.settings.patienceBy = "speed"
+        matrix.settings.slowness = 2.7
+        matrix.setup.effort = "on"
+        matrix.setup.toolCheck = "called"
+        matrix.setup.models?[1].effort = "off"
+        matrix.setup.models?[1].toolCheck = "none"
+        matrix.setup.models?[1].patience = 4
+        matrix.setup.models?[1].slowness = 2.7
+        matrix.runs[0].effort = "high"
+        matrix.harnesses[0].coldStart?.leftOut = true
+        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(BenchExport.text(matrix, as: .json).utf8))) == matrix,
+              "How Patience was chosen, each model's effort, tool check and time, a run's effort and a harness left out read back the same")
 
         let advice = BenchAdvisor.advise(result, installed: ["claude": "2.1.347", "pi": "1.10.0"])
         let texts = advice.map(\.text)
@@ -1791,6 +1864,15 @@ extension Tests {
               && archive.load(done.id).map { ($0.state, $0.runs.map(\.id), $0.runs.map(\.outcome)) } ?? (.failed, [], []) == (done.state, done.runs.map(\.id), done.runs.map(\.outcome)),
               "Resumed, it runs the cells left in order, tries a setup problem once more, and writes the whole result"
               + (done.state == .finished ? "" : ": \(done.problem ?? "")"))
+        // What each run left, kept beside the result: Pi's copy of the solution, and what the tests said of OpenCode's nothing.
+        let kept = done.counted.map { ($0, archive.notes(of: $0, in: done.id)) }
+        let noteFiles = try FileManager.default.contentsOfDirectory(atPath: archive.notes(done.id).path), whole = try String(contentsOf: archive.file(done.id), encoding: .utf8)
+        check(kept.count == 8 && kept.allSatisfy { run, notes in
+                  run.outcome == .passed ? notes?.change?.contains("\n+++ b/") == true && notes?.output == nil
+                      : notes?.change == "" && notes?.output?.isEmpty == false && notes?.output?.contains("--- verdict ---") == false }
+              && kept.allSatisfy { ($0.1?.words?.count ?? 0) > 20 } && Set(done.counted.map(\.nonce)).count == 8
+              && noteFiles.count == 8 && !whole.contains("+++ b/"),
+              "Each run that counts leaves its change, the tests' words where it failed and its model's last, in a file of its own")
 
         coordinator.runner.environment["STUB_MODE"] = "hang"
         var short = plan
@@ -2336,6 +2418,18 @@ extension Tests {
             let events = String(decoding: recorded[name]!, as: UTF8.self).components(separatedBy: "\n\n")
             tokenAt[name] = events.firstIndex { meter.feed(Array(($0 + "\n\n").utf8)[...]) }
         }
+        func ended(_ path: String, _ events: [String]) -> Bool {
+            var meter = BenchProxy.Meter(path: path, head: head("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream"))
+            for event in events { _ = meter.feed(Array(("data: " + event + "\n\n").utf8)[...]) }
+            meter.finish()
+            return meter.broken
+        }
+        let word = #"{"choices":[{"delta":{"content":"a"}}]}"#
+        check(ended("/v1/chat/completions", [word, #"{"error":{"message":"unreadable","type":"server_error"}}"#])
+              && ended("/v1/messages", [#"{"type":"error","error":{"type":"api_error","message":"x"}}"#])
+              && ended("/v1/responses", [#"{"type":"response.failed","response":{"error":{"message":"x"}}}"#])
+              && !ended("/v1/chat/completions", [word, #"{"choices":[],"error":null}"#]) && sizes.allSatisfy { $0.allSatisfy { !$0.broken } },
+              "An error the engine sends in the middle of a reply is seen, in each of the three ways of asking")
         let reply = #"{"model":"q","usage":{"prompt_tokens":1200,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":1024}}}"#
         let quiet = head("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(reply.utf8.count)")
         var whole = BenchProxy.Meter(path: "/v1/chat/completions", head: quiet)
@@ -2357,8 +2451,28 @@ extension Tests {
               "The totals count the replies a model made: prefill to a stream's first token, or the whole of one that was not streamed")
         let left = BenchProxy.Record(started: Date(), method: "POST", path: "/v1/chat/completions", status: 200, stream: true, firstByte: 0.01,
                                      seconds: 600, aborted: true)
-        check(BenchProxy.usage([records[0], left]) == BenchUsage(requests: 2, prompt: 1000, completion: 50, cached: 800, prefill: 602, generation: 3),
-              "A stream the harness left before its first token counts as the model reading, the whole of it")
+        check(BenchProxy.usage([records[0], left]) == BenchUsage(requests: 2, prompt: 1000, completion: 50, cached: 800, prefill: 602, generation: 3, unread: 600),
+              "A stream the harness left before its first token counts as the model reading, the whole of it, a prompt whose length nobody said")
+        // A reply cut off by the run's time limit: 540 seconds of writing whose usage never came.
+        var said = records[0], broken = left
+        said.chunks = 25
+        (broken.firstToken, broken.chunks) = (10, 8000)
+        let limited = BenchProxy.usage([said, broken]), alone = BenchProxy.usage([broken])
+        check(limited == BenchUsage(requests: 2, prompt: 1000, completion: 50 + 16000, cached: 800, prefill: 12, generation: 593, streamed: 16000, unread: 10)
+              && limited?.reading == 2 && limited?.worked == 16250 && alone?.completion == 8000 && alone?.streamed == 8000 && alone?.reading == 0,
+              "A reply cut off before its end counts what it had sent, at as many tokens an event as the others had, apart from what replies "
+              + "reported: its time never counts without its tokens")
+        var halves: [String: BenchProxy.Meter] = [:]
+        for name in fixtures.keys {
+            var meter = BenchProxy.Meter(path: fixtures[name]!, head: head("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream"))
+            let events = String(decoding: recorded[name]!, as: UTF8.self).components(separatedBy: "\n\n")
+            for event in events[...(tokenAt[name]! + 2)] { _ = meter.feed(Array((event + "\n\n").utf8)[...]) }
+            meter.finish()
+            halves[name] = meter
+        }
+        check(halves.values.allSatisfy { !$0.said && $0.tokens > 0 } && sizes.allSatisfy { $0.allSatisfy { $0.said && $0.tokens > 0 } },
+              "A reply that ends before its last events has not said what it wrote, whatever count Anthropic's first event names: "
+              + "\(sizes[0].map(\.tokens)) events for 10 tokens")
 
         // Through a real proxy to an engine that streams.
         let engine = try ReplayServer()
@@ -2704,5 +2818,49 @@ extension Tests {
                 for (line, count) in tally.sorted(by: { $0.key < $1.key }) { say("proxy: \(count) x \(line)") }
             }
         }
+    }
+}
+
+// MARK: What a result can bear out
+
+extension Tests {
+    /// The test for "took 2.0× as long", tried on made-up harnesses that are all alike, which must get the line at most
+    /// one time in twenty, and on ones that are not.
+    private static func benchEvidence() {
+        var chance = BenchStats.Chance(state: 22)
+        func normal() -> Double {
+            (-2 * log(Double.random(in: 1e-12 ..< 1, using: &chance))).squareRoot() * cos(2 * .pi * Double.random(in: 0 ..< 1, using: &chance))
+        }
+        /// How often the line is said of made-up results: `share` of the runs solve their task, and a run's time varies as
+        /// the saved results' do, by a factor of about 1.35 either way. The first harness takes `slower` times as long.
+        func said(_ harnesses: Int, tasks: Int, share: Double, slower: Double = 1, of results: Int = 600) -> Double {
+            var count = 0
+            for _ in 0 ..< results {
+                let lengths = (0 ..< tasks).map { _ in exp(5 + 0.6 * normal()) }
+                let wall = (0 ..< harnesses).map { index in lengths.map { $0 * (index == 0 ? slower : 1) * exp(0.3 * normal()) } }
+                let solved = (0 ..< harnesses).map { _ in lengths.map { _ in Double.random(in: 0 ..< 1, using: &chance) < share ? 1.0 : 0 } }
+                if let gap = BenchStats.timeGap(wall: wall, solved: solved), gap.p < 0.05 { count += 1 }
+            }
+            return Double(count) / Double(results)
+        }
+        let alike = [said(2, tasks: 4, share: 0.99), said(2, tasks: 4, share: 0.5), said(2, tasks: 11, share: 0.99), said(2, tasks: 11, share: 0.5),
+                     said(4, tasks: 4, share: 0.99, of: 200), said(4, tasks: 11, share: 0.5, of: 200)]
+        // One in twenty, and what 600 or 200 results can stray from it by chance.
+        check(alike[0] == 0 && alike[1] == 0 && alike[2] <= 0.08 && alike[3] <= 0.08 && alike[4] <= 0.1 && alike[5] <= 0.1,
+              "Harnesses that are alike get \"took longer\" at most one time in twenty, two of them on Quick never: \(alike.map { ($0 * 1000).rounded() / 10 }) %")
+        let real = [said(2, tasks: 11, share: 0.99, slower: 2, of: 200), said(4, tasks: 4, share: 0.99, slower: 3, of: 100)]
+        check(real[0] > 0.85 && real[1] > 0.5, "One that takes twice as long on every task of Standard is told: \(real)")
+        let plain = BenchStats.timeGap(wall: [[2, 2, 2, 2, 2, 2], [1, 1, 1, 1, 1, 1]], solved: [[1, 1, 1, 1, 1, 1], [1, 1, 1, 1, 1, 1]])
+        check(plain?.slowest == 0 && plain?.quickest == 1 && plain?.ratio == 2 && plain?.p == 1.0 / 32
+              && BenchStats.timeGap(wall: [[1], [2]], solved: [[0], [1]]) == nil && BenchStats.timeGap(wall: [[1]], solved: [[1]]) == nil,
+              "Six tasks that all took one harness longer come by chance one time in 32")
+        var result = benchSample()
+        let gap = BenchStats.timeGap(result)
+        result.runs = result.runs.filter { $0.harness == result.harnesses[0].id }
+        check((gap.map { $0.ratio >= 1 && $0.p > 0 && $0.p <= 1 && $0.tasks > 0 } ?? true) && BenchStats.timeGap(result) == nil,
+              "The gap is over the tasks every harness ran, and one harness alone has none")
+        let gaps = [(6, 1), (6, 3), (11, 3), (20, 3), (20, 5)].map { BenchStats.tellableGap(tasks: $0.0, repeats: $0.1).map { Int(($0 * 20).rounded()) * 5 } }
+        check(gaps == [nil, 90, 45, 30, 25] && BenchStats.tellableGap(tasks: 4, repeats: 5) == nil && BenchStats.tellableGap(tasks: 17, repeats: 3) != nil,
+              "The smallest gap in success a plan tells four times in five, by the test it is told with: \(gaps.map { $0.map(String.init) ?? "none" })")
     }
 }

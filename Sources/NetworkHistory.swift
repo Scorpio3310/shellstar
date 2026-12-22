@@ -320,6 +320,24 @@ final class NetworkHistory: @unchecked Sendable {
             }
         }
     }
+    /// Whether Block Internet was ever used: a chat ran with it, or a connection was stopped by it.
+    func everBlocked() -> Bool {
+        queue.sync {
+            write()
+            return rows("SELECT EXISTS(SELECT 1 FROM chats WHERE blocked != 0) OR EXISTS(SELECT 1 FROM flows WHERE outcome = 'blocked')", []) { sqlite3_column_int64($0, 0) != 0 }.first ?? false
+        }
+    }
+    /// Of the newest chats of a harness in a folder, the newest first and at most `count`, whether Block Internet was on: as
+    /// noted, or as a connection of theirs shows that it stopped. An older version noted none that was switched on while it ran.
+    func blocked(harness: String, project: String, newest count: Int) -> [Bool] {
+        queue.sync {
+            write()
+            return rows("SELECT MAX(c.blocked) != 0 OR EXISTS(SELECT 1 FROM flows AS f JOIN chats AS r ON f.chat = r.id "
+                        + "WHERE f.outcome = 'blocked' AND COALESCE(r.chat, r.id) = COALESCE(c.chat, c.id)) FROM chats AS c "
+                        + "WHERE c.harness = ?1 AND c.project = ?2 GROUP BY COALESCE(c.chat, c.id) ORDER BY MAX(c.started) DESC LIMIT ?3",
+                        [.text(harness), .text(project), .integer(Int64(count))]) { sqlite3_column_int64($0, 0) != 0 }
+        }
+    }
     /// The runs of the chat `?1`.
     private static let runs = "(SELECT id FROM chats WHERE COALESCE(chat, id) = ?1)"
     /// One chat's connections as kept, the newest first, and what was counted past the cap.

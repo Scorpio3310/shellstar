@@ -47,6 +47,13 @@ struct BenchSetup: Equatable, Sendable, Codable {
         var id: String
         var window: Int?
         var sizeBytes: Int?
+        /// As `BenchSetup.effort` and `toolCheck`, of this model.
+        var effort: String? = nil
+        var toolCheck: String? = nil
+        /// The Patience its tasks had, and how much slower than the reference speed it was taken to be, where Patience
+        /// went by each model's speed. Nil where the person chose one for all, and in a result from before that.
+        var patience: Double? = nil
+        var slowness: Double? = nil
     }
 
     var engine: String
@@ -60,6 +67,12 @@ struct BenchSetup: Equatable, Sendable, Codable {
     var missing: [String] = []
     /// Every model it ran on, in order, where it ran on more than one. Nil in a result of schema 1, which ran on `model`.
     var models: [Model]?
+    /// What `model` does when a harness asks for no effort, in the engine's words: "on" where it thinks, "off" where it
+    /// doesn't, or a level. Nil where the engine doesn't say.
+    var effort: String? = nil
+    /// What came of asking `model` for one tool call before the runs: "called", or "none" and "text" where it made none,
+    /// or wrote it as text that the engine didn't read. Nil where it wasn't asked, or the answer said neither.
+    var toolCheck: String? = nil
 }
 
 /// One harness as it ran: its version, the words it was given, and its warm-up.
@@ -99,7 +112,7 @@ struct BenchResult: Equatable, Sendable, Codable, Identifiable {
 
         /// The suite of before, kept for one release as Classic so that its results stay comparable.
         static let classic = "core"
-        /// The suite of tasks a local model is meant to fail about half the time.
+        /// The suite of tasks meant to be harder, which nobody has measured yet.
         static let hard = "hard"
         /// What the window calls it: the tier it ran, or Classic for the suite of before, whose Quick was three of
         /// its tasks.
@@ -123,6 +136,13 @@ struct BenchResult: Equatable, Sendable, Codable, Identifiable {
         /// The close calls, run `BenchPlan.closeCallRepeats` more times than `repeats` once the rest was done: the tasks
         /// where the harnesses disagreed or a run solved part. Nil until Repeat the Close Calls.
         var closeCalls: [String]? = nil
+        /// "speed" where the app chose Patience by the model's measured speed, `BenchPlan.patience(slowness:)`. Nil where
+        /// the person chose it, and in a result from before that. With several models `patience` is then the largest, and
+        /// `setup.models` has each one's.
+        var patienceBy: String? = nil
+        /// How many times slower than the reference speed the model was, the slowest of several, when Patience was chosen
+        /// by it. Nil where that wasn't known.
+        var slowness: Double? = nil
     }
 
     /// 2 since runs say their model and the hidden tests their groups. A result of schema 1 reads as one of schema 2
@@ -190,7 +210,10 @@ struct BenchResult: Equatable, Sendable, Codable, Identifiable {
     /// The cells it can run: those of the tasks this Mac did not leave out.
     var runnable: Int {
         let left = Set(skipped.map(\.task))
-        return suite.tasks.filter { !left.contains($0) }.map(repeats(of:)).reduce(0, +) * harnesses.count * models.count
+        // A harness that was left out on a model has only the runs it had made there before.
+        let pairs = harnesses.reduce(0) { count, harness in count + models.count { !leftOut(harness.id, on: $0) } }
+        let before = leftOut ? Set(counted.filter { leftOut($0.harness, on: model(of: $0)) }.map(cell(of:))).count : 0
+        return suite.tasks.filter { !left.contains($0) }.map(repeats(of:)).reduce(0, +) * pairs + before
     }
     var done: Int { Set(counted.map(cell(of:))).count }
 
@@ -274,12 +297,17 @@ struct BenchArchive: Sendable {
     func trash(_ id: String) -> Bool {
         guard Self.valid(id) else { return false }
         guard fm.fileExists(atPath: file(id).path) else { return true }
-        return (try? recycle(file(id))) != nil
+        guard (try? recycle(file(id))) != nil else { return false }
+        // Its runs' notes go with it, and never stay behind alone.
+        let notes = notes(id)
+        if fm.fileExists(atPath: notes.path), (try? recycle(notes)) == nil { try? fm.removeItem(at: notes) }
+        return true
     }
     /// Removes a result for good.
     func delete(_ id: String) throws {
         guard Self.valid(id), fm.fileExists(atPath: file(id).path) else { return }
         try fm.removeItem(at: file(id))
+        try? fm.removeItem(at: notes(id))
     }
 }
 
@@ -689,18 +717,44 @@ enum BenchStats {
         return (solved, unsolved)
     }
 
+    /// Whether a run's last reply ended at the limit its harness had asked for, and after how many tokens where that is
+    /// known. A result from before runs kept it has the stream's word and what the requests asked for.
+    static func cutOff(_ run: BenchRun) -> (is: Bool, tokens: Int?) {
+        if let cut = run.cut { return (true, cut) }
+        guard BenchTrace.cutOff(run.stop) else { return (false, nil) }
+        return (true, run.sampling?.first { ($0.tools ?? 0) > 0 && $0.maxTokens != nil }?.maxTokens)
+    }
+    /// The same in words: "Its last reply was cut off at 32,768 tokens".
+    static func cutOff(_ tokens: Int?) -> String {
+        "Its last reply was cut off" + (tokens.map { " at " + $0.formatted(.number.locale(Locale(identifier: "en_US"))) + " tokens" } ?? " at its limit")
+    }
+
+    /// Whether the model answered in words alone. An old result has no calls for a run whose harness didn't tell them: only
+    /// where nothing was changed either is it known.
+    static func wordsOnly(_ run: BenchRun) -> Bool { run.outcome == .failed && run.tools.calls == 0 && run.diff?.files == 0 }
+    /// Whether the engine broke the reply off at a tool call that nobody could read, as oMLX says it.
+    static func unread(_ run: BenchRun) -> Bool { run.error?.lowercased().contains("unrecoverable tool call") == true }
+
     /// Why a run did not pass, in the words a person choosing a harness uses. In the order they are told.
     enum Failure: String, CaseIterable, Sendable {
+        case cut = "reply cut off"
         case crashed = "crashed"
         case limit = "out of time or turns"
         case memory = "stopped by the memory guard"
         case broke = "broke what worked"
+        case words = "never used a tool"
+        case unread = "unreadable tool call"
         case gaveUp = "changed nothing"
         case tools = "tool errors"
         case wrong = "wrong fix"
     }
     /// A run's reason for not passing, the first that fits. Nil for a run that passed or never reached the model.
     static func failure(_ run: BenchRun) -> Failure? {
+        // A result from before has OpenCode's as crashed: its reason is what it is.
+        if [.failed, .crashed].contains(run.outcome) {
+            if cutOff(run).is { return .cut }
+            if unread(run) { return .unread }
+        }
         switch run.outcome {
         case .passed, .infra: return nil
         case .crashed, .unstarted: return .crashed
@@ -709,6 +763,7 @@ enum BenchStats {
         default: break
         }
         if run.limit != nil { return .limit }
+        if wordsOnly(run) { return .words }
         if let broke = run.regression, broke > 0 { return .broke }
         if let diff = run.diff, diff.files == 0 { return .gaveUp }
         if run.tools.invalid + run.tools.editFailed >= 3 { return .tools }
@@ -1034,13 +1089,14 @@ enum BenchExport {
     static func text(_ result: BenchResult, as kind: Kind, installed: [String: String] = [:]) -> String {
         // Of the person's own tasks: figures alone, and nothing of the kinds that would hold their code.
         if result.suite.own { return OwnExport.text(result, as: kind) ?? "" }
-        return switch kind {
+        let text = switch kind {
         case .csv: csv(result)
-        case .json: String(decoding: (try? BenchArchive.encoder.encode(result)) ?? Data(), as: UTF8.self)
+        case .json: String(decoding: (try? BenchArchive.encoder.encode(placeless(result))) ?? Data(), as: UTF8.self)
         case .markdown: markdown(result, installed: installed)
         case .harbor: String(decoding: harbor(result)["result.json"] ?? Data(), as: UTF8.self)
         case .swebench: String(decoding: swebench(result), as: UTF8.self)
         }
+        return nameless(text)
     }
 
     /// One row per run, then a summary per harness. Unknown figures are empty, not 0.
@@ -1119,7 +1175,7 @@ enum BenchExport {
         }
         text += "- Suite: \(result.suite.title) v\(result.suite.version)" + (result.suite.tier.map { ", \($0.title) tier" } ?? "")
             + (result.suite.isPreview(installed: installed) ? " (Preview)" : "") + ", \(result.suite.tasks.count) tasks, "
-            + "\(result.settings.repeats) \(result.settings.repeats == 1 ? "repeat" : "repeats"), patience \(String(format: "%g", result.settings.patience))×\n"
+            + "\(result.settings.repeats) \(result.settings.repeats == 1 ? "repeat" : "repeats"), \(result.patienceWords.prefix(1).lowercased() + result.patienceWords.dropFirst())\n"
         if let close = result.settings.closeCalls, !close.isEmpty {
             text += "- Close calls, run \(result.settings.repeats + BenchPlan.closeCallRepeats) times: " + close.joined(separator: ", ") + "\n"
         }
@@ -1196,7 +1252,7 @@ enum BenchExport {
         text += "Two harnesses are compared over the tasks both ran, by the mean difference of their shares with a 95% t interval and an exact sign-flip "
             + "permutation test over tasks; the best is ranked over the tasks every harness ran, and no gap is called over fewer than \(BenchStats.fewestTasks) tasks. "
         if rows.contains(where: { $0.passK != nil }) { text += "pass^k and pass@k are the unbiased estimates, for k the fewest runs of a task. " }
-        text += "Patience \(String(format: "%g", result.settings.patience))×, up to \(result.settings.maxTurns) turns. "
+        text += "\(result.patienceWords), up to \(result.settings.maxTurns) turns. "
         let setup = result.runs.filter { $0.outcome == .infra }.count
         let lost = Set(result.runs.filter { $0.outcome == .infra }.map(result.cell(of:))).subtracting(result.counted.map(result.cell(of:))).count
         text += setup == 0 ? "No run was left out for a setup problem" : "\(setup) \(setup == 1 ? "run was" : "runs were") left out for setup problems"
@@ -1222,9 +1278,11 @@ struct BenchAdvice: Equatable, Sendable, Identifiable {
         case conditions
         /// A harness or the engine that changed its version between the runs, so that its figures are of two.
         case mixed
-        /// The kinds that decide, in the order the card shows them before Show All: the winner on each model, a version
+        /// A harness whose tasks were not run on a model, as its warm-up failed or the model called no tool.
+        case leftOut
+        /// The kinds that decide, in the order the card shows them before Show All: the winner on each model, what was left out, a version
         /// that changed on the way, what broke, who ran the tests, the prompt read before each task, and why a gap can't be called.
-        static let lead: [Kind] = [.best, .mixed, .regressions, .tests, .overhead, .power, .crashes]
+        static let lead: [Kind] = [.best, .leftOut, .mixed, .regressions, .tests, .overhead, .power, .crashes]
     }
     var kind: Kind
     /// The whole sentence, naming all it speaks of: for the export, and the card's tooltip.
@@ -1680,8 +1738,8 @@ enum BenchAdvisor {
     private static func overhead(_ result: BenchResult, _ rows: [BenchSummary], model: String?) -> BenchAdvice? {
         // The prefill speed the engine measured, over every run on the model: prompt tokens it read, not those from its cache.
         let read = result.counted.filter { model == nil || result.model(of: $0) == model }.compactMap { run -> (Double, Double)? in
-            guard let server = run.server, server.prefill > 0 else { return nil }
-            return (Double(max(0, server.prompt - server.cached)), server.prefill)
+            guard let server = run.server, server.reading > 0 else { return nil }
+            return (Double(max(0, server.prompt - server.cached)), server.reading)
         }
         let speed = read.isEmpty ? nil : read.map(\.0).reduce(0, +) / read.map(\.1).reduce(0, +)
         let prompts = rows.compactMap { row in row.firstPrompt.map { (row, $0) } }.sorted { $0.1 > $1.1 }

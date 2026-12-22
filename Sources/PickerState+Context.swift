@@ -54,7 +54,9 @@ extension PickerState {
         guard let conversation = chat.conversation else { return "Only a chat in the Chat view goes on from a summary." }
         guard ChatSurface.begins(chat.tool) else { return "\(chat.harness.name) cannot begin a chat in the Chat view." }
         guard available(chat.folder) else { return LauncherError.missing.rawValue }
-        guard conversation.turns.contains(where: { !$0.items.isEmpty }) else { return "This chat has nothing to sum up yet." }
+        guard conversation.turns.contains(where: { !$0.items.isEmpty }) else {
+            return conversation.loaded ? "This chat has nothing to sum up yet." : "This chat’s messages are still being read. Try again in a moment."
+        }
         return nil
     }
     /// New Chat from Summary, over a chat whose context is nearly full: a new chat of the same harness in the same
@@ -65,18 +67,21 @@ extension PickerState {
         guard let conversation = chat.conversation else { return }
         let text = ChatSummary.text(turns: conversation.turns, plan: conversation.plan, files: conversation.chatDiff.map(\.path),
                                     title: chat.title, harness: chat.harness.name)
+        // What an older chat had, its summary's has too.
+        if network.older.contains(chat.id) { return askOlder(.row(chat.id), harness: chat.harness.name) { [self] in newChatFromSummary(chat) } }
         let switches = network.next(chat.id)
         let model = conversation.model.isEmpty ? chat.model : conversation.model
         let begin = { [self] in
             let next = openInChat(in: chat.folder, model: model, tool: chat.tool, engine: chat.engine ?? engine, switches: switches, fence: chat.fenceChoice)
             next.limit = chat.limit
+            network.listed[next.id] = network.listed[chat.id]
             next.conversation?.draft = text
             started(in: chat.folder)
         }
-        guard switches.blocked else { return begin() }
+        guard switches.enclosed else { return begin() }
         // A chat that is kept off the internet starts only once the sandbox is known to hold here, as a new one does.
         enqueue {
-            if let problem = await self.blockProblem(chat.engine ?? self.engine, [model]) { self.notice = problem; return }
+            if let problem = await self.startProblem(chat.tool, switches, chat.engine ?? self.engine, [model], for: chat) { self.notice = problem; return }
             begin()
         }
     }

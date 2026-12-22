@@ -53,6 +53,8 @@ enum UndoReason: Error, Equatable, Sendable, Codable {
     case elsewhere
     /// The copies of this turn are not there any more.
     case gone
+    /// The project's folder is not where it was: moved, renamed, or on a disk that is away. The copies are kept.
+    case away
 
     /// Said on a button that is dimmed, or once in the chat.
     var words: String {
@@ -69,6 +71,7 @@ enum UndoReason: Error, Equatable, Sendable, Codable {
         case .switched: "This turn switched to another branch, so its files can’t be put back here."
         case .elsewhere: "The project is on another branch now, so this turn’s files can’t be put back here."
         case .gone: "The copies for this turn are gone."
+        case .away: "The project’s folder isn’t there now. The copies are kept."
         }
     }
     /// The folder as a whole is the reason, not the moment: said once in a chat, and not asked again at each message.
@@ -629,7 +632,8 @@ actor TurnUndo {
         do throws(UndoReason) {
             return .success(try held { () throws(UndoReason) in
                 let turns = try opened().turns.filter { $0.harness == harness && $0.session == session && session != nil }
-                guard let last = turns.last, let disk = try? UndoFolder(top) else { throw .gone }
+                guard let last = turns.last else { throw .gone }
+                guard there, let disk = try? UndoFolder(top) else { throw .away }
                 let after = try scene(last.after)
                 var found: [String: UndoStill] = [:]
                 /// The picture that has the file as it should be, if it is not the last one.
@@ -872,9 +876,15 @@ actor TurnUndo {
         return (moves, held)
     }
     private func folds() throws(UndoReason) -> Bool {
-        guard let disk = try? UndoFolder(top) else { throw .failed }
+        guard there, let disk = try? UndoFolder(top) else {
+            // What a turn changed can still be read with the project's folder away: its disk was asked before.
+            if let folded { return folded }
+            throw there ? .failed : .away
+        }
+        folded = !disk.tellsCase
         return !disk.tellsCase
     }
+    private var folded: Bool?
 
     /// Which of the moves can go, given the folder as it is `now`, and what hangs together. The ones whose file is where
     /// it would go already are left out. `back` is for a redo, which finds what the undo put into a folder that has other
@@ -1222,6 +1232,8 @@ actor TurnUndo {
     /// Takes a picture of the folder as it is, and gives its id. When nothing has changed it is the last one. `wanted`
     /// are files that go into it also when git ignores them by now.
     private func take(_ purpose: Purpose, wanted: Set<UndoPath> = []) throws(UndoReason) -> String {
+        // Before anything is made of it: a folder that is away is neither an empty one nor another one.
+        guard there else { throw .away }
         let book = try opened()
         if purpose != .background, let off = book.off { throw off }
         guard tools.free(place.path) >= limits.free else { throw .space }
@@ -1244,6 +1256,7 @@ actor TurnUndo {
                 }
             } catch {
                 guard error == .failed else { throw error }
+                guard there else { throw .away }
                 // A file that went as it was read is enough for git to give up. Once more, unless the store is broken.
                 if !sound() {
                     erase()
@@ -1530,6 +1543,11 @@ actor TurnUndo {
     /// The top folder of the pictures' paths, and the project below it when it is a folder inside a repository: the rules
     /// of the folders above it count too.
     private var top: String { book?.top ?? folder }
+    /// The project's folder is where it was.
+    private var there: Bool {
+        var folderThere: ObjCBool = false
+        return fm.fileExists(atPath: folder, isDirectory: &folderThere) && folderThere.boolValue
+    }
     private var prefix: UndoPath? { book?.prefix }
     /// The repository's own folder.
     private var data: URL?
@@ -1553,6 +1571,7 @@ actor TurnUndo {
             }
         }
         if book?.top != top || book?.prefix != prefix {
+            guard there else { throw .away }
             if book?.whole == true || book?.turns.isEmpty == false { erase() }
             _ = try opened()
             update { $0.top = top; $0.prefix = prefix }
@@ -1639,13 +1658,16 @@ actor TurnUndo {
     private func run(_ arguments: [String], top: String? = nil, input: [UInt8] = [], until deadline: ContinuousClock.Instant, quiet: Bool = false,
                      stop: () -> Bool = { false }) -> UndoProcess.Answer {
         guard let tool else { return UndoProcess.Answer() }
-        let top = top ?? self.top
+        // What looks at the copies alone does it beside them: it is not to fail, and the copies not to seem broken, because
+        // the project's folder is away.
+        let top = top ?? (arguments.first.map(Self.inner.contains) == true ? place.path : self.top)
         // What is said here outranks every setting, also one that something wrote into the store's own.
         return UndoProcess.run(tool, ["--git-dir=" + store.path, "--work-tree=" + top] + BenchSandbox.gitSettings
                                + ["-c", "core.bare=false", "-c", "core.excludesFile=" + (excludes?.path ?? "/dev/null"), "-c", "core.ignoreCase=false",
                                   "-c", "core.precomposeUnicode=false", "-c", "core.autocrlf=false", "-c", "core.quotePath=false"] + arguments,
                                environment: environment, directory: top, input: input, deadline: deadline, quiet: quiet, holding: lock, stop: stop)
     }
+    private static let inner: Set = ["cat-file", "ls-tree", "diff-tree", "write-tree", "prune", "gc"]
     private func run(_ arguments: [String], input: [UInt8], until deadline: ContinuousClock.Instant, quiet: Bool) throws(UndoReason) -> UndoProcess.Answer {
         let answer = run(arguments, top: nil, input: input, until: deadline, quiet: quiet)
         guard answer.end == .exited else { throw .late }
@@ -1723,7 +1745,7 @@ actor TurnUndo {
     /// Whether the store can be used at all: its list of files is readable, and so is the last picture.
     private func sound() -> Bool {
         let deadline = ContinuousClock.now + limits.undo
-        guard run(["ls-files", "-s"], until: deadline).done, run(["write-tree"], until: deadline).done else { return false }
+        guard run(["ls-files", "-s"], top: place.path, until: deadline).done, run(["write-tree"], until: deadline).done else { return false }
         guard let last = book?.last else { return true }
         return run(["ls-tree", "-r", last], until: deadline).done
     }

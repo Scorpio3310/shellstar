@@ -231,11 +231,12 @@ final class ChatPipe: Sendable {
         posix_spawn_file_actions_adddup2(&actions, output[1], 1)
         posix_spawn_file_actions_adddup2(&actions, errors[1], 2)
         posix_spawn_file_actions_addchdir(&actions, directory)
+        let command = FileMask.handing(command)
         let arguments = command.map { strdup($0) } + [nil]
         let values = environment.map { strdup($0) } + [nil]
         defer { (arguments + values).forEach { free($0) } }
         var pid: pid_t = 0
-        let code = posix_spawn(&pid, program, &actions, &attributes, arguments, values)
+        let code = posix_spawn(&pid, command[0], &actions, &attributes, arguments, values)
         // The program's ends are its own now.
         close(input[0]); close(output[1]); close(errors[1])
         guard code == 0 else {
@@ -601,7 +602,10 @@ final class ChatPipeRun: Sendable {
             state.pass = launch.browserPass
             state.pipe = pipe
             // Within the lock, so that a run that ends meanwhile never leaves a proxy that counts as begun.
-            if let leader = pipe.leader { launch.network?.begin(chat: chat, leader: leader) }
+            if let leader = pipe.leader {
+                launch.network?.begin(chat: chat, leader: leader)
+                ProcessKin.shared.follow(leader, chat: chat, folder: launch.directory, mark: launch.network?.mark)
+            }
             return (false, before)
         }
         Task { [slow, waiting] in

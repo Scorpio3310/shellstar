@@ -200,6 +200,15 @@ enum Fence {
             }
         }
     }
+    /// Whether a file is one of the person's keys, or lies where they are kept. What the app itself keeps in its settings
+    /// folder for messages, pasted pictures and copies, is none.
+    static func isKey(_ path: String, home: String = Fence.home, account: String = Fence.account) -> Bool {
+        let path = real(path)
+        return Set([home, account]).contains { home in
+            let given = ["attachments", ChatCopies.name].map { real(home + "/.config/shellstar/" + $0) }
+            return !given.contains { within(path, $0) } && secrets.contains { within(path, real(home + "/" + $0)) }
+        }
+    }
     /// Whether a path is a folder or lies in it, as the disk compares them: letter case makes no difference.
     static func within(_ path: String, _ folder: String) -> Bool {
         let path = path.lowercased(), folder = folder.lowercased()
@@ -487,6 +496,8 @@ enum Fence {
             try [lit(folder), rx("^" + pattern(folder) + "/(hooks|browser)(/|$)"),
                  // The person's own instructions for this project, and for no other.
                  sub(folder + "/instructions/" + Recipe.digest(ProjectInstructions.owner(plan.project))),
+                 // And the copies of the files that the person added to messages of its chats.
+                 sub(folder + "/" + ChatCopies.place(plan.project)),
                  rx("^" + pattern(folder) + #"/((pi|omp)-(provider|chat)\.js|omp-(chat-)?config\.yml|claude-(kept-)?endpoint-settings\.json|(qwen|copilot|codex)-[a-z]+(-[0-9a-f]+)?\.json)$"#)]
         })
         say("deny file-write* \(no)", try held.map(sub))
@@ -582,7 +593,7 @@ enum Fence {
     /// an empty word; the harness's variables, one `NAME=value` each; and "." last, without which the answer is not whole.
     /// Throws when the chat can't be kept, and then nothing may start. The variables are for the inside of the fence alone:
     /// `omlx-cli` stays outside, and with them it would run what a chat left in its caches.
-    static func answer(_ environment: [String: String], terminal: String = "", root: URL? = nil, account: String = Fence.account) throws -> [String] {
+    static func answer(_ environment: [String: String], terminal: String = "", root: URL? = nil, short: URL? = nil, account: String = Fence.account) throws -> [String] {
         guard let ask = Ask.of(environment), let home = environment["HOME"], home.hasPrefix("/"), Ask.plain(ask.nonce) else { throw LauncherError.invalid }
         guard fm.isExecutableFile(atPath: sandbox) else { throw Refused(errorDescription: "This Mac has no sandbox-exec to keep the chat to its folder.") }
         switch availability(ask.harness, home: home) {
@@ -590,7 +601,7 @@ enum Fence {
         case .firstStart(let why), .pending(let why), .gateway(let why): throw Refused(errorDescription: why)
         }
         let cache = cacheFolder(for: ask.project, harness: ask.harness, root: root), git = gitFencing(for: ask.project, home: home, account: account)
-        let made = try start(FencePlan(project: ask.project, extra: ask.also, cache: cache.path, tag: tag(ask.chat), harness: ask.harness, common: git.common,
+        let made = try start(FencePlan(project: ask.project, extra: ask.also, cache: cache.path, short: (short ?? (root == nil ? shortRoot : nil))?.path, tag: tag(ask.chat), harness: ask.harness, common: git.common,
                                        worktree: git.worktree, sockets: ask.sockets, offline: ask.offline || environment[NetworkBlock.profileVariable] != nil, home: home, account: account,
                                        path: (environment["PATH"] ?? "").split(separator: ":").map(String.init)))
         let outside = (root ?? cacheRoot).appendingPathComponent("outside")
@@ -645,11 +656,15 @@ enum Fence {
     /// The one question before the lock shows and before each answer that is not asked: this start's trial passed, in a
     /// process below the chat's launcher (`leader`) that is still there, and macOS says that this very process is kept.
     static func keeps(_ ask: Ask, leader: pid_t, root: URL? = nil, home: String = Fence.home) -> Bool {
-        guard let found = process(in: receipt(for: ask, root: root)), found.nonce == ask.nonce else { return false }
+        kept(ask, leader: leader, root: root, home: home) != nil
+    }
+    /// The process that is the harness, while both proofs hold for it.
+    static func kept(_ ask: Ask, leader: pid_t, root: URL? = nil, home: String = Fence.home) -> pid_t? {
+        guard let found = process(in: receipt(for: ask, root: root)), found.nonce == ask.nonce else { return nil }
         let parents = Dictionary(ProcessTree.table().map { ($0.pid, $0.parent) }) { $1 }
         var above = found.pid
         for _ in 0 ..< 64 where above != leader { above = parents[above] ?? 0 }
-        return above == leader && holds(pid: found.pid, project: ask.project, home: home)
+        return above == leader && holds(pid: found.pid, project: ask.project, home: home) ? found.pid : nil
     }
 
     // MARK: A chat's start: its folders and its variables
@@ -663,6 +678,36 @@ enum Fence {
     /// which some of the tools that build in there can't have.
     static var cacheRoot: URL { homeURL.appendingPathComponent("Library/Caches/\(appName)/Fence") }
     static var chatRoot: URL { homeURL.appendingPathComponent(".local/share/shellstar/fence") }
+    /// A short way into a chat's folder, for the sockets in it. A socket's path may have 103 bytes, and the folder's own is too
+    /// long for one in a home folder with a name like `firstname.lastname`: Oh My Pi's background program then has none,
+    /// and the chat is never saved; Python's workers don't start. So a link to the folder is made here, and only the
+    /// variables for what makes sockets lead through it: the files stay where they are, and macOS judges a path by where it
+    /// leads. The name begins with one that no chat may write in the shared temporary folder (`sharedCaches`).
+    static var shortRoot: URL { URL(fileURLWithPath: "/private/tmp/shellstar-\(getuid())") }
+    /// The longest a chat's folder may be without it: what then comes is at most 36 bytes, `tmp/` and the name Python gives.
+    static let roomy = 67
+    /// The chat's folder as its sockets' paths begin.
+    private static func short(_ plan: FencePlan) -> String {
+        guard let root = plan.short, plan.cache.utf8.count > roomy else { return plan.cache }
+        return root + "/" + Recipe.digest(plan.cache)
+    }
+    /// Makes that link. Its folder must be this account's alone: any account of this Mac may make one in `/tmp` first.
+    private static func shorten(_ plan: FencePlan) throws {
+        let link = short(plan)
+        guard let root = plan.short, link != plan.cache else { return }
+        var info = stat()
+        if mkdir(root, 0o700) != 0, errno != EEXIST { throw Refused(errorDescription: "Can't make \(root), which the chat's programs need to reach each other.") }
+        guard lstat(root, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid(), info.st_mode & 0o077 == 0 || chmod(root, 0o700) == 0 else {
+            throw Refused(errorDescription: "\(root) is not a folder of this account. The chat's programs need one there to reach each other.")
+        }
+        if (try? fm.destinationOfSymbolicLink(atPath: link)) == plan.cache { return }
+        // In one step, as another chat of the project may start just now.
+        let new = link + "." + UUID().uuidString.prefix(8)
+        guard symlink(plan.cache, new) == 0, rename(new, link) == 0 else {
+            unlink(new)
+            throw Refused(errorDescription: "Can't make \(link), which the chat's programs need to reach each other.")
+        }
+    }
     static func cacheFolder(for project: String, harness: String, root: URL? = nil) -> URL {
         (root ?? (harnesses[harness]?.ownChats == true ? chatRoot : cacheRoot)).appendingPathComponent(Recipe.digest(real(project) + "\n" + harness))
     }
@@ -733,6 +778,7 @@ enum Fence {
                 if !fm.fileExists(atPath: to + "/" + name) { try fm.createSymbolicLink(atPath: to + "/" + name, withDestinationPath: of + "/" + name) }
             }
         }
+        try shorten(plan)
         return Start(profile: try profile(plan), environment: environment(plan))
     }
     /// The name of the folder for what a harness's background program keeps running with. Such a program outlives its
@@ -743,9 +789,9 @@ enum Fence {
     /// The caches a chat's tools write to, inside the fence, so that a chat can't poison the shared ones, and the
     /// harness's own variables. The names are `BenchSandbox.toolchains`' and what seventeen installs needed in the VM.
     static func environment(_ plan: FencePlan) -> [String: String] {
-        let F = plan.cache, C = F + "/cache"
+        let F = plan.cache, C = F + "/cache", S = short(plan)
         var result: [String: String] = [
-            "TMPDIR": F + "/tmp/", "TMPPREFIX": F + "/tmp/zsh", "CLAUDE_CODE_TMPDIR": F + "/tmp",
+            "TMPDIR": S + "/tmp/", "TMPPREFIX": F + "/tmp/zsh", "CLAUDE_CODE_TMPDIR": F + "/tmp",
             "npm_config_cache": F + "/npm", "BUN_INSTALL_CACHE_DIR": C + "/bun", "YARN_CACHE_FOLDER": C + "/yarn", "YARN_GLOBAL_FOLDER": F + "/yarn",
             "pnpm_config_store_dir": F + "/pnpm/store", "pnpm_config_cache_dir": C + "/pnpm", "pnpm_config_state_dir": F + "/pnpm/state",
             "npm_config_store_dir": F + "/pnpm/store", "npm_config_cache_dir": C + "/pnpm", "npm_config_state_dir": F + "/pnpm/state",
@@ -758,7 +804,7 @@ enum Fence {
         ]
         let slug = real(plan.project).map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "-" }.joined()
         for (key, value) in plan.harnesses[plan.harness]?.env ?? [:] {
-            result[key] = value.replacingOccurrences(of: "{fence}", with: F).replacingOccurrences(of: "{home}", with: plan.home)
+            result[key] = value.replacingOccurrences(of: "{fence}", with: F).replacingOccurrences(of: "{short}", with: S).replacingOccurrences(of: "{home}", with: plan.home)
                 .replacingOccurrences(of: "{slug}", with: slug).replacingOccurrences(of: "{state}", with: state(plan))
         }
         return result
@@ -805,15 +851,12 @@ enum Fence {
             return .failed("Can't start sandbox-exec, which Keep to This Folder needs. This Mac may no longer have it.")
         }
         if result.output.isEmpty { return .failed("sandbox-exec refused the profile: " + BenchParser.line(result.errors, 160)) }
-        var found: [String: Bool] = [:]
-        for line in result.output.split(whereSeparator: \.isNewline) {
-            let parts = line.split(separator: "=")
-            if parts.count == 2 { found[String(parts[0])] = parts[1] == "1" }
-        }
+        let found = BenchSandbox.SelfTest.seen(result.output, timedOut: result.ending.timedOut)
         let wrong = [("write in the project", found["inside"], true), ("write in its cache", found["cache"], true),
                      ("write outside the folder", found["outside"], false), ("read a key", found["secret"], false)]
             .filter { $0.1 != $0.2 }
         guard wrong.isEmpty else {
+            if result.ending.timedOut, !wrong.contains(where: { $0.1 == true }) { return .failed("This Mac took too long to find out whether the fence holds. Try again in a moment.") }
             return .failed("The fence did not hold on this Mac: " + wrong.map { ($0.2 ? "could not " : "could ") + $0.0 }.joined(separator: ", ") + ".")
         }
         return .held
@@ -1049,7 +1092,7 @@ extension Fence {
         "omp": FenceHarness(
             read: [".omp/"], hide: [#"^\.omp/agent/(agent|history)\.db"# + journal, ".omp/agent/sessions/"],
             folders: ["{state}/omp", "cache/omp", "data/omp"],
-            env: ["XDG_STATE_HOME": "{fence}/{state}", "XDG_CACHE_HOME": "{fence}/cache", "XDG_DATA_HOME": "{fence}/data"], ownChats: true),
+            env: ["XDG_STATE_HOME": "{short}/{state}", "XDG_CACHE_HOME": "{fence}/cache", "XDG_DATA_HOME": "{fence}/data"], ownChats: true),
         "goose": FenceHarness(
             read: [".config/goose/", ".local/share/goose/"], write: [".local/share/goose/sessions/", ".local/state/goose/"],
             make: [".config/goose/", ".local/share/goose/apps/"], started: [".local/share/goose/apps"], sharedChats: true),
@@ -1071,6 +1114,8 @@ struct FencePlan: Equatable, Sendable {
     var extra: [String] = []
     /// The chat's own cache and temporary folder, `Fence.cacheFolder(for:harness:)`.
     var cache: String
+    /// Where a short way to it is made when its path is too long for a socket's (`Fence.shortRoot`). Nil: nowhere.
+    var short: String? = nil
     /// What each refusal's line in the log carries, so the app can tell this chat's from another's: the chat's id.
     var tag: String
     /// oMLX's name for the harness; empty for a program that is none, which gets no harness's folders.

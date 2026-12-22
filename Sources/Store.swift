@@ -87,6 +87,11 @@ struct KeptChat: Codable, Equatable, Sendable {
     var quiet: Bool? = nil
     /// Keep to This Folder, switched on for this chat alone. Nil: as its project says.
     var kept: Bool? = nil
+    /// The sites blocked for it, and the local network when that is off for it (see `NetRules`).
+    var sites: [String]? = nil
+    var lan: Bool? = nil
+    /// An older version left it, and whether Block Internet was on in it is not known: the person has not answered yet.
+    var older: Bool? = nil
 
     /// A name that can be handed to a harness on its command line: letters, digits, hyphens and underscores.
     static func named(_ session: String) -> Bool {
@@ -168,9 +173,19 @@ struct OwnSwitches: Codable, Equatable, Sendable {
     var blocked: Bool? = nil
     var quiet: Bool? = nil
     var kept: Bool? = nil
-    var isEmpty: Bool { blocked == nil && quiet == nil && kept == nil }
+    var sites: [String]? = nil
+    var lan: Bool? = nil
+    /// Of the chat's list, the sites that are on, and those that stand as its project has them (see `ChatSites`). Anybody
+    /// can write in this record, so none of them opens anything.
+    var on: [String]? = nil
+    var given: [String]? = nil
+    var isEmpty: Bool { blocked == nil && quiet == nil && kept == nil && sites == nil && lan == nil && on == nil }
     /// With what is not said taken from `other`.
-    func filled(_ other: NetSwitches) -> NetSwitches { NetSwitches(blocked: blocked ?? other.blocked, quiet: quiet ?? other.quiet) }
+    func filled(_ other: NetSwitches) -> NetSwitches {
+        var made = NetSwitches(rules: rules).closed(with: other)
+        (made.blocked, made.quiet) = (blocked ?? other.blocked, quiet ?? other.quiet)
+        return made
+    }
 }
 
 /// The app's record of one conversation's own switches, by which it has them again wherever it is opened: from its row, from
@@ -180,10 +195,12 @@ struct ChatSwitches: Codable, Equatable, Sendable {
     /// The conversation, by its harness's own name for it.
     var session: String
     var folder: String
+    /// Empty for one that ran with this version and has none of its own: it is known, and nobody is asked about it
+    /// (`Store.chatSwitchesSince`).
     var own: OwnSwitches
     var time: Date
 
-    var sound: Bool { Harness.valid(harness) && KeptChat.named(session) && folder.hasPrefix("/") && printable(folder) && !own.isEmpty }
+    var sound: Bool { Harness.valid(harness) && KeptChat.named(session) && folder.hasPrefix("/") && printable(folder) }
     static func key(_ harness: String, _ session: String) -> String { harness + "\u{0}" + session }
     var key: String { Self.key(harness, session) }
 }
@@ -213,10 +230,12 @@ enum ViewChatPresence: Sendable, Equatable {
         func file(_ there: Bool, root: URL) -> ViewChatPresence {
             there ? .there : fm.fileExists(atPath: root.path) ? .gone : .unknown
         }
-        func row(_ database: URL, _ table: String) -> ViewChatPresence {
+        func row(_ database: URL, _ tables: String...) -> ViewChatPresence {
             let found: Bool? = Usage.consult(database) { database in
-                guard Histories.columns(of: table, in: database).contains("id") else { return nil }
-                return Histories.rows(database, "SELECT 1 FROM \(table) WHERE id = ?1", [session]) { _ in true }.map { !$0.isEmpty }
+                let there = tables.filter { Histories.columns(of: $0, in: database).contains("id") }
+                    .map { Histories.rows(database, "SELECT 1 FROM \($0) WHERE id = ?1", [session]) { _ in true }.map { !$0.isEmpty } }
+                if there.contains(true) { return true }
+                return there.isEmpty || there.contains(nil) ? nil : false
             }
             return found.map { $0 ? .there : .gone } ?? .unknown
         }
@@ -242,7 +261,7 @@ enum ViewChatPresence: Sendable, Equatable {
             let name = session + ".jsonl"
             let folders = (try? fm.contentsOfDirectory(atPath: projects.path)) ?? []
             return file(folders.contains { fm.fileExists(atPath: projects.appendingPathComponent("\($0)/chats/\(name)").path) }, root: projects)
-        case "opencode": return Fence.began(session, harness: "opencode", in: record.folder) == true ? .there : row(places.acp.opencode, "session")
+        case "opencode": return Fence.began(session, harness: "opencode", in: record.folder) == true ? .there : row(places.acp.opencode, "session_v2", "session")
         case "hermes": return row(places.acp.hermes, "sessions")
         case "goose": return row(places.acp.goose, "sessions")
         default: return .unknown
@@ -300,9 +319,15 @@ struct Store {
     static let viewChatsRead = 4 << 20
     /// The conversations' own Block Internet and Quiet, newest first. See `ChatSwitches`.
     static let chatSwitches = "chat-switches.json"
+    /// What chats left running in the background, by number and start, for the app's next run (see `ProcessKin`).
+    static let leftRunning = "left-running.json"
     /// A record that could not be read, put aside. While it is there, a conversation the record does not have starts with
     /// Block Internet: it may have been one that was to be kept off the internet.
     static let chatSwitchesUnread = "chat-switches-unread.json"
+    /// When this version first ran over the chats of an older one that kept no switches, for a person who had used Block
+    /// Internet: in seconds since 1970. A conversation last at work before then, which the record does not have, may have
+    /// been one to keep off the internet, and the person is asked once (`PickerState.olderChat`).
+    static let chatSwitchesSince = "chat-switches-since"
     /// No more of them than this are kept, the newest: a hundred bytes and some each.
     static let mostChatSwitches = 5_000
     /// Which facts the status bar shows, and in what order. See `statusItems`.
@@ -589,6 +614,21 @@ struct Store {
             try encoder.encode(list).write(to: file(Store.viewChats), options: .atomic)
         }
     }
+    /// What the chats of the app's last run left running. None from a file that can't be read.
+    func leftRunning() -> [ProcessLeft] {
+        (try? JSONDecoder().decode([ProcessLeft].self, from: Data(contentsOf: file(Store.leftRunning))))?.filter { $0.folder.hasPrefix("/") && printable($0.folder) } ?? []
+    }
+    func record(leftRunning: [ProcessLeft]) throws {
+        try locked {
+            guard !leftRunning.isEmpty else {
+                if fm.fileExists(atPath: file(Store.leftRunning).path) { try fm.removeItem(at: file(Store.leftRunning)) }
+                return
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            try encoder.encode(leftRunning).write(to: file(Store.leftRunning), options: .atomic)
+        }
+    }
     /// The conversations' own switches, and whether that is all the app has written: false once a record could not be read,
     /// or has an entry the app could not have written. Such a record is put aside.
     func chatSwitches() -> (list: [ChatSwitches], whole: Bool) {
@@ -611,7 +651,8 @@ struct Store {
     /// without a name the newest of the harness in a folder that has a switch of its own.
     func keptOffline(_ harness: String, _ session: String, folder: String) -> Bool {
         let read = chatSwitches()
-        return Self.own(harness, session, folder: folder, in: read.list)?.blocked ?? !read.whole
+        let own = Self.own(harness, session, folder: folder, in: read.list)
+        return own.map { $0.blocked == true || !$0.rules.isEmpty } ?? !read.whole
     }
     /// The same of Keep to This Folder, switched on for the chat alone.
     func keptInFolder(_ harness: String, _ session: String, folder: String) -> Bool {
@@ -622,6 +663,16 @@ struct Store {
             : list.first { $0.harness == harness && $0.session == session }?.own
     }
     /// Writes the record: the newest `mostChatSwitches` of it.
+    func olderChats() -> Date? {
+        let url = file(Store.chatSwitchesSince)
+        guard fm.fileExists(atPath: url.path) else { return nil }
+        // One that can't be read is one that is there: every conversation without a record is asked about.
+        let said = (try? String(contentsOf: url, encoding: .utf8)).flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        return said.map { Date(timeIntervalSince1970: $0) } ?? .distantFuture
+    }
+    func note(olderChats date: Date) throws {
+        try locked { try String(Int(date.timeIntervalSince1970.rounded(.up))).write(to: file(Store.chatSwitchesSince), atomically: true, encoding: .utf8) }
+    }
     func record(chatSwitches: [ChatSwitches]) throws {
         guard chatSwitches.allSatisfy(\.sound) else { throw LauncherError.invalid }
         try locked {
@@ -630,6 +681,14 @@ struct Store {
             encoder.dateEncodingStrategy = .iso8601
             let list = Array(chatSwitches.sorted { $0.time > $1.time }.prefix(Store.mostChatSwitches))
             try encoder.encode(list).write(to: file(Store.chatSwitches), options: .atomic)
+        }
+    }
+    /// The copy of the projects' network settings (see `NetworkBook`). Nil takes it away.
+    func keep(networkSites data: Data?) throws {
+        try locked {
+            let place = file(NetworkBook.file)
+            if let data { try data.write(to: place, options: .atomic) }
+            else if fm.fileExists(atPath: place.path) { try fm.removeItem(at: place) }
         }
     }
     /// Writes the list, within `chatsWritten` bytes: what the composers held is left out, the largest first, until

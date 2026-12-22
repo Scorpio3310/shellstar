@@ -223,7 +223,10 @@ enum Recipe {
             // Words that name the model already, as the benchmark's `run … -m` do, are not given a second: OpenCode
             // would read two as a list, and end with "e.split is not a function".
             // `opencode acp` takes no model of its own, and prints its help for one: the configuration names it.
-            let named = launch.words.contains { $0 == "-m" || $0 == "--model" || $0.hasPrefix("--model=") } || launch.words.first == "acp"
+            // Version 2's own screen has no such option either and stops at it. It is the one that is started with a server
+            // of its own, or with one the person names (the launcher script's `opencode_shares`).
+            let named = launch.words.contains { $0 == "-m" || $0 == "--model" || $0.hasPrefix("--model=") || $0 == "--standalone" || $0 == "--server" || $0.hasPrefix("--server=") }
+                || launch.words.first == "acp"
             return EngineRun.Plan(program: "opencode", arguments: (named ? [] : ["-m", provider + "/" + model]) + launch.words,
                                   environment: [BrowserWiring.opencodeVariable: String(decoding: data, as: UTF8.self)])
         case "pi":
@@ -421,8 +424,10 @@ enum Recipe {
         // `goose run`, as the benchmark starts it headless, takes the place of the session, and `goose acp`, as the
         // Chat view starts it, too, with the same tools.
         let words = gooseWords(launch.words, environment: environment)
+        // So does a first message, which only `goose run` takes: with --interactive it goes on in the terminal.
         let arguments: [String] = switch words.first {
         case "run": words
+        case _ where words.contains { $0.hasPrefix("--text=") }: ["run", "--with-builtin", "developer", "--interactive"] + words
         case "acp": ["acp", "--with-builtin", "developer"] + words.dropFirst()
         default: ["session", "--with-builtin", "developer"] + words
         }

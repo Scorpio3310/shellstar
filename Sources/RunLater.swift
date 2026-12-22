@@ -68,7 +68,7 @@ struct LaterTask: Identifiable, Equatable, Sendable, Codable {
     var sound: Bool {
         folder.hasPrefix("/") && printable(folder) && !message.allSatisfy(\.isWhitespace) && message.count <= KeptComposer.longest
             && Harness.valid(harness) && (model.isEmpty || printable(model) && !model.hasPrefix("-")) && model.count <= 300
-            && files.count <= 100 && files.allSatisfy { $0.path.isEmpty || $0.path.hasPrefix("/") && printable($0.path) }
+            && files.count <= 100 && files.allSatisfy { ($0.path.isEmpty || $0.path.hasPrefix("/") && printable($0.path)) && ($0.copy.map { $0.hasPrefix("/") && printable($0) } ?? true) }
             && (work.map { $0.top.hasPrefix("/") && printable($0.top) && Fence.within($0.folder, $0.top) && printable($0.folder)
                     && Git.names(branch: $0.branch) && ($0.session.map(KeptChat.named) ?? true) } ?? true)
     }
@@ -78,14 +78,15 @@ struct LaterTask: Identifiable, Equatable, Sendable, Codable {
     var words: String { message.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n" + Self.alone }
 
     /// Its files as the worktree has them. A file of the project's would be out of the task's reach in the project's own
-    /// folder, and an edit there would be of the wrong copy. One that is not in the last commit stays as it is.
+    /// folder, and an edit there would be of the wrong copy. One that is not in the last commit goes as the copy that was made
+    /// of it when the task was added.
     func files(in work: Work) -> [KeptComposer.File] {
         files.map { file in
             guard file.path.hasPrefix(folder + "/") else { return file }
             let there = work.folder + file.path.dropFirst(folder.count)
-            guard fm.fileExists(atPath: there) else { return file }
+            guard let path = [there, file.copy].compactMap({ $0 }).first(where: fm.fileExists) else { return file }
             var file = file
-            file.path = there
+            file.path = path
             return file
         }
     }
@@ -122,6 +123,8 @@ enum LaterFault: Error, Equatable, Sendable, Codable {
     case ended(String)
     /// Other chats had the engine for that many hours.
     case busy(Int)
+    /// Its worktree is not one that the person's yes for the project covers (`LaterTrust`), and why.
+    case trust(String)
 
     var words: String {
         switch self {
@@ -133,6 +136,7 @@ enum LaterFault: Error, Equatable, Sendable, Codable {
         case .turn(let why): Self.plain(why).map { $0 } ?? "the turn ended in an error"
         case .ended(let name): "\(name) ended by itself"
         case .busy(let hours): "the engine was busy for \(hours) h"
+        case .trust(let why): Self.plain(why) ?? "its folder is not trusted"
         }
     }
     private static func plain(_ text: String?) -> String? {
@@ -542,11 +546,13 @@ struct LaterFacts: Equatable, Sendable {
     var keeping = Fence.Setting(on: false)
     /// The folder can be kept: it is not, and does not hold, the home folder.
     var fenceable = true
-    /// The person has said that they trust the folder, where the harness has to be told.
-    var trusted = true
+    /// Why the person's trust in the project does not cover a task's copy of it. Nil: it does, or the harness is not asked.
+    var distrust: LaterTrust.Refusal?
     var check: ProjectCheck?
     /// The engine is on another computer: its name there.
     var host: String?
+    /// What else would keep its chat from starting, in a sentence: its engine is gone, or can't be reached without internet.
+    var problem: String?
     /// The changes in the project's folder that are not committed. A task does not see them.
     var uncommitted = 0
 }
@@ -603,7 +609,8 @@ struct LaterReadiness: Equatable, Sendable {
             self.init(.needs, "Needs Keep to This Folder without questions: nobody is there to answer.", fix: .fence)
             return
         }
-        guard facts.trusted else { self.init(.needs, "\(name) asks whether you trust this folder. Start a chat there once and answer."); return }
+        if let problem = facts.problem { self.init(.needs, problem); return }
+        if let distrust = facts.distrust { self.init(.needs, distrust.words(harness: harness, project: project)); return }
         var notes: [String] = []
         if let host = facts.host { notes.append("Your code goes to \(host) while you are away.") }
         if facts.uncommitted > 0 {
@@ -749,7 +756,8 @@ struct LaterWatch: Equatable, Sendable {
         }
         idle = 0
         if absent >= Self.gap { return .fault(.ended(harness)) }
-        if let stuck = sight.stuck { return .circles(Self.words(stuck)) }
+        // One long reply is no circle: a slow model may write for long. Its time ends that.
+        if let stuck = sight.stuck, stuck.kind != .writing { return .circles(Self.words(stuck)) }
         if asked >= Self.patience { return .asks }
         if worked >= limit { return .late(minutes: Int(limit / 60)) }
         if waited >= Self.longestWait { return .fault(.busy(Int(Self.longestWait / 3_600))) }

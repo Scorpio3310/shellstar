@@ -166,6 +166,7 @@ struct Tests {
     /// The folders the checks made. A failed check removes them, as the end of a good run does.
     static var scratch: [URL] = []
     static func check(_ result: Bool, _ label: String) {
+        if !result, getenv("SHELLSTAR_TEST_ON") != nil { print("FAIL  \(label)"); return }
         guard result else { halt(label) }
         print("PASS  \(label)")
         ScreenGuard.passed(label)
@@ -240,6 +241,8 @@ struct Tests {
         writing: { _ in nil },
         // Nor does any harness's gateway.
         gateway: { _ in .none },
+        keptGateway: { _ in false },
+        stopGateway: { _, _ in false },
         // No settings of a harness's are read for the names of its MCP servers.
         toolServers: { _, _ in [] },
         // Every conversation was written down.
@@ -283,6 +286,7 @@ struct Tests {
         // A stand-in for the app's helper as it becomes a harness (`EngineRun.perform`, from a task): it becomes the
         // program its words name, with SHELLSTAR_TEST_THEN as this variable. See `acpSignals`.
         if getenv("SHELLSTAR_TEST_STANDIN").map({ String(cString: $0) }) == "become" {
+            FileMask.begin()
             var values = ProcessInfo.processInfo.environment
             values["SHELLSTAR_TEST_STANDIN"] = values.removeValue(forKey: "SHELLSTAR_TEST_THEN")
             let words = Array(CommandLine.arguments.dropFirst())
@@ -705,7 +709,7 @@ struct Tests {
                 NSGraphicsContext.restoreGraphicsState()
             }
             let data = rep.representation(using: .png, properties: [:])!
-            precondition(data.count > 9000, "Blank preview")
+            if data.count <= 9000 { check(false, "The picture " + name + " is not blank: \(data.count) bytes") }
             try data.write(to: URL(fileURLWithPath: "build/Preview-" + name + ".png"))
             if name.hasPrefix("Projects") {
                 func visibleRows() -> Int? { children(output).compactMap { $0 as? NSOutlineView }.first?.numberOfRows }
@@ -1077,12 +1081,22 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "turns" { try await chatTurns(temp); return }
         // SHELLSTAR_TEST_ONLY=network runs the checks of what the chats send and get over the network alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "network" { try await network(temp); return }
+        // Parts of it alone, and the browser's wall.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networkwatch" { try await networkWatch(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networkplaces" { try await networkPlaces(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networkpage" { try await networkViews(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networksites" { try await networkSites(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browserwall" { try await browserWall(temp); return }
         // SHELLSTAR_TEST_ONLY=checksetup runs Check Setup's checks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "checksetup" { try await checkSetup(temp); return }
         // SHELLSTAR_TEST_ONLY=context runs the checks of what fills a chat's context alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "context" { try await contextReports(temp); return }
         // SHELLSTAR_TEST_ONLY=instructions runs the checks of the projects' instructions alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "instructions" { try await instructions(temp); return }
+        // SHELLSTAR_TEST_ONLY=kin runs the checks of whose a program is once its parent has gone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "kin" { try await processKin(temp); return }
+        // SHELLSTAR_TEST_ONLY=filemask runs the checks of who may read what the app and its programs make.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "filemask" { try await fileMask(temp); return }
         // SHELLSTAR_TEST_ONLY=loosechats runs the checks of the chats without a project, and of the shortcut's small window, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "loosechats" { try await looseChats(temp); return }
         // SHELLSTAR_TEST_ONLY=page runs the checks of a project's page, and of the chat written there, alone.
@@ -1141,8 +1155,12 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
         // SHELLSTAR_TEST_ONLY=revival runs the checks of Block Internet on every way a chat begins again, and of the gateways.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "revival" { try await networkRevival(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "rules" { try await networkAllow(temp); try await networkRules(temp); return }
+        // SHELLSTAR_TEST_ONLY=benchsee runs the checks of what one sees of a benchmark's runs alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchsee" { try await benchSee(temp); return }
         // SHELLSTAR_TEST_ONLY=benchtrust runs the checks of what a benchmark's result may be trusted for alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchtrust" { try await benchTrust(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchfit" { try await benchFit(temp); return }
         // A real benchmark through the proxy, in the macOS 26 VM only: it starts harnesses on a real engine.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench-live" { try await benchLive(); return }
         let store = Store(temp)
@@ -1798,24 +1816,24 @@ struct Tests {
                "Enter Full Screen"]
             .allSatisfy { title in items.contains { $0.title == title } }, "Window commands have menu items")
         let projectMenu = menus.bar.items.first { $0.title == "Project" }?.submenu?.items.map(\.title) ?? []
-        check(projectMenu.prefix(2) == ["Change Model…", "Load Model"] && shortcut("Load Model") == "⌘L"
-              && shortcut("Open in Editor") == "", "Load Model follows Change Model, with Command-L")
+        check(projectMenu.prefix(3) == ["Harness, Model and Engine…", "Change Model…", "Load Model"] && shortcut("Load Model") == "⌘L"
+              && shortcut("Harness, Model and Engine…") == "⌥⌘K" && shortcut("Open in Editor") == "", "The panel of all three comes first, then Load Model follows Change Model, with Command-L: \(projectMenu.prefix(3))")
         let chatMenu = menus.bar.items.first { $0.title == "Chat" }?.submenu?.items.map(\.title) ?? []
-        check(chatMenu == ["Commit…", "Merge Back…", "Remove Worktree…", "", "Run Check", "", "Go On in a Project…"], "The Chat menu has what comes of a chat: its changes home, a check of them, or the chat into a project: \(chatMenu)")
+        check(chatMenu == ["Run Later", "", "Commit…", "Merge Back…", "Remove Worktree…", "", "Run Check", "Keep as Benchmark Task…", "", "Go On in a Project…"], "The Chat menu has what comes of a chat: a new one onto the list for the night, its changes home, a check of them, or the chat into a project: \(chatMenu)")
         let fileMenu = menus.bar.items.first { $0.title == "File" }?.submenu?.items.map(\.title) ?? []
         check(fileMenu.prefix(2) == ["New Chat", "New Chat in Worktree…"] && shortcut("New Chat in Worktree…") == "⌥⌘N"
-              && projectMenu.prefix(3).last == "Launch Options…" && shortcut("Launch Options…") == "",
+              && projectMenu.prefix(4).last == "Launch Options…" && shortcut("Launch Options…") == "",
               "A chat in a worktree follows New Chat, and a project's launch options follow its model")
 
         picker.select(Project(path: project.path))
-        // Three commands move between open chats, four are about the chat that is shown, two go on finding in it and four
+        // Three commands move between open chats, five are about the chat that is shown, two go on finding in it and four
         // are about its browser's tabs, and none is open here. A worktree is of a repository, and this folder is in none. No harness has said
         // its version yet, so none is offered an update.
-        let needChat: [Command] = [.nextChat, .previousChat, .nextNeeding, .keepAwake, .goOn, .chatView, .findNext, .findPrevious, .newTab, .reopenTab, .previousTab, .nextTab, .commit, .mergeBack, .removeWorktree, .runCheck]
+        let needChat: [Command] = [.nextChat, .previousChat, .nextNeeding, .keepAwake, .goOn, .chatView, .findNext, .findPrevious, .newTab, .reopenTab, .previousTab, .nextTab, .commit, .mergeBack, .removeWorktree, .runCheck, .keepTask, .sendLater]
         check(Command.allCases.filter { !(needChat + [.worktreeChat, .updateHarness]).contains($0) }.allSatisfy(picker.enabled)
               && !needChat.contains(where: picker.enabled) && !picker.checked(.keepAwake) && !picker.enabled(.worktreeChat)
               && !picker.enabled(.updateHarness),
-              "With a project, a model and oMLX, every command is enabled except the sixteen that need an open chat, the one that needs a repository and the harness update before its version is known")
+              "With a project, a model and oMLX, every command is enabled except the eighteen that need an open chat, the one that needs a repository and the harness update before its version is known")
         picker.show(.models)
         check(Command.allCases.filter(picker.enabled) == [.find, .reload, .settings], "A sheet leaves only Find, Reload and Settings enabled")
         picker.perform(.newChat)
@@ -1957,6 +1975,8 @@ struct Tests {
         try await benchmark(temp)
         try await benchMatrix(temp)
         try await benchTrust(temp)
+        try await benchFit(temp)
+        try await benchSee(temp)
         try await browser(temp)
         try await hooks(temp)
         try await chatClaude()
@@ -1974,6 +1994,8 @@ struct Tests {
         try await harnessUpdates(temp)
         try await harnessLosses(temp)
         try await instructions(temp)
+        try await fileMask(temp)
+        try await processKin(temp)
         try await security(temp)
         try harnessTables(temp)
         try await fence(temp)
@@ -2016,6 +2038,11 @@ struct Tests {
         check(Harness.known.filter { !$0.package.isEmpty }.allSatisfy { HarnessVersion.package($0.package) } && HarnessVersion.package("opencode-ai")
               && !["", "@scope", "@/x", "a/b", "../x", "@a/b/c", "A", "a b", "@a/b?c", "a%2Fb", "-/x", ".hidden"].contains(where: HarnessVersion.package),
               "A package is asked for by a name npm could take, and by nothing that could lead elsewhere")
+        let codes = Harness.named("opencode")
+        check([nil, "1.19.6", "2.0.0", "2.6.6", "10.1", "next"].map { codes.package(for: $0) } == ["opencode-ai", "opencode-ai", "@opencode/cli", "@opencode/cli", "@opencode/cli", "opencode-ai"]
+              && HarnessVersion.package("@opencode/cli") && Harness.known.filter { $0.id != "opencode" }.allSatisfy { $0.package(for: "2.6.6") == $0.package }
+              && HarnessVersion.read("opencode v2.6.6") == "2.6.6",
+              "OpenCode 2 is looked up where it is published, which is another package than version 1's")
         let table = Harness.known.map {
             [$0.id, $0.continues.joined(separator: " "), $0.resumes.joined(separator: " "), $0.update.joined(separator: " "), $0.package].joined(separator: "|")
         }
@@ -6638,6 +6665,17 @@ extension Tests {
         check(await until { screen(other).contains("it\\'s.txt") }, "The dropped paths arrive in the terminal")
         other.view.send(txt: "\n")
         check(await until { screen(other).contains(#"did:/tmp/My\ File\ \(1\).png /tmp/it\'s.txt"#) }, "They are typed as quoted paths with a space after each")
+        // One that is kept to its folder can't read the person's file: it gets a copy, and the window says so.
+        let desktop = root.appendingPathComponent("desktop"), aside = root.appendingPathComponent("aside").path, mode = other.chatMode
+        try FileManager.default.createDirectory(at: desktop, withIntermediateDirectories: true)
+        try Data("beans".utf8).write(to: desktop.appendingPathComponent("beans.txt"))
+        other.chatMode.keptTo = { KeptFiles(readable: [$0.folder], into: aside, tells: false, aside: true) }
+        check(other.drop([desktop.appendingPathComponent("beans.txt")]) && !FileManager.default.fileExists(atPath: other.folder + "/beans.txt"), "A file from elsewhere is taken in a chat that is kept to its folder")
+        check(await until { picker.notice == "beans.txt goes as a copy: the chat can't change your file." } && FileManager.default.fileExists(atPath: aside + "/beans.txt"),
+              "It goes as a copy that the chat can read: \(picker.notice)")
+        check(await until { screen(other).contains("beans.txt") }, "whose path is typed")
+        other.chatMode = mode
+        picker.notice = ""
 
         picker.show(other)
         picker.perform(.biggerText)

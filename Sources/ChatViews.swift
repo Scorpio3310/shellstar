@@ -584,6 +584,35 @@ struct BlockConfirmation: ViewModifier {
     }
 }
 
+/// Asks before a harness's gateway is stopped, so that a chat of it can start without the internet.
+struct GatewayConfirmation: ViewModifier {
+    let state: PickerState
+
+    func body(content: Content) -> some View {
+        content.alert(state.gatewayRequest?.title ?? "Stop the gateway?", isPresented: Binding(
+            get: { state.gatewayRequest != nil && state.screen == .projects },
+            set: { if !$0 { state.gatewayRequest = nil } }), presenting: state.gatewayRequest) { request in
+            Button("Stop Gateway") { state.stopGateway(request) }.keyboardShortcut(.defaultAction)
+            Button("Not Now", role: .cancel) { state.gatewayRequest = nil }
+        } message: { Text($0.words) }
+    }
+}
+
+/// Asks whether Block Internet was on in a chat that an older version left, before its program starts.
+struct OlderConfirmation: ViewModifier {
+    let state: PickerState
+
+    func body(content: Content) -> some View {
+        content.alert("Was Block Internet on in this chat?", isPresented: Binding(
+            get: { state.olderRequest != nil && state.screen == .projects },
+            set: { if !$0 { state.olderRequest = nil } }), presenting: state.olderRequest) { request in
+            Button("Block") { state.confirmOlder(request, blocked: true) }.keyboardShortcut(.defaultAction)
+            Button("Leave Open") { state.confirmOlder(request, blocked: false) }
+            Button("Cancel", role: .cancel) { state.cancelOlder() }
+        } message: { Text($0.words) }
+    }
+}
+
 /// Asks before a harness's own update command is run. The command is shown as it will be typed.
 struct UpdateConfirmation: ViewModifier {
     let state: PickerState

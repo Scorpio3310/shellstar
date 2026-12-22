@@ -11,10 +11,22 @@ struct BenchUsage: Equatable, Sendable, Codable {
     /// Seconds spent reading prompts, and writing replies.
     var prefill = 0.0
     var generation = 0.0
+    /// The part of `completion` that no reply reported: of replies cut off before their end, reckoned from what they had
+    /// streamed. Nil where every reply said its own, and in a result from before it was kept, which left such tokens out.
+    var streamed: Int?
+    /// The part of `prefill` spent on prompts whose length no reply said, as theirs. Nil where there was none.
+    var unread: Double?
+
+    /// What the model worked on: the prompt it read anew, not from its cache, and what it wrote.
+    var worked: Int { max(0, prompt - cached) + completion }
+    /// Seconds spent reading the prompt tokens that are counted.
+    var reading: Double { max(0, prefill - (unread ?? 0)) }
 
     static func - (a: BenchUsage, b: BenchUsage) -> BenchUsage {
         BenchUsage(requests: a.requests - b.requests, prompt: a.prompt - b.prompt, completion: a.completion - b.completion,
-                   cached: a.cached - b.cached, prefill: a.prefill - b.prefill, generation: a.generation - b.generation)
+                   cached: a.cached - b.cached, prefill: a.prefill - b.prefill, generation: a.generation - b.generation,
+                   streamed: a.streamed.map { $0 - (b.streamed ?? 0) }.flatMap { $0 > 0 ? $0 : nil },
+                   unread: a.unread.map { $0 - (b.unread ?? 0) }.flatMap { $0 > 0 ? $0 : nil })
     }
     var isEmpty: Bool { requests == 0 && prompt == 0 && completion == 0 }
 }
@@ -74,6 +86,11 @@ struct BenchEngine: Sendable {
     /// environment.
     var prepare: @Sendable (_ tool: String, _ model: String, _ window: Int?, _ cell: BenchSandbox.Cell,
                             _ environment: [String: String]) async -> BenchStart = { _, _, _, _, _ in BenchStart() }
+    /// Asks a loaded model for one tool call, outside the runs, and says what came of it and how fast (`ToolProbe`). Nil
+    /// where the engine can't be asked, as in the checks: no question is then asked.
+    var question: (@Sendable (_ model: String) async -> ToolProbe.Answer?)?
+    /// Seconds the question may take: a model that thinks first writes up to `ToolProbe.limit` tokens, a slow one for minutes.
+    static let questionPatience = 240.0
     /// Files outside the run's folders that a run must not read: oMLX's settings, which hold its key.
     var secrets: [String] = []
     /// The benchmark's proxy, which runs reach the engine through: `port` is then its port, and `usage` its count of
@@ -95,7 +112,7 @@ struct BenchEngine: Sendable {
                      history: URL = Usage.database, direct: Bool = BenchEngine.direct) -> BenchEngine {
         if let omlx = engine as? OMLXEngine { return .omlx(cli: omlx.cli, settings: settings, history: history, direct: direct) }
         let loads = engine.has(.loadUnload)
-        let made = BenchEngine(
+        var made = BenchEngine(
             name: engine.name,
             port: engine.port(),
             launch: { tool, model in
@@ -132,6 +149,12 @@ struct BenchEngine: Sendable {
                 await BenchEngine.ready(tool, model, engine: engine, environment: environment)
                 return BenchStart()
             })
+        if made.local, let target = engine.target {
+            let route: ToolProbe.Route = target.wires.contains(.chat) ? .chat : target.wires.contains(.messages) ? .messages : .responses
+            made.question = { model in
+                await ToolProbe.ask(ToolProbe.Request(base: target.base, key: target.key, route: route, model: model, patience: BenchEngine.questionPatience))
+            }
+        }
         guard !direct, made.local, let port = made.port else { return made }
         let host: String, key: String, extra: Set<BenchProxy.Route>
         switch engine {
@@ -199,6 +222,14 @@ struct BenchEngine: Sendable {
                      history: URL = Usage.database, direct: Bool = BenchEngine.direct, helper: String = Engines.helper,
                      instructions: CodexInstructions = .shared) -> BenchEngine {
         let found = settings()
+        // By the settings it was given, as every other request of the benchmark's to oMLX.
+        var question: (@Sendable (_ model: String) async -> ToolProbe.Answer?)?
+        if let found, ServerLink.loopback(found.host) {
+            let base = found.address, key = found.token
+            question = { model in
+                await ToolProbe.ask(ToolProbe.Request(base: base, key: key, route: .chat, model: model, patience: BenchEngine.questionPatience))
+            }
+        }
         let made = BenchEngine(
             name: "oMLX",
             port: found?.port,
@@ -232,7 +263,8 @@ struct BenchEngine: Sendable {
                 }
                 await BenchEngine.ready(tool, model, engine: OMLXEngine(cli: cli), environment: environment)
                 return BenchStart()
-            })
+            },
+            question: question)
         guard !direct, let found, ServerLink.loopback(found.host) else { return made }
         // The proxy holds oMLX's key, which also opens its admin routes; a run gets the proxy's token, and never reads
         // oMLX's settings. oMLX's launcher and the app's helper read the run's own in their place, which name the

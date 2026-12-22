@@ -171,7 +171,13 @@ extension Tests {
                 result.rows.append("\(item.parent == nil ? "" : "↳ ")\(ChatToolWords.verb(call)) \(ChatToolWords.title(call, folder: project))".trimmingCharacters(in: .whitespaces) + " ⟨\(call.name)⟩")
             } }
         }
-        if !result.ended { result.stop = result.stop.isEmpty ? "no end in \(limit), status \(talk.status)" : result.stop; await talk.stop() }
+        if !result.ended {
+            // Where it stands still: the browser at a step, or the step answered and nothing more from the harness.
+            let calls = talk.transcript.turns.last?.items.compactMap { item -> ChatToolCall? in if case .tool(let call) = item.content { return call } else { return nil } } ?? []
+            result.stop = result.stop.isEmpty ? "no end in \(limit), status \(talk.status), browser \(state.browsers.doing[chat.id].map { "at \($0)" } ?? "at nothing"), "
+                + "last call \(calls.last.map { "\($0.name) \($0.status)" } ?? "none"), helpers \(helpers(chat).count), at \(Int(Date().timeIntervalSince1970))" : result.stop
+            await talk.stop()
+        }
         return result
     }
 
@@ -390,6 +396,13 @@ extension Tests {
         if view == "chat", wants("resumed"), let talk = chat.conversation {
             await talk.restart()
             _ = await Tests.until(.seconds(25)) { talk.phase == .running || chat.over }
+            // The agent says the conversation again as it loads it: a turn of that isn't the next one's answer.
+            var known = -1, since = clock.now
+            _ = await Tests.until(.seconds(5)) {
+                let items = talk.transcript.turns.reduce(0) { $0 + 1 + $1.items.count }
+                if items != known { known = items; since = clock.now }
+                return clock.now - since > .milliseconds(700)
+            }
             let after = await turn(chat, ["open \(page("later"))"], answers: [.always])
             say(view, "resumed", after.last.contains("Page later"), "\(Self.short(after.last.isEmpty ? after.said + " " + after.stop : after.last, 140)) asked \(after.asked.count)")
         }

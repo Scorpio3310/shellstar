@@ -322,8 +322,8 @@ actor AcpEngine: ChatEngine {
         let asked = AcpHarness.modeName(wanted.map(ChatPermission.init(rawValue:)) ?? chosen, in: modes, harness: harness)
         let running = mode.map(ChatPermission.init(rawValue:))
         // A mode the app can't place is taken as the least far: only one that goes no further than a plan is in its place.
-        let most = AcpHarness.reach(chosen, in: modes) ?? 0
-        if let running, let reach = AcpHarness.reach(running, in: modes), reach <= most {
+        let most = AcpHarness.reach(chosen, in: modes, harness: harness) ?? 0
+        if let running, let reach = AcpHarness.reach(running, in: modes, harness: harness), reach <= most {
             let stays = AcpHarness.modeName(running, in: modes, harness: harness)
             let text = why.map { "\(name) couldn’t be put in \(asked) (\($0.trimmingCharacters(in: CharacterSet(charactersIn: "."))))" }
                 ?? "\(name) has no mode like \(asked)"
@@ -331,6 +331,12 @@ actor AcpEngine: ChatEngine {
         }
         // In Never Ask whatever mode the agent is in asks as much.
         if most == AcpHarness.reaches.count - 1 { return nil }
+        // An agent whose modes have other names now goes to the strictest that fits of those the app knows.
+        let strange = modes.filter { AcpHarness.reach($0.permission, in: modes, harness: harness) == nil }.map(\.name)
+        if wanted == nil, !strange.isEmpty, let kept = AcpHarness.fallback(chosen, in: modes, harness: harness),
+           (try? await setMode(kept.id, saying: false)) != nil {
+            return ChatNote(level: .warning, text: AcpHarness.modeUnknown(harness, strange, stays: kept.name))
+        }
         throw ChatEngineError.setup(AcpHarness.modeRefused(harness, chosen: asked, running: running.map {
             AcpHarness.modeName($0, in: modes, harness: harness)
         }, why: why))
@@ -548,7 +554,8 @@ actor AcpEngine: ChatEngine {
     /// The model the agent says it runs, by the engine's id for it: nil for one of another engine's, and where it says none.
     private var running: String? {
         guard onEngine, let said else { return nil }
-        return AcpHarness.engineModel(said.value, name: said.name, harness: harness, current: said.value).map { aliases[$0] ?? $0 }
+        let listed = (offer.models.isEmpty ? offer.option("model")?.choices ?? [] : offer.models).map(\.value)
+        return AcpHarness.engineModel(said.value, name: said.name, harness: harness, current: said.value, listed: listed).map { aliases[$0] ?? $0 }
     }
     private func runs(_ model: String) -> Bool { running.map { same($0, model) } ?? false }
     /// The model the agent says it runs, for the person: another engine's with its provider.
@@ -578,9 +585,9 @@ actor AcpEngine: ChatEngine {
         effort = effortOption?.current ?? effort
         let harness = harness, agent = agent
         let modes = modeChoices.map { AcpHarness.mode($0.value, name: $0.name, description: $0.description, harness: harness) }
-        let current = model
+        let current = model, listed = modelChoices.map(\.value)
         let models = modelChoices.compactMap { choice -> ChatModelOption? in
-            guard let local = AcpHarness.engineModel(choice.value, name: choice.name, harness: harness, current: current) else { return nil }
+            guard let local = AcpHarness.engineModel(choice.value, name: choice.name, harness: harness, current: current, listed: listed) else { return nil }
             return ChatModelOption(id: choice.value, name: choice.name, description: choice.description, engineModel: local)
         }
         let efforts = (effortOption?.choices.map(\.value) ?? []).count > 1 ? effortOption?.choices.map(\.value) ?? [] : []
@@ -831,6 +838,10 @@ actor AcpEngine: ChatEngine {
             guard let id = update["currentModeId"]?.string ?? update["modeId"]?.string, id != mode else { return }
             mode = id
             emit(.session(id: nil, model: nil, permission: ChatPermission(rawValue: id)))
+            if introduced, !loading, AcpHarness.reach(ChatPermission(rawValue: id), in: modes, harness: harness) == nil {
+                let name = AcpHarness.modeName(ChatPermission(rawValue: id), in: modes, harness: harness)
+                emit(.notice(id: nil, ChatNote(level: .warning, text: AcpHarness.modeStrayed(harness, name))))
+            }
         case "config_option_update":
             let before = (mode, model, effort)
             take(offer: Acp.Offer(update), merge: true)
@@ -974,10 +985,15 @@ actor AcpEngine: ChatEngine {
         endSegment()
         replayed = nil
         let name = AcpHarness.toolName(update)
-        let title = update["title"]?.string.flatMap {
+        var title = update["title"]?.string.flatMap {
             AcpHarness.title($0, harness: harness, tool: name ?? tools[id]?.name, input: update["rawInput"] ?? tools[id]?.input)
         }
         var kind = Acp.kind(update["kind"]?.string)
+        // A program that the model wrote runs commands and calls tools: OpenCode 2's "execute", which it calls `other`.
+        if Self.program(update["rawInput"]) != nil, kind == nil || kind == .other {
+            kind = .execute
+            if let said = title, said.lowercased() == (name ?? tools[id]?.name)?.lowercased() { title = "a program" }
+        }
         // An agent that calls every tool `other` says what it is in its name.
         if kind == nil || kind == .other, let guess = (name ?? title).map(Acp.kind(named:)), guess != .other { kind = guess }
         let fresh = tools[id] == nil
@@ -1106,6 +1122,13 @@ actor AcpEngine: ChatEngine {
         } else {
             renew(toolID, call)
         }
+        // Qwen Code reaches a tool it keeps back through another one, "tool_call", and names it only as it asks.
+        if let named = AcpHarness.toolName(call), let known = tools[toolID], named != known.name,
+           let said = ChatMCPTool.summary(named, input: Self.arguments(known, call)) {
+            tools[toolID]?.name = named
+            tools[toolID]?.title = said
+            emit(.toolUpdated(id: toolID, ChatToolUpdate(title: said)))
+        }
         // A call whose title was only its tool's name ("bash") has the request's, which says what it does.
         if let known = tools[toolID], !known.title.isEmpty, known.title.lowercased() == known.name.lowercased(),
            let said = call["title"]?.string.flatMap({ AcpHarness.title($0, harness: harness, tool: known.name, input: known.input) }),
@@ -1156,7 +1179,7 @@ actor AcpEngine: ChatEngine {
         }
         let reason = Acp.text(call["content"])
         let approval = ChatApproval(tool: toolID, kind: known?.kind ?? Acp.kind(call["kind"]?.string) ?? .other,
-                                    summary: summary(known, call: call), detail: detail(known) ?? reason,
+                                    summary: summary(known, call: call), detail: detail(known) ?? given(known, call, reason),
                                     options: ChatApprovalChoice.options(choices), choices: choices)
         let id = unique("approval:" + toolID)
         let vague = Self.said(approval.kind, input: known?.input ?? call["rawInput"], locations: call["locations"], folder: begun?.folder) == nil
@@ -1245,10 +1268,19 @@ actor AcpEngine: ChatEngine {
         if let said = Self.said(tool?.kind, input: tool?.input ?? call["rawInput"], locations: call["locations"], folder: begun?.folder) {
             return said
         }
+        // A tool of an MCP server, as Codex's card says it.
+        if let tool, let said = ChatMCPTool.summary(tool.name, input: Self.arguments(tool, call)) { return "Use " + said }
         // A call whose title said only its verb, and that names no file (Oh My Pi's "edit" with a patch alone).
         if let title = tool?.title, !title.isEmpty { return title }
         if let title = call["title"]?.string, !title.isEmpty { return title }
         return tool?.kind == .edit ? "Edit a file" : tool?.kind == .read ? "Read a file" : "Use a tool"
+    }
+    /// What a tool that the app has no words for is given, after the agent's own reason: that is what the person decides on.
+    /// Nil for a step in the app's browser, whose line says it.
+    private func given(_ tool: Tool?, _ call: AcpJSON, _ reason: String?) -> String? {
+        guard let tool, tool.kind == .other, ChatMCPTool.step(tool.name, input: Self.arguments(tool, call)) == nil,
+              case .object(let members)? = tool.input ?? call["rawInput"], !members.isEmpty, let input = Acp.plain(.object(members)), reason != input else { return reason }
+        return [reason, input].compactMap { $0 }.joined(separator: "\n\n")
     }
     /// A call's input, as it was said with the call or with the request to allow it.
     private static func arguments(_ tool: Tool, _ call: AcpJSON) -> [String: Any]? {
@@ -1259,6 +1291,7 @@ actor AcpEngine: ChatEngine {
         switch kind {
         case .execute?:
             if let command = input?["command"]?.string ?? input?["cmd"]?.string { return "Run " + command }
+            if program(input) != nil { return ChatApprovalWords.program }
         case .edit?:
             if let path = input?["path"]?.string ?? input?["file_path"]?.string ?? input?["filePath"]?.string ?? input?["fileName"]?.string
                 ?? Acp.locations(locations)?.first?.path {
@@ -1273,7 +1306,12 @@ actor AcpEngine: ChatEngine {
     }
     private func detail(_ tool: Tool?) -> String? {
         guard tool?.kind == .execute else { return nil }
-        return tool?.input?["command"]?.string
+        return tool?.input?["command"]?.string ?? Self.program(tool?.input)
+    }
+    /// The program that a call runs, where its input is one and no command.
+    static func program(_ input: AcpJSON?) -> String? {
+        guard input?["command"] == nil, input?["cmd"] == nil, let code = input?["code"]?.string, !code.isEmpty else { return nil }
+        return code
     }
     /// A path inside the project as the project names it.
     static func named(_ path: String, in folder: String) -> String {

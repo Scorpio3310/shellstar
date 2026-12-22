@@ -161,8 +161,9 @@ enum BenchSandbox {
         else { return nil }
         var review = BenchReview(diff: BenchDiff.parse(text), paths: BenchDiff.paths(text))
         // The lines it added, for code it left out. Binary files say only that they differ.
-        if let patch = await BenchProcess.output(self.git(git, cell, ["diff"] + plain + ["-U0", "HEAD"]), environment: environment,
+        if let patch = await BenchProcess.output(self.git(git, cell, ["diff"] + plain + ["-U3", "HEAD"]), environment: environment,
                                                  directory: cell.folder.path) {
+            review.patch = patch
             review.added = patch.split(separator: "\n", omittingEmptySubsequences: false).lazy
                 .filter { $0.hasPrefix("+") && !$0.hasPrefix("+++ ") }.prefix(BenchReview.lines).map { String($0.dropFirst()) }
         }
@@ -447,6 +448,17 @@ enum BenchSandbox {
         /// Whether nothing was seen to go wrong, but not all of it was seen: neither a sandbox that holds nor one that
         /// does not. Nothing runs in it, and it is worth another try.
         var unknown: Bool { error == nil && !ok && !checks.isEmpty && !checks.contains { $0.actual != nil && !$0.ok } }
+        /// What a self-test's script saw, by the names of its lines: `loopback=1`. When its time was up its programs were ended,
+        /// and one that is ended writes the same 0 as one that the sandbox refused. So only a 1 counts then, and the rest is
+        /// not known.
+        static func seen(_ output: String, timedOut: Bool) -> [String: Bool] {
+            var found: [String: Bool] = [:]
+            for line in output.split(whereSeparator: \.isNewline) {
+                let parts = line.split(separator: "=")
+                if parts.count == 2 { found[String(parts[0])] = parts[1] == "1" }
+            }
+            return timedOut ? found.filter(\.value) : found
+        }
         /// What went wrong, in a sentence. Empty when nothing did.
         var problem: String {
             if let error { return error }
@@ -531,11 +543,7 @@ enum BenchSandbox {
             return SelfTest(error: "Can't start sandbox-exec, which the benchmark needs.")
         }
         if result.output.isEmpty, !result.ending.timedOut { return SelfTest(error: "sandbox-exec refused the profile: " + BenchParser.line(result.errors, 160)) }
-        var found: [String: Bool] = [:]
-        for line in result.output.split(whereSeparator: \.isNewline) {
-            let parts = line.split(separator: "=")
-            if parts.count == 2 { found[String(parts[0])] = parts[1] == "1" }
-        }
+        let found = BenchSandbox.SelfTest.seen(result.output, timedOut: result.ending.timedOut)
         var checks = [Check(name: "write to its copy", expected: true, actual: found["copy"]),
                       Check(name: "write to its own settings folder", expected: true, actual: found["own"]),
                       Check(name: "write to the home folder", expected: false, actual: found["home"]),
@@ -652,6 +660,8 @@ struct BenchReview: Equatable, Sendable {
     var paths: [String] = []
     /// The lines it added, without their "+". At most `lines` of them.
     var added: [String] = []
+    /// The change itself, as git says it. Nil where git did not.
+    var patch: String?
 
     static let lines = 50_000
 

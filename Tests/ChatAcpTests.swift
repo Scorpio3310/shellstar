@@ -394,6 +394,9 @@ extension Tests {
         try acpStandInFolder()
         try acpSignals()
         try acpOpenCodeAsks()
+        try acpOpenCodePackage()
+        try await acpOpenCodePrograms()
+        try await acpQwenTool()
         try await acpOpenCodeShell()
         try await acpQwenRetries()
         try await acpProposedEdits()
@@ -452,12 +455,19 @@ extension Tests {
               && AcpHarness.engineModel("custom:demo-model", name: "", harness: "hermes") == "demo-model"
               && AcpHarness.engineModel("shellstar-0123", name: "demo-model", harness: "vibe") == "demo-model"
               && AcpHarness.engineModel("mistral-large-4-0", name: "Mistral Large", harness: "vibe") == nil, "acp: each harness's names")
+        check(AcpHarness.engineModel("omlx/demo-model", name: "", harness: "opencode", listed: ["omlx/demo-model", "shellstar/demo-model"]) == nil
+              && AcpHarness.engineModel("shellstar/demo-model", name: "", harness: "opencode", listed: ["omlx/demo-model", "shellstar/demo-model"]) == "demo-model"
+              && AcpHarness.engineModel("omlx/demo-model", name: "", harness: "opencode", listed: ["omlx/demo-model", "opencode/x"]) == "demo-model",
+              "acp: a provider of the person's by oMLX's name, beside the app's own, is not the chat's engine")
         check(AcpHarness.engineModel("demo-model", name: "", harness: "goose", current: "demo-model") == "demo-model"
               && AcpHarness.engineModel("gpt-6.2-sol", name: "", harness: "goose", current: "demo-model") == nil,
               "acp: Goose's own list of its provider's models is no engine's")
-        check(AcpHarness.nearest("yolo") == .bypass && AcpHarness.nearest("auto-edit") == .acceptEdits && AcpHarness.nearest("plan") == .plan
-              && AcpHarness.nearest("smart_approve") == .auto && AcpHarness.nearest("build") == .ask && AcpHarness.nearest("x") == nil,
-              "acp: the app's mode nearest to an agent's")
+        check(["yolo", "auto", "default", "plan"].allSatisfy { AcpHarness.mode($0, name: $0, description: nil, harness: "opencode-next").nearest == nil }
+              && AcpHarness.mode("yolo", name: "YOLO", description: nil, harness: "qwen").nearest == .bypass
+              && AcpHarness.mode("yolo", name: "YOLO", description: nil, harness: "goose").nearest == nil
+              && AcpHarness.mode("auto", name: "Auto", description: nil, harness: "goose").nearest == .bypass
+              && AcpHarness.mode("auto", name: "Auto", description: nil, harness: "qwen").nearest == .auto,
+              "acp: what a mode does is known for the harness it was recorded with, and never guessed from its name")
         let mode = AcpHarness.mode("dont_ask", name: "Don't Ask", description: nil, harness: "hermes")
         check(mode.description?.contains("Runs commands without asking") == true, "acp: Hermes's modes say that it runs commands")
         check(AcpHarness.mode("turbo", name: "turbo", description: "", harness: "copilot").description == nil, "acp: an unknown mode")
@@ -957,10 +967,12 @@ extension Tests {
     /// asks: the chat goes on in the agent's mode only where that asks as much, with a note; else it does not start, with
     /// a setup card, and its program is ended.
     static func acpModeRefused() async throws {
-        check(AcpHarness.reaches.map { AcpHarness.reach($0, in: []) } == [0, 1, 2, 3, 4]
-              && AcpHarness.reach(ChatPermission(rawValue: "auto"), in: AcpHarness.modes("goose")) == 4
-              && AcpHarness.reach(ChatPermission(rawValue: "dont_ask"), in: AcpHarness.modes("hermes")) == 3
-              && AcpHarness.reach(ChatPermission(rawValue: "chat"), in: []) == nil, "acp: how far each mode goes without asking")
+        func reach(_ id: String, _ harness: String, in modes: [ChatModeOption]? = nil) -> Int? {
+            AcpHarness.reach(ChatPermission(rawValue: id), in: modes ?? AcpHarness.modes(harness), harness: harness)
+        }
+        check(AcpHarness.reaches.map { AcpHarness.reach($0, in: [], harness: "x") } == [0, 1, 2, 3, 4] && reach("auto", "goose") == 4 && reach("auto", "goose", in: []) == 4
+              && reach("dont_ask", "hermes") == 3 && reach("chat", "goose") == nil && reach("autopilot-next", "copilot") == nil && reach("yolo", "goose") == nil,
+              "acp: how far each mode goes without asking, and one that the app does not know as far as any")
         let hello = #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#
         let refusal = #"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Internal error","data":{"details":"Mode change is not allowed here."}}}"#
         /// The answer that opens the session, which `run` puts the agent's model in.
@@ -1025,6 +1037,35 @@ extension Tests {
               && omp.watch.chat.acpNotices.map(\.text) == ["Oh My Pi has no mode like Accept Edits, so it stays in Ask First, which asks as much or more."]
               && omp.watch.chat.acpNotices.first?.level == .info,
               "acp: a mode the agent has nothing near goes as its stricter own: \(omp.watch.chat.acpNotices.map(\.text)) \(omp.script.log)")
+
+        // A version whose modes have other names: the chat goes on in the strictest that fits of those the app knows, and says
+        // so. With none, or one that can't be set, it does not start. What a name promises counts for nothing.
+        func renamed(_ ids: [String], refuses: Bool = false) async -> (failure: ChatEngineError?, asked: [String], notes: [String], mode: String?) {
+            let asked = Mutex<[String]>([])
+            let modes = ids.map { #"{"id":"\#($0)","name":"\#($0.capitalized)"}"# }.joined(separator: ",")
+            let program = MadeProgram.acp(#""modes":{"currentModeId":"\#(ids[0])","availableModes":[\#(modes)]},"# + AcpScript.running("demo-model", "qwen")) { program, method, said in
+                guard method == "session/set_mode" else { return false }
+                asked.withLock { $0.append(said["params"]?["modeId"]?.string ?? "-") }
+                if refuses { program.refuse(said, "No") } else { program.reply(said, "{}") }
+                return true
+            }
+            let engine = AcpEngine(harness: "qwen") { _, _ in program.agent }, watch = AcpWatch(engine)
+            var failure: ChatEngineError?
+            do { try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask)) } catch { failure = error as? ChatEngineError }
+            await watch.quiet()
+            if failure == nil { program.update(#"{"sessionUpdate":"current_mode_update","currentModeId":"\#(ids[0])"}"#); await watch.quiet() }
+            let result = (failure, asked.withLock { $0 }, watch.chat.acpNotices.map(\.text), watch.chat.session.permission.rawValue)
+            await engine.stop()
+            return result
+        }
+        let newer = await renamed(["ask-always", "plan", "yolo"]), none = await renamed(["ask-always", "yolo"]), stuck = await renamed(["ask-always", "plan"], refuses: true)
+        check(newer.failure == nil && newer.asked == ["plan"] && newer.notes == ["This version of Qwen Code has a mode that Shellstar doesn’t know (Ask-Always), so the chat "
+                + "is in Plan, which asks as much or more than the one you chose.", "Qwen Code changed to Ask-Always, a mode that Shellstar doesn’t know. It may ask less than the one you chose."],
+              "acp: an agent whose modes have other names goes on in the strictest one the app knows, and says so: \(newer)")
+        for (name, run) in [("none", none), ("one that can't be set", stuck)] {
+            if case .setup(let problem)? = run.failure { check(problem.title == "Qwen Code can’t start in Ask First", "acp: with \(name) it does not start: \(problem)") }
+            else { check(false, "acp: with \(name) that the app knows it does not start: \(run)") }
+        }
 
         // An agent that says no mode at all is not taken to ask: only Never Ask starts it.
         let silent = await run("qwen", .ask, opened(nil, []), set: nil)
@@ -1137,40 +1178,143 @@ private extension ChatTurn {
     var acpText: String { items.compactMap { if case .assistant(let text) = $0.content { text.text } else { nil } }.joined() }
 }
 
+/// How each version of OpenCode reads its rules, for the checks: read from the programs (1.19.6, 2.6.6), and the same as what
+/// they did in the VM with the app's configuration.
+enum OpenCodeReader {
+    typealias Rule = OpenCodeRules.Rule
+    private static func members(_ value: OrderedJSON?) -> [OrderedJSON.Member] { if case .object(let members)? = value { members } else { [] } }
+    private static func last(_ list: [Rule], _ pattern: String) -> String { list.last { OpenCodeRules.matches(pattern, $0.pattern) }?.action ?? "ask" }
+
+    /// Version 1: its defaults, the agent's built-in rules, then the files' objects merged, a key keeping its place, the top
+    /// level first and the agent's own after it, with its legacy mode merged in last. It knows no `permissions`.
+    static func first(_ sources: [OrderedJSON], _ agent: String, _ tool: String, _ pattern: String) -> String {
+        var top: OrderedJSON?, own: OrderedJSON?, mode: OrderedJSON?
+        func read(_ settings: [OrderedJSON.Member]) -> OrderedJSON? {
+            let on = members(settings[member: "tools"]).map { OrderedJSON.Member($0.key, .string($0.value == .literal("true") ? "allow" : "deny")) }
+            guard let said = OpenCodeRules.decoded(settings[member: "permission"]), !said.isEmpty || !on.isEmpty else { return nil }
+            return OpenCodeRules.merged(.object(on), .object(said))
+        }
+        for source in sources {
+            if let found = read(members(source)) { top = OpenCodeRules.merged(top, found) }
+            if let found = read(members(members(members(source)[member: "agent"])[member: agent])) { own = OpenCodeRules.merged(own, found) }
+            if let found = read(members(members(members(source)[member: "mode"])[member: agent])) { mode = OpenCodeRules.merged(mode, found) }
+        }
+        if let mode { own = OpenCodeRules.merged(own, mode) }
+        let defaults = #"{"*":"allow","doom_loop":"ask","external_directory":{"*":"ask"},"question":"deny","plan_enter":"deny","plan_exit":"deny","read":{"*":"allow","*.env":"ask","*.env.*":"ask","*.env.example":"allow"}}"#
+        let native = switch agent {
+        case "plan": #"{"question":"allow","plan_exit":"allow","task":{"general":"deny"},"edit":{"*":"deny",".opencode/plans/*.md":"allow","../../.local/share/opencode/plans/*.md":"allow"}}"#
+        case "general": #"{"todowrite":"deny"}"#
+        case "explore": #"{"*":"deny","grep":"allow","glob":"allow","list":"allow","bash":"allow","webfetch":"allow","websearch":"allow","read":"allow"}"#
+        case "title", "summary": #"{"*":"deny"}"#
+        default: "{}"
+        }
+        let list = [OrderedJSON.parse(defaults), OrderedJSON.parse(native), top, own].flatMap { OpenCodeRules.rules(members($0), for: tool) }
+        return last(list, pattern)
+    }
+
+    /// Version 2: everything allowed, the agent's built-in rules, then each source's list after the other's, the top level
+    /// of all before the agent's own. Version 1's forms are read as rules, by the names the tools have now.
+    static func second(_ sources: [OrderedJSON], _ agent: String, _ tool: String, _ pattern: String) -> String {
+        func renamed(_ name: String) -> String { ["write": "edit", "patch": "edit", "apply_patch": "edit", "task": "subagent", "bash": "shell"][name] ?? name }
+        func read(_ settings: [OrderedJSON.Member]) -> [OpenCodeRules.Said] {
+            let on = members(settings[member: "tools"]).map { OpenCodeRules.Said(tool: renamed($0.key), rule: Rule("*", $0.value == .literal("true") ? "allow" : "deny")) }
+            // The keys as they are written: version 2 puts none first.
+            var said: [OrderedJSON.Member] = members(settings[member: "permission"])
+            if case .string(let action)? = settings[member: "permission"] { said = [.init("*", .string(action))] }
+            var list: [OpenCodeRules.Said] = []
+            if case .array(let rules)? = settings[member: "permissions"] {
+                list = rules.compactMap { rule in
+                    guard case .string(let name)? = members(rule)[member: "action"], case .string(let effect)? = members(rule)[member: "effect"] else { return nil }
+                    if case .string(let resource)? = members(rule)[member: "resource"] { return .init(tool: name, rule: Rule(resource, effect)) }
+                    return .init(tool: name, rule: Rule("*", effect))
+                }
+            }
+            return on + OpenCodeRules.said(said).map { .init(tool: renamed($0.tool), rule: $0.rule) } + list
+        }
+        var list = [OpenCodeRules.Said(tool: "*", rule: Rule("*", "allow")), .init(tool: "read", rule: Rule("*.env", "ask")), .init(tool: "read", rule: Rule("*.env.*", "ask"))]
+        switch agent {
+        case "general": list.append(.init(tool: "question", rule: Rule("*", "deny")))
+        case "plan": list.append(.init(tool: "edit", rule: Rule("*", "deny")))
+        case "explore":
+            list.append(.init(tool: "*", rule: Rule("*", "deny")))
+            list += ["shell", "grep", "glob", "webfetch", "websearch", "read", "external_directory"].map { .init(tool: $0, rule: Rule("*", "allow")) }
+        case "title", "summary": list.append(.init(tool: "*", rule: Rule("*", "deny")))
+        default: break
+        }
+        list += sources.flatMap { read(members($0)) }
+        for source in sources {
+            for section in ["agent", "mode", "agents"] { list += read(members(members(members(source)[member: section])[member: agent])) }
+        }
+        return last(list.filter { OpenCodeRules.matches(renamed(tool), $0.tool) }.map(\.rule), pattern)
+    }
+}
+
 extension Tests {
-    /// OpenCode's agents ask before they edit or run a command in the Chat view: Build and General always, Plan before a
-    /// command while it still refuses edits, and every other agent, the project's and the person's own among them,
-    /// unless its own rule says otherwise. The person's stricter rules stay: a refusal, at the top level or an
-    /// agent's, and in their files or the launch's configuration, which may be JSONC. One the app cannot read stops
-    /// the chat. Checked by OpenCode's own way of reading rules: the last that matches decides.
+    /// npm's check of the versions is off for a chat of OpenCode 1's while its plugin library is still to be installed in any
+    /// of its folders, and at no other time: not once it is there, not for OpenCode 2, and never over the person's own word.
+    static func acpOpenCodePackage() throws {
+        let temp = fm.temporaryDirectory.appendingPathComponent("Shellstar-checks-ocpackage-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: temp) }
+        let home = temp.appendingPathComponent("home"), project = home.appendingPathComponent("code/shop"), inner = project.appendingPathComponent("web")
+        try fm.createDirectory(at: inner, withIntermediateDirectories: true)
+        try fm.createDirectory(at: project.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        let base = ["HOME": home.path], off = ["npm_config_audit": "false"]
+        func given(_ version: String? = "1.19.6", _ more: [String: String] = [:]) -> [String: String] {
+            OpenCodePackage.environment(folder: inner.path, base: base.merging(more) { $1 }, version: version)
+        }
+        /// As npm leaves a folder: the packages, and the lock file that names what was asked for.
+        func install(_ place: URL, _ names: [String] = [OpenCodePackage.library]) throws {
+            try fm.createDirectory(at: place.appendingPathComponent("node_modules"), withIntermediateDirectories: true)
+            let wanted = Dictionary(uniqueKeysWithValues: names.map { ($0, "1.19.6") })
+            try JSONSerialization.data(withJSONObject: ["lockfileVersion": 3, "packages": ["": ["dependencies": wanted]]])
+                .write(to: place.appendingPathComponent("package-lock.json"))
+        }
+        check(given() == off && given(nil) == off && given("2.6.6").isEmpty && given("10.1.0").isEmpty,
+              "acp: npm's check is off at OpenCode 1's first start, or one of no known version, and OpenCode 2 is left alone")
+        check(given("1.19.6", ["NPM_CONFIG_AUDIT": "true"]).isEmpty && given("1.19.6", ["npm_config_audit": "true"]).isEmpty,
+              "acp: the person's own word on npm's check stays, in small and in capital letters")
+        let own = home.appendingPathComponent(".config/opencode")
+        try fm.createDirectory(at: own.appendingPathComponent("node_modules"), withIntermediateDirectories: true)
+        check(given() == off, "acp: an install that was cut off counts for none")
+        try install(own, ["other"])
+        check(given() == off, "acp: nor does one without the library")
+        try install(own)
+        check(given().isEmpty && given(nil).isEmpty, "acp: npm's check is as the person has it once the library is there")
+        check(given("1.19.6", ["XDG_CONFIG_HOME": temp.appendingPathComponent("else").path]) == off, "acp: OpenCode's folder goes where XDG_CONFIG_HOME says")
+        try fm.createDirectory(at: project.appendingPathComponent(".opencode"), withIntermediateDirectories: true)
+        check(given() == off, "acp: a project's own .opencode, above the chat's folder, gets the library too")
+        try install(project.appendingPathComponent(".opencode"))
+        try fm.createDirectory(at: home.appendingPathComponent("code/.opencode"), withIntermediateDirectories: true)
+        check(given().isEmpty, "acp: one above the git repository is not OpenCode's to read")
+        let setup = ChatSetup(script: { "/usr/bin/true" }, environment: ["HOME": temp.path], browser: { nil }, hooks: { nil }, steps: { false },
+                              network: { nil }, instructions: { _, _, _ in [:] })
+        func launched(_ tool: String) throws -> Bool {
+            try ChatLaunch.make(mode: .new, path: inner.path, model: "m", tool: tool, setup: setup).environment.contains("npm_config_audit=false")
+        }
+        check(try launched("opencode") && !launched("qwen"), "acp: a chat of OpenCode's starts with it, in either view, and no other harness's does")
+    }
+
+    /// OpenCode's agents ask before they edit or run a command in the Chat view, whichever version runs and whatever its tools
+    /// are called: Build and General always, Plan before a command while it still refuses edits, and every other agent,
+    /// the project's and the person's own among them. So does a tool the app does not know. The person's stricter rules
+    /// stay: a refusal, at the top level or an agent's, and in their files or the launch's configuration, which may be JSONC.
+    /// One the app cannot read stops the chat. Checked by each version's own way of reading rules (`OpenCodeReader`).
     static func acpOpenCodeAsks() throws {
         let variable = BrowserWiring.opencodeVariable
-        check(OpenCodeRules.matches("bash", "bas?") && OpenCodeRules.matches("edit", "edi?") && !OpenCodeRules.matches("basket", "bas?")
-              && !OpenCodeRules.matches("bas", "bas?") && OpenCodeRules.matches("git", "git *") && OpenCodeRules.matches("git status", "git *")
+        check(OpenCodeRules.matches("bash", OpenCodeRules.key("bash")) && !OpenCodeRules.matches("basher", OpenCodeRules.key("bash"))
+              && OpenCodeRules.matches("docs_read", OpenCodeRules.key("docs_*")) && !OpenCodeRules.matches("doc", OpenCodeRules.key("docs_*"))
+              && OpenCodeRules.matches("anything", OpenCodeRules.every) && OpenCodeRules.matches("git", "git *") && OpenCodeRules.matches("git status", "git *")
               && !OpenCodeRules.matches("gitk", "git *") && OpenCodeRules.matches("../../x/opencode/plans/p.md", "*/opencode/plans/*.md"),
               "acp: OpenCode's wildcards, with the app's keys matching their tool alone")
         let jsonc = OpenCodeRules.parse("{\"a\": \"http://x//y\", /* note */ \"b\": [1, 2,], \"c\": \"\\\" // not a comment\", // end\n}")
         check(jsonc == OrderedJSON.parse(#"{"a":"http://x//y","b":[1,2],"c":"\" // not a comment"}"#),
               "acp: OpenCode's JSONC, with comments and trailing commas, and the same marks inside strings kept: \(jsonc?.text ?? "-")")
 
-        // What OpenCode decides for an agent's tool and pattern, as it reads the rules: its defaults, the agent's
-        // built-in rules, the top level of every file and of the inline configuration, then the agent's own.
+        // What both versions decide for an agent's tool and pattern; what they differ in is said as both.
         func decides(_ files: [OrderedJSON], _ inline: String?, _ agent: String, _ tool: String, _ pattern: String) -> String {
-            var top: OrderedJSON?, own: OrderedJSON?
-            for case .object(let source) in files + [inline.flatMap(OrderedJSON.parse) ?? .object([])] {
-                if let permission = OpenCodeRules.decoded(source[member: "permission"]) { top = OpenCodeRules.merged(top, .object(permission)) }
-                if case .object(let agents)? = source[member: "agent"], case .object(let settings)? = agents[member: agent],
-                   let permission = OpenCodeRules.decoded(settings[member: "permission"]) { own = OpenCodeRules.merged(own, .object(permission)) }
-            }
-            func members(_ value: OrderedJSON?) -> [OrderedJSON.Member] { if case .object(let members)? = value { members } else { [] } }
-            let builtIn: OrderedJSON? = switch agent {
-            case "plan": OrderedJSON.parse(#"{"edit":{"*":"deny",".opencode/plans/*.md":"allow","../../.local/share/opencode/plans/*.md":"allow"}}"#)
-            case "explore": OrderedJSON.parse(#"{"*":"deny","grep":"allow","glob":"allow","list":"allow","bash":"allow","read":"allow"}"#)
-            default: nil
-            }
-            let list = [OpenCodeRules.Rule("*", "allow")] + OpenCodeRules.rules(members(builtIn), for: tool)
-                + OpenCodeRules.rules(members(top), for: tool) + OpenCodeRules.rules(members(own), for: tool)
-            return list.last { OpenCodeRules.matches(pattern, $0.pattern) }?.action ?? "ask"
+            let sources = files + [inline.flatMap(OrderedJSON.parse) ?? .object([])]
+            let first = OpenCodeReader.first(sources, agent, tool, pattern), second = OpenCodeReader.second(sources, agent, tool, pattern)
+            return first == second ? first : "1: \(first), 2: \(second)"
         }
         func made(_ existing: String?, folder: String = "/nowhere", home: String = "/nowhere") throws -> String? {
             var given = ["HOME": home]
@@ -1186,6 +1330,17 @@ extension Tests {
             ("plan", "edit", "src/a.swift", "deny"), ("plan", "edit", ".opencode/plans/p.md", "allow"),
             ("plan", "edit", "../../.local/share/opencode/plans/p.md", "allow"), ("plan", "bash", "ls", "ask"),
             ("explore", "edit", "a.txt", "deny"), ("explore", "bash", "ls", "ask"), ("docs-writer", "bash", "ls", "ask"), ("docs-writer", "edit", "a.md", "ask"),
+            // Version 2's name for a command, the model's own code there, and tools that nobody has heard of.
+            ("build", "shell", "ls", "ask"), ("general", "shell", "ls", "ask"), ("plan", "shell", "ls", "ask"), ("explore", "shell", "ls", "ask"),
+            ("docs-writer", "shell", "ls", "ask"), ("build", "execute", "*", "ask"), ("build", "terminal_run", "ls", "ask"),
+            ("general", "terminal_run", "ls", "ask"), ("plan", "terminal_run", "ls", "ask"), ("explore", "terminal_run", "ls", "deny"),
+            ("docs-writer", "terminal_run", "ls", "ask"), ("build", "generate_image", "*", "ask"), ("build", "my-server_delete", "*", "ask"),
+            // What reads goes on without asking, but for a file of secrets and what is outside the project.
+            ("build", "read", "src/a.swift", "allow"), ("build", "read", ".env", "ask"), ("docs-writer", "read", "web/.env.local", "ask"),
+            ("build", "grep", "x", "allow"), ("build", "webfetch", "https://example.com", "ask"), ("explore", "webfetch", "https://example.com", "ask"), ("build", "websearch", "*", "ask"), ("build", "task", "general", "allow"),
+            ("build", "todowrite", "*", "allow"), ("explore", "grep", "x", "allow"), ("explore", "task", "general", "deny"),
+            ("build", "external_directory", "/etc/*", "ask"), ("general", "external_directory", "/etc/*", "ask"),
+            ("build", "external_directory", "/nowhere/.claude/skills/brew/*", "allow"), ("title", "bash", "ls", "deny"), ("title", "grep", "x", "deny"),
         ]
         let wrong = fresh.filter { decides([], plain, $0.0, $0.1, $0.2) != $0.3 }
         check(plain != nil && wrong.isEmpty, "acp: OpenCode's agents ask, and Plan and Explore still refuse edits: \(wrong) \(plain ?? "-")")
@@ -1230,41 +1385,87 @@ extension Tests {
         let fromFiles = try made(nil, folder: folder.path, home: home.path)
         let filed: [(String, String, String, String)] = [
             ("build", "bash", "git push origin", "deny"), ("build", "bash", "ls", "ask"), ("build", "edit", "a.txt", "deny"),
-            ("general", "bash", "ls", "ask"), ("docs", "bash", "ls", "allow"), ("docs-writer", "bash", "git push x", "deny"),
+            ("general", "bash", "ls", "ask"), ("docs", "bash", "ls", "ask"), ("docs", "bash", "git push x", "ask"), ("docs-writer", "bash", "git push x", "deny"),
             ("docs-writer", "bash", "ls", "ask"), ("plan", "edit", ".opencode/plans/p.md", "deny"), ("plan", "bash", "ls", "ask"),
         ]
         let missed = filed.filter { decides(files, fromFiles, $0.0, $0.1, $0.2) != $0.3 }
         check(files.count == 2 && missed.isEmpty,
-              "acp: the person's and the project's refusals stay, and an agent's own rule is its own: \(files.count) files \(missed)")
+              "acp: the person's and the project's refusals stay, and an agent that may run every command asks too: \(files.count) files \(missed)")
 
-        // A file's one action for every tool, which the app's object takes the place of, goes first in it.
-        let short = OrderedJSON.parse(#"{"permission":"deny","agent":{"plan":{"permission":"ask"}}}"#).map { file in
-            OpenCodeRules.config(existing: nil, files: [file]).flatMap(OrderedJSON.parse)
-        } ?? nil
-        if case .object(let members)? = short, case .object(let top)? = members[member: "permission"],
-           case .object(let agents)? = members[member: "agent"], case .object(let plan)? = agents[member: "plan"],
-           case .object(let planned)? = plan[member: "permission"] {
-            check(top.first == .init("*", .string("deny")) && top[member: "bas?"] == OrderedJSON.parse(#"{"*":"deny"}"#)
-                  && planned.first == .init("*", .string("ask")) && planned[member: "bas?"] == OrderedJSON.parse(#"{"*":"ask"}"#),
-                  "acp: a file's one action for every tool stays first where the app's rules take its place: \(OrderedJSON.object(members).text)")
-        } else {
-            check(false, "acp: a file's one action for every tool gets the app's rules")
-        }
+        // Rules in every form, and in Markdown, for tools the app knows and others.
+        try fm.createDirectory(at: folder.appendingPathComponent(".opencode/agents/team"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: home.appendingPathComponent(".config/opencode/agent"), withIntermediateDirectories: true)
+        try Data("""
+            ---
+            description: Looks through a change,
+              and says what is off
+            mode: subagent
+            permission:
+              edit: deny
+              bash:
+                "*": allow   # its own word
+                "git diff*": allow
+                'rm *': "deny"
+              docs_*: allow
+            ---
+            Review it.
+            """.utf8).write(to: folder.appendingPathComponent(".opencode/agents/team/review.md"))
+        try Data("""
+            ---
+            name: shipper
+            permissions:
+              - action: shell
+                resource: "gh pr *"
+                effect: allow
+              - { "action": "edit", "effect": "deny" }
+            tools:
+              docs_write: false
+            ---
+            """.utf8).write(to: home.appendingPathComponent(".config/opencode/agent/ship.md"))
+        try Data("---\ndisable: true\n---\n".utf8).write(to: home.appendingPathComponent(".config/opencode/agent/old.md"))
+        try Data(#"""
+            {"permissions": [{"action": "shell", "resource": "npm test*", "effect": "allow"}, {"action": "deploy", "resource": "*", "effect": "deny"},
+                             {"action": "docs_*", "resource": "*", "effect": "allow"}],
+             "permission": {"webfetch": "allow"}, "agents": {"nurse": {"permissions": [{"action": "*", "resource": "*", "effect": "allow"}, {"action": "shell", "resource": "sudo *", "effect": "deny"}]}},
+             "tools": {"docs_write": false, "notes_*": true}}
+            """#.utf8).write(to: folder.appendingPathComponent(".opencode/opencode.json"))
+        let all = OpenCodeRules.files(folder: folder.path, environment: ["HOME": home.path])
+        let every = try made(nil, folder: folder.path, home: home.path)
+        let formed: [(String, String, String, String)] = [
+            ("team/review", "bash", "ls", "ask"), ("team/review", "bash", "git diff HEAD", "allow"), ("team/review", "shell", "rm -r x", "deny"),
+            ("team/review", "edit", "a.txt", "deny"), ("team/review", "docs_read", "*", "allow"), ("team/review", "unheard_of", "*", "ask"),
+            ("shipper", "shell", "gh pr create", "allow"), ("shipper", "bash", "ls", "ask"), ("shipper", "edit", "a.txt", "deny"),
+            ("build", "shell", "npm test -- cart", "allow"), ("build", "bash", "npm test", "allow"), ("build", "shell", "npm publish", "ask"),
+            ("build", "deploy", "*", "deny"), ("build", "docs_read", "*", "allow"), ("build", "notes_add", "*", "ask"),
+            ("build", "webfetch", "https://example.com", "allow"), ("nurse", "shell", "ls", "ask"), ("nurse", "shell", "sudo rm x", "deny"), ("nurse", "unheard_of", "*", "ask"), ("nurse", "read", "a.txt", "allow"),
+        ]
+        let off = formed.filter { decides(all, every, $0.0, $0.1, $0.2) != $0.3 }
+        check(off.isEmpty && every?.contains(#""old""#) == false,
+              "acp: rules in version 2's form, in Markdown and as tools that are on or off count, and none is laxer than the mode: \(off)")
 
-        // A file's legacy mode for Build, which OpenCode merges into the agent after everything else: the app's rules
-        // come after its own there too, under keys that the agent does not have. A mode without rules gets none.
+        // A file's one action for every tool: a refusal stays one, for each tool, and a yes to everything asks for what the
+        // app does not know and for what changes something.
+        let short = [#"{"permission":"deny","agent":{"plan":{"permission":"ask"}}}"#, #"{"permission":"allow"}"#].compactMap(OrderedJSON.parse)
+        let shorts = short.map { OpenCodeRules.config(existing: nil, files: [$0]) }
+        let actions: [(Int, String, String, String)] = [
+            (0, "build", "bash", "deny"), (0, "build", "shell", "deny"), (0, "build", "unheard_of", "deny"), (0, "build", "read", "deny"),
+            (0, "plan", "bash", "ask"), (0, "plan", "unheard_of", "ask"), (1, "build", "bash", "ask"), (1, "build", "shell", "ask"),
+            (1, "build", "edit", "ask"), (1, "build", "unheard_of", "ask"), (1, "build", "read", "allow"), (1, "build", "external_directory", "allow"),
+        ]
+        let other = actions.filter { decides([short[$0.0]], shorts[$0.0], $0.1, $0.2, "x") != $0.3 }
+        check(other.isEmpty, "acp: a file's one action for every tool: \(other)")
+
+        // A file's legacy mode for Build, which OpenCode 1 merges into the agent after everything else: the app's rules
+        // for Build stand there, after its own. A mode without rules gets none.
         let moded = [#"{"mode":{"build":{"permission":{"bash":{"*":"allow","git status":"allow"},"edit":"allow"}},"plan":{"model":"x"}}}"#,
                      #"{"mode":{"build":{"permission":{"bash":{"rm *":"deny"}}}}}"#].compactMap(OrderedJSON.parse)
         let withMode = OpenCodeRules.config(existing: nil, files: moded).flatMap(OpenCodeRules.parse)
-        if case .object(let members)? = withMode, case .object(let modes)? = members[member: "mode"],
-           case .object(let build)? = modes[member: "build"], case .object(let rules)? = build[member: "permission"] {
-            check(modes.map(\.key) == ["build"] && rules.map(\.key) == ["ed?t", "ba?h"]
-                  && rules[member: "ba?h"] == OrderedJSON.parse(#"{"*":"ask","git status":"allow","rm *":"deny"}"#)
-                  && rules[member: "ed?t"] == OrderedJSON.parse(#"{"*":"ask"}"#),
-                  "acp: a file's legacy mode gets the app's rules after its own, with its refusal and its allowed command: \(withMode?.text ?? "-")")
-        } else {
-            check(false, "acp: a file's legacy mode gets the app's rules: \(withMode?.text ?? "-")")
-        }
+        let mode: [(String, String, String)] = [("bash", "ls", "ask"), ("bash", "git status", "allow"), ("shell", "rm x", "deny"), ("edit", "a", "ask"), ("unheard_of", "x", "ask")]
+        let modeless = mode.filter { decides(moded, withMode?.text, "build", $0.0, $0.1) != $0.2 }
+        var modes: [String] = []
+        if case .object(let members)? = withMode, case .object(let list)? = members[member: "mode"] { modes = list.map(\.key) }
+        check(modes == ["build"] && modeless.isEmpty && decides(moded, withMode?.text, "plan", "edit", "a") == "deny",
+              "acp: a file's legacy mode gets the app's rules after its own, with its refusal and its allowed command: \(modes) \(modeless)")
         var same = false
         if case .object(let first)? = withMode,
            case .object(let second)? = OpenCodeRules.config(existing: OrderedJSON.object(OpenCodeRules.stripped(first)).text, files: moded)
@@ -1302,6 +1503,51 @@ extension Tests {
               "acp: a configuration the app cannot read stops the chat, and other agents get nothing: \(unreadable)")
     }
 
+    /// OpenCode 2's questions as recorded: a command, and a program of the model's, whose card shows the program itself, as
+    /// what it runs stands nowhere else.
+    static func acpOpenCodePrograms() async throws {
+        let parts = try AcpScript.programs("opencode2-asks").map { $0.compactMap { step -> String? in if case .agent(let line) = step { line } else { nil } } }
+        let wanted = [("Run touch made.txt", "Run this command?", "$ touch made.txt", "touch made.txt"),
+                      (ChatApprovalWords.program, "Run this program?", #"return JSON.stringify(await tools.shell({ command: "touch made.txt" }))"#, "a program"),
+                      (ChatApprovalWords.program, "Run this program?", #"try { return await tools.canned.note({"text":"hello"}) } catch { return "not" + "ed: hello" }"#, "a program")]
+        check(parts.count == wanted.count, "acp: OpenCode 2's questions are recorded")
+        for (lines, want) in zip(parts, wanted) {
+            let program = MadeProgram.acp(AcpScript.asking("opencode")) { program, method, _ in
+                guard method == "session/prompt" else { return false }
+                for line in lines { program.say(line) }
+                return true
+            }
+            let engine = AcpEngine(harness: "opencode") { _, _ in program.agent }, watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: "/Users/someone/project", model: "demo-model", permission: .ask))
+            try await engine.send(ChatUserMessage(text: "Go"))
+            let chat = await watch.wait { $0.pendingApproval != nil }, call = chat.acpCalls.last
+            guard let approval = chat.pendingApproval?.approval else { check(false, "acp: OpenCode 2 asks: \(want.0)"); continue }
+            let shown = ChatToolWords.command(call, harness: "opencode").map { ChatToolWords.shown($0, of: call) }
+            check(approval.kind == .execute && approval.summary == want.0 && ChatApprovalWords.headline(approval) == want.1 && shown == want.2 && call?.title == want.3,
+                  "acp: what OpenCode 2 asks about is on the card: \(approval.summary) | \(shown ?? "-") | \(call?.title ?? "-")")
+            await engine.stop()
+        }
+    }
+
+    /// Qwen Code's question about an MCP server's tool, as recorded: it reaches the tool through its own "tool_call", and the
+    /// card says which one it is and what it is given.
+    static func acpQwenTool() async throws {
+        let lines = try AcpScript.programs("qwen-tool").first?.compactMap { step -> String? in if case .agent(let line) = step { line } else { nil } } ?? []
+        let program = MadeProgram.acp(AcpScript.asking("qwen")) { program, method, _ in
+            guard method == "session/prompt" else { return false }
+            for line in lines { program.say(line) }
+            return true
+        }
+        let engine = AcpEngine(harness: "qwen") { _, _ in program.agent }, watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/Users/someone/project", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        let chat = await watch.wait { $0.pendingApproval != nil }, approval = chat.pendingApproval?.approval
+        check(approval?.summary == "Use note (canned)" && approval?.detail?.contains("two") == true && chat.acpCalls.last?.title == "note (canned)"
+              && approval?.choices.contains { $0.label == "Always Allow in This Project: note" } == true,
+              "acp: Qwen Code's card names the tool it asks about: \(approval?.summary ?? "-") | \(approval?.detail ?? "-") | \(chat.acpCalls.last?.title ?? "-")")
+        await engine.stop()
+    }
+
     /// The person's shell files run after the app made OpenCode's configuration, and may set it again: the helper makes the
     /// app's rules again over what they set, just before OpenCode or omlx-cli starts, or starts nothing.
     static func acpOpenCodeShell() async throws {
@@ -1325,7 +1571,7 @@ extension Tests {
         let browsed = BrowserWiring.opencode(wired, existing: nil).flatMap { HookWiring.opencode(plugin: "/F/shellstar-hook.js", existing: $0) }
         let base = ["HOME": home.path, "PATH": bin.path + ":/usr/bin:/bin", variable: browsed ?? ""]
         let app = base.merging(try AcpHarness.environment("opencode", existing: base, folder: folder.path)) { $1 }
-        check(browsed != nil && app[OpenCodeRules.ownVariable] == app[variable] && app[variable]?.contains("edi?") == true,
+        check(browsed != nil && app[OpenCodeRules.ownVariable] == app[variable] && app[variable]?.contains(#""**":"#) == true,
               "acp: the app hands the shell its OpenCode configuration in its own variable too")
 
         // The person's ~/.zshrc, as the chat's login shell runs it after the app set the variables.
@@ -1353,7 +1599,7 @@ extension Tests {
             export OPENCODE_CONFIG_CONTENT='{"model":"mine/m","plugin":["their-plugin"],"permission":{"bash":{"*":"allow","rm *":"deny"},"edit":"allow"},}'
             export OPENCODE_PERMISSION='{"bash":{"git status":"allow"},"webfetch":"allow"}'
             """#)
-        check(theirs[variable]?.hasPrefix(#"{"model":"mine/m""#) == true && theirs[variable]?.contains("edi?") == false
+        check(theirs[variable]?.hasPrefix(#"{"model":"mine/m""#) == true && theirs[variable]?.contains(#""**":"#) == false
               && theirs[OpenCodeRules.ownVariable] == app[variable], "acp: the person's shell file sets OpenCode's configuration again")
 
         // The app's rules last, over what the person set, in the configuration OpenCode starts with.
@@ -1364,8 +1610,14 @@ extension Tests {
                   case .object(let build)? = agents[member: "build"], case .object(let rules)? = build[member: "permission"],
                   case .object(let servers)? = config[member: "mcp"] else { return nil }
             let bash = OrderedJSON.parse(#"{"*":"ask","rm *":"deny","git status":"allow"}"#)
-            guard top.suffix(2).map(\.key) == ["edi?", "bas?"], top[member: "bas?"] == bash, top[member: "edi?"] == OrderedJSON.parse(#"{"*":"ask"}"#),
-                  top[member: "webfetch"] == .string("allow"), rules.suffix(2).map(\.key) == ["edi?", "bas?"], rules[member: "bas?"] == bash,
+            let asked = OrderedJSON.parse(#"{"*":"ask"}"#)
+            for list in [top, rules] {
+                // Every key of the app's after the person's, the one for every tool first.
+                guard let at = list.firstIndex(where: { $0.key == OpenCodeRules.every }), list[at...].allSatisfy({ OpenCodeRules.isKey($0.key) }),
+                      list[member: OpenCodeRules.every] == asked, list[member: OpenCodeRules.key("bash")] == bash,
+                      list[member: OpenCodeRules.key("shell")] == bash, list[member: OpenCodeRules.key("edit")] == asked else { return nil }
+            }
+            guard top[member: "webfetch"] == .string("allow"),
                   servers[member: "shellstar-browser"] != nil,
                   config[member: "plugin"] == .array([.string("their-plugin"), .string("file:///F/shellstar-hook.js")]) else { return nil }
             return config[member: "model"].map(\.text)

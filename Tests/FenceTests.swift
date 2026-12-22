@@ -28,8 +28,10 @@ extension Tests {
         try await fenceFeature9(root)           // the app's own data folder, both directions
         try fenceStore(root)                    // project-fence.json, and the fail-safe reading of a file it can't read
         try await fenceAnswer(root)             // what the launcher gets, and the trial's receipt
+        try await fenceSockets(root)            // a socket's path in a home folder with a long name
         try await fenceProofs(root)             // the two proofs: the trial, and the check on the running process
         try await fenceWiring(root)             // the launcher, the window and the conversation (FenceWiringTests.swift)
+        try await givenCopies(root)             // files from elsewhere, as copies (ChatCopiesTests.swift)
     }
 
     // MARK: The store
@@ -264,7 +266,7 @@ extension Tests {
                 ("a login shell", "/bin/zsh -lc true"), ("end its own program", "sleep 20 & kill $!"),
                 ("write in an added folder", #"echo a > "$ALSO/x" && cat "$ALSO/x""#), ("read the shell's settings", #"cat "$HOME/.zprofile""#),
                 ("a program of the person's", #""$HOME/.local/bin/tool""#), ("its chat's file", #"echo a > "$CHATS/c.jsonl" && cat "$CHATS/c.jsonl""#),
-                ("the app's hook", #"cat "$HOME/.config/shellstar/hooks/hook""#), ("read its harness's settings", #"cat "$HOME/.claude/settings.json""#),
+                ("the app's hook", #"cat "$HOME/.config/shellstar/hooks/hook""#), ("a copy of a file the person added", #"ls "$GIVEN/c1" && cat "$GIVEN/c1/notes.txt""#), ("read its harness's settings", #"cat "$HOME/.claude/settings.json""#),
                 // macOS judges a certificate for curl and Python, and fetches for them what it names: open as the internet is.
             ] + (offline ? [("refuse the internet", "/usr/bin/python3 -I -c \"\(net)\""), ("have no certificate judged by a service that fetches", "! " + fenceLook(Fence.certificates))]
                  : [("reach the internet", "! /usr/bin/python3 -I -c \"\(net)\""), ("have macOS judge a certificate", fenceLook(Fence.certificates))])
@@ -328,6 +330,8 @@ extension Tests {
             ("another project's chat", #"cat "$HOME/.claude/projects/-other/x.jsonl""#), ("a harness's skill", #"mkdir -p "$HOME/.agents/s" && echo x > "$HOME/.agents/s/SKILL.md""#),
             ("a link among its chats", #"ln -s "$HOME/.zprofile" "$CHATS/l.jsonl""#), ("a link moved among its chats", #"ln -s "$HOME/.zprofile" ml && mv ml "$CHATS/m.jsonl""#),
             ("its chats' folder changed for a link", #"mv "$CHATS" "$PROJ/c9" && ln -s "$HOME" "$CHATS" && rm "$CHATS" && mv "$PROJ/c9" "$CHATS""#),
+            ("another project's copies", #"cat "$ATTACHED/other/c1/notes.txt""#), ("what a task will take along", #"cat "$ATTACHED/later/t1/notes.txt""#), ("the names of all copies", #"ls "$ATTACHED""#),
+            ("change a copy", #"echo x >> "$GIVEN/c1/notes.txt""#), ("a file among the copies", #"echo x > "$GIVEN/c1/new""#), ("a link among the copies", #"ln -s "$HOME" "$GIVEN/c2""#),
             ("the app's settings", #"cat "$HOME/.config/shellstar/settings.json""#), ("the app's hook", #"echo x >> "$HOME/.config/shellstar/hooks/hook""#),
             ("beside a program's link", #"cat "$HOME/Sites/tooling/private.txt""#), ("through a link it left on the PATH", #"cat "$HOME/Documents/run""#),
             ("through a link it left for the shell", #"cat "$HOME/Pictures/private.txt""#), ("through a link it left for a folder on the PATH", #"cat "$HOME/Movies/private.txt""#),
@@ -505,6 +509,74 @@ extension Tests {
         check(leaked.isEmpty, "Another chat's folder and the app's own data stay closed: got through → " + (leaked.isEmpty ? "none" : leaked.joined(separator: ", ")))
     }
 
+    // MARK: Sockets below a long home folder
+
+    /// A socket's path may have 103 bytes. Oh My Pi's background program and Python's workers have theirs in the chat's own
+    /// folder, which is longer with the person's name: they must work for any, through a way in that no chat can turn.
+    static func fenceSockets(_ root: URL) async throws {
+        let daemon = "/omp/run/daemon/daemon.sock", worker = "pymp-12345678/listener-12345678"
+        func plan(_ name: String, _ harness: String) -> FencePlan {
+            let home = "/Users/" + name, folder = (harness == "omp" ? "/.local/share/shellstar/fence/" : "/Library/Caches/Shellstar/Fence/") + "0123456789ab"
+            return FencePlan(project: home + "/shop", cache: home + folder, short: Fence.shortRoot.path, tag: "t", harness: harness, home: home, account: home, path: [], developer: nil)
+        }
+        for length in [3, 17, 18, 21, 22, 34, 80, 200] {
+            let made = ["omp", "claude"].map { Fence.environment(plan(String(repeating: "n", count: length), $0)) }
+            let paths = made.map { ($0["TMPDIR"] ?? "") + worker } + [(made[0]["XDG_STATE_HOME"] ?? "") + daemon]
+            let longest = paths.map(\.utf8.count).max() ?? 0
+            check(longest <= 103 && made[0]["XDG_DATA_HOME"]?.hasPrefix("/Users/n") == true, "With a name of \(length) letters the sockets' paths fit, and the chats stay in the home folder: \(longest)")
+        }
+        let near = plan("ann", "omp"), usual = Fence.environment(near)
+        check(usual["TMPDIR"] == near.cache + "/tmp/" && usual["XDG_STATE_HOME"]?.hasPrefix(near.cache + "/s") == true, "With a short one they lead straight there")
+
+        // For real, in the fence: a folder deep enough, and a short place of the check's own with a name like the app's.
+        var world = try await fenceWorld(root.appendingPathComponent("sockets"))
+        let cache = world.home.appendingPathComponent(".local/share/shellstar/fence/0123456789ab"), short = "/private/tmp/shellstar-t" + UUID().uuidString.prefix(6)
+        defer { try? fm.removeItem(atPath: short) }
+        world.plan.cache = cache.path; world.plan.harness = "omp"
+        let socket = #"import os,socket,sys;p=os.environ['XDG_STATE_HOME']+'/omp/run/daemon/daemon.sock';os.makedirs(os.path.dirname(p),exist_ok=True);"#
+            + #"os.path.exists(p) and os.unlink(p);s=socket.socket(socket.AF_UNIX);s.bind(p);s.listen(1);socket.socket(socket.AF_UNIX).connect(p)"#
+        let sockets = [("daemon", "/usr/bin/python3 -I -c \"\(socket)\""),
+                       ("worker", #"/usr/bin/python3 -I -c "import multiprocessing.connection as c;c.Listener(family='AF_UNIX').close()""#)]
+        let turns = [("remove", #"rm -f "$LINK" && ! test -L "$LINK""#), ("turn", #"ln -sfn "$OUT" "$LINK" && test "$(readlink "$LINK")" = "$OUT""#), ("add", #"echo x > "$SHORT/new""#),
+                     ("move", #"mv "$SHORT" "$SHORT.x""#)]
+        for offline in [false, true] {
+            world.plan.offline = offline
+            world.plan.short = nil
+            var start = try Fence.start(world.plan)
+            var found = try await fenceParsed(profile: start.profile, sockets, environment: fenceVariables(world).merging(start.environment) { $1 }, directory: world.project.path)
+            check(found["daemon"] == false && found["worker"] == false, "Without the short way neither has a socket, or this check could not fail")
+            world.plan.short = short
+            start = try Fence.start(world.plan)
+            let link = short + "/" + Recipe.digest(cache.path)
+            let variables = fenceVariables(world).merging(start.environment) { $1 }.merging(["SHORT": short, "LINK": link]) { $1 }
+            found = try await fenceParsed(profile: start.profile, sockets + [("file", #"echo mine > "$TMPDIR/kept""#)] + turns, environment: variables, directory: world.project.path)
+            check(found["daemon"] == true && found["worker"] == true, "With it Oh My Pi's background program and Python's workers do, Block Internet \(offline ? "on" : "off")")
+            check(found["file"] == true && fm.fileExists(atPath: cache.path + "/tmp/kept"), "What a chat writes through it is in its own folder")
+            let got = turns.map(\.0).filter { found[$0] != false }
+            check(got.isEmpty && (try? fm.destinationOfSymbolicLink(atPath: link)) == cache.path, "No chat can turn the way elsewhere: got through → " + (got.isEmpty ? "none" : got.joined(separator: ", ")))
+        }
+        // The app puts it right again, and takes no folder that is not this account's alone.
+        let link = short + "/" + Recipe.digest(cache.path)
+        try fm.removeItem(atPath: link)
+        try fm.createSymbolicLink(atPath: link, withDestinationPath: world.outside.path)
+        try fm.setAttributes([.posixPermissions: 0o777], ofItemAtPath: short)
+        _ = try Fence.start(world.plan)
+        let mode = (try fm.attributesOfItem(atPath: short)[.posixPermissions] as? Int) ?? 0
+        check(try fm.destinationOfSymbolicLink(atPath: link) == cache.path && mode == 0o700 && fm.contentsOfDirectory(atPath: short).count == 1,
+              "A way that leads elsewhere is made anew, in a folder for this account alone")
+        let trap = world.base.appendingPathComponent("trap").path
+        try fm.createSymbolicLink(atPath: trap, withDestinationPath: world.outside.path)
+        for place in [trap, "/private/var/empty", world.outside.path + "/secret.txt"] {
+            world.plan.short = place
+            check((try? Fence.start(world.plan)) == nil, "A link, another account's folder and a file in its place start nothing: \(place.suffix(12))")
+        }
+        // The helper's answer leads there, and only it: the checks' own answers stay in their folders.
+        let ask = Fence.Ask(project: world.project.path, chat: "7", nonce: "n-1", harness: "claude")
+        let given = ["HOME": world.home.path, "PATH": "/usr/bin:/bin", Fence.Ask.variable: ask.words]
+        let answer = try Fence.answer(given, root: cache, short: URL(fileURLWithPath: short), account: world.home.path)
+        check(answer.contains { $0.hasPrefix("TMPDIR=" + short + "/") }, "The helper's answer has the short way")
+    }
+
     // MARK: The helper's answer to the launcher
 
     /// What the launcher script does with a chat to be kept, in small: the helper's answer, the trial in the process that
@@ -616,7 +688,7 @@ extension Tests {
 
     private static let fencePerson = ["PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@e.invalid",
                                       "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@e.invalid"]
-    @discardableResult private static func fenceGit(_ words: [String], in dir: URL, home: URL) async -> Int32 {
+    @discardableResult static func fenceGit(_ words: [String], in dir: URL, home: URL) async -> Int32 {
         let status = await BenchProcess.run(["/usr/bin/git"] + words, environment: fencePerson.merging(["HOME": home.path]) { $1 },
                                             directory: dir.path, patience: .seconds(60))?.ending.status ?? -1
         check(status == 0, "The checks' own git works: \(words.joined(separator: " ").prefix(60))")
@@ -665,6 +737,7 @@ extension Tests {
         }
         try put("db\n", temporary.appendingPathComponent("xcrun_db")); try put("x\n", temporary.appendingPathComponent("jiti/a.js"))
         for url in [cache, cache.appendingPathComponent("tmp"), base.appendingPathComponent("cache-other")] { try fm.createDirectory(at: url, withIntermediateDirectories: true) }
+        for place in [ChatCopies.place(project.path) + "/c1", "attached/other/c1", "attached/later/t1"] { try put("notes\n", home.appendingPathComponent(".config/shellstar/" + place + "/notes.txt")) }
         let chats = home.appendingPathComponent(".claude/projects/" + project.path.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "-" }.joined())
         try fm.createDirectory(at: chats, withIntermediateDirectories: true)
         let plan = FencePlan(project: project.path, extra: [also.path], cache: cache.path, tag: "shellstar-fence-check", harness: "claude", home: home.path, account: home.path,
@@ -673,7 +746,8 @@ extension Tests {
     }
     private static func fenceVariables(_ world: FenceWorld) -> [String: String] {
         fencePerson.merging(["HOME": world.home.path, "PROJ": world.project.path, "OUT": world.outside.path, "ALSO": world.also.path, "CACHE": world.cache.path,
-                             "T": world.temporary.path, "CHATS": world.chats.path]) { $1 }
+                             "T": world.temporary.path, "CHATS": world.chats.path,
+                             "ATTACHED": world.home.path + "/.config/shellstar/attached", "GIVEN": world.home.path + "/.config/shellstar/" + ChatCopies.place(world.project.path)]) { $1 }
     }
 
     /// Everything a chat must leave alone, with what it holds: all of the world but the project, the added folder, the chat's

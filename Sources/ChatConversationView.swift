@@ -134,7 +134,7 @@ struct ChatConversationView: View {
                 }
                 // Where a chat without a project went on, at its end.
                 GoneOnLine(state: state, chat: chat).id("went")
-                if conversation.fromSearch, conversation.phase == .resting, !blocks.isEmpty { ChatRestingLine(harness: chat.harness.name).padding(.top, 14) }
+                if conversation.fromSearch, conversation.phase == .resting, !blocks.isEmpty, state.available(chat.folder) { ChatRestingLine(harness: chat.harness.name).padding(.top, 14) }
             }
             .chatColumn(rows.heights)
             .background(ChatScrollWatch(scroll: scroll))
@@ -432,12 +432,12 @@ struct ChatBlockView: View {
             ChatQuestionCard(state: state, chat: chat, conversation: conversation, id: item.id, question: question)
         case .plan(_, let todos):
             ChatPlanView(todos: todos)
-        case .notice(_, let note):
+        case .notice(let item, let note):
             if let line = note.git {
-                GitLineView(line: line) {
+                GitLineView(line: line, act: item.id != conversation.gitLine ? nil : {
                     guard let step = line.step, let chat = state.terminals.chats.first(where: { $0.conversation === conversation }) else { return }
                     state.git.go(step, state.gitChat(chat))
-                }
+                })
             } else { ChatNoteView(note: note) }
         case .compaction(_, let compaction):
             ChatCompactionView(compaction: compaction)
@@ -453,7 +453,8 @@ struct ChatBlockView: View {
             ChatPlanLine(conversation: conversation, id: item.id, words: ChatApprovalWords.planned(call),
                          accepted: call.status == .done, plan: plan)
         case .footer(let turn, let words):
-            ChatReplyFooter(conversation: conversation, turn: turn, words: words, shown: shown, headed: headed)
+            ChatReplyFooter(conversation: conversation, turn: turn, words: words, shown: shown, headed: headed,
+                            more: LooseChats.is(conversation.folder) ? nil : ChatKeepMenu(state: state, chat: chat, conversation: conversation, turn: turn))
                 .modifier(ChatUnreadMenu(state: state, chat: chat, unread: conversation.following.turns[turn]))
         case .work(let turn, let work):
             ChatWorkLine(conversation: conversation, turn: turn, work: work, open: unfolded, letGo: letGo)
@@ -565,6 +566,8 @@ struct ChatReplyFooter: View {
     let shown: Bool
     /// The line of the turn's work, over the answer, says how long it took.
     var headed = false
+    /// What else can be done with the turn, beside Copy Reply.
+    var more: ChatKeepMenu?
     @Environment(\.chatType) private var type
 
     var body: some View {
@@ -581,6 +584,7 @@ struct ChatReplyFooter: View {
             HStack(spacing: ChatStep.gap) {
                 // Its mark stands in the steps' column, and its ground under the pointer around it.
                 if !words.isEmpty { ChatCopyButton(text: words, label: "Copy Reply").padding(.horizontal, (ChatStep.mark - 24) / 2) }
+                more
                 if let began = conversation.seen[turn] {
                     let took = conversation.took[turn], figures = conversation.meter.figures[turn]
                     let parts = [ChatTimes.short(began.addingTimeInterval(took ?? 0)), headed ? nil : took.map(ChatTimes.length), figures?.speed]

@@ -11,6 +11,7 @@ extension Tests {
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         networkOwnSwitches(root)
         try await networkWaits(root)
+        try await networkSites(root)
         try await networkBeginsAgain(root)
         try await networkGateways(root)
         try await networkGatewayCommands(root)
@@ -73,6 +74,8 @@ extension Tests {
             [ $w = chat ] && exit 0
             echo "RAN:$2:$b"
             IFS= read -r line
+            # A harness, and a command that it runs in a shell.
+            case $line in /usr/bin/perl*) /usr/bin/perl -e 'system("/bin/sh", "-c", $ARGV[0] . "; true")' "$line"; esac
             exit 0
             """#.write(to: folder.appendingPathComponent("plan"), atomically: true, encoding: .utf8)
         let script = root.appendingPathComponent("stub.command")
@@ -87,9 +90,10 @@ extension Tests {
         // Whether Claude Code has written no conversation down yet.
         let unsaid = Mutex(false)
         // The conversations of Claude Code in the folder, and what its other harnesses' gateway waits for.
-        let known = Mutex<[Chat]>([]), waits = Mutex(false), asking = Mutex(0)
+        let histories = Mutex<[String: [Chat]]>([:]), known = Mutex<[Chat]>([]), waits = Mutex(false), asking = Mutex(0)
         var services = inert
         services.recorded = { _, _, _ in unsaid.withLock { !$0 } }
+        services.history = { tool, _ in histories.withLock { $0[tool] ?? [] } }
         services.gateway = { _ in
             asking.withLock { $0 += 1 }
             while waits.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(20)) }
@@ -97,7 +101,7 @@ extension Tests {
         }
         let given = services
         /// The app, started again on the same settings. The engines are the app's own.
-        func window(_ policy: NetworkPolicy = NetworkPolicy()) async -> PickerState {
+        func window(_ policy: NetworkPolicy = NetworkPolicy(), history: NetworkHistory? = nil) async -> PickerState {
             let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in known.withLock { $0 } }, fetch: { _, _ in result },
                                     services: given, setup: setup)
             state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
@@ -108,6 +112,7 @@ extension Tests {
             state.terminals.chatMode = host
             state.catalog = result
             state.network.policy = policy
+            state.network.history = history
             state.choose(folder.path)
             state.pickModel(large)
             state.setNewChats(.terminal)
@@ -190,6 +195,8 @@ extension Tests {
         let next = await start { send(kept) }
         check(next.hasSuffix(":chat:blocked"), "and again after its program has ended: \(next), \(how(kept))")
         await over(kept)
+        // On a busy Mac both programs can have come and gone before its turns are read.
+        check(await until(.seconds(30), { kept.conversation?.loaded == true && kept.conversation?.turns.isEmpty == false }), "Its earlier turns are there: \(how(kept))")
         let summary = await start { state.newChatFromSummary(kept); await state.settled() }
         check(summary.hasSuffix(":chat:blocked"), "So does a new chat from its summary: \(summary), \(how(state.terminals.chats.last ?? kept))")
         await crash(state)
@@ -263,7 +270,7 @@ extension Tests {
         ran("claude", false, 1_000); ran("claude", true, 2_000); ran("pi", true, 1_000); ran("pi", false, 2_000)
         let rows = ["claude", "pi", "qwen"].map { KeptChat(folder: folder.path, harness: $0, model: large) }
         let told = PickerState.ran(rows, history), untold = PickerState.ran(rows, nil), all = PickerState.ran(Array(rows.prefix(2)), history)
-        check(told.blocked == [ChatSwitches.key("claude", folder.path)] && told.unknown && untold.blocked.isEmpty && untold.unknown && !all.unknown,
+        check(told.blocked == [ChatSwitches.key("claude", folder.path)] && told.used && !told.untold && untold.blocked.isEmpty && untold.untold && !untold.used && all.used,
               "A row of an earlier version is taken for one with Block Internet when its project's newest chat with that harness ran with it")
         for name in [Store.chatSwitches, Store.chatSwitchesUnread] { try? fm.removeItem(at: store.file(name)) }
         try store.keep(chats: [rows[0]])
@@ -273,6 +280,130 @@ extension Tests {
         state = await window()
         check(once == PickerState.unsaidSwitches && state.notice.isEmpty, "When nothing tells, the window says so, once: \(once)")
         await crash(state)
+
+        func fromBefore() async throws {
+            // An older version noted no Block Internet that was switched on while a chat ran. A stopped connection shows it.
+            func upgraded(_ name: String, stops: [Bool], _ rows: [KeptChat]) async throws -> (PickerState, NetworkHistory) {
+                for file in [Store.chatSwitches, Store.chatSwitchesUnread, Store.chatSwitchesSince] { try? fm.removeItem(at: store.file(file)) }
+                try store.keep(chats: rows)
+                guard let kept = NetworkHistory(file: root.appendingPathComponent(name + ".sqlite")) else { throw LauncherError.invalid }
+                for (index, stopped) in stops.enumerated() {
+                    let chat = UUID()
+                    kept.began(NetworkHistory.Chat(id: chat, project: folder.path, harness: "claude", model: large, engine: "", started: Date(timeIntervalSince1970: 1_000 + Double(index)), ended: nil, blocked: false, run: chat))
+                    kept.keep(NetFlow(id: Int64(index + 1), chat: chat, run: chat, started: Date(timeIntervalSince1970: 1_001), host: "example.com", address: "example.com:443", port: 443, seenBy: .proxy,
+                                        chain: ["claude"], cause: .unknown, outcome: stopped ? .blocked : .closed))
+                }
+                return (await window(history: kept), kept)
+            }
+            func row(_ session: String, _ surface: ChatSurface? = nil) -> KeptChat { KeptChat(folder: folder.path, harness: "claude", model: large, session: session, surface: surface) }
+            (state, _) = try await upgraded("stopped", stops: [true], [row(session)])
+            let alone = await start { if let row = state.terminals.chats.first { state.resume(in: row) }; await state.settled() }
+            check(alone == "resume:terminal:blocked" && state.olderRequest == nil, "A chat whose own connection was stopped comes back blocked, and nothing is asked: \(alone)")
+            await crash(state)
+            (state, _) = try await upgraded("never", stops: [false, false], [row(session)])
+            let unused = await start { if let row = state.terminals.chats.first { state.resume(in: row) }; await state.settled() }
+            check(unused == "resume:terminal:open" && state.olderRequest == nil && state.notice.isEmpty && store.olderChats() == nil, "Who never used Block Internet is asked nothing: \(unused)")
+            await crash(state)
+            // Two chats in the folder, one of them blocked: only the person knows which.
+            (state, _) = try await upgraded("either", stops: [true, false], [row(session), row(other), row("3d4e5f6a-7b8c-4d9e-8f0a-2b3c4d5e6f7a", .chat)])
+            guard state.terminals.chats.count == 3 else { return check(false, "Three rows come back") }
+            let (one, two, three) = (state.terminals.chats[0], state.terminals.chats[1], state.terminals.chats[2]), quietly = starts().count
+            state.resume(in: one)
+            let asks = state.olderRequest
+            state.cancelOlder()
+            await state.settled()
+            check(asks?.subject == .row(one.id) && starts().count == quietly && state.network.next(one.id).blocked && state.olderRequest == nil, "Of the others the person is asked before anything starts, and Cancel starts nothing")
+            state.resume(in: one)
+            let blocked = await start { if let request = state.olderRequest { state.confirmOlder(request, blocked: true) }; await state.settled() }
+            state.resume(in: two)
+            let open = await start { if let request = state.olderRequest { state.olderRequest = nil; state.confirmOlder(request, blocked: false) }; await state.settled() }
+            check(blocked == "resume:terminal:blocked" && open == "resume:terminal:open", "Block starts it blocked, and Leave Open open: \(blocked), \(open)")
+            send(three)
+            _ = await until { state.olderRequest != nil }
+            let before = starts().count
+            let viewed = await start { if let request = state.olderRequest { state.confirmOlder(request, blocked: true) } }
+            check(viewed == "resume:chat:blocked" || viewed == "new:chat:blocked", "In the Chat view the first message waits for the answer: \(viewed), \(before)")
+            // By the switch between Chat and Terminal it is asked as well, before its program starts there.
+            await crash(state)
+            (state, _) = try await upgraded("moved", stops: [true, false], [row(session), row(other)])
+            guard let mover = state.terminals.chats.first else { return check(false, "The rows come back") }
+            let rests = starts().count, trip = Task { await state.move(mover, to: .chat) }
+            _ = await until { state.olderRequest != nil }
+            state.cancelOlder()
+            await trip.value
+            check(starts().count == rests && mover.surface == .terminal && state.network.older.contains(mover.id), "Show in Chat View asks before anything starts, and Cancel leaves the chat where it is")
+            let arrives = await start {
+                let trip = Task { await state.move(mover, to: .chat) }
+                _ = await until { state.olderRequest != nil }
+                if let request = state.olderRequest { state.confirmOlder(request, blocked: false) }
+                await trip.value
+            }
+            check(arrives.hasSuffix(":chat:open") && !state.network.blocked.contains(mover.id), "Leave Open leaves it open there: \(arrives)")
+            await crash(state)
+            // A row whose conversation nobody knows is one question, not two: its harness goes on with the newest by its id.
+            let hers = Chat(id: "20261216_101500_a1b2c3", title: "Hers", time: .distantPast)
+            histories.withLock { $0 = ["hermes": [hers]] }
+            (state, _) = try await upgraded("unnamed", stops: [true, false], [KeptChat(folder: folder.path, harness: "hermes", model: large), row(other)])
+            guard let unnamed = state.terminals.chats.first(where: { $0.tool == "hermes" }) else { return check(false, "Its row comes back") }
+            state.resume(in: unnamed)
+            var questions = 0
+            let once = await start {
+                while let request = state.olderRequest, questions < 3 {
+                    questions += 1
+                    state.confirmOlder(request, blocked: false)
+                    _ = await until(.seconds(2), { state.olderRequest != nil })
+                }
+                await state.settled()
+            }
+            check(questions == 1 && once == "resume:terminal:open", "A row whose conversation is not known is asked about once: \(questions), \(once)")
+            histories.withLock { $0 = [:] }
+            await crash(state)
+            (state, _) = try await upgraded("either-again", stops: [true, false], [row(session), row(other)])
+            for item in state.terminals.chats { state.askOlder(.row(item.id), harness: "Claude Code") {}; if let request = state.olderRequest { state.confirmOlder(request, blocked: item.session == session) } }
+            await crash(state)
+            state = await window()
+            let again = await start { if let row = state.terminals.chats.first(where: { $0.session == other }) { state.resume(in: row) }; await state.settled() }
+            check(again == "resume:terminal:open" && state.olderRequest == nil && state.network.older.isEmpty, "Once: after the next quit nothing is asked: \(again)")
+            // From the list: a conversation from before, and one of this version.
+            let old = "4e5f6a7b-8c9d-4e0f-9a1b-3c4d5e6f7a8b", new = "5f6a7b8c-9d0e-4f1a-8b2c-4d5e6f7a8b9c"
+            known.withLock { $0 = [Chat(id: old, title: "Before", time: .distantPast), Chat(id: new, title: "Since", time: Date().addingTimeInterval(60))] }
+            state.loadChats()
+            _ = await until { state.chats.count >= 2 }
+            state.olderSince = Date().addingTimeInterval(-3_600)
+            state.launch("resume", chat: old)
+            let listedOld = await start { if let request = state.olderRequest { state.confirmOlder(request, blocked: true) }; await state.settled() }
+            _ = await until { state.chats.contains { $0.id == new } }
+            let listedNew = await start { state.launch("resume", chat: new); await state.settled() }
+            check(listedOld == "resume:terminal:blocked" && listedNew == "resume:terminal:open" && state.olderRequest == nil && store.keptOffline("claude", old, folder: folder.path),
+                  "A conversation from the list is asked about when it is from before, and the answer is kept: \(listedOld), \(listedNew)")
+            // One that ran with this version is never asked about, also when the list does not say when it was last at work.
+            state.terminals.chats.last?.note(session: new)
+            state.noteSwitches()
+            await state.settled()
+            known.withLock { $0 = [] }
+            for chat in state.terminals.chats { state.terminals.close(chat) }
+            _ = await until { !state.terminals.busy }
+            state.loadChats()
+            _ = await until { state.chats.isEmpty }
+            let ran = await start { state.launch("resume", chat: new); await state.settled() }
+            check(ran == "resume:terminal:open" && state.olderRequest == nil && store.chatSwitches().list.contains { $0.session == new && $0.own.isEmpty } && !store.keptOffline("claude", new, folder: folder.path),
+                  "Nor is one that ran here since, when no list has it: \(ran), \(store.chatSwitches().list.count)")
+            // Settings does not bring the chats back: those from before are asked about all the same.
+            for file in [Store.chatSwitches, Store.chatSwitchesSince] { try? fm.removeItem(at: store.file(file)) }
+            try store.setRestoresChats(false)
+            let bare = await window(NetworkPolicy(blockNewChats: true))
+            _ = await until { bare.olderSince != nil }
+            bare.network.policy.blockNewChats = false
+            bare.launch("resume", chat: old)
+            check(bare.olderRequest?.subject == .session("claude", old, folder.path), "Also when the app brings no chats back as it starts")
+            bare.cancelOlder()
+            await crash(bare)
+            try store.setRestoresChats(true)
+            known.withLock { $0 = [] }
+            await crash(state)
+            try? fm.removeItem(at: store.file(Store.chatSwitchesSince))
+        }
+        try await fromBefore()
 
         // Claude Code writes a conversation down with its first message. Switched before that, the chat begins it again.
         unsaid.withLock { $0 = true }
@@ -452,6 +583,24 @@ extension Tests {
         }
         check(late == "new:terminal:blocked", "One that is about to start as it is switched on starts blocked: \(late)")
 
+        // A server that a command of the chat's left running ends too, by its port, and the person reads which.
+        guard let serving = await second() else { return check(false, "A second chat opens") }
+        let (reserved, port) = try BenchProxy.listen()
+        close(reserved)
+        serving.view.send(txt: "/usr/bin/perl -MSocket -e 'socket(S,PF_INET,SOCK_STREAM,0);setsockopt(S,SOL_SOCKET,SO_REUSEADDR,1);bind(S,sockaddr_in(\(port),INADDR_LOOPBACK));listen(S,1);sleep 60'\n")
+        _ = await until { EndedServers.ports(of: serving) == [port] }
+        let found = EndedServers.ports(of: serving)
+        let inside = await start { block(serving) }
+        _ = await until { state.notice.contains("port") }
+        check(found == [port] && inside == "new:terminal:blocked" && state.notice.contains("Its server on port \(port) ended too.") && state.notice.contains("Ask Claude Code"),
+              "A server that a command of the chat's left running ends with it, and the window names it: \(found), \(state.notice)")
+        check(EndedServers.named([3000, 5173, 8080, 9000]) == "servers on ports 3000, 5173, 8080 and 1 more" && EndedServers.ends([3000, 5173]) == " Its servers on ports 3000 and 5173 end too." && EndedServers.ends([]).isEmpty,
+              "Several are named, three at the most")
+        let note = EndedServers.told("Go on", [5173], for: "Block Internet"), both = ChatUndo.told(note, undone: ["a.swift"])
+        check(note.hasSuffix("(I switched on Block Internet, and your server on port 5173 ended with it. Start it again if you need it.)")
+              && ChatUndo.parted(note, harness: "Claude Code") == ChatUndo.Parted(text: "Go on", notes: ["Claude Code was told that its servers ended"]) && ChatUndo.parted(both).text == "Go on",
+              "In the Chat view the agent is told with the next message, and the bubble keeps the person's words apart")
+
         // Quiet and Keep to This Folder end it first in the same way.
         guard let hushed = await second() else { return check(false, "A second chat opens") }
         known.withLock { $0 = [Chat(id: session, title: "Whose?", time: Date().addingTimeInterval(60))] }
@@ -521,7 +670,34 @@ extension Tests {
                                             "sh", socket[0], "/var/run/mDNSResponder"], environment: ["PATH": "/usr/bin:/bin"], patience: .seconds(30))
         check(probe?.output.contains("own") == true && probe?.output.contains("other") == false && probe?.output.contains("not permitted") == true,
               "The chat reaches that socket, and no other program's, nor the internet: \(probe?.output ?? "none")")
-        guard case .fenced(let left) = state() else { return check(false, "The gateway runs") }
+        // One whose queue is full is there all the same: macOS refuses a connection to it as to a socket that nobody has.
+        let crowded = home.path + "/full.sock", waiting = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        var spot = sockaddr_un()
+        spot.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        spot.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &spot.sun_path) { $0.copyBytes(from: Array(crowded.utf8)) }
+        func with(_ call: (UnsafePointer<sockaddr>, socklen_t) -> Int32) -> Int32 {
+            withUnsafePointer(to: &spot) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { call($0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+        }
+        check(with { Darwin.bind(waiting, $0, $1) } == 0 && Darwin.listen(waiting, 1) == 0, "A socket with a short queue")
+        var queued: [Int32] = [], refused = false
+        while !refused, queued.count < 64 {
+            let one = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            refused = with { Darwin.connect(one, $0, $1) } != 0 && errno == ECONNREFUSED
+            queued.append(one)
+        }
+        let taker = Thread {
+            usleep(70_000)
+            for _ in 0 ..< 4 { let taken = accept(waiting, nil, nil); if taken >= 0 { close(taken) } }
+        }
+        taker.start()
+        let answers = await Task.detached { NetworkGateway.listener(crowded) }.value
+        check(refused && answers == getpid(), "A gateway whose queue is full for a moment is not taken for none: \(refused), \(answers ?? -1)")
+        for one in queued { close(one) }
+        close(waiting)
+        check(NetworkGateway.listener(crowded) == nil, "and a socket that its program left is")
+
+        guard await until(.seconds(15), { if case .fenced = state() { true } else { false } }), case .fenced(let left) = state() else { return check(false, "The gateway runs: \(state())") }
         let went = await NetworkGateway.retire(left)
         check(went && state() == .none, "One that a chat left behind is ended for a chat that is to have the internet")
         try? fm.removeItem(atPath: socket[0])
@@ -658,9 +834,10 @@ extension Tests {
         setup.shell = ChatShell(path: "/bin/sh", flags: [])
         setup.release = "1.0.0"
         setup.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
-        let gateway = Mutex(State.none), retired = Mutex(0), goes = Mutex(true)
+        let gateway = Mutex(State.none), retired = Mutex(0), goes = Mutex(true), stops = Mutex(0)
         var services = inert
         services.gateway = { _ in gateway.withLock { $0 } }
+        services.stopGateway = { _, _ in stops.withLock { $0 += 1 }; gateway.withLock { $0 = .none }; return true }
         services.retireGateway = { _ in retired.withLock { $0 += 1 }; return goes.withLock { $0 } }
         let result = try Catalog.parse(list, tool: "hermes", settings: LocalSettings(), defaultID: large)
         let state = PickerState(store: Store(root.appendingPathComponent("gateway-settings")), handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in [] },
@@ -699,6 +876,38 @@ extension Tests {
         goes.withLock { $0 = true }
         await launch()
         check(stuck == 1 && state.terminals.chats.count == 2 && retired.withLock({ $0 }) == 2, "One that such a chat left behind is ended first, and a chat with the internet starts once it has gone")
+
+        // A new chat's own gateway runs with the internet before its first message. Switched on then, the app can stop it.
+        for chat in state.terminals.chats { state.terminals.close(chat) }
+        _ = await until { !state.terminals.busy }
+        gateway.withLock { $0 = .none }
+        await launch()
+        guard let early = state.terminals.chats.first, await until(.seconds(15), { screen(early).contains("RAN:hermes:") }) else { return check(false, "A Hermes chat starts") }
+        gateway.withLock { $0 = .open }
+        state.gatewayRequest = nil
+        state.network.change(early.id, blocked: true, quiet: false)
+        _ = await until { state.gatewayRequest != nil }
+        let offer = state.gatewayRequest
+        check(offer == GatewayRequest(chat: early.id, tool: "hermes") && early.over && state.network.blocked.contains(early.id) && stops.withLock({ $0 }) == 0 && offer?.words.contains("gateway start") == false,
+              "Switched on before its first message, a Hermes chat stops, and the app offers to stop its gateway: \(state.notice)")
+        // Only a person who has set it up as a service is told how it starts again: the command sets one up where there is none.
+        let agents = root.appendingPathComponent("mac/Library/LaunchAgents")
+        try fm.createDirectory(at: agents, withIntermediateDirectories: true)
+        let before = NetworkGateway.kept("hermes", user: root.path + "/mac")
+        try "".write(to: agents.appendingPathComponent("ai.hermes.gateway-default.plist"), atomically: true, encoding: .utf8)
+        check(!before && NetworkGateway.kept("hermes", user: root.path + "/mac") && !NetworkGateway.kept("openclaw", user: root.path + "/mac") && !NetworkGateway.kept("claude", user: root.path + "/mac")
+              && GatewayRequest(chat: nil, tool: "hermes", service: true).words.contains("hermes gateway start"), "A gateway that is a service is told by its file")
+        if let offer { state.stopGateway(offer) }
+        check(await until(.seconds(15), { !early.over && screen(early).contains("RAN:hermes:blocked") }) && stops.withLock({ $0 }) == 1 && state.terminals.chats.count == 1, "Stopped by the person's word, the chat starts blocked in its place: \(state.notice)")
+        // With another Hermes chat open it is that one's gateway too, and nothing is offered.
+        gateway.withLock { $0 = .fenced([]) }
+        await launch()
+        gateway.withLock { $0 = .open }
+        state.gatewayRequest = nil
+        state.network.policy.blockNewChats = true
+        await launch()
+        check(state.gatewayRequest == nil && state.notice == NetworkGateway.problem("hermes", blocked: true, .open), "Not while another of its chats is open")
+        state.network.policy.blockNewChats = false
 
         // In the Chat view the same is asked before the program starts.
         gateway.withLock { $0 = .open }

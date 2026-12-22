@@ -193,7 +193,7 @@ struct ChatTranscript: Equatable, Sendable {
             made.trimOutput()
             put(id, parent: parent, .tool(made)) { content in
                 content.changeTool { call in
-                    if let output { call.output = output; call.trimOutput() }
+                    if let output { call.take(output: output) }
                     if call.inputState == .streaming { call.settleInput() }
                     call.status = failed ? .failed : .done
                 }
@@ -268,6 +268,10 @@ struct ChatTranscript: Equatable, Sendable {
         let turn = turns.count - 1
         places[id] = Place(turn: turn, item: turns[turn].items.count)
         turns[turn].items.append(ChatItem(id: id, content: fresh, parent: parent))
+    }
+    /// What the refs in a browser call's input are called.
+    mutating func name(_ id: String, _ names: [String: String]) {
+        change(id) { $0.changeTool { $0.names.merge(names) { _, new in new } } }
     }
     private mutating func change(_ id: String, _ change: (inout ChatItem.Content) -> Void) {
         guard let place = places[id] else { return }

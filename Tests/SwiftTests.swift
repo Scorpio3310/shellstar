@@ -853,6 +853,11 @@ struct Tests {
                 try renderBenchMatrix(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            // SHELLSTAR_RENDER_ONLY=benchsee draws what one sees of a benchmark's tasks.
+            if only == "benchsee" {
+                try renderBenchSee(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "harnessupdates" {
                 try renderHarnessUpdates(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -992,6 +997,7 @@ struct Tests {
             try renderUpdates(state, suffix) { try render($0, $1, $2, appearance) }
             try renderBenchmark(state, suffix) { try render($0, $1, $2, appearance) }
             try renderBenchMatrix(state, suffix) { try render($0, $1, $2, appearance) }
+            try renderBenchSee(state, suffix) { try render($0, $1, $2, appearance) }
             try renderLooseChats(state, suffix) { try render($0, $1, $2, appearance) }
 
             try firstStart()
@@ -1103,6 +1109,10 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "loosechats" { try await looseChats(temp); return }
         // SHELLSTAR_TEST_ONLY=page runs the checks of a project's page, and of the chat written there, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "page" { try await projectPage(temp); return }
+        // SHELLSTAR_TEST_ONLY=keyboard runs the checks of who has the keyboard in the main window alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "keyboard" { try await windowKeyboard(temp); return }
+        // SHELLSTAR_TEST_ONLY=escape runs the checks of what Escape closes, and what it never does, alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "escape" { try await escapeCloses(temp); return }
         // SHELLSTAR_TEST_ONLY=tables walks every harness through every table that names harnesses, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "tables" { try harnessTables(temp); return }
         // SHELLSTAR_TEST_ONLY=fence runs Keep to This Folder's checks alone: the profile is tried on this Mac.
@@ -1441,7 +1451,11 @@ struct Tests {
             await state.settled()
             return handled
         }
-        await send("\r",36)
+        await send("\r", 36)
+        check(picker.drafts.focus == project.path && !picker.pendingLaunch && picker.screen == .projects && commands.isEmpty,
+              "Return in the list starts nothing: the project's field gets the keyboard")
+        picker.launch("new")
+        await picker.settled()
         check(picker.pendingLaunch && picker.screen == .models && commands.isEmpty && quits == 0, "First launch waits for model choice")
         await send("\r",36)
         check(commands.last == ["--native","new",project.path,large, "claude"] && quits == 1,
@@ -1589,10 +1603,13 @@ struct Tests {
         quits = 0
         let escapes = [await send("", 53), await send("", 53, repeated: true), await send("", 53, repeated: true)]
         check(escapes == [true, true, true] && picker.search.isEmpty && quits == 0, "A held Escape clears the search and goes no further")
-        await send("", 53)
-        check(quits == 1, "Escape with nothing left to close quits")
+        check(await send("", 53) && quits == 0 && picker.screen == .projects && picker.path == project.path, "Escape with nothing left to close leaves the window as it is")
+        picker.drafts.focus = nil
         await send("\r", 36, voiceOver: true)
-        check(commands.last == ["--native","new",project.path,large, "claude"] && commands.count == 5, "Return still starts a chat with VoiceOver on")
+        check(picker.drafts.focus == project.path && commands.count == 4, "Return is the list's with VoiceOver on too")
+        picker.launch("new")
+        await picker.settled()
+        check(commands.last == ["--native","new",project.path,large, "claude"] && commands.count == 5, "and New Chat starts one")
         picker.launch("new")
         picker.launch("new")
         await picker.settled()
@@ -1645,7 +1662,7 @@ struct Tests {
               "One item dropped on the icon goes on to launch")
         picker.show(.projects)
 
-        // A digit selects. Return starts.
+        // A digit selects.
         let other = temp.appendingPathComponent("Other")
         try fm.createDirectory(at: other, withIntermediateDirectories: false)
         picker.open([project, other])
@@ -1657,7 +1674,8 @@ struct Tests {
         check(listed.filter { !$0.project.pinned }.prefix(2).map(\.project.path) == [project.path, other.path] && place > 1
               && picker.path == other.path && commands.count == 6 && picker.screen == .projects,
               "A digit selects that project of the sidebar and starts nothing")
-        await send("\r", 36)
+        picker.launch("new")
+        await picker.settled()
         await send("2")
         check(picker.screen == .models && picker.highlightedModel == medium && picker.modelID.isEmpty && commands.count == 6,
               "A digit highlights that model and picks nothing")
@@ -1690,7 +1708,8 @@ struct Tests {
         check(fading.notice == LauncherError.missing.rawValue && !fading.available(fading.path) && !fading.enabled(.showInFinder),
               "Show in Finder for a folder that has vanished says so and marks the folder")
         fading.select(Project(path: fleeting[0].path))
-        await send("\r", 36, to: fading)
+        fading.launch("new")
+        await fading.settled()
         check(started == 0 && left == 0 && fading.notice == LauncherError.missing.rawValue && !fading.available(fading.path)
               && !fading.enabled(.newChat), "A launch for a folder that has vanished starts nothing, says so and marks the folder")
         fading.notice = ""
@@ -1978,8 +1997,8 @@ struct Tests {
         try await benchmark(temp)
         try await benchMatrix(temp)
         try await benchTrust(temp)
-        try await benchFit(temp)
         try await benchSee(temp)
+        try await benchFit(temp)
         try await browser(temp)
         try await hooks(temp)
         try await chatClaude()
@@ -2008,6 +2027,8 @@ struct Tests {
         try await looseChats(temp)
         try await screenGuard()
         try await projectPage(temp)
+        try await escapeCloses(temp)
+        try await windowKeyboard(temp)
         try await turnUndo(temp)
         try await benchOwn(temp)
         try await gitCrashes(temp)
@@ -4068,10 +4089,10 @@ struct Tests {
               "A model that is saved after the chat list opened does not close it")
         window.show(.projects)
 
-        // Another model for A, then C and Return before it is saved. C has no model, so its sheet opens with a launch pending.
+        // Another model for A, then C and New Chat before it is saved. C has no model, so its sheet opens with a launch pending.
         window.pickModel(large)
         window.select(project(c))
-        press("\r", 36)
+        window.launch("new")
         await window.settled()
         check(window.screen == .models && window.pendingLaunch && window.path == c && store.assignments()[a] == large && commands.isEmpty,
               "Nor does it close the model sheet of another project, or drop the launch that sheet is for")
@@ -4080,7 +4101,7 @@ struct Tests {
         check(commands == [["--native", "new", c, large, "claude"]] && window.screen == .projects && store.assignments()[c] == large,
               "That launch then goes on with the model picked in the sheet")
         window.saved[c] = "removed-model"
-        press("\r", 36)
+        window.launch("new")
         press("", 125)
         press("\r", 36)
         press("", 53)
@@ -4234,17 +4255,14 @@ struct Tests {
         await desk.settled()
         delegate.grace = .seconds(3)
 
-        // Escape, a finished launch and a closed window end the app from its own code. They wait for the same saves.
-        func escape() {
-            _ = desk.key(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
-                                          characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)!)
-        }
+        // A finished launch and a closed window end the app from its own code. They wait for the same saves.
+        func launched() { desk.quit() }
         lock = hold()
         desk.perform(.pin)
         let ends = app.quits
-        escape()
+        launched()
         try await Task.sleep(for: .milliseconds(100))
-        check(app.quits == ends && desk.busy && !pinned(), "Escape with a save in flight does not end the app yet")
+        check(app.quits == ends && desk.busy && !pinned(), "A finished launch with a save in flight does not end the app yet")
         release(lock)
         try await wait { app.quits > ends }
         check(app.quits == ends + 1 && pinned() && app.replies.count == 2, "It ends once the change is on disk")
@@ -4257,7 +4275,7 @@ struct Tests {
         // Asked for again during that wait, as when a session ends just then: the window is back and the app stays.
         lock = hold()
         desk.perform(.pin)
-        escape()
+        launched()
         let back = fronted.count
         _ = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: false)
         release(lock)
@@ -7229,11 +7247,14 @@ extension Tests {
         for chat in [barWorking, barWaiting, barChat] { barState.terminals.close(chat) }
         check(await until { !barState.terminals.busy && barItem.tally == ChatTally() } && barTitles().first == "No Open Chats",
               "Closed chats leave the item and its menu")
-        // Escape leaves the launcher. With the item, only the window goes.
+        // Escape closes nothing here, and a launch that went to Terminal only the window, as the item stays.
         _ = barState.key(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
                                           characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)!)
         try await Task.sleep(for: .milliseconds(200))
-        check(app.quits == barQuits + 1 && !barState.attended, "Escape closes the window and leaves the app in the menu bar")
+        check(app.quits == barQuits + 1 && barState.attended, "Escape leaves the window open, with no chat in it too")
+        barState.quit()
+        try await Task.sleep(for: .milliseconds(200))
+        check(app.quits == barQuits + 1 && !barState.attended, "A finished launch closes the window and leaves the app in the menu bar")
         let barCalls = barForward.count
         barChoose("Show Shellstar")
         check(barForward.count == barCalls + 1 && barState.attended, "Show brings the window back")
@@ -8693,6 +8714,51 @@ extension Tests {
         list.selectRowIndexes([its], byExtendingSelection: false)
         check(await until(.seconds(5)) { state.path == at("alpha") } && stood && state.terminals.shownID == nil && list.selectedRow == its,
               "A click on a project's row brings its page while a worktree without a row is on show: \(state.path)")
+
+        // The row is chosen now, so that the list has nothing new to say of a click on it: the click itself brings the keyboard.
+        let clicks = SidebarKeys()
+        clicks.attach(list)
+        func press(_ row: Int, x: CGFloat, y: CGFloat) async {
+            let place = list.rect(ofRow: row), spot = list.convert(NSPoint(x: place.minX + x, y: place.minY + y), to: nil)
+            func event(_ type: NSEvent.EventType) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: spot, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: framed.windowNumber,
+                                   context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            }
+            // The list follows the mouse in a loop of its own: the button's release waits for it.
+            NSApp.postEvent(event(.leftMouseUp), atStart: false)
+            let down = event(.leftMouseDown)
+            clicks.clicked(down)
+            framed.sendEvent(down)
+            while let next = NSApp.nextEvent(matching: [.leftMouseUp, .leftMouseDragged], until: Date(timeIntervalSinceNow: 0.05), inMode: .default, dequeue: true) { framed.sendEvent(next) }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        let asked = Shared(0), listening = NotificationCenter.default.addObserver(forName: ChatAttachments.focusing, object: nil, queue: nil) { _ in asked.update { $0 += 1 } }
+        defer { NotificationCenter.default.removeObserver(listening) }
+        state.settleDraft()
+        try? await Task.sleep(for: .milliseconds(300))
+        var taken: [Bool] = []
+        for (x, y) in [(CGFloat(70), CGFloat(12)), (70, 2), (150, 12), (14, 12)] {
+            framed.makeFirstResponder(list)
+            await press(its, x: x, y: y)
+            taken.append(await until(.seconds(5)) { WritingField.holds(framed) })
+        }
+        check(taken.allSatisfy { $0 } && state.path == at("alpha") && state.terminals.shownID == nil,
+              "A click anywhere on the row of the project on show puts the cursor into its field: \(taken)")
+        // Typing in the search may choose another project, or bring a project's page in a chat's place: neither takes the cursor.
+        asked.set(0)
+        state.search = "bravo"
+        let went = await until(.seconds(5)) { state.path == at("bravo") }
+        state.settleDraft()
+        try? await Task.sleep(for: .milliseconds(400))
+        let passed = state.drafts.passing == at("bravo") && state.drafts.focus == nil && asked.get() == 0
+        state.search = ""
+        state.show(lower)
+        state.search = "charlie"
+        try? await Task.sleep(for: .milliseconds(400))
+        check(went && passed && state.terminals.shownID == nil && state.drafts.passing == at("charlie") && asked.get() == 0,
+              "A page that comes while one types in the search leaves the cursor there: \(asked.get())")
+        state.search = ""
+        state.visit(Project(path: at("alpha")), click: false)
 
         // The bell and New Chat stand over the sidebar, and while it is hidden at the start of the window's bar: one item, in view.
         func tops() -> [NSToolbarItem] { framed.toolbar?.items.filter { $0.view.map { ToolbarMarker.marks($0, .sidebar) } ?? false } ?? [] }

@@ -381,9 +381,11 @@ extension Tests {
             ("codex", [".codex/sessions/2026/a.jsonl", ".codex/state_5.sqlite", ".codex/state_5.sqlite-wal", ".codex/installation_id", ".codex/thread-writer-locks/a"], [".codex/config.toml"],
              [".codex/config.toml", ".codex/hooks.json", ".codex/state_5.sqlitex"], [".codex/auth.json", ".codex/history.jsonl"]),
             // Its search lies in its cache, and the person's own would be run outside the fence.
-            ("opencode", [".config/opencode/.gitignore", "{fence}/opencode/opencode.db", "{fence}/cache/opencode/bin/new", "{fence}/cache/opencode/new.json"],
-             [".config/opencode/opencode.json", "{fence}/cache/opencode/models.json", "{fence}/cache/opencode/bin/rg"],
-             [".config/opencode/opencode.json", ".local/share/opencode/opencode.db", ".cache/opencode/models.json", ".cache/opencode/bin/rg", "{fence}/cache/opencode/bin/rg"],
+            ("opencode", [".config/opencode/.gitignore", "{fence}/opencode/opencode.db", "{fence}/cache/opencode/bin/new", "{fence}/cache/opencode/new.json",
+                          "{fence}/cache/opencode/bin/ripgrep/new", "{fence}/cache/opencode/bin/opencode-pty/new"],
+             [".config/opencode/opencode.json", "{fence}/cache/opencode/models.json", "{fence}/cache/opencode/bin/rg", "{fence}/cache/opencode/bin/ripgrep/1/rg", "{fence}/cache/opencode/bin/opencode-pty/1/pty"],
+             [".config/opencode/opencode.json", ".local/share/opencode/opencode.db", ".cache/opencode/models.json", ".cache/opencode/bin/rg", "{fence}/cache/opencode/bin/rg",
+              ".cache/opencode/bin/ripgrep/1/rg", "{fence}/cache/opencode/bin/ripgrep/1/rg", ".cache/opencode/bin/opencode-pty/1/pty", "{fence}/cache/opencode/bin/opencode-pty/1/pty"],
              [".local/share/opencode/auth.json", ".local/share/opencode/opencode.db"]),
             ("pi", [".pi/agent/sessions/-{slug}--/a.jsonl", ".pi/agent/settings.json.lock", "{fence}/pi/auth.json"], [".pi/agent/settings.json"],
              [".pi/agent/settings.json", ".pi/agent/extensions/x.js", "{fence}/pi/extensions.js"], [".pi/agent/auth.json", ".pi/agent/sessions/--other--/a.jsonl"]),
@@ -402,12 +404,15 @@ extension Tests {
             var world = try await fenceWorld(root.appendingPathComponent("sockets-" + harness))
             world.plan.harness = harness
             world.plan.sockets = ["/private/tmp/hooks.sock"]
-            let open = try Fence.profile(world.plan).components(separatedBy: "(remote unix-socket ").dropFirst().map { $0.prefix { $0 != ")" } }
+            // A rule that only refuses opens nothing. One line may hold two rules, so what allows anything is looked at whole.
+            let open = try Fence.profile(world.plan).split(separator: "\n").filter { !$0.hasPrefix("(deny ") || $0.contains("(allow ") }
+                .flatMap { $0.components(separatedBy: "(remote unix-socket ").dropFirst().map { $0.prefix { $0 != ")" } } }
             let known = [world.project.path, world.cache.path, "/private/tmp/hooks.sock", "/private/var/run/mDNSResponder"]
             let judged = try Fence.profile(world.plan).contains("(global-name \"\(Fence.certificates)\")")
             check(judged == (Fence.harnesses[harness]?.offline != true), "\(harness): macOS judges certificates for a kept chat unless its internet is shut, as Codex's always is")
             check(open.filter { !$0.hasPrefix(")") }.allSatisfy { rule in known.contains { rule.contains("\"" + $0 + "\"") } || rule.isEmpty },
                   "\(harness): only the project's sockets, the chat's own, the app's and the resolver's are open: \(open)")
+            check(open.contains { $0.contains(world.project.path) || $0.contains(world.cache.path) } && open.contains { $0.contains("hooks.sock") }, "\(harness): and those are seen")
         }
         for row in table {
             // The harness's folder is a link to another one in the home folder, as dotfiles often are, for two of them.
@@ -427,6 +432,11 @@ extension Tests {
             for name in row.read + row.hidden + row.keepShut where !name.hasPrefix("{fence}") && !fm.fileExists(atPath: place(name)) {
                 try fm.createDirectory(atPath: (place(name) as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
                 try Data("there\n".utf8).write(to: URL(fileURLWithPath: place(name)))
+            }
+            if row.harness == "opencode" {
+                // A chat of before has the folder of all versions as one link.
+                try fm.createDirectory(atPath: place("{fence}/cache/opencode/bin"), withIntermediateDirectories: true)
+                try fm.createSymbolicLink(atPath: place("{fence}/cache/opencode/bin/ripgrep"), withDestinationPath: place(".cache/opencode/bin/ripgrep"))
             }
             let start = try Fence.start(world.plan)
             for name in row.write { try fm.createDirectory(atPath: (place(name) as NSString).deletingLastPathComponent, withIntermediateDirectories: true) }

@@ -25,6 +25,15 @@ struct ProjectDetail: View {
     }
 }
 
+extension PickerState {
+    /// Whether the page of a project that comes into view asks for the keyboard by itself: to be there is to write on it.
+    /// Not while somebody types in the search, which goes through the projects letter by letter, nor when the arrow keys
+    /// went there. What the person asks for is `ProjectDrafts.focus`.
+    func asksForKeyboard(_ folder: String) -> Bool {
+        drafts.focus == folder || !searching && drafts.passing != folder
+    }
+}
+
 /// A project's page: the question, the field the next chat's first message is written in, one line that says how that chat
 /// would begin, and the project's chats. In the column of the Chat view, whose composer the field is. The project's name,
 /// its path and its branch are in the window's title.
@@ -93,15 +102,16 @@ struct ProjectPage: View {
             } else if let draft = state.draft, let conversation = draft.conversation {
                 if conversation.folderTrust != nil { ChatFolderTrustCard(conversation: conversation) }
                 ChatComposer(state: state, chat: draft, conversation: conversation, page: field, high: true)
-                    .onChange(of: state.drafts.focus) { _, wanted in
+                    // The person asks for it, also before the field is there: then the field hears of it once it is.
+                    .onChange(of: state.drafts.focus, initial: true) { _, wanted in
                         guard wanted == project.path else { return }
                         (state.drafts.focus, state.drafts.passing) = (nil, nil)
-                        ChatAttachments.focus(conversation)
+                        Task { ChatAttachments.focus(conversation) }
                     }
                     // The panel gives the keyboard back.
-                    .onChange(of: state.drafts.choosing) { _, open in if !open, state.screen == .projects { ChatAttachments.focus(conversation) } }
+                    .onChange(of: state.drafts.choosing) { _, open in if !open, state.screen == .projects, !state.searching { ChatAttachments.focus(conversation) } }
                     // Another project's page, in the same place.
-                    .onChange(of: project.path) { if state.drafts.passing != project.path { ChatAttachments.focus(conversation) } }
+                    .onChange(of: project.path) { if state.asksForKeyboard(project.path) { ChatAttachments.focus(conversation) } }
             }
         }
         // Over the line and the chats under it: the lists of commands and files hang down from the field.
@@ -143,7 +153,7 @@ struct ProjectPage: View {
             Spacer(minLength: 0)
             Button(loose ? "Settings…" : "Project Settings…") { setting = true }
                 .buttonStyle(.plain).fixedSize()
-                .popover(isPresented: $setting, arrowEdge: .bottom) { ProjectSettingsPanel(state: state, open: open) }
+                .panel(isPresented: $setting, arrowEdge: .bottom) { ProjectSettingsPanel(state: state, open: open) }
                 .help(loose ? "Keep to This Folder and Launch Options" : "Instructions, Keep to This Folder, Network, Check After Each Turn and Launch Options")
         }
     }

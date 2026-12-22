@@ -47,6 +47,7 @@ extension Tests {
         try await answersNames(temp)
         try await answersForm(temp)
         try await answersLong(temp)
+        try await chatBrowserStepNamed(temp)
     }
 
     /// A ref names one element for as long as its tab lives.

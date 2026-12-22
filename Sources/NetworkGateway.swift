@@ -107,7 +107,9 @@ enum NetworkGateway {
     /// that is only starting does not listen yet.
     static func hermes(home: String, environment: [String: String], table: [ProcessEntry] = ProcessTree.table(),
                        gateway: (ProcessEntry) -> Bool = { HermesBrowser.gateway($0) }) -> State {
-        let listeners = sockets(hermes: home, environment: environment).compactMap(listener), place = BenchSandbox.real(home)
+        // A blocked chat's gateway, for a home whose path is too long, listens in the temporary folder of such chats.
+        let theirs = environment["TMPDIR"].map { sockets(hermes: home, environment: ["TMPDIR": $0 + ($0.hasSuffix("/") ? "" : "/") + "shellstar-block"]) } ?? []
+        let listeners = Set(sockets(hermes: home, environment: environment) + theirs).compactMap(listener), place = BenchSandbox.real(home)
         let running = table.filter { entry in
             guard gateway(entry) else { return false }
             guard let named = ProcessTree.environment(of: entry.pid).first(where: { $0.hasPrefix("HERMES_HOME=") })?.dropFirst(12), !named.isEmpty else { return true }

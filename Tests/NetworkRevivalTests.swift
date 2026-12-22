@@ -10,6 +10,7 @@ extension Tests {
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         networkOwnSwitches(root)
         try await networkWaits(root)
+        try await networkSites(root)
         try await networkBeginsAgain(root)
         try await networkGateways(root)
         try await networkGatewayChats(root)
@@ -328,12 +329,12 @@ extension Tests {
         check(!spared && outside.isRunning, "and is never ended by the app")
 
         // Oh My Pi's background program: one of its own for the chats with Block Internet, in the sandbox.
-        let made = try NetworkBlock.environment(tool: "omp", switches: NetSwitches(blocked: true), sockets: [], home: home.path)
+        let made = try NetworkBlock.environment(tool: "omp", switches: NetSwitches(blocked: true), sockets: [], home: home.path, temporary: home.path)
         let realm = home.path + "/Library/Caches/Shellstar/Block", place = realm + "/omp/d.sock", theirs = home.path + "/theirs.sock"
         var there: ObjCBool = false
-        let none = try NetworkBlock.environment(tool: "pi", switches: NetSwitches(blocked: true), sockets: [], home: home.path)
-        check(made[NetworkBlock.setsVariable] == "XDG_STATE_HOME=" + realm && fm.fileExists(atPath: realm + "/omp", isDirectory: &there) && there.boolValue
-              && ChatEnvironment.foreign.contains(NetworkBlock.setsVariable) && none[NetworkBlock.setsVariable] == nil,
+        let none = try NetworkBlock.environment(tool: "pi", switches: NetSwitches(blocked: true), sockets: [], home: home.path, temporary: home.path)
+        check(made[NetworkBlock.setsVariable]?.hasSuffix("\nXDG_STATE_HOME=" + realm) == true && fm.fileExists(atPath: realm + "/omp", isDirectory: &there) && there.boolValue
+              && ChatEnvironment.foreign.contains(NetworkBlock.setsVariable) && none[NetworkBlock.setsVariable]?.contains("XDG") == false,
               "A blocked Oh My Pi chat is led to a folder for its background program that only blocked chats use")
         let foreign = try listen(["-lkU", theirs], under: nil), mineToo = try listen(["-lkU", place], under: made[NetworkBlock.profileVariable])
         defer { for one in [foreign, mineToo] where one.isRunning { one.terminate() } }
@@ -343,6 +344,26 @@ extension Tests {
                                            environment: ["PATH": "/usr/bin:/bin"], patience: .seconds(30))
         check(mineToo.isRunning && foreign.isRunning && reach?.output == "own\n",
               "There it may listen and be reached, and a program that listens anywhere else, as one started outside does, can't be: \(reach?.output ?? "none")")
+
+        // Sockets of the chat's own programs, and of a database on this Mac. Every other program's stays shut.
+        let site = home.appendingPathComponent("site")
+        try fm.createDirectory(at: site, withIntermediateDirectories: true)
+        let local = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(blocked: true), sockets: [], folder: site.path, home: home.path, temporary: home.path + "/")
+        let talk = """
+            t() { rm -f "$2"; /usr/bin/nc -lU "$2" > /dev/null 2>&1 & sleep 0.4; echo hi | /usr/bin/nc -w 1 -U "$2" > /dev/null 2>&1 && echo "$1=1" || echo "$1=0"; rm -f "$2"; }
+            t project "$1/a.sock"; t temporary "${TMPDIR}tsx-501.pipe"; t elsewhere "$2/b.sock"
+            """
+        let sets = (local[NetworkBlock.setsVariable] ?? "").split(separator: "\n").map(String.init)
+        let used = await BenchProcess.run([NetworkBlock.sandbox, "-p", local[NetworkBlock.profileVariable] ?? "", "/usr/bin/env"] + sets
+                                              + ["/bin/sh", "-c", talk, "sh", site.path, home.path],
+                                          environment: ["PATH": "/usr/bin:/bin"], patience: .seconds(30))
+        check(sets == ["TMPDIR=" + BenchSandbox.real(home.path) + "/shellstar-block/"] && used?.output == "project=1\ntemporary=1\nelsewhere=0\n",
+              "A blocked chat's own programs talk over sockets in the project and in a temporary folder of such chats, and nowhere else: \(sets) \(used?.output ?? "none")")
+        let wide = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(blocked: true), sockets: [], folder: home.path, home: home.path, temporary: home.path)
+        check(wide[NetworkBlock.profileVariable]?.contains("(subpath \"" + BenchSandbox.real(home.path) + "\")") == false,
+              "A project that is the home folder opens none of the sockets that other programs have there")
+        let shut = local[NetworkBlock.profileVariable] ?? ""
+        check(shut.contains("PGSQL") && shut.contains("mysql.sock") && !shut.contains("docker"), "A database's socket in /tmp is within reach, and Docker's is not")
 
         // OpenClaw's listens at a port.
         let settings = home.appendingPathComponent(".openclaw/openclaw.json")

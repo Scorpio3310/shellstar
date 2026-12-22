@@ -13,6 +13,8 @@ enum NetworkWiring {
         var blocked: @Sendable (UUID) -> Bool = { _ in false }
         /// Whether the person lets it through to a site all the same, asked at each request.
         var allowed: @Sendable (UUID, NetAllowance) -> Bool = { _, _ in false }
+        /// The chat's blocked sites, and its local network, asked at each request.
+        var rules: @Sendable (UUID) -> NetRules = { _ in NetRules() }
         /// The person's own proxy, as it is when a chat starts.
         var upstream: @Sendable () -> NetUpstream? = { NetUpstream.current() }
         var began: @Sendable (ChatNetwork) -> Void = { _ in }
@@ -28,13 +30,13 @@ enum NetworkWiring {
 
     /// A chat's proxy and the variables that send the chat's programs to it. Nil without a setup, or when no
     /// proxy could be started.
-    static func make(_ setup: Setup?, tool: String, folder: String, model: String, engine: (any Engine)?) -> ChatNetwork? {
+    static func make(_ setup: Setup?, tool: String, folder: String, model: String, engine: (any Engine)?, sealed: Bool = false) -> ChatNetwork? {
         guard let setup else { return nil }
         let place = engine.flatMap(NetEngine.of)
         do {
             return try ChatNetwork(ChatNetwork.Setup(tool: tool, folder: folder, model: model, engine: place, upstream: setup.upstream(),
-                                                     report: setup.report, blocked: setup.blocked, allowed: setup.allowed, began: setup.began, ended: setup.ended,
-                                                     apart: setup.apart))
+                                                     report: setup.report, blocked: setup.blocked, sealed: sealed, allowed: setup.allowed, rules: setup.rules,
+                                                     began: setup.began, ended: setup.ended, apart: setup.apart))
         } catch {
             setup.trouble("\(appName) could not start a chat's proxy, so that chat's connections are not watched.")
             return nil
@@ -59,6 +61,7 @@ enum NetworkWiring {
         struct State {
             var blocked: Set<UUID> = []
             var allowed: [UUID: Set<NetAllowance>] = [:]
+            var rules: [UUID: NetRules] = [:]
             var history: NetworkHistory?
             /// The chats whose proxy runs, by their network.
             var live: [ObjectIdentifier: ChatNetwork] = [:]
@@ -119,6 +122,14 @@ enum NetworkWiring {
             for network in live { network.cut() }
         }
         hub.allowances?(hub.allowed)
+        hub.gates = { [shared] rules in
+            let live = shared.state.withLock { state -> [ChatNetwork] in
+                state.rules = rules
+                return Array(state.live.values)
+            }
+            for network in live { network.cut() }
+        }
+        hub.gates?(hub.rules)
         sync()
         observe()
     }
@@ -144,6 +155,7 @@ enum NetworkWiring {
             report: { shared.send($0) },
             blocked: { chat in shared.state.withLock { $0.blocked.contains(chat) } },
             allowed: { chat, asked in shared.state.withLock { $0.allowed[chat]?.contains(asked) == true } },
+            rules: { chat in shared.state.withLock { $0.rules[chat] ?? NetRules() } },
             began: { network in
                 guard let chat = network.chat else { return }
                 let history = shared.state.withLock { state -> NetworkHistory? in

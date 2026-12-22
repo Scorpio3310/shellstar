@@ -578,6 +578,7 @@ extension Tests {
         "ChatConversation.swift": "what an answer that is remembered lets through, for the three whose answers the app words itself",
         "ChatPanels.swift": "renaming, where the harness keeps the name with the conversation",
         "ChatProblems.swift": "the command that signs in, where the harness has one",
+        "NetworkGateway.swift": "the harnesses whose tools run in a gateway or a background program of their own, which Block Internet has to hold too",
         "ChatSessionController.swift": "Codex's own commands and first mode, and Pi's modes, which are walked as Modes",
         "NetworkGateway.swift": "the three that leave a program of their own running for all their chats: two gateways, and Oh My Pi's",
     ]

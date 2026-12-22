@@ -171,7 +171,7 @@ A chat can have a browser beside it (⌥⌘B). The agent opens your dev server t
 
 ### Network
 
-The Network page says whether anything leaves your Mac, which sites a chat has reached and why, and how much went each way. **Block Internet** runs the harness and the programs it starts in a sandbox that reaches this Mac and the local model alone. It doesn't cover a proxy or tunnel that already runs on this Mac; [the guide](docs/guide.md#network) says what else is outside it. **Skip Statistics and Updates** asks the harness, through its own switches, not to send usage statistics or look for updates.
+The Network page says whether anything leaves your Mac, which sites a chat has reached and why, and how much went each way. **Block Internet** runs the harness and the programs it starts in a sandbox that reaches this Mac and the local model alone. It doesn't cover a proxy or tunnel that already runs on this Mac; [the guide](docs/guide.md#network) says what else is outside it. With **Your Sites** you block single sites instead, for one chat or for a project's new chats. **Skip Statistics and Updates** asks the harness, through its own switches, not to send usage statistics or look for updates.
 
 **Keep to This Folder** holds a project's chats in a sandbox of their own: they change files only in the project, and read neither your keys nor your other projects. Then they can also work without asking. [What it holds, and what it doesn't](docs/guide.md#keep-to-this-folder), is in the guide.
 

@@ -177,7 +177,7 @@ struct ChatLaunch: Equatable, Sendable {
         var said = words, kept = false
         if case .kept(var ask) = fence {
             ask.sockets = [hooking?.socket, browsing?.socket].compactMap { $0 }
-            ask.offline = switches.blocked
+            ask.offline = switches.enclosed
             values[Fence.Ask.variable] = ask.words
             said = FenceWiring.words(tool, words, folder: path, hooked: hooking != nil)
             kept = true
@@ -186,7 +186,8 @@ struct ChatLaunch: Equatable, Sendable {
         if !said.isEmpty { values[moveWordsVariable] = said.joined(separator: "\n") }
         // The app's sockets stay within reach of a chat with Block Internet.
         let fenced = try NetworkBlock.environment(tool: tool, switches: switches, sockets: [hooking?.socket, browsing?.socket].compactMap { $0 },
-                                                  home: values["HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? homeURL.path)
+                                                  folder: path, home: values["HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? homeURL.path,
+                                                  temporary: values["TMPDIR"])
         var pass: HermesBrowser.Pass?
         if let browser = browsing {
             // A Hermes chat's own pass, new for each run of a chat.
@@ -208,7 +209,8 @@ struct ChatLaunch: Equatable, Sendable {
         values.merge(setup.instructions(tool, path, values)) { $1 }
         values.merge(fenced) { $1 }
         // Last: the chat's proxy. The launcher script puts its variables back just before the harness starts.
-        let network = NetworkWiring.make(setup.network(), tool: tool, folder: path, model: model, engine: engine)
+        let network = NetworkWiring.make(setup.network(), tool: tool, folder: path, model: model, engine: engine,
+                                         sealed: kept && Fence.harnesses[tool]?.offline == true)
         if let network { values.merge(network.environment()) { $1 } }
         let home = values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/"
         return ChatLaunch(executable: setup.shell.path, arguments: setup.shell.arguments(command),

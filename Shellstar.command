@@ -705,11 +705,16 @@ hook_words() {  # → HOOK_WORDS
 # and reaches only this Mac. The terminal, this script and the person's shell stay outside it. Like the words, it is the
 # app's word to this script, which the tool has no use for.
 net_fence() {  # → NET_FENCE NET_UNFENCED NET_BLOCKED
+  local line
   NET_FENCE=(); NET_UNFENCED=0; NET_BLOCKED=0
   if ((EMBEDDED)) && [ -n "${SHELLSTAR_BLOCK_PROFILE:-}" ]; then
     if [ -x /usr/bin/sandbox-exec ]; then NET_FENCE=(/usr/bin/sandbox-exec -p "$SHELLSTAR_BLOCK_PROFILE"); NET_BLOCKED=1; else NET_UNFENCED=1; fi
-    # A variable that leads the harness to a background program inside the sandbox, whatever the shell files say.
-    if ((NET_BLOCKED)) && [[ ${SHELLSTAR_BLOCK_SETS:-} == XDG_STATE_HOME=/* ]]; then NET_FENCE+=(/usr/bin/env "$SHELLSTAR_BLOCK_SETS"); fi
+    # Variables that lead the harness to its temporary folder and to a background program of its own inside the sandbox,
+    # whatever the shell files say.
+    if ((NET_BLOCKED)) && [ -n "${SHELLSTAR_BLOCK_SETS:-}" ]; then
+      NET_FENCE+=(/usr/bin/env)
+      while IFS= read -r line; do case $line in TMPDIR=/*|XDG_STATE_HOME=/*) NET_FENCE+=("$line") ;; esac; done <<< "$SHELLSTAR_BLOCK_SETS"
+    fi
   fi
   # SHELLSTAR_FENCED tells the app's helper of the sandbox (embedded_tool). What a shell file says of it counts for nothing.
   unset SHELLSTAR_BLOCK_PROFILE SHELLSTAR_BLOCK_SETS SHELLSTAR_FENCED
@@ -1788,6 +1793,10 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
   # starts only if that is all right. The app hands over none that is to be blocked.
   if ((ASKS_BLOCK && !EMBEDDED)); then
     printf '\n  %sBlock Internet in New Chats is on, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
+    ask_yn "Start this chat here, with the whole internet?" n || return 1
+  # A project may have it so for its own new chats, or have sites blocked for them.
+  elif ((!EMBEDDED)) && [ "$mode" = new ] && [ "$("$HELPER" --offline "$dir" 2>/dev/null)" = offline ]; then
+    printf '\n  %sThis project keeps its new chats off the internet or off some sites, and that holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
     ask_yn "Start this chat here, with the whole internet?" n || return 1
   # So does an earlier chat that ran with it, whatever Settings says of new ones.
   elif ((!EMBEDDED)) && [ "$mode" != new ] && [ "$("$HELPER" --offline "$TOOL" "$session" "$dir" 2>/dev/null)" = offline ]; then

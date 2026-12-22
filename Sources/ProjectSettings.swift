@@ -1,12 +1,12 @@
 import SwiftUI
 
-// What a project gives each of its chats, and one sets once: Instructions, Keep to This Folder, Check After Each Turn and
-// Launch Options. They stand in a popover of the project's page, one line each with what is set, and a click on a line
+// What a project gives each of its chats, and one sets once: Instructions, Keep to This Folder, Network, Check After Each
+// Turn and Launch Options. They stand in a popover of the project's page, one line each with what is set, and a click on a line
 // opens its sheet over the window.
 
 /// A line of the popover.
 struct ProjectSetting: Equatable, Identifiable {
-    enum Kind: String, Equatable { case instructions, fence, check, options }
+    enum Kind: String, Equatable { case instructions, fence, network, check, options }
     var kind: Kind
     var title: String
     var symbol: String
@@ -27,7 +27,9 @@ struct ProjectSetting: Equatable, Identifiable {
         let loose = LooseChats.is(state.path)
         let fence = fence(name: state.harness.name, availability: Fence.availability(state.tool), setting: state.fence(for: state.path),
                           terminal: state.chatPlace == .terminal)
-        return [loose ? nil : instructions(state), fence, loose ? nil : check(state.check(for: state.path)), options(state)].compactMap { $0 }
+        let known = state.networks.of(state.path)
+        let network = network(known.network, doubted: known.doubted, blocked: known.network.blocked ?? state.network.newChat.blocked, terminal: state.chatPlace == .terminal)
+        return [loose ? nil : instructions(state), fence, loose ? nil : network, loose ? nil : check(state.check(for: state.path)), options(state)].compactMap { $0 }
     }
 
     @MainActor private static func instructions(_ state: PickerState) -> ProjectSetting {
@@ -48,6 +50,16 @@ struct ProjectSetting: Equatable, Identifiable {
         case .firstStart(let what): if setting.on { (row.note, row.warns) = (what, true) }
         case .available: if setting.on, terminal { (row.note, row.warns) = ("Chats that open in Terminal can’t be kept to a folder", true) }
         }
+        return row
+    }
+    /// `blocked`: new chats start with Block Internet, by the project's word or by Settings'.
+    @MainActor static func network(_ network: ProjectNetwork, doubted: Bool = false, blocked: Bool, terminal: Bool = false) -> ProjectSetting {
+        let off = network.off.count
+        var row = ProjectSetting(kind: .network, title: "Network", symbol: "arrow.up.arrow.down.circle",
+                                 value: blocked ? "Blocked" : off == 0 ? "Open" : off == 1 ? "1 site blocked" : "\(off) sites blocked",
+                                 help: blocked ? "New chats reach only this Mac and the model on it" : "What new chats can reach")
+        if doubted { (row.note, row.warns) = (NetworkWords.doubt.title, true) }
+        else if terminal, blocked || off > 0 { (row.note, row.warns) = ("Chats that open in Terminal can’t be kept off the internet or a site", true) }
         return row
     }
     /// Off is a check that was removed.

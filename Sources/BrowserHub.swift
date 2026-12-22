@@ -107,6 +107,14 @@ struct BrowserDoing: Sendable, Equatable {
             for chat in oldValue.subtracting(offline) { release(chat) }
         }
     }
+    /// The sites blocked for each chat while the rest is open. Set by the window, as `offline` is.
+    var shut: [UUID: Set<String>] = [:] {
+        didSet {
+            for chat in Set(shut.keys).union(oldValue.keys) where shut[chat] != oldValue[chat] { shutChanged(chat, oldValue[chat] ?? []) }
+        }
+    }
+    /// What holds the pages of those chats.
+    @ObservationIgnored var fences: [UUID: BrowserWall] = [:]
     /// The rules that hold those pages, the same for every chat.
     @ObservationIgnored lazy var wall = BrowserWall(folder: filesFolder?.appendingPathComponent("rules", isDirectory: true)
         ?? fm.temporaryDirectory.appendingPathComponent("shellstar-rules-\(getpid())", isDirectory: true))
@@ -491,7 +499,7 @@ struct BrowserDoing: Sendable, Equatable {
     /// A line in the pane about a page that did not open.
     func unopened(_ record: Record, _ url: URL, _ why: String) {
         guard isOpen(record) else { return }
-        tabProblems[record.chat] = barred(record.chat, url) ? BrowserWall.refused(url)
+        tabProblems[record.chat] = barred(record.chat, url) ? barredWords(record.chat, url)
             : "\(Self.display(url)) did not open. " + (why.hasSuffix(".") ? why : why + ".")
     }
     /// Reload in a tab's menu: the person's own step, in that tab.
@@ -613,7 +621,7 @@ struct BrowserDoing: Sendable, Equatable {
         let project = record.tab.project
         // Block Internet comes before the person's own choice as well: it was theirs too.
         if barred(record.chat, url) {
-            refuse(record, url, .internet)
+            refuse(record, url, barring(record.chat))
             return false
         }
         // The person drives: what they open is their choice.
@@ -677,7 +685,7 @@ struct BrowserDoing: Sendable, Equatable {
     /// so that the person's time to answer does not count against the page's time to load.
     private func clear(_ url: URL, _ record: Record, _ say: Speech) async throws {
         let site = Self.site(url)
-        if barred(record.chat, url) { throw Stop(.blocked, refuse(record, url, .internet).words(say, own: true), logged: true) }
+        if barred(record.chat, url) { throw Stop(.blocked, refuse(record, url, barring(record.chat)).words(say, own: true), logged: true) }
         if Self.web(url), record.visit == site { return }
         switch verdict(url, record.tab.project, in: record.chat) {
         case .allow: return
@@ -703,7 +711,7 @@ struct BrowserDoing: Sendable, Equatable {
         var list = refusals[chat] ?? []
         list.append(refusal)
         refusals[chat] = Array(list.suffix(10))
-        if reason == .internet { tabProblems[chat] = BrowserWall.refused(url) }
+        if reason == .internet || reason == .site { tabProblems[chat] = barredWords(chat, url) }
         if ![.closed, .off].contains(reason) { step(chat, .open, "Blocked \(Self.clip(refusal.site, 60))", ok: false, tab: record.name) }
         return refusal
     }
@@ -1032,6 +1040,7 @@ struct BrowserDoing: Sendable, Equatable {
         for approval in questions[chat.id] ?? [] {
             lines.append("Waiting for the person to allow \(approval.site)" + (several ? " in \(approval.tab)." : "."))
         }
+        if !offline.contains(chat.id), let sites = shut[chat.id], !sites.isEmpty { lines.append(BrowserWall.agent(sites)) }
         if offline.contains(chat.id) {
             lines.append(BrowserWall.agent)
         } else if anySite.contains(chat.id) {
@@ -2590,7 +2599,7 @@ extension BrowserHub {
     }
     /// A navigation that was not let through.
     struct Refusal {
-        enum Reason: Sendable { case policy, person, unanswered, superseded, off, closed, internet }
+        enum Reason: Sendable { case policy, person, unanswered, superseded, off, closed, internet, site }
         let serial: Int
         let url: URL
         /// The site, or for a file its path.
@@ -2627,6 +2636,9 @@ extension BrowserHub {
             case .internet:
                 return own ? "Block Internet is on for this chat, so its browser opens only this Mac (localhost, 127.0.0.1). \(site) was not opened, and the person was not asked. Go on without it, or say in the chat that you need it."
                            : "The page tried to open \(site). Block Internet is on for this chat, so its browser opens only this Mac. It stayed where it was."
+            case .site:
+                return own ? "\(site) did not open: it is blocked for this chat, or goes by a number while other sites are. The person was not asked. Go on without it, or say in the chat that you need it."
+                           : "The page tried to open \(site), which is blocked for this chat, or goes by a number while other sites are. It stayed where it was."
             case .off: return "The browser was switched off in Shellstar's Settings before \(site) could open. Go on without the browser."
             case .closed: return "The chat's browser closed before \(site) could open."
             }

@@ -155,7 +155,12 @@ struct Launcher {
                 dispatchMain()
             // The same for a new chat in a folder, whose project may have it so or have sites blocked.
             case "--offline" where args.count == 2:
-                if NetworkBook.closes(args[1], store: store) { print("offline") }
+                if NetworkBook.closes(args[1], store: store) { print("offline"); break }
+                Task.detached {
+                    if await NetworkBook.holdsNew(in: args[1]) == true { print("offline") }
+                    exit(0)
+                }
+                dispatchMain()
             // What the launcher script starts a harness under that is to be kept to its project, in words that each end in
             // a NUL byte. See `Fence.answer` and the script's `fence`. The other: whether a folder's chats are to be kept.
             case "--fence" where args.count == 2:

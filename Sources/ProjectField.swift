@@ -99,7 +99,7 @@ struct ProjectRunsButton: View {
                 .background(open ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous))
         }
         .buttonStyle(ProjectChoiceStyle())
-        .popover(isPresented: $open, arrowEdge: .bottom) { ProjectRunsPanel(state: state) { open = false } }
+        .panel(isPresented: $open, arrowEdge: .bottom) { ProjectRunsPanel(state: state) { open = false } }
         .help("Harness, model and engine of this project’s new chats\n" + [state.harness.name, state.modelID, state.engine.name].filter { !$0.isEmpty }.joined(separator: " · "))
         .accessibilityLabel("Harness, model and engine")
         .accessibilityValue([state.harness.name, state.modelID, state.engine.name].filter { !$0.isEmpty }.joined(separator: ", "))
@@ -129,15 +129,8 @@ struct ProjectBranchMenu: View {
 
     var body: some View {
         Menu {
-            Toggle(isOn: .constant(true)) {
-                Text("Here, on \(branch)")
-                Text(Self.changes(state.repository))
-            }
-            Button { state.perform(.worktreeChat) } label: {
-                Text("In a New Worktree…")
-                Text("On a branch of its own, beside the others")
-            }
-            .disabled(!state.enabled(.worktreeChat))
+            MenuSwitch(title: "Here, on \(branch)", note: Self.changes(state.repository), on: .constant(true))
+            MenuButton(title: "In a New Worktree…", note: "On a branch of its own, beside the others", off: !state.enabled(.worktreeChat)) { state.perform(.worktreeChat) }
         } label: {
             ChatMenuLabel(title: branch, symbol: "arrow.triangle.branch")
         }

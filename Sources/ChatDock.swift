@@ -6,6 +6,8 @@ enum ChatDockNotice: Equatable, Sendable, CaseIterable {
     // In the order they come. The first two always show: with a folder that waits for the person's trust nothing starts,
     // and the edit of an earlier message is what the composer itself holds, begun by the person.
     case folder, edit
+    /// Programs from before that Keep to This Folder does not hold: ahead of all that only helps, as it says what is not so.
+    case unkept
     /// A chat that goes in circles; failures of the project's check that go back by themselves, with their Stop, and how that
     /// ended; hooks that wait for trust and don't run until then; a context that is nearly full; a line to know of; and that
     /// turns can't be undone in this folder.
@@ -25,7 +27,7 @@ enum ChatDockNotice: Equatable, Sendable, CaseIterable {
     func shows(at moment: Moment) -> Bool {
         switch self {
         case .folder, .edit: true
-        case .hooks, .stuck, .check, .note, .undo: moment == .resting || moment == .running
+        case .unkept, .hooks, .stuck, .check, .note, .undo: moment == .resting || moment == .running
         case .context: moment == .resting
         }
     }
@@ -108,6 +110,7 @@ struct ChatDock: View {
             switch notice {
             case .folder: conversation.folderTrust != nil
             case .edit: conversation.editing != nil
+            case .unkept: !state.unkeptNotice(chat).isEmpty
             case .hooks: conversation.hookTrust != nil
             case .stuck: chat.stuck != nil
             case .check: conversation.checker?.banner != nil
@@ -122,6 +125,7 @@ struct ChatDock: View {
         switch notice {
         case .folder: ChatFolderTrustCard(conversation: conversation)
         case .edit: if let edit = conversation.editing { ChatEditBanner(chat: chat, conversation: conversation, edit: edit) }
+        case .unkept: UnkeptNotice(state: state, chat: chat, strays: state.unkeptNotice(chat))
         case .hooks: ChatHookTrustCard(conversation: conversation)
         case .stuck: if let stuck = chat.stuck { StuckStrip(state: state, chat: chat, finding: stuck) }
         case .check:

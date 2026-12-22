@@ -71,13 +71,13 @@ enum ChatMCPTool {
         // One that waits, was refused or failed did not do what it names.
         let stage: Stage = call.denied || call.status == .pending || call.status == .failed || call.status == .cancelled ? .asked
             : call.status == .running ? .running : .done
-        return words(call.name, input: call.arguments, output: call.output, stage: stage)
+        return words(call.name, input: call.arguments, output: call.output, stage: stage, names: call.names)
     }
 
     enum Stage { case asked, running, done }
 
-    static func words(_ name: String, input: [String: Any]?, output: String = "", stage: Stage = .done) -> Words? {
-        if let (command, input) = browser(name, input: input) { return step(command, input, output, stage) }
+    static func words(_ name: String, input: [String: Any]?, output: String = "", stage: Stage = .done, names: [String: String] = [:]) -> Words? {
+        if let (command, input) = browser(name, input: input) { return step(command, input, output, stage, names) }
         guard let (server, tool) = parts(name) else { return nil }
         return Words(verb: line(tool), title: [line(server), input.flatMap(telling)].compactMap { $0 }.joined(separator: " · "))
     }
@@ -89,18 +89,39 @@ enum ChatMCPTool {
         return step(name, input: input) ?? "\(line(tool)) (\(line(server)))"
     }
     /// The same for a step of the app's own browser alone, however the harness takes it.
-    static func step(_ name: String, input: [String: Any]?) -> String? {
+    /// `names`: what its refs are called, in quotes here, as a card's words are the app's and a name is the page's.
+    static func step(_ name: String, input: [String: Any]?, names: [String: String] = [:]) -> String? {
         guard let (command, input) = browser(name, input: input) else { return nil }
-        let words = step(command, input, "", .asked)
+        let words = step(command, input, "", .asked, names.mapValues { "“" + $0.replacing(/[“”"]/, with: "'") + "”" })
         return (words.verb + " " + words.title).trimmingCharacters(in: .whitespaces) + " in the browser"
+    }
+
+    /// The refs and tabs that a call names, whose names the browser knows. Empty for any other call.
+    static func refs(_ call: ChatToolCall) -> [String] {
+        guard let (command, input) = browser(call.name, input: call.arguments) else { return [] }
+        if command == .tabs { return (input["tab"] as? String).map { [$0] } ?? [] }
+        return ([input["ref"] as? String].compactMap { $0 } + ((input["fields"] as? [String: Any])?.keys.sorted() ?? [])).filter(BrowserHub.isRef).map(key)
+    }
+    /// A ref as the names are kept by: `@e12` and `[e12]` are `e12`.
+    static func key(_ ref: String) -> String {
+        let part = BrowserHub.split(ref)
+        return part.tab.map { $0 + ":" + part.ref } ?? part.ref
+    }
+    /// An element's name as a step says it, with what stands beside it where others have the name too.
+    static func name(_ name: String, beside: String?) -> String? {
+        let name = line(name, 60), beside = beside.map { line($0, 60) } ?? ""
+        return name.isEmpty ? nil : beside.isEmpty ? name : name + ", beside " + beside
     }
 
     // MARK: The browser's steps
 
-    private static func step(_ command: BrowserCommand, _ input: [String: Any], _ output: String, _ stage: Stage) -> Words {
+    private static func step(_ command: BrowserCommand, _ input: [String: Any], _ output: String, _ stage: Stage, _ names: [String: String]) -> Words {
         func text(_ key: String) -> String? { (input[key] as? String).flatMap { $0.isEmpty ? nil : line($0, 80) } }
-        /// The element a call is about: by its name once the reply says it, else by its ref.
-        func element() -> String? { text("ref").map { $0.hasPrefix("@") ? String($0.dropFirst()) : $0 } }
+        /// The element a call is about, by its name: the one the agent gave, the one the browser knows its ref by, or the
+        /// reply's. `other` where nobody knows it: a ref is for the model alone.
+        func element(_ other: String = "an element") -> String? {
+            text("ref").map { BrowserHub.isRef($0) ? names[key($0)] ?? told(output, key($0)) ?? other : $0 }
+        }
         func said(_ base: String, _ running: String, _ done: String, _ title: String? = nil) -> Words {
             Words(verb: stage == .asked ? base : stage == .running ? running : done, title: title ?? "")
         }
@@ -112,59 +133,75 @@ enum ChatMCPTool {
         case .reload: return said("Reload", "Reloading", "Reloaded", "the page")
         case .click:
             let point = (input["x"] as? NSNumber).flatMap { x in (input["y"] as? NSNumber).map { "at \(x.intValue), \($0.intValue)" } }
-            return said("Click", "Clicking", "Clicked", clicked(output) ?? element() ?? point)
+            return said("Click", "Clicking", "Clicked", (stage == .done ? clicked(output) : nil) ?? element() ?? point)
         case .fill:
             // A form: the fields by name. What goes into them may be a password.
             if let fields = input["fields"] as? [String: Any], !fields.isEmpty {
-                return said("Fill", "Filling", "Filled", line(fields.keys.sorted().joined(separator: ", "), 80))
+                let known = fields.keys.sorted().compactMap { BrowserHub.isRef($0) ? names[key($0)] : $0 }, more = fields.count - known.count
+                let rest = more == 0 ? [] : [known.isEmpty ? (more == 1 ? "a field" : "\(more) fields") : "\(more) more"]
+                return said("Fill", "Filling", "Filled", line((known + rest).joined(separator: ", "), 80))
             }
             let clears = (input["text"] as? String)?.isEmpty == true
-            return clears ? said("Clear", "Clearing", "Cleared", element()) : said("Fill", "Filling", "Filled", element())
+            return clears ? said("Clear", "Clearing", "Cleared", element("a field")) : said("Fill", "Filling", "Filled", element("a field"))
         // What was typed may be a password's: its length says enough, as in the browser pane.
         case .type:
             let count = (input["text"] as? String)?.count ?? 0
             let what = count == 0 ? "text" : count == 1 ? "1 character" : "\(count) characters"
-            return said("Type", "Typing", "Typed", what + (element().map { " into \($0)" } ?? ""))
+            return said("Type", "Typing", "Typed", what + (element("a field").map { " into \($0)" } ?? ""))
         case .press: return said("Press", "Pressing", "Pressed", text("key"))
         case .select:
             let choice = text("value")
-            return said("Choose", "Choosing", "Chose", choice.map { $0 + (element().map { " in \($0)" } ?? "") } ?? element())
+            return said("Choose", "Choosing", "Chose", choice.map { $0 + (element("a list").map { " in \($0)" } ?? "") } ?? element("a list"))
         case .scroll: return said("Scroll", "Scrolling", "Scrolled", element().map { "to \($0)" } ?? text("direction") ?? "down")
         case .find:
-            let what = text("text") ?? text("name") ?? text("role")
+            let what = text("text") ?? text("name") ?? text("role").map { kinds[$0.lowercased()] ?? "elements" }
             return said("Look for", "Looking for", "Looked for", what ?? "elements")
         case .wait:
             if let what = text("text") ?? element() ?? page() { return said("Wait for", "Waiting for", "Waited for", what) }
-            return said("Wait", "Waiting", "Waited", (input["timeout"] as? NSNumber).map { "\($0) s" })
+            return said("Wait", "Waiting", "Waited", (input["timeout"] as? NSNumber).map { "up to \($0) s" })
         case .snapshot: return said("Read", "Reading", "Read", "the page’s controls")
-        case .text: return said("Read", "Reading", "Read", "the text")
-        case .console: return said("Read", "Reading", "Read", "the console")
-        case .network: return said("Read", "Reading", "Read", "the requests")
+        case .text: return said("Read", "Reading", "Read", "the page’s text")
+        case .console: return said("Read", "Reading", "Read", "the page’s console")
+        case .network: return said("Read", "Reading", "Read", "the page’s requests")
         case .status: return said("Look at", "Looking at", "Looked at", "the browser")
         case .screenshot: return said("Take", "Taking", "Took", "a screenshot")
         case .eval: return said("Run", "Running", "Ran", "a script")
         case .clearData: return said("Clear", "Clearing", "Cleared", "website data" + (text("site").map { " of \(address($0))" } ?? ""))
         case .resize:
             let size = (input["width"] as? NSNumber).flatMap { width in (input["height"] as? NSNumber).map { "\(width) × \($0)" } }
-            return said("Resize", "Resizing", "Resized", "the page" + ((text("device") ?? size).map { " to \($0)" } ?? ""))
+            let device = text("device").map { $0 == "fit" ? "the pane’s size" : "a \($0)’s size" }
+            return said("Resize", "Resizing", "Resized", "the page" + ((device ?? size).map { " to \($0)" } ?? ""))
         case .show: return said("Show", "Showing", "Showed", "the browser")
         case .tabs:
             switch text("action") {
             case "new": return said("Open", "Opening", "Opened", "a new tab" + (page().map { " at \($0)" } ?? ""))
-            case "select": return said("Switch", "Switching", "Switched", "to " + (text("tab") ?? "a tab"))
-            case "close": return said("Close", "Closing", "Closed", text("tab") ?? "a tab")
+            // `t2` stands nowhere in the browser: a tab goes by its page's title.
+            case "select": return said("Switch", "Switching", "Switched", "to " + (text("tab").flatMap { names[$0] } ?? "another tab"))
+            case "close": return said("Close", "Closing", "Closed", text("tab").flatMap { names[$0] } ?? "a tab")
             default: return said("Look at", "Looking at", "Looked at", "the tabs")
             }
         }
     }
 
-    /// The name of the element that was clicked, from the browser's reply: `Clicked: button "Add Mug to Cart" [e12]`. It is
-    /// the page's own text: shown as it is, on one line.
+    /// The kinds of element an agent looks for, as a person calls them.
+    private static let kinds = ["button": "buttons", "link": "links", "textbox": "fields", "searchbox": "fields", "combobox": "lists", "checkbox": "checkboxes",
+                                "radio": "options", "heading": "headings", "img": "pictures", "image": "pictures", "tab": "tabs", "dialog": "dialogs", "row": "rows"]
+
+    /// The name of the element that was clicked, from the browser's reply: `Clicked: button "Add Mug to Cart" [e12]`, and
+    /// what stands beside it where others have the name too. It is the page's own text: shown as it is, on one line.
     private static func clicked(_ output: String) -> String? {
-        for line in output.split(separator: "\n", maxSplits: 24, omittingEmptySubsequences: true) {
-            guard let match = line.firstMatch(of: /^Clicked: [^"]*"(.+)" \[[^\]\s]+\]\s*$/) else { continue }
-            let name = self.line(String(match.1), 60)
-            return name.isEmpty ? nil : name
+        let lines = output.split(separator: "\n", maxSplits: 24, omittingEmptySubsequences: true)
+        guard let at = lines.firstIndex(where: { $0.hasPrefix("Clicked: ") }),
+              let match = lines[at].firstMatch(of: /^Clicked: [^"]*"(.+)" \[[^\]\s]+\]\s*$/) else { return nil }
+        let beside = at + 1 < lines.count ? lines[at + 1].firstMatch(of: /^It stands beside: "(.+)"\s*$/).map { String($0.1) } : nil
+        return name(String(match.1), beside: beside)
+    }
+    /// The name that a reply has for a ref: `~ textbox "Email" = "ada@example.test" [e33]`. For a conversation from before, whose
+    /// browser is gone.
+    private static func told(_ output: String, _ ref: String) -> String? {
+        for line in output.prefix(12_000).split(separator: "\n") where line.contains("[" + ref + "]") {
+            guard let match = line.firstMatch(of: /^(?:[~+\-] |Filled: |Clicked: )?[A-Za-z ]+ "(.+?)"(?: = | \[)/) else { continue }
+            return name(String(match.1), beside: nil)
         }
         return nil
     }

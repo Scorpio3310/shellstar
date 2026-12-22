@@ -922,7 +922,7 @@ extension Tests {
         state.closeCheck()
         check(state.checkEditor == nil, "The sheet is gone")
         let line = ProjectSetting.all(state).first { $0.kind == .check }
-        check(line?.value == saved.command && line?.command == true && line?.note == nil && ProjectSetting.all(state).map(\.kind).filter { [.instructions, .fence, .check, .options].contains($0) } == [.instructions, .fence, .check, .options], "The project's settings have it: \(String(describing: line))")
+        check(line?.value == saved.command && line?.command == true && line?.note == nil && ProjectSetting.all(state).map(\.kind) == [.instructions, .fence, .network, .check, .options], "The project's settings have it: \(String(describing: line))")
         check(ProjectSetting.check(nil).value == "None" && ProjectSetting.check(ProjectCheck(command: "x", on: false, tries: 3)).value == "Off" && ProjectSetting.check(ProjectCheck(command: "x", on: false, tries: 3)).note == nil
               && ProjectSetting.check(ProjectCheck(command: "x", tries: 3)).note == "Sends failures back by itself", "And say whether failures go back")
 
@@ -964,8 +964,15 @@ extension Tests {
         // What holds the chat holds its check.
         check(state.fenceOfCheck(chat) == .open, "Nothing holds this one")
         state.network.set(chat.id, NetSwitches(blocked: true))
-        let blocked = state.fenceOfCheck(chat), alone = try NetworkBlock.profile(sockets: [])
-        check(blocked == .inside([NetworkBlock.sandbox, "-p", alone]), "Block Internet holds the check too")
+        // As the chat itself, made by the same hand: with the ports of other chats' harnesses and this Mac's own services shut. Its
+        // own harness's port too, as a check is no harness.
+        let others = HarnessPort.others.withLock { set in let was = set; set = [50_123]; return was }
+        defer { HarnessPort.others.withLock { $0 = others } }
+        guard case .inside(let around, _) = state.fenceOfCheck(chat), around.count == 3 else { return check(false, "Block Internet holds the check too") }
+        let alone = around[2], own = try NetworkBlock.environment(tool: chat.tool, switches: state.network.switches(of: chat.id), sockets: [], folder: chat.folder)[NetworkBlock.profileVariable] ?? ""
+        func lines(_ profile: String, _ start: String) -> Set<Substring> { Set(profile.split(separator: "\n").filter { $0.hasPrefix(start) }) }
+        check(around[0] == NetworkBlock.sandbox && lines(own, "(deny").isSubset(of: lines(alone, "(deny")) && lines(alone, "(allow").isSubset(of: lines(own, "(allow")) && alone.contains("50123") && own.contains("50123"),
+              "Block Internet holds the check as it holds the chat, port for port: \(lines(own, "(deny").subtracting(lines(alone, "(deny"))) \(lines(alone, "(allow").subtracting(lines(own, "(allow")))")
         state.network.set(chat.id, NetSwitches())
         let run = FenceRun(project: project.path, also: [], harness: "claude")
         chat.fence = ChatFence(run, leader: { nil })

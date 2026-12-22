@@ -425,7 +425,7 @@ struct ChatReviewSheet: View {
                 if let chat = state.terminals.chats.first(where: { $0.conversation === conversation }) {
                     GitCommitButton(desk: state.git, chat: state.gitChat(chat), leave: { dismiss() })
                 }
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                Button("Done") { dismiss() }.closesSheet { dismiss() }
             }
             .padding(.horizontal, 18).padding(.vertical, 14)
             Divider()
@@ -442,8 +442,8 @@ struct ChatReviewSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(inside, id: \.path) { file in fileCard(file) }
+                    VStack(alignment: .leading, spacing: 0) {
+                        cards(inside)
                         // A write outside the chat's folder shows with the rest, where the person looks, and is not
                         // put back from here: Open shows it.
                         if !outside.isEmpty {
@@ -452,12 +452,12 @@ struct ChatReviewSheet: View {
                                 Text("Changed outside the chat’s folder. Review doesn’t take these back; open them to check.")
                                     .font(.callout).foregroundStyle(ChatInk.secondary)
                             }
-                            .padding(.top, inside.isEmpty ? 0 : 8)
+                            .padding(.top, inside.isEmpty ? 0 : 8).padding(.bottom, 12)
                             .accessibilityElement(children: .combine)
-                            ForEach(outside, id: \.path) { file in fileCard(file, outside: true) }
+                            cards(outside, outside: true)
                         }
                     }
-                    .padding(16)
+                    .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 4)
                 }
             }
         }
@@ -473,6 +473,11 @@ struct ChatReviewSheet: View {
         }
     }
 
+    private func cards(_ files: [DiffModel], outside: Bool = false) -> some View {
+        LongRows(items: files, id: \.path, guess: { file in
+            52 + (folded.contains(file.path) || file.binary ? 0 : file.hunks.reduce(0) { $0 + 50 + CGFloat($1.lines.count) * 17 })
+        }) { file in fileCard(file, outside: outside).padding(.bottom, 12) }
+    }
     private func fileCard(_ file: DiffModel, outside: Bool = false) -> some View {
         let open = !folded.contains(file.path)
         let url = ChatFiles.resolve(file.path, folder: conversation.folder)

@@ -685,8 +685,8 @@ extension Tests {
     /// (Tests/BrowserHarness): five steps, with the first allowed once and the others for good, and in a second program the
     /// same with Use Browser Tools Without Asking.
     static func acpBrowser() async throws {
-        let steps = ["Opened | 127.0.0.1:18591/one", "Read | the page’s controls", "Filled | e1", "Clicked | Save", "Took | a screenshot"]
-        let asked = ["Open 127.0.0.1:18591/one in the browser", "Read the page’s controls in the browser", "Fill e1 in the browser", "Click e2 in the browser",
+        let steps = ["Opened | 127.0.0.1:18591/one", "Read | the page’s controls", "Filled | Name", "Clicked | Save", "Took | a screenshot"]
+        let asked = ["Open 127.0.0.1:18591/one in the browser", "Read the page’s controls in the browser", "Fill a field in the browser", "Click an element in the browser",
                      "Take a screenshot in the browser"]
         for harness in ["hermes", "qwen", "goose", "omp"] where fm.fileExists(atPath: "Tests/Fixtures/acp/\(harness)-browser.jsonl") {
             for unasked in [false, true] {
@@ -695,6 +695,10 @@ extension Tests {
                 check(run.faithful, "\(name): the engine writes what the app wrote, the browser's server with the session: \(run.problems)")
                 let rows = run.chat.acpCalls.map { ChatToolWords.verb($0) + " | " + ChatToolWords.title($0, folder: acpProject) }
                 check(rows == steps, "\(name): its steps in the browser read as in the browser pane: \(rows)")
+                // What opens under a step and is copied: the browser's reply as the page gave it, in none of the agents' wrapping.
+                let said = run.chat.acpCalls.map(\.output)
+                check(said.count == 5 && said[0].hasPrefix("Opened http://127.0.0.1:18591/one.\nPage: Page one") && said[3] == "Clicked: button \"Save\" [e2]\nMessage: Saved Ada" && said[4].hasPrefix("A screenshot of the page.")
+                      && !said.contains { $0.contains("untrusted-content") || $0.contains("**result:**") || $0.contains("image data with") }, "\(name): no word around it that is the model's: \(said)")
                 let cards = run.chat.acpApprovals.map(\.summary)
                 check(cards == (unasked || harness == "hermes" ? [] : asked), "\(name): it asks about each step in words, or not at all: \(cards)")
                 await run.engine.stop()
@@ -1566,10 +1570,13 @@ extension Tests {
             let chat = await watch.wait { $0.pendingApproval != nil }, call = chat.acpCalls.last
             guard let approval = chat.pendingApproval?.approval else { check(false, "acp: OpenCode 2 asks: \(want.0)"); continue }
             let shown = ChatToolWords.command(call, harness: "opencode").map { ChatToolWords.shown($0, of: call) }
-            check(approval.kind == .execute && approval.summary == want.0 && ChatApprovalWords.headline(approval) == want.1 && shown == want.2 && call?.title == want.3,
+            // What a program asks for may be a page or an MCP server's tool: "Don't Ask in This Folder" does not answer it.
+            let inner = want.0 == ChatApprovalWords.program
+            check(Fence.answersWithoutAsking(approval) == !inner, "acp: only OpenCode 2's command is one that a kept chat may run unasked: \(want.0) \(approval.kind)")
+            check(approval.kind == (inner ? .other : .execute) && approval.summary == want.0 && ChatApprovalWords.headline(approval) == want.1 && shown == want.2 && call?.title == want.3,
                   "acp: what OpenCode 2 asks about is on the card: \(approval.summary) | \(shown ?? "-") | \(call?.title ?? "-")")
             // A program goes on after a no and ends as done: its row says that it was denied all the same.
-            if let id = chat.pendingApproval?.id, want.0 == ChatApprovalWords.program, let call = lines.last?.firstMatch(of: /call_fake[0-9]+/) {
+            if let id = chat.pendingApproval?.id, inner, let call = lines.last?.firstMatch(of: /call_fake[0-9]+/) {
                 try await engine.respond(to: id, with: .deny)
                 program.say(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"tool_call_update","#
                             + #""toolCallId":"\#(call.0)","status":"completed","locations":[],"content":[{"type":"content","content":{"type":"text","text":"noted: hello"}}]}}}"#)

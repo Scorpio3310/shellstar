@@ -79,6 +79,8 @@ extension Tests {
         let center = NotificationCenter.default, size = tab.webView.frame.size
         center.post(name: NSApplication.didHideNotification, object: nil)
         check(!container.lent && tab.webView.superview === container.stage, "Put away with nobody at work the page stays where it is")
+        // However long this Mac takes for a frame: that it is waited for is what counts.
+        tab.drawingLimit = .seconds(30)
         await tab.attend()
         let there = await pace(tab)
         check(container.lent && tab.webView.window !== window && tab.webView.frame.size == size && there.state == "visible" && there.frames >= 1,
@@ -123,9 +125,10 @@ extension Tests {
         try await Task.sleep(for: .milliseconds(400))
         let alone = await pace(tab)
         check(!tab.attended && alone.state == "hidden" && alone.frames == 0, "A page nobody sees and no agent works in draws nothing: \(alone)")
-        await tab.attend()
+        tab.drawingLimit = .seconds(30)
+        let drew = await tab.attend()
         let there = await pace(tab)
-        check(there.state == "visible" && there.frames >= 1, "With the agent at work it counts as in view, and has drawn itself by the time the agent looks: \(there)")
+        check(drew && !tab.late && there.state == "visible" && there.frames >= 1, "With the agent at work it counts as in view, and has drawn itself by the time the agent looks: \(there)")
         _ = try await tab.evaluate("document.getElementById('box').style.opacity = 0", in: .page)
         check(await waitsFor(tab, "document.getElementById('out').textContent", "Faded"), "Its transitions come to their end")
         let shown = (CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? [])
@@ -157,6 +160,36 @@ extension Tests {
 
         try await waitsPutAway(temp, server.url("/moves"))
 
+        // A page that can't draw itself in time: the agent goes on, and the tab knows it until the frames have come.
+        let slow = BrowserTab(chat: UUID(), project: temp.path, store: .nonPersistent())
+        defer { slow.close() }
+        try await slow.open(server.url("/moves"))
+        slow.unattend(after: .zero)
+        slow.drawingLimit = .milliseconds(300)
+        let busy = Task { _ = try? await slow.evaluate("const begun = Date.now(); while (Date.now() - begun < 6000);", in: .page) }
+        try await Task.sleep(for: .milliseconds(50))
+        let came = await slow.attend()
+        check(!came && slow.late, "A page too busy to draw is not waited on for ever, and is known to be late")
+        check(await until(.seconds(30)) { !slow.late }, "Until it has drawn itself")
+        await busy.value
+        slow.unattend(after: .zero)
+
+        // WebKit's picture is asked for again when it gives none.
+        struct None: Error {}
+        final class Count { var value = 0 }
+        let asked = Count()
+        let picture = try await BrowserTab.pictured { () -> Int in
+            asked.value += 1
+            if asked.value < 3 { throw None() }
+            return asked.value
+        }
+        check(picture == 3, "A picture that fails twice is there the third time")
+        asked.value = 0
+        do {
+            _ = try await BrowserTab.pictured { () -> Int in asked.value += 1; throw None() }
+            check(false, "A picture that never comes is an error")
+        } catch { check(asked.value == 3 && error is None, "One that never comes is asked for three times, and said") }
+
         // Through the hub: the commands that read a page or work in it, and no other.
         let without: Set<BrowserCommand> = [.status, .show, .tabs, .console, .network, .clearData]
         check(BrowserCommand.allCases.allSatisfy { BrowserHub.attends($0) != without.contains($0) }, "Only what looks at the page brings it into view")
@@ -167,6 +200,18 @@ extension Tests {
         check(bench.hub.tabs[bench.chat.id]?.attended == true, "An open leaves the page in view for the agent's next command")
         let reply = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(opened, #"button "Go""#)))
         check(reply.text.contains("Drawn"), "What a page draws two frames after a click is in the click's reply: \(reply.text)")
+        // The agent hears of a page that had not drawn itself: once, until it has.
+        guard let shown = bench.hub.tabs[bench.chat.id] else { fatalError("FAILED: the tab is there") }
+        shown.unattend(after: .zero)
+        check(await until(.seconds(30)) { !shown.attended }, "The agent has gone")
+        check(await waitsFor(shown, "document.visibilityState", "hidden"), "And the page is out of view")
+        shown.drawingLimit = .zero
+        let first = await bench.send(.snapshot).text
+        check(first.contains(BrowserHub.undrawnWords) && first.contains("Go"), "A page read before it could draw itself is said to be: \(first)")
+        check(await until(.seconds(30)) { !shown.late }, "It draws itself a moment later")
+        shown.drawingLimit = .seconds(30)
+        let next = await bench.send(.snapshot).text
+        check(!next.contains(BrowserHub.undrawnWords), "And nothing more is said of it: \(next)")
     }
 
     /// What pages do after a click, in the ways they do it: the click's reply has it, and there is an end to the waiting.

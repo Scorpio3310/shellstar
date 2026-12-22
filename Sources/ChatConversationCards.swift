@@ -735,13 +735,7 @@ struct ChatApprovalCard: View {
     @ViewBuilder
     private func menu(_ answers: [ChatApprovalWords.Answer]) -> some View {
         ForEach(answers) { more in
-            Button {
-                answer(more)
-            } label: {
-                Text(more.title)
-                if let help = more.keeps { Text(help) }
-            }
-            .help(more.help)
+            MenuButton(title: more.title, note: more.keeps) { answer(more) }.help(more.help)
         }
     }
 
@@ -786,6 +780,9 @@ private struct ChatCardChange: View {
     var pages = 0
     let seen: (String) -> Void
     @Environment(\.chatType) private var type
+    /// So many lines are there at first, and as many more each time their end is reached: a change can have thousands.
+    @State private var lines = Self.page
+    private static let page = 400
 
     /// A file's name, or one of its lines.
     private struct Row: Identifiable {
@@ -807,9 +804,9 @@ private struct ChatCardChange: View {
         VStack(spacing: 0) {
             // The one file's name stays over the lines as they scroll.
             if diffs.count == 1 { header(diffs[0]) }
-            ChatApprovalText(text: text, limit: 320, long: rows.count > 30, pages: pages, seen: seen) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(rows) { row in
+            ChatApprovalText(text: text, limit: 320, long: rows.count > 30, more: rows.count > lines ? { lines += Self.page } : nil, pages: pages, seen: seen) {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(rows.prefix(lines)) { row in
                         if let line = row.line {
                             ChatDiffRow(row: line, path: row.diff.path, numbered: row.diff.numbered, wraps: true)
                         } else {
@@ -844,6 +841,8 @@ private struct ChatApprovalText<Content: View>: View {
     let limit: CGFloat
     /// It is taller than `limit` for sure: it is not laid out whole to find out.
     var long = false
+    /// There is more than `content` has: asked for as its end is reached. Until all of it is there, its end is not the end.
+    var more: (() -> Void)?
     /// Counted up to go a page on.
     var pages = 0
     let seen: (String) -> Void
@@ -880,11 +879,12 @@ private struct ChatApprovalText<Content: View>: View {
             Shown(offset: $0.contentOffset.y, height: $0.containerSize.height, content: $0.contentSize.height)
         } action: { _, now in
             shown = now
-            if now.ended { seen(text) }
+            guard now.ended else { return }
+            if let more { more() } else { seen(text) }
         }
         .onChange(of: pages) { page() }
         .overlay(alignment: .bottomTrailing) {
-            if !shown.ended {
+            if !shown.ended || more != nil {
                 Button(action: page) { Label("More", systemImage: "arrow.down") }
                     .buttonStyle(.bordered).controlSize(.small).buttonBorderShape(.capsule).background(ChatColumn.page, in: .capsule)
                     .padding(6)

@@ -230,7 +230,7 @@ struct ChatUndoSheet: View {
                 Spacer()
                 if slow { ProgressView().controlSize(.small).accessibilityLabel("At work") }
                 if over {
-                    Button("Done", action: close).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    Button("Done", action: close).buttonStyle(.borderedProminent).closesSheet(close)
                 } else {
                     Button("Cancel", action: close).keyboardShortcut(.cancelAction).disabled(working)
                     Button("Undo") { undo(ticked) }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(working || ticked.isEmpty)
@@ -276,12 +276,16 @@ struct ChatUndoSheet: View {
             box(files)
         }
     }
-    /// A lazy column only guesses its height, and the sheet would cut its last line: only a list so long that it has to
-    /// be scrolled anyway is one.
+    /// Only a list so long that it has to be scrolled anyway builds no more than what shows of it.
     private func box(_ files: [UndoFile]) -> some View {
         Group {
             if files.count > 40 {
-                LazyVStack(alignment: .leading, spacing: 0) { rows(files) }
+                LongRows(items: files, id: { "\($0.id)" }, guess: { _ in 28 }) { file in
+                    VStack(alignment: .leading, spacing: 0) {
+                        if file.id != files.first?.id { Divider().padding(.leading, 34) }
+                        row(file)
+                    }
+                }
             } else {
                 VStack(alignment: .leading, spacing: 0) { rows(files) }
             }

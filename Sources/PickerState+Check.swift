@@ -102,7 +102,10 @@ extension PickerState {
         if let fence = chat.fence, fence.on, !fence.over, !fence.proves() { return .unproved("This chat’s own fence does not hold.") }
         if let kept = checkFence(of: chat) { return kept }
         guard network.switches(of: chat.id).enclosed || network.wanted(chat.id).enclosed else { return .open }
-        do { return .inside([NetworkBlock.sandbox, "-p", try NetworkBlock.profile(sockets: [])]) } catch { return .unproved(error.localizedDescription) }
+        do {
+            let held = try NetworkBlock.program(in: chat.folder)
+            return .inside(held.command, environment: held.environment)
+        } catch { return .unproved(error.localizedDescription) }
     }
     /// The same for Try Now, which has no chat: the project's own setting.
     private func checkFence(in folder: String) -> CheckFence {

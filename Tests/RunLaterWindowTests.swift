@@ -255,7 +255,9 @@ extension Tests {
         // The project is in the window's list, as the task was written on its page.
         picker.choose(shop.path)
         await picker.settled()
-        check(picker.opening(Project(path: work.folder)) == shop.path && picker.opening(Project(path: shop.path)) == shop.path && picker.opening(nil) == "", "After a restart the window opens on the project, not in the task's worktree: \(picker.opening(Project(path: work.folder)))")
+        let night = Project(path: work.folder), mine = Project(path: shop.path), other = Project(path: root.appendingPathComponent("other").path)
+        check(picker.opening([night, other, mine]) == other.path && picker.opening([mine, night]) == shop.path && picker.opening([night]) == shop.path && picker.opening([]) == "",
+              "After a restart the window opens where the person was last, not in a task's worktree: \(picker.opening([night, other, mine])), \(picker.opening([night]))")
         picker.laterActions().show(picker.later.list.tasks[0])
         check(terminals.shown === chat, "and Open shows it")
         picker.show(.later)

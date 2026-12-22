@@ -505,6 +505,17 @@ extension Tests {
             while !done() && Date() < end { turn(0.02) }
         }
         func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        /// WebKit's own picture of a page. Now and then it gives none, and does the next time.
+        func picture(_ webView: WKWebView) -> NSImage? {
+            for _ in 0 ..< 3 {
+                let box = Shot()
+                webView.takeSnapshot(with: nil) { image, _ in box.image = image; box.done = true }
+                wait(10) { box.done }
+                if let image = box.image { return image }
+                turn(0.3)
+            }
+            return nil
+        }
 
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
                                 chats: { _ in sample }, fetch: { _, _ in fatalError("Unexpected request during render") }, services: inert)
@@ -569,10 +580,7 @@ extension Tests {
             }
             var shot: NSImage?
             if let webView = page?.tab?.webView {
-                let box = Shot()
-                webView.takeSnapshot(with: nil) { image, _ in box.image = image; box.done = true }
-                wait { box.done }
-                shot = box.image
+                shot = picture(webView)
             }
             guard let rep = output.bitmapImageRepForCachingDisplay(in: bounds) else { fatalError("FAILED: No picture of the window") }
             appearance?.performAsCurrentDrawingAppearance { output.cacheDisplay(in: bounds, to: rep) }
@@ -670,10 +678,7 @@ extension Tests {
         /// The question over the page, as the person's click leaves it: the page from WebKit's own picture of it, since
         /// a picture of the window does not reach the page, with the question drawn over it.
         func asked(_ name: String, _ appearance: NSAppearance?) throws {
-            let box = Shot()
-            tab.webView.takeSnapshot(with: nil) { image, _ in box.image = image; box.done = true }
-            wait { box.done }
-            guard let page = box.image else { fatalError("FAILED: No picture of the page") }
+            guard let page = picture(tab.webView) else { fatalError("FAILED: No picture of the page") }
             hub.paused = [chat.id]
             defer { hub.paused = [] }
             let question = ZStack {
@@ -685,10 +690,7 @@ extension Tests {
         }
         /// The word at the page's foot after the person's scroll was kept from it, over the top of the page.
         func scrollHinted(_ name: String, _ appearance: NSAppearance?) throws {
-            let box = Shot()
-            tab.webView.takeSnapshot(with: nil) { image, _ in box.image = image; box.done = true }
-            wait { box.done }
-            guard let page = box.image else { fatalError("FAILED: No picture of the page") }
+            guard let page = picture(tab.webView) else { fatalError("FAILED: No picture of the page") }
             hub.scrollHeld = [chat.id]
             defer { hub.scrollHeld = [] }
             let hint = ZStack {
@@ -701,10 +703,7 @@ extension Tests {
         /// The question about a site over the page, from the hub, as the agent's step leaves it: the page from WebKit's own
         /// picture, as `asked` has it, in its card on the pane's surface, with the time left at 1:52. `width`: the pane's.
         func siteAsked(_ name: String, _ appearance: NSAppearance?, address: String, width: CGFloat) throws {
-            let box = Shot()
-            tab.webView.takeSnapshot(with: nil) { image, _ in box.image = image; box.done = true }
-            wait { box.done }
-            guard let page = box.image else { fatalError("FAILED: No picture of the page") }
+            guard let page = picture(tab.webView) else { fatalError("FAILED: No picture of the page") }
             let asking = Task { _ = await tab.admit?(URL(string: address)!) }
             wait { hub.approvals[chat.id] != nil }
             defer {
@@ -728,10 +727,7 @@ extension Tests {
         /// The top of the pane in one of whoever-has-the-browser's turns: the toolbar with the mark in the address, the
         /// tabs, and the top of the page from WebKit's own picture of it, at a pane's width.
         let pageShot: NSImage = {
-            let box = Shot()
-            tab.webView.takeSnapshot(with: nil) { image, _ in box.image = image; box.done = true }
-            wait { box.done }
-            guard let image = box.image else { fatalError("FAILED: No picture of the page") }
+            guard let image = picture(tab.webView) else { fatalError("FAILED: No picture of the page") }
             return image
         }()
         /// What the page itself asks the person, and the find bar, over the page in its card, at a pane's width.

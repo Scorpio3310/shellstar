@@ -537,9 +537,14 @@ struct ChatToolSummary: Equatable, Sendable {
 /// The words of a tool call's line.
 enum ChatToolWords {
     /// The second line of a call that started a subagent: its newest step while it works, and what it came back with, by
-    /// its first words, once it is done. Nil for any other call.
+    /// its first words, once it is done. Of a step in the browser, what came of it. Nil for any other call.
     static func under(_ step: ChatSteps.Step, folder: String) -> String? {
-        guard prose(step.call) || !step.inner.isEmpty else { return nil }
+        // A step in the browser is done by no one else: under it stands what came of it, where that says more.
+        if step.inner.isEmpty, let (command, _) = ChatMCPTool.browser(step.call.name, input: step.call.arguments) {
+            guard let news = ChatBrowserReply.news(command, step.call), ChatMCPTool.words(step.call)?.title.contains(news) != true else { return nil }
+            return ChatMarks.shown(news)
+        }
+        guard delegated(step.call) || !step.inner.isEmpty else { return nil }
         switch step.call.status {
         case .pending, .running:
             return step.inner.last.map { verb($0) + " " + title($0, folder: folder) } ?? (step.call.status == .running ? "Starting" : nil)
@@ -601,10 +606,11 @@ enum ChatToolWords {
         return name.isEmpty ? "Tool" : name
     }
 
-    /// Whether the call's line is said in words rather than a command or a path: what a subagent was set to do.
-    static func prose(_ call: ChatToolCall) -> Bool {
-        call.kind == .other && delegates.contains(call.name) || ChatMCPTool.browser(call.name, input: call.arguments) != nil
-    }
+    /// Whether the call set a subagent to work.
+    static func delegated(_ call: ChatToolCall) -> Bool { call.kind == .other && delegates.contains(call.name) }
+    /// Whether the call's line is said in words rather than a command or a path: what a subagent was set to do, or a step in
+    /// the browser.
+    static func prose(_ call: ChatToolCall) -> Bool { delegated(call) || ChatMCPTool.browser(call.name, input: call.arguments) != nil }
 
     /// What a change does to its files: makes them ("Add"), deletes them ("Delete"), or else changes them ("Edit").
     static func change(_ call: ChatToolCall) -> String {
@@ -825,10 +831,10 @@ enum ChatApprovalWords {
     static let most = 5_000
     /// What the input of a command's call may have for the card to show all of it: the command itself, what
     /// `ChatToolWords.circumstances` and `purpose` say, and how long it may take.
-    private static let said: Set<String> = ["command", "description", "cwd", "dangerouslyDisableSandbox", "run_in_background", "timeout"]
+    private static let said: Set<String> = ["command", "code", "description", "cwd", "dangerouslyDisableSandbox", "run_in_background", "timeout"]
     /// Whether the card shows all of the call it asks about: then the call has no line beside it.
     static func shows(_ call: ChatToolCall, of approval: ChatApproval) -> Bool {
-        if approval.kind == .execute, call.kind == .execute, ChatToolWords.command(call) != nil, let input = call.arguments {
+        if approval.kind == .execute || approval.summary == program, call.kind == .execute, ChatToolWords.command(call) != nil, let input = call.arguments {
             return said.isSuperset(of: input.keys)
         }
         return change(call, of: approval) != nil
@@ -852,7 +858,8 @@ enum ChatApprovalWords {
     static let program = "Run a program"
     static func headline(_ approval: ChatApproval) -> String {
         switch approval.kind {
-        case .execute: approval.summary == program ? "Run this program?" : "Run this command?"
+        case _ where approval.summary == program: "Run this program?"
+        case .execute: "Run this command?"
         case .edit: "Make this change?"
         case .read: "Read this file?"
         case .search: "Look through these files?"

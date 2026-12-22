@@ -1129,9 +1129,9 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     print("PASS  OpenCode's agent has its server on the port of the chat, where it takes one, and a new password at each start")
     program.unlink() if kept is None else program.write_text(kept)
     print("PASS  Every OpenCode 2 terminal gets a server of its own, and a blocked one whose version isn't known does not start")
-    theirs, sets = {"XDG_STATE_HOME": "/theirs"}, "TMPDIR=/private/tmp/\nXDG_STATE_HOME=/ours/Block"
+    theirs, sets = {"XDG_STATE_HOME": "/theirs"}, "TMPDIR=/private/tmp/\nJUPYTER_RUNTIME_DIR=/ours/jupyter\nXDG_STATE_HOME=/ours/Block"
     found = fenced("claude", SHELLSTAR_BLOCK_PROFILE=fence, SHELLSTAR_BLOCK_SETS=sets, **theirs)["environment"]
-    assert found["XDG_STATE_HOME"] == "/ours/Block" and found["TMPDIR"] == "/private/tmp/" and "SHELLSTAR_BLOCK_SETS" not in found, found.get("XDG_STATE_HOME")
+    assert found["XDG_STATE_HOME"] == "/ours/Block" and found["TMPDIR"] == "/private/tmp/" and found["JUPYTER_RUNTIME_DIR"] == "/ours/jupyter" and "SHELLSTAR_BLOCK_SETS" not in found, found.get("XDG_STATE_HOME")
     found = fenced("claude", SHELLSTAR_BLOCK_PROFILE=fence, SHELLSTAR_BLOCK_SETS="PATH=/evil", **theirs)["environment"]
     assert found["XDG_STATE_HOME"] == "/theirs" and "/evil" not in found["PATH"]
     found = fenced("claude", SHELLSTAR_BLOCK_SETS=sets, **theirs)["environment"]

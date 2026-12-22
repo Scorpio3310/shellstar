@@ -214,7 +214,7 @@ struct CheckAnswer: View {
         if let trust = editor.asking {
             ChatFolderQuestion(trust: trust) {
                 Button("Not Now") { editor.putOff() }.help("Nothing runs")
-                Button("Trust and Try") { editor.trustAndTry() }.buttonStyle(.borderedProminent)
+                Button("Trust and Try") { editor.trustAndTry() }
                     .help("Trusts this folder for \(trust.name) in the Chat view, and runs the command")
             }
         } else if let run = editor.result { CheckTried(run: run) }

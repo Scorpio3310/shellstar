@@ -785,7 +785,7 @@ struct BrowserDoing: Sendable, Equatable {
         defer { record?.acting -= changing ? 1 : 0 }
         // The page runs as one in view while the agent reads it or works in it, wherever its window is.
         let attends = !opener && Self.attends(request.command) ? record : nil
-        await attends?.tab.attend()
+        let drawn = await attends?.tab.attend() ?? true
         defer { attends?.tab.unattend() }
         // What it does now, for the mark and the pointer. A program's own `open` is not the agent's doing.
         let now = opener ? nil : Self.doing(request, request.arguments.element.flatMap { ref in record.flatMap { recalled($0, ref) } },
@@ -811,7 +811,8 @@ struct BrowserDoing: Sendable, Equatable {
             if ![.status, .tabs].contains(request.command) { calls[chat.id] = Call(signature: Self.signature(request), failed: false) }
             // A program's own `open` is answered to the program: the agent's news waits for the agent.
             if opener { return .success(request.id, (ignored + [outcome.text]).joined(separator: "\n")) }
-            return .success(request.id, reply(chat.id, ran, ignored + [outcome.text], status: request.command == .status), image: outcome.image,
+            let undrawn = Self.attends(request.command) ? ran.flatMap { self.undrawn($0, late: !drawn, picture: outcome.image != nil) } : nil
+            return .success(request.id, reply(chat.id, ran, ignored + [outcome.text] + (undrawn.map { [$0] } ?? []), status: request.command == .status), image: outcome.image,
                             tab: ran?.name ?? groups[chat.id]?.agentRecord?.name)
         } catch {
             if owner(of: chat.id) == .user, error is CancellationError || Task.isCancelled {
@@ -843,6 +844,17 @@ struct BrowserDoing: Sendable, Equatable {
             return .failure(request.id, failure, reply(chat.id, record, ignored + [text]), tab: record?.name)
         }
     }
+    /// What the agent hears when the page had not drawn itself by the time it was read: once, until it has, and with every
+    /// picture. `late`: it had not as the command began.
+    private func undrawn(_ record: Record, late: Bool, picture: Bool) -> String? {
+        guard late || record.tab.late else {
+            record.undrawn = false
+            return nil
+        }
+        defer { record.undrawn = true }
+        return record.undrawn && !picture ? nil : Self.undrawnWords
+    }
+    nonisolated static let undrawnWords = "The page had not drawn itself yet, as this Mac is busy or its display is off: a chart, a picture or what comes in with a movement may be missing. If you miss something, look again in a moment."
     /// Whether a command reads the page or works in it. The others are answered from what the app keeps.
     nonisolated static func attends(_ command: BrowserCommand) -> Bool {
         ![.status, .show, .tabs, .console, .network, .clearData].contains(command)
@@ -2393,6 +2405,16 @@ struct BrowserDoing: Sendable, Equatable {
     func recalled(_ tab: Record, _ ref: String) -> PageElement? {
         guard let list = tab.known, list.generation == tab.page.generation else { return nil }
         return list.elements[ref]
+    }
+    /// What a ref or a tab of the chat's is called, for the conversation beside the browser: the element's name as the agent's
+    /// last look at the page has it, or the tab's title. Nil for one without a name, and for one nobody has seen yet.
+    func name(_ given: String, in chat: UUID) -> String? {
+        let part = Self.split(given)
+        guard Self.isRef(given) else { return Self.tabName(given).flatMap { groups[chat]?.record($0) }.flatMap { ChatMCPTool.name($0.page.title, beside: nil) } }
+        // The first tab's refs carry no tab, whether one was given with them or not.
+        guard let group = groups[chat], let record = part.tab.map({ group.record($0) }) ?? group.agentRecord,
+              let element = recalled(record, record.name == "t1" ? part.ref : record.name + ":" + part.ref) else { return nil }
+        return ChatMCPTool.name(element.name, beside: Self.word(element.near))
     }
     /// What is at a point of the page, through shadow roots and same-origin frames.
     private func probe(_ page: any Page, at point: CGPoint) async -> Probe? {

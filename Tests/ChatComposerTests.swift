@@ -62,7 +62,7 @@ extension Tests {
 
     private static func composerNotices() {
         func first(_ moment: ChatDockNotice.Moment, _ says: ChatDockNotice...) -> ChatDockNotice? { .first(at: moment) { says.contains($0) } }
-        check(ChatDockNotice.allCases == [.folder, .edit, .stuck, .check, .hooks, .context, .note, .undo]
+        check(ChatDockNotice.allCases == [.folder, .edit, .unkept, .stuck, .check, .hooks, .context, .note, .undo]
               && first(.resting, .note, .context, .hooks, .folder) == .folder && first(.running, .note, .hooks, .check, .stuck) == .stuck && first(.running, .hooks, .check) == .check && first(.running, .note, .hooks) == .hooks
               && first(.running, .context, .note, .check, .stuck) == .stuck && first(.running, .context, .note, .check) == .check && first(.resting, .note, .context) == .context && first(.resting) == nil,
               "One notice at a time stands over the composer: trust in the folder, then a stuck chat, then the check with its Stop, then hooks, then the context, then the rest")

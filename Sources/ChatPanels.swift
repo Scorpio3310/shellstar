@@ -282,6 +282,8 @@ struct ChatPanelView: View {
             case .review: ChatReviewPanel(state: state, conversation: conversation, close: close)
             }
         }
+        // Also while the keyboard is in the sidebar or nowhere.
+        .background(PopoverEscape(close: close))
         .onExitCommand(perform: close)
     }
 }

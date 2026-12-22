@@ -151,7 +151,7 @@ struct MergeSheet: View {
             Spacer()
             if model.busy { ProgressView().controlSize(.small) }
             if finished {
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                Button("Done") { dismiss() }.closesSheet { dismiss() }
             } else {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(model.busy)
                 Button("Merge") { Task { await model.merge() } }
@@ -318,7 +318,7 @@ struct RemoveQuestion: ViewModifier {
                         if model.phase == .done { close() }
                     }
                 }
-            } else { Button("OK", action: close) }
+            } else { Button("OK", role: .cancel, action: close) }
         } message: { Text($0.text) }
     }
     private var shown: Bool {

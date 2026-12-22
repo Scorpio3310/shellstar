@@ -184,7 +184,7 @@ struct BenchTaskHead: View {
             if let info = tasks[task] {
                 Button("Show Ticket") { ticket = (try? info.instruction()) ?? "The ticket can't be read." }.buttonStyle(.link).font(.callout)
                     .help("The words that every harness gets")
-                    .popover(isPresented: Binding(get: { ticket != nil }, set: { if !$0 { ticket = nil } }), arrowEdge: .leading) {
+                    .panel(isPresented: Binding(get: { ticket != nil }, set: { if !$0 { ticket = nil } }), arrowEdge: .leading) {
                         ScrollView {
                             Text(ticket ?? "").font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(16)
                         }

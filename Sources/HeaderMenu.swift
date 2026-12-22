@@ -57,22 +57,3 @@ struct HeaderMenu: View {
         board.setString(path, forType: .string)
     }
 }
-
-/// A switch in a menu, with a second line that says what it means now. macOS 26 keeps the room of a switch's second line and
-/// draws nothing there, so on it the line is an item of its own under the switch.
-struct MenuSwitch: View {
-    let title: String
-    let note: String?
-    @Binding var on: Bool
-    var off = false
-    var apart = HeaderRoom.wide
-
-    var body: some View {
-        Toggle(isOn: $on) {
-            Text(title)
-            if let note, !apart { Text(note) }
-        }
-        .disabled(off)
-        if let note, apart { Text(note) }
-    }
-}

@@ -287,15 +287,17 @@ struct BenchBest: Equatable {
         let kind = models && harnesses ? "pairs of model and harness" : models ? "models" : "harnesses"
         func every(_ row: BenchSummary) -> Int { row.perTask.values.count { $0.solved == $0.runs } }
         let repeated = whole.contains { $0.mostRuns > 1 }
+        // A result that was stopped has tasks that nobody has run: what it says is of the others.
+        let skipped = Set(result.skipped.map(\.task)), ran = result.suite.tasks.count { !skipped.contains($0) } > most ? " that ran" : ""
         func amount(_ row: BenchSummary) -> String {
             let count = every(row)
-            return count == most ? (most == 1 ? "the task" : "all \(most) tasks") : "\(count) of \(most) \(most == 1 ? "task" : "tasks")" + (repeated ? " every time" : "")
+            return count == most ? (most == 1 ? "the task" : "all \(most) tasks") + ran : "\(count) of \(most) \(most == 1 ? "task" : "tasks")" + ran + (repeated ? " every time" : "")
         }
         let ranked = whole.sorted { ($0.rate ?? 0, -($0.perSolved ?? .infinity)) > ($1.rate ?? 0, -($1.perSolved ?? .infinity)) }
         guard let top = ranked.first else { return nil }
         let out = short.isEmpty ? "" : " " + (short.count == 1 ? "\(name(short[0])) has" : "\(short.count) others have") + " not run every task, and \(short.count == 1 ? "is" : "are") left out."
         let once = repeated ? "" : " One run of each task is a first look."
-        guard top.passed > 0 else { return BenchBest(line: "None of the \(most) tasks was solved.", note: "Each mark says why." + out) }
+        guard top.passed > 0 else { return BenchBest(line: "None of the \(most) tasks\(ran) was solved.", note: "Each mark says why." + out) }
         guard whole.count > 1 else {
             return BenchBest(line: "\(models ? name(top) : (names[result.setup.model] ?? result.setup.model) + " with " + top.name) solved \(amount(top)).",
                              note: ((repeated ? "" : "One run of each: a first look, as chance can go either way.") + out).trimmingCharacters(in: .whitespaces))

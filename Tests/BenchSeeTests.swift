@@ -440,6 +440,13 @@ extension Tests {
             (one([("b-35B", 10)]), "b-35B with Pi solved 10 of 11 tasks.", "One run of each: a first look, as chance can go either way."),
         ]
         for (best, line, note) in cases { check(best?.line == line && best?.note == note, "The best line: \(line) \(note)" + (best?.line == line && best?.note == note ? "" : " Not: \(best.map { $0.line + " " + $0.note } ?? "nothing")")) }
+        // Stopped after six of its tasks: what it says is of those.
+        var stopped = benchLetters([("a-4B", tasks.map { ["t1", "t2"].contains($0) ? "P" : "F" })], tasks: tasks, harnesses: ["pi"])
+        stopped.setup.models = nil
+        stopped.runs = Array(stopped.runs.prefix(6))
+        let part = BenchBest.of(stopped)?.line
+        for index in stopped.runs.indices { stopped.runs[index].outcome = .failed }
+        check(part == "a-4B with Pi solved 2 of 6 tasks that ran." && BenchBest.of(stopped)?.line == "None of the 6 tasks that ran was solved.", "A stopped result speaks of the tasks that ran: \(part ?? "")")
         // Pairs, repeats, and one that is not through.
         var pairs = benchLetters([("a-4B", tasks.map { _ in "PPP PPP" }), ("b-35B", tasks.map { $0 == "t1" ? "PPF PPP" : "PPP PPP" })], tasks: tasks)
         let level = BenchBest.of(pairs)

@@ -1136,7 +1136,8 @@ struct BenchResultView: View {
         }
         text += "; the bar is its 95% interval, with the runs of a task taken together, not as if each were a task of its own. "
         text += "Per solved is the time, or the tokens, of every run over the tasks solved. Time is the median over passed runs. "
-            + "Tokens are \(result.setup.engine)'s own count."
+            + "Tokens are \(result.setup.engine)'s own count"
+            + (rows.contains { ($0.cachedPerSolved ?? 0) >= 1 } ? ": those the model worked on, and after the plus those that came from its cache." : ".")
         if !result.setup.missing.isEmpty { text += " \(result.setup.engine) does not give " + BenchAdvisor.list(result.setup.missing) + "." }
         let left = rows.map(\.setup).reduce(0, +)
         if left > 0 { text += " \(left) \(left == 1 ? "run was" : "runs were") left out for setup problems: each row's tooltip says whose." }
@@ -1410,11 +1411,11 @@ struct BenchSummaryTable: View {
             TableColumn("Tokens", value: \.tokensKey) { row in
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     cell(BenchFormat.tokens(row.summary.workedPerSolved), "tokens", row)
-                    if let cached = row.summary.cachedPerSolved, cached >= 1 { Text("+ \(BenchFormat.tokens(cached)) cached").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                    if let cached = row.summary.cachedPerSolved, cached >= 1 { Text("+ \(BenchFormat.tokens(cached))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                 }
                 .help(tokensHelp(row.summary))
             }
-            .width(min: 46, ideal: 112)
+            .width(min: 46, ideal: rows.contains { ($0.summary.cachedPerSolved ?? 0) >= 1 } ? 88 : 52)
             TableColumn("Broke", value: \.brokeKey) { row in
                 cell(BenchFormat.broke(row.summary), "broke", row)
                     .help(row.summary.measured == 0 ? "These tasks' tests do not say what a run broke"

@@ -385,7 +385,9 @@ struct BenchTasksView: View {
             // One column is a list: what a cell can't say stands beside it.
             if table.columns.count == 1, let column = table.columns.first {
                 let tile = table.tile(task, column)
-                Text(tile.left ?? (tile.state == .solved ? Self.brief(BenchStats.median(tile.runs.map(\.wall))) : tile.runs.count == 1 ? BenchWhy.line(tile.runs[0]) ?? "" : BenchWhy.reasons(tile.runs)))
+                // With the pane beside it there is room for the reason in a few words, and the pane has the sentence.
+                let why = tile.runs.count == 1 && !layout.beside ? BenchWhy.line(tile.runs[0]) ?? "" : BenchWhy.reasons(tile.runs)
+                Text(tile.left ?? (tile.state == .solved ? Self.brief(BenchStats.median(tile.runs.map(\.wall))) : why.prefix(1).uppercased() + why.dropFirst()))
                     .font(.callout).foregroundStyle(ChatInk.secondary).lineLimit(2).padding(.leading, 6).accessibilityHidden(true)
             }
         }

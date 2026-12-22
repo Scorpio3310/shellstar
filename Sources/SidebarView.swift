@@ -345,13 +345,11 @@ struct SidebarChatRow: View {
                         }
                     }
                     if mood.calls {
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(SidebarWords.ask(chat)).fontWeight(.regular).lineLimit(1).truncationMode(.tail).help(help)
-                                .foregroundStyle(lit ? .white : SidebarTone.text(mood, chosen: chosen))
-                            Spacer(minLength: 4)
-                            if let since { SidebarAge(since: since).foregroundStyle(quiet) }
-                        }
-                        .font(small)
+                        SidebarAsk(words: SidebarWords.ask(chat), since: since, ink: lit ? .white : SidebarTone.text(mood, chosen: chosen), quiet: quiet)
+                            .font(small).help(help)
+                            #if TESTING
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { SidebarChatRow.room = $0 }
+                            #endif
                     } else if let result {
                         // The branch is named after the title, and would say it twice.
                         Text(result.head).fontWeight(.regular).foregroundStyle(quiet).font(small).lineLimit(1).truncationMode(.tail).help(help)
@@ -385,6 +383,10 @@ struct SidebarChatRow: View {
         .accessibilityAction(named: "Close Chat", close)
     }
     private nonisolated static let space = "SidebarChatRow"
+    #if TESTING
+    /// How wide the last second line was laid out: what its words and the time share.
+    @MainActor static var room: CGFloat = 0
+    #endif
 
     private func tooltip(title: String, branch: String?, words: String?) -> String {
         var parts = [title, shortened(chat.folder), chat.harness.name]
@@ -394,6 +396,33 @@ struct SidebarChatRow: View {
         if let words, words != chat.status { parts.append(words) }
         return parts.joined(separator: " · ")
     }
+}
+
+/// What a chat asks or why it stopped, and at the right for how long. Where the two have no room beside each other the time
+/// gives way, if the words are whole without it. Words that are cut either way, as a long command's, keep it: their
+/// beginning says what is asked.
+struct SidebarAsk: View {
+    let words: String
+    var since: Date?
+    var ink = Color.primary
+    var quiet = Color.secondary
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            timed
+            HStack(spacing: 0) { text; Spacer(minLength: 0) }
+            timed
+        }
+        .lineLimit(1)
+    }
+    private var timed: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            text
+            Spacer(minLength: 4)
+            if let since { SidebarAge(since: since).foregroundStyle(quiet) }
+        }
+    }
+    private var text: some View { Text(words).fontWeight(.regular).truncationMode(.tail).foregroundStyle(ink) }
 }
 
 /// For how long a chat has needed the person: nothing in the first minute, then "4 min". It looks at the clock twice a

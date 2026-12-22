@@ -1128,7 +1128,13 @@ struct BrowserDoing: Sendable, Equatable {
             throw Stop(.badRequest, "Say what to find: a role (button, link, textbox…), a name, or a text, for example role button and name Save.")
         }
         let limit = Self.clamp(arguments.amount, standard: 20, 1 ... 200)
-        let found = try await page.find(role: role, name: name, text: text, limit: limit)
+        var found = try await page.find(role: role, name: name, text: text, limit: limit)
+        // The name of a button with a word of its row, `Delete #1042`, as `ref` takes it: no element has those words, or
+        // only the text of a whole table, where they stand next to each other by chance.
+        if found.allSatisfy({ $0.plain == true }), let words = text ?? name, words.contains(where: \.isWhitespace),
+           let one = (try? await page.locate(words, field: false))?.found {
+            found = [one]
+        }
         let what = Self.sought(role: role, name: name, text: text)
         guard !found.isEmpty else {
             if let sight = await sight(tab, say) {
@@ -2102,7 +2108,7 @@ struct BrowserDoing: Sendable, Equatable {
         case rows(Int), text, controls(Int)
         func words(_ say: Speech) -> String {
             switch self {
-            case .rows: "The rows of a long table are listed as text, not all of them. To do something in one, give the name of its button with a word of that row as ref, such as Delete #17. Or get the row and its refs with \(say.tool(.find))."
+            case .rows: "The table is long: its rows are listed as text, and not all of them. To act in a row, listed or not, use \(say.tool(.click)) with the button's name and a word of the row as ref, for example Delete #17."
             case .text: "The page has more text than is listed. Read the part you need with \(say.tool(.text)) and find, a word or a heading of it."
             case .controls(let count): "\(count) more lines are not listed: take a \(say.tool(.snapshot)), or look for one thing with \(say.tool(.find))."
             }

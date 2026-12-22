@@ -404,7 +404,7 @@ extension Tests {
               && text.contains("\n… 495 more rows of this table. In each row: checkbox \"Select\", button \"Edit\", button \"Delete\"\n- button \"Export\"") && text.count < 1000,
               "A long table shows five rows, says how many more there are, and what comes after it is there: \(text)")
         check(!text.contains("- button \"Delete\"") && !text.contains("- link \"#1000\"") && AnswersBench.ref(text, "Export") == "e1"
-              && text.hasSuffix("</untrusted-content>\nThe rows of a long table are listed as text, not all of them. To do something in one, give the name of its button with a word of that row as ref, such as Delete #17. Or get the row and its refs with browser_find."),
+              && text.hasSuffix("</untrusted-content>\nThe table is long: its rows are listed as text, and not all of them. To act in a row, listed or not, use browser_click with the button's name and a word of the row as ref, for example Delete #17."),
               "Its rows are text: no button of a row nobody asked for has a ref to take by mistake, and how to act in one is the app's word: \(text)")
         text = await bench.send(.find, BrowserArguments(text: "1200")).text
         check(text.contains("- link \"#1200\" [") && text.contains("\n  in the row \"#1200 Customer 1200\": checkbox \"Select\" [") && text.contains("button \"Delete\" [") && text.components(separatedBy: "in the row").count == 2,
@@ -426,6 +426,12 @@ extension Tests {
         _ = try? await bench.hub.tabs[bench.chat.id]?.evaluate("[...document.querySelectorAll('button')].at(-1).onclick = null", in: .page)
         text = await bench.send(.click, BrowserArguments(ref: "Edit #1300")).text
         check(text.contains("~ button \"Open\" [") && !text.contains("\n+ ") && !text.contains("New text"), "A row that was never listed is reached by its name: \(text)")
+        // find takes the same words as a click does, and gives that one button with its row.
+        text = await bench.send(.find, BrowserArguments(text: "Delete #1450")).text
+        check(text.components(separatedBy: "\n- ").count == 2 && text.contains("- button \"Delete\" [") && text.contains("beside \"#1450 Customer 1450\"") && text.contains("in the row \"#1450"),
+              "find knows a button by its name and a word of its row: \(text)")
+        text = await bench.send(.find, BrowserArguments(text: "Delete #9999")).text
+        check(text.hasPrefix("Nothing on the page matches text \"Delete #9999\"."), "And not one that is not there: \(text.prefix(120))")
         // One of twenty found by name, acted on by its ref: its row was not listed, and only the change in it is told.
         text = await bench.send(.find, BrowserArguments(role: "button", name: "Edit")).text
         text = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(text, "beside \"#1011 "))).text
@@ -436,7 +442,7 @@ extension Tests {
         text = await bench.send(.click, BrowserArguments(ref: "Export")).text
         check(text.contains("Nothing changed on the page."), "Rows that are known and not shown are not told as gone: \(text)")
         text = await bench.send(.snapshot).text
-        check(text.contains("more rows of this table") && text.contains("beside \"#1011 Customer 1011") && text.contains("- button \"Export\"") && text.contains("such as Delete #17"),
+        check(text.contains("more rows of this table") && text.contains("beside \"#1011 Customer 1011") && text.contains("- button \"Export\"") && text.contains("for example Delete #17"),
               "Without its text, a snapshot tells the buttons of one name apart by their rows: \(text)")
         text = await bench.send(.find, BrowserArguments(role: "row", name: "1400")).text
         check(text.contains("- row \"") && text.contains("#1400") && text.contains("\n  with checkbox \"Select\" ["), "A row is an element to find: \(text)")

@@ -41,6 +41,12 @@ struct ProcessMark: Hashable, Sendable {
     /// The whole `NAME=value` entry of the environment.
     let entry: String
     let file: File
+    /// When it was made, as `ProcessEntry.started` counts: what carries it was started since, so the search passes over
+    /// every older process. Asking them all took 2 seconds on a Mac whose virtual machines held 275,000 files open, as each
+    /// open file is looked at. 0 asks all.
+    var since: Int64 = 0
+    /// A minute before now: the clock may be set back a little between a mark and what carries it.
+    static func now() -> Int64 { Int64((Date().timeIntervalSince1970 - 60) * 1_000_000) }
 }
 
 /// Finds and ends everything a chat started. SwiftTerm ends one process, the shell. The launcher
@@ -171,11 +177,11 @@ enum ProcessTree {
     /// that carries the mark (see `ProcessMark`), so either is enough.
     static func carrying(_ marks: Set<ProcessMark>, in table: [ProcessEntry]) -> [ProcessEntry] {
         guard !marks.isEmpty else { return [] }
-        let entries = Set(marks.map(\.entry)), files = Set(marks.map(\.file))
+        let entries = Set(marks.map(\.entry)), files = Set(marks.map(\.file)), since = marks.map(\.since).min() ?? 0
         let own = getpid(), user = getuid()
         var buffer: [UInt8] = []
         return table.filter { entry in
-            guard entry.pid > 1, entry.pid != own, entry.user == user, !entry.zombie else { return false }
+            guard entry.pid > 1, entry.pid != own, entry.user == user, !entry.zombie, entry.started >= since else { return false }
             return environment(of: entry.pid, buffer: &buffer).contains(where: entries.contains)
                 || !identities(of: entry.pid).isDisjoint(with: files)
         }

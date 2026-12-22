@@ -172,6 +172,9 @@ final class ChatNetwork: Sendable, Equatable {
         /// Whether an address is on the internet, and how it is connected to. The checks have their own.
         var global: @Sendable (String) -> Bool = NetAddress.global
         var connect: @Sendable (String, Int) -> Int32? = { Wire.connect($0, $1, patience: 15) }
+        /// Whether macOS is what keeps the app from a device on the local network, asked once a connection to one has failed. The
+        /// app's own chats have `LocalNetworkAsk.holds`; a check never makes macOS ask the person.
+        var held: @Sendable (String, Int) -> Bool = { _, _ in false }
         /// The chat's shell started, and the chat ended.
         var began: @Sendable (ChatNetwork) -> Void = { _ in }
         var ended: @Sendable (ChatNetwork) -> Void = { _ in }
@@ -419,6 +422,16 @@ final class ChatNetwork: Sendable, Equatable {
             case through(Reach, addresses: [String]?, direct: Bool)
             case stop(NetStop, String)
         }
+        /// The reason in a few words that a header can have: fixed ones, never a name that a program asked for.
+        static func phrase(_ rule: NetStop) -> String? {
+            switch rule {
+            case .internet: "Internet blocked for this chat in \(appName)"
+            case .site: "Site blocked for this chat in \(appName)"
+            case .lan: "Local network blocked for this chat in \(appName)"
+            case .macos: "Local network not allowed in macOS yet"
+            case .unnamed, .other: nil
+            }
+        }
         static let offline = "Block Internet is on for this chat in \(appName): only this Mac and the local model are reachable."
         /// The one place where it is decided what of a chat's connections goes on. In a chat that runs in the sandbox there is
         /// no other way out. This Mac is always reached. The rules go by names: with a site blocked, a number is refused, which
@@ -434,7 +447,7 @@ final class ChatNetwork: Sendable, Equatable {
             }
             if !blocked, rules.isEmpty { return .through(Reach(host: host), addresses: nil, direct: false) }
             if case .name(let name) = host, let site = rules.covering(name) {
-                return .stop(.site, "\(site) is blocked for this chat in \(appName).")
+                return .stop(.site, "The person blocked \(site) for this chat, on its Network page in \(appName). Don't try another way. If you need it, say so in the chat.")
             }
             let lan = rules.lan ?? !blocked, closed = "The local network is off for this chat in \(appName)."
             if blocked {
@@ -557,7 +570,10 @@ final class ChatNetwork: Sendable, Equatable {
         }
 
         /// The proxy's own answer, as plain text.
-        static func answer(_ status: Int, _ text: String) -> [UInt8] {
+        /// `rule`: what a refusal is by. For an encrypted address many programs show little of an answer: Python and wget what stands
+        /// beside the number (`phrase`), curl, git and Node the number alone. Claude Code's WebFetch says "proxy refused the
+        /// connection" whatever stands there, unless the header is one it knows: then it names the site and says that it is blocked.
+        static func answer(_ status: Int, _ text: String, rule: NetStop? = nil) -> [UInt8] {
             let body = Array((text + "\n").utf8)
             let reason = switch status {
             case 200: "OK"
@@ -566,16 +582,17 @@ final class ChatNetwork: Sendable, Equatable {
             case 502: "Bad Gateway"
             default: "Service Unavailable"
             }
-            let head = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(body.count)\r\n"
-                + "Connection: close\r\n\r\n"
+            let head = "HTTP/1.1 \(status) \(rule.flatMap(phrase) ?? reason)\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(body.count)\r\n"
+                + (rule == nil || status != 403 ? "" : "X-Proxy-Error: blocked-by-allowlist\r\n") + "Connection: close\r\n\r\n"
             return Array(head.utf8) + body
         }
-        /// `unheard`: nothing was read of the client yet. On a busy Mac a program may ask a while after it has connected, and one
-        /// whose connection has closed by then never learns why: curl says that it could not connect.
-        private func refuse(_ client: Int32, _ status: Int, _ text: String, unheard: Bool = false) {
-            _ = Wire.send(client, Core.answer(status, text), within: 5)
+        /// `unheard`: nothing was read of the client yet. It is read first, though nothing of it goes on: an answer that comes and ends
+        /// before a program has noticed that it is connected is taken for no connection at all. On a busy Mac curl said so 210 times
+        /// of 3000, and never when it was read first.
+        private func refuse(_ client: Int32, _ status: Int, _ text: String, rule: NetStop? = nil, unheard: Bool = false) {
+            if unheard { _ = Wire.receive(client, patience: 10) }
+            _ = Wire.send(client, Core.answer(status, text, rule: rule), within: 5)
             shutdown(client, SHUT_WR)
-            if unheard, Wire.receive(client, patience: 3) == nil { return }
             Wire.drain(client, most: 1 << 20, patience: 0.5)
         }
 
@@ -666,7 +683,7 @@ final class ChatNetwork: Sendable, Equatable {
                                cause: NetCauses.cause(tool: setup.tool, host: target.host, port: target.port, origin: origin, engine: setup.engine))
             if origin.shared { flow.detail = NetworkGateway.shared(setup.tool) }
             func stop(_ status: Int, _ why: String, _ outcome: NetOutcome, _ rule: NetStop? = nil) {
-                refuse(client, status, why)
+                refuse(client, status, why, rule: rule)
                 flow.outcome = outcome
                 flow.stopped = rule
                 flow.ended = Date()
@@ -685,7 +702,7 @@ final class ChatNetwork: Sendable, Equatable {
             case .connected(let fd, let address):
                 remote = fd
                 flow.address = address
-            case .failed(let outcome, let why): return stop(502, why, outcome)
+            case .failed(let outcome, let why, let rule): return stop(502, why, outcome, rule)
             }
             defer { release(remote) }
             guard hold(remote, as: reach) else { return }
@@ -774,7 +791,7 @@ final class ChatNetwork: Sendable, Equatable {
 
         enum Opened {
             case connected(Int32, String)
-            case failed(NetOutcome, String)
+            case failed(NetOutcome, String, NetStop? = nil)
         }
         /// A connection to the host, or to the person's proxy, trying each address the name has.
         /// `at`: its addresses, looked up already, and no others.
@@ -788,6 +805,9 @@ final class ChatNetwork: Sendable, Equatable {
             if through == nil { remember(addresses, for: target.host) }
             for address in addresses {
                 if let fd = setup.connect(address, port) { return .connected(fd, ChatNetwork.joined(address, port)) }
+            }
+            if through == nil, let near = addresses.first(where: NetFlow.near), setup.held(near, port) {
+                return .failed(.failed("macOS did not let it through"), LocalNetworkAsk.told(host), .macos)
             }
             return .failed(.refused, "\(host) refused the connection, or did not answer.")
         }

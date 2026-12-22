@@ -1056,7 +1056,7 @@ struct BenchResultView: View {
     }
 
     var body: some View {
-        let advice = BenchReading.keep("advice", of: result, installed: installed) { BenchAdvisor.advise(result, installed: installed) }
+        let advice = BenchReading.keep("advice", of: result, installed: installed) { BenchAdvisor.advise(result, installed: installed) }.filter { !result.says($0) }
         let rows = BenchSummary.make(result, model: model).map(BenchRow.init).sorted(using: order)
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -1383,6 +1383,8 @@ struct BenchSummaryTable: View {
     let rows: [BenchRow]
     let best: [String: String]
     @Binding var order: [KeyPathComparator<BenchRow>]
+    /// Whether the tokens have those from the cache beside them.
+    private var cached: Bool { rows.contains { ($0.summary.cachedPerSolved ?? 0) >= 1 } }
 
     var body: some View {
         Table(rows, sortOrder: $order) {
@@ -1402,20 +1404,21 @@ struct BenchSummaryTable: View {
                 cell(BenchFormat.duration(row.summary.perSolved), "perSolved", row)
                     .help("The time of every run, those that failed too, over the tasks solved")
             }
-            .width(min: 64, ideal: 72)
+            .width(min: 76, ideal: 80)
             TableColumn("Time", value: \.timeKey) { row in
                 cell(BenchFormat.duration(row.summary.medianPassed), "time", row)
                     .help("The median time of a run that passed")
             }
-            .width(min: 64, ideal: 72)
+            .width(min: 76, ideal: 80)
             TableColumn("Tokens", value: \.tokensKey) { row in
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     cell(BenchFormat.tokens(row.summary.workedPerSolved), "tokens", row)
                     if let cached = row.summary.cachedPerSolved, cached >= 1 { Text("+ \(BenchFormat.tokens(cached))").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                 }
+                .fixedSize()
                 .help(tokensHelp(row.summary))
             }
-            .width(min: 46, ideal: rows.contains { ($0.summary.cachedPerSolved ?? 0) >= 1 } ? 88 : 52)
+            .width(min: cached ? 90 : 46, ideal: cached ? 94 : 52)
             TableColumn("Broke", value: \.brokeKey) { row in
                 cell(BenchFormat.broke(row.summary), "broke", row)
                     .help(row.summary.measured == 0 ? "These tasks' tests do not say what a run broke"
@@ -1428,7 +1431,7 @@ struct BenchSummaryTable: View {
                           : "Runs that ran the project's tests, and that ended with them passing"
                             + (row.summary.doneWhileRed > 0 ? ". In \(row.summary.doneWhileRed) it said it was done while its own last test run was red." : ""))
             }
-            .width(min: 72, ideal: 88)
+            .width(min: 112, ideal: 114)
             TableColumn("Tool Errors", value: \.toolsKey) { row in
                 cell(BenchRow.errors(row.summary), "tools", row)
                     .help(BenchRow.errorsHelp(row.summary))
@@ -1459,6 +1462,8 @@ struct BenchSummaryTable: View {
         }
         // No stripes: the table's height is reckoned from its rows, and stripes would draw an empty row in what is left.
         .tableStyle(.inset(alternatesRowBackgrounds: false))
+        // A table keeps the widths it began with, also for the next result: one whose tokens need more room gets its own.
+        .id(cached)
     }
     /// The share solved and what it is over, its interval, pass^k and pass@k, what was left out and why runs failed:
     /// "100% of 11 tasks, 3 runs each (33 of 33 runs). 95% interval, by task: 88–100%. …"

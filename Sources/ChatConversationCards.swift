@@ -63,17 +63,24 @@ struct ChatToolRow: View {
     var body: some View {
         let shows = ChatToolWords.opens(call), opens = shows || !thoughts.isEmpty
         VStack(alignment: .leading, spacing: 0) {
-            Button(action: toggle) {
-                ChatStepLine(symbol: ChatToolWords.symbol(call.kind), open: open, opens: opens, under: open ? nil : under) { line }
+            HStack(alignment: .firstTextBaseline, spacing: ChatStep.gap) {
+                Button(action: toggle) {
+                    ChatStepLine(symbol: ChatToolWords.symbol(call.kind), open: open, opens: opens, under: open ? nil : under) { line }
+                }
+                .buttonStyle(.plain)
+                .allowsHitTesting(opens)
+                .contextMenu { ChatToolMenu(call: call, harness: conversation.harness, folder: conversation.folder) }
+                .accessibilityLabel(ChatToolWords.verb(call) + " " + ChatToolWords.title(call, folder: conversation.folder))
+                .help(answers.map { ChatApprovalWords.answered($0.approval, harness: conversation.harness) }.filter { $0 != "Allowed once" }.joined(separator: "\n"))
+                .accessibilityValue(([ChatToolSummary.of(call)?.text, call.status == .running ? "Running" : conversation.meter.clock.words(id, running: false, at: .now),
+                                      children > 0 ? (children == 1 ? "1 step" : "\(children) steps") : nil, under] + marks).compactMap { $0 }.joined(separator: ", "))
+                .accessibilityHint(opens ? (open ? "Hides the output" : "Shows the output") : "")
+                if call.status == .runsOn {
+                    Button("Stop") { Task { await conversation.end(command: id) } }
+                        .buttonStyle(.plain).font(type.stepFont).foregroundStyle(Color(nsColor: .linkColor)).fixedSize()
+                        .help("Ends this command and what it started").accessibilityLabel("Stop " + ChatToolWords.title(call, folder: conversation.folder))
+                }
             }
-            .buttonStyle(.plain)
-            .allowsHitTesting(opens)
-            .contextMenu { ChatToolMenu(call: call, harness: conversation.harness, folder: conversation.folder) }
-            .accessibilityLabel(ChatToolWords.verb(call) + " " + ChatToolWords.title(call, folder: conversation.folder))
-            .help(answers.map { ChatApprovalWords.answered($0.approval, harness: conversation.harness) }.filter { $0 != "Allowed once" }.joined(separator: "\n"))
-            .accessibilityValue(([ChatToolSummary.of(call)?.text, call.status == .running ? "Running" : conversation.meter.clock.words(id, running: false, at: .now),
-                                  children > 0 ? (children == 1 ? "1 step" : "\(children) steps") : nil, under] + marks).compactMap { $0 }.joined(separator: ", "))
-            .accessibilityHint(opens ? (open ? "Hides the output" : "Shows the output") : "")
             // Under the words of its line, clear of the marks' column.
             if open {
                 VStack(alignment: .leading, spacing: 0) {

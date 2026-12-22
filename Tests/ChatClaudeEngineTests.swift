@@ -193,6 +193,7 @@ extension Tests {
         try await chatClaudeSending()
         try await chatClaudeInterrupts()
         try await chatClaudeControls()
+        try await chatClaudeUltracode()
         try await chatClaudeOdd()
         try await chatClaudeLaunch()
         try await chatClaudePlansAndRewinds()
@@ -910,6 +911,35 @@ extension Tests {
         catch { check(error as? ChatEngineError == .notRunning, "What waits when the chat stops is cancelled") }
         do { try await engine.setModel("qwen3-q8:4b"); check(false, "A model is not set for a chat that has ended") }
         catch { check(error as? ChatEngineError == .notRunning, "A model is not set for a chat that has ended") }
+    }
+
+    /// A level alone turns ultracode off in Claude Code, however it was turned on: another effort says it again.
+    static func chatClaudeUltracode() async throws {
+        /// The settings the engine sends for the effort "low", where Claude Code answers `get_settings` with `applied`. Nil: it
+        /// says nothing.
+        func sent(_ applied: String?) async throws -> ClaudeStreamJSON? {
+            let (engine, script, _) = try await scripted(patience: .milliseconds(applied == nil ? 100 : 5000))
+            script.respond(script.request("initialize")?.id ?? "", with: #"{"models":[{"value":"default","supportsEffort":true,"supportedEffortLevels":["low","high"]}]}"#)
+            let clock = ContinuousClock(), end = clock.now + .seconds(5)
+            while engine.efforts.isEmpty, clock.now < end { try? await Task.sleep(for: .milliseconds(2)) }
+            let choosing = Task { try await engine.setEffort("low") }
+            if let applied, await script.wait(until: { _ in script.request("get_settings") != nil }) {
+                script.respond(script.request("get_settings")?.id ?? "", with: #"{"effective":{},"applied":\#(applied)}"#)
+            }
+            _ = await script.wait { _ in script.request("apply_flag_settings") != nil }
+            script.respond(script.request("apply_flag_settings")?.id ?? "")
+            try? await choosing.value
+            await engine.stop()
+            return script.request("apply_flag_settings")?.request["settings"]
+        }
+        let level = ClaudeStreamJSON.object(["effortLevel": .string("low")])
+        let on = try await sent(#"{"model":"x","effort":"high","ultracode":true,"ultracodeAvailable":true}"#)
+        check(on == .object(["effortLevel": .string("low"), "ultracode": .bool(true)]), "Another effort leaves ultracode on: \(on?.text ?? "nothing sent")")
+        let off = try await sent(#"{"model":"x","effort":"high","ultracode":false,"ultracodeAvailable":true}"#)
+        // Before 2.1.284 ultracode was a level of its own, and Claude Code says nothing of whether it is to be had.
+        let old = try await sent(#"{"model":"x","effort":"xhigh","ultracode":true}"#), silent = try await sent(nil)
+        check(off == level && old == level && silent == level,
+              "The level goes alone where ultracode is off, is a level itself, or Claude Code doesn't say: \([off, old, silent].map { $0?.text ?? "nothing sent" })")
     }
 
     // MARK: What does not fit

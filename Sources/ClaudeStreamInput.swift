@@ -32,8 +32,9 @@ enum ClaudeStreamControl: Sendable, Equatable {
     case contextUsage
     /// The reasoning effort for the next requests to the model, one of the model's `supportedEffortLevels` in
     /// `initialize`'s answer, as `--effort` sets it at the start (the `apply_flag_settings` request). Nil goes back to
-    /// the default. Claude Code answers success to a level it does not have as well, and keeps the one before.
-    case effort(String?)
+    /// the default. Claude Code answers success to a level it does not have as well, and keeps the one before. A level alone
+    /// turns ultracode off, so `ultracode` says it again where it is on (2.1.353).
+    case effort(String?, ultracode: Bool = false)
     /// Puts the files back as they were at the person's message with this id, from the copies Claude Code keeps with
     /// `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING`. With `dryRun` it only says what would change: `canRewind`,
     /// `filesChanged`, `insertions` and `deletions`.
@@ -136,7 +137,9 @@ enum ClaudeStreamInput: Sendable, Equatable {
             case .setModel(let model): ["subtype": .string("set_model"), "model": model.map { .string($0) } ?? .null]
             case .setPermissionMode(let mode): ["subtype": .string("set_permission_mode"), "mode": .string(mode.rawValue)]
             case .contextUsage: ["subtype": .string("get_context_usage")]
-            case .effort(let level): ["subtype": .string("apply_flag_settings"), "settings": .object(["effortLevel": level.map { .string($0) } ?? .null])]
+            case .effort(let level, let ultracode):
+                ["subtype": .string("apply_flag_settings"), "settings": .object(["effortLevel": level.map { .string($0) } ?? .null]
+                    .merging(ultracode ? ["ultracode": .bool(true)] : [:]) { own, _ in own })]
             case .rewindFiles(let message, let dryRun): ["subtype": .string("rewind_files"), "user_message_id": .string(message), "dry_run": .bool(dryRun)]
             case .rewindConversation(let message): ["subtype": .string("rewind_conversation"), "target_message_uuid": .string(message)]
             case .other(let subtype, let fields): fields.merging(["subtype": .string(subtype)]) { _, own in own }

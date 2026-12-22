@@ -403,7 +403,16 @@ actor ClaudeStreamEngine: ChatEngine {
     /// From the next request to the model on (the `apply_flag_settings` request, which `--effort` is at the start).
     func setEffort(_ effort: String) async throws {
         guard efforts.contains(effort) else { throw ChatEngineError.unsupported("think at “\(effort)” with this model") }
-        _ = try await request(.effort(effort))
+        let ultracode = await ultracode()
+        _ = try await request(.effort(effort, ultracode: ultracode))
+    }
+
+    /// Whether ultracode is on beside the effort, however it was turned on: Claude Code is asked, since `/effort ultracode`
+    /// typed in the chat and a settings file turn it on too. False for a Claude Code that doesn't say, and for one before
+    /// 2.1.284, where ultracode is a level of its own: said again with another, it would keep that one from being taken.
+    private func ultracode() async -> Bool {
+        let applied = try? await request(.other("get_settings"), patience: min(patience, .seconds(3)))?["applied"]
+        return applied?["ultracode"]?.bool == true && applied?["ultracodeAvailable"]?.bool == true
     }
 
     /// Makes `efforts` the model's, as `initialize` named it.

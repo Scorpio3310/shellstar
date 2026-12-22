@@ -357,6 +357,7 @@ struct ChatSurfacePicker: View {
                 Text("Terminal").tag(ChatSurface.terminal)
             }
             .pickerStyle(.segmented)
+            .help(chat.movesLater ? "The chat moves when the reply ends" : "")
             .accessibilityHint(chat.movesLater ? "The chat moves when the reply ends" : "")
         }
     }

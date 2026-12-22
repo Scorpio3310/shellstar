@@ -136,10 +136,18 @@ private struct TakesKeys: NSViewRepresentable {
     final class Taker: NSView {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            // Once it is up. One that can't be seen, as in the checks, takes none.
+            guard window != nil else { return }
+            // Once it is up, which takes macOS a moment. One that can't be seen, as in the checks, takes none, and neither does one
+            // over a window that has lost the keys meanwhile.
             Task { [weak self] in
-                guard let window = self?.window, window.isVisible, window.parent?.isKeyWindow == true else { return }
-                window.makeKey()
+                for _ in 0 ..< 40 {
+                    guard let window = self?.window else { return }
+                    if window.isVisible, let under = window.parent {
+                        if under.isKeyWindow { window.makeKey() }
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(25))
+                }
             }
         }
     }

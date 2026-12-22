@@ -602,8 +602,8 @@ struct NetPlaceRow: View {
     /// What the row leaves out or cuts, and why nothing can be done about it here.
     private var hint: String {
         let why: String? = if place.plain { place.why + (place.part == .stopped ? " wanted to reach it." : " reached it.") + " What for isn’t known." }
-            // A stopped row has it whole.
-            else if place.part == .stopped { nil }
+            // A stopped row has it whole, until what the person said takes its room.
+            else if place.part == .stopped, !(allowed && place.before) { nil }
             else if let said = Self.said(word, place) { said + ": " + place.reason } else { place.reason.count > 20 ? place.reason : nil }
         // A name that the row cuts is whole here.
         return ([place.name.count > 28 ? place.name : nil, why].compactMap { $0 } + (step == nil ? notes : [])).joined(separator: "\n")
@@ -630,7 +630,13 @@ struct NetPlaceRow: View {
                 name.font(.system(size: 13))
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     if allowed { Image(systemName: "checkmark.circle.fill").font(.system(size: 11)).foregroundStyle(.tint) }
-                    if place.part == .stopped {
+                    if allowed, place.before {
+                        // Not taller than before the press where that can be helped: what asked is in the tooltip as well.
+                        ViewThatFits(in: .horizontal) {
+                            Text(ChatMarks.shown(Self.line(word, place))).fixedSize()
+                            Text(Self.said(word, place) ?? "").fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else if place.part == .stopped {
                         // Whole, however narrow the pane: it is what one decides by.
                         Text(Self.steady(ChatMarks.shown(Self.line(word, place)), place)).fixedSize(horizontal: false, vertical: true)
                     } else {

@@ -252,6 +252,10 @@ final class NetworkSockets: @unchecked Sendable {
     private func owner(_ pid: pid_t) -> ChatNetwork? {
         if let found = owners[pid] { return found }
         guard pid > 1, !strangers.contains(pid) else { return nil }
+        if let chat = ProcessKin.shared.chat(of: pid), let network = chats.values.first(where: { $0.chat == chat }) {
+            owners[pid] = network
+            return network
+        }
         var current = pid, steps = 0
         while current > 1, steps < 32, let entry = ProcessTree.entry(current) {
             if let network = chats.values.first(where: { $0.leader?.pid == entry.pid && $0.leader?.started == entry.started }) {

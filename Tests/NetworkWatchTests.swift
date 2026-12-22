@@ -470,6 +470,18 @@ extension Tests {
             check(model.map { $0.seenBy == .socket && $0.cause == .model && (scanOnly || $0.received > 40_000) } == true,
                   "One to the engine is the local model's, with its bytes where NetworkStatistics counts them: \(String(describing: model))")
             check(!reports.latest.contains { $0.port == network.port }, "The chat's connections to its own proxy are the proxy's to tell of")
+            // A daemon of the chat's, whose parent is gone and which has a session of its own: macOS's own curl, whose environment
+            // nobody can read, on its way around the proxy.
+            ProcessKin.shared.start()
+            defer { ProcessKin.shared.stop() }
+            let daemon = "/usr/bin/perl -MPOSIX -e 'exit if fork; setsid(); exit if fork; exec \"/usr/bin/curl\", \"-s\", \"--noproxy\", \"*\", \"-o\", \"/dev/null\", $ENV{TO}'; sleep 4"
+            _ = try await netChat(daemon, environment: network.harnessEnvironment().merging(["TO": "http://127.0.0.1:\(site.port)/daemon"]) { $1 }) { leader in
+                network.begin(chat: chat, leader: leader)
+                ProcessKin.shared.follow(leader, chat: chat, folder: "/")
+                sockets.watch(network)
+            }
+            let left = reports.latest.filter { $0.port == sitePort }
+            check(left.count == 2 && left.allSatisfy { $0.chat == chat && $0.seenBy == .socket }, "What a chat's daemon reaches around the proxy is counted as the chat's, by \(way): \(left.count)")
             print(String(format: "  Watching with %@ took %.0f ms of processor time in %.1f s, the checks' own work included.", way, spent * 1000, seconds))
             // A chat that runs and sends nothing: what watching it costs, a second.
             func processor() -> Double {

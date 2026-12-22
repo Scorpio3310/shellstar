@@ -92,6 +92,7 @@ extension Tests {
     private static func kinFollows(_ root: URL) async throws {
         let folder = root.appendingPathComponent("follows"), kin = ProcessKin(), id = UUID(), mark = "HTTPS_PROXY=http://127.0.0.1:1/" + UUID().uuidString
         kin.start()
+        defer { kin.stop() }
         let all = escapes()
         let pipe = try chat("sleep 0.3; " + all.map(\.line).joined(separator: "\n") + "\nsleep 1.5", folder, ["HTTPS_PROXY": String(mark.dropFirst(12))])
         guard let leader = pipe.leader else { return check(false, "The program is listed") }
@@ -139,6 +140,7 @@ extension Tests {
         let ours: Set<pid_t> = [getpid(), daemon.pid, group.pid], id = UUID(), app = getpid()
         let late = ProcessKin(responsible: { ours.contains($0) ? app : $0 })
         late.start()
+        defer { late.stop() }
         late.follow(leader, chat: id, folder: folder.path)
         let found = late.strays(of: id)
         check(found.contains { $0.entry == group && $0.kind == .own }, "One that nobody saw start is known by the group of the chat's program")
@@ -146,6 +148,7 @@ extension Tests {
         let named = await NetStray.outside([id], kin: late, fenced: { _ in false })[id] ?? []
         check(named.contains { $0.id == NetStray.id(daemon) && $0.unclear } && named.contains { $0.id == NetStray.id(group) && !$0.unclear && $0.sharedBy == nil },
               "Both are named to the window: \(named.map(\.name))")
+        check(named.count == 2 && late.strays(of: id).count > 2, "and not the commands below them")
         check(await NetStray.outside([id], kin: late, fenced: { _ in true }).isEmpty, "What a sandbox keeps off the network is not")
         await OpenChats.sweep(id, kin: late)
         check(ProcessTree.alive(daemon) && !ProcessTree.alive(group), "The switch ends the chat's own, and never what is not clear")
@@ -153,6 +156,7 @@ extension Tests {
         // Without macOS's word nothing breaks, and the app says that it is not sure.
         let blind = ProcessKin(responsible: { _ in nil })
         blind.start()
+        defer { blind.stop() }
         blind.follow(leader, chat: id, folder: folder.path)
         check(!blind.certain && !blind.strays(of: id).contains { $0.entry == daemon }, "Where macOS does not say whose a program is, the app knows that it may miss one")
 
@@ -164,6 +168,7 @@ extension Tests {
         check(store.leftRunning() == kept && mode.map { $0 & 0o077 == 0 || umask0() } == true, "What ran on is kept for the app's next run")
         let next = ProcessKin(responsible: { $0 })
         next.start(before: store.leftRunning())
+        defer { next.stop() }
         let new = try chat("sleep 3", folder), other = try chat("sleep 3", root.appendingPathComponent("elsewhere")), here = UUID(), there = UUID()
         if let one = new.leader, let two = other.leader {
             next.follow(one, chat: here, folder: folder.path)
@@ -189,6 +194,7 @@ extension Tests {
         let folder = root.appendingPathComponent("switch")
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         ProcessKin.shared.start()
+        defer { ProcessKin.shared.stop() }
         let body = "echo $$ > \"$KIN/$NAME\"; " + loop
         let values = ["PATH": "/usr/bin:/bin", "HOME": folder.path, "KIN": folder.path, "BODY": body]
         let launch = ChatLaunch(executable: "/bin/sh", arguments: ["-c", escapes().map(\.line).joined(separator: "\n") + "\nsleep 60"], environment: ChatEnvironment.list(values),
@@ -209,6 +215,7 @@ extension Tests {
     private static func kinBuild(_ root: URL) async throws {
         let folder = root.appendingPathComponent("build"), kin = ProcessKin(), id = UUID(), count = 2000
         kin.start()
+        defer { kin.stop() }
         func spent() -> Double {
             var usage = rusage()
             getrusage(RUSAGE_SELF, &usage)

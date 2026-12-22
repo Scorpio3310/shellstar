@@ -97,6 +97,15 @@ final class ProcessKin: Sendable {
         thread.qualityOfService = .utility
         thread.start()
     }
+    #if TESTING
+    /// Follows nothing any more, so that the checks after it are not slowed down.
+    func stop() {
+        state.withLock { state in
+            if state.queue >= 0 { close(state.queue) }
+            state = State()
+        }
+    }
+    #endif
     /// A chat's program has started: what it starts from now on is the chat's, and what it started already.
     func follow(_ leader: ProcessEntry, chat: UUID, folder: String, mark: String? = nil) {
         state.withLock { state in
@@ -124,6 +133,8 @@ final class ProcessKin: Sendable {
 
     /// NOTE_FORK and NOTE_EXIT, which Swift imports as different kinds of number.
     private typealias Event = Darwin.kevent
+    /// Between two looks, in microseconds.
+    private static let rest: UInt32 = 4_000
     private static let forked: UInt32 = 0x4000_0000, exited: UInt32 = 0x8000_0000
     private static func ask(_ queue: Int32, _ pid: pid_t) {
         var event = Event(ident: UInt(pid), filter: Int16(EVFILT_PROC), flags: UInt16(EV_ADD | EV_CLEAR),
@@ -152,6 +163,8 @@ final class ProcessKin: Sendable {
                 looked = .now
                 report()
             }
+            // A build starts hundreds of programs a second, and macOS keeps a program's forks for one answer.
+            usleep(Self.rest)
         }
     }
     /// The children of a program that has forked, and theirs, as they may have forked before they were asked about.
@@ -199,6 +212,13 @@ final class ProcessKin: Sendable {
     func owns(_ entry: ProcessEntry, leader: ProcessEntry, in table: [ProcessEntry]) -> Bool {
         let chat = state.withLock { state in state.families.first { $0.value.runs.contains(leader) }?.key }
         return chat.map { strays(of: $0, in: table).contains { $0.entry == entry && $0.kind == .own } } ?? false
+    }
+    /// The chat whose own program this is, by what was seen as it started, without a look at all processes: in time for a
+    /// command that lives for a moment. Nil for one that others use too, or that nobody saw start.
+    func chat(of pid: pid_t) -> UUID? {
+        guard let (chat, member) = state.withLock({ state in state.whose[pid].flatMap { chat in state.families[chat]?.members[pid].map { (chat, $0) } } }),
+              chat != apps, member.under == nil, Self.kind(ProcessTree.executable(of: pid) ?? "", ProcessTree.arguments(of: pid)) == nil else { return nil }
+        return chat
     }
     /// The chat's row is gone. What it left is still known, by its folder.
     func forget(_ chat: UUID) {

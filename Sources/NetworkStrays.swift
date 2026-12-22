@@ -32,8 +32,10 @@ struct NetStray: Identifiable, Equatable, Sendable {
         let table = ProcessTree.table()
         var found: [UUID: [NetStray]] = [:]
         for chat in chats {
-            let strays = kin.strays(of: chat, in: table).filter { !fenced($0.entry.pid) }.map(NetStray.init)
-            if !strays.isEmpty { found[chat] = strays }
+            let strays = kin.strays(of: chat, in: table).filter { !fenced($0.entry.pid) }, numbers = Set(strays.map(\.entry.pid))
+            // A server's workers and a loop's commands go with it: only the topmost is named.
+            let tops = strays.filter { !numbers.contains($0.entry.parent) }.map(NetStray.init)
+            if !tops.isEmpty { found[chat] = tops }
         }
         return found
     }
@@ -66,7 +68,10 @@ extension PickerState {
         let again = !strayStops.insert(id).inserted
         Task {
             guard let stray = await Task.detached(operation: { ProcessKin.shared.strays(of: chat).first { NetStray.id($0.entry) == id } }).value else { return }
-            if again { await ProcessTree.end(ProcessTree.Targets(leftovers: [stray.entry])) } else { _ = await ProcessKin.end([stray]) }
+            if again { await ProcessTree.end(ProcessTree.Targets(leftovers: [stray.entry])) } else {
+                let all = await Task.detached { ProcessTree.survivors(of: [stray.entry], in: ProcessTree.table()) }.value
+                _ = await ProcessKin.end(all.map { ProcessStray(entry: $0, kind: stray.kind) })
+            }
             await noticeStrays()
         }
     }

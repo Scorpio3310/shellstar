@@ -1745,8 +1745,11 @@ extension Tests {
                 let ended = acpEnded(watch.chat)
                 do { try await engine.send(ChatUserMessage(text: "Say hello")) } catch { say(step, false, "\(error)"); return }
                 let chat = await watch.wait(.seconds(90)) { acpEnded($0) > ended }
-                say(step, acpEnded(chat) > ended && chat.turns.last?.stop == .endTurn && served() == model,
-                    "asked \(model), served \(served()), stop \(chat.turns.last?.stop.map { "\($0)" } ?? "-"), offers \(engine.models.map { "\($0.id)=\($0.engineModel ?? "-")" }), notices \(chat.acpNotices.map(\.text))")
+                // An agent may tell a failed request as its reply, and end the turn as any other: "Error: …", "[API Error: …]".
+                let reply = (chat.turns.last?.items ?? []).compactMap { if case .assistant(let text) = $0.content { text.text } else { nil } }.joined(separator: " ")
+                let answered = !reply.isEmpty && reply.firstMatch(of: /^\s*\[?(?:API )?Error\b/) == nil
+                say(step, acpEnded(chat) > ended && chat.turns.last?.stop == .endTurn && served() == model && answered,
+                    "asked \(model), served \(served()), said \"\(reply.prefix(60))\", stop \(chat.turns.last?.stop.map { "\($0)" } ?? "-"), offers \(engine.models.map { "\($0.id)=\($0.engineModel ?? "-")" }), notices \(chat.acpNotices.map(\.text))")
             }
             if let early {
                 do { try await engine.setModel(early) } catch { say(step, false, "\(error)"); await engine.stop(); return id }

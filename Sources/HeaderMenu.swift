@@ -22,10 +22,8 @@ struct HeaderMenu: View {
             if chat.mode != .update {
                 // What is asked for: a switch waits for the end of a reply, or asks (see `PickerState.switchNetwork`).
                 let wanted = hub.wanted(chat.id)
-                Toggle(isOn: Binding(get: { wanted.blocked }, set: { hub.change(chat.id, blocked: $0, quiet: wanted.quiet) })) {
-                    Text("Block Internet")
-                    if hub.waiting[chat.id] != nil, wanted.blocked != hub.blocked.contains(chat.id) { Text("When the reply ends") }
-                }
+                MenuSwitch(title: "Block Internet", note: hub.waiting[chat.id] != nil && wanted.blocked != hub.blocked.contains(chat.id) ? "When the reply ends" : nil,
+                           on: Binding(get: { wanted.blocked }, set: { hub.change(chat.id, blocked: $0, quiet: wanted.quiet) }))
                 FenceToggle(state: state, chat: chat, on: state.keeping(chat).on())
             }
         }

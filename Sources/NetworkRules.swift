@@ -220,7 +220,7 @@ extension NetworkHub {
     /// The site that Block This Site is offered for on a connection. Nil when it isn't: the site has no name or is this
     /// Mac's own, it is blocked already, or the chat can't have rules of its own (`unruled`).
     func canBlock(_ flow: NetFlow) -> String? {
-        guard !blocked.contains(flow.chat), ruleable(flow.chat), let host = flow.host, let name = NetSite.listed(host),
+        guard flow.service == nil, !blocked.contains(flow.chat), ruleable(flow.chat), let host = flow.host, let name = NetSite.listed(host),
               (rules[flow.chat] ?? NetRules()).covering(name) == nil else { return nil }
         return name
     }

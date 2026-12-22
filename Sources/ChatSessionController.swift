@@ -267,6 +267,8 @@ final class ChatSessionController {
     @ObservationIgnored private var takenAt = ContinuousClock.now
     /// The finished turns' blocks, for the column.
     @ObservationIgnored let blocks = ChatBlock.Kept()
+    /// How tall the column's rows are, and which of them are built (ChatRows.swift).
+    @ObservationIgnored let rows = ChatRowTable()
     /// The matches of what find looks for, for the column.
     @ObservationIgnored let found = ChatFinding.Kept()
     /// Codex is saying the conversation's past turns again, which the chat has heard of already.
@@ -484,6 +486,9 @@ final class ChatSessionController {
                 }
             }
             carryCalls(from: old, into: &turn, others: others)
+            // The lines that a commit or a merge left are the app's own: no record has them.
+            let taken = others.union(turn.items.map(\.id))
+            turn.items += old.items.filter { if case .notice(let note) = $0.content { note.git != nil && !taken.contains($0.id) } else { false } }
             if turn.began == nil { turn.began = old.began; turn.ended = old.ended }
             if let before = asking(old)?.id, let now = asking(turn)?.id { places[before] = now }
             turns[index] = turn

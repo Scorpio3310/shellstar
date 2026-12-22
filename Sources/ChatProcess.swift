@@ -59,14 +59,14 @@ enum ChatEnvironment {
         "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TERMINFO", "TERMINFO_DIRS",
         "TERMCAP", "ITERM_SESSION_ID", "ITERM_PROFILE", "LC_TERMINAL", "LC_TERMINAL_VERSION", "VTE_VERSION",
         "WINDOWID", "TMUX", "TMUX_PANE", "STY", "COLUMNS", "LINES", "SHELLSTAR_EMBEDDED", "SHELLSTAR_PIPE_WORDS", "SHELLSTAR_PIPE_READY",
-        "SHELLSTAR_MOVE_WORDS", "SHELLSTAR_FIRST_MESSAGE", Fence.Ask.variable, InstructionWiring.wordsVariable,
+        "SHELLSTAR_MOVE_WORDS", OpenCodeSearch.variable, "SHELLSTAR_FIRST_MESSAGE", Fence.Ask.variable, InstructionWiring.wordsVariable,
         // A chat gets the browser's values from this app's own browser, or none while it is off.
         "SHELLSTAR_BROWSER_SOCKET", "SHELLSTAR_BROWSER_HELPER", "SHELLSTAR_BROWSER_WORDS", "SHELLSTAR_BROWSER_PASS",
         "SHELLSTAR_BROWSER_PATH", BrowserWiring.qwenVariable,
         // And the hooks' from this app's own hook socket, or none.
         "SHELLSTAR_HOOK_SOCKET", "SHELLSTAR_HOOK_HELPER", "SHELLSTAR_HOOK_WORDS", "SHELLSTAR_HOOK_PRINT",
         // And the proxy's from this app's own watch, or none.
-        "SHELLSTAR_NET_PROXY", "SHELLSTAR_NET_NO_PROXY",
+        "SHELLSTAR_NET_PROXY", "SHELLSTAR_NET_NO_PROXY", HarnessPort.variable,
         // And OpenCode's configuration of the Chat view from this app, for its own chats on pipes.
         OpenCodeRules.ownVariable,
     ])
@@ -127,6 +127,8 @@ struct ChatSetup: Sendable {
     }
     /// What oMLX said of a model's window, for OpenCode's limit of a reply there (see `OpenCodeLimit`).
     var window: @Sendable (String) -> OpenCodeLimit.Window? = { OpenCodeLimit.window(of: $0) }
+    /// Where OpenCode finds what it searches with in a chat that can't fetch it (see `OpenCodeSearch.word`).
+    var search: @Sendable () -> String? = { OpenCodeSearch.word() }
     /// Whether the chats of a folder are to be kept to it (Keep to This Folder), asked only of a launch that does not say
     /// (see `Fence.Word`).
     var kept: @Sendable (String) -> Bool = { Store().fence(for: $0).on }
@@ -190,10 +192,17 @@ struct ChatLaunch: Equatable, Sendable {
         // sandbox off.
         // The fence's words, and those of the person's trust in the folder, are of this start alone: `moveWords`, which the
         // chat's next start has again, stay as they were given. Codex's sandbox must never be off in a chat that is not kept.
+        // The port of the harness's own server, which the chats that are held have shut.
+        let run = UUID()
+        let port = HarnessPort.harnesses.contains(tool) ? HarnessPort.take() : nil
+        if let port { values[HarnessPort.variable] = String(port) }
+        let home = values["HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? homeURL.path
         var said = words, kept = false
         if case .kept(var ask) = fence {
             ask.sockets = [hooking?.socket, browsing?.socket].compactMap { $0 }
             ask.offline = switches.enclosed
+            ask.shut = LocalServices.shut(tool: tool, home: home, own: port)
+            ask.run = run.uuidString
             values[Fence.Ask.variable] = ask.words
             said = FenceWiring.words(tool, words, folder: path, hooked: hooking != nil, terminal: terminal)
             kept = true
@@ -209,8 +218,7 @@ struct ChatLaunch: Equatable, Sendable {
         }
         // The app's sockets stay within reach of a chat with Block Internet.
         let fenced = try NetworkBlock.environment(tool: tool, switches: switches, sockets: [hooking?.socket, browsing?.socket].compactMap { $0 },
-                                                  folder: path, home: values["HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? homeURL.path,
-                                                  temporary: values["TMPDIR"])
+                                                  folder: path, home: home, temporary: values["TMPDIR"], port: port, tag: run.uuidString)
         var pass: HermesBrowser.Pass?
         if let browser = browsing {
             // A Hermes chat's own pass, new for each run of a chat.
@@ -231,20 +239,22 @@ struct ChatLaunch: Equatable, Sendable {
         // After the hooks': OpenCode's inline configuration then has their plugin and the instructions.
         values.merge(setup.instructions(tool, path, values)) { $1 }
         if tool == "opencode" { values.merge(OpenCodePackage.environment(folder: path, base: values)) { $1 } }
+        // One that can't fetch ripgrep, or put it where it looks for it.
+        if tool == "opencode", switches.blocked || kept { values[OpenCodeSearch.variable] = setup.search() }
         // On oMLX, whose launcher starts OpenCode with a limit that leaves a small window no room. The recipe names it elsewhere.
         if tool == "opencode", engine?.kind == .omlx,
            let content = OpenCodeLimit.content(model: model, window: setup.window(model), existing: values[BrowserWiring.opencodeVariable],
-                                               project: OpenCodeLimit.project(path)) {
+                                               project: OpenCodeLimit.project(path), files: OpenCodeRules.files(folder: path, environment: values)) {
             values[BrowserWiring.opencodeVariable] = content
         }
         values.merge(fenced) { $1 }
         // Last: the chat's proxy. The launcher script puts its variables back just before the harness starts.
         let network = NetworkWiring.make(setup.network(), tool: tool, folder: path, model: model, engine: engine,
-                                         sealed: kept && Fence.harnesses[tool]?.offline == true)
+                                         sealed: kept && Fence.harnesses[tool]?.offline == true, run: run)
         if let network { values.merge(network.environment()) { $1 } }
-        let home = values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/"
+        let begins = values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/"
         return ChatLaunch(executable: setup.shell.path, arguments: setup.shell.arguments(command),
-                          environment: ChatEnvironment.list(values), directory: path, start: home, browserPass: pass, network: network,
+                          environment: ChatEnvironment.list(values), directory: path, start: begins, browserPass: pass, network: network,
                           moveWords: words)
     }
     /// A harness's own update command, in the shell a chat starts in: that shell's `PATH` is where the

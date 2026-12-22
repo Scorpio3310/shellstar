@@ -118,6 +118,34 @@ extension Tests {
         says(NetworkAnswer(NetSummary(), blocked: false, watched: false), "Not watched", "What this chat sends can’t be shown. Watch Network Traffic in Settings › Chats counts for new chats.", looks: true, "Not watched")
         says(NetworkAnswer(NetSummary(), blocked: false, watched: false, problem: "The chat's proxy could not start"), "Not watched", "What this chat sends can’t be shown: The chat's proxy could not start.", looks: true, "Why it is not")
         says(NetworkAnswer(NetSummary(), blocked: true, over: true), "Nothing leaves this Mac", "The chat is stopped, and starts blocked.", "Blocked, and its program was ended")
+        func left(_ names: String..., unclear: Bool = false, counted: Bool = false) -> [NetStray] { names.map { NetStray(id: $0, name: $0, unclear: unclear, counted: counted) } }
+        says(NetworkAnswer(NetSummary(blocked: 2), blocked: true, outside: left("python3 -m http.server")), "python3 -m http.server can still reach the internet", "It was started before Block Internet was switched on.",
+             looks: true, "Blocked, with a program from before")
+        says(NetworkAnswer(NetSummary(), blocked: true, outside: left("tmux", "curl") + left("omp", unclear: true), certain: false), "2 programs of this chat can still reach the internet",
+             "They were started before Block Internet was switched on. 1 more may be this chat’s.", looks: true, "Blocked, with several")
+        says(NetworkAnswer(NetSummary(), blocked: true, outside: left("omp", unclear: true)), "A program that may be this chat’s can reach the internet", "Nobody saw which chat started it.", looks: true, "Blocked, with one that may be another chat's")
+        says(NetworkAnswer(NetSummary(hosts: 1), blocked: false, shut: 1, outside: left("tmux")), "tmux can still reach blocked sites", "It was started before the first site was blocked.", looks: true, "A site blocked, with a program from before")
+        says(NetworkAnswer(NetSummary(), blocked: true, looked: false), "The internet is blocked", "Looking for programs that still run from before.", "Blocked a moment ago: nothing is promised before the first look")
+        says(NetworkAnswer(NetSummary(blocked: 1), blocked: true, certain: false), "The internet is blocked", "macOS doesn’t say whether a program from before still runs without the block. 1 attempt was stopped.", "Blocked, and nobody can tell")
+        says(NetworkAnswer(model, blocked: false, outside: left("npm run dev", counted: true)), "Nothing has left this Mac", "Only the model on it was reached.", "Open: the chat's own programs count wherever they run")
+        says(NetworkAnswer(model, blocked: false, outside: left("tmux")), "Nothing is known to have left this Mac", "tmux was left running and isn’t counted.", "Open, with one that isn't counted")
+        says(NetworkAnswer(NetSummary(hosts: 1, sent: 1_000), blocked: false, outside: left("tmux", "omp")), "1 site was reached", "↑ 1 KB ↓ 0 B. 2 programs were left running and aren’t counted. The model runs on this Mac.", "Online, with some")
+        says(NetworkAnswer(model, blocked: false, certain: false), "Nothing is known to have left this Mac", "Programs that were left running may not be counted.", "Open, and nobody can tell")
+        let noon = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: .now)!
+        let server = NetStray(id: "1", name: "python3 -m http.server", port: 8000, since: noon.addingTimeInterval(-600), reached: ["example.com:443", "1.1.1.1:22"])
+        check(NetStrays.line(server, now: noon) == "Server on port 8000 · Since 11:50 · Reached example.com and 1 more" && NetStrays.line(server, .asked) == "Asked to end…" && NetStrays.line(server, .stayed).hasPrefix("It did not end when asked."),
+              "Each program with what is known of it: \(NetStrays.line(server, now: noon))")
+        let others = NetStray(id: "2", name: "omp", sharedBy: "Oh My Pi", unclear: true)
+        check(NetStrays.line(others) == "Other Oh My Pi chats use it · May belong to another chat" && NetStrays.all([server, others, NetStray(id: "3", name: "curl"), NetStray(id: "4", name: "tmux", personal: true)], ["3": .asked]).map(\.id) == ["1"]
+              && NetStrays.line(NetStray(id: "4", name: "tmux", personal: true)) == "May hold work of yours",
+              "Stop All asks neither what other chats use, nor what may be another chat's or hold the person's work, nor one that was asked")
+        check(NetworkAnswer(NetSummary(), blocked: true).help.hasPrefix("Not covered: a container") && NetworkAnswer(NetSummary(), blocked: false).help.isEmpty, "What the look can't find is said beside the promise")
+        let two = [NetStray(id: "4312-17", name: "Python"), NetStray(id: "4400-18", name: "Python"), NetStray(id: "9-1", name: "node")]
+        check(two.map { NetStrays.title($0, among: two) } == ["Python (4312)", "Python (4400)", "node"], "Two of one name are told apart by their numbers")
+        let again = NetStray(id: "1", name: "x", reached: ["9.9.9.9:443", "1.1.1.1:22"]).after(server) { $0 == "9.9.9.9:443" ? "quad9.net" : nil }
+        check(again.reached == ["quad9.net", "1.1.1.1:22", "example.com:443"], "Where one went stays known when the connection is over: \(again.reached)")
+        check(NetworkWords.block("youtube.com", harness: "Claude Code", servers: [5173]).text.hasSuffix(" Its server on port 5173 ends too."), "The question names the servers that end")
+        check(EndedServers.told("Go", [5173], for: "A block for single sites").contains("(I switched on a block for single sites, and your server on port 5173 ended with it."), "and the harness is told in a whole sentence")
         says(NetworkAnswer(NetSummary(), blocked: true, watched: false), "Nothing leaves this Mac", "What the chat tries is not listed, as it runs without a proxy of its own.", "Blocked and not watched")
         check(NetworkWords.block(on: true, wait: nil, place: nil, allowed: 0, harness: "codex").contains("also kept to its folder")
               && NetworkWords.block(on: false, wait: nil, place: "ollama.com", allowed: 0, harness: "claude") == "Can’t help here: the model isn’t on this Mac."
@@ -672,7 +700,14 @@ extension Tests {
         for each in [sited, rested] { each.give(chat.id, list) }
         pends.wait(chat.id, NetSwitches(rules: NetRules(sites: ["youtube.com"])), ends: true)
         pends.rules[chat.id] = NetRules(sites: ["youtube.com"])
-        return [NetworkPagePicture(name: "Sites", hub: sited, chat: chat, opened: ["0 www.youtube.com curl"], shapes: true), NetworkPagePicture(name: "Sites-Blocked", hub: rested, chat: chat),
+        let strays = hub(chat, NetSwitches(blocked: true), tried)
+        let ago = start.addingTimeInterval(-1_900)
+        strays.outside[chat.id] = [NetStray(id: "1", name: "python3 -m http.server", port: 8000, since: ago), NetStray(id: "2", name: "curl", since: ago, reached: ["example.com:443"]),
+                                   NetStray(id: "3", name: "omp daemon", port: 4096, sharedBy: "Oh My Pi", since: ago), NetStray(id: "4", name: "node", unclear: true, since: ago)]
+        strays.strayStops = ["2": .stayed]
+        let several = hub(chat, NetSwitches(blocked: true), [model(chat, 31_000, 4_200)])
+        several.outside[chat.id] = [NetStray(id: "1", name: "python3 -m http.server", port: 8000, since: ago), NetStray(id: "2", name: "curl", since: ago, reached: ["example.com:443"]), NetStray(id: "3", name: "tmux new", personal: true, since: ago), NetStray(id: "4", name: "node", unclear: true, since: ago)]
+        return [NetworkPagePicture(name: "Strays", hub: strays, chat: chat, shapes: true), NetworkPagePicture(name: "Strays-All", hub: several, chat: chat), NetworkPagePicture(name: "Sites", hub: sited, chat: chat, opened: ["0 www.youtube.com curl"], shapes: true), NetworkPagePicture(name: "Sites-Blocked", hub: rested, chat: chat),
                 NetworkPagePicture(name: "Sites-Waits", hub: pends, chat: chat), NetworkPagePicture(name: "Codex", hub: hub(codex, NetSwitches(), [model(codex, 910_000, 402_000)]), chat: codex),
                 NetworkPagePicture(name: "Nothing", hub: hub(chat, NetSwitches(), [model(chat, 31_000, 4_200)]), chat: chat), NetworkPagePicture(name: "Online", hub: hub(chat, NetSwitches(), online), chat: chat, shapes: true),
                 NetworkPagePicture(name: "Near", hub: hub(chat, NetSwitches(), near), chat: chat), NetworkPagePicture(name: "Busy", hub: hub(chat, NetSwitches(), busy), chat: chat),

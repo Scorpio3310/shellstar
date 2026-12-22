@@ -55,14 +55,16 @@ extension Tests {
         check(abs(short - (600 + 15 + 120)) < 1 && abs(slow.estimate(speeds: speeds) - (1800 + 15 + 120)) < 1,
               "The estimate goes by the longer limit: 30 minutes for a task of 10 on a model three times slower, not its old limit")
 
-        // What the first answers time: the question's reply, and the harnesses' own prompts.
-        let answer = ToolProbe.Answer(result: .called, seconds: 5, written: 100)
-        let measured = BenchPlan.speed(question: answer, warm: BenchUsage(requests: 3, prompt: 20000, completion: 9, cached: 5000, prefill: 30, generation: 0.01))
-        let wordy = BenchPlan.speed(question: answer, warm: BenchUsage(requests: 3, prompt: 100, completion: 600, cached: 0, prefill: 1, generation: 10))
-        check(measured?.generation == 20 && measured?.prompt == 500 && wordy?.generation == 60 && wordy?.prompt == nil
-              && BenchPlan.speed(question: nil, warm: BenchUsage(requests: 3, prompt: 20000, completion: 9, cached: 0, prefill: 30, generation: 0.01)) == nil
-              && ToolProbe.Answer(result: .called, seconds: 0.1, written: 3).speed == nil,
-              "A new model's speed is timed as it warms up, by answers long enough to time and by nothing shorter")
+        // A new model: its writing timed by two replies, its reading by the harnesses' own prompts.
+        let measured = BenchPlan.speed(writing: 20, warm: BenchUsage(requests: 3, prompt: 20000, completion: 9, cached: 5000, prefill: 30, generation: 0.01))
+        let brief = BenchPlan.speed(writing: 20, warm: BenchUsage(requests: 3, prompt: 100, completion: 9, cached: 0, prefill: 1, generation: 0.01))
+        check(measured == Speed(generation: 20, prompt: 500) && brief == Speed(generation: 20) && BenchPlan.speed(writing: 20, warm: nil) == Speed(generation: 20)
+              && BenchPlan.speed(writing: nil, warm: BenchUsage(requests: 3, prompt: 20000, completion: 9, cached: 0, prefill: 30, generation: 0.01)) == nil,
+              "A new model's speed is what it was timed at, with its reading where the prompts were long enough")
+        // The figures of a real one, in the macOS 27 VM: 20 tokens in 2.11 s cold and in 0.32 s warm, at 120 a second.
+        check(BenchPace.speed(short: (16, 0.4), long: (272, 2.4)).map { abs($0 - 128) < 0.01 } == true && BenchPace.speed(short: (16, 0.4), long: (40, 0.6)) == nil
+              && BenchPace.speed(short: (16, 0.4), long: (272, 0.4)) == nil,
+              "What an engine takes for any reply doesn't count as slow writing, and replies too near each other tell nothing")
     }
 
     // MARK: The words, and the mark
@@ -140,17 +142,26 @@ extension Tests {
               "What a model does unasked is known where the engine says it")
     }
 
-    // MARK: The tool question
+    // MARK: The two questions before the runs
 
     private static func benchFitQuestion() async throws {
-        let server = try StubServer()
-        let called = #"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"1","type":"function","function":{"name":"shellstar_check","arguments":"{\"word\":\"ready\"}"}}]}}],"usage":{"prompt_tokens":210,"completion_tokens":40}}"#
-        server.answers.withLock { $0["POST /v1/chat/completions"] = (200, called) }
-        server.delays.withLock { $0["POST /v1/chat/completions"] = 0.4 }
-        let answer = await ToolProbe.ask(.init(base: "http://127.0.0.1:\(server.port)", key: "k", route: .chat, model: "m"))
-        check(answer.result == .called && answer.written == 40 && answer.seconds >= 0.4 && (answer.speed ?? 0) > 5 && (answer.speed ?? 0) <= 100,
-              "The tool question says how long its answer took and how much it wrote: \(answer)")
-        check(ToolProbe.written(Data(#"{"usage":{"output_tokens":7}}"#.utf8)) == 7 && ToolProbe.written(Data("{}".utf8)) == nil, "in each API's words for it")
+        let server = try StubServer(), path = "POST /v1/chat/completions"
+        func reply(_ written: Int) -> (Int, String) { (200, #"{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"class"}}],"usage":{"prompt_tokens":30,"completion_tokens":\#(written)}}"#) }
+        server.queued.withLock { $0[path] = [reply(16), reply(272), reply(16), reply(272)] }
+        let request = ToolProbe.Request(base: "http://127.0.0.1:\(server.port)", key: "k", route: .chat, model: "m")
+        _ = await BenchPace.measure(request)
+        let limits = server.bodies.withLock { $0 }.compactMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])?["max_tokens"] as? Int }
+        check(limits == [16, 272, 16, 272], "A model's writing is timed by a short reply and a long one, twice: \(limits)")
+        server.answers.withLock { $0[path] = (400, #"{"error":"no"}"#) }
+        let refused = await BenchPace.measure(request)
+        check(refused == nil, "An engine that refuses leaves the speed unknown")
+        check(BenchPace.written(Data(#"{"usage":{"output_tokens":7}}"#.utf8)) == 7 && BenchPace.written(Data("{}".utf8)) == nil, "Each API's word for what was written is read")
+        for route in [ToolProbe.Route.messages, .responses, .chat] {
+            let body = (try? JSONSerialization.jsonObject(with: BenchPace.body(route, model: "m", limit: 16)) as? [String: Any]) ?? [:]
+            check(body["model"] as? String == "m" && body["stream"] as? Bool == false
+                  && (body["max_tokens"] ?? body["max_output_tokens"]) as? Int == 16 && (body["messages"] != nil) == (route != .responses),
+                  "\(route.rawValue) is asked in its own words")
+        }
     }
 
     // MARK: The coordinator
@@ -180,8 +191,9 @@ extension Tests {
             if on { fm.createFile(atPath: file.path, contents: nil) } else { try? fm.removeItem(at: file) }
         }
         let server = try StubServer(), outside = try StubServer()
-        /// What each model answers the question with, in order; the last answer stays.
-        let answers = Mutex<[String: [ToolProbe.Answer]]>([:]), asked = Mutex<[String]>([])
+        /// What each model answers the question with, in order; the last answer stays. And how fast each writes.
+        let paces = Mutex<[String: Double]>([:])
+        let answers = Mutex<[String: [ToolProbe.Result]]>([:]), asked = Mutex<[String]>([])
         /// Every start of a harness, warm-ups too, with its model.
         let started = Mutex<[String]>([])
         var engine = BenchEngine(
@@ -194,11 +206,12 @@ extension Tests {
         engine.question = { model in
             asked.withLock { $0.append(model) }
             return answers.withLock { all in
-                guard var left = all[model], let first = left.first else { return .init(result: .unreachable) }
+                guard var left = all[model], let first = left.first else { return .unreachable }
                 if left.count > 1 { left.removeFirst(); all[model] = left }
                 return first
             }
         }
+        engine.pace = { model in paces.withLock { $0[model] } }
         var runner = BenchRunner(engine: engine, shell: ChatShell(path: "/bin/zsh", flags: []), root: base,
                                  hidden: suite.tasks.map(\.hidden), keeping: .week, settle: .milliseconds(200))
         runner.environment = env.merging(["STUB_FIXTURES": fm.currentDirectoryPath + "/Tests/BenchFixtures", "STUB_LOG": log.path,
@@ -213,7 +226,8 @@ extension Tests {
 
         // A new model that writes 20 tokens a second, 3.5 times slower than the tasks' speed, and works for nine seconds
         // on a task of six.
-        answers.withLock { $0 = ["slow": [.init(result: .called, seconds: 5, written: 100)]] }
+        answers.withLock { $0 = ["slow": [.called]] }
+        paces.withLock { $0 = ["slow": 20] }
         mark("slow", true)
         var plan = BenchPlan(suite: suite, harnesses: [pi], model: "slow", window: 262_144)
         plan.fit(speeds: [:], history: [])
@@ -234,7 +248,7 @@ extension Tests {
         // fails on it, and OpenCode is left out there.
         asked.withLock { $0 = [] }
         started.withLock { $0 = [] }
-        answers.withLock { $0 = ["mute": [.init(result: .noCall)], "good": [.init(result: .noCall), .init(result: .called, seconds: 1, written: 100)]] }
+        answers.withLock { $0 = ["mute": [.noCall], "good": [.noCall, .called]] }
         mark("broken-opencode", true)
         plan = BenchPlan(suite: suite, harnesses: [pi, opencode], model: "mute", window: 262_144)
         plan.models = [.init(id: "mute", window: 262_144), .init(id: "good", window: 262_144)]
@@ -263,7 +277,7 @@ extension Tests {
               "Run It Anyway runs what was left out: \(all.runs.map(\.id)) \(all.problem ?? "")")
 
         // Everything left out is no result: it pauses with the reason, and Resume tries again.
-        answers.withLock { $0 = ["mute": [.init(result: .text)]] }
+        answers.withLock { $0 = ["mute": [.text]] }
         plan = BenchPlan(suite: suite, harnesses: [pi], model: "mute", window: 262_144)
         coordinator.start(plan)
         await coordinator.settle()
@@ -271,7 +285,7 @@ extension Tests {
         check(none.state == .paused && none.runs.isEmpty && none.setup.toolCheck == "text"
               && none.problem?.hasPrefix("No task was run. Pi was left out: mute wrote its tool call as text, and Stub didn't read it as one.") == true,
               "A benchmark that left out everything pauses and says why: \(none.problem ?? "")")
-        answers.withLock { $0 = ["mute": [.init(result: .called, seconds: 1, written: 100)]] }
+        answers.withLock { $0 = ["mute": [.called]] }
         coordinator.resume(none, plan: BenchPlan.resuming(none, suites: [suite])!)
         await coordinator.settle()
         check(coordinator.result?.state == .finished && coordinator.result?.runs.map(\.outcome) == [.passed] && coordinator.result?.leftOut == false,
@@ -280,7 +294,7 @@ extension Tests {
         // An answer that says nothing of the model refuses nobody.
         for unclear in [ToolProbe.Result.timeout, .truncated, .refused(400, "no tools here"), .malformed("x"), .unreachable] {
             asked.withLock { $0 = [] }
-            answers.withLock { $0 = ["odd": [.init(result: unclear)]] }
+            answers.withLock { $0 = ["odd": [unclear]] }
             coordinator.start(BenchPlan(suite: suite, harnesses: [pi], model: "odd", window: 262_144))
             await coordinator.settle()
             check(coordinator.result?.runs.map(\.outcome) == [.passed] && coordinator.result?.setup.toolCheck == nil && asked.withLock { $0 } == ["odd"],

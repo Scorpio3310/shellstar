@@ -13,6 +13,7 @@ extension Tests {
         try await kinNet(root)
         try await kinSwitch(root)
         try await kinBuild(root)
+        try await networkStrays(root)
     }
 
     // MARK: Helpers
@@ -129,7 +130,7 @@ extension Tests {
             if kind != .own { netted.append(one.name); continue }
             check(ProcessTree.members(of: leader.pid, in: table).contains(entry) || kin.owns(entry, leader: leader, in: table), "\(one.name): the watch and the chat's proxy count it as the chat's")
             let origin = NetChain.origin(entry.pid, leader: leader.pid, table: table, tool: "claude")
-            check(origin.chain.count > 1 && origin.chain.first == "claude", "\(one.name): and its connections as those of a command, not of the harness itself: \(origin.chain)")
+            check(origin.chain.count > 1 && origin.chain.first == "claude" && (origin.command != nil || !["python", "node"].contains(one.name)), "\(one.name): and its connections as those of a command, not of the harness itself: \(origin.chain)")
         }
         // How they were looked for before: by the mark in the environment, which macOS does not show of its own programs, and
         // leaving out whatever is in an app's folder, as macOS's own python3 is.
@@ -176,7 +177,7 @@ extension Tests {
         check(named.contains { $0.id == NetStray.id(daemon) && $0.unclear } && named.contains { $0.id == NetStray.id(group) && !$0.unclear && $0.sharedBy == nil },
               "Both are named to the window: \(named.map(\.name))")
         check(named.count == 2 && late.strays(of: id).count > 2, "and not the commands below them")
-        check(await NetStray.outside([id], kin: late, fenced: { _ in true }).isEmpty, "What a sandbox keeps off the network is not")
+        check(await NetStray.outside([id], kin: late, fenced: { _ in true })[id] == [], "What a sandbox keeps off the network is not")
         await OpenChats.sweep(id, kin: late)
         check(ProcessTree.alive(daemon) && !ProcessTree.alive(group), "The switch ends the chat's own, and never what is not clear")
 
@@ -285,6 +286,11 @@ extension Tests {
         await OpenChats().halt(chat)
         check(await wait { known.allSatisfy { !ProcessTree.alive($0) } } && known.count >= 3 && !chat.running,
               "Block Internet stops the chat and what it left in the background: \(known.count) of \(started.count) were seen as they started")
+        check(chat.over && chat.stop == nil && !chat.stopped && SidebarMood.of(chat) == .ended && !chat.attention,
+              "Its row has no red sign: the app stopped it, and no failure did (\(chat.phase), \(SidebarMood.of(chat)))")
+        // What the row said before the app kept its own stops apart.
+        chat.halted = false
+        check(SidebarMood.of(chat) == .stopped, "Had a signal ended it from elsewhere, the row would say so")
     }
 
     // MARK: What it costs

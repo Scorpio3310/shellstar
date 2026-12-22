@@ -88,7 +88,7 @@ extension PickerState {
             return
         }
         guard !chat.over else {
-            let closes = switches.blocked && !network.switches(of: id).blocked
+            let closes = switches.blocked && !network.switches(of: id).blocked || switches.enclosed && !network.enclosed.contains(id)
             network.choose(id, switches)
             network.set(id, switches)
             networkRestarts[id] = NetworkRestart(switches: switches)
@@ -357,12 +357,20 @@ extension PickerState {
     /// harness's gateway runs the other way (see `NetworkGateway`). Nil when it can. `chat`: the one it is, when it is
     /// listed already. A gateway that a chat with Block Internet left behind is ended for one that is to have the internet.
     func startProblem(_ tool: String, _ switches: NetSwitches, _ engine: any Engine, _ names: [String] = [], for chat: OpenChat? = nil) async -> String? {
+        #if TESTING
+        // One that was closed as it started is forgotten already.
+        if let chat, !chat.over || terminals.chats.contains(where: { $0 === chat }) { network.mustKnow(chat) }
+        #endif
         if switches.blocked, let problem = await blockProblem(engine, names) { return problem }
         // Single sites and the local network: the sandbox again, with the chat's proxy as the only way out.
         if switches.enclosed, !switches.blocked {
             if Self.ruleless(tool) || NetEngine.outside(engine) != nil || !network.policy.watch { return Self.unruledStart(tool) }
             if let problem = await NetworkBlock.ready() { return problem }
         }
+        // What a held chat has shut from its start: the ports that the other chats' harnesses listen at now.
+        let others = terminals.chats.filter { $0 !== chat && !$0.over }.compactMap { chat in chat.process.map { ($0, chat.tool) } }
+        let ports = others.isEmpty ? [] : await HarnessPort.listening(others)
+        HarnessPort.others.withLock { $0 = ports }
         guard NetworkGateway.harnesses.contains(tool) else { return nil }
         let state = await services.gateway(tool)
         if case .fenced(let left) = state, !switches.blocked {

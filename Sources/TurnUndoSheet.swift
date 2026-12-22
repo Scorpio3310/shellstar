@@ -109,7 +109,8 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
                 .font(type.codeFont).foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.middle)
             if let badge = row.badge { ChatFileBadge(words: badge) }
             Spacer(minLength: 8)
-            if let added = row.added, let removed = row.removed { ChatCounts(added: added, removed: removed) }
+            // A new file with nothing in it, or a change of who may run it, has no lines to count.
+            if let added = row.added, let removed = row.removed, added + removed > 0 { ChatCounts(added: added, removed: removed) }
         }
     }
     private func top(counts: Bool, menu: Bool, naming one: ChatTurnChanges.Row?) -> some View {
@@ -305,7 +306,7 @@ struct ChatUndoSheet: View {
             Text(file.shown).font(.system(.callout, design: .monospaced)).lineLimit(1).truncationMode(.middle).help(file.shown)
             if file.kind != .changed { ChatFileBadge(words: file.kind == .new ? "New" : "Deleted") }
             Spacer(minLength: 8)
-            if let added = file.added, let removed = file.removed { ChatCounts(added: added, removed: removed).font(.callout) }
+            if let added = file.added, let removed = file.removed, added + removed > 0 { ChatCounts(added: added, removed: removed).font(.callout) }
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
         .opacity(file.group == .since ? 0.55 : 1)

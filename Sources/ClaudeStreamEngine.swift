@@ -828,7 +828,12 @@ actor ClaudeStreamEngine: ChatEngine {
         call.title = title
         calls[id] = call
         item(.toolInput(id: id, input.text), parent: call.parent)
-        let diffs = ClaudeStreamTools.diffs(call.name, input: input), places = ClaudeStreamTools.locations(call.name, input: input)
+        // Looked at as the call comes, before it can have run. A link that leads nowhere is there too.
+        let diffs = ClaudeStreamTools.diffs(call.name, input: input) { path in
+            guard path.hasPrefix("/") else { return true }
+            var there = stat()
+            return lstat(path, &there) == 0 || errno != ENOENT
+        }, places = ClaudeStreamTools.locations(call.name, input: input)
         let update = ChatToolUpdate(title: renamed ? title : nil, diffs: diffs.isEmpty ? nil : diffs, locations: places.isEmpty ? nil : places)
         if update != ChatToolUpdate() { item(.toolUpdated(id: id, update), parent: call.parent) }
     }
@@ -1357,8 +1362,8 @@ enum ClaudeStreamTools {
     }
 
     /// An edit's change as its input says it, before Claude Code has made it. A file that is written may be there
-    /// already, so it is not said to be new.
-    static func diffs(_ name: String, input: ClaudeStreamJSON) -> [DiffModel] {
+    /// already, so it is said to be new only where `existed` says that nothing was there as the call began.
+    static func diffs(_ name: String, input: ClaudeStreamJSON, existed: (String) -> Bool = { _ in true }) -> [DiffModel] {
         guard let path = input["file_path"]?.string else { return [] }
         switch name {
         case "Edit":
@@ -1374,7 +1379,7 @@ enum ClaudeStreamTools {
         case "Write":
             guard let content = input["content"]?.string else { return [] }
             var model = DiffModel.writing(content, path: path)
-            model.created = false
+            model.created = !existed(path)
             return [model]
         default:
             return []

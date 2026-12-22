@@ -212,11 +212,13 @@ enum NetworkGateway {
     static func port(environment: [String: String], user: String) -> Int {
         func plain(_ value: Any?) -> Int? { (value as? Int ?? (value as? String).flatMap(Int.init)).flatMap { (1 ... 65535).contains($0) ? $0 : nil } }
         if let said = plain(environment["OPENCLAW_GATEWAY_PORT"]) { return said }
-        func named(_ name: String) -> String? { environment[name].flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath } }
-        let folder = named("OPENCLAW_STATE_DIR") ?? (named("OPENCLAW_HOME") ?? user) + "/.openclaw"
-        let file = named("OPENCLAW_CONFIG_PATH") ?? folder + "/openclaw.json"
-        let settings = (try? Data(contentsOf: URL(fileURLWithPath: file))).flatMap { try? JSONSerialization.jsonObject(with: $0, options: .json5Allowed) }
+        let settings = (try? Data(contentsOf: URL(fileURLWithPath: settings(environment: environment, user: user)))).flatMap { try? JSONSerialization.jsonObject(with: $0, options: .json5Allowed) }
         return plain(((settings as? [String: Any])?["gateway"] as? [String: Any])?["port"]) ?? 18789
+    }
+    /// Where OpenClaw keeps its settings, and its gateway's key in them.
+    static func settings(environment: [String: String], user: String) -> String {
+        func named(_ name: String) -> String? { environment[name].flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath } }
+        return named("OPENCLAW_CONFIG_PATH") ?? (named("OPENCLAW_STATE_DIR") ?? (named("OPENCLAW_HOME") ?? user) + "/.openclaw") + "/openclaw.json"
     }
     /// OpenClaw's gateway: whoever listens at its port on this Mac.
     static func openclaw(port: Int, table: [ProcessEntry] = ProcessTree.table()) -> State {

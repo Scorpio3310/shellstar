@@ -81,7 +81,8 @@ enum NetChain {
         let start = harness || current != leader ? -1 : names.firstIndex { !launchers.contains($0) && $0 != helper } ?? names.count
         var chain = [tool]
         var command: String?
-        var shell = false
+        // One that has left the tree is a command, whatever started it: what the harness itself leaves is known by its name.
+        var shell = !harness && current != leader
         for (index, name) in names.enumerated() where index >= start {
             if index == start { continue }
             if chain.last != name || shells.contains(name) { chain.append(name) }

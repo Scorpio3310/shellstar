@@ -264,13 +264,28 @@ extension Tests {
     /// What opens a page of a chat's own server on this Mac, as the browser beside the chat does, is no connection of the
     /// chat's. One that a program of the chat makes is.
     private static func networkVisits() async throws {
+        func look() -> Duration {
+            let network = try? ChatNetwork(netSetup(NetReports())), sockets = NetworkSockets(report: { _ in })
+            defer { if let network { sockets.forget(network); network.end() } }
+            guard let network, let own = ProcessTree.entry(getpid()) else { return .zero }
+            network.begin(chat: UUID(), leader: own)
+            sockets.watch(network)
+            return ContinuousClock().measure { sockets.lookNow() }
+        }
+        // The chats of the checks before are still in the app's memory of whose a program is, which doesn't run here: then macOS
+        // gives no word, and each look reads the environment of all that runs in the background, for each of them.
+        let before = look()
+        ProcessKin.shared.stop()
+        print("  A look at the chats' programs took \(before) with the chats of the checks before, and \(look()) without.")
         for scanOnly in [false, true] {
-            let reports = NetReports(), chat = UUID(), network = try ChatNetwork(netSetup(reports)), away = try NetServer(size: 10, delay: 1.5)
+            let reports = NetReports(), chat = UUID(), network = try ChatNetwork(netSetup(reports)), away = try NetServer(size: 10, delay: 5)
             let sockets = NetworkSockets(scanOnly: scanOnly, report: { reports.add($0) })
             let port = try BenchProxy.listen()
             close(port.fd)
-            let serve = "/usr/bin/perl -MIO::Socket::INET -e '$SIG{ALRM} = sub { exit 0 }; alarm 5; my $l = IO::Socket::INET->new(LocalAddr => \"127.0.0.1\", "
-                + "LocalPort => \(port.port), Listen => 9, ReuseAddr => 1) or die; my @kept; while (my $c = $l->accept) { push @kept, $c }' & "
+            // Both ends live until they have been told of, however slow the Mac is: the watch hears of a connection about once a
+            // second, and of a program that has ended nobody can say any more whose it was or that it was visited.
+            let serve = "/usr/bin/perl -MIO::Socket::INET -e '$SIG{ALRM} = sub { exit 0 }; alarm 40; my $l = IO::Socket::INET->new(LocalAddr => \"127.0.0.1\", "
+                + "LocalPort => \(port.port), Listen => 9, ReuseAddr => 1) or die; my @kept; while (my $c = $l->accept) { push @kept, $c; last if @kept == 3 } alarm 4; sleep 9' & "
                 + "/bin/sleep 1; /usr/bin/curl -s --noproxy '*' -o /dev/null http://127.0.0.1:\(away.port)/; wait"
             async let run = netChat(serve, environment: ["PATH": "/usr/bin:/bin"], started: { network.begin(chat: chat, leader: $0); sockets.watch(network) })
             try await Task.sleep(for: .seconds(1))

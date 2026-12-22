@@ -7028,7 +7028,9 @@ extension Tests {
         var windows: [NSWindow] = [], questions: [String] = [], answer = false
         delegate.front = { window, _ in windows.append(window) }
         delegate.confirm = { questions.append($0); return answer }
+        typedSwitches(true)
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        check(typedChanges.isEmpty, "The app turns off what macOS changes in typed text, for all its fields: \(typedChanges)")
         // The window of the checks is never on a screen, so it has no room to make.
         desk.terminals.makeRoom = {}
         desk.terminals.effects = terminals.effects

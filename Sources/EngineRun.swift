@@ -77,7 +77,7 @@ enum EngineRun {
     /// model of the engine with its own. Files a recipe needs go in `folder`, the app's own.
     static func plan(_ launch: Launch, on engine: any Engine, context: Int?, models: [(id: String, limit: Int?)] = [],
                      folder: URL, environment: [String: String], benchmark: Bool = false, profiles: [ModelProfile] = [],
-                     codex: String? = nil) -> Result<Plan, Refusal> {
+                     codex: String? = nil, theirs: () -> [OrderedJSON] = { [] }) -> Result<Plan, Refusal> {
         if let why = refusal(launch.tool, on: engine, benchmark: benchmark) { return .failure(Refusal(why)) }
         switch (engine.kind, launch.tool) {
         case (.ollama, "claude") where (engine as? OllamaEngine)?.proxied != true && launch.options.isEmpty:
@@ -106,7 +106,7 @@ enum EngineRun {
             }
             do {
                 return .success(try Recipe.plan(launch, target: target, context: context, models: models, folder: folder,
-                                                environment: environment, benchmark: benchmark, profiles: profiles, codex: codex))
+                                                environment: environment, benchmark: benchmark, profiles: profiles, codex: codex, theirs: theirs))
             } catch let refusal as Refusal {
                 return .failure(refusal)
             } catch {
@@ -258,7 +258,8 @@ enum EngineRun {
                 codex = await CodexCatalog.instructions(program: program, folder: store.dir, environment: environment)
             }
             switch plan(launch, on: engine, context: model?.limit, models: catalog.models.map { ($0.id, $0.limit) },
-                        folder: store.dir, environment: environment, benchmark: benchmark, profiles: ModelProfile.all(catalog), codex: codex) {
+                        folder: store.dir, environment: environment, benchmark: benchmark, profiles: ModelProfile.all(catalog), codex: codex,
+                        theirs: { OpenCodeRules.files(folder: here, environment: environment) }) {
             case .failure(let refusal): return .say(refusal.text, 1)
             case .success(let plan):
                 guard let program = find(plan.program, in: environment) else { return .say("\(plan.program) isn't on the PATH.", 127) }

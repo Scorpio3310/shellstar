@@ -296,10 +296,15 @@ final class ProcessKin: Sendable {
             }
         }
         let user = getuid(), orphans = table.filter { $0.parent == 1 && $0.user == user && $0.pid != state.app && state.whose[$0.pid] == nil && !$0.zombie }
+        let marked = state.families.contains { !$0.value.marks.isEmpty }
         for entry in orphans where ours(entry.pid, state.app) != false {
             let session = getsid(entry.pid)
-            let chat = state.families.first { $0.key != apps && ($0.value.groups.contains(entry.group) || $0.value.groups.contains(session)) }?.key
-                ?? state.families.first { !$0.value.marks.isEmpty && !$0.value.marks.isDisjoint(with: ProcessTree.environment(of: entry.pid)) }?.key
+            var chat = state.families.first { $0.key != apps && ($0.value.groups.contains(entry.group) || $0.value.groups.contains(session)) }?.key
+            // Read once for all the chats: an account has hundreds of such programs, and this is asked every second.
+            if chat == nil, marked {
+                let environment = ProcessTree.environment(of: entry.pid)
+                chat = state.families.first { !$0.value.marks.isDisjoint(with: environment) }?.key
+            }
             if let chat { take(entry, root: entry.pid, under: nil, into: chat, &state) }
         }
         // A group's number can be another's once nobody has it.

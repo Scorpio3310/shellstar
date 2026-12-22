@@ -156,10 +156,13 @@ extension PickerState {
         let before = chat.fenceChoice, project = fence(for: chat.folder)
         chat.fenceChoice = Fence.Setting(on: on, unasked: on && project.unasked, also: project.also)
         if !on { chat.conversation?.asksAgain() }
-        guard !chat.over else { return }
-        if chat.conversation != nil { Task { await chat.restartChat() }; return }
-        // In its terminal, as with Block Internet: switched on, it counts whatever comes after.
+        // As with Block Internet: switched on, it counts whatever comes after, also for what the chat left running.
+        guard !chat.over else {
+            if on { Task { await OpenChats.sweep(chat.id) } }
+            return
+        }
         if on { return shut(chat, nil, "Keep to This Folder") }
+        if chat.conversation != nil { Task { await chat.restartChat() }; return }
         if !startAgain(chat, with: network.next(chat.id)) { chat.fenceChoice = before }
     }
     /// Start Without It and Start Once Without It on a card of the fence: the chat starts this once as if it were off.
@@ -175,6 +178,7 @@ extension PickerState {
         let git = Fence.gitFencing(for: chat.folder)
         let start = try Fence.start(FencePlan(project: chat.folder, extra: fence(of: chat).also, cache: Fence.cacheFolder(for: chat.folder, harness: "").path, short: Fence.shortRoot.path,
                                               tag: "shellstar-check", harness: "", common: git.common, worktree: git.worktree,
+                                              shut: LocalServices.shut(tool: "", home: Fence.home),
                                               offline: network.switches(of: chat.id).enclosed || Fence.harnesses[chat.tool]?.offline == true))
         return ([Fence.sandbox, "-p", start.profile], start.environment)
     }

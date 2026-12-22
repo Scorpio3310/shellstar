@@ -14,6 +14,7 @@ extension Tests {
         try await gitMergeSheet(temp)
         try await gitRemoveQuestion(temp)
         try await gitOffers(temp)
+        try await gitTold(temp)
         try await gitWindow(temp)
         try await gitAfterUndo(temp)
     }
@@ -431,6 +432,17 @@ extension Tests {
         check(desk.glances[tree]?.changes == 2, "Asked for while it is being looked at, a folder is looked at once more: \(desk.glances[tree]?.changes ?? -1)")
     }
 
+    /// A card on the screen: nothing but the desk tells it that the folder went and came back.
+    @MainActor private static func gitTold(_ temp: URL) async throws {
+        let lab = try GitLab(temp, "told"), shop = lab.repository("shop"), desk = GitDesk(work: lab.work), chat = GitTalk().chat(shop), told = Shared(0)
+        try fm.moveItem(atPath: shop, toPath: shop + "-away")
+        await desk.look(chat)
+        withObservationTracking { check(desk.offer(chat) == nil, "Nothing is offered in a folder that is gone") } onChange: { told.update { $0 += 1 } }
+        try fm.moveItem(atPath: shop + "-away", toPath: shop)
+        await desk.look(chat)
+        check(told.get() == 1 && desk.offer(chat) != nil, "A card that showed no step is told when the folder is back")
+    }
+
     /// The window: its menus, its commands, and what it hands on.
     @MainActor private static func gitWindow(_ temp: URL) async throws {
         let lab = try GitLab(temp, "window"), shop = lab.repository("shop"), tree = lab.worktree("fix", of: shop), store = Store(lab.root.appendingPathComponent("settings"))
@@ -622,6 +634,17 @@ extension Tests {
         await third.load()
         conversation.note(.committed("3f2a91c", subject: "Fix it", linked: true)); conversation.note(.merged("main"))
         let lines = conversation.turns.flatMap(\.items).filter { if case .notice(let note) = $0.content { note.git != nil } else { false } }
+        func again(_ item: ChatItem) -> ChatItem? {
+            if case .notice = item.content { return nil }
+            return ChatItem(id: "again-" + item.id, content: item.content, parent: item.parent)
+        }
+        let shown: [ChatTurn] = conversation.turns
+        let said: [ChatTurn] = shown.map { ChatTurn(id: "again-" + $0.id, items: $0.items.compactMap(again), stop: $0.stop) }
+        let carried: [ChatTurn] = ChatSessionController.carried(shown, into: said).turns
+        let ends: [String] = carried.last?.items.suffix(2).map(\.id) ?? []
+        check(carried.count == 2 && ends == lines.map(\.id) && carried[1].items.count == shown[1].items.count,
+              "A harness that says its turns again leaves the lines out, and they are put back: \(ends)")
+        check(ChatSessionController.carried(shown, into: carried).turns == carried, "Once each")
         check(lines.count == 2 && lines.last?.id == conversation.gitLine, "Only the last line has a next step: \(lines.map(\.id)) \(conversation.gitLine ?? "")")
         check(Set(third.own.map(\.shown)) == ["a.txt", "b.txt"] && third.others.map(\.shown).contains("new.txt"), "What was undone is not: \(third.own.map(\.shown))")
 

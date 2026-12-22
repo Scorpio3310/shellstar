@@ -195,10 +195,12 @@ struct ChatSwitches: Codable, Equatable, Sendable {
     /// The conversation, by its harness's own name for it.
     var session: String
     var folder: String
+    /// Empty for one that ran with this version and has none of its own: it is known, and nobody is asked about it
+    /// (`Store.chatSwitchesSince`).
     var own: OwnSwitches
     var time: Date
 
-    var sound: Bool { Harness.valid(harness) && KeptChat.named(session) && folder.hasPrefix("/") && printable(folder) && !own.isEmpty }
+    var sound: Bool { Harness.valid(harness) && KeptChat.named(session) && folder.hasPrefix("/") && printable(folder) }
     static func key(_ harness: String, _ session: String) -> String { harness + "\u{0}" + session }
     var key: String { Self.key(harness, session) }
 }

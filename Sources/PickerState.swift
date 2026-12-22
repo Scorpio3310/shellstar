@@ -2194,8 +2194,8 @@ final class PickerState {
     /// it: no model is loaded and no harness started until someone asks for one to go on.
     func restoreChats() {
         guard keptChats == nil else { return }
-        guard restoresChats else { keptChats = []; return }
-        let store = store, history = network.history, always = network.policy.blockNewChats
+        let store = store, history = network.history, always = network.policy.blockNewChats, restores = restoresChats
+        if !restores { keptChats = [] }
         Task {
             // A folder on a volume that is gone has no chat to go on with.
             let (kept, ran) = await Task.detached {
@@ -2207,7 +2207,8 @@ final class PickerState {
                 if ran?.used == true { try? store.note(olderChats: .now) }
                 return (kept, ran)
             }.value
-            guard keptChats == nil else { return }
+            if ran?.used == true { olderSince = store.olderChats() }
+            guard restores, keptChats == nil else { return }
             revive(kept, ran: ran?.blocked ?? [], older: ran?.used == true)
             if ran?.untold == true { notice = Self.unsaidSwitches }
             keptChats = keepable()

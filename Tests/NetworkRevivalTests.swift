@@ -329,11 +329,36 @@ extension Tests {
             known.withLock { $0 = [Chat(id: old, title: "Before", time: .distantPast), Chat(id: new, title: "Since", time: Date().addingTimeInterval(60))] }
             state.loadChats()
             _ = await until { state.chats.count >= 2 }
+            state.olderSince = Date().addingTimeInterval(-3_600)
             state.launch("resume", chat: old)
             let listedOld = await start { if let request = state.olderRequest { state.confirmOlder(request, blocked: true) }; await state.settled() }
+            _ = await until { state.chats.contains { $0.id == new } }
             let listedNew = await start { state.launch("resume", chat: new); await state.settled() }
             check(listedOld == "resume:terminal:blocked" && listedNew == "resume:terminal:open" && state.olderRequest == nil && store.keptOffline("claude", old, folder: folder.path),
                   "A conversation from the list is asked about when it is from before, and the answer is kept: \(listedOld), \(listedNew)")
+            // One that ran with this version is never asked about, also when the list does not say when it was last at work.
+            state.terminals.chats.last?.note(session: new)
+            state.noteSwitches()
+            await state.settled()
+            known.withLock { $0 = [] }
+            for chat in state.terminals.chats { state.terminals.close(chat) }
+            _ = await until { !state.terminals.busy }
+            state.loadChats()
+            _ = await until { state.chats.isEmpty }
+            let ran = await start { state.launch("resume", chat: new); await state.settled() }
+            check(ran == "resume:terminal:open" && state.olderRequest == nil && store.chatSwitches().list.contains { $0.session == new && $0.own.isEmpty } && !store.keptOffline("claude", new, folder: folder.path),
+                  "Nor is one that ran here since, when no list has it: \(ran), \(store.chatSwitches().list.count)")
+            // Settings does not bring the chats back: those from before are asked about all the same.
+            for file in [Store.chatSwitches, Store.chatSwitchesSince] { try? fm.removeItem(at: store.file(file)) }
+            try store.setRestoresChats(false)
+            let bare = await window(NetworkPolicy(blockNewChats: true))
+            _ = await until { bare.olderSince != nil }
+            bare.network.policy.blockNewChats = false
+            bare.launch("resume", chat: old)
+            check(bare.olderRequest?.subject == .session("claude", old, folder.path), "Also when the app brings no chats back as it starts")
+            bare.cancelOlder()
+            await crash(bare)
+            try store.setRestoresChats(true)
             known.withLock { $0 = [] }
             await crash(state)
             try? fm.removeItem(at: store.file(Store.chatSwitchesSince))

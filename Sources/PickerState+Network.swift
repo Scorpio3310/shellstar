@@ -460,8 +460,14 @@ extension PickerState {
             guard !own.isEmpty else {
                 // All that was noted of it was that it is kept to its folder, or its rules, and the person took that off.
                 let ran = network.told.contains(chat.id) && !network.revived.contains(chat.id)
-                if let had = record.of[key]?.own, chat.fenceChoice?.on == false || ran && (had.sites != nil || had.lan != nil || had.on != nil) {
+                if let had = record.of[key]?.own, !had.isEmpty, chat.fenceChoice?.on == false || ran && (had.sites != nil || had.lan != nil || had.on != nil) {
                     record.of[key] = nil
+                    changed = true
+                }
+                // It ran with this version, so it is none of the older one's that the person is asked about.
+                if olderSince != nil, record.of[key] == nil, ran {
+                    record.of[key] = ChatSwitches(harness: chat.tool, session: session, folder: chat.folder, own: own,
+                                                  time: Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down)))
                     changed = true
                 }
                 continue

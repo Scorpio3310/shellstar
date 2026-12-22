@@ -1,7 +1,7 @@
 #!/bin/bash
 # The live check of one harness: installs it into a throwaway folder with a throwaway home, starts a canned model server,
 # and has the app's own engine go through what every chat does: start, words, a command allowed once, one denied, an
-# edit, Stop, and going on with the conversation.
+# edit, Stop, going on with the conversation, Undo of what a command changed, and Keep to This Folder.
 #
 #   Tests/live/run.sh <harness> [newest | installed | <version>] [more]
 #
@@ -17,8 +17,9 @@
 #   2          not run: not in a virtual machine, not installed, or no server
 #
 # Only in a virtual machine: it runs what it downloads. It needs Node.js and build/SwiftTests (Tests/build-checks.sh), or
-# another one in SHELLSTAR_LIVE_CHECKS. Everything is in ~/shellstar-check/live/<harness> (or in SHELLSTAR_LIVE_DIR): its
-# out folder keeps the wire, the shape, the steps and the server's requests, and the harness and its home go at the end
+# another one in SHELLSTAR_LIVE_CHECKS. Everything is in ~/shellstar-check/live/<harness>, or in SHELLSTAR_LIVE_DIR, which
+# has to be short: macOS takes a socket's path only up to 103 bytes, and Oh My Pi has one below its home. The out folder
+# there keeps the wire, the shape, the steps and the server's requests, and the harness and its home go at the end
 # (SHELLSTAR_LIVE_KEEP=1 leaves them). Tests/live/shapes has the shape of each harness's last good run, which this one is
 # compared with: once what is new is looked at, out/shape.txt goes there, and the version into HarnessChecked.versions.
 set -uo pipefail
@@ -44,7 +45,7 @@ clear_away() {
   rm -rf "$@"
 }
 clear_away "$work"
-mkdir -p "$work"/{home,project,out/server,tools} || fail "no folder $work"
+mkdir -p "$work"/{home,project,next-door,out/server,tools} || fail "no folder $work"
 
 # The one on the PATH says its version in the home it was installed in: Hermes Agent says none in another.
 version_of() { "$(command -v "$harness")" --version 2>/dev/null < /dev/null | grep -oE '[0-9]+(\.[0-9]+){1,3}' | head -1; }
@@ -111,6 +112,9 @@ for _ in $(seq 50); do curl -fs "$base/v1/models" > /dev/null && break; sleep 0.
 curl -fs "$base/v1/models" > /dev/null || fail "the canned server does not answer: $work/out/server/errors.log"
 
 # MARK: Its command and its provider, as the app's recipes give them, {words} for what the engine adds
+# The files the app gives a harness are where it keeps them, which Keep to This Folder lets it read.
+given=$HOME/.config/shellstar
+mkdir -p "$given/hooks"
 model='"id":"demo-model","name":"demo-model","reasoning":false,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":32768,"maxTokens":4096'
 case "$harness" in
   claude)
@@ -128,10 +132,10 @@ case "$harness" in
       -c "$provider.wire_api=\"responses\"" -c "$provider.env_key=\"SHELLSTAR_ENGINE_KEY\"" -c model_context_window=32768 '{words}' ;;
   pi)
     export PI_OFFLINE=1 SHELLSTAR_PI_PROVIDER="{\"name\":\"Canned\",\"baseUrl\":\"$base/v1\",\"api\":\"openai-completions\",\"apiKey\":\"\$SHELLSTAR_ENGINE_KEY\",\"models\":[{$model}]}"
-    echo 'module.exports = (pi) => pi.registerProvider("shellstar", JSON.parse(process.env.SHELLSTAR_PI_PROVIDER));' > "$work/pi-provider.js"
-    set -- "$program" -e "$work/pi-provider.js" --model shellstar/demo-model '{words}' ;;
+    echo 'module.exports = (pi) => pi.registerProvider("shellstar", JSON.parse(process.env.SHELLSTAR_PI_PROVIDER));' > "$given/pi-provider.js"
+    set -- "$program" -e "$given/pi-provider.js" --model shellstar/demo-model '{words}' ;;
   copilot)
-    export COPILOT_HOME=$HOME/.copilot COPILOT_PROVIDERS_CONFIG=$work/copilot-providers.json
+    export COPILOT_HOME=$HOME/.copilot COPILOT_PROVIDERS_CONFIG=$given/copilot-providers.json
     mkdir -p "$COPILOT_HOME"
     echo "{\"providers\":[{\"name\":\"shellstar\",\"type\":\"openai\",\"baseUrl\":\"$base/v1\",\"wireApi\":\"completions\",\"bearerToken\":\"shellstar\"}],\"models\":[{\"id\":\"demo-model\",\"provider\":\"shellstar\",\"capabilities\":{\"supports\":{\"vision\":false}},\"maxPromptTokens\":32768,\"maxContextWindowTokens\":32768,\"maxOutputTokens\":4096}]}" > "$COPILOT_PROVIDERS_CONFIG"
     set -- "$program" '{words}' --model shellstar/demo-model ;;
@@ -146,9 +150,9 @@ case "$harness" in
     set -- "$program" ;;
   omp)
     export SHELLSTAR_OMP_PROVIDER="{\"baseUrl\":\"$base/v1\",\"api\":\"openai-completions\",\"apiKey\":\"SHELLSTAR_ENGINE_KEY\",\"models\":[{$model}]}"
-    echo 'export default (pi) => pi.registerProvider("shellstar", JSON.parse(process.env.SHELLSTAR_OMP_PROVIDER));' > "$work/omp-provider.js"
-    echo '{"startup":{"checkUpdate":false,"setupWizard":false},"update":{"auto":false},"marketplace":{"autoUpdate":"off"}}' > "$work/omp-config.yml"
-    set -- "$program" '{words}' -e "$work/omp-provider.js" --config "$work/omp-config.yml" --model shellstar/demo-model ;;
+    echo 'export default (pi) => pi.registerProvider("shellstar", JSON.parse(process.env.SHELLSTAR_OMP_PROVIDER));' > "$given/omp-provider.js"
+    echo '{"startup":{"checkUpdate":false,"setupWizard":false},"update":{"auto":false},"marketplace":{"autoUpdate":"off"}}' > "$given/omp-config.yml"
+    set -- "$program" '{words}' -e "$given/omp-provider.js" --config "$given/omp-config.yml" --model shellstar/demo-model ;;
   goose)
     export GOOSE_PROVIDER=openai GOOSE_MODEL=demo-model OPENAI_HOST=$base OPENAI_BASE_PATH=v1/chat/completions OPENAI_API_KEY=shellstar
     export GOOSE_TELEMETRY_ENABLED=false GOOSE_TELEMETRY_OFF=1 GOOSE_CONTEXT_LIMIT=32768 GOOSE_MODE=approve GOOSE_DISABLE_KEYRING=1

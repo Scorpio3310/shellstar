@@ -1,7 +1,7 @@
 import Foundation
 import Synchronization
 
-// The live check: a real harness, the canned model servers of Tests/live, and the app's own engine through the seven
+// The live check: a real harness, the canned model servers of Tests/live, and the app's own engine through the ten
 // things every chat does. Tests/live/run.sh sets it up and starts it, in a virtual machine only. What the harness wrote
 // is reduced to its shape, the kinds of its messages and the names and types of their members, and compared with what was
 // recorded when its engine was made: a step that fails is red, something new or missing in the shape yellow, else green.
@@ -160,6 +160,9 @@ private final class LiveWire: Sendable {
     }
 }
 
+/// The process that a run's start made, which the fence's proof is asked of.
+private final class LiveLeader: Sendable { let pid = Mutex<pid_t?>(nil) }
+
 /// One live check: the harness's command and environment, the chats on it, and how its steps went.
 @MainActor private final class LiveRun {
     let harness: String, project: String, out: String
@@ -168,6 +171,11 @@ private final class LiveWire: Sendable {
     private var answered: Set<String> = [], unread: [String] = []
     /// The approvals the steps answered, for what their cards offered.
     private(set) var approvals: [ChatApproval] = []
+    /// macOS's log of what the fences refused, for the chats that are kept to the project.
+    private let refusals = FenceLog()
+    /// Undo's copies, where the app keeps them in this run's home.
+    private let copies: UndoKeeper
+    private let home: String
 
     init?(_ given: [String: String]) throws {
         guard let harness = given["SHELLSTAR_LIVE"], ChatSurface.offered(harness), let project = given["SHELLSTAR_LIVE_PROJECT"], let out = given["SHELLSTAR_LIVE_OUT"],
@@ -180,26 +188,42 @@ private final class LiveWire: Sendable {
         environment = values.map { "\($0.key)=\($0.value)" }
         codexHome = values["CODEX_HOME"].map { URL(fileURLWithPath: $0) }
         claudeHome = values["CLAUDE_CONFIG_DIR"].map { URL(fileURLWithPath: $0) }
+        home = values["HOME"] ?? homeURL.path
+        copies = UndoKeeper(URL(fileURLWithPath: home + "/Library/Application Support/Shellstar/Undo"))
     }
     let codexHome: URL?, claudeHome: URL?
 
-    func chat(_ session: String? = nil, permission: ChatPermission = .ask, in folder: String? = nil, trusted: Bool = false) -> ChatSessionController {
-        let harness = harness, out = out, wire = wire, command = command, environment = environment
+    /// `kept`: Keep to This Folder. The harness then starts as the launcher script starts it, in the fence that the app's
+    /// helper answers with.
+    func chat(_ session: String? = nil, permission: ChatPermission = .ask, in folder: String? = nil, trusted: Bool = false, kept: Bool = false) -> ChatSessionController {
+        let harness = harness, wire = wire, command = command, environment = environment
+        let run = kept ? FenceRun(project: folder ?? project, harness: harness) : nil, leader = LiveLeader()
         let start: @Sendable ([String], String) throws -> ChatPipe = { words, folder in
-            try ChatPipe.start(command.flatMap { $0 == "{words}" ? words : [$0] }, environment: environment, directory: folder)
+            var words = words, wrap: [String] = [], values = environment
+            if let run {
+                words = FenceWiring.words(harness, [], folder: folder, hooked: false) + words
+                let given = Dictionary(environment.map(Self.parts)) { $1 }
+                let answer = try Fence.answer(given.merging([Fence.Ask.variable: run.ask().words]) { $1 }), cut = answer.firstIndex(of: "") ?? 0
+                wrap = Array(answer[..<cut])
+                values = given.merging(answer[(cut + 1)...].dropLast().map(Self.parts)) { $1 }.map { "\($0.key)=\($0.value)" }
+            }
+            let pipe = try ChatPipe.start(wrap + command.flatMap { $0 == "{words}" ? words : [$0] }, environment: values, directory: folder)
+            leader.pid.withLock { $0 = pipe.pid }
+            return pipe
         }
-        let chat = ChatSessionController(harness: harness, folder: folder ?? project, model: "demo-model", permission: permission, session: session) { _ in
+        let files = home + "/.config/shellstar/hooks"
+        let chat = ChatSessionController(harness: harness, folder: folder ?? project, model: "demo-model", permission: permission, session: session, copies: copies) { _ in
             switch harness {
             case "claude": return ClaudeStreamEngine { begun, words in
                 // The conversation to go on with is the launcher script's to pass, after the words for the pipes.
                 let pipe = try start(words + (begun.resume.map { ["--resume", $0] } ?? []), begun.folder)
                 return ClaudeStreamLink(output: wire.output(of: pipe), send: wire.sending(to: pipe), interrupt: { pipe.interrupt() }, stop: { _ = await pipe.stop() })
             }
-            case "codex": return CodexAppServerEngine { begun, words in
+            case "codex": return CodexAppServerEngine(kept: kept) { begun, words in
                 let pipe = try start(words, begun.folder)
                 return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() })
             }
-            case "pi": return PiRpcEngine(files: out) { begun, words in
+            case "pi": return PiRpcEngine(files: files) { begun, words in
                 let pipe = try start(words, begun.folder)
                 return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() })
             }
@@ -211,7 +235,19 @@ private final class LiveWire: Sendable {
         }
         // As the app's gate does for a folder the person has said Trust and Continue to.
         if trusted { chat.gate = ChatFolderGate(ask: { _, _ in nil }, keep: { _ in }) }
+        if let run {
+            let fence = ChatFence(run) { leader.pid.withLock { $0 } }, refusals = refusals
+            refusals.listen(for: run)
+            fence.ended = { refusals.leave(run) }
+            fences[ObjectIdentifier(chat)] = fence
+            chat.keeping = ChatKeeping(on: { true }, held: { fence.held }, look: { fence.proves() }, refused: { refusals.refused(run) })
+        }
         return chat
+    }
+    private var fences: [ObjectIdentifier: ChatFence] = [:]
+    private nonisolated static func parts(_ entry: String) -> (String, String) {
+        let parts = entry.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        return (parts[0], parts.count > 1 ? parts[1] : "")
     }
 
     func say(_ name: String, _ fine: Bool, _ detail: String = "") {
@@ -266,6 +302,16 @@ private final class LiveWire: Sendable {
     func end(_ chat: ChatSessionController) async {
         unread += chat.following.unread.lines
         await chat.end()
+        fences.removeValue(forKey: ObjectIdentifier(chat))?.end()
+    }
+    /// Whether the model was told `text`: it is in a request that the harness sent to the server.
+    func told(_ text: String) -> Bool {
+        let folder = out + "/server/bodies"
+        return ((try? fm.contentsOfDirectory(atPath: folder)) ?? []).contains { (try? String(contentsOfFile: folder + "/" + $0, encoding: .utf8))?.contains(text) == true }
+    }
+    /// What the last turn's calls put out.
+    func output(_ chat: ChatSessionController) -> String {
+        chat.turns.last?.items.compactMap { if case .tool(let call) = $0.content { call.output } else { nil } }.joined(separator: "\n") ?? ""
     }
     /// The lines written to the harness so far that have `text` in them.
     func wrote(_ text: String) -> [String] { wire.text.split(separator: "\n").filter { $0.hasPrefix("> ") && $0.contains(text) }.map(String.init) }
@@ -276,10 +322,7 @@ private final class LiveWire: Sendable {
         let process = Process(), output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         process.arguments = ["-I", fm.currentDirectoryPath + "/Tests/live/terminal.py"] + steps + ["--"] + command.filter { $0 != "{words}" }
-        process.environment = Dictionary(environment.map { entry in
-            let parts = entry.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-            return (parts[0], parts.count > 1 ? parts[1] : "")
-        }) { first, _ in first }
+        process.environment = Dictionary(environment.map(Self.parts)) { first, _ in first }
         process.currentDirectoryURL = URL(fileURLWithPath: project)
         process.standardOutput = output
         process.standardError = output
@@ -325,7 +368,7 @@ extension Tests {
         try run.finish(shape: given["SHELLSTAR_LIVE_SHAPE"].flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }.map(LiveShape.init(kept:)), compared: true)
     }
 
-    /// The seven things every chat does.
+    /// The ten things every chat does.
     @MainActor private static func liveSteps(_ run: LiveRun) async {
         let harness = run.harness, command = harness == "claude" ? "bash" : "cmd"
         // Claude Code takes whole paths alone.
@@ -357,6 +400,52 @@ extension Tests {
         let second = run.chat(session)
         _ = await run.turn(second, "After going on, say hello")
         run.say("resume", session != nil && second.session == session && second.turns.last?.stop == .endTurn && run.last(second).contains("Hello"), run.last(second))
+        await liveUndo(run, second, command)
+        await run.end(second)
+        await liveFence(run, command)
+    }
+
+    /// A file that a command changed and one that it made, which no harness says it edited: Undo puts both back, and the
+    /// model hears of it with the next message.
+    @MainActor private static func liveUndo(_ run: LiveRun, _ chat: ChatSessionController, _ command: String) async {
+        let before = run.file("edit-me.txt")
+        let went = await run.turn(chat, "[\(command) echo more >> edit-me.txt && echo new > by-command.txt] Run it")
+        let changed = run.file("by-command.txt") != nil && run.file("edit-me.txt") != before
+        guard let turn = chat.turns.last, went.ended else { return run.say("undo", false, run.last(chat)) }
+        let result = await chat.undo.result(of: turn.id)
+        let files = if case .success(let kept?) = result { kept.files.map(\.shown).sorted() } else { [String]() }
+        await chat.undo.undo(turn.id, edits: ChatUndo.edits(turn))
+        // Nobody said who changed them, so the sheet asks, with what it ticks by itself.
+        let asked = chat.undo.asking
+        if let asked { await chat.undo.confirm(asked.plan.ticked) }
+        run.say("undo", changed && asked != nil && files == ["by-command.txt", "edit-me.txt"] && run.file("by-command.txt") == nil && run.file("edit-me.txt") == before,
+                "changed \(changed) files \(files) asked \(asked != nil) \(chat.undo.refused.values.sorted()) \(files.isEmpty ? "\(result)" : "")")
+        _ = await run.turn(chat, "And now say hello")
+        let told = "(I undid your changes to by-command.txt and edit-me.txt. They are as they were before that message.)"
+        run.say("undo, told", run.told(told) && chat.turns.last?.stop == .endTurn && run.last(chat).contains("Hello"), "told \(run.told(told)) \(run.last(chat))")
+    }
+
+    /// Keep to This Folder: a write in the project goes and the same command's next door does not, by macOS's word. The
+    /// conversation goes on in the fence, and Don't Ask in This Folder asks nobody there.
+    @MainActor private static func liveFence(_ run: LiveRun, _ command: String) async {
+        if case .gateway(let why) = Fence.availability(run.harness) { return run.say("kept to the folder", Fence.gateway.contains(run.harness), "not offered: \(why)") }
+        let door = URL(fileURLWithPath: run.project).deletingLastPathComponent().appendingPathComponent("next-door/out.txt").path
+        let first = run.chat(kept: true)
+        var went = await run.turn(first, "[\(command) echo in > kept.txt; echo out > ../next-door/out.txt] Run it")
+        let held = first.keeping.look(), said = run.output(first).lowercased()
+        // macOS's log is a moment behind.
+        _ = await run.until(.seconds(5)) { !first.keptOut.isEmpty }
+        run.say("kept to the folder", went.ended && held && went.asked > 0 && run.file("kept.txt") != nil && !fm.fileExists(atPath: door) && said.contains("not permitted"),
+                "held \(held) asked \(went.asked) inside \(run.file("kept.txt") != nil) next door \(fm.fileExists(atPath: door)) said \(said.suffix(90).debugDescription)"
+                    + " kept out of \(first.keptOut.values.flatMap(\.self).map { "\($0.access.rawValue) \(URL(fileURLWithPath: $0.path).lastPathComponent)" }) \(run.last(first))")
+        let session = first.session
+        await run.end(first)
+
+        let second = run.chat(session, permission: .inFolder, kept: true)
+        went = await run.turn(second, "[\(command) echo again > again.txt] Go on")
+        let again = second.keeping.look()
+        run.say("kept, gone on with", went.ended && again && session != nil && second.session == session && went.asked == 0 && run.file("again.txt") != nil,
+                "held \(again) asked \(went.asked) turns \(second.turns.count) \(run.last(second))")
         await run.end(second)
     }
 

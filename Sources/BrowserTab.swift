@@ -434,8 +434,22 @@ private struct Unchecked: @unchecked Sendable {
     let value: Any?
 }
 
-/// Whether a script came back.
-@MainActor private final class Answered { var done = false }
+/// Whether a script came back, and whether it said that something moved.
+@MainActor private final class Answered { var done = false, moving = false }
+
+/// Someone who waits for the page to do something, or for a time to pass, whichever comes first.
+@MainActor private final class Waiter {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var gone = false
+    func wait(_ given: CheckedContinuation<Void, Never>) {
+        if gone { given.resume() } else { continuation = given }
+    }
+    func go() {
+        gone = true
+        continuation?.resume()
+        continuation = nil
+    }
+}
 
 /// The answer of one script call, given once: by WebKit, or by the clock when the page does not answer.
 @MainActor private final class Answer {
@@ -551,7 +565,7 @@ private struct Unchecked: @unchecked Sendable {
             holder?.layoutChanged()
         }
         // The page lays itself out again and may run its own code for it: settling waits for that.
-        activity()
+        stepped()
         changed?()
     }
 
@@ -559,10 +573,19 @@ private struct Unchecked: @unchecked Sendable {
     static let engineWorld = WKContentWorld.world(name: "Shellstar Engine")
     static let consoleLimit = 500
     static let lineLimit = 2000
-    /// The page counts as settled once nothing has happened for this long.
-    static let quiet = Duration.milliseconds(300)
-    /// A request open longer than this, such as a long poll, no longer holds up settling.
-    static let longRequest = Duration.seconds(3)
+    /// The page counts as settled once what a step set going has ended and nothing more has happened for this long.
+    static let quiet = Duration.milliseconds(50)
+    /// A request open longer than this, such as a long poll, no longer holds up settling. An answer awaited from a socket
+    /// or a worker, which may never come, holds it up for `longAnswer`.
+    static let longRequest = Duration.seconds(3), longAnswer = Duration.seconds(1)
+    /// What the page begins this soon after a step is the step's doing; and so is what it begins this soon after
+    /// something of the step's has ended, as a request does that needs the answer of the one before it.
+    static let reach = Duration.milliseconds(600), sequel = Duration.milliseconds(200)
+    /// So often a page may ask for one thing with no step before it, and again and again after one, before it counts as
+    /// asking on its own.
+    static let ownRequests = 2, sequelRequests = 3
+    /// How long a page that has loaded may go on asking for its data before the reply is made all the same.
+    static let afterLoad = Duration.seconds(5)
     /// A script that has not answered by then has gone wrong.
     static let scriptLimit = Duration.seconds(30)
     /// The viewport the agent gets while no pane holds the web view.
@@ -592,8 +615,28 @@ private struct Unchecked: @unchecked Sendable {
     /// Navigations waiting for `admit`: the person may be asked, and that is not loading time.
     private var deciding = 0
     private var lastActivity = ContinuousClock.now
-    /// Fetch and XHR requests in flight in the page, by id, with the time they started.
-    private var requests: [String: ContinuousClock.Instant] = [:]
+    /// Something under way in the page that a step set going, and how long it may hold up settling.
+    private struct Work {
+        let begun: ContinuousClock.Instant
+        let limit: Duration
+    }
+    /// The fetches and XHRs, short timers, and answers awaited from sockets and workers, by the page's own id; scripts,
+    /// style sheets and frames by WebKit's.
+    private var work: [String: Work] = [:]
+    /// Until when what the page begins is the last step's doing, and until when it is what came of that.
+    private var stepUntil = ContinuousClock.now, sequelUntil = ContinuousClock.now
+    /// How often the page began each thing with no step before it, and how often in a row after the last step's own work:
+    /// a page that asks its server on and on is not at work for it.
+    private var own: [String: Int] = [:], sequels: [String: Int] = [:]
+    /// The documents that have gone, the last ones, by the page's own id for them.
+    private var gone: [String] = []
+    /// Raised by everything that happens in the page. Whoever waits for quiet is woken by it.
+    private var happened = 0
+    private var waiters: [Waiter] = []
+    /// A script asks the page whether it has run what it had waiting.
+    private var asking = false
+    /// The page still had something under way when settling ran out of time.
+    private(set) var restless = false
     /// Trusted keyup and mouseup events the page saw, counted in the engine's world.
     private var keyups = 0
     private var mouseups = 0
@@ -860,14 +903,95 @@ private struct Unchecked: @unchecked Sendable {
         keptOut?(address)
     }
 
-    /// Waits until the page has loaded and its network has been quiet for a moment, at most `timeout`.
-    /// A click is part of what happens, so a navigation it starts a moment later is waited for too.
+    /// Waits until what the last step set going has come to its end, at most `timeout`: the page has loaded and has run
+    /// what it had waiting, nothing the step began is under way (a request, a script, a short timer, a transition), and
+    /// nothing more has happened for a moment. There is no fixed time to wait: a page that does nothing is done at once,
+    /// and one that takes long is waited for. `restless` says afterwards whether it still had something under way.
     func settle(timeout: Duration = .seconds(5)) async {
         let clock = ContinuousClock(), deadline = clock.now + timeout
-        while !closed, clock.now < deadline {
-            if quiet(at: clock.now) { return }
-            try? await Task.sleep(for: .milliseconds(25))
+        var turns = 0, blocked = false
+        restless = false
+        while !closed, !Task.isCancelled {
+            // A page waiting for the person's answer is as settled as it gets for now.
+            if deciding > 0 || dialogWords != nil { return }
+            let now = clock.now
+            guard now < deadline else {
+                restless = busy(at: now) || blocked
+                return
+            }
+            if busy(at: now) {
+                await change(within: min(.milliseconds(250), deadline - now))
+                continue
+            }
+            let before = happened
+            let moving = await turned(by: deadline)
+            blocked = moving == nil
+            guard let moving, happened == before else { continue }
+            // A transition that has ended may set off the next one. One after another without end is no work.
+            turns += 1
+            if moving, turns < 4 { continue }
+            let left = Self.quiet - (clock.now - lastActivity)
+            if left > .zero { await change(within: min(left, max(.zero, deadline - clock.now))) }
+            if happened == before, !busy(at: clock.now) { return }
         }
+    }
+    /// Lets the page run what it has waiting: its queued messages and timers of no time, two frames, and transitions that
+    /// end soon. Whether there were any of those. Nil when it did not get there: another page came, or the time ran out.
+    private func turned(by deadline: ContinuousClock.Instant) async -> Bool? {
+        let clock = ContinuousClock(), answer = Answered()
+        asking = true
+        defer { asking = false }
+        webView.callAsyncJavaScript(Self.turnScript, arguments: [:], in: nil, in: Self.engineWorld) { [weak self] result in
+            MainActor.assumeIsolated {
+                answer.moving = ((try? result.get()) as? NSNumber)?.intValue ?? 0 > 0
+                answer.done = true
+                self?.wake()
+            }
+        }
+        while !closed, !Task.isCancelled, !answer.done, !webView.isLoading, dialogWords == nil, clock.now < deadline {
+            await change(within: min(.milliseconds(100), deadline - clock.now))
+        }
+        return answer.done ? answer.moving : nil
+    }
+    static let turnScript = #"""
+        const channel = new MessageChannel();
+        await new Promise((done) => {
+          let left = 3;
+          channel.port1.onmessage = () => { if (--left) channel.port2.postMessage(0); else done() };
+          channel.port2.postMessage(0);
+        });
+        channel.port1.close();
+        if (document.visibilityState !== 'visible') return 0;
+        const wait = (time) => new Promise((done) => setTimeout(done, time));
+        await Promise.race([new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))), wait(100)]);
+        const moving = document.getAnimations().filter((each) => {
+          if (each.playState !== 'running' || !each.effect) return false;
+          const left = each.effect.getComputedTiming().endTime - (each.currentTime || 0);
+          return left > 0 && left <= 600;
+        });
+        if (moving.length) await Promise.race([Promise.allSettled(moving.map((each) => each.finished)), wait(700)]);
+        return moving.length;
+        """#
+
+    /// Suspends until something happens in the page, or for `limit`.
+    private func change(within limit: Duration) async {
+        guard limit > .zero, !Task.isCancelled else { return }
+        let waiter = Waiter()
+        waiters.append(waiter)
+        let timer = Task {
+            try? await Task.sleep(for: limit)
+            waiter.go()
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { waiter.wait($0) }
+        } onCancel: {
+            Task { @MainActor in waiter.go() }
+        }
+        timer.cancel()
+        waiters.removeAll { $0 === waiter }
+    }
+    private func wake() {
+        for waiter in waiters { waiter.go() }
     }
 
     // MARK: In view for the agent
@@ -982,15 +1106,16 @@ private struct Unchecked: @unchecked Sendable {
             return
         }
         let location = webView.convert(viewPoint(point), to: nil), seen = mouseups
+        stepped()
         deliver(mouse(.mouseMoved, at: location))
         try? await Task.sleep(for: .milliseconds(10))
         deliver(mouse(.leftMouseDown, at: location))
         try? await Task.sleep(for: .milliseconds(40))
         deliver(mouse(.leftMouseUp, at: location))
-        activity()
+        stepped()
         // WebKit queues events for the page and sends scripts at once: a snapshot right after must see the click.
         await until(.milliseconds(600)) { self.mouseups > seen }
-        activity()
+        stepped()
         pointer?.rest()
     }
 
@@ -1000,6 +1125,7 @@ private struct Unchecked: @unchecked Sendable {
         guard !closed, !text.isEmpty else { return }
         ensureWindow()
         pointer?.typing()
+        stepped()
         let seen = keyups
         var sent = 0
         for character in text {
@@ -1017,11 +1143,11 @@ private struct Unchecked: @unchecked Sendable {
                 await caughtUp(seen + sent)
                 surface.insertText(String(character))
             }
-            activity()
+            stepped()
         }
         await caughtUp(seen + sent)
         NSCursor.setHiddenUntilMouseMoves(false)
-        activity()
+        stepped()
         pointer?.rest()
     }
 
@@ -1031,6 +1157,7 @@ private struct Unchecked: @unchecked Sendable {
         let chord = try Keys.chord(key)
         ensureWindow()
         pointer?.typing()
+        stepped()
         let seen = keyups
         var flags = NSEvent.ModifierFlags()
         for modifier in chord.modifiers {
@@ -1049,7 +1176,7 @@ private struct Unchecked: @unchecked Sendable {
         // Every key let go, modifiers too, comes back as a keyup.
         await caughtUp(seen + (chord.stroke == nil ? 0 : 1) + chord.modifiers.count)
         NSCursor.setHiddenUntilMouseMoves(false)
-        activity()
+        stepped()
         pointer?.rest()
     }
 
@@ -1062,7 +1189,7 @@ private struct Unchecked: @unchecked Sendable {
         let at = point ?? CGPoint(x: size.width / 2, y: size.height / 2)
         let before = await scrollState(at: at)
         if let event = wheel(delta, at: at) { deliver(event) }
-        activity()
+        stepped()
         // Without a reading from before, there is no telling whether the wheel moved anything.
         guard let before else { return }
         let clock = ContinuousClock(), deadline = clock.now + .milliseconds(400)
@@ -1074,7 +1201,7 @@ private struct Unchecked: @unchecked Sendable {
         if !moved, !closed {
             _ = try? await evaluate(Self.scrollByScript, arguments: ["x": at.x, "y": at.y, "dx": delta.dx, "dy": delta.dy], in: Self.engineWorld)
         }
-        activity()
+        stepped()
     }
 
     // MARK: Pictures and console
@@ -1225,7 +1352,11 @@ private struct Unchecked: @unchecked Sendable {
             return
         }
         traffic.sent(load.id, method: load.method, url: load.url, kind: load.kind, at: .now)
+        // The page's own hooks see its fetches; what it loads by an element, only WebKit does.
+        if Self.parts.contains(load.kind) { begins("load:\(load.id)", String(load.url.prefix { $0 != "?" && $0 != "#" }.prefix(300)), limit: Self.longRequest) }
     }
+    /// What a page loads to show or do something with, once it is there.
+    private static let parts: Set<String> = ["script", "stylesheet", "frame"]
     func requestMoved(_ load: BrowserLoadWatch.Load, to url: String) {
         guard !closed, !iconLoads.contains(load.id) else { return }
         traffic.redirected(load.id, to: url)
@@ -1233,6 +1364,7 @@ private struct Unchecked: @unchecked Sendable {
     /// A request that is done. One that failed writes the line a browser's console shows for it.
     func requestCompleted(_ load: BrowserLoadWatch.Load, status: Int?, mime: String?, error: NSError?) {
         guard !closed, iconLoads.remove(load.id) == nil else { return }
+        defer { ends("load:\(load.id)") }
         let entry = traffic.completed(load.id, method: load.method, url: load.url, kind: load.kind, status: status, mime: mime,
                                       cached: load.cached, error: error, at: .now)
         // The page may have said already that an element could not use it, and its line is still unread.
@@ -1341,7 +1473,8 @@ private struct Unchecked: @unchecked Sendable {
         window.contentView = nil
         window.close()
         for watch in watches where watch.failure == nil { watch.failure = .navigation("The browser tab was closed.") }
-        requests.removeAll()
+        forgetWork()
+        wake()
         pointer = nil
         holder = nil
     }
@@ -1367,13 +1500,46 @@ private struct Unchecked: @unchecked Sendable {
     private func ensureWindow() {
         if webView.window == nil { park() }
     }
-    private func activity() { lastActivity = ContinuousClock.now }
+    private func activity() {
+        lastActivity = ContinuousClock.now
+        happened += 1
+        wake()
+    }
+    /// A step in the page, or a page that has just loaded: what the page begins now is its doing.
+    func stepped() {
+        stepUntil = .now + Self.reach
+        sequels.removeAll()
+        activity()
+    }
 
-    private func quiet(at now: ContinuousClock.Instant) -> Bool {
-        // A page waiting for the person's answer is as settled as it gets for now.
-        if deciding > 0 || dialogWords != nil { return true }
-        if webView.isLoading || now - lastActivity < Self.quiet { return false }
-        return !requests.values.contains { now - $0 < Self.longRequest }
+    private func busy(at now: ContinuousClock.Instant) -> Bool {
+        webView.isLoading || work.values.contains { now - $0.begun < $0.limit }
+    }
+    /// The page begins something. It counts as the last step's doing soon after the step, and soon after something else
+    /// of the step's has ended, unless the page begins the same again and again on its own.
+    private func begins(_ id: String, _ name: String, limit: Duration) {
+        let now = ContinuousClock.now
+        if now >= stepUntil, !webView.isLoading {
+            guard now < sequelUntil || asking else {
+                own[name, default: 0] += 1
+                return
+            }
+            sequels[name, default: 0] += 1
+            guard own[name] ?? 0 <= Self.ownRequests, sequels[name] ?? 0 <= Self.sequelRequests else { return }
+        }
+        work[id] = Work(begun: now, limit: limit)
+        activity()
+    }
+    private func ends(_ id: String) {
+        guard work.removeValue(forKey: id) != nil else { return }
+        sequelUntil = .now + Self.sequel
+        activity()
+    }
+    /// The page's document has gone, and all it had under way.
+    private func forgetWork() {
+        work.removeAll()
+        own.removeAll()
+        sequels.removeAll()
     }
 
     private func refresh() {
@@ -1382,8 +1548,9 @@ private struct Unchecked: @unchecked Sendable {
         guard address != url || name != title || busy != loading else { return }
         url = address
         title = name
+        // What a page asks for once it has loaded is part of its coming.
+        if loading, !busy { stepped() } else { activity() }
         loading = busy
-        activity()
         changed?()
     }
 
@@ -1424,9 +1591,9 @@ private struct Unchecked: @unchecked Sendable {
                 webView.stopLoading()
                 throw BrowserError.timeout("The page did not open within \(BrowserHub.span(limit)).")
             }
-            try? await Task.sleep(for: .milliseconds(20))
+            await change(within: .milliseconds(20))
         }
-        let left = min(deadline - clock.now, timeout)
+        let left = min(deadline - clock.now, timeout, Self.afterLoad)
         if left > .zero { await settle(timeout: left) }
     }
 
@@ -1541,11 +1708,17 @@ private struct Unchecked: @unchecked Sendable {
             record(level, text)
         case "net":
             guard let id = body["id"] as? String else { return }
-            if body["busy"] as? Bool == true { requests[id] = ContinuousClock.now } else { requests[id] = nil }
-            activity()
+            guard body["busy"] as? Bool == true else { return ends(id) }
+            // What a page still begins as it goes, such as a request again for each one that is called off, ends nowhere.
+            guard !gone.contains(where: { id.hasPrefix($0 + ":") }) else { return }
+            let name = body["name"] as? String ?? "", answer = body["answer"] as? Bool == true
+            begins(id, String(name.prefix(300)), limit: answer ? Self.longAnswer : Self.longRequest)
         case "gone":
             guard let document = body["document"] as? String else { return }
-            requests = requests.filter { !$0.key.hasPrefix(document + ":") }
+            work = work.filter { !$0.key.hasPrefix(document + ":") }
+            gone.append(document)
+            if gone.count > Self.remembered { gone.removeFirst(gone.count - Self.remembered) }
+            wake()
         default: break
         }
     }
@@ -1732,7 +1905,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         generation += 1
         // The documents that had requests in flight are gone.
-        requests.removeAll()
+        forgetWork()
         if let navigationBegun { traffic.leftBehind(before: navigationBegun, at: .now) }
         for watch in watches where watch.target === navigation { watch.committed = true }
         // Signed in to one site at a time.
@@ -1798,7 +1971,8 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         generation += 1
         current = nil
-        requests.removeAll()
+        forgetWork()
+        wake()
         traffic.abandon(at: .now)
         if ending {
             ending = false
@@ -1979,7 +2153,9 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
 // MARK: - Scripts of the engine
 
 extension BrowserTab {
-    /// In the page's own world: its console, its uncaught errors, and its fetch and XHR requests, which settling waits for.
+    /// In the page's own world: its console, its uncaught errors, and what settling waits for: its fetch and XHR requests,
+    /// its short timers, and the answers it awaits from sockets and workers. Timers and answers are told only soon after a
+    /// step in the page, or after a request of its has ended: a page left alone says nothing of them.
     static let pageHooks = #"""
     (() => {
       const handlers = window.webkit && window.webkit.messageHandlers;
@@ -2076,12 +2252,66 @@ extension BrowserTab {
       });
       const documentID = Math.random().toString(36).slice(2) + Date.now().toString(36);
       let serial = 0;
-      const begin = () => { const id = documentID + ':' + (++serial); report({ kind: 'net', id: id, busy: true }); return id };
-      const end = (id) => report({ kind: 'net', id: id, busy: false });
+      const now = performance.now.bind(performance), later = window.setTimeout, never = window.clearTimeout;
+      // Until the page has loaded, all it does is part of its coming.
+      let until = Infinity;
+      const step = (time) => { if (until !== Infinity) until = Math.max(until, now() + time) };
+      for (const kind of ['mousedown', 'mouseup', 'click', 'keydown', 'keyup', 'input', 'change', 'submit', 'popstate', 'hashchange']) {
+        addEventListener(kind, () => step(600), true);
+      }
+      addEventListener('load', () => { until = now() + 600 });
+      const begin = (name, answer) => {
+        const id = documentID + ':' + (++serial);
+        report({ kind: 'net', id: id, busy: true, name: name, answer: answer === true });
+        return id;
+      };
+      const end = (id) => { step(200); report({ kind: 'net', id: id, busy: false }) };
+      const place = (url) => { try { return String(url && url.url || url).split(/[?#]/)[0].slice(0, 300) } catch (_) { return '' } };
+      // Timers of up to half a second, told of as one: while any runs, and at most three set one by the other.
+      const timers = new Set();
+      let depth = 0, timed = null;
+      const told = () => {
+        if (timers.size && !timed) timed = begin('timers');
+        else if (!timers.size && timed) { const id = timed; timed = null; report({ kind: 'net', id: id, busy: false }) }
+      };
+      if (typeof later === 'function') {
+        window.setTimeout = function setTimeout(work) {
+          const wait = Math.max(0, +arguments[1] || 0);
+          if (typeof work !== 'function' || wait > 500 || depth > 2 || now() > until) return later.apply(this, arguments);
+          const level = depth + 1, given = Array.prototype.slice.call(arguments);
+          let id = 0;
+          given[0] = function () {
+            timers.delete(id);
+            const before = depth;
+            depth = level;
+            try { return work.apply(this, arguments) } finally { depth = before; told() }
+          };
+          id = later.apply(this, given);
+          timers.add(id);
+          told();
+          return id;
+        };
+        window.clearTimeout = function clearTimeout(id) {
+          if (timers.delete(id)) told();
+          return never.apply(this, arguments);
+        };
+      }
+      // What is sent to a socket or a worker is answered by its next message, as a rule.
+      for (const [kind, name] of [[window.WebSocket, 'send'], [window.Worker, 'postMessage']]) {
+        const original = kind && kind.prototype && kind.prototype[name];
+        if (typeof original !== 'function') continue;
+        kind.prototype[name] = function () {
+          if (now() <= until) {
+            const id = begin(name, true);
+            this.addEventListener('message', () => end(id), { once: true });
+          }
+          return original.apply(this, arguments);
+        };
+      }
       const fetchOriginal = window.fetch;
       if (typeof fetchOriginal === 'function') {
         window.fetch = function fetch() {
-          const id = begin();
+          const id = begin(place(arguments[0]));
           let promise;
           try { promise = fetchOriginal.apply(this, arguments) } catch (error) { end(id); throw error }
           // A new promise, so that the page's own unhandled rejections stay unhandled.
@@ -2092,9 +2322,13 @@ extension BrowserTab {
       }
       const request = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
       if (request && typeof request.send === 'function') {
-        const sendOriginal = request.send;
+        const sendOriginal = request.send, openOriginal = request.open, places = new WeakMap();
+        request.open = function open(method, url) {
+          places.set(this, place(url));
+          return openOriginal.apply(this, arguments);
+        };
         request.send = function send() {
-          const id = begin();
+          const id = begin(places.get(this) || '');
           this.addEventListener('loadend', () => end(id), { once: true });
           try { return sendOriginal.apply(this, arguments) } catch (error) { end(id); throw error }
         };

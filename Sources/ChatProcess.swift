@@ -173,8 +173,8 @@ struct ChatLaunch: Equatable, Sendable {
         let browsing = setup.browser(), hooking = setup.hooks()
         // Before the instructions, which tell the model of it, and the hooks, whose settings for Claude Code turn its own
         // sandbox off.
-        // The fence's words are of this start alone: `moveWords`, which the chat's next start has again, stay as they were
-        // given. Codex's sandbox must never be off in a chat that is not kept.
+        // The fence's words, and those of the person's trust in the folder, are of this start alone: `moveWords`, which the
+        // chat's next start has again, stay as they were given. Codex's sandbox must never be off in a chat that is not kept.
         var said = words, kept = false
         if case .kept(var ask) = fence {
             ask.sockets = [hooking?.socket, browsing?.socket].compactMap { $0 }
@@ -182,6 +182,8 @@ struct ChatLaunch: Equatable, Sendable {
             values[Fence.Ask.variable] = ask.words
             said = FenceWiring.words(tool, words, folder: path, hooked: hooking != nil, terminal: terminal)
             kept = true
+        } else if tool == "codex" {
+            said += CodexTrust.words(words, folder: path, kept: false, terminal: terminal) ?? []
         }
         guard said.allSatisfy(printable) else { throw LauncherError.invalid }
         if !said.isEmpty { values[moveWordsVariable] = said.joined(separator: "\n") }

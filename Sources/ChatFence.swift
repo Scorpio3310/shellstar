@@ -186,22 +186,25 @@ enum FenceWiring {
     /// for Codex stands beside it rather than twice. That one wins then, and Codex can run no command, which is safe.
     ///
     /// Its question whether to trust the folder can't be answered in the fence, as the answer goes into Codex's own
-    /// settings, which are shut: it would stay at the question. Where those settings know the folder it does not ask. Else
-    /// it hears that the folder is not trusted, and loads nothing of the project's `.codex`. Never that it is: a yes to
-    /// the app's own question is no word of the person's to Codex.
+    /// settings, which are shut: it would stay at the question. Where those settings know the folder it does not ask, nor
+    /// after the person's yes to the app's own question (`CodexTrust`). Else it hears that the folder is not trusted, and
+    /// loads nothing of the project's `.codex`.
     ///
     /// Its terminal (0.179) then still shows a page with **Open restricted**, which no setting takes away. But a folder in no
     /// project it does not ask about at all, unless it is told something of it: there it is told nothing. In the Chat view,
     /// where it asks nothing, its app-server would write the folder down as trusted, and may not.
-    static func codex(_ words: [String], folder: String, terminal: Bool = false, home: URL = CodexStore.root) -> [String] {
+    static func codex(_ words: [String], folder: String, terminal: Bool = false, record: ChatFolderTrust.Record = .init(), home: URL = CodexStore.root) -> [String] {
         var words = words
         if let index = words.firstIndex(of: "-s"), index + 1 < words.count { words.removeSubrange(index ... index + 1) }
         words += ["-c", #"sandbox_mode="danger-full-access""#]
         let places = ChatFolderTrust.spellings(folder), tops = Git.place(for: folder).map { ChatFolderTrust.spellings($0.top.path) } ?? []
         guard ChatFolderTrust.codexLevel(places + tops, file: home.appendingPathComponent("config.toml")) == nil, let place = places.last else { return words }
-        if terminal, !inProject(places, home: home) { return words }
-        // A folder it does not trust it asks about everything in, with a policy its terminal refuses to start in.
+        let yes = CodexTrust.words(words, folder: folder, kept: true, terminal: terminal, record: record, home: home)
+        if yes == nil, terminal, !inProject(places, home: home) { return words }
+        // A folder it does not trust it asks about everything in, with a policy its terminal refuses to start in. And one
+        // it trusts could have it ask nothing.
         if !words.contains("-a") { words += ["-c", #"approval_policy="on-request""#] }
+        if let yes { return words + yes }
         return words + ["-c", "projects={\(Recipe.toml(place))={trust_level=\"untrusted\"}}"]
     }
     /// Whether Codex may take a folder for one in a project: with settings of its own for Codex, below a `.git`, or where the

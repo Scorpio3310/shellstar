@@ -549,8 +549,9 @@ extension Tests {
         check(model.listing.tasks.count == 2 && model.detail(.own).hasPrefix("2 tasks · about ") && model.blocker.isEmpty && model.plan?.suite.id == "own" && model.plan?.suite.tasks.map(\.id) == ["own-1", "own-2"],
               "The window has them when it is shown again: \(model.detail(.own)) \(model.blocker)")
         check(model.harnesses.count > 1 && model.weak == OwnNote.text(2) && model.power.isEmpty && model.cautions.contains(OwnNote.text(2)), "It says that two tasks compare nobody: \(model.weak)")
-        check(model.tasks["own-1"]?.title == "Mend a" && BenchGrid.name("own-1", model.tasks) == "Mend a" && BenchGrid.name("own-9", model.tasks) == "A task that was deleted" && BenchGrid.name("py-paginate", model.tasks) == "py-paginate",
-              "In a result they have the names that the person gave them")
+        check(model.tasks["own-1"]?.title == "Mend a" && BenchGrid.name("own-1", model.tasks) == "Mend a" && BenchGrid.name("own-9", model.tasks) == "A task that was deleted" && BenchGrid.name("py-paginate", model.tasks) == "Fix pagination"
+              && BenchGrid.name("py-gone", model.tasks) == "py-gone",
+              "In a result they have the names that the person gave them, the app's own their titles, and one that no suite has its folder's")
 
         // One more, from a chat's sheet.
         let said = Shared<[OwnTrial.Step]>([])

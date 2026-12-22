@@ -384,6 +384,7 @@ final class BenchWindowModel {
             for task in suite.tasks { if let reason = toolchains.reason(for: task) { found.append("\(task.title) is left out: \(reason).") } }
         }
         if let narrow = plan?.narrow { found.append(narrow) }
+        if let small = plan?.small { found.append(small) }
         if !weak.isEmpty { found.append(weak) }
         return found
     }

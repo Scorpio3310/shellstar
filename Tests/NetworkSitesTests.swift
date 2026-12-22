@@ -52,6 +52,14 @@ extension Tests {
         let field = { AddSite.words(NetSite.typed($0), blocked: ["youtube.com"]) }
         check(field("") == "Such as youtube.com" && field("youtube.com") == "youtube.com is blocked already." && field("example.com") == "Blocks example.com and everything under it, such as www.example.com.",
               "The field says what it makes of the words: \(field("example.com"))")
+        let lets = NetworkHub.lets
+        NetworkHub.lets = true
+        LocalNames.stood = ["shop.test"]
+        defer { NetworkHub.lets = lets; LocalNames.stood = [] }
+        let letting = { AddSite.words(NetSite.typed($0), blocked: ["youtube.com"], letting: true, allowed: ["github.com"]) }
+        check(letting("example.com") == "Allows example.com and www.example.com, and no other name under it." && letting("github.com") == "github.com is allowed already." && letting("nas.local").hasPrefix("nas.local can’t be allowed by its name.")
+              && letting("youtube.com").hasPrefix("Allows youtube.com") && letting("shop.test") == "shop.test is on this Mac, so it is always reached." && field("shop.test") == letting("shop.test"),
+              "and with the internet blocked what it lets through, which is less than a block takes: \(letting("example.com"))")
     }
 
     private static func networkSitesWords() {
@@ -81,8 +89,19 @@ extension Tests {
         check(hub.listed.isEmpty && hub.rules.isEmpty, "A closed one leaves none")
 
         let off = OwnSite(name: "youtube.com"), on = OwnSite(name: "api.github.com", on: true)
-        check(NetworkWords.site(off, blocked: false, from: "coffee-store") == "Blocked, with everything under it · coffee-store" && NetworkWords.site(on, blocked: false, from: "this chat") == "Not blocked now · this chat"
-              && NetworkWords.site(on, above: "github.com", blocked: false) == "Blocked with github.com" && NetworkWords.site(off, blocked: true) == "Blocked, as everything else is", "Each row says what it does now")
+        let npm = Set([true, false].compactMap { NetAllowance(host: "registry.npmjs.org", commands: $0) })
+        func says(_ stand: SiteStand, above: String? = nil, blocked: Bool, from: String? = nil) -> String { NetworkWords.site(stand, above: above, blocked: blocked, from: from, harness: "Claude Code") }
+        let shut = SiteStand(name: off.name, word: .blocked), said = SiteStand(name: on.name, word: .unsaid), passed = SiteStand(name: "registry.npmjs.org", word: .allowed(npm))
+        check(says(shut, blocked: false, from: "coffee-store") == "Blocked · coffee-store" && says(shut, blocked: true, from: "this chat") == "Blocked · this chat" && says(said, blocked: false, from: "this chat") == "Not blocked now · this chat"
+              && says(said, above: "github.com", blocked: false) == "Blocked with github.com" && says(said, blocked: true) == "Blocked, as everything else is"
+              && says(passed, blocked: true, from: "this chat") == "Allowed · this chat" && says(passed, blocked: false) == "Not blocked now", "Each row says what is so now")
+        check(says(SiteStand(name: passed.name, word: .allowed(npm.filter(\.commands))), blocked: true) == "Allowed for commands" && says(SiteStand(name: passed.name, word: .allowed(npm.filter { !$0.commands })), blocked: true) == "Allowed for Claude Code"
+              && says(SiteStand(name: passed.name, word: .allowed(npm), shares: true), blocked: true) == "Allowed, with others at its provider" && says(SiteStand(name: "shop.test", word: .blocked, here: true), blocked: true, from: "this chat") == "On this Mac, always reached",
+              "and for whom, and what else comes with it; a name of this Mac is always reached")
+        let reach = { (stand: SiteStand, blocked: Bool) in stand.reached(blocked: blocked, above: nil) }
+        check([(shut, false, false), (shut, true, false), (said, false, true), (said, true, false), (passed, true, true), (passed, false, true), (SiteStand(name: "shop.test", word: .unsaid, here: true), true, true)].allSatisfy { reach($0.0, $0.1) == $0.2 }
+              && !said.reached(blocked: false, above: "github.com") && !passed.reached(blocked: true, above: "npmjs.org"),
+              "A switch is on for what can be reached: one that was only not blocked is not let through once the internet is blocked")
         let one = ChatSites(off: ["youtube.com"])
         func held(_ list: ChatSites, enclosed: Bool, holds: Bool, wait: Bool = false, blocked: Bool = false, over: Bool = false) -> String? {
             NetworkWords.held(list, enclosed: enclosed, holds: holds, wait: wait ? NetworkWait(switches: NetSwitches()) : nil, blocked: blocked, over: over)
@@ -94,7 +113,7 @@ extension Tests {
         check(NetworkWords.block(on: true, wait: nil, place: nil, allowed: 0, lan: true, harness: "claude") == "Only this Mac, the model on it and your network.", "Block Internet says so where the local network is open")
         let words = [NetworkWords.costs("Claude Code"), NetworkWords.block("youtube.com", harness: "Claude Code").text, NetworkWords.lan(on: true, blocked: true), NetworkWords.doubt.text, NetworkWords.lanHelp,
                      NetworkSheet.costs("claude"), NetworkSheet.costs("codex"), NetworkSheet.costs("hermes")]
-        check(words.allSatisfy { !$0.lowercased().contains("proxy") && !$0.contains("allow") }, "In words for people who don't know what a proxy is, and nothing of allowing")
+        check(words.allSatisfy { !$0.lowercased().contains("proxy") && !$0.contains("allow") }, "In words for people who don't know what a proxy is, and none that blocks speaks of allowing")
         check(words[1].contains("youtube.com is blocked for every program of this chat") && words[1].contains("Only Block Internet stops everything.") && !words[1].contains("Nothing"), "and no more is promised than holds: \(words[1])")
         check(NetworkSheet.costs("codex").hasPrefix("New Codex chats don’t start here while one is blocked. Codex keeps its commands off") && PickerState.sitesRefused("claude") == nil && PickerState.sitesRefused("openclaw")?.contains("Block Internet works") == true,
               "Where it can't hold it says so")

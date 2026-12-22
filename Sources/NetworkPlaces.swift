@@ -1,0 +1,223 @@
+import Foundation
+
+// A chat's connections as the rows of its Network page: one for each site and reason, in the part of the page that says what
+// became of them. What was stopped and what went out are rows of their own, also for one site.
+
+/// The parts of the page, by what became of a connection.
+enum NetPart: Int, CaseIterable, Sendable {
+    /// Block Internet, a blocked site, the local network's switch or macOS kept it from getting anywhere.
+    case stopped
+    /// It left this Mac, or tried to and nobody answered.
+    case out
+    /// It stayed here: a dev server, a database, the model.
+    case here
+
+    init(_ flow: NetFlow) {
+        if flow.service != nil || flow.outcome == .blocked || flow.stopped == .macos { self = .stopped } else { self = flow.online ? .out : .here }
+    }
+    var title: String {
+        switch self {
+        case .stopped: "Stopped"
+        case .out: "Went Out"
+        case .here: "On This Mac"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .stopped: "hand.raised.fill"
+        case .out: "arrow.up.right"
+        case .here: "laptopcomputer"
+        }
+    }
+}
+
+/// All of a chat's connections to one site for one reason that ended in the same way: a row of the page.
+struct NetPlace: Identifiable, Equatable {
+    var part: NetPart
+    /// The site's name, or its address when no name is known; with its port where that says something.
+    var name: String
+    /// Who asked and what for, in a few words.
+    var why: String
+    /// The harness asked, and nothing says what for: a row of one line, after the others.
+    var plain = false
+    /// To the chat's model.
+    var model = false
+    /// macOS lets it through by now: a newer connection to the same place got further.
+    var past = false
+    var count = 0
+    /// Attempts that got no answer.
+    var unanswered = 0
+    var sent: Int64 = 0
+    var received: Int64 = 0
+    /// The newest of them, at most `kept`, the newest first.
+    var latest: [NetFlow] = []
+    var id: String { "\(part.rawValue) \(name) \(why)" }
+    static let kept = 8
+
+    /// A chat's connections, the oldest first, as rows: a new site comes to the top of its part, under what the person has to do
+    /// something about, and what nobody knows the reason of comes last. The rows that are there keep their order.
+    static func list(_ flows: [NetFlow], harness: String) -> [NetPlace] {
+        struct Key: Hashable { var part: NetPart; var name: String; var why: String }
+        var at: [Key: Int] = [:], places: [NetPlace] = []
+        for flow in flows {
+            let part = NetPart(flow), name = name(flow), why = why(flow, part: part, harness: harness)
+            let key = Key(part: part, name: name, why: why), index: Int
+            if let known = at[key] { index = known } else {
+                index = places.count
+                at[key] = index
+                places.append(NetPlace(part: part, name: name, why: why, plain: plain(flow, part: part), model: flow.cause == .model))
+            }
+            places[index].count += 1
+            places[index].sent += flow.sent
+            places[index].received += flow.received
+            switch flow.outcome {
+            case .refused, .failed: if flow.sent + flow.received == 0 { places[index].unanswered += 1 }
+            case .open, .closed, .blocked: break
+            }
+            places[index].latest.append(flow)
+            // Not at each one: a chat has thousands to one site.
+            if places[index].latest.count >= kept * 4 { places[index].latest.removeFirst(places[index].latest.count - kept) }
+        }
+        for index in places.indices { places[index].latest = places[index].latest.suffix(kept).reversed() }
+        for index in places.indices where places[index].held {
+            let name = places[index].name, last = places[index].latest[0].started
+            places[index].past = places.contains { $0.part != .stopped && $0.name == name && ($0.latest.first?.started ?? .distantPast) >= last }
+        }
+        let rows = Array(places.reversed())
+        return rows.filter { $0.rank == 0 } + rows.filter { $0.rank == 1 } + rows.filter { $0.rank == 2 }
+    }
+    /// What the person has to do something about, or should know first; the rest; and what says nothing.
+    private var rank: Int { held || model ? 0 : plain ? 2 : 1 }
+
+    static func name(_ flow: NetFlow) -> String {
+        if let service = flow.service { return service.name }
+        guard !(flow.cause == .model && !flow.online) else { return "The model" }
+        guard let host = flow.host else { return flow.address }
+        return [80, 443].contains(flow.port) || flow.modelElsewhere ? host : ChatNetwork.joined(host, flow.port)
+    }
+    /// The words stand alone, so they say who it was as well: a command by its own words, the harness by its name.
+    static func why(_ flow: NetFlow, part: NetPart, harness: String) -> String {
+        // A service that is shut says so at once: else its row reads as if Docker, say, were broken.
+        if flow.service != nil, let detail = flow.detail { return detail }
+        return switch flow.cause {
+        case .model: "Your prompts and the replies"
+        case .command(let words): words
+        case .tool(let name): name == "WebFetch" ? part == .stopped ? "WebFetch wanted to read a page" : "WebFetch read a page" : "The tool \(name)"
+        case .mcp(let name): name + (flow.detail == NetToolServer.project ? ", a tool from this project’s settings" : ", a tool you added")
+        case .harness(let what?): said(what, harness)
+        // Its own program, or one that it started: which one is all that is known.
+        case .harness(nil), .unknown: flow.chain.count > 1 ? "\(harness)’s program \(flow.process)" : "\(harness) itself"
+        }
+    }
+    private static func said(_ what: String, _ harness: String) -> String {
+        switch what {
+        case "telemetry": "\(harness)’s usage statistics"
+        case "update": "\(harness) looks for updates"
+        case "model list": "\(harness)’s list of models"
+        case "plugins", "plugin marketplace": "\(harness)’s plugins"
+        default: "\(harness): \(what)"
+        }
+    }
+    private static func plain(_ flow: NetFlow, part: NetPart) -> Bool {
+        guard part != .here, flow.service == nil, !flow.near, flow.chain.count < 2 else { return false }
+        return flow.cause == .unknown || flow.cause == .harness(nil)
+    }
+
+    /// macOS kept the newest attempt from the device, and nothing has got there since.
+    var held: Bool { latest.first?.stopped == .macos && !past }
+    /// How often, when that is more than once.
+    var times: String? { count > 1 && !model ? "\(count) times" : nil }
+    /// How much went each way, or that nobody answered. Nil for what was stopped.
+    var amount: String? {
+        if part == .stopped { return nil }
+        return unanswered == count ? "No answer" : NetBytes.both(sent: sent, received: received)
+    }
+    /// Who and why, and what to do about it where macOS is in the way.
+    var reason: String { held ? why + " · " + LocalNetworkAsk.words : why }
+    /// The words under the name.
+    var line: String { [reason, times, amount].compactMap { $0 }.joined(separator: " · ") }
+    /// How it stands, for VoiceOver.
+    var spoken: String {
+        if part == .stopped { return "stopped" + (times.map { " " + $0 } ?? "") }
+        return [times, unanswered == count ? "no answer" : NetBytes.spoken(sent: sent, received: received)].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+extension [NetPlace] {
+    /// "4 sites", "3 sites, 1 device": how many far ends the rows of a part are to. Nil where they are none, as Docker is.
+    var ends: String? {
+        let flows = compactMap(\.latest.first).filter { $0.service == nil }
+        let near = Set(flows.filter(\.near).map(\.name)).count, sites = Set(flows.filter { !$0.near }.map(\.name)).count
+        let words = [sites == 0 ? nil : sites == 1 ? "1 site" : "\(sites) sites", near == 0 ? nil : near == 1 ? "1 device" : "\(near) devices"].compactMap { $0 }
+        return words.isEmpty ? nil : words.joined(separator: ", ")
+    }
+    /// The one line that what stayed on this Mac folds into.
+    var stayed: String {
+        let count = Set(filter { !$0.model }.map(\.name)).count, places = count == 1 ? "1 address" : "\(count) addresses"
+        return (contains(where: \.model) ? count == 0 ? "The model" : "The model and " + places : places) + " on this Mac"
+    }
+}
+
+/// What the person chose for single sites of a chat: let through while the internet is blocked, or blocked while it is open.
+struct NetChoices: Equatable {
+    var passes: Set<NetAllowance> = []
+    var shut: Set<String> = []
+
+    enum Rule: Equatable { case allowed(NetAllowance), blocked(String) }
+    /// The choice that a row is under. A blocked site takes the names under it with it.
+    func of(_ place: NetPlace) -> Rule? {
+        if let pass = place.latest.lazy.compactMap(\.allowance).first(where: passes.contains) { return .allowed(pass) }
+        guard !shut.isEmpty, let host = place.latest.first?.host, let name = NetAllowance.name(host) else { return nil }
+        return shut.filter { name == $0 || name.hasSuffix("." + $0) }.max { $0.count < $1.count }.map(Rule.blocked)
+    }
+    /// The site is let through, but not for whoever asked in this row.
+    func other(_ place: NetPlace) -> NetAllowance? {
+        guard let asked = place.latest.lazy.compactMap(\.allowance).first, !passes.contains(asked) else { return nil }
+        return passes.first { $0.host == asked.host }
+    }
+}
+
+/// Keeps the rows where they are while the pointer is among them, so that no new one pushes another under it: what is there
+/// goes on counting, and what is new waits until the pointer has gone, or until the person asks for it.
+@MainActor @Observable final class NetStill {
+    struct Kept: Equatable {
+        var places: [NetPlace]
+        /// The person's sites, by name.
+        var sites: [String]
+    }
+    private(set) var kept: Kept?
+    @ObservationIgnored private var going: Task<Void, Never>?
+
+    func hold(_ now: Kept) {
+        going?.cancel()
+        going = nil
+        if kept == nil { kept = now }
+    }
+    /// The pointer left. Not at once: the question over a row takes it away for a moment, and gives it back.
+    func release(after pause: Duration = .milliseconds(600)) {
+        guard kept != nil else { return }
+        going?.cancel()
+        going = Task { [weak self] in
+            try? await Task.sleep(for: pause)
+            guard !Task.isCancelled else { return }
+            self?.kept = nil
+        }
+    }
+    /// The person asked for the new ones.
+    func renew(_ now: Kept) { if kept != nil { kept = now } }
+
+    /// The rows as they stood, with what is known of them now, and how many wait. One that has gone, as when its reason became
+    /// known, stands as it was; the connections of an open one don't grow in number.
+    func rows(_ all: [NetPlace], of part: NetPart) -> (rows: [NetPlace], new: Int) {
+        let now = all.filter { $0.part == part }
+        guard let kept else { return (now, 0) }
+        let known = Dictionary(now.map { ($0.id, $0) }) { first, _ in first }, stood = kept.places.filter { $0.part == part }
+        let rows = stood.map { old in
+            guard var row = known[old.id] else { return old }
+            row.latest = old.latest
+            return row
+        }
+        return (rows, now.count - stood.count { known[$0.id] != nil })
+    }
+    func sites(_ all: [SiteStand]) -> [SiteStand] { kept.map { kept in all.filter { kept.sites.contains($0.name) } } ?? all }
+}

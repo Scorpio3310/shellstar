@@ -163,9 +163,9 @@ extension Tests {
                                cause: .command("docker"), outcome: .blocked, detail: why, service: .docker))
         }
         let rows = NetPlace.list(hub.latest(chat).reversed(), harness: "Claude Code")
-        check(rows.count == 1 && rows.first?.who == .here && rows.first?.name == "Docker" && rows.first?.line == why + " · 2 times" && rows.first?.amount == "Stopped"
+        check(rows.count == 1 && rows.first?.part == .stopped && rows.first?.name == "Docker" && rows.first?.line == why + " · 2 times" && rows.first?.amount == nil
               && hub.summary(chat).blocked == 0 && hub.latest(chat).compactMap(hub.canBlock).isEmpty,
-              "The page lists it under This Mac with the reason, and counts no attempt to go online: \(rows.map { [$0.name, $0.line, $0.amount] })")
+              "The page lists it among what was stopped, with the reason, and counts no attempt to go online: \(rows.map { [$0.name, $0.line] })")
         // A chat kept to its folder has them shut too, by the same word, and only on this Mac: another computer's port 22 is git's.
         let fence = try Fence.profile(FencePlan(project: root.path + "/kept", cache: root.path + "/kept-cache", tag: Fence.tag("x"), harness: "claude", shut: [22: .ssh], run: run.uuidString))
         check(fence.contains("(with message \"shellstar-chat-\(run.uuidString).ssh\") (remote tcp \"localhost:22\")") && fence.contains(run.uuidString + ".editor\")") && fence.contains(run.uuidString + ".docker\") (remote unix-socket")

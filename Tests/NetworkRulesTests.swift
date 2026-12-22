@@ -72,11 +72,11 @@ extension Tests {
         let hub = NetworkHub()
         if let flow = held.flow { hub.record(flow) }
         let row = NetPlace.list(hub.latest(chat).reversed(), harness: "Claude Code").first
-        check(row?.amount == "Stopped" && row?.whole == true && row?.line.hasSuffix(LocalNetworkAsk.words) == true && hub.summary(chat).hosts == 0 && hub.summary(chat).blocked == 0,
-              "Its row says what to do, and no device counts as reached: \(row.map { [$0.name, $0.amount, $0.line] } ?? [])")
+        check(row?.part == .stopped && row?.held == true && row?.line.hasSuffix(LocalNetworkAsk.words) == true && hub.summary(chat).hosts == 0 && hub.summary(chat).blocked == 0,
+              "Its row says what to do, and no device counts as reached: \(row.map { [$0.name, $0.line] } ?? [])")
         if let flow = off.flow { hub.record(flow) }
-        let later = NetPlace.list(hub.latest(chat).reversed(), harness: "Claude Code").first
-        check(later?.amount == "No answer" && later?.line.contains("macOS") == false, "and no longer once macOS lets the app through: \(later?.line ?? "no row")")
+        let later = NetPlace.list(hub.latest(chat).reversed(), harness: "Claude Code")
+        check(later.first?.amount == "No answer" && later.allSatisfy { !$0.line.contains("macOS") }, "and no longer once macOS lets the app through: \(later.map(\.line))")
     }
 
     /// A TLS hello as a program sends it, with other fields around the name.

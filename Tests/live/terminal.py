@@ -100,9 +100,17 @@ try:
         else:
             # Typed once the program has drawn what it had to: a Return that comes before is taken for a part of the text.
             settle()
+            before = len(plain())
             press(step.encode())
             # A program takes keys that come all at once for a paste, and a Return right after them for a line of it.
             read(1.5)
+            # One that had drawn its field but did not read yet, as OpenCode now and then, shows none of it: once more.
+            words = [word for word in re.findall(r"[\w.]+", step) if len(word) > 3]
+            if words and not any(word in plain()[before:] for word in words):
+                read(3)
+                if not any(word in plain()[before:] for word in words):
+                    press(step.encode())
+                    read(1.5)
 except Closed:
     pass
 signal.signal(signal.SIGTERM, signal.SIG_IGN)

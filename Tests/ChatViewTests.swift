@@ -513,6 +513,8 @@ extension Tests {
         check(ClaudeStreamTools.refused("Permission to use Bash has been denied.") == ChatToolUpdate(denied: true)
               && ClaudeStreamTools.refused("Error: Permission to use Write has been denied.") == ChatToolUpdate(denied: true)
               && ClaudeStreamTools.refused("The user doesn't want to proceed with this tool use. The tool use was rejected.") == ChatToolUpdate(denied: true)
+              && ClaudeStreamTools.refused("The user doesn't want to proceed with this tool use. The tool use was rejected.", live: true) == ChatToolUpdate(status: .cancelled)
+              && ClaudeStreamTools.refused("Permission to use Bash has been denied.", live: true) == ChatToolUpdate(denied: true)
               && ClaudeStreamTools.refused(ClaudeStreamTools.stopped) == ChatToolUpdate(status: .cancelled)
               && ClaudeStreamTools.refused("[Request interrupted by user for tool use]") == ChatToolUpdate(status: .cancelled)
               && ClaudeStreamTools.refused("npm ERR! missing script: test") == nil,

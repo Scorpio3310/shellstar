@@ -60,7 +60,8 @@ final class ChatChecker {
     /// Ends the run that is at work.
     private var stop: CheckStop?
     /// Turns that have ended and whose files are not known yet, and messages with a failure that are about to go.
-    private var looking = 0, sending = 0
+    private var looking = 0
+    private var sending = 0
     /// Counts the person's messages. What was begun before the last one no longer sends anything.
     @ObservationIgnored private var story = 0
     /// Files changed, and no check has seen them yet: the one after that turn did not run, or was stopped by a message.

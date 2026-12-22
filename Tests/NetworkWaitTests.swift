@@ -265,6 +265,8 @@ extension Tests {
         _ = await until { screen(chat).contains("READY") }
         let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
                                    context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
+        // Keys are the shown chat's.
+        state.show(chat)
         _ = state.terminals.intercept(key, responder: chat.view)
         let silent = chat.mayReply
         hub.change(chat.id, blocked: false, quiet: false)

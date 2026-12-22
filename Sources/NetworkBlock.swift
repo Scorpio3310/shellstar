@@ -69,6 +69,8 @@ enum NetworkBlock {
         ] + allowed + helpers).joined(separator: "\n") + "\n"
     }
 
+    static let ompVariable = "OMP_DAEMON_DIR"
+
     /// What a chat's environment gets for Block Internet and Quiet: the profile for the launcher script, and the
     /// harness's own switches. `sockets` are the app's sockets the chat may talk to.
     static func environment(tool: String, switches: NetSwitches, sockets: [String]) throws -> [String: String] {
@@ -77,7 +79,12 @@ enum NetworkBlock {
             result.merge(NetworkQuiet.values[tool] ?? [:]) { $1 }
             if let words = NetworkQuiet.words[tool], !words.isEmpty { result[NetworkQuiet.wordsVariable] = words.joined(separator: "\n") }
         }
-        if switches.blocked { result[profileVariable] = try profile(sockets: sockets) }
+        if switches.blocked {
+            result[profileVariable] = try profile(sockets: sockets)
+            // Oh My Pi ends at once when the socket of the program its chats share is there and it may not reach it, as it is
+            // while another of its chats is open. With a folder of its own for that program it goes on without one.
+            if tool == "omp" { result[ompVariable] = (NSTemporaryDirectory() as NSString).appendingPathComponent("shellstar-omp") }
+        }
         return result
     }
 

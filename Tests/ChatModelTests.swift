@@ -15,6 +15,10 @@ actor FakeChatEngine: ChatEngine {
     private let levels: [String], atStart: Bool
     /// Takes a message mid-turn (`ChatEngine.steer`), as Codex and Claude Code do.
     private let steers: Bool
+    /// Takes a message as a question's answer (`ChatEngine.answer(_:saying:with:)`), unless it is to refuse.
+    private let takesWords: Bool
+    private var refusing = false
+    func refuse(_ now: Bool = true) { refusing = now }
     private let offered: Mutex<[String]>
     nonisolated var efforts: [String] { offered.withLock { $0 } }
     private let stands: Mutex<ChatEffort.Standing>
@@ -46,7 +50,8 @@ actor FakeChatEngine: ChatEngine {
     /// `restartsFor`: a mode it takes only as it starts, as Claude Code does the one that never asks.
     /// `standing`: what it says of its effort, as Claude Code does. Without it, it says nothing.
     init(harness: String = "claude", efforts: [String] = [], standing: ChatEffort.Standing = .init(), offeredAtStart: Bool = false, modes: [ChatModeOption] = [],
-         models: [ChatModelOption] = [], steers: Bool = false, restartsFor: ChatPermission? = nil, saysLate: Bool = false, waits: Bool = false) {
+         models: [ChatModelOption] = [], steers: Bool = false, takesWords: Bool = false, restartsFor: ChatPermission? = nil, saysLate: Bool = false, waits: Bool = false) {
+        self.takesWords = takesWords
         self.harness = harness
         self.saysLate = saysLate
         self.waits = waits
@@ -109,6 +114,14 @@ actor FakeChatEngine: ChatEngine {
     func answer(_ question: String, with answers: [[String]]) async throws {
         asked.append("answer \(question)")
         continuation.yield(.questionResolved(id: question, .answered(answers)))
+    }
+    func answer(_ question: String, saying message: ChatUserMessage, with ticked: [[String]]) async throws -> Bool {
+        guard !refusing else { throw ChatEngineError.notRunning }
+        guard takesWords else { return false }
+        asked.append("say \(question) [\(ticked.map { $0.joined(separator: ",") }.joined(separator: "|"))] \(message.text)")
+        continuation.yield(.questionResolved(id: question, .said(with: ticked)))
+        continuation.yield(.user(id: "answer:" + question, ChatUserMessage(text: message.text, answer: true)))
+        return true
     }
     func setModel(_ model: String) async throws {
         asked.append("model \(model)")

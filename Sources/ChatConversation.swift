@@ -1035,6 +1035,8 @@ struct ChatAnswers: Equatable, Sendable {
     var other: [String]
     /// Whether "Other…" is chosen in each part.
     private(set) var writing: [Bool]
+    /// The parts the person has chosen or written something in.
+    private var touched: Set<Int> = []
     let question: ChatQuestion
 
     /// A part that takes one answer comes with the choice the model recommends chosen, as its label says.
@@ -1052,6 +1054,7 @@ struct ChatAnswers: Equatable, Sendable {
 
     /// One choice of a part. A part that takes one answer keeps only this one, and leaves "Other…".
     mutating func choose(_ part: Int, _ label: String) {
+        touched.insert(part)
         if question.parts[part].multiple {
             if let index = chosen[part].firstIndex(of: label) { chosen[part].remove(at: index) } else { chosen[part].append(label) }
         } else {
@@ -1062,6 +1065,7 @@ struct ChatAnswers: Equatable, Sendable {
 
     /// "Other…" chosen or not. In a part that takes one answer it takes the place of the choices.
     mutating func write(_ part: Int, _ on: Bool = true) {
+        touched.insert(part)
         writing[part] = on
         if on, !question.parts[part].multiple { chosen[part] = [] }
     }
@@ -1080,6 +1084,28 @@ struct ChatAnswers: Equatable, Sendable {
     }
     /// Every part has an answer.
     var ready: Bool { answers.allSatisfy { !$0.isEmpty } }
+    /// What the person chose or wrote on the card themselves, part by part: a choice that came chosen, as the model
+    /// recommends it, is no answer of theirs until they answer with it.
+    var ticked: [[String]] { answers.enumerated().map { touched.contains($0.offset) ? $0.element : [] } }
+
+    /// Each question that has an answer, with it.
+    static func chosen(_ questions: [String], _ answers: [[String]]) -> [(question: String, answer: String)] {
+        zip(questions, answers).compactMap { question, answer in
+            let words = answer.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            return words.isEmpty ? nil : (question, words.joined(separator: ", "))
+        }
+    }
+    /// The person's own words, after what they had chosen, for a model that is to read both in one: `"Which size?"="Large"`,
+    /// as Claude Code writes answers itself.
+    static func said(_ words: String, with chosen: [(question: String, answer: String)]) -> String { before(chosen) + words }
+    /// The words alone again.
+    static func own(_ said: String, with chosen: [(question: String, answer: String)]) -> String {
+        said.hasPrefix(before(chosen)) ? String(said.dropFirst(before(chosen).count)) : said
+    }
+    private static func before(_ chosen: [(question: String, answer: String)]) -> String {
+        chosen.isEmpty ? "" : chosen.map { "\"\($0.question)\"=\"\($0.answer)\"" }.joined(separator: ", ") + "\n\n"
+    }
+
     /// Skip answers nothing to every part.
     static func skipped(_ question: ChatQuestion) -> [[String]] { question.parts.map { _ in [] } }
 
@@ -1089,6 +1115,9 @@ struct ChatAnswers: Equatable, Sendable {
         case .answered(let answers):
             let words = answers.flatMap { $0 }
             return words.isEmpty ? "Skipped" : "Answered: " + words.joined(separator: ", ")
+        case .said(let ticked):
+            let chosen = ticked.flatMap { $0 }
+            return "Answered in your own words" + (chosen.isEmpty ? "" : " · chose " + chosen.joined(separator: ", "))
         case .cancelled: return "Not answered"
         case nil: return "Waiting"
         }
@@ -1149,12 +1178,15 @@ enum ChatComposerSend: Equatable, Sendable {
     case deny
     /// Plans on, with the words as what to change.
     case revise
+    /// Answers a question with the words, in place of its choices.
+    case answer
 
     /// Nil with nothing to send. `card`: the approval that what is written answers (`ChatSessionController.answering`).
-    /// Files don't answer a card: with some, the message waits in the queue.
-    static func of(_ status: ChatSession.Status, draft: String, attachments: Int = 0, card: ChatApproval? = nil) -> ChatComposerSend? {
+    /// `question`: it answers a question (`ChatSessionController.questioned`).
+    static func of(_ status: ChatSession.Status, draft: String, attachments: Int = 0, card: ChatApproval? = nil, question: Bool = false) -> ChatComposerSend? {
         if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, attachments == 0 { return nil }
-        if let card, attachments == 0 { return card.plan != nil ? .revise : .deny }
+        if let card { return card.plan != nil ? .revise : .deny }
+        if question { return .answer }
         return ChatComposerAction.of(status, draft: draft, attachments: attachments) == .stop ? .queue : .send
     }
 
@@ -1165,8 +1197,11 @@ enum ChatComposerSend: Equatable, Sendable {
         case .queue: "Queue"
         case .deny: "Deny with This"
         case .revise: "Keep Planning"
+        case .answer: "Reply with This"
         }
     }
+    /// It answers a card that waits. The message can be queued on purpose then, to go once the turn has ended.
+    var answers: Bool { [.deny, .revise, .answer].contains(self) }
 
     func help(_ name: String) -> String {
         switch self {
@@ -1174,6 +1209,7 @@ enum ChatComposerSend: Equatable, Sendable {
         case .queue: "Queue (Return): it is sent when \(name) finishes"
         case .deny: "Deny, and tell \(name) this instead (Return)"
         case .revise: "Keep planning, with this changed (Return)"
+        case .answer: "Answer \(name) with this, in place of the choices (Return)"
         }
     }
 }
@@ -1449,11 +1485,17 @@ extension ChatSessionController {
     }
 
     /// Return in the composer: sends the message, and while a turn runs queues it for when the turn has ended, as
-    /// Claude Code and Codex do in their terminals. While a card waits that can be refused, what the composer holds is
-    /// what to do instead: Return refuses the card with it, or plans on with it (see `answering`).
+    /// Claude Code and Codex do in their terminals. While a card waits, what the composer holds answers it (see `reply`).
     func enter() async throws {
-        if let waiting = answering, attachments.isEmpty, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            try await refuse(waiting.id, waiting.approval)
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines), files = attachments
+        if answering != nil || questioned != nil, !text.isEmpty || !files.isEmpty {
+            draft = ""
+            attachments = []
+            if answering == nil { sends += 1 }
+            do { try await reply(ChatQueuedMessage(text: text, attachments: files)) } catch {
+                giveBack(text, files)
+                throw error
+            }
         } else if held != nil || ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .stop {
             // Behind what waits for the engine too: it would overtake it.
             queue()
@@ -1469,12 +1511,52 @@ extension ChatSessionController {
         if waiting.approval.plan != nil { return waiting.approval.options.contains(.deny) ? waiting : nil }
         return ChatApprovalWords.answers(waiting.approval, harness: harness).deny == nil ? nil : waiting
     }
+    /// The question the composer answers while it waits, where no such card comes before it.
+    var questioned: (id: String, question: ChatQuestion)? {
+        guard editing == nil, answering == nil else { return nil }
+        return transcript.pendingQuestion
+    }
+
+    /// Answers the card that waits with a message of the person's: a refusal has it as what to do instead, a plan is planned
+    /// on with it, and a question has it as the answer, in place of its choices and with what was ticked in them. Where the
+    /// harness takes no such answer, the question is taken back and the message goes at once, as the next one. False when
+    /// no card waits for it.
+    @discardableResult
+    func reply(_ message: ChatQueuedMessage) async throws -> Bool {
+        if let waiting = answering {
+            try await refuse(waiting.id, waiting.approval, with: message)
+            return true
+        }
+        guard let asked = questioned, let engine = runningEngine else { return false }
+        let ticked = form(of: asked.id, asked.question).ticked
+        let files = Self.seen(try await brought(message.attachments), by: sight)
+        if try await !engine.answer(asked.id, saying: ChatUserMessage(text: message.text, attachments: files), with: ticked) {
+            var next = message
+            next.text = ChatAnswers.said(message.text, with: ChatAnswers.chosen(asked.question.parts.map(\.text), ticked))
+            jumping = next
+            await takeBack(question: asked.id, with: ticked)
+        } else {
+            wrote(message.text)
+        }
+        forms[asked.id] = nil
+        return true
+    }
+    /// What could not go is in the composer again, before what is written there since.
+    private func giveBack(_ text: String, _ files: [ChatAttachment]) {
+        draft = [text, draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        attachments = files + attachments.filter { file in !files.contains { $0.path == file.path } }
+    }
+    /// What the composer holds, as a note on the card it answers: its words, or its files' names.
+    var note: String {
+        let words = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return words.isEmpty ? attachments.map(\.title).joined(separator: ", ") : words
+    }
 
     /// What Return does with what the composer holds now. Nothing while the folder waits for the person's trust: nothing
     /// goes before the answer.
     var sending: ChatComposerSend? {
         guard folderTrust == nil else { return nil }
-        let does = ChatComposerSend.of(status, draft: draft, attachments: attachments.count, card: answering?.approval)
+        let does = ChatComposerSend.of(status, draft: draft, attachments: attachments.count, card: answering?.approval, question: questioned != nil)
         return does == .send && held != nil ? .queue : does
     }
 
@@ -1485,6 +1567,7 @@ extension ChatSessionController {
         if let waiting = answering {
             return waiting.approval.plan != nil ? "Tell \(name) what to change in the plan…" : "Tell \(name) what to do instead…"
         }
+        if questioned != nil { return "Answer in your own words…" }
         if ChatComposerAction.of(status, draft: "") == .stop { return "Queue a message for \(name)…" }
         guard loaded, said.isEmpty else { return "Reply to \(name)…" }
         return Self.opening(folder, fits)
@@ -1499,19 +1582,45 @@ extension ChatSessionController {
     /// Refuses the card `id` with what the composer holds, as what to do instead, and empties the composer; a plan is
     /// planned on with it. The words go back into the composer if the answer could not be given.
     func refuse(_ id: String, _ approval: ChatApproval) async throws {
-        let words = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = draft.trimmingCharacters(in: .whitespacesAndNewlines), files = attachments
         draft = ""
-        do {
-            if approval.plan != nil {
-                try await decide(id, .deny, feedback: words)
-            } else if let deny = ChatApprovalWords.answers(approval, harness: harness).deny {
-                try await answer(id, choosing: deny.id, option: .deny, saying: words, own: !approval.choices.isEmpty)
-            }
-        } catch {
-            if draft.isEmpty { draft = words }
+        attachments = []
+        do { try await refuse(id, approval, with: ChatQueuedMessage(text: words, attachments: files)) } catch {
+            giveBack(words, files)
             throw error
         }
     }
+    /// A refusal has no place for files: a message with some goes into the turn beside it where the harness takes one there,
+    /// and else as the next, once the turn has ended.
+    private func refuse(_ id: String, _ approval: ChatApproval, with message: ChatQueuedMessage) async throws {
+        var words = message.text, after: ChatQueuedMessage?
+        if !message.attachments.isEmpty {
+            let files = Self.seen(try await brought(message.attachments), by: sight)
+            if let engine = runningEngine, try await engine.steer(ChatUserMessage(text: message.text, attachments: files)) {
+                wrote(message.text)
+                (words, after) = (Self.beside, nil)
+            } else {
+                (words, after) = ("", ChatQueuedMessage(text: message.text, attachments: message.attachments, instead: true))
+            }
+        }
+        if approval.plan != nil {
+            try await decide(id, .deny, feedback: words)
+        } else if let deny = ChatApprovalWords.answers(approval, harness: harness).deny {
+            // Words that only name the message are for a harness that hears them with the refusal, and never a message.
+            if words == Self.beside { try await respond(id, .deny, saying: words) } else {
+                try await answer(id, choosing: deny.id, option: .deny, saying: words, own: !approval.choices.isEmpty)
+            }
+        }
+        if words == Self.beside { feedback[id] = nil }
+        guard let after else { return }
+        if transcript.openTurn == nil {
+            line?.pass()
+            try await send(after.text, attachments: after.attachments)
+        } else {
+            queued.append(after)
+        }
+    }
+    static let beside = "What to do instead is in the message that comes with this."
 
     /// Keeps the message for when the turn that runs has ended. Nothing to send keeps nothing.
     func queue() {

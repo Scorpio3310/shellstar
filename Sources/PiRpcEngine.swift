@@ -135,6 +135,8 @@ actor PiRpcEngine: ChatEngine {
         var tool: String?
         var approval: ChatApproval?
         let number: Int
+        /// The choices of a question's, by their words.
+        var choices: [String] = []
     }
     private var given: Set<String> = []
     /// The turn is an extension command's, whose dialogs it waits for: it ends with the last of them.
@@ -383,6 +385,24 @@ actor PiRpcEngine: ChatEngine {
         dialogs[question] = nil
         emit(.questionResolved(id: question, words.isEmpty ? .cancelled : .answered([words])))
         settleDialogs()
+    }
+
+    /// A dialog that asks for words takes the person's. One with choices takes only those, by their words too: its extension
+    /// reads nothing else.
+    func answer(_ question: String, saying message: ChatUserMessage, with ticked: [[String]]) async throws -> Bool {
+        guard let dialog = dialogs[question], dialog.approval == nil else { throw ChatEngineError.unknown(question) }
+        guard message.attachments.isEmpty else { return false }
+        guard ["input", "editor"].contains(dialog.method) else {
+            guard let choice = dialog.choices.first(where: { $0.caseInsensitiveCompare(message.text.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame }) else { return false }
+            try await answer(question, with: [[choice]])
+            return true
+        }
+        guard write(PiRpc.answer(dialog.request, value: message.text)) else { throw ChatEngineError.notRunning }
+        dialogs[question] = nil
+        emit(.questionResolved(id: question, .said(with: [[]])))
+        emit(.user(id: "answer:" + question, ChatUserMessage(text: message.text, answer: true)))
+        settleDialogs()
+        return true
     }
 
     /// A model of the chat's engine. One that Pi has, as its recipe registered it, is chosen with `set_model`; another
@@ -951,7 +971,7 @@ actor PiRpcEngine: ChatEngine {
             }
             asking += 1
             let id = unique("question:" + pi)
-            dialogs[id] = Dialog(request: pi, method: method, number: asking)
+            dialogs[id] = Dialog(request: pi, method: method, number: asking, choices: choices.map(\.label))
             emit(.question(id: id, ChatQuestion(parts: [ChatQuestion.Part(header: header, text: text.isEmpty ? "Pi asks" : text, choices: choices)])))
             expire(dialog: id, after: request["timeout"]?.double)
         case "notify":

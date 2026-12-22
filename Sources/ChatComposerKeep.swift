@@ -33,7 +33,8 @@ extension ChatSessionController {
     /// Sends a queued message now. While a turn runs it goes into that turn where the harness takes one mid-turn
     /// (`ChatEngine.steer`: Codex's `turn/steer`, Claude Code's own queue); elsewhere the turn is stopped, and the
     /// message goes as the next one, alone. The others wait for the end of the turn. One that waits for the engine no
-    /// longer does.
+    /// longer does. While a card waits for the person the message answers it, as Return in the composer does: put into the
+    /// turn, it would wait behind the card, and nothing would happen.
     func sendNow(_ id: UUID) async throws {
         guard let index = queued.firstIndex(where: { $0.id == id }) else { return }
         let waits = held != nil
@@ -50,6 +51,8 @@ extension ChatSessionController {
         }
         if let engine = runningEngine {
             do {
+                // What the project's check sends back is no answer of the person's.
+                if !message.returned, try await reply(message) { return }
                 if try await engine.steer(ChatUserMessage(text: message.text, attachments: Self.seen(try await brought(message.attachments), by: sight))) {
                     wrote(message.text)
                     return

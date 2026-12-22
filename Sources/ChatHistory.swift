@@ -223,6 +223,7 @@ enum ClaudeHistory {
             case "user": user(record, line)
             case "assistant": assistant(record, line)
             case "system": system(record)
+            case "attachment" where record["attachment"]?["type"]?.string == "queued_command": joined(record)
             // What the program notes beside the conversation is no part of a turn: it writes down that the next message was
             // queued before that message, minutes after the turn ended.
             default: return
@@ -280,6 +281,20 @@ enum ClaudeHistory {
             let kept = pictures.map { folder in images.compactMap { Data(base64Encoded: $0.data).flatMap { ChatAttachments.keep($0, in: folder) } } }
             events.append(.user(id: id, ChatUserMessage.restored(text, pictures: kept ?? [])))
             open = true
+        }
+
+        /// A message the person sent into the turn that ran (`ClaudeStreamEngine.steer`), which Claude Code writes down as an
+        /// attachment of it and not as a message. Other things are queued the same way, such as a background task's end.
+        mutating func joined(_ record: ClaudeStreamJSON) {
+            guard !waiting, open, let sent = record["attachment"], sent["commandMode"]?.string == "prompt", sent["isMeta"]?.bool != true, let prompt = sent["prompt"] else { return }
+            let parts = prompt.array ?? []
+            let text = prompt.string ?? parts.filter { $0["type"]?.string == "text" }.compactMap { $0["text"]?.string }.joined(separator: "\n")
+            let images = parts.compactMap { $0["type"]?.string == "image" ? $0["source"]?["data"]?.string : nil }
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<"), !text.isEmpty || !images.isEmpty else { return }
+            placed()
+            let kept = pictures.map { folder in images.compactMap { Data(base64Encoded: $0).flatMap { ChatAttachments.keep($0, in: folder) } } }
+            events.append(.user(id: sent["source_uuid"]?.string ?? record["uuid"]?.string ?? "joined-\(events.count)", ChatUserMessage.restored(text, pictures: kept ?? [])))
+            replied = false
         }
 
         mutating func assistant(_ record: ClaudeStreamJSON, _ line: Substring) {
@@ -385,7 +400,17 @@ enum ClaudeHistory {
                 }
                 return
             case "AskUserQuestion":
-                events.append(.questionResolved(id: id, result.isError ? .cancelled : .answered(Self.answers(call.input, made))))
+                let answers = Self.answers(call.input, made)
+                guard !result.isError, let reply = made?["response"]?.string, !reply.isEmpty else {
+                    events.append(.questionResolved(id: id, result.isError ? .cancelled : .answered(answers)))
+                    return
+                }
+                // A reply of the person's own, without what the app wrote before it of the choices they had ticked. One with
+                // files is a message, which has its own record.
+                let asked = (call.input["questions"]?.array ?? []).map { $0["question"]?.string ?? "" }
+                let words = ChatAnswers.own(reply, with: ChatAnswers.chosen(asked, answers))
+                events.append(.questionResolved(id: id, .said(with: answers)))
+                if words != ClaudeStreamPermission.beside { events.append(.user(id: "answer:" + id, ChatUserMessage(text: words, answer: true))) }
                 return
             default:
                 break

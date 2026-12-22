@@ -13,8 +13,14 @@ final class ContextCounter {
     /// The engine's tokens that the newest answer was had at, and the chat's hooks' count then. News that says the same
     /// asks nothing again, and the answer is the newest count while both stay as they were (see `newestExact`).
     var answered = false, answeredAt: ChatUsage?, hooksAt: Int?
+    /// The answer is of the run before: it stands until this one has said its own.
+    var kept = false
 
-    init(_ engine: any ChatEngine) { self.engine = engine }
+    init(_ engine: any ChatEngine, after last: ContextCounter? = nil) {
+        self.engine = engine
+        guard let last, last.answered else { return }
+        (answered, answeredAt, hooksAt, kept) = (true, last.answeredAt, last.hooksAt, true)
+    }
 }
 
 /// Claude Code's own count of what fills the context, for its chats in the Chat view. Its engine answers the
@@ -29,7 +35,7 @@ extension PickerState {
         counting.engine = { [weak self] chat, start in
             let made = try make(chat, start)
             if chat.tool == "claude", let self {
-                let counter = ContextCounter(made)
+                let counter = ContextCounter(made, after: self.contextCounters[chat.id])
                 self.contextCounters[chat.id] = counter
                 self.follow(chat, counter)
             }
@@ -91,6 +97,12 @@ extension PickerState {
         return limit
     }
 
+    /// The window of a chat in the Chat view whose count is not known, as `shownContext` says it once it is.
+    func openWindow(_ chat: OpenChat) -> Int? {
+        let window = chatContext[chat.id]?.window ?? harnessWindow(chat)?.size ?? chat.conversation?.usage?.window ?? listedWindow(chat)
+        return [window, engineCap(chat)].compactMap { $0 }.filter { $0 > 0 }.min()
+    }
+
     private func uncapped(_ chat: OpenChat) -> ContextReport? {
         guard let conversation = chat.conversation else { return chatContext[chat.id] }
         if let exact = newestExact(chat) { return exact }
@@ -129,12 +141,14 @@ extension PickerState {
 
     /// Looks at the chat again whenever it starts, ends, or begins or ends a turn, and asks for the count each time it has
     /// become idle. It stops once the chat has left the Chat view, its program has ended, or another run took its place.
+    /// Its last answer stands under a chat whose program has ended, as the bar does.
     private func follow(_ chat: OpenChat, _ counter: ContextCounter) {
         let id = chat.id
-        guard contextCounters[id] === counter, counter.engine != nil, chat.conversation != nil, !chat.over else {
+        guard contextCounters[id] === counter, chat.conversation != nil else {
             if contextCounters[id] === counter { contextCounters[id] = nil }
             return
         }
+        guard counter.engine != nil, !chat.over else { return }
         let idle = withObservationTracking { idleInChat(chat) } onChange: { [weak self, weak chat] in
             Task { @MainActor in
                 guard let self else { return }
@@ -154,7 +168,7 @@ extension PickerState {
     /// turn, even once the chat is idle again. Asked again then.
     private func count(_ chat: OpenChat, _ counter: ContextCounter) {
         let usage = chat.conversation?.usage, hooks = chat.usage?.context, id = chat.id, turns = chat.conversation?.turns.count
-        if counter.answered, counter.answeredAt == usage, counter.hooksAt == hooks, chatContext[id]?.source == .claudeCode { return }
+        if counter.answered, !counter.kept, counter.answeredAt == usage, counter.hooksAt == hooks, chatContext[id]?.source == .claudeCode { return }
         guard !counter.asking else { counter.again = true; return }
         guard let engine = counter.engine else { return }
         counter.asking = true
@@ -169,7 +183,7 @@ extension PickerState {
                 return
             }
             if let answer, let report = ContextReport.claudeCode(answer, at: Date()) {
-                counter.answered = true
+                (counter.answered, counter.kept) = (true, false)
                 (counter.answeredAt, counter.hooksAt) = (usage, hooks)
                 if self.chatContext[id] != report { self.chatContext[id] = report }
                 // Where it compacts, for the estimates of the chats in their terminal with the same window.
@@ -178,7 +192,7 @@ extension PickerState {
                 }
             } else {
                 // No answer, none in time, or nothing used: the engine's total stands alone, rather than an older count.
-                counter.answered = false
+                (counter.answered, counter.kept) = (false, false)
                 let found = self.chatModeTotal(chat)
                 if self.chatContext[id] != found { self.chatContext[id] = found }
             }

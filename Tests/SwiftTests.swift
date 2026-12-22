@@ -360,7 +360,7 @@ struct Tests {
         /// Harness Benchmark's, =instructions those of a project's instructions on its page and in their sheet, =projects
         /// those of the window with its projects, its sheets and Settings, and =welcome only those of a first start and of a
         /// project with no model.
-        /// =projectcheck draws only those of that group.
+        /// =projectcheck draws only those of a project's own check after a turn.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "browser" { try renderBrowser(Store(store.dir.appendingPathComponent("browser-pictures"))); return }
@@ -555,7 +555,9 @@ struct Tests {
                       && controls.compactMap({ $0 as? NSTableView }).first?.numberOfRows == sample.count,
                       "Chat search field and one row per chat · " + name)
             }
-            if name.hasPrefix("ChatView"), let chat = state.terminals.shown, let toolbar = window.toolbar, let reading = ToolbarRoom.read(window),
+            if name.hasPrefix("ChatView-Window") {
+                // The whole window's pictures have a state of their own, and widths where the switch gives way to its icons.
+            } else if name.hasPrefix("ChatView"), let chat = state.terminals.shown, let toolbar = window.toolbar, let reading = ToolbarRoom.read(window),
                let span = reading.span {
                 // Chat | Terminal has the room the toolbar has, as in a window in use: in words, before the chat's tools, and no
                 // capsule in the middle while the engine runs.
@@ -784,6 +786,10 @@ struct Tests {
             }
             if only == "context" {
                 try renderContext(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
+            if only == "chatwindow" {
+                try renderChatWindow(Store(store.dir.appendingPathComponent("window-pictures-" + suffix)), suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
             if only == "slash" {
@@ -6266,7 +6272,7 @@ extension Tests {
         check(await observed { picker.chatFacts[other.id] == ChatFacts(model: medium.lowercased(), effort: "xhigh", tokens: 32768) },
               "The newest reply of the conversation itself is read: not a helper's, and not a note Claude Code wrote on its own")
         check(!other.crowded && other.subtitle == "New chat", "A context with room left says nothing in the row")
-        check(await observed { !picker.recent.isEmpty } && texts(other) == [medium, "xhigh", "32K of 256K", "61 tok/s", "prefill 1234 tok/s", "17 of 48 GB"]
+        check(await observed { !picker.recent.isEmpty } && texts(other) == [medium, "xhigh", "32K of 256K", "61 tok/s", "1234 tok/s", "17 of 48 GB"]
               && picker.status(of: other).map(\.kind) == StatusItem.Kind.allCases.filter { !$0.load } && picker.status(of: other)[0].help == "The model that gave the newest reply"
               && picker.status(of: other)[3].help.contains("last hours"),
               "The line then says who answered, with what effort, how full the context is, how fast oMLX is right now, and the model's memory")
@@ -6300,7 +6306,7 @@ extension Tests {
               "While the model writes, the line shows the speed oMLX measures at this moment, and oMLX is asked again a second later")
         live.set([large: Pace(prompt: 3154.4)])
         await picker.follow()
-        check(texts(other) == [large, "prefill 3154 tok/s", "24 of 48 GB"] && picker.status(of: other)[1].live
+        check(texts(other) == [large, "3154 tok/s", "24 of 48 GB"] && picker.status(of: other)[1].live
               && picker.status(of: other)[1].kind == .prefill, "While it reads a prompt, the line shows how fast it reads")
         live.set([:])
         await picker.follow()
@@ -6395,18 +6401,18 @@ extension Tests {
               && texts(OpenChat.still(folder: loud.path, model: large, phase: .ended(0))).isEmpty,
               "A model that is not loaded shows no memory, and a chat that has ended shows no line")
         let typical = StatusItem.line(launched: large, facts: nil, catalog: result, typical: [large: Speed(generation: 42.4, prompt: 510)])
-        check(typical.map(\.text) == [large, "42 tok/s", "prefill 510 tok/s", "24 of 48 GB"] && typical[1].help.contains("7 days")
+        check(typical.map(\.text) == [large, "42 tok/s", "510 tok/s", "24 of 48 GB"] && typical[1].help.contains("7 days")
               && StatusItem.line(launched: "", facts: nil, catalog: Catalog(state: .offline)).isEmpty
               && Set(StatusItem.Kind.allCases.map { StatusItem(kind: $0, text: "", help: "").symbol }).count == StatusItem.Kind.allCases.count,
               "Without a speed from the last hours the line falls back on the week's, and says which it is")
         let usual = [large: Speed(generation: 166.2, prompt: 3000)]
         func now(_ pace: [String: Pace]) -> [StatusItem] { StatusItem.line(launched: large, facts: nil, catalog: result, live: pace, recent: usual) }
-        check(now([large: Pace(generation: 8.26)]).map(\.text) == [large, "8.3 tok/s", "prefill 3000 tok/s", "24 of 48 GB"]
+        check(now([large: Pace(generation: 8.26)]).map(\.text) == [large, "8.3 tok/s", "3000 tok/s", "24 of 48 GB"]
               && now([large: Pace(generation: 8.26)]).map(\.live) == [false, true, false, false]
-              && now([large: Pace(prompt: 512)]).map(\.text) == [large, "166 tok/s", "prefill 512 tok/s", "24 of 48 GB"]
+              && now([large: Pace(prompt: 512)]).map(\.text) == [large, "166 tok/s", "512 tok/s", "24 of 48 GB"]
               && now([large: Pace(prompt: 512)]).map(\.live) == [false, false, true, false]
               && now([large: Pace(prompt: 512)])[1].help.contains("last hours")
-              && now(["other": Pace(generation: 9, prompt: 9)]).map(\.text) == [large, "166 tok/s", "prefill 3000 tok/s", "24 of 48 GB"]
+              && now(["other": Pace(generation: 9, prompt: 9)]).map(\.text) == [large, "166 tok/s", "3000 tok/s", "24 of 48 GB"]
               && now([:]).allSatisfy { !$0.live },
               "A speed that is not being measured this moment keeps its usual figure, so the line holds its shape, and another model's work is not this chat's")
         let brief = try open(try project("Brief", console))
@@ -6746,7 +6752,7 @@ extension Tests {
               "A hang-up ends the script, and the script ends the tool that hangs")
         let secondsGiven = ((try? String(contentsOf: waits, encoding: .utf8)) ?? "").split(separator: "\n").compactMap { Double($0) }.reduce(0, +)
         check(secondsGiven > 1.4 && secondsGiven < 2 && ContinuousClock().now - hangup > .seconds(1.4) && !fm.fileExists(atPath: openings.path),
-              "The script gives the tool time for both of the app's signals and then kills it, sooner than the app would have. Nothing was opened: \(secondsGiven)")
+              "The script gives the tool its second and a half, for both of the app's signals, and then kills it, sooner than the app would have. Nothing was opened")
         _ = try pretend(.new, in: acted)
         check(await until { screen(acted).contains("╰") }, "The chat starts after that as well")
         acted.view.send(txt: "/hang\r")
@@ -7112,14 +7118,14 @@ extension Tests {
 
         // The words, as oMLX's menu bar has them.
         let shown = StatusItem.load(SystemLoad(cpu: 12, gpu: 87, used: 31, total: 64))
-        check(shown.map(\.text) == ["CPU 12%", "GPU 87%", "MEM 31 of 64 GB"] && shown.map(\.kind) == [.cpu, .gpu, .memory]
+        check(shown.map(\.text) == ["CPU 12%", "GPU 87%", "31 of 64 GB"] && shown.map(\.kind) == [.cpu, .gpu, .memory]
               && shown.map(\.symbol) == ["cpu", "rectangle.split.3x3", "memorychip.fill"] && shown.allSatisfy { !$0.live && $0.pressure == .normal }
               && shown[2].help.contains("of all it has") && StatusItem.load(SystemLoad()).isEmpty
-              && StatusItem.load(SystemLoad(cpu: 5, used: 8, total: 16)).map(\.text) == ["CPU 5%", "MEM 8 of 16 GB"],
+              && StatusItem.load(SystemLoad(cpu: 5, used: 8, total: 16)).map(\.text) == ["CPU 5%", "8 of 16 GB"],
               "The Mac's processors, graphics processor and memory, and a figure the Mac does not give is left out")
         let pressed = StatusItem.load(SystemLoad(cpu: 0, gpu: 100, used: 90, total: 96, pressure: .warning)).last
         let critical = StatusItem.load(SystemLoad(used: 95, total: 96, pressure: .critical)).last
-        check(pressed?.text == "MEM 90 of 96 GB" && pressed?.symbol == "exclamationmark.triangle.fill" && pressed?.pressure == .warning
+        check(pressed?.text == "90 of 96 GB" && pressed?.symbol == "exclamationmark.triangle.fill" && pressed?.pressure == .warning
               && pressed?.help.contains("pressure is high") == true && critical?.symbol == "exclamationmark.octagon.fill"
               && critical?.help.contains("pressure is critical") == true,
               "Memory that macOS runs short of has a mark of its own for each level, and says so")
@@ -7130,9 +7136,9 @@ extension Tests {
         let facts = ChatFacts(model: large, effort: "high", tokens: 18 * 1024)
         let all = StatusItem.arranged(StatusItem.line(launched: large, facts: facts, catalog: result, recent: [large: Speed(generation: 44, prompt: 750)])
                                       + shown, as: StatusItem.Kind.standard)
-        check(all.map(\.text) == [large, "high", "18K of 1M", "44 tok/s", "prefill 750 tok/s", "24 of 48 GB", "CPU 12%", "GPU 87%", "MEM 31 of 64 GB"],
+        check(all.map(\.text) == [large, "high", "18K of 1M", "44 tok/s", "750 tok/s", "24 of 48 GB", "CPU 12%", "GPU 87%", "31 of 64 GB"],
               "Everything at once: the chat's facts, then the Mac's")
-        check(StatusItem.arranged(all, as: [.memory, .model, .cpu]).map(\.text) == ["MEM 31 of 64 GB", large, "CPU 12%"]
+        check(StatusItem.arranged(all, as: [.memory, .model, .cpu]).map(\.text) == ["31 of 64 GB", large, "CPU 12%"]
               && StatusItem.arranged(all, as: []).isEmpty && StatusItem.arranged(Array(all.prefix(2)), as: [.gpu, .effort]).map(\.kind) == [.effort],
               "The bar shows the chosen facts in the chosen order, and leaves out one that has nothing to say")
         func kept(_ count: Int, _ items: [StatusItem] = all) -> [StatusItem.Kind] { StatusItem.fitting(items, count: count).map(\.kind) }
@@ -7205,7 +7211,7 @@ extension Tests {
         picker.show(chat)
         picker.watchLoad()
         check(picker.loadWanted && picker.load.running && picker.load.load == SystemLoad(gpu: 87, used: 31, total: 64)
-              && picker.status(of: chat).map(\.text) == [large, "24 of 48 GB", "GPU 87%", "MEM 31 of 64 GB"],
+              && picker.status(of: chat).map(\.text) == [large, "24 of 48 GB", "GPU 87%", "31 of 64 GB"],
               "With a running chat shown, the Mac's load is read, and its figures end the line")
         func reads(_ wanted: Bool) async -> Bool {
             await until(.seconds(5)) { picker.load.running == wanted && picker.loadWanted == wanted }
@@ -7217,7 +7223,7 @@ extension Tests {
         check(store.statusItems == StatusItem.Kind.standard.filter { !$0.load } && picker.statusItems == store.statusItems,
               "And the choice is saved")
         picker.setStatusItem(.memory, true)
-        check(await reads(true) && picker.statusItems.last == .memory && picker.status(of: chat).map(\.text).last == "MEM 31 of 64 GB",
+        check(await reads(true) && picker.statusItems.last == .memory && picker.status(of: chat).map(\.text).last == "31 of 64 GB",
               "One of them chosen again is read again")
         picker.setStatusBar(false)
         check(await reads(false) && picker.status(of: chat).isEmpty, "A hidden status bar reads nothing")
@@ -7328,8 +7334,8 @@ extension Tests {
         state.load.run(false)
         state.load.take(LoadSample(processors: [[0, 0, 0, 0]], gpu: 87, used: 31 * gigabyte, total: 64 * gigabyte))
         state.load.take(LoadSample(processors: [[12, 0, 88, 0]], gpu: 87, used: 31 * gigabyte, total: 64 * gigabyte))
-        let mac = ["CPU 12%", "GPU 87%", "MEM 31 of 64 GB"]
-        check(state.status(of: running).map(\.text) == [large, "high", "38K of 1M", "129 tok/s", "prefill 1040 tok/s", "24 of 48 GB"] + mac
+        let mac = ["CPU 12%", "GPU 87%", "31 of 64 GB"]
+        check(state.status(of: running).map(\.text) == [large, "high", "38K of 1M", "129 tok/s", "1040 tok/s", "24 of 48 GB"] + mac
               && state.status(of: waiting).map(\.text) == [medium, "61 tok/s", "17 of 48 GB"] + mac && state.status(of: failed).isEmpty,
               "The line under a chat: all of it for the running one, less for one without a session, none for one that ended · " + suffix)
         let window = AnyView(PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())))
@@ -7887,7 +7893,7 @@ extension Tests {
         check(ChatStopBar.advice(.memory, compacting: true, freeing: true) == "Unload other models to free memory, compact the conversation, or go on with a smaller model."
               && ChatStopBar.advice(.memory, compacting: true, freeing: false) == "Compact the conversation, or go on with a model that needs less memory."
               && ChatStopBar.advice(.server, compacting: false, freeing: false) == "Send the prompt again, or go on with another model."
-              && ChatStopBar.advice(.connection, engine: "Ollama", compacting: true, freeing: false) == "Ollama did not answer. Send the prompt again once it runs.",
+              && ChatStopBar.advice(.connection, engine: "Ollama", compacting: true, freeing: false) == "Send the prompt again once it runs.",
               "The line under the reason says what the buttons beside it do")
         let live = still("claude"), over = still("claude", .ended(1), nil), fine = still("claude", .ended(0), nil)
         check(window.resumesElsewhere(live) && window.resumesElsewhere(over) && !window.resumesElsewhere(fine)

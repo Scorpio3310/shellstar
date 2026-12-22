@@ -253,6 +253,8 @@ final class ChatSessionController {
     /// Every turn of the conversation, the ones from before first. Each has an id of its own in the chat.
     var turns: [ChatTurn] { Self.joined(earlier, transcript.turns) }
     var items: [ChatItem] { turns.flatMap(\.items) }
+    /// A new conversation: nothing was said in it, here or in its records.
+    var fresh: Bool { !recorded && earlier.isEmpty && transcript.turns.isEmpty }
     var status: ChatSession.Status {
         switch phase {
         case .resting: .idle

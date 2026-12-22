@@ -105,7 +105,7 @@ extension Tests {
         check(state.next(chat)?.activity == .working, "Answered, it works again")
         chat.apply(.turnEnded(.maxTokens, usage: nil))
         let long = state.next(chat)
-        check(long?.activity == .failed && long?.reason == "The reply reached the most the model may write at once",
+        check(long?.activity == .failed && long?.reason == ChatProblem.cut.title("Codex"),
               "A reply cut at the most the model may write stopped the turn")
         chat.apply(.turnStarted(id: "b"))
         _ = state.next(chat)
@@ -1804,7 +1804,7 @@ extension Tests {
         await engine.say(.compaction(id: "c2", ChatCompaction(automatic: false, before: 147_000, done: true)), .turnEnded(.endTurn, usage: nil))
         check(await until { !conversation.busy && !state.contextPanel(chat).crowded } && !ChatContextStrip.shown(state.contextPanel(chat), putAway: nil)
               && conversation.usage?.context == nil && conversation.usage?.window == 131_072 && !chat.crowded
-              && !state.status(of: chat).contains { $0.kind == .context },
+              && !state.status(of: chat).contains { $0.kind == .context && ($0.fraction != nil || $0.said != "Context 128K") },
               "After it no strip shows, and no count from before it: \(state.status(of: chat).map(\.text))")
         await engine.say(.usage(ChatUsage(context: 16_000, window: 131_072)))
         check(await until { state.status(of: chat).contains { $0.text == "16K of 128K" } } && state.contextPanel(chat).total == 16_000,
@@ -1830,7 +1830,7 @@ extension Tests {
             check(ChatContextStrip.shown(state.contextPanel(full), putAway: nil) && full.crowded,
                   "A restored chat whose records end over full has the strip")
             check(!ChatContextStrip.shown(state.contextPanel(small), putAway: nil) && !small.crowded && small.conversation?.usage?.window == 131_072
-                  && !state.status(of: small).contains { $0.kind == .context },
+                  && !state.status(of: small).contains { $0.kind == .context && $0.fraction != nil },
                   "One whose records end in a compaction has none: \(state.contextPanel(small).percent ?? "-")")
         } else {
             check(false, "Two chats from last time come back in the Chat view")

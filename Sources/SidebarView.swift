@@ -239,7 +239,6 @@ struct SidebarChatRow: View {
     @State private var hovering = false
     /// Where the middle of the mark is, from where the chat's words begin under its project's name.
     @State private var markCentre: CGFloat = 0
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.sidebarRowSize) private var size
 
     var body: some View {
@@ -308,7 +307,7 @@ struct SidebarChatRow: View {
     /// What it waits for or repeats in orange, why it stopped in red, or for a chat in a worktree its branch in grey.
     /// Nothing for the others: a sidebar's rows are one line.
     private func second(_ mood: SidebarMood, branch: String?) -> Text? {
-        if mood.needs || mood == .stuck { return Text(SidebarWords.line(chat)).foregroundStyle(SidebarTone.text(mood, dark: scheme == .dark)) }
+        if mood.needs || mood == .stuck { return Text(SidebarWords.line(chat)).foregroundStyle(SidebarTone.text(mood)) }
         if let branch { return Text("\(Image(systemName: "arrow.triangle.branch")) \(branch)").foregroundStyle(.secondary) }
         return nil
     }
@@ -323,15 +322,8 @@ enum SidebarTone {
     static let blue = Color(red: 0.04, green: 0.49, blue: 1)
     /// What has ended or not started: a mark that says nothing is going on.
     static let grey = Color(red: 0.56, green: 0.56, blue: 0.58)
-    /// Words take a deeper shade of their mark's colour in a light sidebar, and a lighter one in a dark sidebar, to read as text.
-    static func text(_ mood: SidebarMood, dark: Bool) -> Color {
-        switch (mood, dark) {
-        case (.stopped, false): Color(red: 0.79, green: 0.19, blue: 0.17)
-        case (.stopped, true): Color(red: 1, green: 0.45, blue: 0.42)
-        case (_, false): Color(red: 0.72, green: 0.38, blue: 0)
-        case (_, true): Color(red: 1, green: 0.66, blue: 0.25)
-        }
-    }
+    /// Words have the window's own inks, which read as text where their mark's colour does not.
+    static func text(_ mood: SidebarMood) -> Color { mood == .stopped ? ChatInk.critical : ChatInk.warning }
 }
 
 /// The text a step smaller than a row's own, for second lines, harness names and counts, at each of the sidebar sizes
@@ -387,17 +379,15 @@ struct SidebarCapsule: View {
     let tally: PickerState.OutOfView
     let up: Bool
     let action: () -> Void
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.sidebarRowSize) private var size
 
     var body: some View {
-        let dark = scheme == .dark
         Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: up ? "chevron.up" : "chevron.down").foregroundStyle(.secondary)
-                if tally.waiting > 0 { Text("\(tally.waiting) waiting").foregroundStyle(SidebarTone.text(.waiting, dark: dark)) }
+                if tally.waiting > 0 { Text("\(tally.waiting) waiting").foregroundStyle(SidebarTone.text(.waiting)) }
                 if tally.waiting > 0 && tally.stopped > 0 { Text("·").foregroundStyle(.secondary) }
-                if tally.stopped > 0 { Text("\(tally.stopped) stopped").foregroundStyle(SidebarTone.text(.stopped, dark: dark)) }
+                if tally.stopped > 0 { Text("\(tally.stopped) stopped").foregroundStyle(SidebarTone.text(.stopped)) }
             }
             .font(SidebarText.small(size).weight(.semibold))
             .padding(.horizontal, 10).padding(.vertical, 4)

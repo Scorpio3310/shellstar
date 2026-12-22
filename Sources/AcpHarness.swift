@@ -380,7 +380,7 @@ enum AcpHarness {
         return nil
     }
 
-    private static let hermesCommands = "Runs commands without asking, unless it thinks them dangerous."
+    private static let hermesCommands = "Runs commands without asking, unless it thinks them dangerous, and tools of your MCP servers in any case."
 
     /// Whether the agent is told to cancel a turn a second time when the first did not end it soon. OpenCode's agent
     /// cancels by aborting the session in its own server, which now and then fails ("failed to abort ACP backing
@@ -445,7 +445,7 @@ enum AcpHarness {
             ChatModeOption(id: "auto", name: ChatPermissionMode.neverAsk, description: "Goose’s Auto: never asks before it acts", nearest: .bypass),
         ],
         "opencode": [
-            ChatModeOption(id: "build", name: "Build", description: "Asks before it changes files, runs commands or uses added tools", nearest: .ask),
+            ChatModeOption(id: "build", name: "Build", description: "Asks before it changes files, runs commands, fetches pages or uses added tools", nearest: .ask),
             ChatModeOption(id: "plan", name: "Plan", description: "Reads and plans, and changes nothing", nearest: .plan),
         ],
         "hermes": [

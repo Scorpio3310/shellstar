@@ -370,21 +370,22 @@ enum ChatRecords {
     }
 
     private static func opencode(_ database: OpaquePointer, _ only: String?) -> [Row]? {
-        let has = Histories.columns(of: "session", in: database)
-        guard has.isSuperset(of: ["id", "directory", "title", "time_updated"]) else { return nil }
-        var wanted = only == nil ? ["1"] : ["id = ?1"]
-        if only == nil {
-            if has.contains("parent_id") { wanted.append("parent_id IS NULL") }
-            if has.contains("time_archived") { wanted.append("time_archived IS NULL") }
-        }
-        let messages = Histories.columns(of: "message", in: database).contains("session_id")
-        let count = messages ? "(SELECT COUNT(*) FROM message WHERE message.session_id = session.id)" : "0"
-        return Histories.rows(database, "SELECT id, directory, title, time_updated, \(count) FROM session WHERE \(wanted.joined(separator: " AND "))",
-                              only.map { [$0] } ?? []) { row in
-            guard let id = Histories.text(row, 0), OpenCodeStore.names(id), let folder = Histories.text(row, 1),
-                  let moment = Histories.number(row, 3), moment > 0 else { return nil }
-            return Row(session: id, folder: folder, title: Sessions.tidy(Histories.text(row, 2)) ?? "Untitled chat", moment: Double(moment) / 1000,
-                       count: Histories.number(row, 4) ?? 0)
+        OpenCodeStore.gathered(in: database, id: \Row.session) { table, has -> [Row]? in
+            var wanted = only == nil ? ["1"] : ["id = ?1"]
+            if only == nil {
+                if has.contains("parent_id") { wanted.append("parent_id IS NULL") }
+                if has.contains("time_archived") { wanted.append("time_archived IS NULL") }
+            }
+            let message = table == "session" ? "message" : "session_message"
+            let messages = Histories.columns(of: message, in: database).contains("session_id")
+            let count = messages ? "(SELECT COUNT(*) FROM \(message) WHERE \(message).session_id = \(table).id)" : "0"
+            return Histories.rows(database, "SELECT id, directory, title, time_updated, \(count) FROM \(table) WHERE \(wanted.joined(separator: " AND "))",
+                                  only.map { [$0] } ?? []) { row -> Row? in
+                guard let id = Histories.text(row, 0), OpenCodeStore.names(id), let folder = Histories.text(row, 1),
+                      let moment = Histories.number(row, 3), moment > 0 else { return nil }
+                return Row(session: id, folder: folder, title: Sessions.tidy(Histories.text(row, 2)) ?? "Untitled chat", moment: Double(moment) / 1000,
+                           count: Histories.number(row, 4) ?? 0)
+            }
         }
     }
 

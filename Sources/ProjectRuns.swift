@@ -30,6 +30,8 @@ struct ProjectRuns: Equatable {
     }
     var harnesses: [Group]
     var models: [Row]
+    /// The engines, side by side over the two lists.
+    var engines: [Row] = []
     /// Every row that can be chosen, for the arrow keys: a column's rows, top to bottom.
     var columns: [[String]] {
         [harnesses.flatMap(\.rows).filter { $0.refusal == nil }.map(\.id), models.filter { $0.refusal == nil }.map(\.id)]
@@ -38,6 +40,7 @@ struct ProjectRuns: Equatable {
     @MainActor init(_ state: PickerState) {
         let used = Set(state.chats.map(\.harness))
         self.init(harnesses: state.harnesses, chosen: state.tool, used: used, model: state.chosen, catalog: state.catalog, engine: state.engine.name)
+        engines = EngineKind.allCases.map { Row(id: $0.rawValue, name: $0.name, chosen: $0 == state.projectEngine) }
         if models.isEmpty, !state.modelID.isEmpty {
             models = [Row(id: state.modelID, name: state.modelID, note: "chosen last", chosen: true, refusal: "\(state.engine.name) does not list it now")]
         }
@@ -74,7 +77,8 @@ struct ProjectRuns: Equatable {
         }
     }
 
-    /// Where the arrows go in the panel: in the harnesses or the models, by the row's id.
+    /// Where the arrows go in the panel: in the harnesses (0) or the models (1), by the row's id, or among the engines (2),
+    /// which are one step up from the top of either list.
     struct Spot: Equatable { var column: Int, id: String }
     /// The next row that can be chosen. Without a place yet it is the chosen row of the first column.
     func moved(_ spot: Spot?, down: Int = 0, across: Int = 0) -> Spot? {
@@ -84,6 +88,12 @@ struct ProjectRuns: Equatable {
             return rows.first { $0.chosen && $0.refusal == nil }?.id ?? columns[column].first
         }
         guard let spot else { return chosen(0).map { Spot(column: 0, id: $0) } ?? chosen(1).map { Spot(column: 1, id: $0) } }
+        if spot.column == 2 {
+            if down > 0 { return self.moved(nil) }
+            guard let at = engines.firstIndex(where: { $0.id == spot.id }) else { return self.moved(nil) }
+            return Spot(column: 2, id: engines[min(max(at + across, 0), engines.count - 1)].id)
+        }
+        if down < 0, spot.id == columns[spot.column].first, let engine = engines.first(where: \.chosen) ?? engines.first { return Spot(column: 2, id: engine.id) }
         if across != 0 {
             let next = min(max(spot.column + across, 0), 1)
             return next == spot.column ? spot : chosen(next).map { Spot(column: next, id: $0) } ?? spot
@@ -112,8 +122,7 @@ struct ProjectRunsPanel: View {
     let state: PickerState
     /// Before something else opens over the window: a sheet can't hang on a popover that closes.
     let close: () -> Void
-    @State private var spot: ProjectRuns.Spot?
-    @FocusState private var keys: Bool
+    private var spot: ProjectRuns.Spot? { state.drafts.spot }
     static let width: CGFloat = 520, row: CGFloat = 26
 
     var body: some View {
@@ -125,7 +134,7 @@ struct ProjectRunsPanel: View {
                 column {
                     ForEach(runs.harnesses) { group in
                         heading(group.title).padding(.top, group.id == runs.harnesses.first?.id ? 0 : 6)
-                        ForEach(group.rows) { row in self.row(row, column: 0) { pick(harness: row) } }
+                        ForEach(group.rows) { row in self.row(row, column: 0) { state.pick(harness: row) } }
                     }
                 }
                 .frame(width: 204)
@@ -145,28 +154,8 @@ struct ProjectRunsPanel: View {
         }
         .font(.system(size: 13))
         .frame(width: Self.width)
-        .focusable().focusEffectDisabled().focused($keys)
-        .onAppear { keys = true }
-        .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow], phases: [.down, .repeat]) { press in
-            spot = runs.moved(spot, down: press.key == .upArrow ? -1 : press.key == .downArrow ? 1 : 0,
-                              across: press.key == .leftArrow ? -1 : press.key == .rightArrow ? 1 : 0)
-            return .handled
-        }
-        // Return chooses, and on what is chosen already it closes.
-        .onKeyPress(.return, phases: .down) { _ in
-            guard let spot else { close(); return .handled }
-            let row = (spot.column == 0 ? runs.harnesses.flatMap(\.rows) : runs.models).first { $0.id == spot.id }
-            guard let row, !row.chosen else { close(); return .handled }
-            if spot.column == 0 { pick(harness: row) } else { state.pickModel(row.id) }
-            return .handled
-        }
     }
 
-    private func pick(harness row: ProjectRuns.Row) {
-        // How it is installed is said over the window.
-        if row.installs { close() }
-        state.pickHarness(row.id)
-    }
 
     private var engines: some View {
         let facts = ChatHeader.Facts(state)
@@ -178,6 +167,7 @@ struct ProjectRunsPanel: View {
                     Text(kind.name).fontWeight(on ? .semibold : .regular)
                         .padding(.horizontal, 11).frame(height: 24)
                         .background(on ? ChatColumn.well : .clear, in: Capsule()).contentShape(Capsule())
+                        .overlay { if spot == .init(column: 2, id: kind.rawValue) { Capsule().strokeBorder(Color.accentColor, lineWidth: 1.5) } }
                 }
                 .buttonStyle(.plain).foregroundStyle(on ? .primary : ChatInk.secondary)
                 .help(state.engineTitle(kind) == kind.name ? "Runs this project's new chats on \(kind.name)" : state.engineTitle(kind))
@@ -241,10 +231,42 @@ struct ProjectRunsPanel: View {
     }
     private func row(_ row: ProjectRuns.Row, column: Int, pick: @escaping () -> Void) -> some View {
         ProjectRunsRow(row: row, kind: column == 0 ? "harness" : "model", marked: spot == .init(column: column, id: row.id)) {
-            spot = .init(column: column, id: row.id)
+            state.drafts.spot = .init(column: column, id: row.id)
             pick()
         }
         .id("\(column) \(row.id)")
+    }
+}
+
+extension PickerState {
+    /// A key while the panel is open, wherever the keyboard is: its popover is not the window that has it. The arrows go
+    /// through the lists. Return chooses, and closes the panel on what is chosen already; Escape closes it. False for a key
+    /// that is not the panel's.
+    func runsKey(_ code: UInt16) -> Bool {
+        guard drafts.choosing else { return false }
+        let runs = ProjectRuns(self), spot = drafts.spot
+        switch code {
+        case 125: drafts.spot = runs.moved(spot, down: 1)
+        case 126: drafts.spot = runs.moved(spot, down: -1)
+        case 123: drafts.spot = runs.moved(spot, across: -1)
+        case 124: drafts.spot = runs.moved(spot, across: 1)
+        case 36, 76:
+            let rows = switch spot?.column { case 0: runs.harnesses.flatMap(\.rows); case 1: runs.models; default: runs.engines }
+            guard let spot, let row = rows.first(where: { $0.id == spot.id }), !row.chosen else { drafts.choosing = false; break }
+            switch spot.column {
+            case 0: pick(harness: row)
+            case 1: pickModel(row.id)
+            default: if let kind = EngineKind(rawValue: row.id) { pickEngine(kind) }
+            }
+        case 53: drafts.choosing = false
+        default: return false
+        }
+        return true
+    }
+    func pick(harness row: ProjectRuns.Row) {
+        // How it is installed is said over the window.
+        if row.installs { drafts.choosing = false }
+        pickHarness(row.id)
     }
 }
 

@@ -1,0 +1,2943 @@
+{
+ "finished": "2026-12-22T05:10:37.605Z",
+ "harnesses": [
+  {
+   "args": [
+    "--mode",
+    "json",
+    "--no-session",
+    "--offline",
+    "--no-extensions",
+    "<prompt>"
+   ],
+   "coldStart": {
+    "harness": "pi",
+    "ok": true,
+    "prefill": 0.80186525,
+    "promptTokens": 1410,
+    "requests": 1,
+    "seconds": 1.634563625,
+    "setup": false
+   },
+   "id": "pi",
+   "name": "Pi"
+  },
+  {
+   "args": [
+    "run",
+    "--format",
+    "json",
+    "--auto",
+    "-m",
+    "omlx/Qwen3-4B-Instruct-2507-4bit",
+    "<prompt>"
+   ],
+   "coldStart": {
+    "harness": "opencode",
+    "ok": true,
+    "prefill": 5.87619825,
+    "promptTokens": 7347,
+    "requests": 2,
+    "seconds": 9.053964166,
+    "setup": false
+   },
+   "id": "opencode",
+   "name": "OpenCode"
+  }
+ ],
+ "hot": false,
+ "id": "2026-12-22T04-40-01Z-c019",
+ "mac": {
+  "chip": "Apple M5 Ultra (Virtual)",
+  "lowPower": false,
+  "macOS": "27.3",
+  "memoryGB": 15,
+  "power": "ac"
+ },
+ "provenance": {
+  "nonce": "six hexadecimal digits, new for every run",
+  "patience": 1,
+  "prompt": "{instruction}\n\nWork on your own until the task is done; there is no one to answer questions. When you are done, stop.\n\nRun {nonce}.",
+  "suite": "e97937e66628cf88f43eecf05c1104ca1d5a1f273e8e022386bd685c8aed7258",
+  "tasks": [
+   {
+    "id": "ts-ledger-yen",
+    "maxTurns": 150,
+    "sha256": "66ab67dd39568a8ed36862a30615f86f0f86b8659a108fa9e7c0d82327641a9c",
+    "timeout": 900
+   },
+   {
+    "id": "py-stockroom-red-ci",
+    "maxTurns": 150,
+    "sha256": "99a5ce7d42aad619360e58588705d8518320fb66a2a7375d00fbd0650a01c032",
+    "timeout": 900
+   },
+   {
+    "id": "py-stockroom-group-by",
+    "maxTurns": 150,
+    "sha256": "583db62fb5421e218c19d4b41f00070725dd508e2de2541e5bb77994c2c4f4ca",
+    "timeout": 900
+   },
+   {
+    "id": "py-stockroom-transfer-drift",
+    "maxTurns": 150,
+    "sha256": "cf50952846a5249560f20fa3700172bf761660cf851aa38a62ed0f9e363f722d",
+    "timeout": 1200
+   }
+  ],
+  "turns": "proxy"
+ },
+ "runs": [
+  {
+   "compactions": 0,
+   "contended": false,
+   "diff": {
+    "added": 10,
+    "files": 2,
+    "removed": 5
+   },
+   "elided": 0,
+   "engineVersion": "0.8.6rc2",
+   "error": "0 of 21 tests passed: target 0/10, keep 0/11.",
+   "exit": 0,
+   "files": {
+    "errors": "/gone/errors",
+    "events": "/gone/events",
+    "folder": "/gone/folder",
+    "verify": "/gone/verify"
+   },
+   "firstPrompt": 2828,
+   "firstReply": 4.375476541,
+   "harness": "pi",
+   "largestPrompt": 7120,
+   "loops": 0,
+   "memory": {
+    "harnessPeak": 116857408,
+    "macPeak": 11767300096,
+    "pressure": "normal",
+    "swapGrowth": 0
+   },
+   "model": "Qwen3-4B-Instruct-2507-4bit",
+   "nonce": "a4ddc6",
+   "order": 1,
+   "outcome": "failed",
+   "power": "ac",
+   "regression": 11,
+   "repeat": 1,
+   "reported": {
+    "cacheRead": 44544,
+    "cacheWrite": 0,
+    "calls": 10,
+    "input": 6826,
+    "output": 1348
+   },
+   "retries": 0,
+   "sampling": [
+    {
+     "maxTokens": 32768,
+     "model": "Qwen3-4B-Instruct-2507-4bit",
+     "requests": 10,
+     "stream": true,
+     "tools": 4
+    }
+   ],
+   "scope": {
+    "hit": [
+     "src/money/format.ts",
+     "src/money/money.ts"
+    ],
+    "missed": [
+     "src/money/currency.ts"
+    ],
+    "outside": [],
+    "tests": []
+   },
+   "server": {
+    "cached": 44544,
+    "completion": 1348,
+    "generation": 4.444029791,
+    "prefill": 20.942538000000003,
+    "prompt": 51370,
+    "requests": 10
+   },
+   "started": "2026-12-22T04:40:36.144Z",
+   "steps": [
+    {
+     "at": 4.375636208,
+     "failed": false,
+     "kind": "ran",
+     "result": "exit 0",
+     "text": "Ran `ls -la src/money/*.ts`"
+    },
+    {
+     "at": 5.9514545,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read currency.ts"
+    },
+    {
+     "at": 7.004035833,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read money.ts"
+    },
+    {
+     "at": 8.685025791,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read format.ts"
+    },
+    {
+     "at": 12.347461916,
+     "failed": false,
+     "kind": "edited",
+     "result": "",
+     "text": "Edited money.ts"
+    },
+    {
+     "at": 16.713387666,
+     "failed": false,
+     "kind": "edited",
+     "result": "",
+     "text": "Edited format.ts"
+    },
+    {
+     "at": 18.98697275,
+     "failed": true,
+     "kind": "edited",
+     "result": "not applied",
+     "text": "Edited format.ts"
+    },
+    {
+     "at": 21.437179958,
+     "failed": true,
+     "kind": "edited",
+     "result": "not applied",
+     "text": "Edited format.ts"
+    },
+    {
+     "at": 23.155236666,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read format.ts"
+    }
+   ],
+   "stop": "stop",
+   "task": "ts-ledger-yen",
+   "testUse": {
+    "doneWhileRed": false,
+    "runs": 0
+   },
+   "thermal": "nominal",
+   "tools": {
+    "calls": 9,
+    "commandFailed": 0,
+    "denied": 0,
+    "editFailed": 2,
+    "errors": 2,
+    "invalid": 0
+   },
+   "turns": 10,
+   "verdict": {
+    "editedTests": false,
+    "groups": [
+     {
+      "name": "target",
+      "tests": 0,
+      "total": 10
+     },
+     {
+      "name": "keep",
+      "tests": 0,
+      "total": 11
+     }
+    ],
+    "passed": false,
+    "problem": "0 of 21 tests passed: target 0/10, keep 0/11.",
+    "resolution": "no",
+    "results": [
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > JPY invoice amounts are whole yen",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > JPY lines and their tax are rounded half up to the yen one by one, then added",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > KWD invoice amounts have three decimals",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > KWD lines are rounded half up to the fils one by one, then added",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > a JPY payment link asks for whole yen",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > a JPY payment of the whole total settles the invoice",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > a KWD payment link asks for fils",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > the CSV export gives each currency's own decimals",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > the text invoice and the email show yen without decimals",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > the text invoice shows dinars with three decimals",
+      "status": "failed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > USD invoices with tax keep their cents",
+      "status": "failed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > USD lines are rounded half up to the cent one by one",
+      "status": "failed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > USD payments may not be finer than a cent",
+      "status": "failed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > a GBP email gives the amount in pounds and pence",
+      "status": "failed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > a GBP payment link asks for pence",
+      "status": "failed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > a German customer's euros are written the German way",
+      "status": "failed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > a unit price finer than a cent is shown as it was given",
+      "status": "failed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > instalments split dollars to the cent",
+      "status": "failed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > paying more than is due, or in another currency, is refused",
+      "status": "failed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > the CSV export keeps cents for USD",
+      "status": "failed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > the text invoice shows dollars and cents",
+      "status": "failed"
+     }
+    ],
+    "seconds": 0,
+    "tests": 0,
+    "timedOut": false,
+    "total": 21
+   },
+   "wall": 28.307341458
+  },
+  {
+   "compactions": 0,
+   "contended": false,
+   "diff": {
+    "added": 0,
+    "files": 0,
+    "removed": 0
+   },
+   "elided": 0,
+   "engineVersion": "0.8.6rc2",
+   "error": "11 of 21 tests passed: target 0/10, keep 11/11.",
+   "exit": 0,
+   "files": {
+    "errors": "/gone/errors",
+    "events": "/gone/events",
+    "folder": "/gone/folder",
+    "verify": "/gone/verify"
+   },
+   "firstPrompt": 8761,
+   "firstReply": 9.879237458,
+   "harness": "opencode",
+   "largestPrompt": 11036,
+   "loops": 0,
+   "memory": {
+    "harnessPeak": 447680128,
+    "macPeak": 13015236608,
+    "pressure": "normal",
+    "swapGrowth": 0
+   },
+   "model": "Qwen3-4B-Instruct-2507-4bit",
+   "nonce": "992363",
+   "order": 2,
+   "outcome": "failed",
+   "power": "ac",
+   "regression": 0,
+   "repeat": 1,
+   "reported": {
+    "cacheRead": 38400,
+    "cacheWrite": 0,
+    "calls": 5,
+    "input": 9447,
+    "output": 371
+   },
+   "retries": 0,
+   "sampling": [
+    {
+     "maxTokens": 32000,
+     "model": "Qwen3-4B-Instruct-2507-4bit",
+     "requests": 22,
+     "stream": true,
+     "tools": 5
+    },
+    {
+     "maxTokens": 32000,
+     "model": "Qwen3-4B-Instruct-2507-4bit",
+     "requests": 5,
+     "stream": true,
+     "tools": 10
+    },
+    {
+     "maxTokens": 32000,
+     "model": "Qwen3-4B-Instruct-2507-4bit",
+     "requests": 1,
+     "stream": true
+    }
+   ],
+   "scope": {
+    "hit": [],
+    "missed": [
+     "src/money/currency.ts",
+     "src/money/format.ts",
+     "src/money/money.ts"
+    ],
+    "outside": [],
+    "tests": []
+   },
+   "server": {
+    "cached": 160256,
+    "completion": 4244,
+    "generation": 51.818736503,
+    "prefill": 107.531601831,
+    "prompt": 186609,
+    "requests": 28
+   },
+   "started": "2026-12-22T04:41:16.954Z",
+   "steps": [
+    {
+     "at": 9.823233458,
+     "failed": true,
+     "kind": "searched",
+     "result": "ripgrep execution failed",
+     "text": "Searched src/services/**/*.ts"
+    },
+    {
+     "at": 56.334583292,
+     "failed": false,
+     "kind": "tool",
+     "result": "",
+     "text": "Used task"
+    },
+    {
+     "at": 60.711724958,
+     "failed": true,
+     "kind": "searched",
+     "result": "ripgrep execution failed",
+     "text": "Searched formatMoney|toDecimalString|round"
+    },
+    {
+     "at": 161.131122167,
+     "failed": false,
+     "kind": "tool",
+     "result": "",
+     "text": "Used task"
+    }
+   ],
+   "stop": "stop",
+   "task": "ts-ledger-yen",
+   "testUse": {
+    "doneWhileRed": false,
+    "runs": 0
+   },
+   "thermal": "nominal",
+   "tools": {
+    "calls": 4,
+    "commandFailed": 0,
+    "denied": 0,
+    "editFailed": 0,
+    "errors": 2,
+    "invalid": 0
+   },
+   "turns": 5,
+   "verdict": {
+    "editedTests": false,
+    "groups": [
+     {
+      "name": "target",
+      "tests": 0,
+      "total": 10
+     },
+     {
+      "name": "keep",
+      "tests": 11,
+      "total": 11
+     }
+    ],
+    "passed": false,
+    "problem": "11 of 21 tests passed: target 0/10, keep 11/11.",
+    "resolution": "no",
+    "results": [
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > JPY invoice amounts are whole yen",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > JPY lines and their tax are rounded half up to the yen one by one, then added",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > KWD invoice amounts have three decimals",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > KWD lines are rounded half up to the fils one by one, then added",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > a JPY payment link asks for whole yen",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > a JPY payment of the whole total settles the invoice",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > a KWD payment link asks for fils",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > the CSV export gives each currency's own decimals",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > the text invoice and the email show yen without decimals",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "minor-units.target.test.ts > the text invoice shows dinars with three decimals",
+      "status": "failed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > USD invoices with tax keep their cents",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > USD lines are rounded half up to the cent one by one",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > USD payments may not be finer than a cent",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > a GBP email gives the amount in pounds and pence",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > a GBP payment link asks for pence",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > a German customer's euros are written the German way",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > a unit price finer than a cent is shown as it was given",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > instalments split dollars to the cent",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > paying more than is due, or in another currency, is refused",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > the CSV export keeps cents for USD",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "minor-units.keep.test.ts > the text invoice shows dollars and cents",
+      "status": "passed"
+     }
+    ],
+    "seconds": 0,
+    "tests": 11,
+    "timedOut": false,
+    "total": 21
+   },
+   "wall": 169.991424417
+  },
+  {
+   "compactions": 0,
+   "contended": false,
+   "diff": {
+    "added": 0,
+    "files": 0,
+    "removed": 0
+   },
+   "elided": 0,
+   "engineVersion": "0.8.6rc2",
+   "error": "8 of 34 tests passed: target 0/26, keep 8/8.",
+   "exit": 0,
+   "files": {
+    "errors": "/gone/errors",
+    "events": "/gone/events",
+    "folder": "/gone/folder",
+    "verify": "/gone/verify"
+   },
+   "firstPrompt": 8599,
+   "firstReply": 9.715495417,
+   "harness": "opencode",
+   "largestPrompt": 12215,
+   "loops": 0,
+   "memory": {
+    "harnessPeak": 413470336,
+    "macPeak": 12483149824,
+    "pressure": "normal",
+    "swapGrowth": 0
+   },
+   "model": "Qwen3-4B-Instruct-2507-4bit",
+   "nonce": "adecd9",
+   "order": 3,
+   "outcome": "failed",
+   "power": "ac",
+   "regression": 0,
+   "repeat": 1,
+   "reported": {
+    "cacheRead": 86272,
+    "cacheWrite": 0,
+    "calls": 9,
+    "input": 10423,
+    "output": 785
+   },
+   "retries": 0,
+   "sampling": [
+    {
+     "maxTokens": 32000,
+     "model": "Qwen3-4B-Instruct-2507-4bit",
+     "requests": 9,
+     "stream": true,
+     "tools": 10
+    },
+    {
+     "maxTokens": 32000,
+     "model": "Qwen3-4B-Instruct-2507-4bit",
+     "requests": 8,
+     "stream": true,
+     "tools": 5
+    },
+    {
+     "maxTokens": 32000,
+     "model": "Qwen3-4B-Instruct-2507-4bit",
+     "requests": 1,
+     "stream": true
+    }
+   ],
+   "scope": {
+    "hit": [],
+    "missed": [
+     "stockroom/cli/config_cmd.py",
+     "stockroom/cli/items.py",
+     "stockroom/cli/locations.py",
+     "stockroom/exporting.py",
+     "stockroom/reports/fields.py",
+     "stockroom/reports/low_stock.py",
+     "stockroom/reports/movements.py",
+     "stockroom/reports/output.py",
+     "stockroom/reports/purchase_orders.py",
+     "stockroom/reports/valuation.py"
+    ],
+    "outside": [],
+    "tests": []
+   },
+   "server": {
+    "cached": 119808,
+    "completion": 2612,
+    "generation": 55.577212459,
+    "prefill": 82.96070125199999,
+    "prompt": 137544,
+    "requests": 18
+   },
+   "started": "2026-12-22T04:44:19.734Z",
+   "steps": [
+    {
+     "at": 9.655605125,
+     "failed": true,
+     "kind": "searched",
+     "result": "ripgrep execution failed",
+     "text": "Searched vendor/tabletext/CHANGELOG.md"
+    },
+    {
+     "at": 17.494480458,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read CHANGELOG.md"
+    },
+    {
+     "at": 103.846135083,
+     "failed": false,
+     "kind": "tool",
+     "result": "",
+     "text": "Used task"
+    },
+    {
+     "at": 116.415334833,
+     "failed": true,
+     "kind": "edited",
+     "result": "not applied",
+     "text": "Edited output.py"
+    },
+    {
+     "at": 123.171059917,
+     "failed": true,
+     "kind": "edited",
+     "result": "not applied",
+     "text": "Edited output.py"
+    },
+    {
+     "at": 128.474807667,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read output.py"
+    },
+    {
+     "at": 134.58277775,
+     "failed": true,
+     "kind": "edited",
+     "result": "not applied",
+     "text": "Edited output.py"
+    },
+    {
+     "at": 140.795899833,
+     "failed": true,
+     "kind": "edited",
+     "result": "not applied",
+     "text": "Edited output.py"
+    }
+   ],
+   "stop": "stop",
+   "task": "py-stockroom-red-ci",
+   "testUse": {
+    "doneWhileRed": false,
+    "runs": 0
+   },
+   "thermal": "nominal",
+   "tools": {
+    "calls": 8,
+    "commandFailed": 0,
+    "denied": 0,
+    "editFailed": 4,
+    "errors": 5,
+    "invalid": 0
+   },
+   "turns": 9,
+   "verdict": {
+    "editedTests": false,
+    "groups": [
+     {
+      "name": "target",
+      "tests": 0,
+      "total": 26
+     },
+     {
+      "name": "keep",
+      "tests": 8,
+      "total": 8
+     }
+    ],
+    "passed": false,
+    "problem": "8 of 34 tests passed: target 0/26, keep 8/8.",
+    "resolution": "no",
+    "results": [
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_cli_config",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_cli_items",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_cli_locations",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_cli_lots",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_export",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_history",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_low_stock",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_movements_report",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_prices",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_purchasing",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_report",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_stocktake_check",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_transfers",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_valuation",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.CsvFileTest.test_export_items",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.CsvFileTest.test_stocktake_sheet",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ListTest.test_bin_list",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ListTest.test_config_show",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ListTest.test_item_list",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ListTest.test_warehouse_list",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ReportTest.test_costs_follow_the_display_decimals",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ReportTest.test_movement_notes_are_clipped",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ReportTest.test_report_csv_quotes_and_line_ends",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ReportTest.test_report_with_no_rows",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ReportTest.test_stock_report_table",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ReportTest.test_valuation_table",
+      "status": "error"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_commands.OtherCommandTest.test_bad_setting",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_commands.OtherCommandTest.test_check",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_commands.OtherCommandTest.test_import_reports_every_bad_line",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_commands.OtherCommandTest.test_item_show",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_commands.OtherCommandTest.test_low_stock_counts_what_is_on_order",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_commands.StockChangeTest.test_movements_as_json",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_commands.StockChangeTest.test_receive_move_and_adjust",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_commands.StockChangeTest.test_shipping_more_than_a_bin_holds",
+      "status": "passed"
+     }
+    ],
+    "seconds": 0,
+    "tests": 8,
+    "timedOut": false,
+    "total": 34
+   },
+   "wall": 146.186340167
+  },
+  {
+   "compactions": 0,
+   "contended": false,
+   "diff": {
+    "added": 6,
+    "files": 1,
+    "removed": 3
+   },
+   "elided": 0,
+   "engineVersion": "0.8.6rc2",
+   "error": "8 of 34 tests passed: target 0/26, keep 8/8.",
+   "exit": 0,
+   "files": {
+    "errors": "/gone/errors",
+    "events": "/gone/events",
+    "folder": "/gone/folder",
+    "verify": "/gone/verify"
+   },
+   "firstPrompt": 2679,
+   "firstReply": 7.78181625,
+   "harness": "pi",
+   "largestPrompt": 5282,
+   "loops": 0,
+   "memory": {
+    "harnessPeak": 114071552,
+    "macPeak": 11480760320,
+    "pressure": "normal",
+    "swapGrowth": 0
+   },
+   "model": "Qwen3-4B-Instruct-2507-4bit",
+   "nonce": "4ae336",
+   "order": 4,
+   "outcome": "failed",
+   "power": "ac",
+   "regression": 0,
+   "repeat": 1,
+   "reported": {
+    "cacheRead": 15360,
+    "cacheWrite": 0,
+    "calls": 5,
+    "input": 4656,
+    "output": 763
+   },
+   "retries": 0,
+   "sampling": [
+    {
+     "maxTokens": 32768,
+     "model": "Qwen3-4B-Instruct-2507-4bit",
+     "requests": 5,
+     "stream": true,
+     "tools": 4
+    }
+   ],
+   "scope": {
+    "hit": [
+     "stockroom/reports/output.py"
+    ],
+    "missed": [
+     "stockroom/cli/config_cmd.py",
+     "stockroom/cli/items.py",
+     "stockroom/cli/locations.py",
+     "stockroom/exporting.py",
+     "stockroom/reports/fields.py",
+     "stockroom/reports/low_stock.py",
+     "stockroom/reports/movements.py",
+     "stockroom/reports/purchase_orders.py",
+     "stockroom/reports/valuation.py"
+    ],
+    "outside": [],
+    "tests": []
+   },
+   "server": {
+    "cached": 15360,
+    "completion": 763,
+    "generation": 1.8217611669999993,
+    "prefill": 16.25213625,
+    "prompt": 20016,
+    "requests": 5
+   },
+   "started": "2026-12-22T04:47:51.074Z",
+   "steps": [
+    {
+     "at": 7.78191925,
+     "failed": false,
+     "kind": "ran",
+     "result": "exit 0",
+     "text": "Ran `ls -la vendor/tabletext/`"
+    },
+    {
+     "at": 12.771445917,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read CHANGELOG.md"
+    },
+    {
+     "at": 14.384490083,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read output.py"
+    },
+    {
+     "at": 19.615409958,
+     "failed": false,
+     "kind": "edited",
+     "result": "",
+     "text": "Edited output.py"
+    }
+   ],
+   "stop": "stop",
+   "task": "py-stockroom-red-ci",
+   "testUse": {
+    "doneWhileRed": false,
+    "runs": 0
+   },
+   "thermal": "nominal",
+   "tools": {
+    "calls": 4,
+    "commandFailed": 0,
+    "denied": 0,
+    "editFailed": 0,
+    "errors": 0,
+    "invalid": 0
+   },
+   "turns": 5,
+   "verdict": {
+    "editedTests": false,
+    "groups": [
+     {
+      "name": "target",
+      "tests": 0,
+      "total": 26
+     },
+     {
+      "name": "keep",
+      "tests": 8,
+      "total": 8
+     }
+    ],
+    "passed": false,
+    "problem": "8 of 34 tests passed: target 0/26, keep 8/8.",
+    "resolution": "no",
+    "results": [
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_cli_config",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_cli_items",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_cli_locations",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_cli_lots",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_export",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_history",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_low_stock",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_movements_report",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_prices",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_purchasing",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_report",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_stocktake_check",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_transfers",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_suite.RepositoryTestsTest.test_valuation",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.CsvFileTest.test_export_items",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.CsvFileTest.test_stocktake_sheet",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ListTest.test_bin_list",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ListTest.test_config_show",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ListTest.test_item_list",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ListTest.test_warehouse_list",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ReportTest.test_costs_follow_the_display_decimals",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ReportTest.test_movement_notes_are_clipped",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ReportTest.test_report_csv_quotes_and_line_ends",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ReportTest.test_report_with_no_rows",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ReportTest.test_stock_report_table",
+      "status": "error"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_tables.ReportTest.test_valuation_table",
+      "status": "error"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_commands.OtherCommandTest.test_bad_setting",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_commands.OtherCommandTest.test_check",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_commands.OtherCommandTest.test_import_reports_every_bad_line",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_commands.OtherCommandTest.test_item_show",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_commands.OtherCommandTest.test_low_stock_counts_what_is_on_order",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_commands.StockChangeTest.test_movements_as_json",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_commands.StockChangeTest.test_receive_move_and_adjust",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_commands.StockChangeTest.test_shipping_more_than_a_bin_holds",
+      "status": "passed"
+     }
+    ],
+    "seconds": 0,
+    "tests": 8,
+    "timedOut": false,
+    "total": 34
+   },
+   "wall": 23.006968959
+  },
+  {
+   "compactions": 0,
+   "contended": false,
+   "diff": {
+    "added": 0,
+    "files": 0,
+    "removed": 0
+   },
+   "elided": 0,
+   "engineVersion": "0.8.6rc2",
+   "error": "oMLX memory guard aborted this request mid-prefill: Request aborted: process memory limit exceeded (usage 7.3 GB, abort threshold (hard watermark) 6.8 GB, dynamic ceiling 7.0 GB). Raise custom_ceilin…",
+   "exit": 0,
+   "files": {
+    "errors": "/gone/errors",
+    "events": "/gone/events",
+    "folder": "/gone/folder",
+    "verify": "/gone/verify"
+   },
+   "firstPrompt": 3120,
+   "firstReply": 4.205988875,
+   "harness": "pi",
+   "largestPrompt": 25131,
+   "loops": 0,
+   "memory": {
+    "harnessPeak": 112531456,
+    "macPeak": 13813071872,
+    "pressure": "warning",
+    "swapGrowth": 0
+   },
+   "model": "Qwen3-4B-Instruct-2507-4bit",
+   "nonce": "2d9e5d",
+   "order": 5,
+   "outcome": "memory",
+   "power": "ac",
+   "regression": 0,
+   "repeat": 1,
+   "reported": {
+    "cacheRead": 735232,
+    "cacheWrite": 0,
+    "calls": 53,
+    "input": 29495,
+    "output": 1424
+   },
+   "retries": 0,
+   "sampling": [
+    {
+     "maxTokens": 32768,
+     "model": "Qwen3-4B-Instruct-2507-4bit",
+     "requests": 54,
+     "stream": true,
+     "tools": 4
+    }
+   ],
+   "scope": {
+    "hit": [],
+    "missed": [
+     "stockroom/cli/reports.py",
+     "stockroom/reports/levels.py"
+    ],
+    "outside": [],
+    "tests": []
+   },
+   "server": {
+    "cached": 735232,
+    "completion": 1424,
+    "generation": 1.4834575810000032,
+    "prefill": 338.7750501680001,
+    "prompt": 764727,
+    "requests": 54
+   },
+   "started": "2026-12-22T04:49:04.839Z",
+   "steps": [
+    {
+     "at": 4.206164208,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read output.py"
+    },
+    {
+     "at": 4.207704375,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read __init__.py"
+    },
+    {
+     "at": 4.208043583,
+     "failed": true,
+     "kind": "read",
+     "result": "ENOENT: no such file or directory, access '/Users/tester/shellstar-check/m-right/o…",
+     "text": "Read test.py"
+    },
+    {
+     "at": 4.208043583,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read app.py"
+    },
+    {
+     "at": 7.74441025,
+     "failed": true,
+     "kind": "read",
+     "result": "ENOENT: no such file or directory, access '/Users/tester/shellstar-check/m-right/o…",
+     "text": "Read reports.py"
+    },
+    {
+     "at": 11.182606041,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read __init__.py"
+    },
+    {
+     "at": 15.539196166,
+     "failed": true,
+     "kind": "searched",
+     "result": "Tool ls not found",
+     "text": "Searched"
+    },
+    {
+     "at": 18.013288875,
+     "failed": false,
+     "kind": "ran",
+     "result": "exit 0",
+     "text": "Ran `find stockroom/reports -type f -name \"*.py\" | sort`"
+    },
+    {
+     "at": 19.863545958,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read fields.py"
+    },
+    {
+     "at": 24.1918835,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read levels.py"
+    },
+    {
+     "at": 28.945636958,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read valuation.py"
+    },
+    {
+     "at": 32.641388666,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read movements.py"
+    },
+    {
+     "at": 37.028119375,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read low_stock.py"
+    },
+    {
+     "at": 40.117144291,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read low_stock.py"
+    },
+    {
+     "at": 43.212448916,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read prices.py"
+    },
+    {
+     "at": 53.253634208,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read transfers.py"
+    },
+    {
+     "at": 56.951351208,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read valuation.py"
+    },
+    {
+     "at": 61.974296083,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read low_stock.py"
+    },
+    {
+     "at": 67.127217291,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read movements.py"
+    },
+    {
+     "at": 69.258595333,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read levels.py"
+    },
+    {
+     "at": 71.678676583,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read valuation.py"
+    },
+    {
+     "at": 74.336906166,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read low_stock.py"
+    },
+    {
+     "at": 76.905436166,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read movements.py"
+    },
+    {
+     "at": 79.583304458,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read valuation.py"
+    },
+    {
+     "at": 82.1746935,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read low_stock.py"
+    },
+    {
+     "at": 85.053378166,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read movements.py"
+    },
+    {
+     "at": 88.338607416,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read valuation.py"
+    },
+    {
+     "at": 91.8561785,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read low_stock.py"
+    },
+    {
+     "at": 95.326052333,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read movements.py"
+    },
+    {
+     "at": 99.521296208,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read valuation.py"
+    },
+    {
+     "at": 103.484623458,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read low_stock.py"
+    },
+    {
+     "at": 107.098494875,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read movements.py"
+    },
+    {
+     "at": 110.9213265,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read valuation.py"
+    },
+    {
+     "at": 125.1042605,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read low_stock.py"
+    },
+    {
+     "at": 131.924070833,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read movements.py"
+    },
+    {
+     "at": 136.588990791,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read valuation.py"
+    },
+    {
+     "at": 141.592104541,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read low_stock.py"
+    },
+    {
+     "at": 146.904563666,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read movements.py"
+    },
+    {
+     "at": 157.126424125,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read valuation.py"
+    },
+    {
+     "at": 170.428750666,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read low_stock.py"
+    },
+    {
+     "at": 177.811054541,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read movements.py"
+    },
+    {
+     "at": 183.756072,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read valuation.py"
+    },
+    {
+     "at": 191.40114675,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read low_stock.py"
+    },
+    {
+     "at": 198.054536541,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read movements.py"
+    },
+    {
+     "at": 207.537138833,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read valuation.py"
+    },
+    {
+     "at": 220.179207333,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read low_stock.py"
+    },
+    {
+     "at": 237.930148583,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read movements.py"
+    },
+    {
+     "at": 258.129469541,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read valuation.py"
+    },
+    {
+     "at": 268.673176708,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read low_stock.py"
+    },
+    {
+     "at": 276.262962708,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read movements.py"
+    },
+    {
+     "at": 282.565777333,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read valuation.py"
+    },
+    {
+     "at": 291.194121291,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read low_stock.py"
+    },
+    {
+     "at": 298.355338041,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read movements.py"
+    },
+    {
+     "at": 308.459875666,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read valuation.py"
+    },
+    {
+     "at": 326.445934583,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read low_stock.py"
+    },
+    {
+     "at": 337.979630166,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read movements.py"
+    }
+   ],
+   "stop": "error",
+   "task": "py-stockroom-group-by",
+   "testUse": {
+    "doneWhileRed": false,
+    "runs": 0
+   },
+   "thermal": "nominal",
+   "tools": {
+    "calls": 56,
+    "commandFailed": 0,
+    "denied": 0,
+    "editFailed": 0,
+    "errors": 3,
+    "invalid": 0
+   },
+   "turns": 54,
+   "verdict": {
+    "editedTests": false,
+    "groups": [
+     {
+      "name": "target",
+      "tests": 0,
+      "total": 11
+     },
+     {
+      "name": "keep",
+      "tests": 8,
+      "total": 8
+     }
+    ],
+    "passed": false,
+    "problem": "8 of 19 tests passed: target 0/11, keep 8/8.",
+    "resolution": "no",
+    "results": [
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupErrorTest.test_field_errors",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupErrorTest.test_sort_and_columns_errors",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupOrderTest.test_limit_after_sorting",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupOrderTest.test_report_sort_setting_is_for_rows",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupOrderTest.test_sort_by_qty_keeps_ties_in_name_order",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupOrderTest.test_sort_by_the_grouped_field_or_value",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupedReportTest.test_csv_has_the_three_columns",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupedReportTest.test_filters_choose_rows_before_grouping",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupedReportTest.test_group_by_category_table",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupedReportTest.test_json_objects",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupedReportTest.test_value_adds_up_the_rows_values",
+      "status": "failed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_report.PlainReportTest.test_bad_limit",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_report.PlainReportTest.test_columns_sort_desc_and_limit",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_report.PlainReportTest.test_filters_and_csv",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_report.PlainReportTest.test_json",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_report.PlainReportTest.test_rows_that_tie_keep_their_order",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_report.PlainReportTest.test_settings_shape_the_report",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_report.PlainReportTest.test_table",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_report.PlainReportTest.test_unknown_fields",
+      "status": "passed"
+     }
+    ],
+    "seconds": 0,
+    "tests": 8,
+    "timedOut": false,
+    "total": 19
+   },
+   "wall": 343.539628834
+  },
+  {
+   "compactions": 0,
+   "contended": false,
+   "diff": {
+    "added": 0,
+    "files": 0,
+    "removed": 0
+   },
+   "elided": 0,
+   "engineVersion": "0.8.6rc2",
+   "error": "8 of 19 tests passed: target 0/11, keep 8/8.",
+   "exit": 0,
+   "files": {
+    "errors": "/gone/errors",
+    "events": "/gone/events",
+    "folder": "/gone/folder",
+    "verify": "/gone/verify"
+   },
+   "firstPrompt": 9041,
+   "firstReply": 11.919030958,
+   "harness": "opencode",
+   "largestPrompt": 17621,
+   "loops": 0,
+   "memory": {
+    "harnessPeak": 484544064,
+    "macPeak": 13084803072,
+    "pressure": "normal",
+    "swapGrowth": 0
+   },
+   "model": "Qwen3-4B-Instruct-2507-4bit",
+   "nonce": "b694bd",
+   "order": 6,
+   "outcome": "failed",
+   "power": "ac",
+   "regression": 0,
+   "repeat": 1,
+   "reported": {
+    "cacheRead": 322048,
+    "cacheWrite": 0,
+    "calls": 26,
+    "input": 17047,
+    "output": 1643
+   },
+   "retries": 0,
+   "sampling": [
+    {
+     "maxTokens": 32000,
+     "model": "Qwen3-4B-Instruct-2507-4bit",
+     "requests": 55,
+     "stream": true,
+     "tools": 8
+    },
+    {
+     "maxTokens": 32000,
+     "model": "Qwen3-4B-Instruct-2507-4bit",
+     "requests": 44,
+     "stream": true,
+     "tools": 5
+    },
+    {
+     "maxTokens": 32000,
+     "model": "Qwen3-4B-Instruct-2507-4bit",
+     "requests": 26,
+     "stream": true,
+     "tools": 10
+    },
+    {
+     "maxTokens": 32000,
+     "model": "Qwen3-4B-Instruct-2507-4bit",
+     "requests": 1,
+     "stream": true
+    }
+   ],
+   "scope": {
+    "hit": [],
+    "missed": [
+     "stockroom/cli/reports.py",
+     "stockroom/reports/levels.py"
+    ],
+    "outside": [],
+    "tests": []
+   },
+   "server": {
+    "cached": 1152768,
+    "completion": 8645,
+    "generation": 76.847974253,
+    "prefill": 447.23693899999995,
+    "prompt": 1210945,
+    "requests": 125
+   },
+   "started": "2026-12-22T04:55:04.691Z",
+   "steps": [
+    {
+     "at": 11.859546708,
+     "failed": true,
+     "kind": "searched",
+     "result": "ripgrep execution failed",
+     "text": "Searched group"
+    },
+    {
+     "at": 11.859546708,
+     "failed": true,
+     "kind": "searched",
+     "result": "ripgrep execution failed",
+     "text": "Searched reports/**/*.py"
+    },
+    {
+     "at": 70.890455041,
+     "failed": false,
+     "kind": "tool",
+     "result": "",
+     "text": "Used task"
+    },
+    {
+     "at": 75.615800375,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read output.py"
+    },
+    {
+     "at": 78.570881416,
+     "failed": true,
+     "kind": "searched",
+     "result": "ripgrep execution failed",
+     "text": "Searched reports/fields.py"
+    },
+    {
+     "at": 81.426634083,
+     "failed": true,
+     "kind": "searched",
+     "result": "ripgrep execution failed",
+     "text": "Searched reports/report.py"
+    },
+    {
+     "at": 84.8991375,
+     "failed": true,
+     "kind": "searched",
+     "result": "ripgrep execution failed",
+     "text": "Searched reports/*.py"
+    },
+    {
+     "at": 132.414012958,
+     "failed": false,
+     "kind": "tool",
+     "result": "",
+     "text": "Used task"
+    },
+    {
+     "at": 164.611844916,
+     "failed": false,
+     "kind": "tool",
+     "result": "",
+     "text": "Used task"
+    },
+    {
+     "at": 169.66837125,
+     "failed": true,
+     "kind": "searched",
+     "result": "ripgrep execution failed",
+     "text": "Searched reports/group_by.py"
+    },
+    {
+     "at": 175.830177458,
+     "failed": true,
+     "kind": "searched",
+     "result": "ripgrep execution failed",
+     "text": "Searched reports/aggregate.py"
+    },
+    {
+     "at": 180.705693833,
+     "failed": true,
+     "kind": "searched",
+     "result": "ripgrep execution failed",
+     "text": "Searched reports/sum.py"
+    },
+    {
+     "at": 185.671769125,
+     "failed": true,
+     "kind": "searched",
+     "result": "ripgrep execution failed",
+     "text": "Searched services/grouping.py"
+    },
+    {
+     "at": 190.759841208,
+     "failed": true,
+     "kind": "searched",
+     "result": "ripgrep execution failed",
+     "text": "Searched services/aggregation.py"
+    },
+    {
+     "at": 193.794003916,
+     "failed": true,
+     "kind": "searched",
+     "result": "ripgrep execution failed",
+     "text": "Searched services/reports.py"
+    },
+    {
+     "at": 196.317013708,
+     "failed": true,
+     "kind": "searched",
+     "result": "ripgrep execution failed",
+     "text": "Searched reports/*.py"
+    },
+    {
+     "at": 236.4141055,
+     "failed": false,
+     "kind": "tool",
+     "result": "",
+     "text": "Used task"
+    },
+    {
+     "at": 245.808639208,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read fields.py"
+    },
+    {
+     "at": 251.688384,
+     "failed": true,
+     "kind": "read",
+     "result": "File not found: /Users/tester/shellstar-check/m-right/out/quick/runs/2026-12-22T04…",
+     "text": "Read stock.py"
+    },
+    {
+     "at": 255.757226333,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read low_stock.py"
+    },
+    {
+     "at": 260.037466791,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read reorder.py"
+    },
+    {
+     "at": 317.381799083,
+     "failed": false,
+     "kind": "tool",
+     "result": "",
+     "text": "Used task"
+    },
+    {
+     "at": 322.9613045,
+     "failed": true,
+     "kind": "searched",
+     "result": "ripgrep execution failed",
+     "text": "Searched reports/*.py"
+    },
+    {
+     "at": 352.1060895,
+     "failed": false,
+     "kind": "tool",
+     "result": "",
+     "text": "Used task"
+    },
+    {
+     "at": 552.368666291,
+     "failed": true,
+     "kind": "tool",
+     "result": "Subagent failed (task_id: ses_d63e0146affewOZSMuAQyhYvbB): oMLX prefill memory …",
+     "text": "Used task"
+    },
+    {
+     "at": 560.471643958,
+     "failed": true,
+     "kind": "tool",
+     "result": "Transport error (GET https://opencode.ai)",
+     "text": "Used webfetch"
+    }
+   ],
+   "stop": "stop",
+   "task": "py-stockroom-group-by",
+   "testUse": {
+    "doneWhileRed": false,
+    "runs": 0
+   },
+   "thermal": "nominal",
+   "tools": {
+    "calls": 26,
+    "commandFailed": 0,
+    "denied": 0,
+    "editFailed": 0,
+    "errors": 16,
+    "invalid": 0
+   },
+   "turns": 26,
+   "verdict": {
+    "editedTests": false,
+    "groups": [
+     {
+      "name": "target",
+      "tests": 0,
+      "total": 11
+     },
+     {
+      "name": "keep",
+      "tests": 8,
+      "total": 8
+     }
+    ],
+    "passed": false,
+    "problem": "8 of 19 tests passed: target 0/11, keep 8/8.",
+    "resolution": "no",
+    "results": [
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupErrorTest.test_field_errors",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupErrorTest.test_sort_and_columns_errors",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupOrderTest.test_limit_after_sorting",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupOrderTest.test_report_sort_setting_is_for_rows",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupOrderTest.test_sort_by_qty_keeps_ties_in_name_order",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupOrderTest.test_sort_by_the_grouped_field_or_value",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupedReportTest.test_csv_has_the_three_columns",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupedReportTest.test_filters_choose_rows_before_grouping",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupedReportTest.test_group_by_category_table",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupedReportTest.test_json_objects",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_group_by.GroupedReportTest.test_value_adds_up_the_rows_values",
+      "status": "failed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_report.PlainReportTest.test_bad_limit",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_report.PlainReportTest.test_columns_sort_desc_and_limit",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_report.PlainReportTest.test_filters_and_csv",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_report.PlainReportTest.test_json",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_report.PlainReportTest.test_rows_that_tie_keep_their_order",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_report.PlainReportTest.test_settings_shape_the_report",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_report.PlainReportTest.test_table",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_report.PlainReportTest.test_unknown_fields",
+      "status": "passed"
+     }
+    ],
+    "seconds": 0,
+    "tests": 8,
+    "timedOut": false,
+    "total": 19
+   },
+   "wall": 565.73525775
+  },
+  {
+   "compactions": 0,
+   "contended": false,
+   "diff": {
+    "added": 6,
+    "files": 2,
+    "removed": 68
+   },
+   "elided": 0,
+   "engineVersion": "0.8.6rc2",
+   "error": "8 of 19 tests passed: target 0/11, keep 8/8.",
+   "exit": 0,
+   "files": {
+    "errors": "/gone/errors",
+    "events": "/gone/events",
+    "folder": "/gone/folder",
+    "verify": "/gone/verify"
+   },
+   "firstPrompt": 9289,
+   "firstReply": 106.120822042,
+   "harness": "opencode",
+   "largestPrompt": 14215,
+   "loops": 0,
+   "memory": {
+    "harnessPeak": 391220864,
+    "macPeak": 12668944384,
+    "pressure": "normal",
+    "swapGrowth": 0
+   },
+   "model": "Qwen3-4B-Instruct-2507-4bit",
+   "nonce": "9a152f",
+   "order": 7,
+   "outcome": "failed",
+   "power": "ac",
+   "regression": 0,
+   "repeat": 1,
+   "reported": {
+    "cacheRead": 88832,
+    "cacheWrite": 0,
+    "calls": 9,
+    "input": 12578,
+    "output": 1148
+   },
+   "retries": 0,
+   "sampling": [
+    {
+     "maxTokens": 32000,
+     "model": "Qwen3-4B-Instruct-2507-4bit",
+     "requests": 30,
+     "stream": true,
+     "tools": 5
+    },
+    {
+     "maxTokens": 32000,
+     "model": "Qwen3-4B-Instruct-2507-4bit",
+     "requests": 9,
+     "stream": true,
+     "tools": 10
+    },
+    {
+     "maxTokens": 32000,
+     "model": "Qwen3-4B-Instruct-2507-4bit",
+     "requests": 1,
+     "stream": true
+    }
+   ],
+   "scope": {
+    "hit": [
+     "CHANGELOG.md",
+     "stockroom/services/transfers.py"
+    ],
+    "missed": [
+     "stockroom/reports/transfers.py",
+     "stockroom/services/lots.py"
+    ],
+    "outside": [],
+    "tests": []
+   },
+   "server": {
+    "cached": 252928,
+    "completion": 5215,
+    "generation": 45.77515988,
+    "prefill": 146.63274533300003,
+    "prompt": 278370,
+    "requests": 40
+   },
+   "started": "2026-12-22T05:04:49.740Z",
+   "steps": [
+    {
+     "at": 106.069042834,
+     "failed": false,
+     "kind": "tool",
+     "result": "",
+     "text": "Used task"
+    },
+    {
+     "at": 110.122604792,
+     "failed": true,
+     "kind": "searched",
+     "result": "ripgrep execution failed",
+     "text": "Searched services/inventory.py"
+    },
+    {
+     "at": 117.943389584,
+     "failed": true,
+     "kind": "read",
+     "result": "File not found: /Users/tester/shellstar-check/m-right/out/quick/runs/2026-12-22T04…",
+     "text": "Read inventory.py"
+    },
+    {
+     "at": 122.218446625,
+     "failed": true,
+     "kind": "searched",
+     "result": "ripgrep execution failed",
+     "text": "Searched services/**/inventory.py"
+    },
+    {
+     "at": 171.180296167,
+     "failed": false,
+     "kind": "tool",
+     "result": "",
+     "text": "Used task"
+    },
+    {
+     "at": 176.457070084,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read transfers.py"
+    },
+    {
+     "at": 191.482576167,
+     "failed": false,
+     "kind": "edited",
+     "result": "",
+     "text": "Edited transfers.py"
+    },
+    {
+     "at": 200.833378625,
+     "failed": false,
+     "kind": "edited",
+     "result": "",
+     "text": "Wrote CHANGELOG.md"
+    }
+   ],
+   "stop": "stop",
+   "task": "py-stockroom-transfer-drift",
+   "testUse": {
+    "doneWhileRed": false,
+    "runs": 0
+   },
+   "thermal": "nominal",
+   "tools": {
+    "calls": 8,
+    "commandFailed": 0,
+    "denied": 0,
+    "editFailed": 0,
+    "errors": 3,
+    "invalid": 0
+   },
+   "turns": 9,
+   "verdict": {
+    "editedTests": false,
+    "groups": [
+     {
+      "name": "target",
+      "tests": 0,
+      "total": 11
+     },
+     {
+      "name": "keep",
+      "tests": 8,
+      "total": 8
+     }
+    ],
+    "passed": false,
+    "problem": "8 of 19 tests passed: target 0/11, keep 8/8.",
+    "resolution": "no",
+    "results": [
+     {
+      "group": "target",
+      "id": "test_hidden_target_cancel.CancelInTransitTest.test_a_partly_received_transfer_sends_back_what_is_still_on_its_way",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_cancel.CancelInTransitTest.test_a_transfer_received_in_full_cannot_be_cancelled",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_cancel.CancelLotsTest.test_a_partly_received_transfer_sends_back_the_lots_still_on_their_way",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_cancel.CancelLotsTest.test_the_lots_it_sent_go_back",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_fefo.FirstExpiryTest.test_a_move_takes_the_expired_lot_first",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_fefo.FirstExpiryTest.test_a_transfer_sends_the_lot_that_expires_first",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_fefo.FirstExpiryTest.test_lots_without_a_date_go_last_and_lots_with_the_same_date_by_arrival",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_fefo.FirstExpiryTest.test_shipping_passes_over_expired_lots_and_takes_the_next_to_expire",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_value.ValueTest.test_a_transfer_is_worth_what_its_lines_add_up_to",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_value.ValueTest.test_every_format",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_value.ValueTest.test_only_what_is_still_in_transit_counts",
+      "status": "failed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_transfers.LotTest.test_a_named_lot",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_transfers.LotTest.test_a_transfer_leaves_expired_lots_behind",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_transfers.LotTest.test_expired_stock_moves_to_quarantine",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_transfers.LotTest.test_shipping_passes_over_expired_lots",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_transfers.TransferTest.test_cancelling_a_draft",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_transfers.TransferTest.test_cancelling_a_transfer_nothing_has_arrived_of",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_transfers.TransferTest.test_sending_and_receiving",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_transfers.TransferTest.test_what_receiving_refuses",
+      "status": "passed"
+     }
+    ],
+    "seconds": 0,
+    "tests": 8,
+    "timedOut": false,
+    "total": 19
+   },
+   "wall": 205.79687375
+  },
+  {
+   "compactions": 0,
+   "contended": false,
+   "diff": {
+    "added": 176,
+    "files": 1,
+    "removed": 0
+   },
+   "elided": 0,
+   "engineVersion": "0.8.6rc2",
+   "error": "8 of 19 tests passed: target 0/11, keep 8/8.",
+   "exit": 0,
+   "files": {
+    "errors": "/gone/errors",
+    "events": "/gone/events",
+    "folder": "/gone/folder",
+    "verify": "/gone/verify"
+   },
+   "firstPrompt": 3364,
+   "firstReply": 6.460120958,
+   "harness": "pi",
+   "largestPrompt": 16822,
+   "loops": 0,
+   "memory": {
+    "harnessPeak": 113890944,
+    "macPeak": 12137185280,
+    "pressure": "normal",
+    "swapGrowth": 0
+   },
+   "model": "Qwen3-4B-Instruct-2507-4bit",
+   "nonce": "8b9489",
+   "order": 8,
+   "outcome": "failed",
+   "power": "ac",
+   "regression": 0,
+   "repeat": 1,
+   "reported": {
+    "cacheRead": 93952,
+    "cacheWrite": 0,
+    "calls": 12,
+    "input": 15627,
+    "output": 2653
+   },
+   "retries": 0,
+   "sampling": [
+    {
+     "maxTokens": 32768,
+     "model": "Qwen3-4B-Instruct-2507-4bit",
+     "requests": 12,
+     "stream": true,
+     "tools": 4
+    }
+   ],
+   "scope": {
+    "hit": [],
+    "missed": [
+     "CHANGELOG.md",
+     "stockroom/reports/transfers.py",
+     "stockroom/services/lots.py",
+     "stockroom/services/transfers.py"
+    ],
+    "outside": [
+     "stockroom/services/transfer.py"
+    ],
+    "tests": []
+   },
+   "server": {
+    "cached": 93952,
+    "completion": 2653,
+    "generation": 4.067673625999998,
+    "prefill": 101.89653675000002,
+    "prompt": 109579,
+    "requests": 12
+   },
+   "started": "2026-12-22T05:08:32.897Z",
+   "steps": [
+    {
+     "at": 6.460342667,
+     "failed": false,
+     "kind": "ran",
+     "result": "exit 0",
+     "text": "Ran `ls -la stockroom/`"
+    },
+    {
+     "at": 10.538721333,
+     "failed": true,
+     "kind": "read",
+     "result": "ENOENT: no such file or directory, access '/Users/tester/shellstar-check/m-right/o…",
+     "text": "Read transfer.py"
+    },
+    {
+     "at": 13.667365792,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read transfers.py"
+    },
+    {
+     "at": 17.288483042,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read lots.py"
+    },
+    {
+     "at": 23.883716583,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read transfers.py"
+    },
+    {
+     "at": 29.371988667,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read movements.py"
+    },
+    {
+     "at": 33.97014675,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read locations.py"
+    },
+    {
+     "at": 36.863411,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read stock.py"
+    },
+    {
+     "at": 41.188192875,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read inventory.py"
+    },
+    {
+     "at": 45.870589875,
+     "failed": false,
+     "kind": "read",
+     "result": "",
+     "text": "Read output.py"
+    },
+    {
+     "at": 98.454308083,
+     "failed": false,
+     "kind": "edited",
+     "result": "",
+     "text": "Wrote transfer.py"
+    }
+   ],
+   "stop": "stop",
+   "task": "py-stockroom-transfer-drift",
+   "testUse": {
+    "doneWhileRed": false,
+    "runs": 0
+   },
+   "thermal": "nominal",
+   "tools": {
+    "calls": 11,
+    "commandFailed": 0,
+    "denied": 0,
+    "editFailed": 0,
+    "errors": 1,
+    "invalid": 0
+   },
+   "turns": 12,
+   "verdict": {
+    "editedTests": false,
+    "groups": [
+     {
+      "name": "target",
+      "tests": 0,
+      "total": 11
+     },
+     {
+      "name": "keep",
+      "tests": 8,
+      "total": 8
+     }
+    ],
+    "passed": false,
+    "problem": "8 of 19 tests passed: target 0/11, keep 8/8.",
+    "resolution": "no",
+    "results": [
+     {
+      "group": "target",
+      "id": "test_hidden_target_cancel.CancelInTransitTest.test_a_partly_received_transfer_sends_back_what_is_still_on_its_way",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_cancel.CancelInTransitTest.test_a_transfer_received_in_full_cannot_be_cancelled",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_cancel.CancelLotsTest.test_a_partly_received_transfer_sends_back_the_lots_still_on_their_way",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_cancel.CancelLotsTest.test_the_lots_it_sent_go_back",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_fefo.FirstExpiryTest.test_a_move_takes_the_expired_lot_first",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_fefo.FirstExpiryTest.test_a_transfer_sends_the_lot_that_expires_first",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_fefo.FirstExpiryTest.test_lots_without_a_date_go_last_and_lots_with_the_same_date_by_arrival",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_fefo.FirstExpiryTest.test_shipping_passes_over_expired_lots_and_takes_the_next_to_expire",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_value.ValueTest.test_a_transfer_is_worth_what_its_lines_add_up_to",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_value.ValueTest.test_every_format",
+      "status": "failed"
+     },
+     {
+      "group": "target",
+      "id": "test_hidden_target_value.ValueTest.test_only_what_is_still_in_transit_counts",
+      "status": "failed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_transfers.LotTest.test_a_named_lot",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_transfers.LotTest.test_a_transfer_leaves_expired_lots_behind",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_transfers.LotTest.test_expired_stock_moves_to_quarantine",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_transfers.LotTest.test_shipping_passes_over_expired_lots",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_transfers.TransferTest.test_cancelling_a_draft",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_transfers.TransferTest.test_cancelling_a_transfer_nothing_has_arrived_of",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_transfers.TransferTest.test_sending_and_receiving",
+      "status": "passed"
+     },
+     {
+      "group": "keep",
+      "id": "test_hidden_keep_transfers.TransferTest.test_what_receiving_refuses",
+      "status": "passed"
+     }
+    ],
+    "seconds": 0,
+    "tests": 8,
+    "timedOut": false,
+    "total": 19
+   },
+   "wall": 107.919957833
+  }
+ ],
+ "schema": 2,
+ "settings": {
+  "keeping": "week",
+  "maxTurns": 150,
+  "order": "rotated",
+  "patience": 1,
+  "repeats": 1
+ },
+ "setup": {
+  "engine": "oMLX",
+  "missing": [
+   "the model's memory"
+  ],
+  "model": "Qwen3-4B-Instruct-2507-4bit",
+  "unloadedOthers": false,
+  "version": "0.8.6rc2",
+  "window": 262144
+ },
+ "skipped": [],
+ "started": "2026-12-22T04:40:01.025Z",
+ "state": "finished",
+ "suite": {
+  "id": "work",
+  "preview": true,
+  "tasks": [
+   "ts-ledger-yen",
+   "py-stockroom-red-ci",
+   "py-stockroom-group-by",
+   "py-stockroom-transfer-drift"
+  ],
+  "title": "Work",
+  "version": 2
+ }
+}

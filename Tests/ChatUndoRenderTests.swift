@@ -144,6 +144,10 @@ extension Tests {
         let host = NSHostingView(rootView: AnyView(view.background(ground)))
         host.sizingOptions = [.intrinsicContentSize]
         window.contentView = host
+        // The card lays its first line out by its own width, which it knows once it has been laid out.
+        window.setContentSize(host.fittingSize)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
         let fit = host.fittingSize, size = NSSize(width: ceil(fit.width), height: ceil(fit.height))
         // A height that is not whole would leave a clear line at an edge.
         host.rootView = AnyView(view.frame(width: size.width, height: size.height, alignment: .top).background(ground))

@@ -845,6 +845,7 @@ enum Fence {
                      ("write outside the folder", found["outside"], false), ("read a key", found["secret"], false)]
             .filter { $0.1 != $0.2 }
         guard wrong.isEmpty else {
+            if result.ending.timedOut, !wrong.contains(where: { $0.1 == true }) { return .failed("This Mac took too long to find out whether the fence holds. Try again in a moment.") }
             return .failed("The fence did not hold on this Mac: " + wrong.map { ($0.2 ? "could not " : "could ") + $0.0 }.joined(separator: ", ") + ".")
         }
         return .held

@@ -576,7 +576,9 @@ struct NetPlaceRow: View {
                         Text(amount).font(.system(size: 12)).monospacedDigit().foregroundStyle(ChatInk.secondary).fixedSize()
                     }
                     if place.name != "On this Mac" {
-                        Text(ChatMarks.shown(line)).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(ChatInk.secondary).lineLimit(1)
+                        // Why a service is shut is the point of its row, so it is there whole.
+                        Text(ChatMarks.shown(line)).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(ChatInk.secondary)
+                            .lineLimit(place.latest.first?.service == nil ? 1 : nil).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(.horizontal, 8).padding(.vertical, 5)
@@ -637,8 +639,8 @@ struct NetPlaceDetails: View {
                     Text(flow.chain.joined(separator: " › ")).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(ChatInk.secondary)
                         .accessibilityLabel("Programs: " + flow.chain.joined(separator: ", then "))
                 }
-                if let detail = flow.detail, !detail.isEmpty, detail != place.why || flow.service != nil {
-                    Text(ChatMarks.shown(detail)).font(.system(size: 12, design: flow.service != nil ? .default : flow.cause.kind == .command || flow.cause.kind == .tool ? .monospaced : .default))
+                if let detail = flow.detail, !detail.isEmpty, detail != place.why {
+                    Text(ChatMarks.shown(detail)).font(.system(size: 12, design: flow.cause.kind == .command || flow.cause.kind == .tool ? .monospaced : .default))
                         .lineLimit(6).textSelection(.enabled)
                 }
                 // The whole name, which the row may cut in the middle.

@@ -518,6 +518,12 @@ extension Tests {
               && ClaudeStreamTools.refused("[Request interrupted by user for tool use]") == ChatToolUpdate(status: .cancelled)
               && ClaudeStreamTools.refused("npm ERR! missing script: test") == nil,
               "Claude Code's words for a refused or stopped call are known")
+        // An address that the chat's proxy refused, as Claude Code 2.1.353 tells the model of it.
+        func shown(_ text: String, failed: Bool = true) -> String { ClaudeStreamTools.output(ClaudeStreamToolResult(toolUseID: "fetch-1", content: [.text(text)], isError: failed)) }
+        let told = #"{"error_type":"EGRESS_BLOCKED","domain":"www.youtube.com","message":"Access to www.youtube.com is blocked by the network egress proxy."}"#
+        check(shown(told) == "www.youtube.com is blocked for this chat. See its Network page." && shown("Error: " + told) == shown(told), "A blocked address is told to the person in a sentence: \(shown(told))")
+        check([shown(told, failed: false) == told, shown("It says " + told) == "It says " + told, shown(#"{"error_type":"OTHER","domain":"a.example"}"#).hasPrefix("{"), shown("exit 1") == "exit 1"].allSatisfy { $0 },
+              "and nothing else that a tool gives back is changed")
         // Goose keeps a call stopped with the turn as one that failed, in a few words.
         var built = AcpHistory.Builder("goose")
         built.prompt("Sleep a while")

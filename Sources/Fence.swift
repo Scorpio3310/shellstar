@@ -532,7 +532,7 @@ enum Fence {
                 + (try [proj, cache].map { "(remote unix-socket \(try sub($0)))" }) + sockets)
         }
         // The services and the other harnesses on this Mac that would run its commands outside.
-        lines += LocalServices.rules(plan.shut, tag: plan.run)
+        lines += LocalServices.rules(plan.shut, tag: plan.run) + [LocalServices.docker(tag: plan.run)]
         // The key of the editor's server lies among the harness's own files, which the fence leaves open.
         lines.append(LocalServices.editor(tag: plan.run))
         lines.append("(deny mach-lookup \(no))")

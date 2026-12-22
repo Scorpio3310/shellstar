@@ -566,9 +566,10 @@ final class ChatNetwork: Sendable, Equatable {
         }
 
         /// The proxy's own answer, as plain text.
-        /// `phrase`: what stands beside the number, in place of HTTP's own word for it. For an encrypted address it is all that many
-        /// programs show of an answer, such as Python and wget; curl, git and Node show the number alone.
-        static func answer(_ status: Int, _ text: String, phrase: String? = nil) -> [UInt8] {
+        /// `rule`: what a refusal is by. For an encrypted address many programs show little of an answer: Python and wget what stands
+        /// beside the number (`phrase`), curl, git and Node the number alone. Claude Code's WebFetch says "proxy refused the
+        /// connection" whatever stands there, unless the header is one it knows: then it names the site and says that it is blocked.
+        static func answer(_ status: Int, _ text: String, rule: NetStop? = nil) -> [UInt8] {
             let body = Array((text + "\n").utf8)
             let reason = switch status {
             case 200: "OK"
@@ -577,14 +578,14 @@ final class ChatNetwork: Sendable, Equatable {
             case 502: "Bad Gateway"
             default: "Service Unavailable"
             }
-            let head = "HTTP/1.1 \(status) \(phrase ?? reason)\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(body.count)\r\n"
-                + "Connection: close\r\n\r\n"
+            let head = "HTTP/1.1 \(status) \(rule.flatMap(phrase) ?? reason)\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(body.count)\r\n"
+                + (rule == nil ? "" : "X-Proxy-Error: blocked-by-allowlist\r\n") + "Connection: close\r\n\r\n"
             return Array(head.utf8) + body
         }
         /// `unheard`: nothing was read of the client yet. On a busy Mac a program may ask a while after it has connected, and one
         /// whose connection has closed by then never learns why: curl says that it could not connect.
-        private func refuse(_ client: Int32, _ status: Int, _ text: String, phrase: String? = nil, unheard: Bool = false) {
-            _ = Wire.send(client, Core.answer(status, text, phrase: phrase), within: 5)
+        private func refuse(_ client: Int32, _ status: Int, _ text: String, rule: NetStop? = nil, unheard: Bool = false) {
+            _ = Wire.send(client, Core.answer(status, text, rule: rule), within: 5)
             shutdown(client, SHUT_WR)
             if unheard, Wire.receive(client, patience: 3) == nil { return }
             Wire.drain(client, most: 1 << 20, patience: 0.5)
@@ -677,7 +678,7 @@ final class ChatNetwork: Sendable, Equatable {
                                cause: NetCauses.cause(tool: setup.tool, host: target.host, port: target.port, origin: origin, engine: setup.engine))
             if origin.shared { flow.detail = NetworkGateway.shared(setup.tool) }
             func stop(_ status: Int, _ why: String, _ outcome: NetOutcome, _ rule: NetStop? = nil) {
-                refuse(client, status, why, phrase: rule.flatMap(Core.phrase))
+                refuse(client, status, why, rule: rule)
                 flow.outcome = outcome
                 flow.stopped = rule
                 flow.ended = Date()

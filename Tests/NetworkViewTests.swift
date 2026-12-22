@@ -144,6 +144,13 @@ extension Tests {
               && NetStrays.line(NetStray(id: "4", name: "tmux", personal: true)) == "May hold work of yours",
               "Stop All asks neither what other chats use, nor what may be another chat's or hold the person's work, nor one that was asked")
         check(NetworkAnswer(NetSummary(), blocked: true).help.hasPrefix("Not covered: a container") && NetworkAnswer(NetSummary(), blocked: false).help.isEmpty, "What the look can't find is said beside the promise")
+        // Why a service is shut stands whole in a narrow column, and any other row keeps its one line.
+        func height(_ service: LocalServices.Kind?) -> CGFloat {
+            let why = LocalServices.Kind.docker.words(.folder)
+            let flow = NetFlow(id: 1, chat: UUID(), started: .now, host: "Docker", address: "Docker", port: 0, seenBy: .proxy, chain: ["claude", "docker"], cause: .command(why), outcome: .blocked, detail: why, service: service)
+            return NetPlace.list([flow], harness: "Claude Code").first.map { NSHostingView(rootView: NetPlaceRow(place: $0, open: false, rule: nil, offer: nil, toggle: {}, act: { _ in }).frame(width: 260)).fittingSize.height } ?? 0
+        }
+        check(height(.docker) > height(nil) + 12 && height(nil) > 20, "The reason for a shut service wraps: \(height(.docker)) against \(height(nil))")
         let two = [NetStray(id: "4312-17", name: "Python"), NetStray(id: "4400-18", name: "Python"), NetStray(id: "9-1", name: "node")]
         check(two.map { NetStrays.title($0, among: two) } == ["Python (4312)", "Python (4400)", "node"], "Two of one name are told apart by their numbers")
         let again = NetStray(id: "1", name: "x", reached: ["9.9.9.9:443", "1.1.1.1:22"]).after(server) { $0 == "9.9.9.9:443" ? "quad9.net" : nil }

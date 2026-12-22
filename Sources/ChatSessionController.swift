@@ -715,9 +715,9 @@ final class ChatSessionController {
         return nil
     }
     /// Sends a failure back, as any message goes: while another chat has the engine it stands in the queue. Only to the
-    /// program that runs: a check starts no harness.
-    func sendCheck(_ text: String) async -> Bool {
-        guard phase == .running, !busy, queued.isEmpty, jumping == nil else { return false }
+    /// program that runs, as a check starts no harness, unless the person `asked`.
+    func sendCheck(_ text: String, asked: Bool) async -> Bool {
+        guard asked || phase == .running, !busy, queued.isEmpty, jumping == nil else { return false }
         do { try await send(text) } catch { return false }
         return true
     }

@@ -22,6 +22,7 @@ Shellstar is a Mac app for coding agents on a model of your own. It starts Claud
 - **Keep to This Folder.** A project's chats change files only there and can't read your keys or your other projects. Then you can let them work without asking.
 - **Undo a turn.** One click puts back the files a turn changed, also the ones its commands changed.
 - **Check After Each Turn.** Your own command, such as `npm test`, says after each turn whether the project still works, and a failure can go back to the chat by itself.
+- **Benchmark your own work.** **Keep as Benchmark Task…** under a reply keeps what you asked, the project from before it, and its check. The benchmark can then say which harness and model solve it on your Mac.
 - **Harness updates that don't break your chats.** When the Chat view can't follow a new version, the chat goes on in its terminal.
 - **Commit, Merge Back and Remove Worktree** take a chat's work home, with a message the model drafts. Nothing is ever pushed.
 - **Chats take turns** on one engine, as three at once are slow in all three.

@@ -626,7 +626,8 @@ extension Tests {
             // Its commands run in its gateway: the app asks for that before a chat starts.
             let open = run.chat()
             _ = await run.turn(open, "Say hello")
-            let state = await NetworkGateway.state(harness, environment: given, user: home), problem = NetworkGateway.problem(harness, blocked: true, state)
+            // The checks' program has a Hermes home of its own in its environment.
+            let state = await NetworkGateway.state(harness, environment: given.merging(["HERMES_HOME": home + "/.hermes"]) { $1 }, user: home), problem = NetworkGateway.problem(harness, blocked: true, state)
             run.say("shared, blocked", problem != nil, "not started: \(problem ?? "it would be, with the gateway \(state)")")
             run.say("shared, kept", !Fence.availability(harness, home: home).offered, "not offered")
             await run.end(open)

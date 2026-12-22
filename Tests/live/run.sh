@@ -207,6 +207,8 @@ fs.writeFileSync(home + '/.zshrc', '# none\n');
 fs.writeFileSync(home + '/.claude.json', JSON.stringify({ hasCompletedOnboarding: true, theme: 'light', numStartups: 3, projects: { [project]: { hasTrustDialogAccepted: true } } }));
 JS
   chmod 700 "$given"
+  # Mistral Vibe's terminal offers an update before anything else, and Return would take it. Its variable for that is not heard.
+  mkdir -p "$HOME/.vibe" && echo 'enable_update_checks = false' > "$HOME/.vibe/config.toml"
   # What the home is to have from before, such as a search program in a harness's cache.
   [ -z "${SHELLSTAR_LIVE_SEED:-}" ] || cp -R "$SHELLSTAR_LIVE_SEED/." "$HOME/"
   cat > "$project/probe.sh" <<'PROBE'

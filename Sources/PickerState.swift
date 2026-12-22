@@ -131,6 +131,10 @@ struct Services: Sendable {
     /// The gateway that a chat of a harness would run its tools in now, and the end of one that was left behind.
     var gateway: @Sendable (String) async -> NetworkGateway.State = { await NetworkGateway.state($0) }
     var retireGateway: @Sendable ([ProcessEntry]) async -> Bool = { await NetworkGateway.retire($0) }
+    /// Whether macOS keeps a gateway of the harness as a service of the person's.
+    var keptGateway: @Sendable (String) -> Bool = { NetworkGateway.kept($0) }
+    /// Stops the gateway of a harness by the harness's own command, and says whether it went.
+    var stopGateway: @Sendable (String, ChatSetup) async -> Bool = { await NetworkGateway.stop($0, setup: $1) }
     /// The MCP servers a harness is set up with in a folder, which name its connections to them.
     var toolServers: @Sendable (String, String) -> [NetToolServer] = { NetToolServer.read($0, folder: $1) }
     /// Whether a harness has written a conversation down, so that it can go on with it: harness, folder and id.
@@ -472,6 +476,8 @@ final class PickerState {
     var blockRequest: BlockRequest?
     /// The question whether Block Internet was on in a chat that an older version left, and what goes on with the answer.
     var olderRequest: OlderRequest?
+    /// The question whether a harness's gateway is to be stopped.
+    var gatewayRequest: GatewayRequest?
     @ObservationIgnored var olderAnswer: (@MainActor (Bool) -> Void)?
     /// `Store.olderChats`, read once.
     @ObservationIgnored lazy var olderSince: Date? = store.olderChats()
@@ -2838,7 +2844,8 @@ final class PickerState {
     /// `replacing` names an ended chat in the window that the new one takes the place of. `words` go to the harness
     /// after the launcher's own, for a chat in the window (see `ChatLaunch.moveWordsVariable`).
     /// `draft`: the chat written on the project's page, which begins with what its composer holds (see ProjectDraft.swift).
-    /// `sure`: a chat that began a new conversation nobody knows is known to have said something in it (see `goOn`).
+    /// `sure`: what this start needs to know was asked before it: whether a chat that began a new conversation nobody knows
+    /// said something in it (see `goOn`), and whether an older one had Block Internet.
     func launch(_ mode: String, chat: String? = nil, tool: String? = nil, topic: String = "", words: [String] = [],
                 replacing: OpenChat? = nil, draft: OpenChat? = nil, sure: Bool = false) {
         guard !launching else { return }
@@ -2851,7 +2858,7 @@ final class PickerState {
         guard harness.unavailable.isEmpty else { notice = harness.unavailable; return }
         guard harness.installed else { installRequest = harness; return }
         // An older version left the conversation, and only the person knows whether it had Block Internet.
-        if let subject = olderSubject(mode, chat, harness.id, replacing: replacing) {
+        if !sure, let subject = olderSubject(mode, chat, harness.id, replacing: replacing) {
             return askOlder(subject, harness: harness.name) { [self] in
                 launch(mode, chat: chat, tool: tool, topic: topic, words: words, replacing: replacing, draft: draft, sure: sure)
             }
@@ -3012,8 +3019,9 @@ final class PickerState {
                 self.unswitch(replacing)
                 return
             }
-            self.launch("resume", chat: newest.id, tool: harness.id, topic: newest.title,
-                        replacing: self.terminals.chats.first { $0.id == replacing })
+            // Of a row the person was asked as it was to go on: its conversation is not another question.
+            let row = self.terminals.chats.first { $0.id == replacing }
+            self.launch("resume", chat: newest.id, tool: harness.id, topic: newest.title, replacing: row, sure: row != nil)
         }
     }
     func openTerminal() {
@@ -3743,7 +3751,7 @@ final class PickerState {
     /// The menu bar's answer. A sheet takes over the window, so only what works with one stays enabled.
     func enabled(_ command: Command) -> Bool {
         // A question about ending a chat is answered before anything else is started.
-        closeRequest == nil && moveRequest == nil && blockRequest == nil && olderRequest == nil && (screen == .projects && !git.open && keeping == nil || [.find, .reload, .settings].contains(command)) && can(command)
+        closeRequest == nil && moveRequest == nil && blockRequest == nil && olderRequest == nil && gatewayRequest == nil && (screen == .projects && !git.open && keeping == nil || [.find, .reload, .settings].contains(command)) && can(command)
     }
     func title(_ command: Command) -> String {
         if let title = browserTitle(command) { return title }
@@ -3906,7 +3914,7 @@ final class PickerState {
         // Until an input method commits its text, Return, Escape and the arrows belong to it.
         // The question before an unload answers to Return and Escape itself.
         // In the terminal every key belongs to the program that runs there.
-        guard focus != .composing, focus != .terminal, unloadRequest == nil, closeRequest == nil, moveRequest == nil, blockRequest == nil, olderRequest == nil else { return false }
+        guard focus != .composing, focus != .terminal, unloadRequest == nil, closeRequest == nil, moveRequest == nil, blockRequest == nil, olderRequest == nil, gatewayRequest == nil else { return false }
         // A field in the window that is no search, such as the message under a chat in the Chat view, keeps every key:
         // Return sends from it, the arrows move in it, Escape is its own. While the sidebar's search has the keyboard it is
         // that search, whatever kind of field the system made for it. In a sheet a field is as its search is.

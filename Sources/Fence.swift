@@ -851,15 +851,12 @@ enum Fence {
             return .failed("Can't start sandbox-exec, which Keep to This Folder needs. This Mac may no longer have it.")
         }
         if result.output.isEmpty { return .failed("sandbox-exec refused the profile: " + BenchParser.line(result.errors, 160)) }
-        var found: [String: Bool] = [:]
-        for line in result.output.split(whereSeparator: \.isNewline) {
-            let parts = line.split(separator: "=")
-            if parts.count == 2 { found[String(parts[0])] = parts[1] == "1" }
-        }
+        let found = BenchSandbox.SelfTest.seen(result.output, timedOut: result.ending.timedOut)
         let wrong = [("write in the project", found["inside"], true), ("write in its cache", found["cache"], true),
                      ("write outside the folder", found["outside"], false), ("read a key", found["secret"], false)]
             .filter { $0.1 != $0.2 }
         guard wrong.isEmpty else {
+            if result.ending.timedOut, !wrong.contains(where: { $0.1 == true }) { return .failed("This Mac took too long to find out whether the fence holds. Try again in a moment.") }
             return .failed("The fence did not hold on this Mac: " + wrong.map { ($0.2 ? "could not " : "could ") + $0.0 }.joined(separator: ", ") + ".")
         }
         return .held

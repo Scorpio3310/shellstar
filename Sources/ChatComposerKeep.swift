@@ -171,7 +171,7 @@ struct KeptComposer: Codable, Equatable, Sendable {
         guard conversation.draft.isEmpty, conversation.attachments.isEmpty, conversation.queued.isEmpty else { return }
         conversation.draft = draft.text
         conversation.attachments = draft.attachments
-        conversation.queued = queued.filter { !$0.empty }.map { ChatQueuedMessage(text: $0.text, attachments: $0.attachments) }
+        conversation.queued = queued.filter { !$0.empty }.map { ChatQueuedMessage(text: $0.text, attachments: $0.attachments, kept: true) }
     }
 }
 

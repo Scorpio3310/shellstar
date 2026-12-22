@@ -554,7 +554,7 @@ extension Tests {
         let unasked = BrowserSettings.unaskedTitle, devServers = BrowserSettings.devServersTitle, asking = BrowserSettings.askBeforeTakeOverTitle
         let anySite = BrowserSettings.anySiteTitle
         let unaskedHelp = BrowserSettings.unaskedHelp
-        check(unaskedHelp.contains("allowed in Claude Code, Codex, Copilot CLI and Mistral Vibe,") && unaskedHelp.contains("Chats already open keep asking.")
+        check(unaskedHelp.contains("allowed in Claude Code, Codex, Copilot CLI, Mistral Vibe, Qwen Code, Pi, Oh My Pi and Goose,") && unaskedHelp.contains("Chats already open keep asking.")
               && unaskedHelp.contains("Sites beyond this Mac still ask you in the pane"),
               "Use Browser Tools Without Asking says which harnesses it is for, that open chats keep asking, and that other sites still ask")
         check(BrowserSettings.devServersHelp.contains("opens, prints or links to") && BrowserSettings.devServersHelp.contains("instead of your default browser")

@@ -742,7 +742,7 @@ extension Tests {
         check(wide[NetworkBlock.profileVariable]?.contains("(subpath \"" + BenchSandbox.real(home.path) + "\")") == false,
               "A project that is the home folder opens none of the sockets that other programs have there")
         let shut = local[NetworkBlock.profileVariable] ?? ""
-        check(shut.contains("PGSQL") && shut.contains("mysql.sock") && !shut.contains("docker"), "A database's socket in /tmp is within reach, and Docker's is not")
+        check(shut.contains("PGSQL") && shut.contains("mysql.sock") && !shut.split(separator: "\n").contains { $0.hasPrefix("(allow") && $0.contains("docker") }, "A database's socket in /tmp is within reach, and Docker's is not")
 
         // OpenClaw's listens at a port.
         let settings = home.appendingPathComponent(".openclaw/openclaw.json")

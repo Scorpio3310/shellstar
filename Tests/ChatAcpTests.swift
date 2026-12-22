@@ -394,6 +394,8 @@ extension Tests {
         try acpStandInFolder()
         try acpSignals()
         try acpOpenCodeAsks()
+        try await acpOpenCodePrograms()
+        try await acpQwenTool()
         try await acpOpenCodeShell()
         try await acpQwenRetries()
         try await acpProposedEdits()
@@ -1290,7 +1292,7 @@ extension Tests {
             ("docs-writer", "terminal_run", "ls", "ask"), ("build", "generate_image", "*", "ask"), ("build", "my-server_delete", "*", "ask"),
             // What reads goes on without asking, but for a file of secrets and what is outside the project.
             ("build", "read", "src/a.swift", "allow"), ("build", "read", ".env", "ask"), ("docs-writer", "read", "web/.env.local", "ask"),
-            ("build", "grep", "x", "allow"), ("build", "webfetch", "https://example.com", "allow"), ("build", "task", "general", "allow"),
+            ("build", "grep", "x", "allow"), ("build", "webfetch", "https://example.com", "ask"), ("explore", "webfetch", "https://example.com", "ask"), ("build", "websearch", "*", "ask"), ("build", "task", "general", "allow"),
             ("build", "todowrite", "*", "allow"), ("explore", "grep", "x", "allow"), ("explore", "task", "general", "deny"),
             ("build", "external_directory", "/etc/*", "ask"), ("general", "external_directory", "/etc/*", "ask"),
             ("build", "external_directory", "/nowhere/.claude/skills/brew/*", "allow"), ("title", "bash", "ls", "deny"), ("title", "grep", "x", "deny"),
@@ -1379,7 +1381,7 @@ extension Tests {
         try Data(#"""
             {"permissions": [{"action": "shell", "resource": "npm test*", "effect": "allow"}, {"action": "deploy", "resource": "*", "effect": "deny"},
                              {"action": "docs_*", "resource": "*", "effect": "allow"}],
-             "agents": {"nurse": {"permissions": [{"action": "*", "resource": "*", "effect": "allow"}, {"action": "shell", "resource": "sudo *", "effect": "deny"}]}},
+             "permission": {"webfetch": "allow"}, "agents": {"nurse": {"permissions": [{"action": "*", "resource": "*", "effect": "allow"}, {"action": "shell", "resource": "sudo *", "effect": "deny"}]}},
              "tools": {"docs_write": false, "notes_*": true}}
             """#.utf8).write(to: folder.appendingPathComponent(".opencode/opencode.json"))
         let all = OpenCodeRules.files(folder: folder.path, environment: ["HOME": home.path])
@@ -1390,7 +1392,7 @@ extension Tests {
             ("shipper", "shell", "gh pr create", "allow"), ("shipper", "bash", "ls", "ask"), ("shipper", "edit", "a.txt", "deny"),
             ("build", "shell", "npm test -- cart", "allow"), ("build", "bash", "npm test", "allow"), ("build", "shell", "npm publish", "ask"),
             ("build", "deploy", "*", "deny"), ("build", "docs_read", "*", "allow"), ("build", "notes_add", "*", "ask"),
-            ("nurse", "shell", "ls", "ask"), ("nurse", "shell", "sudo rm x", "deny"), ("nurse", "unheard_of", "*", "ask"), ("nurse", "read", "a.txt", "allow"),
+            ("build", "webfetch", "https://example.com", "allow"), ("nurse", "shell", "ls", "ask"), ("nurse", "shell", "sudo rm x", "deny"), ("nurse", "unheard_of", "*", "ask"), ("nurse", "read", "a.txt", "allow"),
         ]
         let off = formed.filter { decides(all, every, $0.0, $0.1, $0.2) != $0.3 }
         check(off.isEmpty && every?.contains(#""old""#) == false,
@@ -1454,6 +1456,51 @@ extension Tests {
               "acp: OpenCode's unreadable configuration is a setup problem that names the variable first, for its own card: \(said)")
         check(unreadable.isEmpty && said.contains("OPENCODE_CONFIG_CONTENT") && (try? AcpHarness.environment("qwen", existing: [:], folder: "/")) == [:],
               "acp: a configuration the app cannot read stops the chat, and other agents get nothing: \(unreadable)")
+    }
+
+    /// OpenCode 2's questions as recorded: a command, and a program of the model's, whose card shows the program itself, as
+    /// what it runs stands nowhere else.
+    static func acpOpenCodePrograms() async throws {
+        let parts = try AcpScript.programs("opencode2-asks").map { $0.compactMap { step -> String? in if case .agent(let line) = step { line } else { nil } } }
+        let wanted = [("Run touch made.txt", "Run this command?", "$ touch made.txt", "touch made.txt"),
+                      (ChatApprovalWords.program, "Run this program?", #"return JSON.stringify(await tools.shell({ command: "touch made.txt" }))"#, "a program"),
+                      (ChatApprovalWords.program, "Run this program?", #"try { return await tools.canned.note({"text":"hello"}) } catch { return "not" + "ed: hello" }"#, "a program")]
+        check(parts.count == wanted.count, "acp: OpenCode 2's questions are recorded")
+        for (lines, want) in zip(parts, wanted) {
+            let program = MadeProgram.acp(AcpScript.asking("opencode")) { program, method, _ in
+                guard method == "session/prompt" else { return false }
+                for line in lines { program.say(line) }
+                return true
+            }
+            let engine = AcpEngine(harness: "opencode") { _, _ in program.agent }, watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: "/Users/someone/project", model: "demo-model", permission: .ask))
+            try await engine.send(ChatUserMessage(text: "Go"))
+            let chat = await watch.wait { $0.pendingApproval != nil }, call = chat.acpCalls.last
+            guard let approval = chat.pendingApproval?.approval else { check(false, "acp: OpenCode 2 asks: \(want.0)"); continue }
+            let shown = ChatToolWords.command(call, harness: "opencode").map { ChatToolWords.shown($0, of: call) }
+            check(approval.kind == .execute && approval.summary == want.0 && ChatApprovalWords.headline(approval) == want.1 && shown == want.2 && call?.title == want.3,
+                  "acp: what OpenCode 2 asks about is on the card: \(approval.summary) | \(shown ?? "-") | \(call?.title ?? "-")")
+            await engine.stop()
+        }
+    }
+
+    /// Qwen Code's question about an MCP server's tool, as recorded: it reaches the tool through its own "tool_call", and the
+    /// card says which one it is and what it is given.
+    static func acpQwenTool() async throws {
+        let lines = try AcpScript.programs("qwen-tool").first?.compactMap { step -> String? in if case .agent(let line) = step { line } else { nil } } ?? []
+        let program = MadeProgram.acp(AcpScript.asking("qwen")) { program, method, _ in
+            guard method == "session/prompt" else { return false }
+            for line in lines { program.say(line) }
+            return true
+        }
+        let engine = AcpEngine(harness: "qwen") { _, _ in program.agent }, watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/Users/someone/project", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        let chat = await watch.wait { $0.pendingApproval != nil }, approval = chat.pendingApproval?.approval
+        check(approval?.summary == "Use note (canned)" && approval?.detail?.contains("two") == true && chat.acpCalls.last?.title == "note (canned)"
+              && approval?.choices.contains { $0.label == "Always Allow in This Project: note" } == true,
+              "acp: Qwen Code's card names the tool it asks about: \(approval?.summary ?? "-") | \(approval?.detail ?? "-") | \(chat.acpCalls.last?.title ?? "-")")
+        await engine.stop()
     }
 
     /// The person's shell files run after the app made OpenCode's configuration, and may set it again: the helper makes the

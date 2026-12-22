@@ -6,7 +6,12 @@ import Foundation
 extension PickerState {
     /// A project's check as the window shows it. Off only where it was removed. What runs is read again from the file.
     func check(for path: String) -> ProjectCheck? {
-        path.hasPrefix("/") ? ProjectChecks.check(for: path, in: checks) : nil
+        guard !checks.isEmpty, path.hasPrefix("/") else { return nil }
+        if let own = checks[path] { return own }
+        // A worktree has its repository's. Which that is stays the same, and each look for it reads the disk.
+        let owner = checkOwners[path] ?? ProjectInstructions.owner(path)
+        checkOwners[path] = owner
+        return checks[owner]
     }
     /// The sheet, for a project's folder or a chat's; the project shown without one. `trying`: as if Try Now was pressed.
     func showCheck(_ folder: String? = nil, trying: Bool = false) {
@@ -72,7 +77,7 @@ extension PickerState {
             },
             busy: { [weak conversation] in conversation?.busy ?? true },
             held: { [weak conversation, weak chat] in conversation?.holdsCheck(stuck: chat?.stuck != nil) },
-            send: { [weak conversation] in await conversation?.sendCheck($0) ?? false },
+            send: { [weak conversation] in await conversation?.sendCheck($0, asked: $1) ?? false },
             interrupt: { [weak conversation] in Task { await conversation?.stop() } },
             after: { [weak conversation] in _ = await conversation?.undo.extend($0) },
             settled: { [weak conversation] in conversation?.checkSettled($0) })
@@ -99,7 +104,7 @@ extension PickerState {
         guard setting.on else { return .open }
         let git = Fence.gitFencing(for: folder)
         do {
-            let start = try Fence.start(FencePlan(project: folder, extra: setting.also, cache: Fence.cacheFolder(for: folder, harness: "").path,
+            let start = try Fence.start(FencePlan(project: folder, extra: setting.also, cache: Fence.cacheFolder(for: folder, harness: "").path, short: Fence.shortRoot.path,
                                                   tag: "shellstar-check", harness: "", common: git.common, worktree: git.worktree))
             return .inside([Fence.sandbox, "-p", start.profile], environment: start.environment)
         } catch { return .unproved(error.localizedDescription) }

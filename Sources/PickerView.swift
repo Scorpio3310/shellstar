@@ -112,6 +112,12 @@ struct PickerView: View {
                            remove: { state.saveCheck(nil) }, cancel: { state.show(.projects) }, save: { state.saveCheck($0) })
             }
         }
+        .sheet(item: Binding(get: { state.keeping }, set: { if $0 == nil { state.closeKeeping() } })) { editor in
+            KeepTaskSheet(editor: editor, close: { state.closeKeeping() }, openBenchmark: {
+                state.closeKeeping()
+                state.ownDesk.open()
+            })
+        }
         .sheet(item: Binding(get: { state.loose.going }, set: { state.loose.going = $0 })) { GoOnSheet(state: state, editor: $0) }
         .sheet(isPresented: presented(.later)) { RunLaterSheet(later: state.later, actions: state.laterActions(), fixes: PickerState.laterFixes) }
         // Asked for by a task that needs it. The list comes back after it.

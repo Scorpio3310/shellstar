@@ -99,6 +99,7 @@ struct PickerView: View {
         .sheet(item: Binding(get: { state.loose.going }, set: { state.loose.going = $0 })) { GoOnSheet(state: state, editor: $0) }
         .modifier(CloseConfirmation(state: state))
         .modifier(MoveConfirmation(state: state))
+        .modifier(BlockConfirmation(state: state))
         .modifier(UnloadOthersConfirmation(state: state))
         .modifier(InstallNote(state: state))
         .modifier(UpdateConfirmation(state: state))

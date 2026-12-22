@@ -131,6 +131,8 @@ struct Services: Sendable {
     /// The gateway that a chat of a harness would run its tools in now, and the end of one that was left behind.
     var gateway: @Sendable (String) async -> NetworkGateway.State = { await NetworkGateway.state($0) }
     var retireGateway: @Sendable ([ProcessEntry]) async -> Bool = { await NetworkGateway.retire($0) }
+    /// The MCP servers a harness is set up with in a folder, which name its connections to them.
+    var toolServers: @Sendable (String, String) -> [NetToolServer] = { NetToolServer.read($0, folder: $1) }
     /// Whether a harness has written a conversation down, so that it can go on with it: harness, folder and id.
     var recorded: @Sendable (String, String, String) -> Bool = { ChatSurface.recorded(harness: $0, folder: $1, session: $2) }
 }
@@ -290,6 +292,12 @@ final class PickerState {
             self.loadChats()
             self.inspect()
         }
+        let servers = NetToolServers(read: services.toolServers)
+        network.labeller = { [weak self] flow in
+            guard let self, flow.cause == .unknown, let chat = self.terminals.chats.first(where: { $0.id == flow.chat }) else { return flow }
+            return servers.label(flow, tool: chat.tool, folder: chat.folder, hub: self.network)
+        }
+        network.refuses = { [weak self] host in host == "ollama.com" || self?.modelHosts.values.contains { $0.values.contains(host) } ?? false }
         // Switching Block Internet or Quiet starts the chat again with them.
         network.restart = { [weak self] chat, blocked, quiet in self?.switchNetwork(chat, blocked: blocked, quiet: quiet) }
         // The browser beside a chat with Block Internet opens only this Mac, too.
@@ -416,6 +424,8 @@ final class PickerState {
     private(set) var closeRequest: OpenChat.ID?
     /// The question before a chat moves away from a reply that is being written (see `requestMove`).
     var moveRequest: MoveRequest?
+    /// Block Internet switched on while the chat replies: whether to stop the reply. See `BlockRequest`.
+    var blockRequest: BlockRequest?
     /// Closes the window. Set by whoever owns it.
     var closeWindow: () -> Void = {}
     private(set) var appearance = Appearance.current
@@ -3140,6 +3150,8 @@ final class PickerState {
             chatContext[replacing.id] = nil
             carriedContext[replacing.id] = nil
             contextCounters[replacing.id] = nil
+            // Another conversation in the row is another chat: a site let through for the one before stays behind.
+            if mode != .resume || session == nil || session != replacing.conversationID { network.allowed[replacing.id] = nil }
             terminals.restart(replacing, launch, mode: mode, model: model, tool: tool, session: session, engine: engine)
             // The tabs stay, and the new run's agent starts on the one the pane shows.
             browsers.restarted(replacing.id)
@@ -3180,6 +3192,19 @@ final class PickerState {
         touched &+= 1
         path = chat.folder
         return selected != nil
+    }
+    /// A chat that started again while the person was elsewhere had its project chosen for it: theirs is chosen again, one
+    /// that nothing was started in yet too.
+    func goBack(to place: String) {
+        guard path != place else { return }
+        if let shown = terminals.shown, shown.folder == place { _ = adopt(shown); return }
+        if !projects.contains(where: { $0.path == place }) {
+            guard folder(place) else { return }
+            staged = [Project(path: place)]
+            reload()
+        }
+        touched &+= 1
+        path = place
     }
     /// The buttons under an ended chat. What they start takes that chat's place.
     /// Resume goes on with the conversation that ran in the row, when that is known, and otherwise with the folder's
@@ -3498,7 +3523,7 @@ final class PickerState {
     /// The menu bar's answer. A sheet takes over the window, so only what works with one stays enabled.
     func enabled(_ command: Command) -> Bool {
         // A question about ending a chat is answered before anything else is started.
-        closeRequest == nil && moveRequest == nil && (screen == .projects && !git.open || [.find, .reload, .settings].contains(command)) && can(command)
+        closeRequest == nil && moveRequest == nil && blockRequest == nil && (screen == .projects && !git.open || [.find, .reload, .settings].contains(command)) && can(command)
     }
     func title(_ command: Command) -> String {
         if let title = browserTitle(command) { return title }
@@ -3656,7 +3681,7 @@ final class PickerState {
         // Until an input method commits its text, Return, Escape and the arrows belong to it.
         // The question before an unload answers to Return and Escape itself.
         // In the terminal every key belongs to the program that runs there.
-        guard focus != .composing, focus != .terminal, unloadRequest == nil, closeRequest == nil, moveRequest == nil else { return false }
+        guard focus != .composing, focus != .terminal, unloadRequest == nil, closeRequest == nil, moveRequest == nil, blockRequest == nil else { return false }
         // A field in the window that is no search, such as the message under a chat in the Chat view, keeps every key:
         // Return sends from it, the arrows move in it, Escape is its own. While the sidebar's search has the keyboard it is
         // that search, whatever kind of field the system made for it. In a sheet a field is as its search is.

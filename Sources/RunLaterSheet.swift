@@ -66,7 +66,7 @@ struct RunLaterSheet: View {
     let later: RunLater
     var actions = LaterActions()
     /// What the app has a sheet for. A task that needs something else says it without a button.
-    var fixes: Set<LaterReadiness.Fix> = [.fence, .check]
+    var fixes: Set<LaterReadiness.Fix> = [.fence, .check, .change]
     var clock = LaterClock()
     /// Whether this Mac has a lid that must stay open.
     var lid = BenchMac.lid
@@ -206,7 +206,7 @@ struct LaterRow: View {
     var place: Int?
     var ready: LaterReadiness?
     var live: RunLater.Live?
-    var fixes: Set<LaterReadiness.Fix> = [.fence, .check]
+    var fixes: Set<LaterReadiness.Fix> = [.fence, .check, .change]
     var clock = LaterClock()
     var act: @MainActor (LaterResult.Action) -> Void = { _ in }
     var fix: @MainActor (LaterReadiness.Fix) -> Void = { _ in }

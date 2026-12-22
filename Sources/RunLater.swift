@@ -570,7 +570,9 @@ struct LaterReadiness: Equatable, Sendable {
         /// The sheet Keep to This Folder. The choice is the person's: nothing here makes it.
         case fence
         case check
-        var title: String { switch self { case .fence: "Turn On…"; case .check: "Add Check…" } }
+        /// The same sheet, for a check that is there and can't run as it is.
+        case change
+        var title: String { switch self { case .fence: "Turn On…"; case .check: "Add Check…"; case .change: "Change Check…" } }
     }
     var level: Level
     var words: String?
@@ -615,7 +617,12 @@ struct LaterReadiness: Equatable, Sendable {
         if facts.uncommitted > 0 {
             notes.append("\(project) has \(facts.uncommitted == 1 ? "1 change that is" : "\(facts.uncommitted) changes that are") not committed. The task starts from the last commit.")
         }
-        if let check = facts.check, check.on, check.sound { self.init(.ready, notes: notes); return }
+        if let check = facts.check, check.on, check.sound {
+            // A task runs only where its project is kept, so what the command lacks there it lacks every time.
+            guard ProjectCheck.boxed(check.command) != nil else { self.init(.ready, notes: notes); return }
+            self.init(.unchecked, "Will run, but not be checked: kept to its folder, Swift needs --disable-sandbox.", fix: .change, notes: notes)
+            return
+        }
         self.init(.unchecked, "Will run, but not be checked: " + (facts.check == nil ? "this project has no check." : "this project's check is off."), fix: .check, notes: notes)
     }
 }

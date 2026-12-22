@@ -42,8 +42,8 @@ final class CheckEditor {
 
     /// Looks for a command to offer. It reads the project's files, so away from the main thread.
     func look() async {
-        let path = path
-        if suggestion == nil { suggestion = await Task.detached { CheckSuggestion.find(in: path) }.value }
+        let path = path, kept = kept
+        if suggestion == nil { suggestion = await Task.detached { CheckSuggestion.find(in: path, kept: kept) }.value }
     }
     /// What Save writes. Nil while there is no command, or none that can be kept. A check that was off is on again.
     var check: ProjectCheck? {
@@ -52,6 +52,9 @@ final class CheckEditor {
     }
     var empty: Bool { command.allSatisfy(\.isWhitespace) }
     func use() { if let suggestion { command = suggestion.command } }
+    /// The command with the word it needs in a project that is kept to its folder. Nil when none is missing.
+    var boxed: String? { kept ? ProjectCheck.boxed(command) : nil }
+    func box() { if let boxed { command = boxed } }
 
     /// The result of Try Now, while the field still has the command it is about: "Passed" under another one would be a
     /// promise nobody kept.
@@ -155,8 +158,16 @@ struct CheckSheet: View {
                     }
                     .font(.callout)
                 }
-            } else if let run = editor.result {
-                CheckTried(run: run)
+            } else {
+                if let boxed = editor.boxed {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("Kept to its folder, Swift needs:").foregroundStyle(.secondary).fixedSize()
+                        Text(boxed).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle).help(boxed)
+                        Button("Use") { editor.box() }.controlSize(.small).help("Swift’s own sandbox can’t start inside the one that keeps this project’s chats to its folder.")
+                    }
+                    .font(.callout)
+                }
+                if let run = editor.result { CheckTried(run: run) }
             }
         }
     }

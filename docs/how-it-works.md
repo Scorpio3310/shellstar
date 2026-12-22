@@ -703,7 +703,7 @@ A list of tasks that run while nobody is there, each as a chat in the Chat view,
 
 **Every step has an end.** Making the worktree, starting the harness, asking the engine and ending the program each have a limit (`RunLater.bounded`). A harness that starts after its limit is ended and gets nothing. A program that nothing ends stops the list, as it would work on beside the next task.
 
-**The worktree** is made by `LaterGround` from the project's last commit with `git worktree add`, on a branch `later/<words>`. It takes along what git leaves out and a check needs (`ProjectNeeds`). What changed is all that differs from that commit, committed or not, and the files that are new.
+**The worktree** is made by `LaterGround` from the project's last commit with `git worktree add`, on a branch `later/<words>`. It takes along what git leaves out and a check needs (`ProjectNeeds`); of Swift's `.build` only the fetched packages, as what was built names the old folder and does not compile in another. What changed is all that differs from that commit, committed or not, and the files that are new.
 
 **Trust** (`LaterTrust`). The person's yes for the project counts in the worktree while every file there that can run something, as `ChatFolderTrust.found` names them, with the hooks' own files, is byte for byte the project's. A link has to say the same and lead to the same, and not out of the worktree. The chat asks this at every start through a gate of its own. In the evening the list names a file that is changed and not committed, as the worktree would have the old one.
 

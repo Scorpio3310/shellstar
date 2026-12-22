@@ -80,6 +80,10 @@ extension Tests {
               && !look { $0.there = false }.starts && !look { $0.repository = false }.starts && !look { $0.commit = false }.starts
               && !look { $0.fenceable = false }.starts && !look { $0.distrust = .unasked }.starts, "Nor does anything else that is missing let it start")
         let unchecked = look { $0.check = nil }
+        let swift = LaterReadiness(LaterFacts(keeping: Fence.Setting(.keepUnasked), check: ProjectCheck(command: "swift test")), harness: "claude", project: "shop")
+        check(swift.starts && swift.fix == .change && swift.words?.contains("--disable-sandbox") == true
+              && LaterReadiness(LaterFacts(keeping: Fence.Setting(.keepUnasked), check: ProjectCheck(command: "swift test --disable-sandbox")), harness: "claude", project: "shop").level == .ready,
+              "A Swift check that can't run in the fence is told in the evening: \(swift.words ?? "-")")
         check(unchecked.starts && unchecked.fix == .check && unchecked.words == "Will run, but not be checked: this project has no check.", "Without a check it runs, and says that nothing will be checked")
         check(look { $0.check?.on = false }.words == "Will run, but not be checked: this project's check is off.", "The same for a check that is off")
         let notes = look { $0.host = "studio.local"; $0.uncommitted = 3 }

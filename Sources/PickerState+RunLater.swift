@@ -7,7 +7,7 @@ extension PickerState {
     /// The list's notification has a name that never changes, so that a click on it can be told from one on a chat's.
     static let laterNotice = UUID(uuidString: "5E11E57A-0000-4000-8000-000000000003")!
     /// What the sheet can put right here and now.
-    static let laterFixes: Set<LaterReadiness.Fix> = [.fence, .check]
+    static let laterFixes: Set<LaterReadiness.Fix> = [.fence, .check, .change]
 
     func laterPort() -> RunLater.Port {
         RunLater.Port(

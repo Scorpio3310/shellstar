@@ -114,6 +114,18 @@ enum ProjectChecks {
 
 // MARK: What the app proposes
 
+extension ProjectCheck {
+    /// The command as it has to be where a sandbox is around it, or nil when nothing is missing. Swift's package manager
+    /// builds in a sandbox of its own, and macOS starts none inside another: without this word nothing is built there. It
+    /// goes right after `swift test`, as what follows the name of a program is that program's.
+    static func boxed(_ command: String) -> String? {
+        let range = NSRange(command.startIndex..., in: command)
+        guard swift.firstMatch(in: command, range: range) != nil else { return nil }
+        return swift.stringByReplacingMatches(in: command, range: range, withTemplate: "$0 --disable-sandbox")
+    }
+    private static let swift = try! NSRegularExpression(pattern: #"(?<![\w.-])swift\s+(?:build|test|run|package)\b(?![^;&|()\n]*--disable-sandbox\b)"#)
+}
+
 /// A command that a project's files speak for, for the sheet to offer while its field is empty.
 ///
 /// It is read as text and never run: it goes into the field when the person presses Use, and runs once they saved it or
@@ -126,7 +138,8 @@ struct CheckSuggestion: Equatable, Sendable {
 
     static let largest = 512 * 1024
 
-    static func find(in folder: String) -> CheckSuggestion? {
+    /// `kept`: the project's chats, and so its check, are kept to its folder.
+    static func find(in folder: String, kept: Bool = false) -> CheckSuggestion? {
         let base = URL(fileURLWithPath: folder, isDirectory: true)
         func text(_ name: String) -> String? { CheckSuggestion.text(base.appendingPathComponent(name)) }
         func there(_ name: String) -> Bool { fm.fileExists(atPath: base.appendingPathComponent(name).path) }
@@ -137,7 +150,7 @@ struct CheckSuggestion: Equatable, Sendable {
             return CheckSuggestion(command: manager(object["packageManager"] as? String, in: base) + " test", file: "package.json")
         }
         if there("Cargo.toml") { return CheckSuggestion(command: "cargo test", file: "Cargo.toml") }
-        if there("Package.swift") { return CheckSuggestion(command: "swift test", file: "Package.swift") }
+        if there("Package.swift") { return CheckSuggestion(command: kept ? "swift test --disable-sandbox" : "swift test", file: "Package.swift") }
         if there("go.mod") { return CheckSuggestion(command: "go test ./...", file: "go.mod") }
         if let project = text("pyproject.toml"), project.contains("pytest") {
             let runner = there("uv.lock") ? "uv run " : there("poetry.lock") ? "poetry run " : ""
@@ -292,6 +305,8 @@ struct CheckRun: Equatable, Sendable {
         case unfenced(String)
         /// The shell or the folder: why, in a sentence.
         case broken(String)
+        /// It starts a sandbox of its own, and macOS starts none inside the one the chat's programs are in.
+        case nested
     }
     /// Who ended a run.
     enum Stop: Equatable, Sendable {
@@ -347,6 +362,7 @@ struct CheckRun: Equatable, Sendable {
         case .unstarted(.untrusted): "This folder isn't trusted"
         case .unstarted(.unfenced): "Can't be kept to this folder"
         case .unstarted(.broken): "Could not start"
+        case .unstarted(.nested): "Its own sandbox can't start here"
         case .stopped(.message): "Stopped: you sent a message"
         case .stopped: "Stopped"
         }
@@ -356,6 +372,7 @@ struct CheckRun: Equatable, Sendable {
         switch state {
         case .unstarted(.untrusted): "Nothing runs in a folder before you trust it."
         case .unstarted(.unfenced(let why)), .unstarted(.broken(let why)): why
+        case .unstarted(.nested): "The command starts a sandbox of its own, and macOS starts none inside the one this chat’s programs run in. For a Swift package, add --disable-sandbox."
         case .passed where contradicted: "The command ended well, but it printed “\(failures ?? "")”."
         default: nil
         }
@@ -667,7 +684,7 @@ struct CheckRunner: Sendable {
                                              tick: { output.tidy(mark) })
         run.took = (clock.now - start) / .seconds(1)
         let (reached, text) = output.end(mark)
-        run.state = Self.state(ending, reached: reached, output: text, stop: stop.asked)
+        run.state = Self.state(ending, reached: reached, output: text, stop: stop.asked, held: !held.isEmpty)
         // What the start-up files said, when nothing else did, is no output of the command's.
         if reached { run.output = text }
         return run
@@ -684,8 +701,8 @@ struct CheckRunner: Sendable {
     }
 
     /// What a run came to. "Passed" has one way in: the command was reached, nobody ended it, and it ended with 0.
-    /// `output`: the command's, and when it was not reached, whatever the shell said instead.
-    static func state(_ ending: BenchProcess.Ending, reached: Bool, output: String, stop: CheckRun.Stop?) -> CheckRun.State {
+    /// `output`: the command's, and when it was not reached, whatever the shell said instead. `held`: it ran in a sandbox.
+    static func state(_ ending: BenchProcess.Ending, reached: Bool, output: String, stop: CheckRun.Stop?, held: Bool) -> CheckRun.State {
         if ending.stopped { return .stopped(stop ?? .person) }
         if ending.timedOut || ending.spent { return .late }
         guard reached else {
@@ -696,6 +713,8 @@ struct CheckRunner: Sendable {
         guard ending.status >= 0 else { return .unstarted(.broken("The app can't tell how the command ended.")) }
         if ending.status == 0 { return .passed }
         if ending.status == 127, let program = missing(output) { return .missing(program) }
+        // Nothing of the project failed, so the model has nothing to mend, and is told nothing.
+        if held, output.contains("sandbox_apply: Operation not permitted") { return .unstarted(.nested) }
         return .failed(ending.status)
     }
 

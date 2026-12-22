@@ -10,8 +10,8 @@ enum HarnessChecked {
     /// at a release, and never fetched. docs/guide.md says the same versions, and a check compares the two. OpenClaw's is
     /// for its terminal, the only place it runs in.
     static let versions = [
-        "claude": "2.1.353", "codex": "0.179.0", "pi": "1.10.0", "copilot": "1.0.129", "qwen": "0.30.3", "vibe": "3.2.4",
-        "omp": "19.7", "goose": "1.63.0", "opencode": "1.19.6", "hermes": "1.0.4", "openclaw": "2026.12.12",
+        "claude": "2.1.354", "codex": "0.179.0", "pi": "1.11.0", "copilot": "1.0.129", "qwen": "0.30.9", "vibe": "3.2.7",
+        "omp": "19.8.9", "goose": "1.64.0", "opencode": "1.19.6", "hermes": "1.0.8", "openclaw": "2026.12.12",
     ]
     /// The oldest version the Chat view can drive, where a try has shown that the ones before it can't be. None has yet: a
     /// version nobody tried is not said to be too old.

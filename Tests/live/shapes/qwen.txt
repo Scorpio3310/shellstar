@@ -10,6 +10,9 @@ answer to initialize  result.agentCapabilities.promptCapabilities.audio: bool
 answer to initialize  result.agentCapabilities.promptCapabilities.embeddedContext: bool
 answer to initialize  result.agentCapabilities.promptCapabilities.image: bool
 answer to initialize  result.agentCapabilities.promptCapabilities: object
+answer to initialize  result.agentCapabilities.sessionCapabilities.close: object
+answer to initialize  result.agentCapabilities.sessionCapabilities.delete: object
+answer to initialize  result.agentCapabilities.sessionCapabilities.fork: object
 answer to initialize  result.agentCapabilities.sessionCapabilities.list: object
 answer to initialize  result.agentCapabilities.sessionCapabilities.resume: object
 answer to initialize  result.agentCapabilities.sessionCapabilities: object

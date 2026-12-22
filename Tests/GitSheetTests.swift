@@ -744,8 +744,8 @@ extension Tests {
         try merge("MergeClosed", .stuck(GitMergeTry.closed("coffee-store")))
         try merge("MergeMoved", .tried(tried(.clean(tree: ""))), problem: .words(MergeModel.moved))
         try merge("MergeHook", .tried(tried(.clean(tree: ""))), problem: .hook("pre-merge-commit", hook))
-        try merge("MergeHalf", .stuck("git stopped half way, and coffee-store could not be put back as it was: look at src/lib/cart.ts. main was at 81c0d2e. A copy of your own changes is in ~/Sites/coffee-store/.git/shellstar-kept."),
-                  problem: .half(""))
+        try merge("MergeHalf", .stuck("git stopped half way, and coffee-store could not be put back as it was: look at src/lib/cart.ts. main has not moved: it is at 81c0d2e. The merge is still open there. This ends it, once what you changed there is out of the way:"),
+                  problem: .half("git -C /Users/mara/Sites/coffee-store merge --abort"))
         try merge("Merged", .done(tried(.clean(tree: "")), before: "81c0d2e"))
 
         try draw("Lines", column(VStack(alignment: .leading, spacing: 10) {

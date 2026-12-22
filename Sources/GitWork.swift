@@ -146,6 +146,8 @@ struct GitAnswer: Sendable {
     var output = Data()
     var said = Data()
     var ok: Bool { end == .exit(0) }
+    /// Whether git answered a question of yes or no at all. One that was stopped or could not start has not said no.
+    var told: Bool { end == .exit(0) || end == .exit(1) }
     /// The first line of what it printed.
     var line: String { String(decoding: output.prefix { $0 != 10 }, as: UTF8.self) }
     /// What it printed, by the zero bytes in it.
@@ -224,6 +226,18 @@ struct GitWork: Sendable {
     var shell = ChatShell.account
     var environment = env
     var patience: Duration = .seconds(180)
+    /// The limit for the merge itself where it is another than `patience`: the checks stop it early.
+    var mergePatience: Duration?
+    /// How long it waits, in seconds, before it asks or tries once more to put a repository back. A Mac that has run out of
+    /// open files, or of memory, starts no git for a while.
+    var pauses = [0.5, 1, 2, 4, 8, 15]
+    /// What puts a repository back waits longer: a Mac with a model at work is slow, and a folder left half way is worse
+    /// than a wait. It has a limit at all because a filter of the project's can hang.
+    var patient: GitWork {
+        var work = self
+        work.patience = max(patience, .seconds(600))
+        return work
+    }
     var fence: Fence = { command, _ in command }
     /// Moves a folder to the Trash. The checks put one of their own here.
     var trash: @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
@@ -391,6 +405,7 @@ struct GitWork: Sendable {
         process.standardOutput = output
         process.standardError = said
         let ended = OSAllocatedUnfairLock(initialState: false), late = OSAllocatedUnfairLock(initialState: false)
+        let guarding = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
         let started: Bool = await withCheckedContinuation { done in
             process.terminationHandler = { _ in
                 ended.withLock { $0 = true }
@@ -402,8 +417,9 @@ struct GitWork: Sendable {
                 return
             }
             let pid = process.processIdentifier
-            Task.detached {
-                let clock = ContinuousClock(), deadline = clock.now + patience
+            let watch = Task.detached {
+                // A Mac that sleeps does not use up the time.
+                let clock = SuspendingClock(), deadline = clock.now + patience
                 while clock.now < deadline {
                     if ended.withLock({ $0 }) { return }
                     try? await Task.sleep(for: min(.milliseconds(500), deadline - clock.now))
@@ -412,11 +428,17 @@ struct GitWork: Sendable {
                 late.withLock { $0 = true }
                 await stop(entry)
             }
+            guarding.withLock { $0 = watch }
         }
         if let input = process.standardInput as? FileHandle, input !== FileHandle.nullDevice { try? input.close() }
         guard started else { return GitAnswer(end: .unstarted) }
         var answer = GitAnswer(end: process.terminationReason == .exit ? .exit(process.terminationStatus) : .stopped)
-        if late.withLock({ $0 }) { answer.end = .late }
+        if late.withLock({ $0 }) {
+            answer.end = .late
+            // The shell may be gone before the git it started. Whoever reads this answer goes on in the same repository, so
+            // nothing of it may run any more.
+            await guarding.withLock { $0 }?.value
+        }
         guard let printed = try? Data(contentsOf: out), let words = try? Data(contentsOf: err) else { return GitAnswer(end: .stopped) }
         answer.output = printed
         answer.said = words
@@ -426,16 +448,25 @@ struct GitWork: Sendable {
     /// Stops git as Control-C in a terminal does: git takes its locks away, and a hook puts back what it had moved out of
     /// its way. What does not end for that is ended as a chat is.
     private static func stop(_ leader: ProcessEntry) async {
-        let targets = ProcessTree.targets(for: leader)
-        var family = ProcessTree.survivors(of: [leader], in: ProcessTree.table())
-        for entry in family where ProcessTree.alive(entry) { kill(entry.pid, SIGINT) }
+        var family: [ProcessEntry] = []
+        /// What runs of it now, in one look: what still carries the shell's number, and what those that were found before have
+        /// started. The shell may have started git at the very moment it was told to stop, and be gone since.
+        func running() -> [ProcessEntry] {
+            let table = ProcessTree.table(), found = ProcessTree.left(by: leader, in: table) + ProcessTree.survivors(of: family, in: table)
+            family = Array(Set(family + found))
+            return Array(Set(found))
+        }
+        var told: Set<ProcessEntry> = []
         for _ in 0 ..< 60 {
-            guard family.contains(where: ProcessTree.alive) else { return }
+            let now = running()
+            guard !now.isEmpty else { return }
+            for entry in now where told.insert(entry).inserted && ProcessTree.alive(entry) { kill(entry.pid, SIGINT) }
             try? await Task.sleep(for: .milliseconds(50))
         }
-        // One whose parent has gone is no longer found from the shell.
-        family = ProcessTree.survivors(of: family, in: ProcessTree.table())
-        await ProcessTree.end(targets, grace: .seconds(4))
-        await ProcessTree.end(ProcessTree.Targets(leftovers: family), grace: .seconds(2))
+        for grace in [Duration.seconds(4), .seconds(2), .seconds(2)] {
+            let now = running()
+            guard !now.isEmpty else { return }
+            await ProcessTree.end(ProcessTree.Targets(leftovers: now), grace: grace)
+        }
     }
 }

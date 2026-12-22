@@ -1919,7 +1919,20 @@ private struct Unchecked: @unchecked Sendable {
         if error.domain == NSURLErrorDomain, [NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed].contains(error.code) {
             return (error.userInfo[NSURLErrorFailingURLErrorKey] as? URL).map(BrowserWall.device) == true ? "No device on your network has that name." : "That name was not found."
         }
+        // macOS lets an app open a site by its name only over a secure connection, unless the app says otherwise. This one does not.
+        if error.domain == NSURLErrorDomain, error.code == NSURLErrorAppTransportSecurityRequiresSecureConnection {
+            let url = error.userInfo[NSURLErrorFailingURLErrorKey] as? URL, near = url?.host(percentEncoded: false).map(BrowserHub.nearby) == true
+            return (near ? "It opens" : "Sites on the internet open") + " only over a secure connection here." + (url.flatMap(secured).map { " Try \($0) instead." } ?? "")
+        }
         return error.userInfo["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription
+    }
+    /// The same address over a secure connection, to be typed: without a name and a password in it, and only the site where the
+    /// whole would be long. Nil with a port of its own, at which a server speaks one of the two.
+    static func secured(_ url: URL) -> String? {
+        guard url.scheme?.lowercased() == "http", url.port == nil || url.port == 80, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.host?.isEmpty == false else { return nil }
+        (parts.scheme, parts.port, parts.user, parts.password) = ("https", nil, nil, nil)
+        if (parts.string?.count ?? 0) > 80 { (parts.path, parts.query, parts.fragment) = ("/", nil, nil) }
+        return parts.string
     }
     private static func cancelled(_ error: Error) -> Bool {
         let error = error as NSError

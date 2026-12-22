@@ -294,6 +294,10 @@ extension Tests {
               && HookWiring.environment(tool: "opencode", setup: setup, base: [BrowserWiring.opencodeVariable: #"{"plugin":"one"}"#]).isEmpty,
               "A configuration that is not an object, or whose plugins are not a list, is left alone, and OpenCode gets no hooks")
         check(HookWiring.opencode(plugin: pluginFile.path, existing: merged) == merged, "The plugin is in the list once")
+        let shown = HookWiring.environment(tool: "opencode", setup: setup, base: [BrowserWiring.opencodeVariable: theirs], terminal: false)
+        check(carries(shown) && shown[BrowserWiring.opencodeVariable] == nil && shown.count == 2
+              && carries(HookWiring.environment(tool: "pi", setup: setup, base: [:], terminal: false)),
+              "In the Chat view OpenCode gets no plugin of the app's, for which version 1 would wait, and the socket and the helper all the same")
 
         // Pi
         let pi = HookWiring.environment(tool: "pi", setup: setup, base: [:])
@@ -350,9 +354,9 @@ extension Tests {
               "With it, a Codex chat is started with the app's hooks")
         setup.browser = { BrowserWiring.Setup(helper: "/Applications/Shellstar.app/Contents/Helpers/shellstar-browser", socket: root.appendingPathComponent("b.sock").path,
                                               resources: root.path, files: root.appendingPathComponent("launch-browser").path) }
-        let both = values(try ChatLaunch.make(mode: .new, path: project.path, model: "m", tool: "opencode", setup: setup))
+        let both = values(try ChatLaunch.make(mode: .new, path: project.path, model: "m", tool: "opencode", terminal: true, setup: setup))
         let content = both[BrowserWiring.opencodeVariable].flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? NSDictionary }
-        check(content?["mcp"] != nil && (content?["plugin"] as? [String])?.count == 1, "An OpenCode chat gets the browser and the hooks in one configuration")
+        check(content?["mcp"] != nil && (content?["plugin"] as? [String])?.count == 1, "An OpenCode chat in its terminal gets the browser and the hooks in one configuration")
 
         // The chat: a harness's hooks move its state as Claude Code's reports do.
         let codex = OpenChat.still(folder: project.path, model: "m", tool: "codex", phase: .running)

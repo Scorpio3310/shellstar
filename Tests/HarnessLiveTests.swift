@@ -184,7 +184,10 @@ private final class LiveLaunch: Sendable {
         setup.shell = ChatShell(path: shell)
         setup.environment = environment
         setup.browser = { nil }
-        setup.hooks = { nil }
+        // With SHELLSTAR_LIVE_HOOKS=1 the app's hooks too, as in every chat of the app's: OpenCode 1 waits for its library then.
+        let config = (environment["HOME"] ?? "") + "/.config/shellstar", given = ProcessInfo.processInfo.environment["SHELLSTAR_LIVE_HOOKS"] == "1"
+        let hooks = given ? HookWiring.Setup(helper: app + "/Contents/Helpers/shellstar-hook", socket: config + "/hooks.sock", files: config + "/hooks") : nil
+        setup.hooks = { hooks }
         setup.network = { nil }
         setup.instructions = { _, _, _ in [:] }
         // What the app says of OpenCode's search goes by the version it was told and by the caches of the chat's own home.
@@ -1005,6 +1008,7 @@ extension Tests {
         let harness = run.harness, project = run.project, home = given["HOME"] ?? "", app = given["SHELLSTAR_LIVE_APP"] ?? ""
         let values = surroundings(given, home: home)
         var made: [LiveChat] = []
+        if harness == "opencode" { OpenCodePackage.note(given["SHELLSTAR_LIVE_VERSION"]) }
         // A second project, whose path begins as the first one's does for longer than a harness may take it apart.
         let folders = [(project, "")] + (given["SHELLSTAR_LIVE_TWIN"].map { [($0, "twin")] } ?? [])
         for (project, mark) in folders { for kind in ["open", "kept"] {
@@ -1053,6 +1057,10 @@ extension Tests {
                 }
                 let terminal = Process(), output = Pipe()
                 do {
+                    // As the app does before it starts one (`PickerState.launch`).
+                    if harness == "opencode" {
+                        await OpenCodePackage.look(folder: project, base: values, version: given["SHELLSTAR_LIVE_VERSION"]) { await OpenCodePackage.answers() }
+                    }
                     let start = try launch().launch(folder: project, terminal: true)
                     terminal.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
                     terminal.arguments = ["-I", fm.currentDirectoryPath + "/Tests/live/terminal.py", "sleep:6", "still:", "key:return", "sleep:2", "Please greet \(word)", "key:return",

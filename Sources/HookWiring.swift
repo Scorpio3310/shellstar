@@ -62,7 +62,12 @@ enum HookWiring {
     /// `SHELLSTAR_HOOK_WORDS` for what follows "--", or the harness's own variable where it reads plugins from one.
     /// A harness without hooks, or a setup that cannot be said safely, gets nothing.
     /// `kept`: the chat is kept to its folder, so its harness runs in a sandbox of the app's.
-    static func environment(tool: String, setup: Setup, base: [String: String], kept: Bool = false) -> [String: String] {
+    /// `terminal`: the chat is shown in its terminal. In the Chat view OpenCode gets no plugin: its own events say there all
+    /// that the plugin would, and the app passes the plugin's word over (`OpenChat.hooked`). But with any plugin OpenCode 1
+    /// waits, before its first answer, until its plugin library is installed from npm. Where a network answers no names, as
+    /// on a train or in a hotel, that took 169 seconds, and as long again for the conversation. There its terminal goes
+    /// without the plugin too, once (see `OpenCodePackage.look`).
+    static func environment(tool: String, setup: Setup, base: [String: String], kept: Bool = false, terminal: Bool = true) -> [String: String] {
         guard harnesses.contains(tool) || asking.contains(tool), plain(setup.helper), plain(setup.socket), plain(setup.files) else { return [:] }
         var words: [String] = [], result: [String: String] = [:]
         switch tool {
@@ -75,6 +80,8 @@ enum HookWiring {
         case "copilot":
             guard let folder = copilot(in: setup.files) else { return [:] }
             words = ["--plugin-dir", folder]
+        case "opencode" where !terminal:
+            break
         case "opencode":
             // A folder: version 2 loads no file by its path.
             let folder = (setup.files as NSString).appendingPathComponent(opencodeFolder)

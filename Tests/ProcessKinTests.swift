@@ -13,6 +13,7 @@ extension Tests {
         try await kinNet(root)
         try await kinSwitch(root)
         try await kinBuild(root)
+        try await networkStrays(root)
     }
 
     // MARK: Helpers

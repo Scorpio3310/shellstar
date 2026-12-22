@@ -31,7 +31,7 @@ enum EndedServers {
     /// The message with a line after it that tells the harness.
     static func told(_ text: String, _ ports: [Int], for what: String) -> String {
         guard !ports.isEmpty else { return text }
-        let line = start + what + ", and your \(named(ports)) ended with it." + ends[ports.count == 1 ? 0 : 1]
+        let line = start + (what.hasPrefix("A ") ? "a " + what.dropFirst(2) : what) + ", and your \(named(ports)) ended with it." + ends[ports.count == 1 ? 0 : 1]
         return text.isEmpty ? line : text + "\n\n" + line
     }
     /// Whether a line is the one `told` puts after a message.

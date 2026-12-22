@@ -88,7 +88,7 @@ extension PickerState {
             return
         }
         guard !chat.over else {
-            let closes = switches.blocked && !network.switches(of: id).blocked
+            let closes = switches.blocked && !network.switches(of: id).blocked || switches.enclosed && !network.enclosed.contains(id)
             network.choose(id, switches)
             network.set(id, switches)
             networkRestarts[id] = NetworkRestart(switches: switches)

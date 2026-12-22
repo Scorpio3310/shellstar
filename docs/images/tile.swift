@@ -1,7 +1,7 @@
 // Cuts a tile for the README's Why Shellstar table from a capture of a window: a part of the window,
 // 16:10, with rounded corners and a hairline border of its own, transparent outside the corners.
 //
-//     swift -O docs/images/tile.swift <capture.png> <X,Y,W,H> <tile.png> [--dark] [--width N]
+//     swift -O docs/images/tile.swift <capture.png> <X,Y,W,H> <tile.png> [--dark] [--width N] [--radius N]
 //
 // The capture is one window, as `screencapture -l <window id> capture.png` takes it on a Retina
 // screen, before frame.swift frames it. X,Y,W,H is the part to cut, in pixels from the window's top
@@ -9,9 +9,10 @@
 //
 //     --dark              the border for a capture of the app in its dark appearance
 //     --width N           the tile's width in pixels, when it should not be the part's own width
+//     --radius N          rounder corners, for a part that reaches a corner of the window: 52 hides the window's own
 //
 // The README shows a tile 400 points wide, so a tile is at least 760 pixels wide. The corners have a
-// radius of 20 pixels and the border is 2 pixels wide, in the colours of GitHub's own borders.
+// radius of 20 pixels, unless --radius says another, and the border is 2 pixels wide, in the colours of GitHub's own borders.
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -30,7 +31,7 @@ var arguments = Array(CommandLine.arguments.dropFirst())
 guard arguments.count >= 3 else { fail("usage: swift -O tile.swift <capture.png> <X,Y,W,H> <tile.png> [--dark] [--width N]") }
 let (input, rect, output) = (arguments[0], numbers(arguments[1], 4), arguments[2])
 arguments.removeFirst(3)
-var dark = false, width: Int?
+var dark = false, width: Int?, radius = 20.0
 while let option = arguments.first {
     arguments.removeFirst()
     switch option {
@@ -39,6 +40,10 @@ while let option = arguments.first {
         guard let value = arguments.first, let number = Int(value) else { fail("--width needs a number") }
         arguments.removeFirst()
         width = number
+    case "--radius":
+        guard let value = arguments.first, let number = Double(value) else { fail("--radius needs a number") }
+        arguments.removeFirst()
+        radius = number
     default: fail("Unknown option \(option)")
     }
 }
@@ -72,7 +77,7 @@ let context = CGContext(data: nil, width: tileWidth, height: tileHeight, bitsPer
                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
 context.interpolationQuality = .high
 let bounds = CGRect(x: 0, y: 0, width: tileWidth, height: tileHeight)
-let (radius, line) = (20.0, 2.0)
+let line = 2.0
 context.addPath(CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil))
 context.clip()
 context.draw(cut, in: bounds)

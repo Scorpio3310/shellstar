@@ -66,6 +66,11 @@ Shellstar is a launcher. The engine runs the models and the harness you chose do
 
 A project is a folder you work in. Choose it in the sidebar, and its page begins with a question, "What should Claude Code do in shop?", and the field for the answer. Write your task and press Return: a chat opens with it.
 
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/page-dark.png">
+  <img src="images/page-light.png" alt="A project's page: What should Claude Code do in design-system?, and the field with a task in it, Claude Code, Qwen3.8-27B and oMLX by their names, Ask First, the branch and Send; under it that the model is loaded, the project's AGENTS.md and Project Settings…, and two things to begin with, Explain this project and Run the tests" width="840">
+</picture></p>
+
 - **The field** is the composer of [the Chat view](#the-chat-view). It takes files, pictures, `@` for the project's files and `/` for commands, and it keeps what you wrote while you look at another project or quit.
 - **Harness, model and engine** stand in it by their names, such as `Claude Code · Qwen4-35B · oMLX`. Click them, or press ⌥⌘K, to change any of the three: the engine is at the top, the harnesses on the left, the models on the right. What doesn't fit is grey and says why, such as a model too small for the harness. The folder remembers your choice.
 - **The mode** beside them says how far the harness may go without asking.
@@ -251,12 +256,17 @@ A chat is in its terminal or in the Chat view, a conversation in a reading colum
 
 A chat can be kept to its project: it changes files only there and in temporary folders, and can't read your keys, your other projects or the rest of your home folder. Because it can't leave, it can also stop asking. **Project Settings… › Keep to This Folder** has three choices: **Off**, **Keep to this folder**, and **Keep to this folder, and don't ask**. It counts from a chat's next start.
 
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/fence-dark.png">
+  <img src="images/fence-light.png" alt="Keep to This Folder for coffee-store: Off, Keep to this folder, and Keep to this folder, and don't ask, each with what it means, then Also Allowed and What Works Differently" width="840">
+</picture></p>
+
 - **How it holds.** The harness and everything it starts run in a macOS sandbox. Each start is tried first: the chat's own process must fail to write a file outside, or nothing starts and a card says so, with **Try Again** and **Start Without It** for this once. The lock beside the mode in the composer shows only while macOS itself says that this chat's process is held.
 - **What ran before.** A program that a chat had started before it was kept, such as a server in the background, stays outside: a sandbox can't be put around what runs already. It is named over the composer or the terminal, with **Stop** beside it. The lock is off as long as one of them runs, also when you have put the notice away.
 - **Don't Ask in This Folder** is a mode in the composer's menu. The harness still asks, and Shellstar allows edits, commands, reads and searches one by one, each after another look at the lock. Plans, questions, web pages and MCP tools ask you. If the sandbox does not hold at that moment, the chat asks you too. It is for the Chat view; in its terminal a harness asks as it always does.
 - **For one chat.** **Keep to This Folder** at the end of the mode menu, or in the menu of a chat in its terminal in the sidebar, starts the chat again with it on or off, and the conversation stays. Where it can't be switched, it says why.
 - **Also Allowed** opens more folders to the project's chats, such as a package beside it. The home folder and a folder that holds your keys can't be added.
-- **What works differently.** `git push`, SSH, `gh`, `sudo` and Docker don't work, and Git's settings and hooks can't be changed. Programs download their packages again the first time, into folders of the chat's own. Swift packages build only with `--disable-sandbox`. A file that you add to a message from outside the project goes as a copy, which only that project's chats can read, and none can change: your own stays as it is, and so does the project. A folder from outside is not copied: allow it under **Keep to This Folder**, or add the files the chat needs.
+- **What works differently.** `git push`, SSH, `gh`, `sudo` and Docker don't work, and Git's settings and hooks can't be changed. Programs download their packages again the first time, into folders of the chat's own. Swift packages build only with `--disable-sandbox`. OpenCode 1 can't fetch the ripgrep it searches with; if your Mac has none, the chat says so as it starts, and `brew install ripgrep` helps. A file that you add to a message from outside the project goes as a copy, which only that project's chats can read, and none can change: your own stays as it is, and so does the project. A folder from outside is not copied: allow it under **Keep to This Folder**, or add the files the chat needs.
 - **At a turn's end**, "Kept out of 3 places" opens to what the chat was refused. macOS tells that only to an administrator's account.
 
 What each harness adds:
@@ -282,6 +292,11 @@ What it does not promise:
 ### Check After Each Turn
 
 "Done" is the model's word. A project can have a command of its own that says so too: its tests, a build, a linter. Shellstar runs it after each turn in the Chat view that changed files, and the turn's card ends with what came of it: "Checked `npm test` · 13 passed · 12 s". A failure is open, with the end of what it printed. **Project Settings… › Check After Each Turn** has it.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/checked-dark.png">
+  <img src="images/checked-light.png" alt="The end of a Qwen Code turn: a line for each file it read and edited, its reply, and the card with the file it changed, Undo, Review and Commit…, and under it Checked npm test, 9 passed" width="840">
+</picture></p>
 
 - **The command** is one line, which your login shell runs in the chat's folder. The field offers what the project's files name, such as the `test` script in `package.json`. **Try Now** runs it before you save. It is a program with your rights that nobody is asked about each time, so take one that you would run yourself.
 - **When it runs.** After a turn that changed files, also ones that only a command changed. Not after a turn that you stopped or that failed, one in plan mode, or while a message of yours waits; the next turn's end sees to it then. **Chat › Run Check**, and **Run Again** on the line, run it at any time in between.
@@ -393,7 +408,7 @@ oMLX runs the models unless you choose otherwise. Ollama on this Mac and a custo
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/engine-dark.png">
-  <img src="images/engine-light.png" alt="A project's page with the panel of harness, model and engine open from the names in its field: oMLX, Ollama and Custom Endpoint (No Address) at the top, the harnesses on the left, the models on the right" width="840">
+  <img src="images/engine-light.png" alt="A project's page with the panel of harness, model and engine open from the names in its field: oMLX, Ollama and Custom Endpoint at the top, the harnesses on the left, the models on the right" width="840">
 </picture></p>
 
 The Terminal menu runs each folder on the same engine as the window. An engine that cannot run yet says so by its name, there and in **Settings › Engine › Default Engine**: **Ollama (Not Installed)** while Ollama is neither installed nor answering, **Custom Endpoint (No Address)** until **Settings › Engine › Address** has one.
@@ -423,7 +438,7 @@ Claude Code is what a folder starts until you choose otherwise. The panel that o
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/harness-dark.png">
-  <img src="images/harness-light.png" alt="A Qwen Code chat in the Chat view: the edit to the checkout form it was allowed to make, the checkout tests it ran, which passed, and its reply with a code block; the sidebar with Qwen beside its chat" width="840">
+  <img src="images/harness-light.png" alt="A Qwen Code chat in the Chat view: a line for each file it read and each edit it was allowed to make, the checkout tests it ran, 9 passed, its reply with a code block, and the file it changed with Undo, Review and Commit…" width="840">
 </picture></p>
 
 - On oMLX, oMLX configures the harnesses it has an integration for (Claude Code to Copilot CLI) and starts them. The launcher only says which one, and passes on **Continue** or **Resume** in the harness's own words. Qwen Code, Oh My Pi and Goose are not among oMLX's, so the app sets them up itself on oMLX too, with oMLX's address, key and models. On Ollama and on a custom endpoint the app sets every harness up, for that chat alone, and writes no file of the harness's own. **Harness** is in the Terminal menu as well (T).

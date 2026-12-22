@@ -1325,6 +1325,29 @@ else:
     print("PASS  A cloud provider in the person's shell files doesn't take Claude Code away from the engine, and their other variables stay")
     print("PASS  Nor does a proxy there take a harness away from this Mac, in the terminal, the window and on pipes" + (", with oMLX at the Mac's own address in a network" if address else ""))
 
+    # OpenCode in a chat that can't fetch ripgrep: the app names a folder with one, or says what is missing.
+    searching = root/"searching"
+    searching.mkdir()
+    executable(searching/"rg", "echo found")
+    for word, inside in ((str(searching), True), ("OpenCode can’t search the files in this chat", True), (str(searching), False)):
+        given = dict(SHELLSTAR_OMLX_CLI=str(root/"probe"), SHELLSTAR_SEARCH=word)
+        if inside:
+            chat("new", str(one), "Qwen4", tool="opencode", **given)
+            stop()
+            shown = quiet()
+        else:
+            start("--native", "new", str(one), "Qwen4", "opencode", **given)
+            shown = wait_for("session ended")
+            press("\r")
+            stop()
+        found = json.loads((root/"probed").read_text())["environment"]
+        (root/"probed").unlink()
+        added = inside and word.startswith("/")
+        assert found["PATH"] == env["PATH"] + (":" + word if added else "") and "SHELLSTAR_SEARCH" not in found, (word, inside, found["PATH"])
+        assert ("can’t search the files" in shown) == (not word.startswith("/")), (word, shown[-800:])
+    shutil.rmtree(searching)
+    print("PASS  An OpenCode chat that can't fetch ripgrep finds the one this Mac has at the end of its PATH, or says in its card what is missing; in Terminal nothing changes")
+
     # The app's helper keeps what it writes to this account alone, and gives the harness it becomes the mask it was started with.
     private = root/"private-config"
     def helped(*words):

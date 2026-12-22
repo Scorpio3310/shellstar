@@ -432,8 +432,11 @@ extension Tests {
         await lab.until { state.git.glances[tree]?.changes == 1 }
         check(state.enabled(.commit) && state.reason(.removeWorktree) == "1 file is not committed" && !state.enabled(.removeWorktree), "A turn's end has the folder looked at again")
 
-        // The project is kept to its folder, and no fence can be proved yet: git is not started for its hooks.
-        try store.setFence(tree, Fence.Setting(on: true))
+        // The project is kept to its folder: git's hooks run in the fence, and reach nothing that runs outside it later.
+        state.setFence(tree, Fence.Setting(on: true))
+        let config = lab.read(shop + "/.git/config")
+        let plants = "echo ran > hook-ran.txt; d=$(git rev-parse --git-common-dir); echo x > \"$d/hooks/planted\"; echo '[x]' >> \"$d/config\"; exit 0"
+        for hook in ["pre-commit", "pre-merge-commit"] { lab.hook(hook, plants, in: shop) }
         let head = lab.git("rev-parse", "HEAD", in: tree)
         state.perform(.commit)
         guard case .commit(let model) = state.git.sheet else { fatalError("FAILED: Commit… opens its sheet") }
@@ -442,13 +445,44 @@ extension Tests {
         for row in model.others { model.tick(row, true) }
         model.message = "X"
         await model.commit()
-        check(model.problem == .words(GitAnswer.unfenced) && lab.git("rev-parse", "HEAD", in: tree) == head, "A kept project's hooks are not run without the fence: \(String(describing: model.problem))")
-        try store.setFence(tree, Fence.Setting(on: false))
-        await model.commit()
-        check(model.done != nil && lab.git("log", "-1", "--format=%s", in: tree) == "X", "Without it the commit is made: \(String(describing: model.problem))")
+        check(model.done != nil && lab.git("log", "-1", "--format=%s", in: tree) == "X" && lab.git("rev-parse", "HEAD~", in: tree) == head, "A commit of a kept chat is made in the fence: \(String(describing: model.problem))")
+        check(lab.read(tree + "/hook-ran.txt") == "ran\n" && !fm.fileExists(atPath: shop + "/.git/hooks/planted") && lab.read(shop + "/.git/config") == config, "Its hook ran, and could change neither git's hooks nor its settings")
+        try fm.removeItem(atPath: tree + "/hook-ran.txt")
         state.git.sheet = nil; state.git.dismissed()
+        // The merge writes in the repository's own folder, so the fence is around that one.
+        lab.write("b\nb\n", shop + "/b.txt"); lab.git("commit", "-qm", "Main", "--no-verify", "b.txt", in: shop)
+        let away = lab.worktree("away", of: shop)
+        lab.write("y\n", away + "/y.txt"); lab.git("add", ".", in: away); lab.git("commit", "-qm", "Y", "--no-verify", in: away)
+        lab.write("b\nb\nb\n", shop + "/b.txt"); lab.git("commit", "-qm", "Main too", "--no-verify", "b.txt", in: shop)
+        state.projects.append(Project(path: away)); state.setFence(away, Fence.Setting(on: true))
+        let third = OpenChat.still(folder: away, model: large, tool: "claude", phase: .running, activity: .idle)
+        state.terminals.add(third); state.show(third)
+        state.perform(.mergeBack)
+        guard case .merge(let merge) = state.git.sheet else { fatalError("FAILED: Merge Back… opens its sheet") }
+        await lab.until { if case .trying = merge.phase { false } else { true } }
+        await merge.merge()
+        if case .done = merge.phase {} else { check(false, "A merge of a kept chat is made in the fence: \(merge.phase) \(String(describing: merge.problem))") }
+        check(lab.read(shop + "/hook-ran.txt") == "ran\n" && lab.read(shop + "/y.txt") == "y\n" && !fm.fileExists(atPath: shop + "/.git/hooks/planted") && lab.read(shop + "/.git/config") == config, "And its hook could change nothing of git's")
+        try fm.removeItem(atPath: shop + "/hook-ran.txt")
+        state.git.sheet = nil; state.git.dismissed()
+        // A folder that no fence can be made for: git is not started.
+        let odd = lab.repository("shop \"2\"")
+        lab.write("x\n", odd + "/x.txt")
+        state.projects.append(Project(path: odd)); state.setFence(odd, Fence.Setting(on: true))
+        let fourth = OpenChat.still(folder: odd, model: large, tool: "claude", phase: .running, activity: .idle)
+        state.terminals.add(fourth); state.show(fourth)
+        state.perform(.commit)
+        guard case .commit(let last) = state.git.sheet else { fatalError("FAILED: Commit… opens its sheet") }
+        await lab.until { last.state != nil }
+        for row in last.others { last.tick(row, true) }
+        last.message = "X"
+        await last.commit()
+        check(last.problem == .words(GitAnswer.unfenced) && lab.git("log", "-1", "--format=%s", in: odd) == "Start", "Without a fence git is not started for a kept chat: \(String(describing: last.problem))")
+        state.git.sheet = nil; state.git.dismissed()
+        for hook in ["pre-commit", "pre-merge-commit"] { try fm.removeItem(atPath: shop + "/.git/hooks/" + hook) }
+        state.show(chat)
         await lab.until { state.git.glances[tree]?.changes == 0 }
-        check(state.reason(.removeWorktree) == "fix has 1 commit that is not in main", "And the menus know it")
+        check(state.reason(.removeWorktree) == "fix has 1 commit that is not in main", "And the menus know it: \(state.reason(.removeWorktree) ?? "nothing")")
 
         // From the Review sheet: that one goes first.
         state.git.commitNext(state.gitChat(chat))

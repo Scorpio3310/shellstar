@@ -22,8 +22,9 @@ import AppKit
     }
     /// Asked when it is needed, not with every look at a menu.
     var changes: @MainActor () -> [DiffModel]? = { nil }
-    /// The fence of Keep to This Folder, for a chat in a project that has it on. Nil runs git as `GitDesk.work` does.
-    var fence: GitWork.Fence?
+    /// The fence of Keep to This Folder, for a chat that is kept. Nil runs git as `GitDesk.work` does. Asked for with each
+    /// step, not with every look at a menu.
+    var fence: @MainActor () -> GitWork.Fence? = { nil }
     /// The chats the app has open in a folder or one inside it, this one too.
     var chats: @MainActor (String) -> [Other] = { _ in [] }
     /// Whether a turn is running, of any chat, in a folder or one inside it.
@@ -161,7 +162,7 @@ struct GitOffer: Equatable, Sendable {
 
     private func work(for chat: GitChat) -> GitWork {
         var work = work
-        if let fence = chat.fence { work.fence = fence }
+        if let fence = chat.fence() { work.fence = fence }
         return work
     }
     func commit(_ chat: GitChat) {

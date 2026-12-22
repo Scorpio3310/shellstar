@@ -11,7 +11,7 @@ extension PickerState {
         var git = GitChat(folder: chat.folder)
         let conversation = chat.conversation
         git.changes = { [weak conversation] in conversation?.standing }
-        git.fence = gitFence(chat.folder)
+        git.fence = { [weak self, weak chat] in chat.flatMap { self?.gitFence($0) } }
         git.chats = { [weak self] in self?.chats(within: $0).map { GitChat.Other(title: SidebarWords.title($0), harness: $0.harness.name) } ?? [] }
         git.working = { [weak self] in self?.chats(within: $0).contains(where: Self.atWork) ?? true }
         git.silent = { [weak self] in self?.chats(within: $0).first { $0.running && $0.conversation == nil && $0.activity == nil }?.harness.name }
@@ -39,11 +39,25 @@ extension PickerState {
         return git
     }
 
-    /// The fence for what git runs of a repository's own in a folder: its hooks and its filters. Until the fence is wired
-    /// to the chats, nothing can prove it holds, so git isn't started where Keep to This Folder is on.
-    private func gitFence(_ folder: String) -> GitWork.Fence {
-        let store = store
-        return { command, _ in store.fence(for: folder).on ? nil : command }
+    /// The fence for what git runs of a repository's own for a chat that is kept to its folder: its hooks and its filters,
+    /// which the chat may have written. Nil for a chat that is not kept.
+    private func gitFence(_ chat: OpenChat) -> GitWork.Fence? {
+        let setting = fence(of: chat)
+        // By the run it has, or by what it would start with next: either is enough.
+        guard keeping(chat).on() || setting.on else { return nil }
+        return Self.gitFence(chat.folder, also: setting.also, offline: network.switches(of: chat.id).blocked || Fence.harnesses[chat.tool]?.offline == true)
+    }
+    /// It is around the folder git works in: the chat's own, and for a merge the repository's. When it can't be made, git
+    /// is not started.
+    nonisolated static func gitFence(_ folder: String, also: [String], offline: Bool) -> GitWork.Fence {
+        { command, folders in
+            guard let top = folders.first else { return nil }
+            let own = GitPlace.real(folder) ?? folder, project = own.hasPrefix(top + "/") ? own : top
+            let git = Fence.gitFencing(for: project)
+            guard let start = try? Fence.start(FencePlan(project: project, extra: also, cache: Fence.cacheFolder(for: project, harness: "").path, tag: "shellstar-git",
+                                                         harness: "", common: git.common, worktree: git.worktree, offline: offline)) else { return nil }
+            return [Fence.sandbox, "-p", start.profile, "/usr/bin/env"] + start.environment.sorted { $0.key < $1.key }.map { $0.key + "=" + $0.value } + command
+        }
     }
 
     /// Looks at the folders of the open chats for what the menus say of them, one after another.
@@ -55,7 +69,10 @@ extension PickerState {
     }
     /// Takes back what is left of merges that the app was stopped in, at its start.
     func takeBackMerges() {
-        let folders = projects.map { (folder: $0.path, fence: Optional(gitFence($0.path))) }
+        let folders = projects.map { project in
+            let setting = store.fence(for: project.path)
+            return (folder: project.path, fence: setting.on ? Self.gitFence(project.path, also: setting.also, offline: false) : nil)
+        }
         Task { await git.recover(folders) }
     }
 

@@ -370,6 +370,9 @@ struct Tests {
         /// =loosechats draws only those of that group.
         /// =benchown draws only those of that group.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
+        // The folder of the chats without a project, for as long as the pictures are drawn: what the ones of those chats
+        // leave behind still asks for it in the next appearance.
+        setenv(LooseChats.variable, store.dir.appendingPathComponent("Chats").path, 1)
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "browser" { try renderBrowser(Store(store.dir.appendingPathComponent("browser-pictures"))); return }
         if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }

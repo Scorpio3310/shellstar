@@ -1608,6 +1608,7 @@ struct BrowserDoing: Sendable, Equatable {
             .compactMap { $0 }.joined(separator: " and ")
         let mark = mark(tab)
         let clock = ContinuousClock(), begun = clock.now, deadline = begun + .seconds(limit)
+        var rest = text == nil ? nil : tab.view.map { Rest($0) }
         while true {
             try Task.checkCancellation()
             guard isOpen(tab) else { throw Stop(.failed, "The chat's browser closed while waiting.") }
@@ -1628,6 +1629,12 @@ struct BrowserDoing: Sendable, Equatable {
             }
             if met { break }
             let now = clock.now
+            // The text was guessed, and the page has done what it was at and says something else.
+            if now < deadline, await rested(tab, &rest) {
+                let done = "The page does not show \(what), but it has finished what it was doing and nothing more changes, so it was not waited for any longer."
+                let reply = await finish(tab, mark, settle: nil, done: done, say: say)
+                throw Stop(.timeout, reply + "\nIf it should still come, wait for it again.")
+            }
             guard now < deadline else {
                 let waited = "Waited \(Self.span(.seconds(limit))), and the page does not show \(what) yet."
                 if let sight = await sight(tab) {
@@ -1838,9 +1845,11 @@ struct BrowserDoing: Sendable, Equatable {
             after.append("The page showed the text \(Self.quoted(awaiting, 60)) before this too, so wait_for did not wait. "
                          + "Wait for text the action brings, such as a message, with \(say.tool(.wait)).")
         } else if let awaiting {
-            let waited = await expect(awaiting, page)
+            let waited = await expect(awaiting, tab)
             came = waited.came
-            after.append(waited.came
+            after.append(waited.rested
+                         ? "The page does not show the text \(Self.quoted(awaiting, 60)), but it has finished what it was doing and nothing more changes. If it should still come, wait for it with \(say.tool(.wait))."
+                         : waited.came
                          ? "The page shows the text \(Self.quoted(awaiting, 60)) (after \(Self.number((waited.took * 10).rounded() / 10)) s)."
                          : "Waited \(Self.span(expecting)), and the page does not show the text \(Self.quoted(awaiting, 60)) yet. Wait longer with \(say.tool(.wait)), or go on from what the page shows.")
         }
@@ -1931,19 +1940,30 @@ struct BrowserDoing: Sendable, Equatable {
         guard let text = Self.word(given) else { return (nil, false) }
         return (text, (try? await page.contains(text)) == true)
     }
+    /// Whether a page that was at work has done it, as `Rest` tells. It looks now and then, and leaves the agent's view of
+    /// the page as it was: the agent has not heard of what is new.
+    private func rested(_ tab: Record, _ rest: inout Rest?) async -> Bool {
+        guard rest?.due(.now) == true, !tab.page.loading else { return false }
+        let view = tab.view, idle = tab.page.idle
+        defer { tab.view = view }
+        guard await survey(tab, whole: false) != nil, let now = tab.view else { return false }
+        return rest?.done(now, idle: idle, at: .now) == true
+    }
     /// Waits for text after an action, as `wait` does, up to `awaiting`.
-    private func expect(_ text: String, _ page: any Page) async -> (came: Bool, took: Double) {
-        let clock = ContinuousClock(), begun = clock.now, deadline = begun + expecting
+    private func expect(_ text: String, _ tab: Record) async -> (came: Bool, took: Double, rested: Bool) {
+        let page = tab.page, clock = ContinuousClock(), begun = clock.now, deadline = begun + expecting
+        var rest = tab.view.map { Rest($0) }
         while !Task.isCancelled {
             let turn = max(.zero, min(Self.waitTurn, deadline - clock.now))
             do {
-                if try await page.comes(text: text, ref: nil, within: turn) { return (true, (clock.now - begun) / .seconds(1)) }
+                if try await page.comes(text: text, ref: nil, within: turn) { return (true, (clock.now - begun) / .seconds(1), false) }
             } catch {
                 try? await Task.sleep(for: min(.milliseconds(50), turn))
             }
             guard clock.now < deadline else { break }
+            if await rested(tab, &rest) { return (false, (clock.now - begun) / .seconds(1), true) }
         }
-        return (false, (clock.now - begun) / .seconds(1))
+        return (false, (clock.now - begun) / .seconds(1), false)
     }
 
     /// The most characters the whole page takes in a reply, about 1,500 tokens: past it, the headings and text
@@ -2355,6 +2375,8 @@ extension BrowserHub {
         func settle(timeout: Duration) async
         /// The page still had something under way as the last settling ran out of time.
         var restless: Bool { get }
+        /// Nothing that a step set going is on its way to the page.
+        var idle: Bool { get }
         func evaluate(_ body: String, arguments: [String: Any], in world: WKContentWorld) async throws -> Any?
         func click(at point: CGPoint) async
         func type(_ text: String) async
@@ -2407,6 +2429,7 @@ extension BrowserHub {
         func reload(timeout: Duration) async throws { try await tab.reload(timeout: timeout) }
         func settle(timeout: Duration) async { await tab.settle(timeout: timeout) }
         var restless: Bool { tab.restless }
+        var idle: Bool { tab.idle }
         func evaluate(_ body: String, arguments: [String: Any], in world: WKContentWorld) async throws -> Any? {
             // The agent's own script is a step like any other.
             defer { if world == .page { tab.stepped() } }
@@ -2463,6 +2486,7 @@ extension BrowserHub {
 /// What a page need not say: the checks' stand-ins have no work of their own, and are asked again after a while.
 extension BrowserHub.Page {
     var restless: Bool { false }
+    var idle: Bool { true }
     func holds(_ ref: String, text: String) async throws -> Bool {
         var element = try await focused()
         if element?.ref != ref { element = try await snapshot(scope: ref, all: false, limit: 5).elements.first { $0.ref == ref } }
@@ -2610,6 +2634,40 @@ extension BrowserHub {
                 lines[element.ref] = BrowserHub.steady(element).line
                 if element.states.contains("disabled") { disabled.insert(element.ref) }
             }
+        }
+    }
+    /// Tells during a wait when a page that was at work has done it: a sign of the work has gone (a control that was
+    /// disabled, a word that the page is busy, a request under way), the page says something the agent has not heard, and
+    /// then nothing changes for a while. A page that was never seen at work tells nothing, and is waited on to the end.
+    struct Rest {
+        /// How long nothing may change, and how often to look.
+        static let stillness: Duration = .seconds(1), pause: Duration = .milliseconds(400)
+        private let before: View
+        private var signs: Set<String>
+        private var last: View?, since = ContinuousClock.now, looked: ContinuousClock.Instant?
+
+        init(_ before: View) {
+            self.before = before
+            signs = before.disabled.union(before.busy)
+        }
+        /// Whether it is time for another look.
+        func due(_ now: ContinuousClock.Instant) -> Bool { looked.map { now - $0 >= Self.pause } ?? true }
+        /// `idle`: no request of the page's is under way.
+        mutating func done(_ now: View, idle: Bool, at time: ContinuousClock.Instant) -> Bool {
+            looked = time
+            let here = now.disabled.union(now.busy).union(idle ? [] : ["a request"])
+            let ended = !signs.subtracting(here).isEmpty
+            signs.formUnion(here)
+            let told = !Set(now.texts).subtracting(before.texts).isEmpty || !now.said.subtracting(before.said).isEmpty
+            // Another page is another matter, and one that is busy with something else is not done.
+            guard ended, told, idle, now.busy.isEmpty, now.generation == before.generation else {
+                last = nil
+                return false
+            }
+            if let last, last.lines == now.lines, last.texts == now.texts, last.said == now.said { return time - since >= Self.stillness }
+            last = now
+            since = time
+            return false
         }
     }
     /// What `survey` found: the lines for the reply, whether they are the whole page, what says the page is busy,

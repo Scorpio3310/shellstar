@@ -165,6 +165,7 @@ extension BrowserHub {
         }
         func settle(timeout: Duration) async { await inner.settle(timeout: timeout) }
         var restless: Bool { inner.restless }
+        var idle: Bool { inner.idle }
         func evaluate(_ body: String, arguments: [String: Any], in world: WKContentWorld) async throws -> Any? {
             try await inner.evaluate(body, arguments: arguments, in: world)
         }

@@ -231,7 +231,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// window that the checks draw are made from these.
     static func still(folder: String, model: String, tool: String = Harness.standard, mode: ChatMode = .new, phase: Phase, title: String = "",
                       attention: Bool = false, call: ChatCall? = nil, activity: ChatActivity? = nil, trouble: ChatCall? = nil,
-                      engine: (any Engine)? = nil) -> OpenChat {
+                      engine: (any Engine)? = nil, session: String? = nil) -> OpenChat {
         let chat = OpenChat(folder: folder, launch: nil, mode: mode, model: model, tool: tool, engine: engine,
                             font: TerminalFont.font(TerminalFont.standard), theme: .light)
         chat.phase = phase
@@ -240,6 +240,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         chat.call = call
         chat.activity = activity
         chat.trouble = trouble
+        chat.session = session
         return chat
     }
 

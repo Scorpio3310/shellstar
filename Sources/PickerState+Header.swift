@@ -38,13 +38,13 @@ extension PickerState {
     /// Where a chat works, for the line under its name.
     func headerLine(_ chat: OpenChat) -> HeaderLine {
         let model = statusBar || chat.mode == .update ? "" : self.model(of: chat)
-        let kept = chat.fence?.held == true
+        let kept = locked(chat), loose = unkept(chat).count
         // Its folder is the app's own, and says nothing to a person.
-        if LooseChats.is(chat.folder) { return HeaderLine(place: "Chats", kept: kept, model: model.isEmpty ? nil : model) }
+        if LooseChats.is(chat.folder) { return HeaderLine(place: "Chats", kept: kept, loose: loose, model: model.isEmpty ? nil : model) }
         let repository = places.found[chat.folder]
         // A worktree is named after its project, and its branch says which one it is.
         let project = SidebarWorktree.of(chat.folder).map { ($0.origin as NSString).lastPathComponent }
-        return HeaderLine(place: project ?? chat.name, kept: kept,
+        return HeaderLine(place: project ?? chat.name, kept: kept, loose: loose,
                           branch: repository.map { $0.detached ? "commit \($0.branch)" : $0.branch },
                           changes: repository?.changes, model: model.isEmpty ? nil : model)
     }

@@ -785,7 +785,7 @@ struct BrowserDoing: Sendable, Equatable {
         defer { record?.acting -= changing ? 1 : 0 }
         // The page runs as one in view while the agent reads it or works in it, wherever its window is.
         let attends = !opener && Self.attends(request.command) ? record : nil
-        await attends?.tab.attend()
+        let drawn = await attends?.tab.attend() ?? true
         defer { attends?.tab.unattend() }
         // What it does now, for the mark and the pointer. A program's own `open` is not the agent's doing.
         let now = opener ? nil : Self.doing(request, request.arguments.element.flatMap { ref in record.flatMap { recalled($0, ref) } },
@@ -811,7 +811,8 @@ struct BrowserDoing: Sendable, Equatable {
             if ![.status, .tabs].contains(request.command) { calls[chat.id] = Call(signature: Self.signature(request), failed: false) }
             // A program's own `open` is answered to the program: the agent's news waits for the agent.
             if opener { return .success(request.id, (ignored + [outcome.text]).joined(separator: "\n")) }
-            return .success(request.id, reply(chat.id, ran, ignored + [outcome.text], status: request.command == .status), image: outcome.image,
+            let undrawn = Self.attends(request.command) ? ran.flatMap { self.undrawn($0, late: !drawn, picture: outcome.image != nil) } : nil
+            return .success(request.id, reply(chat.id, ran, ignored + [outcome.text] + (undrawn.map { [$0] } ?? []), status: request.command == .status), image: outcome.image,
                             tab: ran?.name ?? groups[chat.id]?.agentRecord?.name)
         } catch {
             if owner(of: chat.id) == .user, error is CancellationError || Task.isCancelled {
@@ -843,6 +844,17 @@ struct BrowserDoing: Sendable, Equatable {
             return .failure(request.id, failure, reply(chat.id, record, ignored + [text]), tab: record?.name)
         }
     }
+    /// What the agent hears when the page had not drawn itself by the time it was read: once, until it has, and with every
+    /// picture. `late`: it had not as the command began.
+    private func undrawn(_ record: Record, late: Bool, picture: Bool) -> String? {
+        guard late || record.tab.late else {
+            record.undrawn = false
+            return nil
+        }
+        defer { record.undrawn = true }
+        return record.undrawn && !picture ? nil : Self.undrawnWords
+    }
+    nonisolated static let undrawnWords = "The page had not drawn itself yet, as this Mac is busy or its display is off: a chart, a picture or what comes in with a movement may be missing. If you miss something, look again in a moment."
     /// Whether a command reads the page or works in it. The others are answered from what the app keeps.
     nonisolated static func attends(_ command: BrowserCommand) -> Bool {
         ![.status, .show, .tabs, .console, .network, .clearData].contains(command)

@@ -140,6 +140,8 @@ extension Tests {
               && NetStrays.line(NetStray(id: "4", name: "tmux", personal: true)) == "May hold work of yours",
               "Stop All asks neither what other chats use, nor what may be another chat's or hold the person's work, nor one that was asked")
         check(NetworkAnswer(NetSummary(), blocked: true).help.hasPrefix("Not covered: a container") && NetworkAnswer(NetSummary(), blocked: false).help.isEmpty, "What the look can't find is said beside the promise")
+        let two = [NetStray(id: "4312-17", name: "Python"), NetStray(id: "4400-18", name: "Python"), NetStray(id: "9-1", name: "node")]
+        check(two.map { NetStrays.title($0, among: two) } == ["Python (4312)", "Python (4400)", "node"], "Two of one name are told apart by their numbers")
         let again = NetStray(id: "1", name: "x", reached: ["9.9.9.9:443", "1.1.1.1:22"]).after(server) { $0 == "9.9.9.9:443" ? "quad9.net" : nil }
         check(again.reached == ["quad9.net", "1.1.1.1:22", "example.com:443"], "Where one went stays known when the connection is over: \(again.reached)")
         check(NetworkWords.block("youtube.com", harness: "Claude Code", servers: [5173]).text.hasSuffix(" Its server on port 5173 ends too."), "The question names the servers that end")

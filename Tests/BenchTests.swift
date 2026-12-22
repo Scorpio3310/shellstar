@@ -2828,13 +2828,17 @@ extension Tests {
             let coordinator = BenchCoordinator(runner: runner, archive: BenchArchive(folder: folder.appendingPathComponent("results")))
             coordinator.idlePatience = .seconds(30)
             let window = Int(given["BENCH_LIVE_WINDOW"] ?? "") ?? 49152
-            let plan = BenchPlan(suite: suite, harnesses: harnesses, model: model, window: window, repeats: 1,
+            var plan = BenchPlan(suite: suite, harnesses: harnesses, model: model, window: window, repeats: 1,
                                  patience: Double(given["BENCH_LIVE_PATIENCE"] ?? "") ?? 1, unloadOthers: false)
+            // BENCH_LIVE_PATIENCE=speed: by the model's speed, which nothing knows yet.
+            if given["BENCH_LIVE_PATIENCE"] == "speed" { plan.fit(speeds: [:], history: []) }
             say("plan: \(suite.tasks.map(\.id)) x \(harnesses.map(\.id)) on \(model), patience \(plan.patience)")
             coordinator.start(plan)
             await coordinator.settle()
             guard let result = coordinator.result else { return say("no result: \(coordinator.phase)") }
             say("result: \(result.id) \(result.state) \(result.problem ?? "") missing \(result.setup.missing)")
+            say("fit: \(result.patienceWords), slowness \(result.settings.slowness.map { String(format: "%.2f", $0) } ?? "-"), "
+                + "tool check \(result.setup.toolCheck ?? "-"), unasked \(result.setup.effort ?? "-"), left out \(BenchAdvisor.leftOut(result).map(\.text))")
             for harness in result.harnesses {
                 let cold = harness.coldStart
                 say("warm-up \(harness.id): ok \(cold?.ok ?? false) \(String(format: "%.0f", cold?.seconds ?? 0)) s, first prompt "

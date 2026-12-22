@@ -160,8 +160,10 @@ struct Launcher {
             // The harness, and the engine whose models are asked for: without one, that of new projects.
             case "--snapshot" where args.count == 2 || args.count == 3:
                 guard let kind = args.count == 3 ? EngineKind(rawValue: args[2]) : store.engine else { throw LauncherError.invalid }
-                let engine = Engines.make(kind, store: store)
                 Task.detached {
+                    // The menu waits for this, and not for a person whom macOS asks about the Keychain.
+                    if kind == .endpoint { _ = await EndpointKeys.answer(EndpointSettings.read(store)?.account ?? "", within: .seconds(3)) }
+                    let engine = Engines.make(kind, store: store)
                     for line in TerminalApp.snapshot(await engine.catalog(for: args[1]), store, engine: kind, here: NetEngine.own(engine)) { print(line) }
                     exit(0)
                 }

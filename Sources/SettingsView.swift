@@ -546,19 +546,39 @@ struct EndpointControl: View {
 struct EndpointKeyControl: View {
     let state: PickerState
     @State private var editing = false
+    /// The Keychain hasn't answered for longer than one that is open takes.
+    @State private var waited = false
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(state.endpointKeyed ? "In the Keychain" : "None").foregroundStyle(.secondary)
-            if state.endpointKeyed {
+            if let said = Self.said(state.endpointKey, long: waited) { Text(said).foregroundStyle(.secondary) }
+            switch state.endpointKey {
+            case .asking:
+                ProgressView().controlSize(.small)
+                    .task { if (try? await Task.sleep(for: .milliseconds(700))) != nil { waited = true } }
+                    .onDisappear { waited = false }
+            case .saved:
                 Button("Remove") { state.setEndpointKey("") }
                     .help("Removes the key from the Keychain")
-            } else {
+            case .refused:
+                Button("Try Again") { state.askForEndpointKey() }
+                    .help("Asks the Keychain once more. Until then chats go on without a key")
+                Button("Add…") { editing = true }
+                    .help("Keeps a key for this address in the Keychain")
+            case .none:
                 Button("Add…") { editing = true }
                     .help("Keeps a key for this address in the Keychain")
             }
         }
         .sheet(isPresented: $editing) { EndpointSheet(state: state, done: { editing = false }) }
+    }
+    static func said(_ key: PickerState.EndpointKeyed, long: Bool) -> String? {
+        switch key {
+        case .none: "None"
+        case .asking: long ? EndpointKeyWord.asking.trouble : nil
+        case .saved: "In the Keychain"
+        case .refused: "The Keychain can’t be read"
+        }
     }
 }
 

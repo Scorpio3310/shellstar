@@ -595,6 +595,21 @@ Each task's time is reckoned from what it takes at a known speed, scaled by how 
 
 **Quick cannot tell success apart, however often it runs.** With four tasks, no gap in success can be called: the test is over tasks, and it needs at least six that one harness solved more often than the other. Repeats of four tasks are still four tasks. The window says so before the start, and the result says it again. Quick still tells time, tokens, broken tests and how well a harness's tools suit the model. To tell success apart, run **Standard** or **Full**: more tasks help more than more runs.
 
+### My Tasks
+
+The app's tasks say how a harness does in general. Your own say how it does on your work. **Keep as Benchmark Task…**, in the **…** under a reply in the Chat view and in the **Chat** menu, makes one of a turn: what you asked, the project as it was before, and the project's check, which decides whether an answer is right.
+
+- **What it needs.** A turn that changed files, Undo's copies from before it, and a command under [Check After Each Turn](#check-after-each-turn). Where one of them is missing, the item says which.
+- **The words.** Every harness gets exactly what stands in the field. Add what you only said later.
+- **Where it starts.** Before this message, or before the first of the chat; then the field holds all of your messages, to be tidied up.
+- **Hidden from the harness** are the tests that the turn changed. They are put in place only to check the result. If they fit only the first solution, others fail them for no fault of their own, so look at what they ask for.
+- **Taken along** are folders that git leaves out and the check may need, such as `node_modules`. A Python `.venv` names its own place and can't be taken, so a check that needs one can't be kept.
+- **Try and Keep** tries the task as the benchmark would, in its sandbox without a network: without the change the check must fail, and with it, pass, twice. Otherwise it is not kept, and the sheet says why. The commonest reason is a turn without a test of its own.
+
+In the benchmark's window they are under **My Tasks**, each with **Try Again**, **Rename…**, **Show in Finder** and **Delete…**. No run can read the project, its other worktrees, Undo's copies or the harnesses' records of your chats, where the answer is. That is tried before the first run, and nothing runs where one of them can be read.
+
+With fewer than six tasks the result shows how each did, and names no best. A task kept from a chat with Pi may suit Pi, and the result says so. It can be exported as Markdown or CSV, with "Task 1" for a name and nothing of your code; JSON and the other kinds would hold parts of it. A task is a copy of the project's code in `~/Library/Application Support/Shellstar/Benchmark`, readable by you alone and in no backup, until you delete it.
+
 ### While it runs
 
 - Each harness first answers one short prompt on each model, its cold start.

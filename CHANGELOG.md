@@ -40,6 +40,7 @@ Shellstar is a Mac app for coding agents on a model of your own. It starts Claud
 - **A status bar in words:** "Writes 58 tok/s", "Memory 38 of 64 GB".
 - **Quicker.** Long code and long conversations keep up with the model, and the marks of a chat at work hardly cost the Mac anything.
 - **More engines work.** LM Studio loads a model with room enough for every harness, mlx-lm can be used, and Ollama's cloud models are marked and never chosen for you.
+- **Benchmark your own work.** **Keep as Benchmark Task…** under a reply keeps what you asked, the project from before it and its check. The benchmark can then say which harness and model solve it, on your Mac.
 - **The benchmark** has a **Hard** suite in preview. It waits when the engine is gone, and doesn't count the time the Mac sleeps.
 
 ### Good to know

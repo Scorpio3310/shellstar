@@ -10,7 +10,7 @@ enum Command: Int, CaseIterable {
     case close, biggerText, smallerText, defaultText, nextChat, previousChat, keepAwake, statusBar
     case updateHarness, launchOptions, worktreeChat
     case newTab, reopenTab, previousTab, nextTab
-    case chatView, nextNeeding, runCheck
+    case chatView, nextNeeding, runCheck, keepTask
     case findNext, findPrevious
     case looseChat, goOn
     case commit, mergeBack, removeWorktree
@@ -53,6 +53,7 @@ enum Command: Int, CaseIterable {
         case .chatView: "Show in Chat View"
         case .nextNeeding: "Next Chat Needing You"
         case .runCheck: "Run Check"
+        case .keepTask: OwnTurn.title
         case .looseChat: "New Chat Without a Project"
         case .goOn: GoOnButton.title
         case .commit: "Commit…"
@@ -100,7 +101,7 @@ enum Command: Int, CaseIterable {
         // A as in attention. With Option, as the other moves between chats.
         case .nextNeeding: ("a", [.command, .option])
         case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions, .goOn,
-             .commit, .mergeBack, .removeWorktree, .runCheck: nil
+             .commit, .mergeBack, .removeWorktree, .runCheck, .keepTask: nil
         }
     }
 }
@@ -357,7 +358,7 @@ enum MainMenu {
         let chat = menu("Chat")
         add(.commit, .mergeBack, .removeWorktree, to: chat)
         chat.addItem(.separator())
-        add(.runCheck, to: chat)
+        add(.runCheck, .keepTask, to: chat)
         chat.addItem(.separator())
         add(.goOn, to: chat)
 

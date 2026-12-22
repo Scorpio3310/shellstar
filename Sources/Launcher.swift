@@ -688,6 +688,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return await OwnPlaces.find(tasks, store: own.root, projects: state.projects.map(\.path), app: app)
         }
         let model = BenchWindowModel(coordinator: coordinator, archive: coordinator.archive, suites: BenchSuite.available(), state: state, own: own)
+        // A turn kept from a chat is tried here, where a benchmark would check it.
+        state.ownDesk = OwnDesk(keep: { [weak model] in await model?.keep($0, stop: $1, say: $2) ?? .stopped }, count: { [weak model] in model?.listing.tasks.count ?? 0 },
+                                open: { [weak self, weak model] in
+                                    if let model, !model.coordinator.phase.busy { model.suiteChoice = .own }
+                                    self?.showBenchmark(nil)
+                                })
         var line = state.engine.line
         // The engine is read again at each start: the project shown, its port or its tool may have changed since.
         model.refresh = { [weak state, weak coordinator] in

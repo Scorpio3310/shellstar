@@ -6,7 +6,12 @@ import Foundation
 extension PickerState {
     /// A project's check as the window shows it. Off only where it was removed. What runs is read again from the file.
     func check(for path: String) -> ProjectCheck? {
-        path.hasPrefix("/") ? ProjectChecks.check(for: path, in: checks) : nil
+        guard !checks.isEmpty, path.hasPrefix("/") else { return nil }
+        if let own = checks[path] { return own }
+        // A worktree has its repository's. Which that is stays the same, and each look for it reads the disk.
+        let owner = checkOwners[path] ?? ProjectInstructions.owner(path)
+        checkOwners[path] = owner
+        return checks[owner]
     }
     /// The sheet, for a project's folder or a chat's; the project shown without one. `trying`: as if Try Now was pressed.
     func showCheck(_ folder: String? = nil, trying: Bool = false) {

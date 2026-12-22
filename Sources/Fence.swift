@@ -982,7 +982,7 @@ enum Fence {
     /// A refusal read from one message of `watch` that carries the chat's tag: `Sandbox: who(pid) deny(n) <op> <path>`, then
     /// the tag on a line of its own. Nil for anything else, and for what no person asks about: a macOS service, the
     /// launcher's own trial, and the places of the harness itself, which it asks for at every start and works without.
-    static func refusal(from message: String, tag: String, harness: String = "", home: String = Fence.home,
+    static func refusal(from message: String, tag: String, harness: String = "", project: String = "", home: String = Fence.home,
                         harnesses: [String: FenceHarness] = Fence.harnesses, trials: String = Fence.outside.path) -> Refusal? {
         let parts = message.split(separator: "\n", maxSplits: 1).map(String.init)
         guard !tag.isEmpty, message.contains(tag), let first = parts.first, let deny = first.range(of: #"\) deny\(\d+\) "#, options: .regularExpression) else { return nil }
@@ -992,7 +992,20 @@ enum Fence {
         guard !within(path, trials) else { return nil }
         let mine = harnesses[harness] ?? FenceHarness()
         for name in mine.read + mine.quiet where !name.hasPrefix("^") && within(path, home + "/" + (name.hasSuffix("/") ? String(name.dropLast()) : name)) { return nil }
+        let program = first[..<deny.lowerBound].dropFirst("Sandbox: ".count).prefix { $0 != "(" }
+        if housekeeping(String(program), op, path, mine, project: project, home: home) { return nil }
         return Refusal(path: shortened(path), access: op.hasPrefix("file-read") ? .read : .write)
+    }
+    /// Whether the harness's own program asked for what it always asks for and works without (`FenceHarness.asks`). Some are
+    /// installed under their version's number, "2.1.353".
+    private static func housekeeping(_ program: String, _ op: String, _ path: String, _ mine: FenceHarness, project: String, home: String) -> Bool {
+        guard mine.programs.contains(program) || !mine.programs.isEmpty && !program.isEmpty && program.allSatisfy({ $0.isNumber || $0 == "." }) else { return false }
+        if mine.climbs, op == "file-read-data", !project.isEmpty, path != project, within(project, path) { return true }
+        guard path == home || path.hasPrefix(home + "/") else { return false }
+        let inside = String(path.dropFirst(home.count + 1))
+        return mine.asks.contains { name in
+            name.hasPrefix("^") ? inside.range(of: name + "$", options: .regularExpression) != nil : name.hasSuffix("/") ? (inside + "/").hasPrefix(name) : inside == name
+        }
     }
     /// Where the launcher's trial tries to write, which must fail: beside the chats' folders, in none of them.
     static var outside: URL { cacheRoot.appendingPathComponent("outside") }
@@ -1087,6 +1100,14 @@ struct FenceHarness: Sendable, Equatable {
     var mach: [String] = []
     /// Asked for at every start and rightly refused, beside `read`: not worth a line under a turn.
     var quiet: [String] = []
+    /// The same for what lies in no place of its own, but only when its own program asks (`programs`): a command of the
+    /// chat that wants the same is told of. By macOS's log of some 400 kept chats (22 December 2026). A name without "/" at
+    /// its end is that file or folder alone, and "" the home folder.
+    var asks: [String] = []
+    /// It lists the folders above the project too, on its way up, and works without.
+    var climbs = false
+    /// Its program's names in macOS's log.
+    var programs: [String] = []
     /// It opens every folder above the project on its way down, so their lists of names are readable.
     var above = false
     /// Folders to make in the chat's own folder, and the variables that lead the harness there. `{state}` is a folder for
@@ -1119,7 +1140,10 @@ extension Fence {
             read: [".claude/", ".claude.json"],
             hide: ["projects/", "history.jsonl", "file-history/", "paste-cache/", "backups/", "debug/", "plans/", "tasks/", "sessions/",
                    "session-env/", "shell-snapshots/"].map { ".claude/" + $0 },
-            write: [".claude/projects/{slug}/"], quiet: ["Applications/"]),
+            write: [".claude/projects/{slug}/"], quiet: ["Applications/"],
+            // What its MCP servers log, the lock and the new copy beside its settings, which stay as they are, and a look at
+            // the home folder some seconds after a turn.
+            asks: ["Library/Caches/claude-cli-nodejs/", "", ".claude.json.lock", #"^\.claude\.json\.tmp\.[0-9a-f.]+"#], programs: ["claude", "claude.exe"]),
         "codex": FenceHarness(
             read: [".codex/"], hide: ["history.jsonl", "memories/", "shell_snapshots/", "log/", "archived_sessions/"].map { ".codex/" + $0 },
             write: [".codex/sessions/", #"^\.codex/[a-z_]+_[0-9]+\.sqlite"# + journal, ".codex/installation_id", ".codex/thread-writer-locks/"],
@@ -1127,7 +1151,9 @@ extension Fence {
         // A database of its own, as the shared one holds sign-ins, permissions and every project's chats.
         "opencode": FenceHarness(
             read: [".config/opencode/", ".cache/opencode/"], write: [".config/opencode/.gitignore"],
-            make: [".config/opencode/"], quiet: [".local/share/opencode/", ".local/state/opencode/"], above: true,
+            make: [".config/opencode/"], quiet: [".local/share/opencode/", ".local/state/opencode/"],
+            // It looks for settings, skills and instructions of its own and of Claude Code's.
+            asks: ["", ".opencode", ".claude", ".config"], programs: ["opencode", "opencode.exe"], above: true,
             folders: ["opencode", "data/opencode", "state/opencode"],
             env: ["OPENCODE_DB": "{fence}/opencode/opencode.db", "XDG_DATA_HOME": "{fence}/data", "XDG_STATE_HOME": "{fence}/state", "XDG_CACHE_HOME": "{fence}/cache"],
             // It unpacks its search, `rg`, into its cache and runs it from there: what a chat put into the person's own would
@@ -1149,17 +1175,19 @@ extension Fence {
             read: [".copilot/", "Library/Caches/copilot/"],
             hide: ["command-history-state.json", "open-sessions-state.json", "mcp-oauth-config/"].map { ".copilot/" + $0 },
             write: [".copilot/session-state/", #"^\.copilot/session-store\.db"# + journal, ".copilot/logs/"],
+            // The number that Microsoft's tools know this Mac by.
+            asks: ["Library/Application Support/Microsoft/DeveloperTools/deviceid"], programs: ["copilot"],
             started: ["Library/Caches/copilot"], sharedChats: true),
         "qwen": FenceHarness(
             read: [".qwen/"], hide: ["projects/", "tmp/", "file-history/", "sessions/", "usage_record.jsonl", "debug/"].map { ".qwen/" + $0 },
             write: [#"^\.qwen/projects/{slug}(-[0-9a-f]+)?"#, #"^\.qwen/extension-store/lock(\.lock)?"#],
             mode: [#"^\.qwen/extension-store(/(staging|transactions|rollback))?"#],
             make: [".qwen/projects/", ".qwen/extension-store/staging/", ".qwen/extension-store/transactions/", ".qwen/extension-store/rollback/", ".qwen/extensions/"],
-            started: [".qwen/extension-store"]),
+            asks: [".npm-global"], programs: ["node"], started: [".qwen/extension-store"]),
         // Its data in the fence: with the shared one, a background program of the account's would run its commands outside.
         "omp": FenceHarness(
             read: [".omp/"], hide: [#"^\.omp/agent/(agent|history)\.db"# + journal, ".omp/agent/sessions/"],
-            folders: ["{state}/omp", "cache/omp", "data/omp"],
+            asks: [".config"], climbs: true, programs: ["omp"], folders: ["{state}/omp", "cache/omp", "data/omp"],
             env: ["XDG_STATE_HOME": "{short}/{state}", "XDG_CACHE_HOME": "{fence}/cache", "XDG_DATA_HOME": "{fence}/data"], ownChats: true),
         "goose": FenceHarness(
             read: [".config/goose/", ".local/share/goose/"], write: [".local/share/goose/sessions/", ".local/state/goose/"],

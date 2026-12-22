@@ -1421,7 +1421,7 @@ extension ChatSessionController {
             return waiting.approval.plan != nil ? "Tell \(name) what to change in the plan…" : "Tell \(name) what to do instead…"
         }
         if ChatComposerAction.of(status, draft: "") == .stop { return "Queue a message for \(name)…" }
-        guard loaded, turns.isEmpty else { return "Reply to \(name)…" }
+        guard loaded, said.isEmpty else { return "Reply to \(name)…" }
         return Self.opening(folder, fits)
     }
     /// The hint of a field for a first message, in a chat and on its project's page.

@@ -868,6 +868,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         _ = await state.finished(within: grace)
         // A launch that was on its way when the app was asked to go has opened its chat meanwhile.
         await state.terminals.closeAll()
+        // A turn that was at work has ended with its chat, and can be undone at the next start.
+        await UndoKeeper.shared.settled()
         // What a chat had put into the background may run on: the app's next run names it.
         await Task.detached { ProcessKin.shared.report(all: true) }.value
     }
@@ -881,7 +883,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if waited { return .terminateNow }
         guard agreed(), benchmarkAgreed() else { return .terminateCancel }
         state.freeze()
-        guard state.busy || !state.terminals.chats.isEmpty || state.terminals.busy else { return .terminateNow }
+        guard state.busy || !state.terminals.chats.isEmpty || state.terminals.busy || UndoKeeper.shared.isEnding else { return .terminateNow }
         Task {
             await settle()
             sender.reply(toApplicationShouldTerminate: true)

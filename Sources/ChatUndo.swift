@@ -154,7 +154,7 @@ final class ChatUndo {
         ending.insert(id)
         answers[id] = nil
         let hurries = store.hurries
-        store.schedule { [weak self] store in
+        keeper.end(in: store) { [weak self] store in
             var record = record
             record.others = company.ended(own)
             let answer = store.end(ticket, record, chat: chat, hurries: hurries)

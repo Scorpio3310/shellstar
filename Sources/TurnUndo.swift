@@ -2018,6 +2018,7 @@ final class UndoKeeper: Sendable {
     let company = UndoCompany()
     private let stores = Mutex<[String: TurnUndo]>([:])
     private let on = Mutex(true)
+    private let ending = Mutex(0)
 
     init(_ base: URL = UndoKeeper.standard, limits: UndoLimits = UndoLimits(), tools: UndoTools = UndoTools()) {
         self.base = base
@@ -2041,6 +2042,22 @@ final class UndoKeeper: Sendable {
             stores[real] = store
             return store
         }
+    }
+    /// Does what belongs to a turn's end in `store`. The app does not go before it is done (`settled`).
+    func end(in store: TurnUndo, _ work: @escaping @Sendable (isolated TurnUndo) -> Void) {
+        ending.withLock { $0 += 1 }
+        store.schedule { [self] store in
+            work(store)
+            ending.withLock { $0 -= 1 }
+        }
+    }
+    /// The picture after a turn is still being taken, somewhere.
+    var isEnding: Bool { ending.withLock { $0 > 0 } }
+    /// Waits for those pictures as the app quits, or a turn that was at work then would have no Undo at the next start. No
+    /// longer than such a picture may take: one that waits behind a big folder's first look keeps nobody.
+    @concurrent func settled(within limit: Duration? = nil) async {
+        let end = ContinuousClock.now + (limit ?? limits.later + .seconds(1))
+        while isEnding, ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(20)) }
     }
     static func name(_ folder: String) -> String { SHA256.hash(data: Data(folder.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined() }
 

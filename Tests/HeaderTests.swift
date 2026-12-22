@@ -75,7 +75,7 @@ extension Tests {
 
     private static func headerPlan() {
         func plan(_ room: CGFloat, wanted: CGFloat = 260, _ facts: [HeaderFact] = [], capsule: CGFloat = 0, offered: Bool = true) -> HeaderPlan {
-            HeaderPlan.of(room: room, wanted: wanted, facts: facts, capsule: capsule, offered: offered)
+            HeaderPlan.of(room: room, wanted: wanted, facts: facts, capsule: (capsule, min(capsule, 200)), offered: offered)
         }
         let both: [HeaderFact] = [.blocked, .awake]
         let widths = stride(from: CGFloat(1200), through: 300, by: -5).map { plan($0, both) }
@@ -95,6 +95,12 @@ extension Tests {
         check(narrowest == SidebarRoom.toolbar - HeaderRoom.lead - HeaderRoom.margin && hidden == LauncherLayout.minimum.width - 240 - HeaderRoom.margin,
               "The room begins at the detail area, or with the sidebar hidden after what stands at the window's left edge")
         check(plan(900, wanted: 800, both).said == 2, "A very long name doesn't take the facts their words: it is cut")
+        // The longest words there are, with every fact: all of it fits, and the capsule's words are the last to be cut.
+        let crowd = plan(narrowest, HeaderFact.allCases, capsule: 345), alone = plan(narrowest, capsule: 260)
+        let taken = crowd.title + crowd.capsule + ChatSurfacePicker.compactWidth + HeaderPlan.pane + HeaderFacts.width(HeaderFact.allCases, said: 0) + HeaderPlan.gap * 4
+        check(crowd.compact && crowd.said == 0 && crowd.capsule < 345 && crowd.capsule >= 200 && crowd.title >= 60 && taken <= narrowest,
+              "In the narrowest window the longest capsule, with every fact, takes no more than there is: \(taken) of \(narrowest) points, \(crowd)")
+        check(alone.capsule == 260 && alone.title >= HeaderPlan.least, "A capsule that fits keeps its words")
         check(plan(500, offered: false).title >= plan(500).title, "A harness without a Chat view leaves the name its room")
     }
 
@@ -429,6 +435,7 @@ extension Tests {
         let whole = taken(HeaderTitle(name: SidebarWords.title(long), line: state.headerLine(long), help: "", width: 2000) { EmptyView() })
         check(wide >= whole - 1 && wide - whole < 8, "So does a name: \(whole) points of \(wide)")
         terminals.close(long)
+        try await headerCrowded(root, folder)
         state.show(chat)
         state.catalog = Catalog(state: .offline)
         try await settled()
@@ -506,6 +513,43 @@ extension Tests {
               && part("oMLX status") == nil && button("Start oMLX") != nil,
               "One that is there has its path, and a stopped engine is said on the page, with Start, not in a capsule too: \(window.subtitle)")
         check(terminals.chats.isEmpty, "The header's checks leave no chat behind")
+    }
+
+    /// The engine with the longest name, which says the longest things, over a chat with every fact and a long name: in the
+    /// narrowest window nothing goes into the toolbar's menu, and it comes and goes with the engine.
+    private static func headerCrowded(_ root: URL, _ folder: String) async throws {
+        let engine = FakeEngine(kind: .endpoint, answer: { _ in Catalog(state: .offline, engine: "Custom Endpoint") })
+        let state = PickerState(store: Store(root.appendingPathComponent("crowded")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .offline, engine: "Custom Endpoint") }, services: inert, engines: { _, _ in engine })
+        state.projects = [Project(path: folder, time: 1_700_000_000)]
+        state.path = folder
+        let ready = Catalog(state: .ready, engine: "Custom Endpoint")
+        state.catalog = ready
+        let terminals = state.terminals
+        terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        let away = OllamaEngine(base: URL(string: "http://192.168.1.20:11434")!, helper: "/opt/Shellstar", folder: root)
+        let chat = OpenChat.still(folder: folder, model: large, tool: "claude", phase: .running,
+                                  title: "Move the prices to cents everywhere and round once at the very end of the checkout", engine: away)
+        terminals.add(chat)
+        state.show(chat)
+        terminals.keepAwake(chat, true)
+        state.network.blocked.insert(chat.id)
+        let window = LauncherWindow.make(root: PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())), size: LauncherLayout.minimum)
+        defer { window.contentViewController = nil; window.close(); terminals.close(chat) }
+        var out: [String] = []
+        for trouble in [Catalog.State.offline, .auth, .timeout, .ready, .auth] {
+            for hidden in [false, true] {
+                state.catalog = Catalog(state: trouble, engine: "Custom Endpoint")
+                state.columns = hidden ? .detailOnly : .all
+                try await settle(window)
+                for _ in 0 ..< 100 where !barInView(window) { try await Task.sleep(for: .milliseconds(50)); window.contentView?.superview?.layoutSubtreeIfNeeded() }
+                let found = elements(window), facts = ChatHeader.Facts(state), name = ToolbarMarker.item(window, .title)?.view?.frame.width ?? 0
+                let whole = HeaderFact.allCases.allSatisfy { fact in found.contains { $0.text == fact.words } }
+                    && (trouble == .ready || found.contains { $0.text == "Custom Endpoint status" && $0.value == facts.status })
+                if !barInView(window) || !whole || name < 60 { out.append("\(facts.words)\(hidden ? ", sidebar hidden" : ""): name \(Int(name)), \(HeaderRoom.Probe.hidden(window).count) in the menu, all said \(whole)") }
+            }
+        }
+        check(out.isEmpty, "In the narrowest window the longest engine's name, in every trouble, with every fact and a long name, leaves every item in view" + out.map { " · " + $0 }.joined())
     }
 
     /// The chat's name is the first of the bar's own items and the side pane's button the last, and none of them, nor the bell

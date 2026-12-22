@@ -1109,6 +1109,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "tables" { try harnessTables(temp); return }
         // SHELLSTAR_TEST_ONLY=fence runs Keep to This Folder's checks alone: the profile is tried on this Mac.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "fence" { try await fence(temp); return }
+        // SHELLSTAR_TEST_ONLY=names runs those of them alone that look for a chat again in folders of every kind of name.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "names" { try await keptNames(temp); return }
         // SHELLSTAR_TEST_ONLY=projectcheck runs the checks of a project's own check after a turn alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "projectcheck" { try await projectCheck(temp); return }
         // SHELLSTAR_TEST_ONLY=gitwork runs the checks of committing, merging back and removing worktrees alone, and
@@ -7034,7 +7036,9 @@ extension Tests {
         var windows: [NSWindow] = [], questions: [String] = [], answer = false
         delegate.front = { window, _ in windows.append(window) }
         delegate.confirm = { questions.append($0); return answer }
+        typedSwitches(true)
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        check(typedChanges.isEmpty, "The app turns off what macOS changes in typed text, for all its fields: \(typedChanges)")
         // The window of the checks is never on a screen, so it has no room to make.
         desk.terminals.makeRoom = {}
         desk.terminals.effects = terminals.effects

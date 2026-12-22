@@ -556,13 +556,11 @@ final class BenchCoordinator {
             // One tool call, asked of each model before its runs: a harness works by them, and a model that makes none would
             // fail every task of the night the same way. Only a plain no counts, given twice: a slow answer, one cut off as it
             // thought, or an engine that refused the question say nothing of the model.
-            var answer: ToolProbe.Answer?
             if value.facts(of: chosen.id).toolCheck != "called", let question = engine.question {
                 await idle(engine)
                 if stopping.on { return finish(value, state: .stopped) }
-                answer = await question(chosen.id)
-                if let word = answer.flatMap({ Self.word(of: $0.result) }), word != "called", !stopping.on { answer = await question(chosen.id) }
-                let word = answer.flatMap { Self.word(of: $0.result) }
+                var word = Self.word(of: await question(chosen.id))
+                if let first = word, first != "called", !stopping.on { word = Self.word(of: await question(chosen.id)) }
                 value.note(chosen.id) { $0.toolCheck = word }
                 if let word, word != "called", !plan.anyway {
                     let why = BenchPlan.noTools(chosen.id, text: word == "text", engine: engine.name)
@@ -570,10 +568,16 @@ final class BenchCoordinator {
                     guard store(value) else { awake.hold(false); return }
                 }
             }
-            // A model whose speed isn't known yet has time to spare for its warm-up: it may be slow, and able all the same.
+            // A model whose speed isn't known yet: how fast it writes, now that it has answered once. Its warm-ups go by that,
+            // and one that couldn't be timed has time to spare for them, as it may be slow, and able all the same.
             let known = !plan.bySpeed || plan.slowness[chosen.id] != nil
-            let ready = known ? plan.patience(of: chosen.id)
-                : max(2, BenchPlan.patience(slowness: BenchPlan.slowness(answer?.speed.map { Speed(generation: $0) })))
+            var writing: Double?
+            if !known, let pace = engine.pace, plan.harnesses.contains(where: { !out.contains(chosen.id + "|" + $0.id) }) {
+                await idle(engine)
+                if stopping.on { return finish(value, state: .stopped) }
+                writing = await pace(chosen.id)
+            }
+            let ready = known ? plan.patience(of: chosen.id) : writing.map { BenchPlan.patience(slowness: BenchPlan.slowness(Speed(generation: $0))) } ?? 4
 
             for harness in plan.harnesses where !out.contains(chosen.id + "|" + harness.id) {
                 guard value.coldStart(of: harness.id, model: chosen.id)?.ok != true || renewed.contains(harness.id) else { continue }
@@ -600,7 +604,7 @@ final class BenchCoordinator {
 
             // Its speed, now that it has answered: its tasks' limits go by it. A model that has runs already keeps theirs.
             if !known, !value.counted.contains(where: { value.model(of: $0) == chosen.id }) {
-                let slow = BenchPlan.slowness(BenchPlan.speed(question: answer, warm: engine.usage(began)))
+                let slow = BenchPlan.slowness(BenchPlan.speed(writing: writing, warm: engine.usage(began)))
                 plan.slowness[chosen.id] = slow
                 value.note(chosen.id) { $0.slowness = slow; $0.patience = plan.patience(of: chosen.id) }
                 let longest = value.settings.patience

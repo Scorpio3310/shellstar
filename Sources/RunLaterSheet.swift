@@ -2,6 +2,8 @@ import SwiftUI
 
 /// What the sheet and a task's card ask of the app. The list does the rest itself.
 struct LaterActions {
+    /// Whether a result still offers something: not Commit… once all of it is committed.
+    var offers: @MainActor (LaterTask, LaterResult.Action) -> Bool = { _, _ in true }
     /// Opens the sheet that a task needs: Keep to This Folder, or Check After Each Turn. Nothing is chosen there for the
     /// person. `RunLater.look` once it has closed.
     var fix: @MainActor (LaterTask, LaterReadiness.Fix) -> Void = { _, _ in }
@@ -64,6 +66,8 @@ enum LaterWords {
 /// with what came of each.
 struct RunLaterSheet: View {
     let later: RunLater
+    /// How tall it may be: as the window it hangs in. With more tasks than fit the list scrolls, and the buttons stay.
+    var room = CGFloat.infinity
     var actions = LaterActions()
     /// What the app has a sheet for. A task that needs something else says it without a button.
     var fixes: Set<LaterReadiness.Fix> = [.fence, .check]
@@ -74,14 +78,14 @@ struct RunLaterSheet: View {
     var at: Date?
 
     static let width: CGFloat = 620
-    /// More tasks than these scroll.
-    static let most = 8
 
     var body: some View {
         // The hours on offer and the words "Today" and "Tomorrow" follow the clock while the sheet is open.
-        TimelineView(.everyMinute) { context in content(at ?? context.date) }
+        LaterRoom(height: room) { TimelineView(.everyMinute) { context in content(at ?? context.date) } }
             .frame(width: Self.width)
             .task { later.look() }
+            // It may have ended while the sheet was open: then that has been seen as well.
+            .onDisappear { later.seen() }
     }
 
     private var list: LaterList { later.list }
@@ -100,10 +104,10 @@ struct RunLaterSheet: View {
                 if later.unsaved { LaterNote(words: LaterWords.unsaved, tint: .red, symbol: "xmark.octagon.fill").font(.callout) }
                 if list.tasks.isEmpty {
                     Text(LaterWords.empty).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                } else if list.tasks.count > Self.most {
-                    ScrollView { tasks }.frame(height: 420).scrollBounceBehavior(.basedOnSize)
                 } else {
-                    tasks
+                    // Two tasks are in view however small the window is.
+                    ScrollView { tasks }.frame(minHeight: min(96, CGFloat(list.tasks.count) * 48)).scrollBounceBehavior(.basedOnSize)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
                 if idle, !list.waiting.isEmpty { settings(now) }
                 if !list.tasks.isEmpty {
@@ -123,7 +127,7 @@ struct RunLaterSheet: View {
             ForEach(Array(list.tasks.enumerated()), id: \.element.id) { index, task in
                 if index > 0 { Divider().padding(.leading, 34) }
                 LaterRow(task: task, place: index + 1, ready: later.ready[task.id], live: later.live?.id == task.id ? later.live : nil,
-                         fixes: fixes, clock: clock, act: { act(task, $0) }, fix: { actions.fix(task, $0) }, show: { actions.show(task) })
+                         fixes: fixes, clock: clock, offers: { actions.offers(task, $0) }, act: { act(task, $0) }, fix: { actions.fix(task, $0) }, show: { actions.show(task) })
                     .modifier(LaterMoves(task: task, later: later))
             }
         }
@@ -208,6 +212,7 @@ struct LaterRow: View {
     var live: RunLater.Live?
     var fixes: Set<LaterReadiness.Fix> = [.fence, .check]
     var clock = LaterClock()
+    var offers: @MainActor (LaterResult.Action) -> Bool = { _ in true }
     var act: @MainActor (LaterResult.Action) -> Void = { _ in }
     var fix: @MainActor (LaterReadiness.Fix) -> Void = { _ in }
     var show: @MainActor () -> Void = {}
@@ -218,6 +223,7 @@ struct LaterRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(task.name).lineLimit(1).help(task.message)
                 Text(second).font(.subheadline).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                if let note = task.result?.note { said(note) }
                 ForEach(notes.indices, id: \.self) { notes[$0].font(.subheadline) }
             }
             Spacer(minLength: 8)
@@ -256,7 +262,7 @@ struct LaterRow: View {
     }
     @ViewBuilder private var trailing: some View {
         if let result = task.result {
-            HStack(spacing: 8) { ForEach(result.actions, id: \.self) { action in Button(action.title) { act(action) } } }
+            HStack(spacing: 8) { ForEach(result.actions.filter(offers), id: \.self) { action in Button(action.title) { act(action) } } }
         } else if task.running {
             Button("Open", action: show).disabled(live?.doing == nil)
         } else if let ready {
@@ -268,6 +274,14 @@ struct LaterRow: View {
                 Text(ready.level == .never ? "Won't start" : "Not ready").foregroundStyle(.secondary).font(.callout)
             }
         }
+    }
+
+    /// The question nobody answered, or the last lines of the failed check: all there is of it in the tooltip.
+    private func said(_ note: String) -> some View {
+        let failing = if case .failing = task.result?.kind { true } else { false }
+        return Text(failing ? note.split(separator: "\n").suffix(2).joined(separator: "\n") : "“\(note)”")
+            .font(failing ? .caption.monospaced() : .subheadline).foregroundStyle(.secondary)
+            .lineLimit(failing ? 2 : 3).truncationMode(.tail).textSelection(.enabled).help(note)
     }
 
     static func symbol(_ tone: LaterResult.Tone) -> String {
@@ -286,6 +300,21 @@ struct LaterRow: View {
         case .bad: AnyShapeStyle(.red)
         case .plain, .quiet: AnyShapeStyle(.secondary)
         }
+    }
+}
+
+/// As tall as what is in it, and no taller than `height`: then what can scroll in it does.
+struct LaterRoom: Layout {
+    let height: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.reduce(CGSize.zero) { size, view in
+            let whole = view.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+            return CGSize(width: max(size.width, whole.width), height: max(size.height, min(whole.height, height)))
+        }
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for view in subviews { view.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size)) }
     }
 }
 

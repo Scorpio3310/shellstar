@@ -396,11 +396,7 @@ struct KeepTurnItem: View {
     var keep: @MainActor () -> Void = {}
 
     var body: some View {
-        Button(action: keep) {
-            Text(OwnTurn.title)
-            if let reason = turn.reason { Text(reason) }
-        }
-        .disabled(turn != .ready)
+        MenuButton(title: OwnTurn.title, note: turn.reason, off: turn != .ready, action: keep)
     }
 }
 
@@ -480,11 +476,7 @@ struct OwnExportItems: View {
         let offers = OwnExport.offers(tasks)
         ForEach(offers.indices, id: \.self) { index in
             if index > 0, offers[index - 1].enabled, !offers[index].enabled { Divider() }
-            Button { export(offers[index].kind) } label: {
-                Text(offers[index].title)
-                Text(offers[index].text)
-            }
-            .disabled(!offers[index].enabled)
+            MenuButton(title: offers[index].title, note: offers[index].text, off: !offers[index].enabled) { export(offers[index].kind) }
         }
     }
 }

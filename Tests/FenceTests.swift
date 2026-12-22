@@ -24,12 +24,14 @@ extension Tests {
         try await fenceProfileHolds(root)       // what must be refused and what must work, with and without Block Internet
         try await fenceEscapes(root)            // the ways out, each without the fence and inside it
         try await fenceHarnesses(root)          // the nine harnesses' own places
+        try await keptNames(root)               // a chat is found again, whatever its folder is called (KeptNamesTests.swift)
         try await fenceWorktree(root)           // a linked worktree: commits work, redirects and hooks do not
         try await fenceFeature9(root)           // the app's own data folder, both directions
         try fenceStore(root)                    // project-fence.json, and the fail-safe reading of a file it can't read
         try await fenceAnswer(root)             // what the launcher gets, and the trial's receipt
         try await fenceSockets(root)            // a socket's path in a home folder with a long name
         try await fenceProofs(root)             // the two proofs: the trial, and the check on the running process
+        try await fenceStrays(root)             // what ran before the fence, and what the lock may say (FenceStraysTests.swift)
         try await fenceWiring(root)             // the launcher, the window and the conversation (FenceWiringTests.swift)
         try await givenCopies(root)             // files from elsewhere, as copies (ChatCopiesTests.swift)
     }
@@ -128,7 +130,7 @@ extension Tests {
         for harness in Fence.harnesses.keys.sorted() {
             let text = (try? Fence.profile(FencePlan(project: "/Users/a/proj", cache: "/Users/a/c", tag: "t", harness: harness, home: "/Users/a",
                                                      account: "/Users/a", temporary: "/T", path: [], developer: nil))) ?? ""
-            check(!text.isEmpty && !text.contains("(/.*)?$") && !text.contains("{slug}") && !text.contains("{fence}") && !text.contains("{state}"),
+            check(!text.isEmpty && !text.contains("(/.*)?$") && !text.contains("{slug}") && !text.contains("{pi}") && !text.contains("{fence}") && !text.contains("{state}"),
                   "\(harness)'s places are written out in full, with no pattern that misses a bare name")
         }
 
@@ -199,6 +201,14 @@ extension Tests {
               "Pi gets links to its settings and not to its keys, and a link in the folder's place is not followed")
         check(start.environment["PI_CODING_AGENT_DIR"] == cache.path + "/pi" && start.environment["PI_CODING_AGENT_SESSION_DIR"]?.hasPrefix(home.path + "/.pi/agent/sessions/--") == true
               && start.environment["UV_CACHE_DIR"]?.hasPrefix(cache.path) == true, "Its variables lead into the fence, and its chats stay where the app reads them")
+        // npm warns of each name it doesn't know, and pnpm up to 10 reads its folders only by those.
+        func npm() -> [String] { Fence.environment(plan).keys.filter { $0.hasPrefix("npm_config_") }.sorted() }
+        check(npm() == ["npm_config_cache"], "A project that is not pnpm's gets no name that npm warns of: \(npm())")
+        for (file, text) in [("pnpm-lock.yaml", "lockfileVersion: 9\n"), ("package.json", "{\"packageManager\": \"pnpm@10.4.1\"}")] {
+            try Data(text.utf8).write(to: project.appendingPathComponent(file))
+            check(npm().count == 4 && npm().contains("npm_config_store_dir"), "One of pnpm's has its store in the fence, by \(file)")
+            try fm.removeItem(at: project.appendingPathComponent(file))
+        }
         // Oh My Pi's background program outlives its chat, so another fence has another place for it.
         func state(_ change: (inout FencePlan) -> Void) -> String? {
             var plan = plan; plan.harness = "omp"; change(&plan); return Fence.environment(plan)["XDG_STATE_HOME"]
@@ -371,9 +381,12 @@ extension Tests {
              [".claude/projects/-other/a.jsonl", ".claude/history.jsonl", ".claude/.credentials.json"]),
             ("codex", [".codex/sessions/2026/a.jsonl", ".codex/state_5.sqlite", ".codex/state_5.sqlite-wal", ".codex/installation_id", ".codex/thread-writer-locks/a"], [".codex/config.toml"],
              [".codex/config.toml", ".codex/hooks.json", ".codex/state_5.sqlitex"], [".codex/auth.json", ".codex/history.jsonl"]),
-            ("opencode", [".config/opencode/.gitignore", "{fence}/opencode/opencode.db"], [".config/opencode/opencode.json"], [".config/opencode/opencode.json", ".local/share/opencode/opencode.db"],
+            // Its search lies in its cache, and the person's own would be run outside the fence.
+            ("opencode", [".config/opencode/.gitignore", "{fence}/opencode/opencode.db", "{fence}/cache/opencode/bin/new", "{fence}/cache/opencode/new.json"],
+             [".config/opencode/opencode.json", "{fence}/cache/opencode/models.json", "{fence}/cache/opencode/bin/rg"],
+             [".config/opencode/opencode.json", ".local/share/opencode/opencode.db", ".cache/opencode/models.json", ".cache/opencode/bin/rg", "{fence}/cache/opencode/bin/rg"],
              [".local/share/opencode/auth.json", ".local/share/opencode/opencode.db"]),
-            ("pi", [".pi/agent/sessions/-{slug}--/a.jsonl", ".pi/agent/settings.json.lock", "{fence}/pi/auth.json"], [".pi/agent/settings.json"],
+            ("pi", [".pi/agent/sessions/{pi}/a.jsonl", ".pi/agent/settings.json.lock", "{fence}/pi/auth.json"], [".pi/agent/settings.json"],
              [".pi/agent/settings.json", ".pi/agent/extensions/x.js", "{fence}/pi/extensions.js"], [".pi/agent/auth.json", ".pi/agent/sessions/--other--/a.jsonl"]),
             ("copilot", [".copilot/session-state/a", ".copilot/session-store.db", ".copilot/session-store.db-wal", ".copilot/logs/a"], [".copilot/config.json", "Library/Caches/copilot/program"],
              [".copilot/config.json", "Library/Caches/copilot/program"], [".copilot/mcp-oauth-config/a"]),
@@ -403,7 +416,7 @@ extension Tests {
             world.plan.harness = row.harness
             let slug = world.project.path.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "-" }.joined()
             func place(_ name: String) -> String {
-                let name = name.replacingOccurrences(of: "{slug}", with: slug)
+                let name = name.replacingOccurrences(of: "{slug}", with: slug).replacingOccurrences(of: "{pi}", with: PiStore.pi.folderName(world.project.path))
                 return name.hasPrefix("{fence}/") ? world.cache.path + name.dropFirst(7) : world.home.path + "/" + name
             }
             if ["claude", "codex"].contains(row.harness) {

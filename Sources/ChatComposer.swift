@@ -619,10 +619,7 @@ struct ChatSendButton: View {
     }
     @ViewBuilder static func choices(send: @escaping () -> Void, later: @escaping () -> Void) -> some View {
         Button("Send", action: send)
-        Button(action: later) {
-            Text("Run Later")
-            Text("Runs tonight, or when you start the list")
-        }
+        MenuButton(title: "Run Later", note: "Runs tonight, or when you start the list", action: later)
     }
     private var face: some View {
         HStack(spacing: 7) {
@@ -866,10 +863,7 @@ struct ChatModelMenu: View {
         let badges: [ModelProfile.Badge] = ModelProfile.of(model.id, in: state.catalog(of: chat)).badges
         let title: Text = ChatModelBadges.title(model.id, badges)
         let note: String = Self.note(model, conversation)
-        return Toggle(isOn: Binding(get: { chosen }, set: { if $0 { choose(model.id) } })) {
-            title
-            Text(note)
-        }
+        return MenuSwitch(title, note: note, on: Binding(get: { chosen }, set: { if $0 { choose(model.id) } }))
     }
 
     /// What stands for the models where there are none to choose from: that the chat's engine is being asked for them, what
@@ -929,11 +923,8 @@ struct ChatModeMenu: View {
         Menu {
             ForEach(conversation.permissionModes) { mode in
                 let needs = mode.permission == .inFolder && !kept
-                Toggle(isOn: Binding(get: { mode.permission == current.permission }, set: { if $0 { choose(mode.permission) } })) {
-                    Text(mode.title)
-                    if let note = needs ? "Needs Keep to This Folder" : mode.note { Text(note) }
-                }
-                .disabled(needs)
+                MenuSwitch(title: mode.title, note: needs ? "Needs Keep to This Folder" : mode.note,
+                           on: Binding(get: { mode.permission == current.permission }, set: { if $0 { choose(mode.permission) } }), off: needs)
             }
             if let chat = state.terminals.chats.first(where: { $0.conversation === conversation }) {
                 Divider()
@@ -946,8 +937,14 @@ struct ChatModeMenu: View {
         .fixedSize()
         .accessibilityLabel("Mode")
         .accessibilityValue(current.title)
-        .help(conversation.keeping.held() ? "Kept to \(URL(fileURLWithPath: conversation.folder).lastPathComponent)"
-              : "How far \(state.harness(conversation.harness).name) may go without asking")
+        .help(help)
+    }
+
+    private var help: String {
+        let folder = URL(fileURLWithPath: conversation.folder).lastPathComponent, loose = conversation.keeping.loose()
+        if conversation.keeping.held() { return "Kept to \(folder)" }
+        return loose > 0 ? "No lock: \(FenceWords.loose(loose)) to \(folder)"
+            : "How far \(state.harness(conversation.harness).name) may go without asking"
     }
 
     private func choose(_ permission: ChatPermission) {

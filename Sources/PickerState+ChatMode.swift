@@ -260,7 +260,8 @@ extension PickerState {
         case let tool where AcpHarness.harnesses.contains(tool):
             // An ACP agent goes on with a conversation by session/load, which the engine asks, not on its command line.
             // It starts its program again on a model its agent does not list (see `AcpEngine.setModel`), in the same run.
-            return AcpEngine(harness: tool, aliases: { [weak self] in await self?.aliases(on: runs, for: tool) ?? [:] }, connect: { start, words in
+            return AcpEngine(harness: tool, aliases: { [weak self] in await self?.aliases(on: runs, for: tool) ?? [:] },
+                             cut: { tool == "opencode" && OpenCodeStore.cut($0, in: $1) }, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: tool, engine: runs,
                                                  switches: switches, fence: fence(), setup: setup)
                 let browser = BrowserWiring.session(tool, launch: launch, setup: setup.browser())
@@ -272,7 +273,7 @@ extension PickerState {
             // Pi goes on with a conversation by its id on its command line, which the engine adds after the recipe's.
             return PiRpcEngine(files: files, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: "pi", engine: runs,
-                                                 switches: switches, fence: fence(), setup: setup)
+                                                 switches: switches, fence: fence().going(on: start.resume), setup: setup)
                 return .pipe(try run.start(launch, words: words), unasked: setup.browser()?.unasked == true)
             })
         default:

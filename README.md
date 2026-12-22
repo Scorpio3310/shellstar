@@ -60,7 +60,7 @@ A coding harness is the program that lets a model work in your project: read the
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-sidebar-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-sidebar-light.png">
-  <img src="docs/images/why-sidebar-light.png" alt="The sidebar: the bell with the number of chats that need you and New Chat over four projects and their chats, one at work, one going in circles that says Same failing command 5×, one finished, and one that asks Run npm test -- auth?" width="400">
+  <img src="docs/images/why-sidebar-light.png" alt="The sidebar: the bell with the number of chats that need you and New Chat over four projects and their chats, one at work, one going in circles that says Same error 5×, one finished, and one that asks Run npm test -- auth?" width="400">
 </picture><br><b>Every chat at a glance</b><br>Your projects and their chats in one list: which one works, which waits for you and what it asks, which goes in circles.</td>
 </tr></tbody>
 <tbody><tr>
@@ -72,7 +72,7 @@ A coding harness is the program that lets a model work in your project: read the
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-network-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-network-light.png">
-  <img src="docs/images/why-network-light.png" alt="The Network page: 3 sites were reached, Block Internet and Skip Statistics and Updates, and the sites the chat reached, each with why: git ls-remote, npm view and WebFetch" width="400">
+  <img src="docs/images/why-network-light.png" alt="The Network page: 3 sites were reached and 1 is blocked, the switches Block Internet and Skip Statistics and Updates, and Your Sites, where youtube.com is blocked and github.com is not" width="400">
 </picture><br><b>See what goes online</b><br>Each chat says whether anything leaves your Mac, and lists the sites it reaches and why. Block Internet keeps a harness and what it runs to your Mac, and Skip Statistics and Updates asks it to do without both.</td>
 </tr></tbody>
 <tbody><tr>
@@ -84,7 +84,7 @@ A coding harness is the program that lets a model work in your project: read the
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-benchmark-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-benchmark-light.png">
-  <img src="docs/images/why-benchmark-light.png" alt="The Harness Benchmark's summary of four harnesses on one model, and the top of Success Against Time" width="400">
+  <img src="docs/images/why-benchmark-light.png" alt="The Harness Benchmark's table with example figures: five models from 4B to 120B across, the tasks down, the hardest first, and for each whether it was solved every time, sometimes or never" width="400">
 </picture><br><b>Know which harness works best</b><br>The Harness Benchmark runs the same tasks on your model in every harness but Hermes Agent, and reports them the way published evaluations do.</td>
 </tr></tbody>
 </table>
@@ -188,7 +188,7 @@ The Network page says whether anything leaves your Mac, which sites a chat has r
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/network-dark.png">
-  <img src="docs/images/network-light.png" alt="A Claude Code chat in the Chat view that read WCAG 2.2 and looked for a newer wcag-contrast, beside its Network page: 3 sites were reached, the two switches Block Internet and Skip Statistics and Updates, and who went where, a command it ran or a web page it read, with how much went each way" width="840">
+  <img src="docs/images/network-light.png" alt="A Claude Code chat in the Chat view that looked whether the checkout should use zod, beside its Network page: 3 sites were reached and 1 is blocked, the switches Block Internet and Skip Statistics and Updates, Your Sites, where youtube.com is blocked and github.com is not, and who went where: git ls-remote, npm view and the pages it read, with how much went each way and www.youtube.com blocked" width="840">
 </picture></p>
 
 ### Harness Benchmark
@@ -197,8 +197,10 @@ The Network page says whether anything leaves your Mac, which sites a chat has r
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.png">
-  <img src="docs/images/benchmark-light.png" alt="A Harness Benchmark result of four harnesses on one model: what the results say and a summary per harness" width="840">
+  <img src="docs/images/benchmark-light.png" alt="A Harness Benchmark result with example figures for five made-up models: Largest-120B solved all 11 tasks, the table of tasks and models, and beside it why one run failed: 6 of 11 hidden tests pass, its last steps and what it changed" width="840">
 </picture></p>
+
+<p align="center"><sub>Example figures, for models that don't exist.</sub></p>
 
 The [full guide](docs/guide.md) has the rest: every key, the Terminal menu, launch options, Claude Code's settings, Software Update, and every pane of Settings.
 

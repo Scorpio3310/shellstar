@@ -12,6 +12,7 @@ extension Tests {
         headerPlan()
         await headerPlaces()
         headerPane()
+        headerMenus()
         try await headerWindow(temp)
     }
 
@@ -261,6 +262,7 @@ extension Tests {
         let run = FenceRun(project: folder, harness: "pi")
         _ = run.ask()
         chat.fence = ChatFence(run, pause: .milliseconds(20), leader: { 1 }, keeps: { _, _ in held.get() })
+        state.network.unkept[chat.id] = []
         try await settled()
         check(!state.headerLine(chat).kept, "Nor does a run that is asked to be kept and is not proved")
         held.set(true)
@@ -443,6 +445,7 @@ extension Tests {
         check(wide >= whole - 1 && wide - whole < 8, "So does a name: \(whole) points of \(wide)")
         terminals.close(long)
         try await headerCrowded(root, folder)
+        try await headerBack(root)
         state.show(chat)
         state.catalog = Catalog(state: .offline)
         try await settled()
@@ -474,6 +477,21 @@ extension Tests {
         narrowest.contentViewController = nil
         narrowest.close()
 
+        // A switch's second line, inside it and, as macOS 26 needs it, under it.
+        for apart in [false, true] {
+            let list = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 200), styleMask: .borderless, backing: .buffered, defer: false)
+            list.isReleasedWhenClosed = false
+            list.contentView = NSHostingView(rootView: VStack {
+                MenuSwitch(title: "Keep to This Folder", note: "Changes files only in shop", on: .constant(true), apart: apart)
+                MenuButton(title: "In a New Worktree…", note: "On a branch of its own", off: true, apart: apart) {}
+            })
+            defer { list.contentView = nil; list.close() }
+            try await settle(list)
+            let parts = elements(list), own = parts.filter { ["Changes files only in shop", "On a branch of its own"].contains($0.text) }
+            check(parts.contains { $0.role == "AXCheckBox" && $0.text.hasPrefix("Keep to This Folder") } && own.count == (apart ? 2 : 0)
+                  && parts.contains { $0.role == "AXButton" && $0.text.hasPrefix("In a New Worktree…") && !$0.enabled },
+                  "A switch and a button in a menu have their second line \(apart ? "as a line of its own" : "in them"): \(parts.map { "\($0.role) \($0.text)" })")
+        }
         // The menu under the name, drawn as a column, as a menu is only there while it is open.
         func menu(_ chat: OpenChat) async throws -> [Element] {
             let list = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
@@ -529,6 +547,32 @@ extension Tests {
         check(found.filter { $0.role == "AXMenuButton" && $0.value == "Ask First" }.count == 1 && found.filter { $0.text == "Harness, model and engine" }.count == 1,
               "VoiceOver finds each choice in the page's field once, not once for each part of its label: \(found.map { $0.role + " " + $0.text })")
         check(terminals.chats.isEmpty, "The header's checks leave no chat behind")
+    }
+
+    /// A chat's folder was away, as on a disk that was unplugged, and is back: Look Again reads its branch and changes again.
+    private static func headerBack(_ root: URL) async throws {
+        let folder = root.appendingPathComponent("away/shop"), there = Shared(false), store = Store(root.appendingPathComponent("away-settings"))
+        var services = inert
+        services.repository = { _ in there.get() ? Repository(branch: "main") : nil }
+        services.changes = { _ in there.get() ? 3 : nil }
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try store.record(folder.path, time: 1_700_000_000, limit: 10)
+        let engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .ready) })
+        let state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .ready) }, services: services, engines: { _, _ in engine })
+        state.projects = [Project(path: folder.path, time: 1_700_000_000)]
+        state.path = folder.path
+        state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        let chat = OpenChat.still(folder: folder.path, model: large, tool: "pi", phase: .running)
+        state.terminals.add(chat)
+        state.show(chat)
+        let window = LauncherWindow.make(root: PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())), size: LauncherLayout.chat)
+        defer { window.contentViewController = nil; window.close(); state.terminals.close(chat) }
+        try await settle(window)
+        check(state.headerLine(chat).words == "shop", "While a chat's folder is away its line has the project alone")
+        there.set(true)
+        state.perform(.reload)
+        for _ in 0 ..< 200 where state.headerLine(chat).words != "shop · main · 3 changes" { try await Task.sleep(for: .milliseconds(50)) }
+        check(state.headerLine(chat).words == "shop · main · 3 changes", "Back again, Look Again has the branch and the changes there too: \(state.headerLine(chat).words)")
     }
 
     /// The engine with the longest name, which says the longest things, over a chat with every fact and a long name: in the
@@ -626,6 +670,7 @@ extension Tests {
             if facts { state.network.blocked.insert(shown.id) } else { state.network.blocked.remove(shown.id) }
             shown.fence = facts ? ChatFence(run, leader: { 1 }, keeps: { _, _ in true }) : nil
             shown.fence?.proves()
+            state.network.unkept[shown.id] = []
             // git answers away from the main thread.
             let end = Date(timeIntervalSinceNow: 5)
             Task { await state.places.look(folder, state.services) }

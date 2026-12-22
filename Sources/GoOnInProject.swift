@@ -145,8 +145,8 @@ struct GoOnSheet: View {
     }
 
     /// No folder's path: each begins with a slash.
-    private static let other = "other"
-    private func choose(_ path: String) {
+    static let other = "other"
+    func choose(_ path: String) {
         guard path == Self.other else { return editor.pick(path) }
         Task { if let path = await state.loose.askFolder() { editor.pick(path) } }
     }

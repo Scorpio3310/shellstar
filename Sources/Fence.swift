@@ -406,9 +406,9 @@ enum Fence {
 
         // One harness's needs, as data (`FenceHarness`). A link on the way to a place is followed, as Seatbelt compares
         // where a file truly is, but never the place itself where the chat may write it: it could have put a link there.
-        let slug = proj.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "-" }.joined()
-        func rule(_ raw: String, whole: Bool = false) throws -> [String] {
-            let name = raw.replacingOccurrences(of: "{slug}", with: slug)
+        let naming = naming(plan)
+        func rule(_ raw: String, whole: Bool = false) throws -> [String] { try naming(raw).flatMap { try rule(named: $0, whole: whole) } }
+        func rule(named name: String, whole: Bool) throws -> [String] {
             // "(/|$)" and never "(…)?(/.*)?$": macOS 27's sandbox does not match "lock" with ^lock(\.lock)?(/.*)?$.
             if name.hasPrefix("^{fence}/") { return [rx("^" + (try pattern(cache)) + name.dropFirst(8) + "(/|$)")] }
             if name.hasPrefix("{fence}/") { return [try sub(cache + name.dropFirst(7).dropLast(name.hasSuffix("/") ? 1 : 0))] }
@@ -531,6 +531,10 @@ enum Fence {
             say("allow network-outbound", ["(remote unix-socket (path-literal \"/private/var/run/mDNSResponder\"))"]
                 + (try [proj, cache].map { "(remote unix-socket \(try sub($0)))" }) + sockets)
         }
+        // The services and the other harnesses on this Mac that would run its commands outside.
+        lines += LocalServices.rules(plan.shut, tag: plan.run)
+        // The key of the editor's server lies among the harness's own files, which the fence leaves open.
+        lines.append(LocalServices.editor(tag: plan.run))
         lines.append("(deny mach-lookup \(no))")
         let offline = plan.offline || mine.offline
         say("allow mach-lookup", (services + (offline ? [] : [certificates]) + mine.mach).map { "(global-name \"\($0)\")" })
@@ -564,6 +568,12 @@ enum Fence {
         var harness: String
         var sockets: [String] = []
         var offline = false
+        /// The conversation the chat goes on with.
+        var session: String? = nil
+        /// The ports on this Mac it does not reach (`LocalServices.shut`).
+        var shut: [Int: LocalServices.Kind]? = nil
+        /// The run, by which macOS's log tells which chat asked for one of them.
+        var run: String? = nil
 
         static let variable = "SHELLSTAR_FENCE"
         /// A nonce is part of a file's name.
@@ -586,6 +596,13 @@ enum Fence {
         /// The chat is not to be kept, as its project or the person said.
         case off
         case kept(Ask)
+
+        /// The same for a start that goes on with a conversation.
+        func going(on session: String?) -> Word {
+            guard case .kept(var ask) = self, let session else { return self }
+            ask.session = session
+            return .kept(ask)
+        }
     }
 
     /// The helper's part (`--fence <terminal>`): what the launcher's stand-in for the harness starts it under, and with. First
@@ -602,8 +619,9 @@ enum Fence {
         }
         let cache = cacheFolder(for: ask.project, harness: ask.harness, root: root), git = gitFencing(for: ask.project, home: home, account: account)
         let made = try start(FencePlan(project: ask.project, extra: ask.also, cache: cache.path, short: (short ?? (root == nil ? shortRoot : nil))?.path, tag: tag(ask.chat), harness: ask.harness, common: git.common,
-                                       worktree: git.worktree, sockets: ask.sockets, offline: ask.offline || environment[NetworkBlock.profileVariable] != nil, home: home, account: account,
-                                       path: (environment["PATH"] ?? "").split(separator: ":").map(String.init)))
+                                       worktree: git.worktree, sockets: ask.sockets, shut: ask.shut ?? LocalServices.shut(tool: ask.harness, home: home, environment: environment), run: ask.run,
+                                       offline: ask.offline || environment[NetworkBlock.profileVariable] != nil, home: home, account: account,
+                                       path: (environment["PATH"] ?? "").split(separator: ":").map(String.init), session: ask.session))
         let outside = (root ?? cacheRoot).appendingPathComponent("outside")
         try fm.createDirectory(at: outside, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         // The receipts of starts that are over.
@@ -765,9 +783,11 @@ enum Fence {
         }
         for name in ["tmp", "npm", "cache/clang", "cache/python", "cache/go-build", "go", "cargo", "target"] { try own(name) }
         for name in mine.folders { try own(name.replacingOccurrences(of: "{state}", with: state(plan))) }
-        for name in mine.write + mine.make where name.hasSuffix("/") && !name.hasPrefix("^") && !name.hasPrefix("{") {
-            let slug = real(plan.project).map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "-" }.joined()
-            try fm.createDirectory(atPath: plan.home + "/" + name.replacingOccurrences(of: "{slug}", with: slug), withIntermediateDirectories: true, attributes: open)
+        let naming = naming(plan)
+        for raw in mine.write + mine.make where raw.hasSuffix("/") && !raw.hasPrefix("^") && !raw.hasPrefix("{") {
+            // One whose name only the harness knows is its to make, in the folder above.
+            let name = naming(raw)[0], folder = name.hasPrefix("^") ? (raw as NSString).deletingLastPathComponent : name
+            try fm.createDirectory(atPath: plan.home + "/" + folder, withIntermediateDirectories: true, attributes: open)
         }
         // A settings folder of links to the person's own files, but for the one with the keys. Made again at each start.
         for link in mine.links {
@@ -780,6 +800,30 @@ enum Fence {
         }
         try shorten(plan)
         return Start(profile: try profile(plan), environment: environment(plan))
+    }
+    /// A harness's names with the project's in them (`FenceHarness`): `{slug}` as Claude Code and Qwen Code name the folder
+    /// of its chats, `{pi}` as Pi does. By another name what a harness writes is refused, or not found again. There are two
+    /// for `{slug}` where an accent stands on the disk as a sign of its own: Claude Code 2.1.353 composes it first, and Qwen
+    /// Code 0.30.3 doesn't (tried in the VM). Claude Code's is the first.
+    private static func naming(_ plan: FencePlan) -> (String) -> [String] {
+        let project = real(plan.project), pi = piFolder(project, plan)
+        let slugs = [project.precomposedStringWithCanonicalMapping, project].map(Sessions.folderName).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        return { raw in
+            // Pi's can hold any sign that the path has, so nothing is put into it any more.
+            guard raw.contains("{slug}") else { return [raw.replacingOccurrences(of: "{pi}", with: pi)] }
+            return slugs.map { slug in
+                raw.hasSuffix("/{slug}/") && slug.count > Sessions.longestName
+                    ? "^" + raw.dropLast(7).replacingOccurrences(of: ".", with: "\\.") + slug.prefix(Sessions.longestName) + "-[0-9a-z]+"
+                    : raw.replacingOccurrences(of: "{slug}", with: slug)
+            }
+        }
+    }
+    /// Pi looks for a conversation in the one folder it is led to, so one that lies in the folder of the name before
+    /// (`PiStore.keptNameBefore`) goes on there.
+    private static func piFolder(_ project: String, _ plan: FencePlan) -> String {
+        let chats = URL(fileURLWithPath: plan.home + "/.pi/agent/sessions", isDirectory: true)
+        let file = plan.session.flatMap { PiStore.pi.file(of: $0, folder: project, in: chats, home: plan.home) }
+        return file?.deletingLastPathComponent().lastPathComponent ?? PiStore.keptName(project)
     }
     /// The name of the folder for what a harness's background program keeps running with. Such a program outlives its
     /// chat with the fence it began in, so a chat with another fence, with Block Internet or other folders, has its own.
@@ -794,7 +838,6 @@ enum Fence {
             "TMPDIR": S + "/tmp/", "TMPPREFIX": F + "/tmp/zsh", "CLAUDE_CODE_TMPDIR": F + "/tmp",
             "npm_config_cache": F + "/npm", "BUN_INSTALL_CACHE_DIR": C + "/bun", "YARN_CACHE_FOLDER": C + "/yarn", "YARN_GLOBAL_FOLDER": F + "/yarn",
             "pnpm_config_store_dir": F + "/pnpm/store", "pnpm_config_cache_dir": C + "/pnpm", "pnpm_config_state_dir": F + "/pnpm/state",
-            "npm_config_store_dir": F + "/pnpm/store", "npm_config_cache_dir": C + "/pnpm", "npm_config_state_dir": F + "/pnpm/state",
             "PIP_CACHE_DIR": C + "/pip", "PYTHONPYCACHEPREFIX": C + "/python", "PYTHONUSERBASE": F + "/python",
             "UV_CACHE_DIR": C + "/uv", "UV_PYTHON_INSTALL_DIR": F + "/uv/python", "UV_TOOL_DIR": F + "/uv/tools",
             "UV_PYTHON_BIN_DIR": F + "/uv/bin", "UV_TOOL_BIN_DIR": F + "/uv/bin",
@@ -802,12 +845,28 @@ enum Fence {
             "GOCACHE": C + "/go-build", "GOPATH": F + "/go", "GOTELEMETRY": "off", "GOENV": "off", "GOTOOLCHAIN": "local",
             "CLANG_MODULE_CACHE_PATH": C + "/clang",
         ]
-        let slug = real(plan.project).map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "-" }.joined()
+        let naming = naming(plan)
+        // pnpm up to 10 knows them only by npm's prefix, and npm warns of each at every run: only for a project of pnpm's.
+        if usesPNPM(plan.project) {
+            result.merge(["npm_config_store_dir": F + "/pnpm/store", "npm_config_cache_dir": C + "/pnpm", "npm_config_state_dir": F + "/pnpm/state"]) { $1 }
+        }
         for (key, value) in plan.harnesses[plan.harness]?.env ?? [:] {
-            result[key] = value.replacingOccurrences(of: "{fence}", with: F).replacingOccurrences(of: "{short}", with: S).replacingOccurrences(of: "{home}", with: plan.home)
-                .replacingOccurrences(of: "{slug}", with: slug).replacingOccurrences(of: "{state}", with: state(plan))
+            result[key] = naming(value.replacingOccurrences(of: "{fence}", with: F).replacingOccurrences(of: "{short}", with: S)
+                .replacingOccurrences(of: "{home}", with: plan.home).replacingOccurrences(of: "{state}", with: state(plan)))[0]
         }
         return result
+    }
+
+    /// Whether a project's packages are pnpm's, by what lies in it or in the folders above it in its repository.
+    private static func usesPNPM(_ project: String) -> Bool {
+        let top = Git.place(for: project)?.top.path ?? project
+        var at = URL(fileURLWithPath: project, isDirectory: true).standardizedFileURL.path
+        while true {
+            if ["pnpm-lock.yaml", "pnpm-workspace.yaml"].contains(where: { fm.fileExists(atPath: at + "/" + $0) }) { return true }
+            if let text = try? String(contentsOfFile: at + "/package.json", encoding: .utf8), text.contains("\"pnpm@") { return true }
+            guard at != top, within(at, top), at != "/" else { return false }
+            at = (at as NSString).deletingLastPathComponent
+        }
     }
 
     // MARK: The proof before it is trusted
@@ -1006,7 +1065,8 @@ private enum FenceCheck {
 /// What one harness needs in the home folder and the environment, as found in the VM on 21 December 2026: data, not code.
 /// A name is in the home folder. One that ends in "/" is a folder with all in it, one that begins with "^" a regular
 /// expression for a file or a folder with all in it, another one file. One that begins with `{fence}/`, or `^{fence}/`, is
-/// in the chat's own folder. `{slug}` is the project's path with every character but letters and digits as "-".
+/// in the chat's own folder. `{slug}` and `{pi}` are the project's name as the harnesses write it (`Fence.naming`), `{pi}`
+/// in none that begins with "^".
 struct FenceHarness: Sendable, Equatable {
     /// May be read, never written: its settings and programs.
     var read: [String] = []
@@ -1066,16 +1126,19 @@ extension Fence {
         // A database of its own, as the shared one holds sign-ins, permissions and every project's chats.
         "opencode": FenceHarness(
             read: [".config/opencode/", ".cache/opencode/"], write: [".config/opencode/.gitignore"],
-            make: [".config/opencode/", ".cache/opencode/bin/"], quiet: [".local/share/opencode/", ".local/state/opencode/"], above: true,
+            make: [".config/opencode/"], quiet: [".local/share/opencode/", ".local/state/opencode/"], above: true,
             folders: ["opencode", "data/opencode", "state/opencode"],
-            env: ["OPENCODE_DB": "{fence}/opencode/opencode.db", "XDG_DATA_HOME": "{fence}/data", "XDG_STATE_HOME": "{fence}/state"], ownChats: true),
+            env: ["OPENCODE_DB": "{fence}/opencode/opencode.db", "XDG_DATA_HOME": "{fence}/data", "XDG_STATE_HOME": "{fence}/state", "XDG_CACHE_HOME": "{fence}/cache"],
+            // It unpacks its search, `rg`, into its cache and runs it from there: what a chat put into the person's own would
+            // run outside the fence. So a chat has a cache of its own, with the person's list of models, packages and `rg`.
+            links: [.init(to: "cache/opencode", of: ".cache/opencode", but: ["bin"]), .init(to: "cache/opencode/bin", of: ".cache/opencode/bin", but: [])], ownChats: true),
         // Pi must open its `auth.json`, so it gets a settings folder with one of its own.
         "pi": FenceHarness(
             read: [".pi/"], hide: [".pi/agent/sessions/", ".pi/agent/models-store.json"],
-            write: [".pi/agent/sessions/-{slug}--/", #"^\.pi/agent/[a-z-]+\.json\.lock"#,
+            write: [".pi/agent/sessions/{pi}/", #"^\.pi/agent/[a-z-]+\.json\.lock"#,
                     #"^{fence}/pi/([a-z-]+\.json\.lock|(auth|models-store)\.json|bin)"#],
             close: ["{fence}/pi/"],
-            env: ["PI_CODING_AGENT_DIR": "{fence}/pi", "PI_CODING_AGENT_SESSION_DIR": "{home}/.pi/agent/sessions/-{slug}--"],
+            env: ["PI_CODING_AGENT_DIR": "{fence}/pi", "PI_CODING_AGENT_SESSION_DIR": "{home}/.pi/agent/sessions/{pi}"],
             links: [.init(to: "pi", of: ".pi/agent", but: ["auth.json", "models-store.json", "sessions"])]),
         "copilot": FenceHarness(
             read: [".copilot/", "Library/Caches/copilot/"],
@@ -1086,7 +1149,7 @@ extension Fence {
             read: [".qwen/"], hide: ["projects/", "tmp/", "file-history/", "sessions/", "usage_record.jsonl", "debug/"].map { ".qwen/" + $0 },
             write: [#"^\.qwen/projects/{slug}(-[0-9a-f]+)?"#, #"^\.qwen/extension-store/lock(\.lock)?"#],
             mode: [#"^\.qwen/extension-store(/(staging|transactions|rollback))?"#],
-            make: [".qwen/extension-store/staging/", ".qwen/extension-store/transactions/", ".qwen/extension-store/rollback/", ".qwen/extensions/"],
+            make: [".qwen/projects/", ".qwen/extension-store/staging/", ".qwen/extension-store/transactions/", ".qwen/extension-store/rollback/", ".qwen/extensions/"],
             started: [".qwen/extension-store"]),
         // Its data in the fence: with the shared one, a background program of the account's would run its commands outside.
         "omp": FenceHarness(
@@ -1126,6 +1189,9 @@ struct FencePlan: Equatable, Sendable {
     var worktree: String? = nil
     /// The app's own sockets the chat may talk to: the hooks' and the browser's.
     var sockets: [String] = []
+    /// The ports on this Mac it does not reach, whether the internet is open or not (`LocalServices.shut`).
+    var shut: [Int: LocalServices.Kind] = [:]
+    var run: String? = nil
     /// Block Internet on too: one profile holds both, as sandboxes don't nest.
     var offline = false
     var home: String = Fence.home
@@ -1136,4 +1202,6 @@ struct FencePlan: Equatable, Sendable {
     var developer: String? = env["DEVELOPER_DIR"] ?? (try? fm.destinationOfSymbolicLink(atPath: "/var/db/xcode_select_link"))
     var app: String? = Bundle.main.bundlePath.hasSuffix(".app") ? Bundle.main.bundlePath : nil
     var harnesses: [String: FenceHarness] = Fence.harnesses
+    /// The conversation the chat goes on with, for a harness that is led to where it lies.
+    var session: String? = nil
 }

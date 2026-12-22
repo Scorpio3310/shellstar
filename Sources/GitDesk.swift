@@ -261,8 +261,11 @@ struct GitOffer: Equatable, Sendable {
         guard !chat.loose else { return nil }
         let known = repositories[chat.folder] ?? (Git.repository(chat.folder) != nil)
         repositories[chat.folder] = known
+        // Asked for before anything else, also in a folder that is gone: a look at it changes this, and the card that asked
+        // asks again when the folder is back.
+        let glance = glances[chat.folder]
         guard known else { return nil }
-        let glance = glances[chat.folder], busy = chat.working(chat.folder) ? Self.wait : nil
+        let busy = chat.working(chat.folder) ? Self.wait : nil
         var offer = GitOffer(linked: glance?.linked ?? (SidebarWorktree.of(chat.folder) != nil))
         offer.commit = busy ?? glance?.obstacle ?? (glance?.changes == 0 ? Self.committed : nil)
         offer.merge = busy

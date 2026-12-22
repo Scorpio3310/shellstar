@@ -158,8 +158,11 @@ final class RunLater {
         change { list in
             list.tasks.removeAll { $0.result != nil }
             list.word = nil
+            list.news = nil
         }
     }
+    /// The person looks at the list: the window need not say any more how it ended.
+    func seen() { if list.news != nil { change { $0.news = nil } } }
     /// Puts a task that is over back among those that wait. What it did stays where it is, and the next try has a worktree
     /// of its own.
     func runAgain(_ id: UUID) {
@@ -240,7 +243,9 @@ final class RunLater {
                 list.armed = nil
                 // The person's clock may be set to another time, and that is no sleep.
                 if slept, now.date.timeIntervalSince(date) > Self.lateness {
-                    list.word = .missed(date, closed: false)
+                    let word = LaterList.Word.missed(date, closed: false)
+                    list.word = word
+                    list.news = LaterList.news("Run Later", word.words())
                     save()
                     return hold()
                 }
@@ -254,6 +259,7 @@ final class RunLater {
         self.night = night
         list.night = night.tasks
         list.word = nil
+        list.news = nil
         guard save() else {
             self.night = nil
             list.night = nil
@@ -398,11 +404,13 @@ final class RunLater {
         let id = task.id
         var watch = LaterWatch(minutes: list.settings.minutes, blocked: blocked, harness: name, at: port.moment()), end: LaterWatch.End?
         let engine = Pulse(at: port.moment().awake)
+        var asked: String?
         while end == nil {
             await tick(Self.step)
             guard !closed else { return nil }
             let sight = chat.sight(), now = port.moment()
             end = watch.look(sight, at: now)
+            if sight.doing == .asking { asked = sight.asks }
             live = Live(id: id, doing: sight.doing, worked: watch.worked)
             if let session = chat.session, list[id]?.work?.session != session {
                 list[id]?.work?.session = session
@@ -432,7 +440,12 @@ final class RunLater {
         case .gone: .stopped
         case .fault(let fault): .fault(fault)
         }
-        return LaterResult(kind: kind, files: changed?.count, seconds: watch.worked, slept: watch.slept)
+        let note: String? = switch (end, kind) {
+        case (.asks, _): asked.map { TerminalText.plain($0, limit: 600) }
+        case (.rest(let rest), .failing): rest.check.flatMap { LaterResult.tail($0.output) }
+        default: nil
+        }
+        return LaterResult(kind: kind, files: changed?.count, seconds: watch.worked, slept: watch.slept, note: note)
     }
     private func outcome(_ rest: LaterSight.Rest, _ task: LaterTask, _ work: LaterTask.Work, _ changed: [String]?) async -> LaterResult.Kind {
         // A turn that ended in an error, as its engine went away: the engine is what the person has to look at.
@@ -457,15 +470,17 @@ final class RunLater {
             }
             list.word = .stopped(stop, after: night.count)
         }
+        // The person who stopped it is there.
+        let mine = list.tasks.filter { night.planned($0.id) && $0.result != nil }
+        let said: (title: String, text: String)? = night.stop == .person ? nil : list.word.map { ("Run Later", $0.words()) }
+            ?? (mine.isEmpty ? nil : ("Run Later is done", LaterList.count(mine)))
         self.night = nil
         list.night = nil
+        list.news = said.map { LaterList.news($0.title, $0.text) }
         live = nil
         save()
         hold()
-        // The person who stopped it is there.
-        guard night.stop != .person else { return }
-        let mine = list.tasks.filter { night.planned($0.id) && $0.result != nil }
-        if let word = list.word { port.tell("Run Later", word.words()) } else if !mine.isEmpty { port.tell("Run Later is done", LaterList.count(mine)) }
+        if let said { port.tell(said.title, said.text) }
     }
 
     // MARK: Its steps
@@ -562,6 +577,7 @@ final class RunLater {
             change { list in
                 var result = result
                 result.kind = sight.doing == .gone ? .stopped : .yours
+                result.note = nil
                 list[id]?.state = .over(result)
             }
         }

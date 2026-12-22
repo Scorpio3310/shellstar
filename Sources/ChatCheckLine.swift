@@ -74,7 +74,9 @@ struct ChatCheckLine: View {
             }
             Button("Stop", action: actions.stop).controlSize(.small).fixedSize().help("Ends the check and everything it started")
         } else {
-            Text(run.words).foregroundStyle(tint).monospacedDigit().fixedSize().help(run.detail ?? "")
+            // A host can be so long that the command would have no room left. The banner has it, and the help here.
+            Text(run.blocked == nil ? run.words : "Blocked").foregroundStyle(tint).monospacedDigit().fixedSize()
+                .help([run.blocked == nil ? nil : run.words, run.detail].compactMap(\.self).joined(separator: ". "))
             if opens {
                 Text(ChatTimes.length(run.took)).foregroundStyle(ChatInk.secondary).monospacedDigit().fixedSize()
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)

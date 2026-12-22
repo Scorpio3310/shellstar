@@ -2347,7 +2347,7 @@ final class PickerState {
     }
     /// The benchmark's history changed: Settings says the newest finished result in a line.
     func noteBenchmark(_ history: [BenchResult]) {
-        let verdict = history.first { $0.state == .finished && !$0.counted.isEmpty }.map(BenchAdvisor.verdict) ?? ""
+        let verdict = history.first { $0.state == .finished && !$0.counted.isEmpty && !$0.suite.own }.map(BenchAdvisor.verdict) ?? ""
         if verdict != benchmarkVerdict { benchmarkVerdict = verdict }
     }
     /// Reads the benchmark's history, for the verdict in Settings.

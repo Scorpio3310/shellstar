@@ -814,6 +814,10 @@ extension Tests {
         check(state.screen == .projects && state.check(for: project.path) == saved && store.check(for: project.path) == saved && state.notice.isEmpty, "Saved, the row says it and a chat's end finds it")
         state.closeCheck()
         check(state.checkEditor == nil, "The sheet is gone")
+        let line = ProjectSetting.all(state).first { $0.kind == .check }
+        check(line?.value == saved.command && line?.command == true && line?.note == nil && ProjectSetting.all(state).map(\.kind) == [.instructions, .fence, .check, .options], "The project's settings have it: \(String(describing: line))")
+        check(ProjectSetting.check(nil).value == "None" && ProjectSetting.check(ProjectCheck(command: "x", on: false, tries: 3)).value == "Off" && ProjectSetting.check(ProjectCheck(command: "x", on: false, tries: 3)).note == nil
+              && ProjectSetting.check(ProjectCheck(command: "x", tries: 3)).note == "Sends failures back by itself", "And say whether failures go back")
 
         let chat = state.openInChat(in: project.path, model: model, tool: "claude", engine: state.engine, switches: NetSwitches())
         guard let conversation = chat.conversation, let checker = conversation.checker else { return check(false, "A chat in the Chat view has its checker") }

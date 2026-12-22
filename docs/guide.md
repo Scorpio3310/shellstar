@@ -70,7 +70,7 @@ Pinned projects come first, then the others by when you last started a chat in t
 - **A project's page** begins with the field for your next task. Write it and press Return: the chat opens with it. The field takes files, pictures, `@` for the project's files and `/` for commands, as in [the Chat view](#the-chat-view), and it keeps what you wrote while you look at another project or quit.
 - **Harness, model and engine** stand in the field, such as `Claude Code · Qwen4-35B · oMLX`. Click there to change any of the three: the engine is at the top, the harnesses on the left, the models on the right. What doesn't fit is grey and says why, such as a model too small for the harness. Beside it are the harness's mode, and the branch: work there, or in a new worktree.
 - **The line under the field** says how the chat would begin: that the model is loaded, that it loads first and for how long, that it runs in the cloud, or what is in the way, with the button that helps. A message sent while the engine is stopped starts it, and goes once it answers.
-- **Project Settings…** has what every chat of the project is given: [instructions](#instructions), [Keep to This Folder](#keep-to-this-folder) and [launch options](#launch-options).
+- **Project Settings…** has what every chat of the project is given: [instructions](#instructions), [Keep to This Folder](#keep-to-this-folder), [Check After Each Turn](#check-after-each-turn) and [launch options](#launch-options).
 - **The project's chats** are under that: the open ones first, those that need you at the top, then the earlier ones of every harness, newest first. **Show All** (⇧⌘O) lists them all with a search: the name, the harness, the model that answered last, the git branch and the size of each, so that you can go back to any of them.
 - **New Chat** (⌘N, or Return with nothing written) starts an empty chat, which looks like the page. **Continue Last Chat** (⇧⌘N) reopens the folder's most recent one of the project's harness, with its full history.
 - The chats that were open when you quit are listed again at the next start, each one click away from going on.
@@ -272,6 +272,7 @@ What it does not promise:
 | Change the harness or the engine for the folder | Click the names in the field | T |
 | Extra arguments for the folder | **Project Settings…** on the project's page | |
 | What every agent should know about the folder | **Project Settings…** on the project's page | |
+| A command that checks each turn | **Project Settings…** on the project's page | |
 | Load or unload the model | ⌘L, and L in the model list | |
 | Choose a folder | ⌘O | N |
 | Pin or unpin | ⌘D | F |

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Pictures of a project's own check in every state, with made-up runs: its line in the turn's card, the banner over the
-/// composer, its row on the project page and its sheet. SHELLSTAR_RENDER_ONLY=projectcheck draws these alone, as
+/// composer, its line in the project's settings and its sheet. SHELLSTAR_RENDER_ONLY=projectcheck draws these alone, as
 /// build/Preview-Check-<name>-<Light or Dark>.png.
 extension Tests {
     static func renderProjectCheck(_ suffix: String, render: (AnyView, String, CGSize) throws -> Void) throws {
@@ -40,14 +40,9 @@ extension Tests {
         try draw("failed", page([card(files, ChatCheckLine(run: failed, open: true))]))
         let states = [run(.running, began: Date(timeIntervalSinceNow: -12.4)), run(.late), run(.missing("npm")), run(.stopped(.message))]
         try draw("line-states", page(states.map { alone($0) }))
-        let rows = Form {
-            ProjectCheckRow(check: nil)
-            ProjectCheckRow(check: check)
-            ProjectCheckRow(check: ProjectCheck(command: "npm test", tries: 3))
-            ProjectCheckRow(check: ProjectCheck(command: "npm test", on: false))
-        }
-        try draw("project-row", rows.formStyle(.grouped).scrollDisabled(true).scrollContentBackground(.hidden).frame(height: 214)
-            .background(ChatColumn.page, in: RoundedRectangle(cornerRadius: 16, style: .continuous)))
+        let rows = [nil, check, ProjectCheck(command: "npm test", tries: 3), ProjectCheck(command: "npm test", on: false)] as [ProjectCheck?]
+        try draw("project-row", VStack(alignment: .leading, spacing: 0) { ForEach(rows.indices, id: \.self) { ProjectSettingRow(row: .check(rows[$0])) {} } }
+            .padding(.vertical, 6).frame(width: 400).background(ChatColumn.page, in: RoundedRectangle(cornerRadius: 16, style: .continuous)))
         func banner(_ banner: ChatChecker.Banner?) -> AnyView { AnyView(banner.map { ChatCheckBanner(banner: $0) }) }
         let fixing = ChatChecker.Banner(title: "Fixing until npm test passes", text: "Try 2 of 3", action: .stop)
         try draw("fixing-by-itself", page([card([changed[0]], ChatCheckLine(run: failed, acts: false)), AnyView(ChatSentBackLine(tries: (2, 3))),

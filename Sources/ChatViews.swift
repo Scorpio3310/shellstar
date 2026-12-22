@@ -106,7 +106,11 @@ struct ChatDetail: View {
     /// Whether the terminal side shows a bar for the person under the terminal.
     static func asks(_ state: PickerState, _ chat: OpenChat) -> Bool {
         state.startWarnings[chat.id]?.isEmpty == false || (chat.running && chat.trouble != nil) || chat.stuck != nil
-            || ChatEndBar.shown(chat) || !state.notice.isEmpty
+            || says(state, chat)
+    }
+    /// Whether there is a line or a way on right under the chat.
+    private static func says(_ state: PickerState, _ chat: OpenChat) -> Bool {
+        ChatEndBar.shown(chat) || !state.notice.isEmpty || chat.conversation?.refusal != nil
     }
 
     /// The terminal and the bars under it. The browser's pane does not reach under them.
@@ -139,10 +143,10 @@ struct ChatDetail: View {
                 TerminalHost(terminals: terminals, chat: chat, view: chat.view, theme: terminals.theme,
                              focusRequests: terminals.focusRequests, elsewhere: elsewhere)
             }
-            if ChatEndBar.shown(chat) || !state.notice.isEmpty {
+            if Self.says(state, chat) {
                 Divider()
                 VStack(spacing: 10) {
-                    Feedback(state: state)
+                    Feedback(state: state, refusal: chat.conversation?.refusal)
                     if ChatEndBar.shown(chat) { ChatEndBar(state: state, chat: chat) }
                 }
                 .padding(.horizontal, 20).padding(.vertical, 12)
@@ -289,8 +293,7 @@ struct ChatStopBar: View {
                 .help("Choose a model, then go on with this conversation, here. \(chat.harness.name) stops and starts again.")
         }
         if Self.offersCheck(cause) {
-            Button(CheckSetupWindow.menuTitle) { state.openCheckSetup(chat.folder, chat.tool) }
-                .help("Checks this project's engine, model and harness")
+            CheckSetupButton(state: state, chat: chat)
         }
     }
     /// Whether the stop is the engine's, which Check Setup looks into: its server, its connection or its memory.

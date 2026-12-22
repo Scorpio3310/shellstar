@@ -379,7 +379,7 @@ extension PickerState {
     /// nothing to do, and the key goes on to the list.
     func step(left: Bool, every: Bool) -> Bool {
         let rows = sidebarRows
-        guard let current = sidebarSelection, let row = rows.first(where: { $0.id == current }) else { return false }
+        guard inside.chosen == nil, let current = sidebarSelection, let row = rows.first(where: { $0.id == current }) else { return false }
         if every {
             let any = rows.contains { !$0.group.chats.isEmpty && ($0.group.folded != left) }
             fold(row.group.project.path, left, every: true)

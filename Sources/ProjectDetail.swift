@@ -4,19 +4,23 @@ import UniformTypeIdentifiers
 
 struct Feedback: View {
     let state: PickerState
+    /// Why the chat in front did not do what was asked of it (`ChatSessionController.refusal`), under a chat.
+    var refusal: String?
     var body: some View {
-        if !state.notice.isEmpty {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: "info.circle").accessibilityHidden(true)
-                // oMLX explains a refused load at some length. The tooltip has what does not fit.
-                Text(state.notice).lineLimit(3).help(state.notice)
-                if state.offersUndo {
-                    Button("Undo") { state.undo() }.buttonStyle(.link)
-                }
+        if !state.notice.isEmpty { line(state.notice, undo: state.offersUndo) }
+        if let refusal, refusal != state.notice { line(refusal) }
+    }
+    private func line(_ words: String, undo: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "info.circle").accessibilityHidden(true)
+            // oMLX explains a refused load at some length. The tooltip has what does not fit.
+            Text(words).lineLimit(3).help(words)
+            if undo {
+                Button("Undo") { state.undo() }.buttonStyle(.link)
             }
-            .font(.callout).foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .center)
         }
+        .font(.callout).foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .center)
     }
 }
 

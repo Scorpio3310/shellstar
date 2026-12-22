@@ -233,11 +233,12 @@ final class OpenChats {
         startSoon(chat)
     }
     /// Lists the chats of the last run again, under the ones that are open. None of them is shown
-    /// and nothing is started: each waits until it is asked to go on.
-    func restore(_ kept: [KeptChat]) {
+    /// and nothing is started: each waits until it is asked to go on. `listed` hears of each before anything can start.
+    func restore(_ kept: [KeptChat], listed: (OpenChat, KeptChat) -> Void = { _, _ in }) {
         for item in kept.prefix(Store.mostChats) {
             let chat = OpenChat.kept(item, font: font, theme: theme)
             add(chat)
+            listed(chat, item)
             // One that was in the Chat view shows its conversation there again.
             if item.surface == .chat {
                 chat.restInChat()

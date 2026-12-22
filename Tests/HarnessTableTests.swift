@@ -92,6 +92,14 @@ extension Tests {
                    chat.subtracting(acp), "`ChatSurface.harnesses` without the ACP agents")
         walk.cases("Whether a chat's conversation is still there", "Sources/Store.swift", from: "static func of(_ record: ViewChat",
                    to: "default:", chat, "`ChatSurface.harnesses`")
+        // Search Inside Chats reads the same records for its index: a harness has them in files, or in a database of its own.
+        let databases: Set = ["codex", "opencode", "hermes", "goose"], kept = "Sources/ChatIndexRecords.swift"
+        let files = Histories.readable.subtracting(databases), rest = "`Histories.readable` without those that keep a database"
+        walk.cases("Search Inside Chats' files", kept, from: "private static func list(", to: "default:", files, rest)
+        walk.cases("Search Inside Chats' titles", kept, from: "private static func said(", to: "default:", files, rest)
+        walk.cases("Search Inside Chats' databases", kept, from: "private static func rows(", to: "default:", databases, "the harnesses that keep a database")
+        // Codex keeps the list in its database, and a conversation in a file.
+        walk.cases("Whether a chat that was found is still there", kept, from: "static func look(", to: "default:", files.union(["codex"]), rest + ", and Codex")
         walk.cases("Who else writes a conversation", "Sources/ChatWriters.swift", from: "static func outside(", to: "default:",
                    chat.subtracting(acp), "`ChatSurface.harnesses` without the ACP agents")
         walk.table("The programs of an ACP agent", "Sources/ChatWriters.swift", of: acp) { ChatWriters.acpProgram($0) }
@@ -116,6 +124,13 @@ extension Tests {
 
     private static func tablesOfTheChatView(_ walk: inout HarnessWalk, _ root: URL) throws {
         let chat = ChatSurface.harnesses, acp = AcpHarness.harnesses
+        // What each harness needs beside the project when a chat is kept to its folder, and why two can't be.
+        let gateways = ["openclaw": "its tools run in a gateway outside the chat", "hermes": "its tools run in a gateway outside the chat"]
+        walk.table("Keep to This Folder", "Sources/Fence.swift", none: gateways, names: Fence.harnesses.keys) { id in
+            guard let needs = Fence.harnesses[id] else { return false }
+            return !(needs.read + needs.write + needs.folders).isEmpty
+        }
+        walk.same("Keep to This Folder's gateways", "Sources/Fence.swift", Fence.gateway, Set(gateways.keys), "the harnesses without an entry")
         walk.table("Chat view", "Sources/ChatSurface.swift", none: ["openclaw": "no stream of events that the app could drive"], names: chat) {
             ChatSurface.offered($0)
         }

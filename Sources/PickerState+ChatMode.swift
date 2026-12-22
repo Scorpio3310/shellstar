@@ -29,13 +29,20 @@ extension PickerState {
     /// conversation's id, in the same row, or New Chat there for a conversation the harness had not written down.
     func chatModeHost() -> ChatModeHost {
         var host = ChatModeHost()
-        host.engine = { [weak self] chat, _ in
+        host.engine = { [weak self] chat, start in
             guard let self else { throw ChatEngineError.notRunning }
-            return try self.chatEngine(for: chat)
+            return try self.chatEngine(for: chat, session: start.resume)
         }
+        host.keeping = { [weak self] chat in self?.keeping(chat) ?? ChatKeeping() }
+        host.unasked = { [weak self] chat in self.map { let setting = $0.fence(of: chat); return setting.on && setting.unasked } ?? false }
         // A folder the person has not trusted yet is asked about before the harness runs anything of it.
         host.trust = .standard
+        host.startRefusal = { [weak self] chat in
+            guard let self else { return nil }
+            return await self.startProblem(chat.tool, self.network.next(chat.id), chat.engine ?? self.engine, self.modelNames(chat), for: chat)
+        }
         host.lost = { [weak self] chat, loss in self?.lost(chat, loss) }
+        host.unsaid = { [weak self] chat, session in await self?.unsaid(chat, session) ?? false }
         host.resume = { [weak self] chat, id, words in
             // Another chat that starts at this moment comes first: a launch is not asked for twice.
             _ = await self?.finished(within: .seconds(5))
@@ -60,6 +67,19 @@ extension PickerState {
         return host
     }
 
+    /// Whether nothing was ever said in a chat's conversation: the app's record, which takes in every conversation with a
+    /// message, does not have it, and its harness does not either. Mistral Vibe keeps none before the first message, and
+    /// makes the folder it keeps them in only with the first of all (Mistral Vibe 3.2, checked in the VM).
+    private func unsaid(_ chat: OpenChat, _ session: String) async -> Bool {
+        let look = stillThere, entry = ViewChat(folder: chat.folder, harness: chat.tool, session: session, title: "", time: .now)
+        guard !viewChatRecord().contains(where: entry.same) else { return false }
+        let folderless = chat.tool == "vibe"
+        return await Task.detached {
+            let found = look(entry)
+            return found == .gone || folderless && found == .unknown
+        }.value
+    }
+
     /// Moves a chat to the other mode. The notice line says why it did not, or what to know now that it did. In the
     /// Chat view the conversation says that itself, over the composer, until the next turn has ended.
     func move(_ chat: OpenChat, to surface: ChatSurface) async {
@@ -68,6 +88,8 @@ extension PickerState {
         if surface == .chat, chat.surface == .terminal { await identify(chat) }
         carry(chat, to: surface)
         let outcome = surface == .chat ? await chat.switchToChat() : await chat.switchToTerminal()
+        // What was asked of the chat while it moved can be asked again now.
+        if chat.moving == nil, notice == OpenChat.stillMoving { notice = "" }
         switch outcome {
         case .refused(let reason): notice = reason
         case .switched(let note): if let note, surface == .terminal, terminals.shown === chat { notice = note }
@@ -131,14 +153,15 @@ extension PickerState {
     }
 
     /// Opens a new chat in the Chat view and shows it: no terminal runs first, and its harness begins the conversation
-    /// there (see `OpenChat.beginInChat`).
-    func openInChat(in path: String, model: String, tool: String, engine: any Engine, switches: NetSwitches) -> OpenChat {
+    /// there (see `OpenChat.beginInChat`). `fence`: Keep to This Folder as chosen for this chat alone.
+    func openInChat(in path: String, model: String, tool: String, engine: any Engine, switches: NetSwitches, fence: Fence.Setting? = nil) -> OpenChat {
         notice = ""
         let chat = OpenChat.conversing(folder: path, model: model, tool: tool, engine: engine, font: terminals.font, theme: terminals.theme)
         terminals.add(chat)
         // Its engine is made with the chat's switches, as it begins.
         network.set(chat.id, switches)
         network.unwatched.remove(chat.id)
+        chat.fenceChoice = fence
         terminals.show(chat, focus: true)
         chat.beginInChat()
         return chat
@@ -157,41 +180,43 @@ extension PickerState {
     /// and the chat's own proxy, with Block Internet and Quiet. The chat knows its processes by the program on pipes, as
     /// it knows a terminal's by its shell (see `ChatPipeRun`). The hooks then add only what a tool call was for, for the
     /// Network view: the engine's own events say the rest (see `OpenChat.hooked`).
-    private func chatEngine(for chat: OpenChat) throws -> any ChatEngine {
-        let runs = chat.engine ?? engine, switches = network.switches(of: chat.id), setup = self.setup
+    private func chatEngine(for chat: OpenChat, session: String?) throws -> any ChatEngine {
+        let runs = chat.engine ?? engine, switches = network.starting(chat.id), setup = self.setup
         // The app's folder of files for the harnesses, where Pi's Chat view extension is written.
         let files = setup.hooks()?.files ?? store.file("hooks").path
+        guard ChatSurface.offered(chat.tool) else { throw ChatEngineError.unsupported("show \(chat.harness.name) in the Chat view") }
+        // Keep to This Folder: each start of the run is asked for with a word of its own, wherever the engine makes it.
+        let kept = try fenceRun(in: chat.folder, tool: chat.tool, session: session, chat: chat, switches: switches)
+        let fence: @Sendable () -> Fence.Word = { kept.map { .kept($0.ask()) } ?? .off }
+        let run = chat.pipeRun()
+        fenced(chat, by: kept)
         switch chat.tool {
         case "claude":
-            let run = chat.pipeRun()
             return ClaudeStreamEngine { start, words in
-                let launch = try ClaudeStreamEngine.launch(start, engine: runs, switches: switches, setup: setup)
+                let launch = try ClaudeStreamEngine.launch(start, engine: runs, switches: switches, fence: fence(), setup: setup)
                 return ClaudeStreamLink(try run.start(launch, words: words, adding: ClaudeStreamEngine.environment))
             }
         case "codex":
-            let run = chat.pipeRun()
             // Codex goes on with a conversation through its app-server, which the engine asks, not on its command line.
-            return CodexAppServerEngine(connect: { start, words in
+            return CodexAppServerEngine(kept: kept != nil, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: "codex", engine: runs,
-                                                 switches: switches, setup: setup)
+                                                 switches: switches, fence: fence(), setup: setup)
                 return .pipe(try run.start(launch, words: words))
             })
         case let tool where AcpHarness.harnesses.contains(tool):
-            let run = chat.pipeRun()
             // An ACP agent goes on with a conversation by session/load, which the engine asks, not on its command line.
             // It starts its program again on a model its agent does not list (see `AcpEngine.setModel`), in the same run.
             return AcpEngine(harness: tool, aliases: { [weak self] in await self?.aliases(on: runs, for: tool) ?? [:] }, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: tool, engine: runs,
-                                                 switches: switches, setup: setup)
+                                                 switches: switches, fence: fence(), setup: setup)
                 return .pipe(try run.start(launch, words: words, adding: try AcpHarness.environment(tool, existing: launch.values, folder: start.folder,
                                                                                                      session: start.resume)))
             })
         case "pi":
-            let run = chat.pipeRun()
             // Pi goes on with a conversation by its id on its command line, which the engine adds after the recipe's.
             return PiRpcEngine(files: files, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: "pi", engine: runs,
-                                                 switches: switches, setup: setup)
+                                                 switches: switches, fence: fence(), setup: setup)
                 return .pipe(try run.start(launch, words: words))
             })
         default:

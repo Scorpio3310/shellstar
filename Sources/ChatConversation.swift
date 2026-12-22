@@ -811,13 +811,15 @@ enum ChatApprovalWords {
         }
     }
 
-    /// The buttons at the right end of the card, the one that allows least last: it is the default. Two at most: of
-    /// remembering for this chat and for good, Claude Code's card offers the rule it would keep and Codex's this chat,
-    /// as each does in its terminal. The other goes in the card's menu (`more`).
+    /// The buttons at the right end of the card, the one that allows least last: it is the default. Two at most: of two
+    /// answers that are remembered, the narrower stands out and the wider goes in the card's menu (`more`), so that one
+    /// press never allows something in every project: Qwen Code's is this project, and Codex's, Mistral Vibe's and Hermes
+    /// Agent's this chat. Claude Code's wider one is for this project alone, and is the one that lasts.
     static func allowing(_ approval: ChatApproval, harness: String) -> [ChatApproval.Option] {
-        let all = approval.options.filter { $0 != .deny }
-        guard all.contains(.session), all.contains(.always) else { return all.reversed() }
-        return all.filter { $0 != (harness == "codex" ? .always : .session) }.reversed()
+        // The widest first, whichever the agent names first: Qwen Code names Allow Once after the ones it remembers.
+        let all = [ChatApproval.Option.always, .session, .once].filter(approval.options.contains)
+        guard all.contains(.session), all.contains(.always) else { return all }
+        return all.filter { $0 != (harness == "claude" ? .session : .always) }
     }
     static func more(_ approval: ChatApproval, harness: String) -> [ChatApproval.Option] {
         let shown = allowing(approval, harness: harness)
@@ -954,7 +956,7 @@ enum ChatApprovalWords {
     /// One line for an approval that has been answered: "Allowed this command for this chat".
     static func resolved(_ approval: ChatApproval, harness: String) -> String {
         switch approval.resolution {
-        case .chosen(.once): "Allowed once"
+        case .chosen(.once): approval.unasked ? "Allowed in this folder" : "Allowed once"
         case .chosen(let option) where option != .deny:
             title(option, harness: harness, kind: approval.kind).hasPrefix("Always Allow ")
                 ? "Always allowed" + title(option, harness: harness, kind: approval.kind).dropFirst("Always Allow".count).lowercased()
@@ -1141,6 +1143,12 @@ struct ChatPermissionMode: Equatable, Sendable, Identifiable {
                 ChatPermissionMode(permission: .plan, title: plan, note: "Reads and plans, and changes nothing", symbol: "list.bullet.clipboard"),
                 ChatPermissionMode(permission: .auto, title: auto, note: "Claude Code decides what needs asking", symbol: "checkmark.shield"),
                 ChatPermissionMode(permission: .bypass, title: neverAsk, note: "Claude Code’s Bypass Permissions: " + never.lowercased(), symbol: "exclamationmark.shield")]
+    }
+
+    /// The app's own mode of a chat that is kept to its folder, with its lock while macOS says that the fence holds.
+    static func inFolder(held: Bool) -> ChatPermissionMode {
+        ChatPermissionMode(permission: .inFolder, title: "Don’t Ask in This Folder", note: "Edits and commands run; web pages and MCP tools ask",
+                           symbol: "hand.raised.slash", mark: held ? Fence.lockMark : nil)
     }
 
     static func named(_ permission: ChatPermission, harness: String) -> ChatPermissionMode {

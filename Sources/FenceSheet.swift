@@ -81,8 +81,7 @@ struct FenceSheet: View {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save") { save() }.keyboardShortcut(.defaultAction).disabled(home)
             }
-            .controlSize(.large)
-            .padding(.horizontal, 16).padding(.vertical, 15)
+            .padding(.horizontal, 16).padding(.vertical, 14)
         }
         .frame(width: 538)
     }

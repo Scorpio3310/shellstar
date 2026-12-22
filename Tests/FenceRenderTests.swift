@@ -22,12 +22,12 @@ extension Tests {
         // Its row on the project page.
         let gateway = Fence.availability("hermes")
         let rows = Form {
-            FenceRowContent(availability: .available, setting: .init(.off))
-            FenceRowContent(availability: .available, setting: .init(.keep))
-            FenceRowContent(availability: .available, setting: .init(.keepUnasked))
-            FenceRowContent(availability: gateway, setting: .init(.off))
-            FenceRowContent(availability: .available, setting: .init(.keep), terminal: true)
-            FenceRowContent(availability: .firstStart("Start Goose once with this off first. It sets up its own files at its first start."), setting: .init(.keep))
+            FenceRowContent(name: "Claude Code", availability: .available, setting: .init(.off))
+            FenceRowContent(name: "Claude Code", availability: .available, setting: .init(.keep))
+            FenceRowContent(name: "Claude Code", availability: .available, setting: .init(.keepUnasked))
+            FenceRowContent(name: "Hermes Agent", availability: gateway, setting: .init(.off))
+            FenceRowContent(name: "Claude Code", availability: .available, setting: .init(.keep), terminal: true)
+            FenceRowContent(name: "Claude Code", availability: .firstStart("Start Goose once with this off first. It sets up its own files at its first start."), setting: .init(.keep))
         }
         try draw("project-row", rows.formStyle(.grouped).scrollDisabled(true).scrollContentBackground(.hidden).frame(height: 350)
             .background(ChatColumn.page, in: RoundedRectangle(cornerRadius: 16, style: .continuous)))

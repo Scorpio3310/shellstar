@@ -13,12 +13,15 @@ struct FenceRow: View {
     @State private var editing = false
 
     var body: some View {
-        FenceRowContent(availability: Fence.availability(state.tool), setting: state.fence(for: state.path), terminal: state.chatPlace == .terminal) { editing = true }
+        FenceRowContent(name: state.harness.name, availability: Fence.availability(state.tool), setting: state.fence(for: state.path),
+                        terminal: state.chatPlace == .terminal) { editing = true }
             .sheet(isPresented: $editing) { FenceSheet(state: state) }
     }
 }
 
 struct FenceRowContent: View {
+    /// The harness's.
+    let name: String
     let availability: Fence.Availability
     let setting: Fence.Setting
     /// New chats open in Terminal.
@@ -66,7 +69,9 @@ struct FenceRowContent: View {
     /// be held. The last two only matter once this is on.
     private var note: String? {
         switch availability {
-        case .gateway(let why), .pending(let why): why
+        // The whole of it is the help over "Not available".
+        case .gateway: "\(name) runs its tools outside the chat"
+        case .pending(let why): why
         case .firstStart(let what): setting.on ? what : nil
         case .available: terminal && setting.on ? "Chats that open in Terminal can't be kept to a folder" : nil
         }
@@ -121,22 +126,29 @@ struct FenceKeptOut: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "lock").font(.caption).accessibilityHidden(true)
-                        Text(count).font(.subheadline)
+                        Text(count).font(.callout)
                         Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption2).accessibilityHidden(true)
                     }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(ChatInk.secondary)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(count)
+                .accessibilityValue(open ? "open" : "closed")
                 if open {
-                    ForEach(refusals) { refusal in
-                        HStack(spacing: 8) {
-                            RoundedRectangle(cornerRadius: 1).frame(width: 2, height: 14).foregroundStyle(.tertiary)
-                            Text(refusal.path).font(.system(.caption, design: .monospaced)).lineLimit(1).truncationMode(.middle)
-                            Spacer(minLength: 8)
-                            Text(refusal.access == .read ? "read" : "write").font(.caption).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(refusals) { refusal in
+                            HStack(spacing: 8) {
+                                Text(refusal.path).font(.system(.callout, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                                    .textSelection(.enabled)
+                                Spacer(minLength: 8)
+                                Text(refusal.access == .read ? "read" : "write").font(.callout)
+                            }
                         }
                     }
+                    .foregroundStyle(ChatInk.secondary)
+                    .padding(.leading, 9)
+                    .overlay(alignment: .leading) { Rectangle().fill(ChatColumn.line).frame(width: 2) }
                 }
             }
         }
@@ -166,7 +178,8 @@ struct FenceNotice: View {
                         Button(first ? "Start Once Without It" : "Start Without It") { state.startUnfenced(chat) }
                             .help("This once: the chat can read and change whatever you can")
                     }
-                    Button("Try Again") { chat.conversation?.begin() }.buttonStyle(.borderedProminent)
+                    // A conversation begun elsewhere is there the next time too.
+                    if stop != .elsewhere { Button("Try Again") { chat.conversation?.begin() }.buttonStyle(.borderedProminent) }
                 }
                 .padding(.top, 6)
             }

@@ -77,11 +77,15 @@ FENCE_FAILED=0
 SHARES_UNSAID=0
 # Quiet: the harness's own words for it, from the app. Also only in its window.
 QUIET_WORDS=()
+# Why the harness cannot search in this chat, in a sentence of the app's (search_path). Empty when it can.
+SEARCH_LACKS=""
 # The project's instructions for the harness, from the app: the person's own, and CLAUDE.md for one that does not read
 # it. Also only in its window.
 INSTRUCTION_WORDS=()
 # The harness's own words for a chat on pipes, from the app: they come first after "--".
 PIPE_WORDS=()
+# The port for the harness's own server, from the app. Also only for a chat on pipes.
+HARNESS_PORT=""
 # With one of these set, as a shell file for work may do, Claude Code goes to that cloud provider with the chat, whatever
 # address it is given. They go for the harness, which is started on the engine's models (engine_only). The app's own list,
 # ClaudeSettings.providers, which the helper uses on the other engines and the app's warning names.
@@ -845,6 +849,18 @@ pipe_words() {  # → PIPE_WORDS
   unset SHELLSTAR_PIPE_WORDS
 }
 
+# The port for a server that the harness opens for itself, from the app (HarnessPort there), which every chat that is held has
+# shut from its start. Nobody after this is told.
+harness_port() {  # → HARNESS_PORT
+  HARNESS_PORT=""
+  if ((PIPED)) && [[ ${SHELLSTAR_HARNESS_PORT:-} =~ ^[1-9][0-9]{3,4}$ ]]; then HARNESS_PORT=$SHELLSTAR_HARNESS_PORT; fi
+  unset SHELLSTAR_HARNESS_PORT
+}
+# OpenCode 1's agent takes a port. Version 2 has no word for it, stops at one, and finds a port itself.
+opencode_port() {  # DIR
+  (cd / && export PATH="$(whole_paths "$PATH" "$1")" && "${NET_FENCE[@]}" opencode acp --help) 2>&1 </dev/null | grep -q -- '--port'
+}
+
 # Tells the app that this script holds the pipes, with the launch's own word. Until then the person's shell files had
 # them, where a "read" or another shell would take what the app sends, so the app sends nothing before this line. It
 # begins on a line of its own, whatever those files printed last, and the tool never sees the word.
@@ -905,6 +921,23 @@ around_proxy() {
     fi
     export "$name=$list"
   done
+}
+
+# OpenCode 1 searches with ripgrep: with the one on the PATH, else with one that it fetches itself, which it cannot in a
+# chat that is kept off the internet or to its folder. SHELLSTAR_SEARCH is the app's word for such a chat: the folder of a
+# ripgrep that this Mac has where that OpenCode does not look, which goes to the end of the PATH when there is none on it, or
+# the sentence that says what is missing. The PATH is the person's own by now, which the app does not know.
+search_path() {  # → PATH or SEARCH_LACKS
+  local word=${SHELLSTAR_SEARCH:-}
+  SEARCH_LACKS=""
+  unset SHELLSTAR_SEARCH
+  [ -n "$word" ] && ((EMBEDDED)) || return 0
+  [ -z "$(PATH=$(whole_paths "$PATH") type -P rg)" ] || return 0
+  if [[ $word == /* ]]; then
+    [ ! -x "$word/rg" ] || export PATH="${PATH:+$PATH:}$word"
+  elif ((PIPED)); then printf 'shellstar-note: %s\n' "$word" >&2
+  else SEARCH_LACKS=$word
+  fi
 }
 
 # Puts the chat's proxy into the environment the harness starts with. Run in the subshell that becomes the harness.
@@ -1863,7 +1896,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     ask_yn "Start this chat here, where it can change whatever you can?" n || return 1
   fi
   while :; do
-    note=""
+    note=$SEARCH_LACKS
     ((ASKS_QUIET && !EMBEDDED)) && note="Skip Statistics and Updates is only for chats in the Shellstar window. This one starts without it."
     # A harness that has no such way begins a new chat, and says so.
     if [ "$mode" = continue ] && [ -z "$RUN_CONT" ]; then note="${note:+$note }$RUN_NAME cannot continue a chat from here. This is a new one."; mode=new; fi
@@ -1905,7 +1938,11 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     SHARES_UNSAID=0
     if [ "$TOOL" = opencode ] && ((!PIPED)); then
       opencode_shares "$dir"
-      case $? in 0) words+=(--standalone) ;; 2) ((NET_BLOCKED || ${#STAND_WRAP[@]})) && SHARES_UNSAID=1 ;; esac
+      # Version 2's screen has no --agent either: a chat that moves there goes on with the conversation's own.
+      case $? in 0) words+=(--standalone); MOVE_WORDS=() ;; 2) ((NET_BLOCKED || ${#STAND_WRAP[@]})) && SHARES_UNSAID=1 ;; esac
+    fi
+    if [ "$TOOL" = opencode ] && [ "${PIPE_WORDS[0]:-}" = acp ] && [ -n "$HARNESS_PORT" ] && opencode_port "$dir"; then
+      words+=(--port "$HARNESS_PORT")
     fi
     ((${#BROWSER_WORDS[@]})) && words+=("${BROWSER_WORDS[@]}")
     ((${#HOOK_WORDS[@]})) && words+=("${HOOK_WORDS[@]}")
@@ -2419,11 +2456,13 @@ main() {
   quiet_words
   instruction_words
   move_words
+  harness_port
   first_words "${2:-}"
   pipe_words
   browser_opener
   browser_path
   network_words
+  search_path
   if ((!PIPED)) && { [ ! -t 0 ] || [ ! -t 1 ]; }; then echo "Run this in a terminal (double-click it in Finder)." >&2; exit 1; fi
 
   # From here on every way out, signals included, puts the terminal back as it was.

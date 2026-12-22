@@ -161,6 +161,9 @@ enum OpenCodeRules {
     ///   the project's instructions), or the app's alone when they did not touch it.
     /// - `OPENCODE_PERMISSION`, which OpenCode would merge in after the app's rules, goes into the inline configuration
     ///   before them. OpenCode skips one that is not JSON, and so does this.
+    /// - `OPENCODE_SERVER_PASSWORD` is a word made anew for each start. Version 1's agent works through a server of its own on
+    ///   127.0.0.1, which without one runs a command for any program that asks it, unasked and outside that one's sandbox.
+    ///   It is in the environment alone, as OpenCode reads it nowhere else. Version 2 makes one itself.
     /// - The app's rules are made again from that and from the files that the environment now names, so the
     ///   person's own and the app's both apply.
     /// Nil when the inline configuration in effect cannot be read: the chat does not start, as OpenCode would not ask.
@@ -187,7 +190,15 @@ enum OpenCodeRules {
         guard let config = config(existing: OrderedJSON.object(base).text, files: files(folder: folder, environment: values), environment: values)
         else { return nil }
         values[BrowserWiring.opencodeVariable] = config
+        values[passwordVariable] = word()
         return values
+    }
+
+    static let passwordVariable = "OPENCODE_SERVER_PASSWORD"
+    /// 32 random bytes in hex.
+    private static func word() -> String {
+        var generator = SystemRandomNumberGenerator()
+        return (0 ..< 4).map { _ in String(format: "%016llx", generator.next() as UInt64) }.joined()
     }
 
     /// The helper's `--asks <program> [words…]`, for the Chat view's OpenCode on oMLX, which omlx-cli starts: it

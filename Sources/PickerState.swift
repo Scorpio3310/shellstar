@@ -225,8 +225,6 @@ final class PickerState {
     /// Block Internet or Quiet switched for a running chat, until the chat has started again with them. See
     /// PickerState+Network.swift.
     @ObservationIgnored var networkRestarts: [UUID: NetworkRestart] = [:]
-    /// The programs outside a chat's sandbox that the person stopped once already (see `noticeStrays`).
-    @ObservationIgnored var strayStops: Set<NetStray.ID> = []
     /// Switches that wait for a chat's reply to end (`NetworkHub.waiting`): who watches for its end, and the start under way.
     @ObservationIgnored var switchWatches: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var switchStarts: [UUID: Task<Void, Never>] = [:]
@@ -1112,7 +1110,7 @@ final class PickerState {
         if selected == nil {
             // A sheet was opened for a project. If that project is gone, it must not act on the next one.
             if screen != .projects && !path.isEmpty { show(.projects) }
-            path = matches.first?.path ?? ""
+            path = opening(matches.first)
         }
         look()
         loadChats()
@@ -1120,6 +1118,7 @@ final class PickerState {
         inspect()
         // Files may have changed, or a folder gone, while the person was in another app.
         if let chat = terminals.shown { lookAtGit([chat]) }
+        places.again()
         measure()
     }
     private func look() {
@@ -1505,6 +1504,7 @@ final class PickerState {
             planWorktree()
         }
         if next == .chats { highlightedChat = offered }
+        if next == .later { laterOpened() }
         if next == .models {
             if let chosen, !chosen.blocked { highlightedModel = chosen.id }
             else { highlightedModel = options.first(where: { !$0.blocked })?.id ?? "" }

@@ -166,6 +166,11 @@ enum AcpHistory {
         }
         /// The turn was stopped before it ended.
         mutating func stopped() { if open { stop = .cancelled } }
+        /// How a reply of the turn ended, where the records say: the turn's last one counts.
+        mutating func finished(cut: Bool) {
+            guard open, stop == (cut ? .endTurn : .maxTokens) else { return }
+            stop = cut ? .maxTokens : .endTurn
+        }
         /// The turn ended in an error, with the harness's words for it where the records keep them.
         mutating func failed(_ words: String?) {
             guard open else { return }

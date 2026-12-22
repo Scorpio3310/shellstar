@@ -78,7 +78,7 @@ enum NetworkBlock {
             "(allow network-outbound (remote ip \"localhost:*\"))",
             "(allow network-bind (local ip \"localhost:*\"))",
             "(allow network-inbound (local ip \"localhost:*\"))",
-        ] + databases + allowed + helpers).joined(separator: "\n") + "\n"
+        ] + databases + services + allowed + helpers).joined(separator: "\n") + "\n"
     }
     /// The sockets of a database on this Mac, where `psql` and `mysql` look first. Their ports are open to the chat anyway.
     /// No others in the shared folders: Docker's starts containers that have the internet, tmux's and an editor's run
@@ -86,6 +86,12 @@ enum NetworkBlock {
     private static let databases = [
         "(allow network-outbound (remote unix-socket (path-regex #\"^/private/tmp/\\.s\\.PGSQL\\.[0-9]+$\")))",
         "(allow network-outbound (remote unix-socket (path-literal \"/private/tmp/mysql.sock\")))",
+    ]
+    /// What another program's service on this Mac is asked with, where it runs commands for who asks: OpenCode 2 writes the
+    /// password of the one its terminals share into its state folder, wherever that is. With it a plain `opencode run` in the
+    /// chat had its command run by that service, outside. Without it OpenCode starts a server of its own, in here.
+    private static let services = [
+        "(deny file-read* file-write* (regex #\"/\\.?state/opencode/service[^/]*\\.json$\"))",
     ]
     /// The temporary folder of the chats with Block Internet, in the account's own, which macOS clears up: tools such as tsx
     /// and Turborepo listen at sockets there, and in the account's own any program's would be within reach. Short, as a
@@ -300,6 +306,18 @@ extension NetworkHub {
         if older.contains(chat) { switches.blocked = true }
         return switches
     }
+    #if TESTING
+    /// In the app whatever starts a chat has told the hub of it. A check that adds one by hand and forgets to (`set`) has a
+    /// chat that starts blocked, and waits for the sandbox to be tried out first, which takes seconds on a busy Mac: that
+    /// check fell now and then, and stops here every time instead.
+    func mustKnow(_ chat: OpenChat) {
+        guard !told.contains(chat.id) else { return }
+        // Not a crash, which would leave a report on the Mac the checks run on.
+        fflush(stdout)
+        fputs("FAILED: a check started a chat that the network was never told of: \(chat.harness.name) in \(chat.name)\n", stderr)
+        exit(1)
+    }
+    #endif
     /// The same, for a chat whose programs are about to start with them.
     func starting(_ chat: UUID) -> NetSwitches {
         let switches = next(chat)

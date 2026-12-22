@@ -384,6 +384,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                              resources: Bundle.main.resourcePath, chats: { [state] in state.terminals.chats })
         // Read when a chat prints an address, so that a port changed in the engine counts. Only the port is kept.
         state.browsers.modelPort = { [state] in state.engine.port() }
+        state.browsers.sees = { [state] chat in state.catalog.models.first { $0.id == chat.model }?.vision }
         hooks = HookControl.start(store: state.store, helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/shellstar-hook").path,
                                   chats: { [state] in state.terminals.chats }, network: state.network)
         // Each chat started from now on gets its own proxy while Watch Network Traffic is on.
@@ -643,11 +644,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         coordinator.chatsBusy = { [weak state] in state?.terminals.chats.contains { $0.activity == .working } ?? false }
         coordinator.versions = { [weak state] id in await state?.benchmarkVersion(of: id) }
         let model = BenchWindowModel(coordinator: coordinator, archive: coordinator.archive, suites: BenchSuite.available(), state: state)
+        var line = state.engine.line
         // The engine is read again at each start: the project shown, its port or its tool may have changed since.
         model.refresh = { [weak state, weak coordinator] in
             guard let state, let coordinator else { return }
             coordinator.runner.engine = BenchEngine.make(state.engine)
+            line = state.engine.line
         }
+        // It goes first on its engine, to its end: the chats' messages wait for it (see ChatTurns.swift).
+        state.terminals.turns.benchmark = { [weak state, weak coordinator, weak model] in
+            guard let state, let coordinator, coordinator.phase.busy, let line else { return nil }
+            return ChatTurns.Benchmark(line: line, left: coordinator.left(history: model?.history ?? [], speeds: state.speeds))
+        }
+        coordinator.chatWorks = { [weak state] in line.map { state?.terminals.turns.working($0) ?? false } ?? false }
         state.benchmarkRunning = { [weak coordinator] in
             guard let coordinator, coordinator.phase.busy, let id = coordinator.result?.id else { return [] }
             return [id]

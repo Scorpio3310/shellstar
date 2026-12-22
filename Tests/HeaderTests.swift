@@ -235,6 +235,22 @@ extension Tests {
         found = elements(window)
         check(inView() && button("Start oMLX") != nil && part("oMLX status") != nil,
               "In the narrowest window, with Start, the capsule and every tool stay in view")
+        // The sidebar as wide as it can be dragged there: it stops where the toolbar would lose a tool. What macOS puts round
+        // a sidebar is its own affair, and is in the width measured here.
+        func split(_ view: NSView? = nil) -> NSSplitView? {
+            guard let view = view ?? window.contentView?.superview else { return nil }
+            if let split = view as? NSSplitView { return split }
+            for child in view.subviews { if let split = split(child) { return split } }
+            return nil
+        }
+        let beside = split()?.arrangedSubviews.first?.frame.width ?? 0
+        split()?.setPosition(SidebarRoom.sidebar.most, ofDividerAt: 0)
+        try await settled()
+        found = elements(window)
+        let dragged = split()?.arrangedSubviews.first?.frame.width ?? 0
+        check(inView() && button("Start oMLX") != nil && beside > SidebarRoom.sidebar.least && dragged >= SidebarRoom.sidebar.least
+              && window.contentRect(forFrameRect: window.frame).width - dragged >= SidebarRoom.toolbar - 1,
+              "Nor does the sidebar, \(beside) points wide and dragged to \(dragged), take the room of a tool")
         let long = OpenChat.still(folder: folder + "/clients/acme-corporation/website-redesign-2026", model: large, tool: "codex", phase: .running)
         terminals.add(long)
         state.show(long)

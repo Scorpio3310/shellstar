@@ -121,13 +121,22 @@ extension Tests {
               && LauncherLayout.settings.width >= 740 && LauncherLayout.settings.height <= 640,
               "The Settings window is about 760 by 640 points, can be made larger, and no smaller than 640 by 420")
         let line = NSLayoutManager().defaultLineHeight(for: NSFont.preferredFont(forTextStyle: .subheadline))
+        // How wide a sidebar that asks for this width is here: macOS 26 adds a margin to it, macOS 27 does not.
+        let plain = LauncherWindow.make(root: NavigationSplitView {
+            List { Text("Row") }.navigationSplitViewColumnWidth(LauncherLayout.settingsSidebar)
+        } detail: { Color.clear }, size: LauncherLayout.settings, minimum: LauncherLayout.settingsMinimum)
+        defer { plain.contentViewController = nil; plain.close() }
+        try await settle(plain)
+        let given = (plain.contentView.map { [$0] } ?? []).flatMap(\.descendants).compactMap { $0 as? NSSplitView }.first?.arrangedSubviews.first?.frame.width ?? 0
+        check(given >= LauncherLayout.settingsSidebar && given < LauncherLayout.settingsSidebar + 24,
+              "A sidebar that asks for \(LauncherLayout.settingsSidebar) points is \(given) points wide on this macOS")
         for pane in SettingsPane.allCases {
             navigation.show(pane)
             try await settle(window)
             let found = elements(window), views = (window.contentView.map { [$0] } ?? []).flatMap(\.descendants)
             let list = views.compactMap { $0 as? NSOutlineView }.first
             let sidebar = views.compactMap { $0 as? NSSplitView }.first?.arrangedSubviews.first?.frame.width
-            check(window.title == pane.title && list?.numberOfRows == SettingsPane.allCases.count && sidebar == LauncherLayout.settingsSidebar
+            check(window.title == pane.title && list?.numberOfRows == SettingsPane.allCases.count && sidebar == given
                   && list?.selectedRow == SettingsPane.allCases.firstIndex(of: pane)
                   && views.contains { $0 is NSSearchField && $0.bounds.width > 120 },
                   "The sidebar, \(Int(sidebar ?? 0)) points wide, lists the eight panes under its search field, with \(pane.title) chosen and named over the pane")

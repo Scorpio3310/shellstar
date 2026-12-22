@@ -1,0 +1,462 @@
+assistant
+assistant  aborted: bool
+assistant  message.content: list
+assistant  message.content[].id: string
+assistant  message.content[].input: object
+assistant  message.content[].name: string
+assistant  message.content[].text: string
+assistant  message.content[].type: string
+assistant  message.context_management: null
+assistant  message.id: string
+assistant  message.model: string
+assistant  message.role: string
+assistant  message.stop_reason: null
+assistant  message.stop_sequence: null
+assistant  message.type: string
+assistant  message.usage.cache_creation_input_tokens: number
+assistant  message.usage.cache_read_input_tokens: number
+assistant  message.usage.input_tokens: number
+assistant  message.usage.output_tokens: number
+assistant  message.usage: object
+assistant  message: object
+assistant  parent_tool_use_id: null
+assistant  session_id: string
+assistant  timestamp: string
+assistant  type: string
+assistant  user_message_uuid: string
+assistant  user_message_uuids: list
+assistant  uuid: string
+command_lifecycle
+command_lifecycle  command_uuid: string
+command_lifecycle  idle: bool
+command_lifecycle  session_id: string
+command_lifecycle  state: string
+command_lifecycle  type: string
+command_lifecycle  uuid: string
+command_lifecycle  written_at: string
+control_request can_use_tool
+control_request can_use_tool  request.blocked_path: string
+control_request can_use_tool  request.description: string
+control_request can_use_tool  request.display_name: string
+control_request can_use_tool  request.input: object
+control_request can_use_tool  request.permission_suggestions: list
+control_request can_use_tool  request.permission_suggestions[].behavior: string
+control_request can_use_tool  request.permission_suggestions[].destination: string
+control_request can_use_tool  request.permission_suggestions[].directories: list
+control_request can_use_tool  request.permission_suggestions[].mode: string
+control_request can_use_tool  request.permission_suggestions[].rules: list
+control_request can_use_tool  request.permission_suggestions[].rules[].ruleContent: string
+control_request can_use_tool  request.permission_suggestions[].rules[].toolName: string
+control_request can_use_tool  request.permission_suggestions[].type: string
+control_request can_use_tool  request.subtype: string
+control_request can_use_tool  request.tool_name: string
+control_request can_use_tool  request.tool_use_id: string
+control_request can_use_tool  request: object
+control_request can_use_tool  request_id: string
+control_request can_use_tool  type: string
+control_response initialize success
+control_response initialize success  response.pending_permission_requests: list
+control_response initialize success  response.pending_user_dialog_requests: list
+control_response initialize success  response.request_id: string
+control_response initialize success  response.response.account.apiProvider: string
+control_response initialize success  response.response.account.tokenSource: string
+control_response initialize success  response.response.account: object
+control_response initialize success  response.response.agents: list
+control_response initialize success  response.response.analytics_disabled: bool
+control_response initialize success  response.response.available_output_styles: list
+control_response initialize success  response.response.capabilities: list
+control_response initialize success  response.response.claude_code_version: string
+control_response initialize success  response.response.commands: list
+control_response initialize success  response.response.current_permission_mode: string
+control_response initialize success  response.response.fast_mode_disabled_reason: string
+control_response initialize success  response.response.fast_mode_state: string
+control_response initialize success  response.response.feedback_mode.kind: string
+control_response initialize success  response.response.feedback_mode: object
+control_response initialize success  response.response.hook_on_failure_supported: bool
+control_response initialize success  response.response.hooks_when_unanswered_kept: number
+control_response initialize success  response.response.host_worded_ask_rules: bool
+control_response initialize success  response.response.host_worded_asks: bool
+control_response initialize success  response.response.ide_rc_auto_enable_gate: bool
+control_response initialize success  response.response.models: list
+control_response initialize success  response.response.other_hook_ask_outranks_host: bool
+control_response initialize success  response.response.output_style: string
+control_response initialize success  response.response.pid: number
+control_response initialize success  response.response.remote_control_auto_connect_default: bool
+control_response initialize success  response.response.remote_control_auto_enable: bool
+control_response initialize success  response.response.remote_control_auto_on_by_default: bool
+control_response initialize success  response.response.remote_control_available: bool
+control_response initialize success  response.response.sandbox_enabled: bool
+control_response initialize success  response.response.session_state: string
+control_response initialize success  response.response.user_output_styles_dir: string
+control_response initialize success  response.response.work_in_flight.background_tasks: number
+control_response initialize success  response.response.work_in_flight.busy: bool
+control_response initialize success  response.response.work_in_flight.session_cron_list: list
+control_response initialize success  response.response.work_in_flight.session_crons: number
+control_response initialize success  response.response.work_in_flight: object
+control_response initialize success  response.response: object
+control_response initialize success  response.subtype: string
+control_response initialize success  response: object
+control_response initialize success  type: string
+control_response interrupt success
+control_response interrupt success  response.request_id: string
+control_response interrupt success  response.response.cancelled: list
+control_response interrupt success  response.response.still_queued: list
+control_response interrupt success  response.response: object
+control_response interrupt success  response.subtype: string
+control_response interrupt success  response: object
+control_response interrupt success  type: string
+control_response success
+control_response success  response.request_id: string
+control_response success  response.response.behavior: string
+control_response success  response.response.message: string
+control_response success  response.response.updatedInput.command: string
+control_response success  response.response.updatedInput.description: string
+control_response success  response.response.updatedInput.file_path: string
+control_response success  response.response.updatedInput.new_string: string
+control_response success  response.response.updatedInput.old_string: string
+control_response success  response.response.updatedInput.replace_all: bool
+control_response success  response.response.updatedInput: object
+control_response success  response.response: object
+control_response success  response.subtype: string
+control_response success  response: object
+control_response success  type: string
+result error_during_execution
+result error_during_execution  begun_message_ids: list
+result error_during_execution  duration_api_ms: number
+result error_during_execution  duration_ms: number
+result error_during_execution  errors: list
+result error_during_execution  fast_mode_disabled_reason: string
+result error_during_execution  fast_mode_state: string
+result error_during_execution  is_error: bool
+result error_during_execution  modelUsage: object
+result error_during_execution  model_usage_since_last_result: object
+result error_during_execution  num_turns: number
+result error_during_execution  permission_denials: list
+result error_during_execution  queued_turn_count: number
+result error_during_execution  result_index: number
+result error_during_execution  safety_stops: number
+result error_during_execution  session_id: string
+result error_during_execution  stop_reason: null
+result error_during_execution  subagent_stats.by_type: object
+result error_during_execution  subagent_stats.completed: number
+result error_during_execution  subagent_stats.failed: number
+result error_during_execution  subagent_stats.killed.parent: number
+result error_during_execution  subagent_stats.killed.system: number
+result error_during_execution  subagent_stats.killed.user: number
+result error_during_execution  subagent_stats.killed: object
+result error_during_execution  subagent_stats.max_depth: number
+result error_during_execution  subagent_stats.refused.budget: number
+result error_during_execution  subagent_stats.refused.concurrency_limit: number
+result error_during_execution  subagent_stats.refused.depth_limit: number
+result error_during_execution  subagent_stats.refused: object
+result error_during_execution  subagent_stats.requested.background: number
+result error_during_execution  subagent_stats.requested.foreground: number
+result error_during_execution  subagent_stats.requested.unset: number
+result error_during_execution  subagent_stats.requested: object
+result error_during_execution  subagent_stats.spawned: number
+result error_during_execution  subagent_stats.spawned_by_subagents: number
+result error_during_execution  subagent_stats.started_in_background: number
+result error_during_execution  subagent_stats: object
+result error_during_execution  subtype: string
+result error_during_execution  terminal_reason: string
+result error_during_execution  total_cost_usd: number
+result error_during_execution  type: string
+result error_during_execution  usage.cache_creation.ephemeral_1h_input_tokens: number
+result error_during_execution  usage.cache_creation.ephemeral_5m_input_tokens: number
+result error_during_execution  usage.cache_creation: object
+result error_during_execution  usage.cache_creation_input_tokens: number
+result error_during_execution  usage.cache_read_input_tokens: number
+result error_during_execution  usage.fallback_credit: null
+result error_during_execution  usage.inference_geo: string
+result error_during_execution  usage.input_tokens: number
+result error_during_execution  usage.iterations: list
+result error_during_execution  usage.output_tokens: number
+result error_during_execution  usage.output_tokens_details.thinking_tokens: number
+result error_during_execution  usage.output_tokens_details: object
+result error_during_execution  usage.server_tool_use.web_fetch_requests: number
+result error_during_execution  usage.server_tool_use.web_search_requests: number
+result error_during_execution  usage.server_tool_use: object
+result error_during_execution  usage.service_tier: string
+result error_during_execution  usage.speed: string
+result error_during_execution  usage: object
+result error_during_execution  user_message_uuid: string
+result error_during_execution  user_message_uuids: list
+result error_during_execution  uuid: string
+result error_during_execution  written_at: string
+result success
+result success  api_error_status: null
+result success  begun_message_ids: list
+result success  duration_api_ms: number
+result success  duration_ms: number
+result success  fast_mode_disabled_reason: string
+result success  fast_mode_state: string
+result success  first_content_frame_ms: number
+result success  first_request_cache_read_input_tokens: number
+result success  first_request_input_tokens: number
+result success  is_error: bool
+result success  modelUsage: object
+result success  model_usage_since_last_result: object
+result success  num_turns: number
+result success  permission_denials: list
+result success  permission_denials[].tool_input: object
+result success  permission_denials[].tool_name: string
+result success  permission_denials[].tool_use_id: string
+result success  queued_turn_count: number
+result success  request_sent_wall_ms: number
+result success  result: string
+result success  result_index: number
+result success  safety_stops: number
+result success  session_id: string
+result success  stop_reason: string
+result success  subagent_stats.by_type: object
+result success  subagent_stats.completed: number
+result success  subagent_stats.failed: number
+result success  subagent_stats.killed.parent: number
+result success  subagent_stats.killed.system: number
+result success  subagent_stats.killed.user: number
+result success  subagent_stats.killed: object
+result success  subagent_stats.max_depth: number
+result success  subagent_stats.refused.budget: number
+result success  subagent_stats.refused.concurrency_limit: number
+result success  subagent_stats.refused.depth_limit: number
+result success  subagent_stats.refused: object
+result success  subagent_stats.requested.background: number
+result success  subagent_stats.requested.foreground: number
+result success  subagent_stats.requested.unset: number
+result success  subagent_stats.requested: object
+result success  subagent_stats.spawned: number
+result success  subagent_stats.spawned_by_subagents: number
+result success  subagent_stats.started_in_background: number
+result success  subagent_stats: object
+result success  subtype: string
+result success  terminal_reason: string
+result success  time_to_request_ms: number
+result success  tool_calls.not_refused.may_change: number
+result success  tool_calls.not_refused.read_only: number
+result success  tool_calls.not_refused.sent: number
+result success  tool_calls.not_refused: object
+result success  tool_calls.refused.may_change: number
+result success  tool_calls.refused.read_only: number
+result success  tool_calls.refused.sent: number
+result success  tool_calls.refused: object
+result success  tool_calls: object
+result success  total_cost_usd: number
+result success  ttft_ms: number
+result success  ttft_stream_ms: number
+result success  type: string
+result success  usage.cache_creation.ephemeral_1h_input_tokens: number
+result success  usage.cache_creation.ephemeral_5m_input_tokens: number
+result success  usage.cache_creation: object
+result success  usage.cache_creation_input_tokens: number
+result success  usage.cache_read_input_tokens: number
+result success  usage.fallback_credit: null
+result success  usage.inference_geo: string
+result success  usage.input_tokens: number
+result success  usage.iterations: list
+result success  usage.output_tokens: number
+result success  usage.output_tokens_details.thinking_tokens: number
+result success  usage.output_tokens_details: object
+result success  usage.server_tool_use.web_fetch_requests: number
+result success  usage.server_tool_use.web_search_requests: number
+result success  usage.server_tool_use: object
+result success  usage.service_tier: string
+result success  usage.speed: string
+result success  usage: object
+result success  user_message_uuid: string
+result success  user_message_uuids: list
+result success  uuid: string
+result success  written_at: string
+stream_event content_block_delta input_json_delta
+stream_event content_block_delta input_json_delta  api_message_id: string
+stream_event content_block_delta input_json_delta  event.delta.partial_json: string
+stream_event content_block_delta input_json_delta  event.delta.type: string
+stream_event content_block_delta input_json_delta  event.delta: object
+stream_event content_block_delta input_json_delta  event.index: number
+stream_event content_block_delta input_json_delta  event.type: string
+stream_event content_block_delta input_json_delta  event: object
+stream_event content_block_delta input_json_delta  parent_tool_use_id: null
+stream_event content_block_delta input_json_delta  session_id: string
+stream_event content_block_delta input_json_delta  type: string
+stream_event content_block_delta input_json_delta  uuid: string
+stream_event content_block_delta text_delta
+stream_event content_block_delta text_delta  api_message_id: string
+stream_event content_block_delta text_delta  event.delta.text: string
+stream_event content_block_delta text_delta  event.delta.type: string
+stream_event content_block_delta text_delta  event.delta: object
+stream_event content_block_delta text_delta  event.index: number
+stream_event content_block_delta text_delta  event.type: string
+stream_event content_block_delta text_delta  event: object
+stream_event content_block_delta text_delta  parent_tool_use_id: null
+stream_event content_block_delta text_delta  session_id: string
+stream_event content_block_delta text_delta  type: string
+stream_event content_block_delta text_delta  uuid: string
+stream_event content_block_start text
+stream_event content_block_start text  api_message_id: string
+stream_event content_block_start text  event.content_block.text: string
+stream_event content_block_start text  event.content_block.type: string
+stream_event content_block_start text  event.content_block: object
+stream_event content_block_start text  event.index: number
+stream_event content_block_start text  event.type: string
+stream_event content_block_start text  event: object
+stream_event content_block_start text  parent_tool_use_id: null
+stream_event content_block_start text  session_id: string
+stream_event content_block_start text  type: string
+stream_event content_block_start text  uuid: string
+stream_event content_block_start tool_use
+stream_event content_block_start tool_use  api_message_id: string
+stream_event content_block_start tool_use  event.content_block.id: string
+stream_event content_block_start tool_use  event.content_block.input: object
+stream_event content_block_start tool_use  event.content_block.name: string
+stream_event content_block_start tool_use  event.content_block.type: string
+stream_event content_block_start tool_use  event.content_block: object
+stream_event content_block_start tool_use  event.index: number
+stream_event content_block_start tool_use  event.type: string
+stream_event content_block_start tool_use  event: object
+stream_event content_block_start tool_use  parent_tool_use_id: null
+stream_event content_block_start tool_use  session_id: string
+stream_event content_block_start tool_use  type: string
+stream_event content_block_start tool_use  uuid: string
+stream_event content_block_stop
+stream_event content_block_stop  api_message_id: string
+stream_event content_block_stop  event.index: number
+stream_event content_block_stop  event.type: string
+stream_event content_block_stop  event: object
+stream_event content_block_stop  parent_tool_use_id: null
+stream_event content_block_stop  session_id: string
+stream_event content_block_stop  type: string
+stream_event content_block_stop  uuid: string
+stream_event message_delta
+stream_event message_delta  api_message_id: string
+stream_event message_delta  event.context_management: null
+stream_event message_delta  event.delta.container: null
+stream_event message_delta  event.delta.stop_details: null
+stream_event message_delta  event.delta.stop_reason: null
+stream_event message_delta  event.delta.stop_reason: string
+stream_event message_delta  event.delta.stop_sequence: null
+stream_event message_delta  event.delta: object
+stream_event message_delta  event.type: string
+stream_event message_delta  event.usage.cache_creation_input_tokens: number
+stream_event message_delta  event.usage.cache_read_input_tokens: number
+stream_event message_delta  event.usage.fallback_credit: null
+stream_event message_delta  event.usage.input_tokens: number
+stream_event message_delta  event.usage.iterations: list
+stream_event message_delta  event.usage.output_tokens: number
+stream_event message_delta  event.usage.output_tokens_details.thinking_tokens: number
+stream_event message_delta  event.usage.output_tokens_details: object
+stream_event message_delta  event.usage.server_tool_use.web_fetch_requests: number
+stream_event message_delta  event.usage.server_tool_use.web_search_requests: number
+stream_event message_delta  event.usage.server_tool_use: object
+stream_event message_delta  event.usage: object
+stream_event message_delta  event: object
+stream_event message_delta  parent_tool_use_id: null
+stream_event message_delta  session_id: string
+stream_event message_delta  type: string
+stream_event message_delta  uuid: string
+stream_event message_start
+stream_event message_start  api_message_id: string
+stream_event message_start  event.message.content: list
+stream_event message_start  event.message.id: string
+stream_event message_start  event.message.model: string
+stream_event message_start  event.message.role: string
+stream_event message_start  event.message.stop_reason: null
+stream_event message_start  event.message.stop_sequence: null
+stream_event message_start  event.message.type: string
+stream_event message_start  event.message.usage.cache_creation_input_tokens: number
+stream_event message_start  event.message.usage.cache_read_input_tokens: number
+stream_event message_start  event.message.usage.input_tokens: number
+stream_event message_start  event.message.usage.output_tokens: number
+stream_event message_start  event.message.usage: object
+stream_event message_start  event.message: object
+stream_event message_start  event.type: string
+stream_event message_start  event: object
+stream_event message_start  owed_rows: list
+stream_event message_start  parent_tool_use_id: null
+stream_event message_start  session_id: string
+stream_event message_start  thinking_display: string
+stream_event message_start  ttft_ms: number
+stream_event message_start  type: string
+stream_event message_start  user_message_uuid: string
+stream_event message_start  user_message_uuids: list
+stream_event message_start  uuid: string
+stream_event message_stop
+stream_event message_stop  abandoned_blocks.api_message_id: string
+stream_event message_stop  abandoned_blocks.from_block_index: number
+stream_event message_stop  abandoned_blocks: object
+stream_event message_stop  api_message_id: string
+stream_event message_stop  event.type: string
+stream_event message_stop  event: object
+stream_event message_stop  parent_tool_use_id: null
+stream_event message_stop  session_id: string
+stream_event message_stop  type: string
+stream_event message_stop  uuid: string
+system init
+system init  additional_directories: list
+system init  agents: list
+system init  analytics_disabled: bool
+system init  apiKeySource: string
+system init  capabilities: list
+system init  claude_code_version: string
+system init  cwd: string
+system init  fast_mode_disabled_reason: string
+system init  fast_mode_state: string
+system init  mcp_servers: list
+system init  memory_paths.auto: string
+system init  memory_paths: object
+system init  messaging_socket_path: string
+system init  model: string
+system init  original_cwd: string
+system init  output_style: string
+system init  per_turn_effort_active: bool
+system init  permissionMode: string
+system init  plugins: list
+system init  product_feedback_disabled: bool
+system init  sandbox_enabled: bool
+system init  served_by_anthropic: bool
+system init  session_id: string
+system init  skills: list
+system init  slash_commands: list
+system init  subtype: string
+system init  terminal_slash_commands: list
+system init  tools: list
+system init  type: string
+system init  ultrathink_available: bool
+system init  ultrathink_typed_raises: bool
+system init  user_message_uuids: list
+system init  uuid: string
+system init  view_mode: string
+system init  written_at: string
+system status
+system status  session_id: string
+system status  status: string
+system status  subtype: string
+system status  type: string
+system status  user_message_uuids: list
+system status  uuid: string
+system status  written_at: string
+user
+user  isReplay: bool
+user  message.content: list
+user  message.content: string
+user  message.content[].content: string
+user  message.content[].is_error: bool
+user  message.content[].text: string
+user  message.content[].tool_use_id: string
+user  message.content[].type: string
+user  message.role: string
+user  message: object
+user  parent_tool_use_id: null
+user  session_id: string
+user  timestamp: string
+user  tool_result_meta: list
+user  tool_result_meta[].denial_words.only_names_call: bool
+user  tool_result_meta[].denial_words: object
+user  tool_result_meta[].id: string
+user  tool_result_meta[].non_execution_kind: string
+user  tool_result_meta[].permission_decision.decision: string
+user  tool_result_meta[].permission_decision.reason_type: string
+user  tool_result_meta[].permission_decision.source: string
+user  tool_result_meta[].permission_decision: object
+user  tool_use_result: object
+user  tool_use_result: string
+user  type: string
+user  uuid: string

@@ -54,26 +54,39 @@ struct ChatComposer: View {
         return ChatSlashMenu(commands: conversation.commands, query: query)
     }
 
+    /// The messages that wait, for the turn's end or for the engine, over the field.
+    @ViewBuilder private var queue: some View {
+        let queued = conversation.queued, held = conversation.held
+        VStack(alignment: .leading, spacing: 0) {
+            Group {
+                if let held {
+                    ChatHeldLine(held: held)
+                } else {
+                    Text(ChatQueuedRow.header(queued.count, harness: chat.harness.name, starting: conversation.runningEngine == nil))
+                }
+            }
+            .font(.system(size: type.meta)).foregroundStyle(ChatInk.secondary)
+            .frame(minHeight: 18)
+            ForEach(Array(queued.enumerated()), id: \.element.id) { place, message in
+                // All that waits for the engine goes with its first message, as it would by itself.
+                let anyway: (() -> Void)? = held != nil && place == 0 ? { conversation.sendAnyway() } : nil
+                ChatQueuedRow(message: message, place: place, count: queued.count,
+                              edit: { conversation.editQueued(message.id); focused = true },
+                              held: held != nil, anyway: anyway,
+                              sendNow: { sendNow(message.id) },
+                              move: { conversation.moveQueued(message.id, to: $0) },
+                              remove: { conversation.unqueue(message.id) })
+            }
+        }
+        Rectangle().fill(ChatColumn.line).frame(height: 1).padding(.top, -4).accessibilityHidden(true)
+    }
+
     var body: some View {
         let menu = menu, mentions = mentions
         VStack(alignment: .leading, spacing: 10) {
             // What waits for the turn to end, oldest first: each can be taken back to change it, sent now, moved or
             // taken out.
-            if !conversation.queued.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(ChatQueuedRow.header(conversation.queued.count, harness: chat.harness.name, starting: conversation.runningEngine == nil))
-                        .font(.system(size: type.meta)).foregroundStyle(ChatInk.secondary)
-                        .frame(minHeight: 18)
-                    ForEach(Array(conversation.queued.enumerated()), id: \.element.id) { place, message in
-                        ChatQueuedRow(message: message, place: place, count: conversation.queued.count,
-                                      edit: { conversation.editQueued(message.id); focused = true },
-                                      sendNow: { sendNow(message.id) },
-                                      move: { conversation.moveQueued(message.id, to: $0) },
-                                      remove: { conversation.unqueue(message.id) })
-                    }
-                }
-                Rectangle().fill(ChatColumn.line).frame(height: 1).padding(.top, -4).accessibilityHidden(true)
-            }
+            if !conversation.queued.isEmpty { queue }
             if !noticed { ChatContextNote(state: state, chat: chat, conversation: conversation) }
             ChatAttachmentTray(conversation: conversation)
             TextField("Message", text: $conversation.draft, prompt: Text(hint).foregroundStyle(ChatInk.secondary), axis: .vertical)
@@ -138,7 +151,8 @@ struct ChatComposer: View {
                     if self.menu != nil || self.mentions != nil { closedAt = conversation.draft; return .handled }
                     // A message written again is left as it was, as the banner's Cancel leaves it.
                     if conversation.editing != nil { conversation.cancelEdit(); return .handled }
-                    guard ChatComposerAction.of(conversation.status, draft: "") == .stop, !ChatComposerKeys.composing() else { return .ignored }
+                    guard ChatComposerAction.of(conversation.status, draft: "") == .stop || conversation.held != nil,
+                          !ChatComposerKeys.composing() else { return .ignored }
                     chat.interrupt()
                     return .handled
                 }
@@ -530,6 +544,23 @@ struct ChatSendButton: View {
     }
 }
 
+/// For whom the messages under it wait, and how long already: "Waiting for design-system · 1:12". A long name gives way,
+/// the time never does.
+struct ChatHeldLine: View {
+    let held: ChatHeld
+
+    var body: some View {
+        TimelineView(.periodic(from: held.since, by: 1)) { moment in
+            HStack(spacing: 0) {
+                Text(held.words).lineLimit(1).truncationMode(.middle)
+                if let waited = held.waited(at: moment.date) { Text(" · " + waited).monospacedDigit().fixedSize() }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(held.words)
+    }
+}
+
 /// A message that waits for the turn to end, over the composer: its words, and Edit, Send Now and Remove, quiet until
 /// the pointer is over one. With more than one, a handle on the left drags it elsewhere in the queue.
 struct ChatQueuedRow: View {
@@ -537,6 +568,10 @@ struct ChatQueuedRow: View {
     let place: Int
     let count: Int
     let edit: () -> Void
+    /// It waits for the engine: it is the message that goes next, and stands out as the one to act on.
+    var held = false
+    /// Send Anyway, on the first message of those that wait for the engine.
+    var anyway: (() -> Void)? = nil
     let sendNow: () -> Void
     let move: (Int) -> Void
     let remove: () -> Void
@@ -558,7 +593,7 @@ struct ChatQueuedRow: View {
         let words: String = ChatComposerKeys.line(message)
         HStack(spacing: 6) {
             if count > 1 { handle }
-            Text(words).lineLimit(1).truncationMode(.tail).foregroundStyle(.primary)
+            Text(words).lineLimit(1).truncationMode(.tail).foregroundStyle(held ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.primary))
             Spacer(minLength: 4)
             buttons
         }
@@ -575,7 +610,7 @@ struct ChatQueuedRow: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Queued: " + words)
         .accessibilityAction(named: "Edit", edit)
-        .accessibilityAction(named: "Send Now", sendNow)
+        .accessibilityAction(named: anyway == nil ? "Send Now" : "Send Anyway", anyway ?? sendNow)
         .accessibilityAction(named: "Remove", remove)
     }
 
@@ -599,16 +634,21 @@ struct ChatQueuedRow: View {
     /// Edit, Send Now and Remove, each as large as a reply's actions.
     private var buttons: some View {
         HStack(spacing: 0) {
+            if let anyway {
+                Button("Send Anyway", action: anyway).buttonStyle(.bordered).controlSize(.small).fixedSize()
+                    .foregroundStyle(Color.primary).padding(.trailing, 4)
+                    .help("Sends it now, beside the chat that is at work. Both are slower then.")
+            }
             ChatIconButton(symbol: "pencil", label: "Edit: take it back into the field", action: edit)
-            ChatIconButton(symbol: "arrow.up", label: "Send Now", action: sendNow)
+            if anyway == nil { ChatIconButton(symbol: "arrow.up", label: "Send Now", action: sendNow) }
             ChatIconButton(symbol: "xmark", label: "Remove: don’t send it", action: remove)
         }
-        .opacity(hovered ? 1 : 0.75)
+        .opacity(hovered || anyway != nil ? 1 : 0.75)
     }
 
     @ViewBuilder private var menu: some View {
         Button("Edit", action: edit)
-        Button("Send Now", action: sendNow)
+        if let anyway { Button("Send Anyway", action: anyway) } else { Button("Send Now", action: sendNow) }
         Divider()
         Button("Move Up") { move(place - 1) }.disabled(place == 0)
         Button("Move Down") { move(place + 1) }.disabled(place >= count - 1)

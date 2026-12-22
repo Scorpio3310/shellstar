@@ -436,6 +436,11 @@ extension Tests {
         try alone(fresh, freshly, "Composer-SlashLeast", CGSize(width: 360, height: 520))
         try alone(fresh, freshly, "Composer-Slash", CGSize(width: 720, height: 520))
         freshly.draft = ""
+        // What fills the context, over the same two.
+        freshly.requestedPanel = .usage
+        try alone(fresh, freshly, "Composer-UsageLeast", CGSize(width: 360, height: 560))
+        freshly.requestedPanel = .usage
+        try alone(fresh, freshly, "Composer-Usage", CGSize(width: 720, height: 560))
         terminals.close(fresh)
         // A chat that goes in circles.
         let (circling, circles) = chat("Fix the contrast of the buttons.", events: testing)
@@ -482,6 +487,29 @@ extension Tests {
         rest()
         try render(window, "ChatView-CmpQueue-" + suffix, Self.chatViewSize)
         terminals.close(running)
+
+        // A message that waits for the engine, while a chat in another project has it.
+        let (ahead, _) = chat("Update the button docs", folder: state.projects[1].path, events: testing)
+        spin { ahead.activity == .working }
+        let (held, waits) = chat("Fix the total, then run the cart tests.", events: editing + [.turnEnded(.endTurn, usage: nil)])
+        spin { waits.status == .idle }
+        waits.turnBegan = nil
+        waits.queued = [ChatQueuedMessage(text: "Then check it on a phone-sized window too.")]
+        waits.held = ChatHeld(ahead: .chats("design-system", more: 0), since: Date() - 72)
+        state.show(held)
+        rest(0.3)
+        try render(window, "ChatView-TurnsWaiting-" + suffix, Self.chatViewSize)
+        try alone(held, waits, "Composer-TurnsNarrow", CGSize(width: 440, height: 520))
+        try alone(held, waits, "Composer-TurnsLeast", CGSize(width: 360, height: 520))
+        waits.queued.append(ChatQueuedMessage(text: "And write a line for the changelog."))
+        waits.held = ChatHeld(ahead: .chats("design-system", more: 1), since: Date() - 72)
+        try alone(held, waits, "Composer-TurnsTwo", CGSize(width: 720, height: 520))
+        waits.queued.removeLast()
+        waits.held = ChatHeld(ahead: .benchmark(about: "25 min"), since: Date() - 72)
+        try alone(held, waits, "Composer-TurnsBenchmark", CGSize(width: 720, height: 520))
+        try alone(held, waits, "Composer-TurnsBenchmarkLeast", CGSize(width: 360, height: 520))
+        terminals.close(held)
+        terminals.close(ahead)
 
         // Words typed while a card waits: Return refuses the card with them.
         let (refusing, asks) = chat("Find out why and fix it, then run the cart tests.", events: editing + testing + [

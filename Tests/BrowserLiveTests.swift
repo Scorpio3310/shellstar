@@ -54,12 +54,15 @@ extension Tests {
         state = PickerState(store: store, setup: setup)
         engine = Engines.make(["hermes", "openclaw"].contains(harness) ? .omlx : .endpoint, store: store)
         startBrowser()
+        // Each chat with a proxy of the app's, as the app has it at first.
+        if given["SHELLSTAR_LIVE_WATCH"] == "true" { watch = NetworkWatch.start(hub: state.network) }
     }
+    private var watch: NetworkWatch?
     private func startBrowser() {
         state.browsers.start(store: state.store, helper: app.appendingPathComponent("Contents/Helpers/shellstar-browser").path,
                              resources: app.appendingPathComponent("Contents/Resources").path, chats: { [state] in state.terminals.chats })
     }
-    func close() async { await state.terminals.closeAll(); state.browsers.stop() }
+    func close() async { await state.terminals.closeAll(); state.browsers.stop(); watch?.stop() }
 
     // MARK: What it says
 

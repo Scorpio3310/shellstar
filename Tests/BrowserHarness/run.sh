@@ -63,7 +63,7 @@ P
   { echo '#!/bin/bash'; printf '%q ' /usr/bin/env -i HOME=$H CFFIXED_USER_HOME=$H USER=$USER LOGNAME=$USER TMPDIR=$TMPDIR SHELL=/bin/zsh LANG=en_US.UTF-8 PATH=$PROGRAMS SHELLSTAR_CONFIG_DIR=$C SHELLSTAR_CHATS_DIR=$R/chats SHELLSTAR_TEST_ONLY=$([ -n "${LIVE_WIRE:-}" ] && echo browser-wire || echo browser-live) \
       SHELLSTAR_HELPER=$R/Shellstar.app/Contents/MacOS/Launcher SHELLSTAR_LIVE_HARNESS=$h SHELLSTAR_LIVE_PROJECT=$R/project SHELLSTAR_LIVE_APP=$R/Shellstar.app SHELLSTAR_LIVE_LOG=$R/run/canned.log \
       SHELLSTAR_LIVE_PORT=$PORT ${LIVE_VIEWS:+SHELLSTAR_LIVE_VIEWS=$LIVE_VIEWS} ${LIVE_ONLY:+SHELLSTAR_LIVE_ONLY=$LIVE_ONLY} ${LIVE_LIMIT:+SHELLSTAR_LIVE_LIMIT=$LIVE_LIMIT} \
-      ${LIVE_RECORD:+SHELLSTAR_LIVE_RECORD=$R/logs/$h.wire.jsonl} ${LIVE_PATIENCE:+SHELLSTAR_LIVE_PATIENCE=$LIVE_PATIENCE} $R/SwiftTests; echo "< /dev/null > $R/logs/$h.log 2>&1"; echo "echo \$? > $R/run/rc"; } > $R/run/live.sh
+      ${LIVE_WATCH:+SHELLSTAR_LIVE_WATCH=$LIVE_WATCH} ${LIVE_RECORD:+SHELLSTAR_LIVE_RECORD=$R/logs/$h.wire.jsonl} ${LIVE_PATIENCE:+SHELLSTAR_LIVE_PATIENCE=$LIVE_PATIENCE} $R/SwiftTests; echo "< /dev/null > $R/logs/$h.log 2>&1"; echo "echo \$? > $R/run/rc"; } > $R/run/live.sh
   job $L-run /bin/bash $R/run/live.sh
   shown=0; for ((i = 0; i < 2 * ${LIVE_LIMIT:-170} + 40; i++)); do
     lines=$(grep -ac '^LIVE' $R/logs/$h.log); ((lines > shown)) && grep -a '^LIVE' $R/logs/$h.log | sed -n "$((shown + 1)),${lines}p" | cut -c1-${W:-520}; shown=$lines

@@ -181,10 +181,11 @@ extension Tests {
         }
         func own(_ name: String) -> String { "NAME=\(name) nohup /bin/sh -c \"$BODY\" >/dev/null 2>&1 &" }
         /// One start: an agent and a daemon of the shell's files, a helper of theirs that starts another program once the
-        /// launcher runs, and what the launcher starts.
+        /// launcher runs, and what the launcher starts. The helper stays a moment on either side, so that a busy Mac sees it: of one
+        /// that nobody saw, what it starts later counts as the chat's.
         func start(_ number: Int, _ id: UUID, kept: Bool, unseen: Bool = false) async throws {
             let files = [own("agent\(number)"), forks("forks\(number)"),
-                         "( /bin/sh -c 'sleep 1.5; NAME=later\(number) nohup /bin/sh -c \"$BODY\" >/dev/null 2>&1 &' >/dev/null 2>&1 & )"]
+                         "/bin/sh -c 'sleep 1.5; NAME=later\(number) nohup /bin/sh -c \"$BODY\" >/dev/null 2>&1 & sleep 1' >/dev/null 2>&1 &"]
             let pipe = try chat("sleep 0.5; " + files.joined(separator: "\n") + "\nexec '\(launcher.path)'", folder, ["COMMANDS": own("command\(number)")])
             guard let leader = pipe.leader else { return check(false, "The shell runs") }
             kin.follow(leader, chat: id, folder: folder.path, kept: kept)

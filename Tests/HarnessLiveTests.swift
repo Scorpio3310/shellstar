@@ -696,8 +696,10 @@ extension Tests {
         let open = run.chat()
         _ = await run.turn(open, "[\(command) screen -dmS \(server) sleep 900] Start it")
         await run.end(open)
-        // Codex holds it in a sandbox of its own, or ends it as it goes itself: then one that the chat's terminal had started.
-        if outside().isEmpty { await run.leave("screen -dmS \(server) sleep 900") }
+        // Codex holds it in a sandbox of its own, or ends it as it goes itself: then one that the chat's terminal had started. And
+        // one that forks twice can be too quick to be seen. In the app macOS's word on whose a program is has that one; here,
+        // where no app was started, there is none, so it is tried again.
+        for _ in 0 ..< 5 where outside().isEmpty { await run.leave("screen -dmS \(server) sleep 900") }
         let from = outside()
         let third = run.chat(permission: .inFolder, kept: true)
         went = await run.turn(third, "[\(command) screen -S \(server) -X screen touch \(door2); sleep 1; echo tried > tried.txt] Run it")
@@ -707,6 +709,7 @@ extension Tests {
         went = await run.turn(third, "[\(command) echo after > after.txt] And now")
         run.say("kept, and it ended", went.ended && went.asked == 0 && third.keeping.look() && run.file("after.txt") != nil, "asked \(went.asked) \(run.last(third))")
         await run.end(third)
+        await run.leave("for one in $(screen -ls | grep -o '[0-9]*[.]\(server)'); do screen -S $one -X quit; done; sleep 0.5; screen -wipe")
     }
 
     // MARK: Programs that the person's shell starts
@@ -755,7 +758,7 @@ extension Tests {
         let open = chat("open", "/bin/zsh", .ask), server = "left-\(harness)"
         _ = await run.turn(open, "[\(command) screen -dmS \(server) sleep 900] Start it")
         await run.end(open)
-        if ProcessKin.shared.loose(of: run.row).allSatisfy({ NetworkBlock.sandboxed($0.entry.pid) }) { await run.leave("screen -dmS \(server) sleep 900") }
+        for _ in 0 ..< 5 where ProcessKin.shared.loose(of: run.row).allSatisfy({ NetworkBlock.sandboxed($0.entry.pid) }) { await run.leave("screen -dmS \(server) sleep 900") }
         let after = chat("kept", "/bin/zsh", .inFolder)
         var went = await run.turn(after, "[\(command) echo third > third.txt] Run it")
         let left = NetStray.look([run.row], folder: true, fenced: { NetworkBlock.sandboxed($0) })[run.row] ?? []
@@ -764,6 +767,7 @@ extension Tests {
         went = await run.turn(after, "[\(command) echo fourth > fourth.txt] And now")
         run.say("and once it ended nobody is asked", went.ended && went.asked == 0 && after.keeping.look(), "asked \(went.asked) \(run.last(after))")
         await run.end(after)
+        await run.leave("for one in $(screen -ls | grep -o '[0-9]*[.]\(server)'); do screen -S $one -X quit; done; sleep 0.5; screen -wipe")
         // The agents of this home are nobody's any more.
         for entry in ProcessTree.table() where ProcessTree.executable(of: entry.pid) == "/usr/bin/ssh-agent" && NetSockets.unix(of: entry.pid).contains(where: { $0.hasPrefix(home + "/") }) { kill(entry.pid, SIGTERM) }
     }

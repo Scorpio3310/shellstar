@@ -273,7 +273,7 @@ extension PickerState {
             // Pi goes on with a conversation by its id on its command line, which the engine adds after the recipe's.
             return PiRpcEngine(files: files, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: "pi", engine: runs,
-                                                 switches: switches, fence: fence(), setup: setup)
+                                                 switches: switches, fence: fence().going(on: start.resume), setup: setup)
                 return .pipe(try run.start(launch, words: words), unasked: setup.browser()?.unasked == true)
             })
         default:

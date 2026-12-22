@@ -45,6 +45,8 @@ enum Sessions {
 
     /// Claude Code names a project's folder after its path, with every character
     /// other than an ASCII letter or digit replaced by a hyphen.
+    /// It cuts a longer name there and puts a hash behind it that this app cannot reproduce.
+    static let longestName = 200
     static func folderName(_ path: String) -> String {
         var name = ""
         for unit in path.utf16 {
@@ -68,8 +70,7 @@ enum Sessions {
                 if !names.contains(name) { names.append(name) }
             }
         }
-        // Names over 200 characters are cut there and end in a hash this app cannot reproduce.
-        let cut = names.filter { $0.count > 200 }.map { String($0.prefix(200)) }
+        let cut = names.filter { $0.count > longestName }.map { String($0.prefix(longestName)) }
         if !cut.isEmpty, let all = try? fm.contentsOfDirectory(atPath: root.path) {
             names += all.filter { name in cut.contains { name.hasPrefix($0) } && !names.contains(name) }
         }

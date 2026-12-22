@@ -196,6 +196,7 @@ struct ChatLaunch: Equatable, Sendable {
         if case .kept(var ask) = fence {
             ask.sockets = [hooking?.socket, browsing?.socket].compactMap { $0 }
             ask.offline = switches.enclosed
+            if let session { ask.session = session }
             values[Fence.Ask.variable] = ask.words
             said = FenceWiring.words(tool, words, folder: path, hooked: hooking != nil, terminal: terminal)
             kept = true

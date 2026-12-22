@@ -1,0 +1,737 @@
+{
+  "finished" : "2026-12-22T07:31:23.878Z",
+  "harnesses" : [
+    {
+      "args" : [
+        "--mode",
+        "json",
+        "--no-session",
+        "--offline",
+        "--no-extensions",
+        "<prompt>"
+      ],
+      "coldStart" : {
+        "harness" : "pi",
+        "ok" : true,
+        "prefill" : 0.632292583,
+        "promptTokens" : 1410,
+        "requests" : 1,
+        "seconds" : 1.8070247080000001,
+        "setup" : false
+      },
+      "id" : "pi",
+      "name" : "Pi"
+    },
+    {
+      "args" : [
+        "-p",
+        "<prompt>",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--max-turns",
+        "80",
+        "--no-session-persistence",
+        "--strict-mcp-config",
+        "--dangerously-skip-permissions"
+      ],
+      "coldStart" : {
+        "harness" : "claude",
+        "ok" : true,
+        "prefill" : 7.551870208,
+        "promptTokens" : 12072,
+        "requests" : 1,
+        "seconds" : 8.233927375,
+        "setup" : false
+      },
+      "id" : "claude",
+      "name" : "Claude Code"
+    }
+  ],
+  "hot" : false,
+  "id" : "2026-12-22T07-11-09Z-8e18",
+  "mac" : {
+    "chip" : "Apple M5 Ultra (Virtual)",
+    "lowPower" : false,
+    "macOS" : "27.3",
+    "memoryGB" : 15,
+    "power" : "ac"
+  },
+  "provenance" : {
+    "nonce" : "six hexadecimal digits, new for every run",
+    "patience" : 1,
+    "prompt" : "{instruction}\n\nWork on your own until the task is done; there is no one to answer questions. When you are done, stop.\n\nRun {nonce}.",
+    "suite" : "3090748379d07b84e0d12e01522eeff14ca9b4d86711b119638628a83b1b5e61",
+    "tasks" : [
+      {
+        "id" : "sh-pipeline",
+        "maxTurns" : 80,
+        "sha256" : "ed47478fae890d1422a61fa64cf350ad322cc4a7558ad5ef78d296bed1ca32c7",
+        "timeout" : 600
+      },
+      {
+        "id" : "py-paginate",
+        "maxTurns" : 80,
+        "sha256" : "9e2ec8734a05a783ed8670e57101a0800a8b8162604584ad338055c08e957096",
+        "timeout" : 600
+      }
+    ],
+    "turns" : "proxy"
+  },
+  "runs" : [
+    {
+      "compactions" : 0,
+      "contended" : false,
+      "diff" : {
+        "added" : 2,
+        "files" : 1,
+        "removed" : 15
+      },
+      "elided" : 0,
+      "engineVersion" : "0.8.6rc2",
+      "error" : "1 of 12 tests passed.",
+      "exit" : 0,
+      "files" : {
+        "errors" : "/Users/tester/shellstar-check/m-see/out/runs/2026-12-22T07-11-09Z-8e18/sh-pipeline/pi-r1/stderr.txt",
+        "events" : "/Users/tester/shellstar-check/m-see/out/runs/2026-12-22T07-11-09Z-8e18/sh-pipeline/pi-r1/events.jsonl",
+        "folder" : "/Users/tester/shellstar-check/m-see/out/runs/2026-12-22T07-11-09Z-8e18/sh-pipeline/pi-r1",
+        "verify" : "/Users/tester/shellstar-check/m-see/out/runs/2026-12-22T07-11-09Z-8e18/sh-pipeline/pi-r1/verify.log"
+      },
+      "firstPrompt" : 1646,
+      "firstReply" : 1.942696541,
+      "harness" : "pi",
+      "largestPrompt" : 5952,
+      "loops" : 0,
+      "memory" : {
+        "harnessPeak" : 112907072,
+        "macPeak" : 9711534080,
+        "pressure" : "normal",
+        "swapGrowth" : 0
+      },
+      "model" : "Qwen3-4B-Instruct-2507-4bit",
+      "nonce" : "afe72a",
+      "order" : 1,
+      "outcome" : "failed",
+      "power" : "ac",
+      "repeat" : 1,
+      "reported" : {
+        "cacheRead" : 11776,
+        "cacheWrite" : 0,
+        "calls" : 6,
+        "input" : 3275,
+        "output" : 4144
+      },
+      "retries" : 0,
+      "sampling" : [
+        {
+          "maxTokens" : 32768,
+          "model" : "Qwen3-4B-Instruct-2507-4bit",
+          "requests" : 6,
+          "stream" : true,
+          "tools" : 4
+        }
+      ],
+      "server" : {
+        "cached" : 11776,
+        "completion" : 4144,
+        "generation" : 42.915474833,
+        "prefill" : 8.611462999,
+        "prompt" : 15051,
+        "requests" : 6
+      },
+      "started" : "2026-12-22T07:11:42.514Z",
+      "steps" : [
+        {
+          "at" : 1.9429369159999998,
+          "failed" : false,
+          "kind" : "ran",
+          "result" : "exit 0",
+          "text" : "Ran `ls data/*.csv`"
+        },
+        {
+          "at" : 3.3240202500000002,
+          "failed" : false,
+          "kind" : "read",
+          "result" : "",
+          "text" : "Read feb.csv"
+        },
+        {
+          "at" : 4.113403208,
+          "failed" : false,
+          "kind" : "read",
+          "result" : "",
+          "text" : "Read jan.csv"
+        },
+        {
+          "at" : 5.019903875,
+          "failed" : true,
+          "kind" : "read",
+          "result" : "ENOENT: no such file or directory, access '/Users/tester/shellstar-check/m-see/out…",
+          "text" : "Read \"march 2026.csv\""
+        },
+        {
+          "at" : 47.121646041,
+          "failed" : false,
+          "kind" : "edited",
+          "result" : "",
+          "text" : "Wrote report.sh"
+        }
+      ],
+      "stop" : "stop",
+      "task" : "sh-pipeline",
+      "thermal" : "nominal",
+      "tools" : {
+        "calls" : 5,
+        "commandFailed" : 0,
+        "denied" : 0,
+        "editFailed" : 0,
+        "errors" : 1,
+        "invalid" : 0
+      },
+      "turns" : 6,
+      "verdict" : {
+        "editedTests" : false,
+        "passed" : false,
+        "problem" : "1 of 12 tests passed.",
+        "resolution" : "partial",
+        "results" : [
+          {
+            "id" : "test_hidden_report.PipelineTest.test_a_customer_only_in_a_file_with_a_space",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_counts_orders",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_data_is_left_alone",
+            "status" : "passed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_equal_totals_a_to_z",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_exits_zero_with_plain_file_names",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_header_lines_are_not_counted",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_largest_total_first_by_value",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_leaves_only_the_summary_in_out",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_makes_out_when_it_is_missing_and_uses_it_when_it_is_there",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_output_of_files_with_spaces_and_brackets",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_output_of_one_file_with_a_space",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_three_fields_separated_by_tabs",
+            "status" : "failed"
+          }
+        ],
+        "seconds" : 0.69291,
+        "tests" : 1,
+        "timedOut" : false,
+        "total" : 12
+      },
+      "wall" : 52.496130166
+    },
+    {
+      "compactions" : 0,
+      "contended" : false,
+      "diff" : {
+        "added" : 0,
+        "files" : 0,
+        "removed" : 0
+      },
+      "effort" : "high",
+      "elided" : 0,
+      "engineVersion" : "0.8.6rc2",
+      "error" : "Ran out of time.",
+      "exit" : 129,
+      "files" : {
+        "errors" : "/Users/tester/shellstar-check/m-see/out/runs/2026-12-22T07-11-09Z-8e18/sh-pipeline/claude-r1/stderr.txt",
+        "events" : "/Users/tester/shellstar-check/m-see/out/runs/2026-12-22T07-11-09Z-8e18/sh-pipeline/claude-r1/events.jsonl",
+        "folder" : "/Users/tester/shellstar-check/m-see/out/runs/2026-12-22T07-11-09Z-8e18/sh-pipeline/claude-r1",
+        "verify" : "/Users/tester/shellstar-check/m-see/out/runs/2026-12-22T07-11-09Z-8e18/sh-pipeline/claude-r1/verify.log"
+      },
+      "firstPrompt" : 12321,
+      "harness" : "claude",
+      "largestPrompt" : 12321,
+      "limit" : "time",
+      "loops" : 0,
+      "memory" : {
+        "harnessPeak" : 51956992,
+        "macPeak" : 14499512320,
+        "pressure" : "normal",
+        "swapGrowth" : 0
+      },
+      "model" : "Qwen3-4B-Instruct-2507-4bit",
+      "nonce" : "66b6ae",
+      "order" : 2,
+      "outcome" : "timeout",
+      "power" : "ac",
+      "repeat" : 1,
+      "reported" : {
+
+      },
+      "retries" : 0,
+      "sampling" : [
+        {
+          "maxTokens" : 32000,
+          "model" : "Qwen3-4B-Instruct-2507-4bit",
+          "reasoning" : "high",
+          "requests" : 2,
+          "stream" : true,
+          "thinking" : "adaptive",
+          "tools" : 12
+        }
+      ],
+      "server" : {
+        "cached" : 768,
+        "completion" : 41251,
+        "generation" : 585.55341075,
+        "prefill" : 13.825527790999999,
+        "prompt" : 12321,
+        "requests" : 2,
+        "streamed" : 41122
+      },
+      "started" : "2026-12-22T07:12:43.638Z",
+      "steps" : [
+        {
+          "at" : 9.461502625,
+          "failed" : false,
+          "kind" : "read",
+          "result" : "",
+          "text" : "Read report.sh"
+        }
+      ],
+      "task" : "sh-pipeline",
+      "thermal" : "nominal",
+      "tools" : {
+        "calls" : 1,
+        "commandFailed" : 0,
+        "denied" : 0,
+        "editFailed" : 0,
+        "errors" : 0,
+        "invalid" : 0
+      },
+      "verdict" : {
+        "editedTests" : false,
+        "passed" : false,
+        "problem" : "6 of 12 tests passed.",
+        "resolution" : "partial",
+        "results" : [
+          {
+            "id" : "test_hidden_report.PipelineTest.test_a_customer_only_in_a_file_with_a_space",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_counts_orders",
+            "status" : "passed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_data_is_left_alone",
+            "status" : "passed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_equal_totals_a_to_z",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_exits_zero_with_plain_file_names",
+            "status" : "passed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_header_lines_are_not_counted",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_largest_total_first_by_value",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_leaves_only_the_summary_in_out",
+            "status" : "passed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_makes_out_when_it_is_missing_and_uses_it_when_it_is_there",
+            "status" : "passed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_output_of_files_with_spaces_and_brackets",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_output_of_one_file_with_a_space",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_report.PipelineTest.test_three_fields_separated_by_tabs",
+            "status" : "passed"
+          }
+        ],
+        "seconds" : 1.412761792,
+        "tests" : 6,
+        "timedOut" : false,
+        "total" : 12
+      },
+      "wall" : 600.195184542
+    },
+    {
+      "compactions" : 0,
+      "contended" : false,
+      "diff" : {
+        "added" : 0,
+        "files" : 0,
+        "removed" : 0
+      },
+      "effort" : "high",
+      "elided" : 0,
+      "engineVersion" : "0.8.6rc2",
+      "error" : "The engine broke off the model's reply: API Error: Server error mid-response. The response above may be incomplete.",
+      "exit" : 1,
+      "files" : {
+        "errors" : "/Users/tester/shellstar-check/m-see/out/runs/2026-12-22T07-11-09Z-8e18/py-paginate/claude-r1/stderr.txt",
+        "events" : "/Users/tester/shellstar-check/m-see/out/runs/2026-12-22T07-11-09Z-8e18/py-paginate/claude-r1/events.jsonl",
+        "folder" : "/Users/tester/shellstar-check/m-see/out/runs/2026-12-22T07-11-09Z-8e18/py-paginate/claude-r1",
+        "verify" : "/Users/tester/shellstar-check/m-see/out/runs/2026-12-22T07-11-09Z-8e18/py-paginate/claude-r1/verify.log"
+      },
+      "firstPrompt" : 12282,
+      "harness" : "claude",
+      "largestPrompt" : 12282,
+      "loops" : 0,
+      "memory" : {
+        "harnessPeak" : 51957056,
+        "macPeak" : 12741181440,
+        "pressure" : "normal",
+        "swapGrowth" : 0
+      },
+      "model" : "Qwen3-4B-Instruct-2507-4bit",
+      "nonce" : "f79e37",
+      "order" : 3,
+      "outcome" : "failed",
+      "power" : "ac",
+      "repeat" : 1,
+      "reported" : {
+        "cacheRead" : 768,
+        "cacheWrite" : 11514,
+        "input" : 0,
+        "output" : 99
+      },
+      "retries" : 10,
+      "sampling" : [
+        {
+          "maxTokens" : 32000,
+          "model" : "Qwen3-4B-Instruct-2507-4bit",
+          "reasoning" : "high",
+          "requests" : 12,
+          "stream" : true,
+          "thinking" : "adaptive",
+          "tools" : 12
+        }
+      ],
+      "server" : {
+        "cached" : 768,
+        "completion" : 1544,
+        "generation" : 119.34693858199999,
+        "prefill" : 170.14404662599998,
+        "prompt" : 12282,
+        "requests" : 12,
+        "streamed" : 1445
+      },
+      "started" : "2026-12-22T07:22:52.792Z",
+      "steps" : [
+        {
+          "at" : 15.265901083,
+          "failed" : false,
+          "kind" : "read",
+          "result" : "",
+          "text" : "Read pager.py"
+        }
+      ],
+      "stop" : "api_error",
+      "task" : "py-paginate",
+      "thermal" : "nominal",
+      "tools" : {
+        "calls" : 1,
+        "commandFailed" : 0,
+        "denied" : 0,
+        "editFailed" : 0,
+        "errors" : 0,
+        "invalid" : 0
+      },
+      "turns" : 12,
+      "verdict" : {
+        "editedTests" : false,
+        "passed" : false,
+        "problem" : "7 of 13 tests passed.",
+        "resolution" : "partial",
+        "results" : [
+          {
+            "id" : "test_hidden_pager.FixedTest.test_default_page_size",
+            "status" : "error"
+          },
+          {
+            "id" : "test_hidden_pager.FixedTest.test_first_page",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_pager.FixedTest.test_last_partial_page",
+            "status" : "error"
+          },
+          {
+            "id" : "test_hidden_pager.FixedTest.test_middle_page",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_pager.FixedTest.test_one_item_a_page",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_pager.FixedTest.test_page_count_exact",
+            "status" : "passed"
+          },
+          {
+            "id" : "test_hidden_pager.FixedTest.test_page_count_rounds_up",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_pager.FixedTest.test_page_past_the_last_is_refused",
+            "status" : "passed"
+          },
+          {
+            "id" : "test_hidden_pager.UnchangedTest.test_empty_list_has_no_second_page",
+            "status" : "passed"
+          },
+          {
+            "id" : "test_hidden_pager.UnchangedTest.test_negative_total_is_refused",
+            "status" : "passed"
+          },
+          {
+            "id" : "test_hidden_pager.UnchangedTest.test_no_items_is_one_empty_page",
+            "status" : "passed"
+          },
+          {
+            "id" : "test_hidden_pager.UnchangedTest.test_page_zero_is_refused",
+            "status" : "passed"
+          },
+          {
+            "id" : "test_hidden_pager.UnchangedTest.test_per_page_zero_is_refused",
+            "status" : "passed"
+          }
+        ],
+        "seconds" : 0.939960708,
+        "tests" : 7,
+        "timedOut" : false,
+        "total" : 13
+      },
+      "wall" : 470.593951208
+    },
+    {
+      "compactions" : 0,
+      "contended" : false,
+      "diff" : {
+        "added" : 0,
+        "files" : 0,
+        "removed" : 0
+      },
+      "elided" : 0,
+      "engineVersion" : "0.8.6rc2",
+      "error" : "The engine broke off the model's reply: Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.",
+      "exit" : 0,
+      "files" : {
+        "errors" : "/Users/tester/shellstar-check/m-see/out/runs/2026-12-22T07-11-09Z-8e18/py-paginate/pi-r1/stderr.txt",
+        "events" : "/Users/tester/shellstar-check/m-see/out/runs/2026-12-22T07-11-09Z-8e18/py-paginate/pi-r1/events.jsonl",
+        "folder" : "/Users/tester/shellstar-check/m-see/out/runs/2026-12-22T07-11-09Z-8e18/py-paginate/pi-r1",
+        "verify" : "/Users/tester/shellstar-check/m-see/out/runs/2026-12-22T07-11-09Z-8e18/py-paginate/pi-r1/verify.log"
+      },
+      "firstPrompt" : 1605,
+      "firstReply" : 3.856097041,
+      "harness" : "pi",
+      "largestPrompt" : 1879,
+      "loops" : 0,
+      "memory" : {
+        "harnessPeak" : 110614080,
+        "macPeak" : 8211234816,
+        "pressure" : "normal",
+        "swapGrowth" : 0
+      },
+      "model" : "Qwen3-4B-Instruct-2507-4bit",
+      "nonce" : "80c8db",
+      "order" : 4,
+      "outcome" : "failed",
+      "power" : "ac",
+      "repeat" : 1,
+      "reported" : {
+        "cacheRead" : 2048,
+        "cacheWrite" : 0,
+        "calls" : 2,
+        "input" : 1436,
+        "output" : 49
+      },
+      "retries" : 0,
+      "sampling" : [
+        {
+          "maxTokens" : 32768,
+          "model" : "Qwen3-4B-Instruct-2507-4bit",
+          "requests" : 3,
+          "stream" : true,
+          "tools" : 4
+        }
+      ],
+      "server" : {
+        "cached" : 2048,
+        "completion" : 74,
+        "generation" : 0.017870041999997976,
+        "prefill" : 22.678696084000002,
+        "prompt" : 3484,
+        "requests" : 3,
+        "streamed" : 25,
+        "unread" : 18.11716775
+      },
+      "started" : "2026-12-22T07:30:51.130Z",
+      "steps" : [
+        {
+          "at" : 3.856352541,
+          "failed" : false,
+          "kind" : "read",
+          "result" : "",
+          "text" : "Read pager.py"
+        },
+        {
+          "at" : 5.819205333,
+          "failed" : false,
+          "kind" : "read",
+          "result" : "",
+          "text" : "Read test_pager.py"
+        }
+      ],
+      "stop" : "error",
+      "task" : "py-paginate",
+      "thermal" : "nominal",
+      "tools" : {
+        "calls" : 2,
+        "commandFailed" : 0,
+        "denied" : 0,
+        "editFailed" : 0,
+        "errors" : 0,
+        "invalid" : 0
+      },
+      "turns" : 3,
+      "verdict" : {
+        "editedTests" : false,
+        "passed" : false,
+        "problem" : "7 of 13 tests passed.",
+        "resolution" : "partial",
+        "results" : [
+          {
+            "id" : "test_hidden_pager.FixedTest.test_default_page_size",
+            "status" : "error"
+          },
+          {
+            "id" : "test_hidden_pager.FixedTest.test_first_page",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_pager.FixedTest.test_last_partial_page",
+            "status" : "error"
+          },
+          {
+            "id" : "test_hidden_pager.FixedTest.test_middle_page",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_pager.FixedTest.test_one_item_a_page",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_pager.FixedTest.test_page_count_exact",
+            "status" : "passed"
+          },
+          {
+            "id" : "test_hidden_pager.FixedTest.test_page_count_rounds_up",
+            "status" : "failed"
+          },
+          {
+            "id" : "test_hidden_pager.FixedTest.test_page_past_the_last_is_refused",
+            "status" : "passed"
+          },
+          {
+            "id" : "test_hidden_pager.UnchangedTest.test_empty_list_has_no_second_page",
+            "status" : "passed"
+          },
+          {
+            "id" : "test_hidden_pager.UnchangedTest.test_negative_total_is_refused",
+            "status" : "passed"
+          },
+          {
+            "id" : "test_hidden_pager.UnchangedTest.test_no_items_is_one_empty_page",
+            "status" : "passed"
+          },
+          {
+            "id" : "test_hidden_pager.UnchangedTest.test_page_zero_is_refused",
+            "status" : "passed"
+          },
+          {
+            "id" : "test_hidden_pager.UnchangedTest.test_per_page_zero_is_refused",
+            "status" : "passed"
+          }
+        ],
+        "seconds" : 1.300431458,
+        "tests" : 7,
+        "timedOut" : false,
+        "total" : 13
+      },
+      "wall" : 24.150612250000002
+    }
+  ],
+  "schema" : 2,
+  "settings" : {
+    "keeping" : "week",
+    "maxTurns" : 80,
+    "order" : "rotated",
+    "patience" : 1,
+    "repeats" : 1
+  },
+  "setup" : {
+    "engine" : "oMLX",
+    "missing" : [
+      "the model's memory"
+    ],
+    "model" : "Qwen3-4B-Instruct-2507-4bit",
+    "toolCheck" : "called",
+    "unloadedOthers" : false,
+    "version" : "0.8.6rc2",
+    "window" : 262144
+  },
+  "skipped" : [
+
+  ],
+  "started" : "2026-12-22T07:11:09.226Z",
+  "state" : "finished",
+  "suite" : {
+    "id" : "core",
+    "tasks" : [
+      "sh-pipeline",
+      "py-paginate"
+    ],
+    "title" : "Classic",
+    "version" : 1
+  }
+}

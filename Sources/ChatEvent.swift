@@ -83,6 +83,8 @@ struct ChatAttachment: Equatable, Sendable, Identifiable {
     var element: ChatElement? = nil
     /// The model can't see pictures: this one goes as its path, in words.
     var blind = false
+    /// What is in the file, where the harness is handed that in the message's words (`ChatFileWords`). Only on its way there.
+    var words: String? = nil
 
     var id: String { element.map { "element:\($0.line):" + path } ?? path }
     /// "shot.png", "Pasted Image", `button "Sign In"`.
@@ -143,6 +145,10 @@ struct ChatToolCall: Equatable, Sendable {
         case done, failed
         /// It never finished: its turn was stopped or ended first.
         case cancelled
+        /// Its turn has ended, and it runs on: a server, or a build that takes longer than the model waits for it.
+        case runsOn
+        /// It ran on when its program was last heard of, and nobody knows how it ended.
+        case ranOn
     }
     /// How far its input has come. The input is the program's text and is read only when it is shown, so input that
     /// is not JSON, or JSON that was cut off, makes an incomplete call and never an error.
@@ -333,6 +339,8 @@ struct ChatNote: Equatable, Sendable {
     var retry: Retry?
     /// A commit or a merge that the person made of the chat's work, with the next step.
     var git: GitLine?
+    /// The call of a command that still runs though its turn was stopped: the note has a Stop for it.
+    var running: String?
 }
 
 /// The program made the conversation shorter to fit the model's context window.

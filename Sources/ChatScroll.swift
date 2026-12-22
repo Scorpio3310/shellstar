@@ -52,6 +52,9 @@ import AppKit
     @ObservationIgnored private var head: (row: String, above: CGFloat)?
     /// The row that find takes the column to, until it is there.
     @ObservationIgnored private var wanted: String?
+    /// The column let go of its end for something that is to open or has opened, and nobody has moved it since.
+    @ObservationIgnored private var unfolded = Unfolded.no
+    private enum Unfolded { case no, asked, open }
     /// Until when the column moves for a bar that comes over it or goes (see `bar`).
     @ObservationIgnored private var barring: ContinuousClock.Instant?
     /// The column was moved up while it was laid out: by SwiftUI, unless a wheel says that it was the person's.
@@ -104,8 +107,12 @@ import AppKit
 
     // MARK: To the end, and away from it
 
-    /// Away from the end, for something that is not the person's scroll, as a part of the column that is opened.
-    func letGo() { keep(false) }
+    /// The person opens something in the column, or closes it. What opens is read from its header on, which stays under the
+    /// pointer: the column lets go of its end. Closed again, with the end where it was, the column keeps to it as before.
+    func fold(opens: Bool, _ change: () -> Void) {
+        if opens, keeps { keep(false); unfolded = .asked }
+        withAnimation(ChatMotion.snappy, change)
+    }
     /// To the end, and keeping to it from then on: the button to the latest, a message sent, turns that were read.
     func toEnd() {
         finding = nil
@@ -116,7 +123,7 @@ import AppKit
     /// Find takes the column to a match: it lets go of its end, and where the match is says nothing of the person.
     func find() {
         finding = .now + .seconds(1)
-        letGo()
+        keep(false)
     }
     /// A bar comes over the column or goes, as find's does: SwiftUI moves the column by its height, frame by frame, and
     /// says of the new inset before some of these moves and after others. None of them is the person's scroll.
@@ -141,6 +148,7 @@ import AppKit
     private func keep(_ now: Bool) {
         leaving = false
         opening = false
+        unfolded = .no
         set(now)
     }
     private func set(_ now: Bool) {
@@ -216,6 +224,12 @@ import AppKit
         }
         // All of it shows: that is its end, and there is nothing for the button to go to.
         if now.short, !keeps { keep(true) }
+        // What was opened is closed again, and the end is where it was.
+        switch unfolded {
+        case .asked where now.gap > 1: unfolded = .open
+        case .open where now.gap <= 1: keep(true)
+        default: break
+        }
         // Past the end, with nothing under the last lines, the column goes back to it whether it keeps to it or not, as
         // when it was guessed longer than it is; not while the person pulls it there.
         guard keeps ? !now.exact : now.gap < -1 && !now.short, !(scrolling && now.gap < 0) else { return }
@@ -390,4 +404,16 @@ struct ChatScrollWatch: NSViewRepresentable {
     }
     func updateNSView(_ finder: Finder, context: Context) {}
     static func dismantleNSView(_ finder: Finder, coordinator: ()) { finder.scroll?.stop(finder.found) }
+}
+
+extension EnvironmentValues {
+    /// What keeps the column that a view stands in. Nil anywhere else.
+    @Entry var chatScroll: ChatScroll?
+}
+
+extension Optional<ChatScroll> {
+    /// See `ChatScroll.fold`. Outside a column nothing has to be let go of.
+    @MainActor func fold(opens: Bool, _ change: () -> Void) {
+        if let self { self.fold(opens: opens, change) } else { withAnimation(ChatMotion.snappy, change) }
+    }
 }

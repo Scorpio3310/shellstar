@@ -152,6 +152,8 @@ final class UndoFolder: Sendable {
         var size: Int64
         /// When its contents last changed, in nanoseconds.
         var changed: Int64
+        /// When anything about it last changed, its place and its name too. The system alone writes this one.
+        var touched: Int64 = 0
         var number: UInt64
         /// Its contents are not on this Mac: iCloud would fetch them on a read.
         var away = false
@@ -216,7 +218,7 @@ final class UndoFolder: Sendable {
         var wanted = attrlist()
         wanted.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
         wanted.commonattr = attrgroup_t(ATTR_CMN_RETURNED_ATTRS)
-            | attrgroup_t(bitPattern: ATTR_CMN_NAME | ATTR_CMN_ERROR | ATTR_CMN_OBJTYPE | ATTR_CMN_MODTIME | ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS | ATTR_CMN_FILEID)
+            | attrgroup_t(bitPattern: ATTR_CMN_NAME | ATTR_CMN_ERROR | ATTR_CMN_OBJTYPE | ATTR_CMN_MODTIME | ATTR_CMN_CHGTIME | ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS | ATTR_CMN_FILEID)
         wanted.fileattr = attrgroup_t(bitPattern: ATTR_FILE_DATALENGTH)
         let size = 1 << 17, buffer = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 8)
         defer { buffer.deallocate() }
@@ -253,6 +255,10 @@ final class UndoFolder: Sendable {
                 }
                 if common & UInt32(bitPattern: ATTR_CMN_MODTIME) != 0 {
                     entry.changed = at.loadUnaligned(as: Int64.self) &* 1_000_000_000 &+ (at + 8).loadUnaligned(as: Int64.self)
+                    at += 16
+                }
+                if common & UInt32(bitPattern: ATTR_CMN_CHGTIME) != 0 {
+                    entry.touched = at.loadUnaligned(as: Int64.self) &* 1_000_000_000 &+ (at + 8).loadUnaligned(as: Int64.self)
                     at += 16
                 }
                 if common & UInt32(bitPattern: ATTR_CMN_ACCESSMASK) != 0 { entry.perms = UInt16(truncatingIfNeeded: at.loadUnaligned(as: UInt32.self) & 0o7777); at += 4 }

@@ -110,6 +110,7 @@ extension Tests {
         defer { watch.done() }
         try await chatScrollShapes(root, watch)
         try await chatScrollRead(root, watch)
+        try await chatScrollOpened(root, watch)
         try await chatScrollLong(root, watch)
         try await chatScrollNet(watch)
         try await chatScrollOthers(watch)
@@ -325,6 +326,52 @@ extension Tests {
         enhancedAccessibility(false)
         check(short.conversation.find.shown && !words.isEmpty && !words.contains(ChatLatestButton.words), "A short chat that a search opens has no button to the latest over it: \(words.suffix(6))")
         await short.close()
+    }
+
+    // MARK: What is opened at the end
+
+    /// A step that is opened at the chat's end is read from its header on: that stays under the pointer.
+    @MainActor private static func chatScrollOpened(_ root: URL, _ watch: ScrollWatch) async throws {
+        let turns = kinds(6) + talk(1) { _ in [.user(id: "last", ChatUserMessage(text: "Run it"))]
+            + call("tall", .execute, "npm run long", output: (1 ... 30).map { "line \($0) of what it printed" }.joined(separator: "\n")) + [.text(id: "said", "It ran.")] }
+            .map { ChatTurn(id: "turn-last", items: $0.items, stop: $0.stop) }
+        let open = try await ScrolledChat(root, "A chat with a step at its end", turns, size: CGSize(width: 824, height: 640), watch: watch)
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        func rest(_ times: Int = 12) async throws { for _ in 0 ..< times { try await open.rest(20) } }
+        func named(_ words: String) -> Element? { elements(open.window).first { $0.text.contains(words) && $0.role == "AXButton" } }
+        try await open.toEnd()
+        try await rest()
+        /// Where the step's row begins in the view: its header is the first of it.
+        func at() -> CGFloat { (open.conversation.rows.heights.top("tools:tall") ?? .infinity) - open.end.offset }
+        guard let step = named("npm run long") else { return check(false, "The step can be pressed: \(elements(open.window).filter { $0.role == "AXButton" }.map(\.text))") }
+        check(named(ChatLatestButton.words) == nil && abs(open.end.gap) <= 1, "A chat at its end")
+        let place = at()
+        _ = step.press()
+        try await rest()
+        check(abs(at() - place) <= 1 && open.end.gap > 100,
+              "A step opened at the end keeps its header where it was: \(place), \(at()), \(open.end.gap) under it")
+        check(named(ChatLatestButton.words) != nil, "and the button to the latest is there")
+        _ = named("npm run long")?.press()
+        try await rest()
+        check(abs(at() - place) <= 1 && abs(open.end.gap) <= 1 && named(ChatLatestButton.words) == nil,
+              "Closed again, all is as it was, and the column keeps to its end: \(open.end.gap)")
+        // Opened while a turn runs: words that come do not pull it away, and the button brings the end back.
+        try await open.conversation.send("And now?")
+        await open.fake.say(.textDelta(id: "live", "Some words"))
+        try await rest()
+        check(open.conversation.transcript.item("live") != nil && abs(open.end.gap) <= 1, "It follows what comes from there: \(open.end.gap)")
+        let now = at()
+        _ = named("npm run long")?.press()
+        try await rest()
+        let under = open.end.gap
+        await open.fake.say(.textDelta(id: "live", "\n\n" + String(repeating: "More words.\n\n", count: 20)))
+        try await rest()
+        check(abs(at() - now) <= 1 && open.end.gap > under + 100, "Words that come leave an opened step where it is: \(now), \(at()), with \(under) and then \(open.end.gap) under it")
+        _ = named(ChatLatestButton.words)?.press()
+        try await rest()
+        check(abs(open.end.gap) <= 1 && named(ChatLatestButton.words) == nil, "The button brings the end back: \(open.end.gap)")
+        await open.close()
     }
 
     // MARK: A long one

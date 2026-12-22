@@ -131,7 +131,7 @@ enum Checks {
 
     // MARK: Engine
 
-    static func engine(_ state: Catalog.State, name: String, place: (said: String, at: String), elapsed: Duration, version: String?) -> CheckRow {
+    static func engine(_ state: Catalog.State, name: String, place: (said: String, at: String), elapsed: Duration, version: String?, keyless: String? = nil) -> CheckRow {
         var row = CheckRow(id: "engine", verdict: .attention, title: "", detail: "", value: version ?? "")
         let message = Catalog(state: state, engine: name).message
         switch state {
@@ -150,8 +150,9 @@ enum Checks {
             row.title = "\(name) is not responding"
             row.detail = "It did not answer in 10 seconds. It may be busy loading a model."
         case .auth:
-            row.title = "\(name) refused the key"
-            row.detail = message + "."
+            // Without a key nothing was refused.
+            row.title = keyless == nil ? "\(name) refused the key" : "\(name) wants a key"
+            row.detail = (keyless ?? message) + "."
         case .invalid, .localOnly:
             row.title = "\(name) can't be used"
             row.detail = message + "."
@@ -739,9 +740,10 @@ struct CheckProbes: Sendable {
         guard !Task.isCancelled, round == self.round else { return }
 
         // Why what needs the engine was not checked.
+        let keyless = (engine as? EndpointEngine)?.trouble
         let unasked = health == .offline || health == .timeout ? "\(engine.name) did not answer."
-            : health == .auth ? "\(engine.name) refused the key." : "\(engine.name) can't be used."
-        var engineRows = [Checks.engine(health, name: engine.name, place: place, elapsed: elapsed, version: version)]
+            : health == .auth ? "\(engine.name) \(keyless == nil ? "refused the key" : "wants a key")." : "\(engine.name) can't be used."
+        var engineRows = [Checks.engine(health, name: engine.name, place: place, elapsed: elapsed, version: version, keyless: keyless)]
         var modelRows: [CheckRow] = []
         let ready = catalog.state == .ready || catalog.state == .loading
         if ready {

@@ -114,6 +114,9 @@ extension Tests {
         check(claude.copying == "notes.txt goes as a copy: the chat can't change your file.", "but not of a picture that goes in the message, nor of the project's file")
         codex.add([file("notes.txt", in: desk), file("label.png", in: desk)])
         check(codex.copying == "2 files go as copies: the chat can't change yours.", "Codex opens pictures itself, so that is a copy too: \(codex.copying ?? "nothing")")
+        // So does Copilot CLI, though the picture comes with the message.
+        let copilot = talk("copilot"), shown = try await copilot.brought([file("label.png", in: desk)]).first?.path ?? ""
+        check(shown.hasPrefix(aside + "/label") && words(shown) == "png", "Copilot CLI is given a picture where it can open it: \(shown.replacingOccurrences(of: base.path, with: ""))")
         codex.attachments = [ChatAttachment(path: ChatAttachments.folder.path + "/pasted.png", kind: .image, name: "Pasted Image")]
         check(codex.copying == nil, "A pasted picture is the app's already, and no file of the person's")
         claude.keptTo = { nil }

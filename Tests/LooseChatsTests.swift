@@ -39,6 +39,8 @@ extension Tests {
         try looseKeeper(root)
         try await looseWindow(root)
         try await looseKeys(root)
+        try await looseAsks(root)
+        try await looseSmall(root)
         try await looseWired(root)
         try looseBrings(root)
         try await looseAdds(root)
@@ -378,8 +380,30 @@ extension Tests {
             for chat in state.terminals.chats { state.terminals.close(chat) }
             _ = await soon { !self.state.terminals.busy }
         }
-        func start(_ words: LooseWords? = nil) async -> (chat: OpenChat?, took: Bool) {
+        /// The small window's Return.
+        func start(_ words: LooseWords) async -> (chat: OpenChat?, took: Bool) {
             if case .started(let chat, let took) = await state.startLoose(words) { (chat, took) } else { (nil, false) }
+        }
+        /// Its page is on show, with nothing begun, and its field is to have the keyboard.
+        var asks: Bool { state.path == folder && state.terminals.shownID == nil && state.screen == .projects }
+        /// Just Chat, and what is said on its page: the chat it begins. Nil when the page doesn't come, or no chat does.
+        func say(_ text: String = "Hi", after: () async -> Void = {}) async -> OpenChat? {
+            await state.openLoose()
+            await state.settled()
+            guard asks else { return nil }
+            state.settleDraft()
+            state.draft?.conversation?.draft = text
+            await after()
+            return await enter()
+        }
+        /// Return in the page's field.
+        func enter() async -> OpenChat? {
+            guard let draft = state.draft else { return nil }
+            let before = Set(state.terminals.chats.map(\.id))
+            state.begin(draft)
+            await state.settled()
+            _ = await soon { self.state.terminals.chats.contains { !before.contains($0.id) } || !self.state.launching }
+            return state.terminals.chats.first { !before.contains($0.id) }
         }
     }
 
@@ -388,9 +412,17 @@ extension Tests {
         let fresh = try LooseMac(root, "fresh", installed: ["claude", "pi"])
         await fresh.ready()
         check(fresh.state.projects.isEmpty && LooseChats.ready(fresh.state.requirements) && !fm.fileExists(atPath: fresh.folder), "On a fresh Mac Just Chat is on, and no folder is there")
-        let (first, _) = await fresh.start()
-        check(first?.folder == fresh.folder && first?.tool == "pi" && first?.model == large && first?.surface == .chat && fresh.state.terminals.shown === first && fm.fileExists(atPath: fresh.folder),
-              "Just Chat goes straight to a chat, with Pi on the loaded model: \(first?.tool ?? "-") \(first?.model ?? "-") \(fresh.state.notice)")
+        await fresh.state.openLoose()
+        check(fresh.asks && fresh.state.tool == "pi" && fresh.state.chosen?.id == large && fresh.state.drafts.focus == fresh.folder && fm.fileExists(atPath: fresh.folder),
+              "Just Chat shows the page, which names Pi and the loaded model from the start, and its field gets the keyboard: \(fresh.state.tool) \(fresh.state.chosen?.id ?? "-") \(fresh.state.notice)")
+        fresh.state.settleDraft()
+        let empty = await fresh.enter()
+        check(empty == nil && fresh.state.terminals.chats.isEmpty && fresh.engines.isEmpty && fresh.asks, "Return with nothing written begins nothing")
+        fresh.state.draft?.conversation?.draft = "Which beans?"
+        let first = await fresh.enter()
+        let said = await soon { await fresh.engines.last?.asked.contains("send Which beans?") == true }
+        check(first?.folder == fresh.folder && first?.tool == "pi" && first?.model == large && first?.surface == .chat && fresh.state.terminals.shown === first && said && fresh.engines.count == 1,
+              "Written and sent, it is the first message of a chat with Pi on that model: \(first?.tool ?? "-") \(first?.model ?? "-") \(fresh.state.notice)")
         check(fresh.state.screen == .projects && fresh.state.installRequest == nil && first?.conversation?.folderTrust == nil && fresh.state.loose.refusal == nil,
               "with no folder, no model, no harness and no trust to choose")
         check(fresh.state.uses[fresh.folder] == "pi" && fresh.state.store.harnesses()[fresh.folder] == "pi" && fresh.state.store.assignments()[fresh.folder] == large
@@ -398,23 +430,23 @@ extension Tests {
         try "mine".write(toFile: fresh.folder + "/plan.md", atomically: true, encoding: .utf8)
         fresh.state.pickHarness("claude")
         await fresh.state.settled()
-        let (second, _) = await fresh.start()
-        check(second !== first && second?.tool == "claude", "After that it is the harness its row says")
+        let second = await fresh.say()
+        check(second !== first && second?.tool == "claude", "After that it is the harness its page says")
         if let project = fresh.state.projects.first(where: { LooseChats.is($0.path) }) { fresh.state.edit(project, remove: true) }
         await fresh.end()
         for chat in fresh.state.terminals.chats { fresh.state.requestClose(chat) }
         await fresh.state.settled()
         check(text(URL(fileURLWithPath: fresh.folder + "/plan.md")) == "mine", "Closing the chats and removing the row from the history leaves the folder and its files")
         try fm.removeItem(atPath: fresh.folder)
-        let (third, _) = await fresh.start()
+        let third = await fresh.say()
         check(third?.folder == fresh.folder && fm.fileExists(atPath: fresh.folder) && fresh.state.projects.contains { $0.path == fresh.folder }, "The next chat makes the folder again and brings the row back")
         await fresh.end()
 
         // A first start with something missing: the welcome screen stays.
         let bare = try LooseMac(root, "bare", installed: ["pi"], catalog: .empty)
         await bare.ready()
-        let (nothing, _) = await bare.start()
-        check(nothing == nil && bare.state.path.isEmpty && bare.state.projects.isEmpty && !fm.fileExists(atPath: bare.folder), "Before there is a model the welcome screen stays, which says so, and no folder is made")
+        await bare.state.openLoose()
+        check(bare.state.terminals.chats.isEmpty && bare.state.path.isEmpty && bare.state.projects.isEmpty && !fm.fileExists(atPath: bare.folder), "Before there is a model the welcome screen stays, which says so, and no folder is made")
 
         // A Mac in use, without Pi.
         let used = try LooseMac(root, "used", installed: ["claude", "codex"], projects: ["shop", "site"])
@@ -424,29 +456,32 @@ extension Tests {
         try used.state.store.assign(used.path("shop"), model: medium)
         used.state.reload()
         await used.ready()
-        async let one = used.start()
-        async let two = used.start()
-        let both = await [one.chat, two.chat].compactMap { $0 }
-        check(both.count == 1 && both[0].tool == "codex" && both[0].model == medium && used.state.terminals.chats.count == 1,
-              "Without Pi the first chat takes what was used last. Asked for twice at once, one starts: \(both.map { $0.tool + " " + $0.model })")
+        async let one: Void = used.state.openLoose()
+        async let two: Void = used.state.openLoose()
+        _ = await (one, two)
+        await used.state.settled()
+        check(used.asks && used.state.tool == "codex" && used.state.chosen?.id == medium && used.state.terminals.chats.isEmpty,
+              "Without Pi it takes what was used last, also when it is asked for twice at once: \(used.state.tool) \(used.state.chosen?.id ?? "-")")
+        let codex = await used.say()
+        check(codex?.tool == "codex" && codex?.model == medium && used.state.terminals.chats.count == 1, "and that is what its chat runs on")
         // Ones that can't start.
         used.state.show(.models)
-        let (sheet, _) = await used.start()
-        check(sheet == nil && used.state.screen == .models, "While a sheet is up nothing starts, and the sheet stays")
+        used.state.choose(used.path("shop"))
+        used.state.show(.models)
+        await used.state.openLoose()
+        check(used.state.path == used.path("shop") && used.state.screen == .models, "While a sheet is up the page doesn't come, and the sheet stays")
         used.state.show(.projects)
         used.state.catalog = Catalog(state: .offline)
-        let (offline, _) = await used.start()
-        check(offline == nil && !used.state.notice.isEmpty && LooseChats.is(used.state.path), "With the engine off nothing starts, and the folder's page says why: \(used.state.notice)")
-        // What was asked of the engine for that is over before the next.
-        _ = await soon { used.state.catalog.state == .ready }
+        await used.state.openLoose()
+        check(used.asks && used.state.terminals.chats.count == 1, "With the engine off the page comes all the same, and says it")
         used.state.choose(used.path("shop"))
         await used.state.settled()
         used.state.catalog = Catalog(state: .checking)
-        async let waiting = used.start()
+        async let waiting = used.start(LooseWords(text: "Too late"))
         _ = await soon { LooseChats.is(used.state.path) }
         used.state.choose(used.path("site"))
-        let left = await waiting.chat
-        check(left == nil && used.state.path == used.path("site") && used.state.terminals.chats.count == 1, "Gone elsewhere while the engine is asked, no chat comes after")
+        let left = await waiting
+        check(left.chat == nil && !left.took && used.state.path == used.path("site") && used.state.terminals.chats.count == 1, "Gone elsewhere while the engine is asked, no chat of the small window comes after, and it keeps its words")
         // Gone while its first choices are being saved, for which another program holds the settings.
         try used.state.store.assign(used.folder, harness: nil)
         try used.state.store.assign(used.folder, model: nil)
@@ -454,26 +489,110 @@ extension Tests {
         used.state.catalog = (try? Catalog.parse(list, tool: used.state.tool, settings: LocalSettings(), defaultID: large)) ?? used.state.catalog
         let lock = open(used.state.store.file("state.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         check(lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0, "The settings are held")
-        async let saving = used.start()
-        _ = await soon { LooseChats.is(used.state.path) }
+        used.state.choose(used.path("site"))
+        await used.state.settled()
+        async let saving: Void = used.state.openLoose()
+        _ = await soon { used.state.loose.starting }
         used.state.choose(used.path("shop"))
         flock(lock, LOCK_UN)
         close(lock)
-        let late = await saving.chat
+        await saving
         await used.state.settled()
-        check(late == nil && used.state.path == used.path("shop") && used.state.terminals.chats.count == 1, "nor when it is left while its choices are saved")
+        check(used.state.path == used.path("shop") && used.state.terminals.chats.count == 1, "nor does the page, when the person went elsewhere while its choices are saved")
         await used.end()
 
         let full = try LooseMac(root, "full", installed: ["pi"])
         await full.ready()
         try fm.createDirectory(at: full.root.appendingPathComponent("Library"), withIntermediateDirectories: true)
         try "in the way".write(toFile: full.folder, atomically: true, encoding: .utf8)
-        let (none, _) = await full.start()
-        check(none == nil && full.state.loose.refusal?.reason.hasPrefix("A file is in its place") == true && full.state.path.isEmpty, "A folder that can't be made is said, and nothing is selected")
+        await full.state.openLoose()
+        check(full.state.terminals.chats.isEmpty && full.state.loose.refusal?.reason.hasPrefix("A file is in its place") == true && full.state.path.isEmpty, "A folder that can't be made is said, and nothing is selected")
         try fm.removeItem(atPath: full.folder)
-        let (then, _) = await full.start()
-        check(then != nil && full.state.loose.refusal == nil, "Once it can be, the chat starts and the words go")
+        let then = await full.say()
+        check(then != nil && full.state.loose.refusal == nil, "Once it can be, the page comes, a chat begins there and the banner goes")
         await full.end()
+    }
+
+    /// Each way in shows the page and begins no chat: Just Chat, the command, the menu bar's item, New Chat of the row, of
+    /// the page and of a chat there, and Return on the row.
+    private static func looseAsks(_ root: URL) async throws {
+        let mac = try LooseMac(root, "asks", installed: ["claude", "pi", "openclaw"], projects: ["shop"]), state = mac.state
+        try state.store.record(mac.path("shop"), time: 100, limit: 20)
+        state.reload()
+        await mac.ready()
+        let row = Project(path: mac.folder), menu = MenuBarItem(state: state, place: { nil })
+        menu.actions.newChat = { state.chatWithoutProject() }
+        func comes(_ from: String, _ way: () -> Void) async {
+            let before = state.terminals.chats.count
+            state.drafts.focus = nil
+            way()
+            let there = await soon { mac.asks && !state.loose.starting && state.drafts.focus == mac.folder }
+            await state.settled()
+            check(there && state.terminals.chats.count == before && !state.launching && state.notice.isEmpty,
+                  "\(from): the page, with the keyboard for its field and no chat: \(state.path == mac.folder) \(state.terminals.chats.count - before) \(state.drafts.focus ?? "-") \(state.notice)")
+        }
+        func away() async { state.select(Project(path: mac.path("shop"))); await state.settled() }
+        await comes("New Chat Without a Project") { state.perform(.looseChat) }
+        check(state.tool == "pi" && state.chosen?.id == large && state.store.harnesses()[mac.folder] == "pi" && state.store.assignments()[mac.folder] == large,
+              "From a project with Claude Code it names Pi and the loaded model: \(state.tool) \(state.chosen?.id ?? "-")")
+        await away()
+        await comes("Just Chat") { state.chatWithoutProject() }
+        await comes("Just Chat on the page itself") { state.chatWithoutProject() }
+        await comes("New Chat on the page") { state.perform(.newChat) }
+        await comes("Return on its row") { state.launch("new") }
+        await away()
+        await comes("New Chat of its row") { state.newChat(in: row) }
+        await away()
+        await comes("New Chat in the menu bar") {
+            if let entry = menu.entries().first(where: { $0.title == "New Chat" }), let action = entry.action { _ = (entry.target as? NSObject)?.perform(action, with: entry) }
+        }
+        state.settleDraft()
+        state.draft?.conversation?.draft = "Half a thought"
+        await comes("With something written there") { state.chatWithoutProject() }
+        check(state.draft?.conversation?.draft == "Half a thought", "and what was written is still there")
+        guard let chat = await mac.enter() else { return check(false, "A chat there") }
+        check(state.terminals.shown === chat, "Return begins it")
+        await comes("New Chat in a chat of it") { state.perform(.newChat) }
+        check(state.terminals.chats.contains { $0 === chat }, "and that chat stays")
+        await mac.end()
+
+        // Where new chats begin in a terminal the page has its field too. A harness that takes no words has none: there New
+        // Chat opens its terminal, where they are written.
+        state.pickHarness("claude")
+        await state.settled()
+        state.setNewChats(.terminal)
+        await state.settled()
+        await comes("With chats that begin in a terminal") { state.perform(.newChat) }
+        state.pickHarness("openclaw")
+        await state.settled()
+        let count = state.terminals.chats.count
+        state.perform(.newChat)
+        check(await soon { state.terminals.chats.count == count + 1 } && state.terminals.shown?.tool == "openclaw", "OpenClaw has no field on the page, so New Chat opens its terminal: \(state.notice)")
+        await mac.end()
+
+        // Words that were written before the engine had said what there is go along to the harness and the model chosen then.
+        let late = try LooseMac(root, "asks-late", installed: ["claude", "pi"], projects: ["shop"], catalog: .checking)
+        try late.state.store.record(late.path("shop"), time: 100, limit: 20)
+        late.state.reload()
+        late.state.setNewChats(.chat)
+        await late.state.settled()
+        let answer = (try? Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)) ?? Catalog(state: .invalid)
+        late.state.loose.patience = .seconds(5)
+        late.state.catalog = Catalog(state: .checking)
+        let opening = Task { await late.state.openLoose() }
+        _ = await soon { late.asks }
+        late.state.settleDraft()
+        late.state.draft?.conversation?.draft = "Which beans?"
+        check(late.asks && !late.state.looseUnsettled, "While the engine is asked the page is there to be written on")
+        await late.state.survey()
+        late.state.catalog = answer
+        check(late.state.looseUnsettled, "Then its first choices are due")
+        await opening.value
+        await late.state.settled()
+        late.state.settleDraft()
+        check(late.state.tool == "pi" && late.state.draft?.tool == "pi" && late.state.draft?.conversation?.draft == "Which beans?" && !late.state.looseUnsettled,
+              "and the words go along to them: \(late.state.tool) \(late.state.draft?.conversation?.draft ?? "-")")
+        await late.end()
     }
 
     /// The first message of the small window.
@@ -935,6 +1054,31 @@ extension Tests {
         check(!store.fence(for: folder).on, "and with chats in Terminal")
     }
 
+    /// Other Folder… in the sheet's menu, what the question before a chat ends says, and a send that the window can't take now.
+    private static func looseSmall(_ root: URL) async throws {
+        let mac = try LooseMac(root, "small", installed: ["claude", "pi"], projects: ["shop"]), state = mac.state
+        await mac.ready()
+        // Other Folder… in the sheet's menu, the only way on where there is no project yet. The menu itself is in no view that a
+        // check can press.
+        let editor = GoOnEditor(chat: UUID(), title: "Beans", from: mac.folder, files: [], projects: []), sheet = GoOnSheet(state: state, editor: editor)
+        var folders = 0, answer: String?
+        state.loose.askFolder = { folders += 1; return answer }
+        sheet.choose(GoOnSheet.other)
+        check(await soon { folders == 1 } && editor.project.isEmpty && !editor.ready, "Other Folder… asks for one, and nothing is chosen when none is given: \(folders)")
+        answer = mac.path("shop")
+        sheet.choose(GoOnSheet.other)
+        check(await soon { editor.project == mac.path("shop") } && editor.projects.map(\.path) == [mac.path("shop")], "The folder chosen there is the project: \(editor.project)")
+        state.choose(mac.path("shop"))
+        await state.settled()
+        let pi = Harness.named("pi")
+        check(CloseConfirmation.words(pi, folder: mac.folder).hasSuffix("from Chats in the sidebar.") && CloseConfirmation.words(pi, folder: mac.path("shop")).hasSuffix("the project's recent chats."),
+              "The question before a chat ends says where it is found again")
+        state.show(.models)
+        let (nobody, sent) = await mac.start(LooseWords(text: "Now?"))
+        check(nobody == nil && !sent && state.notice == "Answer what the window asks first. What you wrote is still in the small window.", "What keeps the small window's words from going is said: \(state.notice)")
+        await mac.end()
+    }
+
     /// Where the window has them: the sidebar, the menus, the header and the trust question.
     private static func looseWired(_ root: URL) async throws {
         let names = (1 ... 8).map { "project-\($0)" }
@@ -946,7 +1090,7 @@ extension Tests {
         func listed() -> [String] { mac.state.sidebar.map(\.project.name) }
         let without = listed()
         check(without.first == "project-1" && without.count == 1 + PickerState.idleProjects && !without.contains("Chats"), "Before the first chat the sidebar has no Chats: \(without)")
-        let (chat, _) = await mac.start()
+        let chat = await mac.say()
         check(listed() == ["Chats"] + without, "Chats comes first, above the pinned project, and takes no other's place: \(listed())")
         if let chat { mac.state.requestClose(chat); mac.state.confirmClose() }
         await mac.end()
@@ -965,8 +1109,7 @@ extension Tests {
         try fm.removeItem(atPath: mac.folder)
         mac.state.reload()
         await mac.state.settled()
-        mac.state.perform(.newChat)
-        await mac.state.settled()
+        _ = await mac.say()
         check(await soon { mac.state.terminals.shown?.folder == mac.folder } && fm.fileExists(atPath: mac.folder) && mac.state.available(mac.folder), "New Chat on its page makes a deleted folder again: \(mac.state.notice)")
         let shown = mac.state.terminals.shown
         check(ChatHeader.subtitle(mac.state) == "Chats" && shown.map(HeaderMenu.place) == "Pi",

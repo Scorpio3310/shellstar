@@ -332,7 +332,7 @@ extension Tests {
         check(texts.contains("Pi ran the project's tests in 4 of 4 runs and ended green in 3; OpenCode ran them in 4 of 4 runs and ended green in 2; Claude Code never ran them. OpenCode in 2 runs said it was done while its own last test run was red."),
               "The advisor says who ran the project's tests, who ended green, and who said it was done while they failed")
         check(texts.contains { $0.hasPrefix("Per task solved, counting the time of the runs that failed, Pi took ") }
-              && BenchAdvisor.advise(benchSample()).first { $0.kind == .cost }?.text.hasSuffix("That is 11.6× between the quickest and the slowest.") == true,
+              && BenchAdvisor.advise(benchSample()).first { $0.kind == .cost }?.text.contains("Over the 8 tasks that all of them ran, Claude Code took 11.6× as long as Pi: harnesses that are alike differ as much less than one time in twenty.") == true,
               "Time per task solved weighs success against speed")
         // Where every run passed, there are no failed runs to count, and the line says on how many tasks one was slower.
         var solved = benchSample()
@@ -474,6 +474,8 @@ extension Tests {
             busy: { 0 }, memory: { nil }, usage: { _ in BenchUsage(requests: 1) }, version: { "stub 2" })
         var runner = BenchRunner(engine: engine, shell: ChatShell(path: "/bin/zsh", flags: []), root: base,
                                  hidden: suite.tasks.map(\.hidden), keeping: .week, settle: .milliseconds(200))
+        // No harness of this Mac is asked for its options.
+        runner.options = { _, _, _ in [] }
         runner.environment = env.merging(["STUB_FIXTURES": fm.currentDirectoryPath + "/Tests/BenchFixtures", "STUB_SUITE": try benchAnswers(suite, in: root).path]) { $1 }
         let archive = BenchArchive(folder: base.appendingPathComponent("results"))
         let coordinator = BenchCoordinator(runner: runner, archive: archive)
@@ -582,10 +584,10 @@ extension Tests {
         model.repeats = 1
         model.suiteChoice = .standard
         check(model.plan?.tier == .standard && model.plan?.suite.tasks.count == 8 && model.weak.isEmpty
-              && model.power == "With 8 tasks run once, only gaps in success of about 60 points can be told from chance. More tasks help more than more runs.",
+              && model.power == "With 8 tasks run once, only gaps in success of about 85 points or more can be told from chance. More tasks help more than more runs.",
               "Standard has eight tasks, enough to call a gap, and the window says how large a one: \(model.power)")
         model.repeats = 3
-        check(model.power.hasPrefix("With 8 tasks run 3 times, only gaps in success of about 40 points"), "Three runs of each narrow it")
+        check(model.power.hasPrefix("With 8 tasks run 3 times, only gaps in success of about 55 points or more"), "Three runs of each narrow it")
         model.repeats = 1
         model.suiteChoice = .core
         check(model.plan?.tier == nil && model.plan?.suite.id == "core" && model.plan?.suite.tasks.count == 8, "Classic runs the suite of before")
@@ -701,14 +703,14 @@ extension Tests {
         model.project = state.path
         model.selection = .result(matrix.id)
         try render(AnyView(BenchmarkView(model: model)), "Benchmark-Matrix-" + suffix, BenchWindow.size)
-        try render(AnyView(BenchResultView(result: matrix, useTitle: model.useTitle, tasks: model.tasks).frame(width: 900)), "BenchMatrix-Whole-" + suffix,
+        try render(AnyView(BenchResultView(result: matrix, useTitle: model.useTitle).frame(width: 900)), "BenchMatrix-Whole-" + suffix,
                    NSHostingView(rootView: BenchResultView(result: matrix).frame(width: 900, height: 1500)).fittingSize)
         let card = BenchAdviceCard(advice: BenchAdvisor.advise(matrix), models: matrix.models, useTitle: model.useTitle, all: true).padding(20).frame(width: 900)
         try render(AnyView(card), "BenchAdvice-All-" + suffix, NSHostingView(rootView: card).fittingSize)
 
         model.selection = .result(quick.id)
         try render(AnyView(BenchmarkView(model: model)), "Benchmark-Quick-" + suffix, BenchWindow.size)
-        try render(AnyView(BenchResultView(result: quick, useTitle: model.useTitle, tasks: model.tasks).frame(width: 900)), "BenchQuick-Whole-" + suffix,
+        try render(AnyView(BenchResultView(result: quick, useTitle: model.useTitle).frame(width: 900)), "BenchQuick-Whole-" + suffix,
                    NSHostingView(rootView: BenchResultView(result: quick).frame(width: 900, height: 1400)).fittingSize)
 
         model.selection = .result(old.id)

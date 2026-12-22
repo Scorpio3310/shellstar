@@ -223,11 +223,12 @@ enum Recipe {
             let data = Data(OrderedJSON.object(config).text.utf8)
             // Words that name the model already, as the benchmark's `run … -m` do, are not given a second: OpenCode
             // would read two as a list, and end with "e.split is not a function".
-            // `opencode acp` takes no model of its own, and prints its help for one: the configuration names it.
+            // `opencode acp` takes no model of its own, and prints its help for one, and `opencode serve`, which a run of the
+            // benchmark starts (`BenchHarness.served`), stops at it: the configuration names it.
             // Version 2's own screen has no such option either and stops at it. It is the one that is started with a server
             // of its own, or with one the person names (the launcher script's `opencode_shares`).
             let named = launch.words.contains { $0 == "-m" || $0 == "--model" || $0.hasPrefix("--model=") || $0 == "--standalone" || $0 == "--server" || $0.hasPrefix("--server=") }
-                || launch.words.first == "acp"
+                || ["acp", "serve"].contains(launch.words.first)
             return EngineRun.Plan(program: "opencode", arguments: (named ? [] : ["-m", provider + "/" + model]) + launch.words,
                                   environment: [BrowserWiring.opencodeVariable: String(decoding: data, as: UTF8.self)])
         case "pi":
@@ -497,9 +498,9 @@ enum Recipe {
         }
         if readable {
             if let context { settings = setting(settings, ["model", "generationConfig", "contextWindowSize"], context) }
-            // Qwen Code guesses from the model's name whether it sees pictures, as the app's families do. What the engine
-            // says wins.
-            if let vision = profile?.vision, vision.source == .engine, let sees = vision.value {
+            // Qwen Code guesses from the model's name whether it sees pictures, and swaps them for a word where it thinks not.
+            // The composer goes by what the engine says, and then by the app's families: so does this run.
+            if let sees = profile?.vision.value {
                 settings = setting(settings, ["model", "generationConfig", "modalities", "image"], sees)
             }
             // The app says when a newer one is out and updates it when asked, not in the middle of a chat.

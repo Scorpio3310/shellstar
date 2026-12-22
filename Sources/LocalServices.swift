@@ -119,8 +119,7 @@ enum LocalServices {
                 + " (regex #\"" + usual + "\"))"
         }
         return ["; The person's services that run commands, by the files with their keys and by their sockets.",
-                // Every socket is shut already. This one has its word in the log.
-                "(deny network-outbound " + mark(tag, .docker) + #"(remote unix-socket (path-regex #"/docker\.sock$")))"#]
+                docker(tag: tag)]
             // Its token, and what it runs with it. An OpenClaw chat needs both.
             + (tool == "openclaw" ? [] : [try file(NetworkGateway.settings(environment: environment, user: home), usual: #"/\.openclaw/openclaw\.json$"#, .openclaw)])
             // The key of Hermes Agent's HTTP server, for who has turned it on.
@@ -131,6 +130,8 @@ enum LocalServices {
                // What launchd would start as the person signs in the next time.
                "(deny file-write* " + mark(tag, .login) + (try paths(home + "/Library/LaunchAgents")) + ")"]
     }
+    /// Every socket outside the chat's own places is shut already. This one has its word in the log.
+    static func docker(tag: String?) -> String { "(deny network-outbound " + mark(tag, .docker) + #"(remote unix-socket (path-regex #"/docker\.sock$")))"# }
     /// The token of an editor's server, by which Claude Code has it run code.
     static func editor(tag: String?) -> String { "(deny file-read-data " + mark(tag, .editor) + #"(regex #"/\.claude/ide/[^/]*\.lock$"))"# }
     /// The ports a chat that is held does not reach, blocked or kept to its folder: SSH to this very Mac, Docker's where somebody

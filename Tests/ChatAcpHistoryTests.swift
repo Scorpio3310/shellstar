@@ -30,6 +30,26 @@ extension Tests {
         places.hermes = made("hermes")
         places.goose = made("goose")
         places.opencode = made("opencode")
+        places.fence = temp.appendingPathComponent("fence")
+        // A command that the person stopped, in Mistral Vibe's store as Tests/live/run.sh recorded it.
+        let halted = "8bb9037b-822e-a75d-752f-977efb4779b6", piece = String(repeating: "7", count: 64), stores = temp.appendingPathComponent("vibe-stopped")
+        for (path, text) in [
+            ("CURRENT", #"{"session_id":"\#(halted)","generation":"0000000000000014"}"#),
+            ("generations/0000000000000014/manifest.json", #"{"projection_state":{"chunks":["\#(piece)"]}}"#),
+            ("chunks/\(piece).json", #"""
+            [{"content":[{"text":"[cmd sleep 8] Run this long one","type":"text"}],"createdAt":1797930308879,"role":"user","type":"message","updatedAt":1797930308879},
+             {"createdAt":1797930309027,"detail":{"input":{"command":"sleep 8"},"kind":"tool","toolName":"file_system.bash"},"generationStatus":"completed","state":{"display":{"message":"client interrupt","success":false},"outputText":"","reason":"client interrupt","status":"cancelled"},"title":"file_system.bash","toolCallId":"call_fake0024","type":"effect","updatedAt":1797930309214}]
+            """#),
+        ] {
+            let file = stores.appendingPathComponent("unified/\(halted)/" + path)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: file)
+        }
+        var cut = places
+        cut.vibe = stores
+        let ended = AcpHistory.read(harness: "vibe", session: halted, places: cut)?.turns ?? []
+        check(ended.map(\.stop) == [.cancelled] && ended.flatMap(\.items).contains { if case .tool(let call) = $0.content { call.status == .cancelled } else { false } },
+              "vibe: a stopped command reads Stopped from the records too: \(ended.map(\.stop))")
         let sessions = [
             ("copilot", "5c64551e-270e-4b2d-b02b-597ce3b2c9a0"), ("qwen", "1fb09b38-2046-4d6e-95a3-d452d8a0ab4b"),
             ("vibe", "7e6f1860-f0fe-d9f8-11ea-1822725548e6"), ("omp", "01a29678-2d72-74e3-b3d9-809c27c176fc"),
@@ -144,6 +164,13 @@ extension Tests {
         }
         looks(second, "alone")
         check(OpenCodeStore.cut(recorded, at: second) == false, "acp history: and OpenCode 2's last reply was not cut")
+        let brief = temp.appendingPathComponent("cut-second.db")
+        try fm.copyItem(at: second, to: brief)
+        sqlite3_close(database(brief, ["UPDATE session_message SET data = json_set(data, '$.finish', 'length') WHERE session_id = '\(recorded)' AND seq = (SELECT max(seq) FROM session_message WHERE session_id = '\(recorded)' AND type = 'assistant')"]))
+        var briefPlaces = places
+        briefPlaces.opencode = brief
+        let briefly = AcpHistory.read(harness: "opencode", session: recorded, folder: historyFolder, places: briefPlaces)?.turns.map(\.stop)
+        check(OpenCodeStore.cut(recorded, at: brief) == true && briefly?.contains(.maxTokens) == true, "acp history: and one of its that was is known too: \(briefly ?? [])")
         // As a file that version 2 took over from version 1 may have both: a conversation in both is listed once, as version 2 has it.
         let brought = temp.appendingPathComponent("brought.db")
         try fm.copyItem(at: second, to: brought)
@@ -269,6 +296,7 @@ extension Tests {
             ]))
             var places = AcpHistory.Places()
             places.hermes = url
+            places.fence = url
             return (AcpHistory.read(harness: "hermes", session: id(session), places: places)?.turns ?? []).flatMap(\.items).compactMap { item in
                 switch item.content {
                 case .user(let message): message.text

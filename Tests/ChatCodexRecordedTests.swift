@@ -74,6 +74,8 @@ private func codexReplayed(_ name: String, permission: ChatPermission, resume: S
             try await engine.send(ChatUserMessage(text: text))
         } else if value?["method"]?.string == "turn/interrupt" {
             await engine.interrupt()
+        } else if value?["method"]?.string?.hasPrefix("thread/backgroundTerminals/") == true {
+            // The engine writes these by itself after the interrupt.
         } else if let answers = value?["result"]?["answers"] {
             // As the question card answers: what was said to each part, nothing to a part skipped.
             guard let question = watch.chat.pendingQuestion?.id else { throw ChatEngineError.refused("no question waits for \(line)") }
@@ -299,6 +301,12 @@ extension Tests {
         let replay = try await codexReplayed("interrupt.jsonl", permission: .ask)
         check(replay.faithful, "Codex: the engine stops the turn as the app did in the recording: \(replay.problems)")
         check(replay.chat.turns.map(\.stop) == [.cancelled, .endTurn], "Codex: the interrupted turn is cancelled, and the chat goes on")
+
+        // A command that runs as the turn is stopped: Codex ends the turn alone, and the engine has it end the command.
+        let stopped = try await codexReplayed("stopped.jsonl", permission: .ask)
+        check(stopped.faithful, "Codex: the command that a stopped turn waited for is ended by its number in Codex's list: \(stopped.problems)")
+        check(stopped.chat.turns.map(\.stop) == [.cancelled] && stopped.chat.codexCalls.map(\.status) == [.cancelled] && stopped.chat.codexCalls.allSatisfy { !$0.denied }
+              && !stopped.chat.codexNotices.contains { $0.running != nil }, "Codex: and reads Stopped, though Codex says that it failed: \(stopped.chat.codexCalls.map(\.status))")
     }
 
     /// thread/resume of the recorded session's thread, after a terminal went on with it, and of one a terminal began.

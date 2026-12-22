@@ -409,6 +409,8 @@ extension Tests {
                                  catalog: { _ in Catalog(state: .empty) }, load: { _ in .done }, unload: { _ in .done }, busy: { 0 }, memory: { nil },
                                  usage: { _ in BenchUsage(requests: 1) }, version: { "stub 1" })
         var runner = BenchRunner(engine: engine, shell: plain, root: try files(base.appendingPathComponent("runs")).resolvingSymlinksInPath(), hidden: [], keeping: .week, settle: .milliseconds(50))
+        // No harness of this Mac is asked for its options.
+        runner.options = { _, _, _ in [] }
         runner.environment = try bare(root).merging(["STUB_FIXTURES": fm.currentDirectoryPath + "/Tests/BenchFixtures", "STUB_PROJECT": world.project.path, "STUB_STORE": own.root.path]) { $1 }
         let plan = BenchPlan(suite: BenchOwn.suite([task], in: own.root), harnesses: [BenchHarness.named("pi")!, BenchHarness.named("opencode")!], model: "m")
         func perform(_ places: OwnPlaces.Found?) async -> BenchCoordinator {

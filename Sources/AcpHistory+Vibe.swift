@@ -47,6 +47,8 @@ extension AcpHistory {
                 built.call(id, name: name, input: detail["input"])
                 let state = entry["state"] as? [String: Any], status = state?["status"] as? String
                 guard let status, status != "pending", status != "running" else { continue }
+                // One that the person stopped with its turn: it has no result, and ends as the turn does.
+                if status == "cancelled" { built.stopped(); continue }
                 let output = state?["output"] as? [String: Any], structured = output?["structured_content"] as? [String: Any]
                 let said = [structured?["stdout"] as? String, structured?["stderr"] as? String].compactMap { $0 }.filter { !$0.isEmpty }
                 let text = said.isEmpty ? texts(output?["content"]) : said.joined(separator: "\n")

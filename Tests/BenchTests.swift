@@ -27,6 +27,7 @@ extension Tests {
         try await benchRunner(root, suite: suite)
         try await benchMeasures(root, suites: suites)
         try await benchCodex(root)
+        try await benchOpenCode2(root, suite: suite)
         benchStatistics()
         benchEvidence()
         try benchDeadTools(root)
@@ -480,6 +481,7 @@ extension Tests {
               && BenchHarness.named("copilot")!.environment(window: nil)
                 == ["COPILOT_OFFLINE": "true", "COPILOT_AUTO_UPDATE": "false", "COPILOT_DISABLE_LOGIN_SHELL_ENV": "1"]
               && BenchHarness.named("copilot")!.unpacked(home: URL(fileURLWithPath: "/r/home")).map(\.path) == ["/r/home/cache/copilot/pkg"]
+              && BenchHarness.named("opencode")!.unpacked(home: URL(fileURLWithPath: "/r/home")).map(\.path) == ["/r/home/cache/opencode/bin"]
               && BenchHarness.named("vibe")!.unpacked(home: URL(fileURLWithPath: "/r/home")).isEmpty
               && BenchHarness.supported.filter(\.takesTurns).map(\.id) == ["claude", "qwen", "goose", "vibe"]
               && BenchHarness.named("omp")!.folders(home: URL(fileURLWithPath: "/Users/a/Library/S/run/home"), user: "/Users/a")
@@ -1049,6 +1051,8 @@ extension Tests {
         let answer = try benchAnswers(suite, in: root).appendingPathComponent("\(task.id)/solution")
         var runner = BenchRunner(engine: engine, shell: ChatShell(path: "/bin/zsh", flags: []), root: base,
                                  hidden: [task.hidden], keeping: .week, settle: .milliseconds(300))
+        // No harness of this Mac is asked for its options.
+        runner.options = { _, _, _ in [] }
         runner.environment = env.merging(["STUB_MODE": "solve", "STUB_FIXTURE": FileManager.default.currentDirectoryPath + "/Tests/BenchFixtures/pi-task.jsonl",
                                           "STUB_SOLUTION": answer.path, "STUB_HIDDEN": task.hidden.path]) { $1 }
         let cell = BenchRunner.Cell(run: "run1", task: task, harness: BenchHarness.named("pi")!, model: "m", window: 32768, nonce: "abc123")
@@ -1541,8 +1545,8 @@ extension Tests {
               "pass^k is not shown where a task ran fewer times than the others, and the tooltip says why")
         // How small a gap a plan can tell: defaults, and from an earlier result.
         check(abs((BenchStats.smallestGap(tasks: 8, repeats: 3) ?? 0) - 2.8 * (0.16 / 8).squareRoot()) < 1e-12
-              && BenchStats.power(tasks: 8, repeats: 3) == "With 8 tasks run 3 times, only gaps in success of about 40 points can be told from chance. More tasks help more than more runs."
-              && BenchStats.power(tasks: 14, repeats: 5) == "With 14 tasks run 5 times, only gaps in success of about 25 points can be told from chance. More tasks help more than more runs.",
+              && BenchStats.power(tasks: 8, repeats: 3) == "With 8 tasks run 3 times, only gaps in success of about 55 points or more can be told from chance. More tasks help more than more runs."
+              && BenchStats.power(tasks: 14, repeats: 5) == "With 14 tasks run 5 times, only gaps in success of about 30 points or more can be told from chance. More tasks help more than more runs.",
               "The power line: δ ≈ 2.8·√((ω² + 2σ²/K)/n), with ω² = 0.06 and σ² = 0.15 before there are results")
         var earlier = benchSample()
         earlier.harnesses = Array(earlier.harnesses.prefix(2))
@@ -1679,10 +1683,10 @@ extension Tests {
         if let pi = uneven.runs.firstIndex(where: { $0.harness == "pi" }) { uneven.runs[pi].outcome = .infra }
         if let open = uneven.runs.firstIndex(where: { $0.harness == "opencode" }) { uneven.runs[open].outcome = .failed }
         let most = BenchAdvisor.advise(uneven).first { $0.kind == .best }
-        check(most?.line?.hasPrefix("Pi and OpenCode solved the most") == true
+        check(most?.line?.hasPrefix("Pi and OpenCode each solved 100% of the 7 tasks that every harness ran") == true
               && most?.text.hasPrefix("With Qwen3-Coder-30B, Pi solved 100% of 7 tasks in a median ") == true
               && most?.text.contains("1 of the 8 tasks did not run with every harness and is left out of this.") == true,
-              "Two level on the tasks both ran, one of which failed a run, solved the most, not every task: \(most?.text ?? "")")
+              "Two level on the tasks both ran, one of which failed a run elsewhere, solved all of those, not every task and not \"the most\": \(most?.text ?? "")")
         // Ranked over the tasks every harness ran: OpenCode solved one run more, of a task Pi has no run of that counts.
         var common = level
         common.harnesses = Array(level.harnesses.prefix(2))
@@ -1831,6 +1835,8 @@ extension Tests {
             usage: { _ in BenchUsage(requests: 1) }, version: { "stub 2" })
         var runner = BenchRunner(engine: engine, shell: ChatShell(path: "/bin/zsh", flags: []), root: base,
                                  hidden: suite.tasks.map(\.hidden), keeping: .week, settle: .milliseconds(200))
+        // No harness of this Mac is asked for its options.
+        runner.options = { _, _, _ in [] }
         runner.environment = env.merging(["STUB_FIXTURES": FileManager.default.currentDirectoryPath + "/Tests/BenchFixtures",
                                           "STUB_SUITE": try benchAnswers(suite, in: root).path, "STUB_PORT": String(server.port), "STUB_MODE": "run"]) { $1 }
         let archive = BenchArchive(folder: base.appendingPathComponent("results"))

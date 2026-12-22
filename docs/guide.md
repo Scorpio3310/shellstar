@@ -54,7 +54,7 @@ Below, two things the app does while you work, each with its switch, before eith
 - **Notifications**: whether a chat that waits for you, finishes or stops can say so while you are elsewhere. **Allow…** lets macOS ask now rather than at the first chat; where notifications for Shellstar are off in System Settings, **Open System Settings…** goes there.
 - **Check for Updates Automatically**: the same switch as in **Settings › About**. On a first start the daily question to GitHub waits until the first project is opened, so that this choice comes first.
 
-**Just Chat** starts without a folder: a chat for a question, on the model that is loaded ([Chats without a project](#chats-without-a-project)). It is on once the rows above it are there.
+**Just Chat** asks for no folder: write a question on the page it shows, and Return begins the chat, on the model that is loaded ([Chats without a project](#chats-without-a-project)). It is on once the rows above it are there.
 
 Or choose a folder: **Open Folder…**, or drop one on the window or on the app icon. Its [page](#a-projects-page) opens. Choose the model there the first time, write what you want done, and press **Return**. The folder remembers the model.
 
@@ -121,7 +121,7 @@ Every harness but OpenClaw keeps its conversations on your Mac and says which fo
 
 ### Chats without a project
 
-To ask something without choosing a folder, use **Just Chat** on the welcome screen, **File › New Chat Without a Project** (⌃⌘N), or **New Chat** in the menu bar item. The chat opens in **Chats**, a project that Shellstar keeps itself. It is first in the sidebar once there is a first chat, and its page has a field for the next question, with its harness, model and engine, and the chats under it, like any other. The first chat takes Pi when it is installed, as it sends a model the least to read before your question, else the harness you used last, and the model you used last or one that is loaded. After that the names in the page's field say what runs.
+To ask something without choosing a folder, use **Just Chat** on the welcome screen, **File › New Chat Without a Project** (⌃⌘N), or **New Chat** in the menu bar item. Each shows the page of **Chats**, a project that Shellstar keeps itself, which asks "What do you want to ask?". Write there and press Return: the chat begins with what you wrote, and before that there is none. Chats is first in the sidebar once you have been there, and has its harness, model and engine in the field and its chats under it, like any other project. The first chat takes Pi when it is installed, as it sends a model the least to read before your question, else the harness you used last, and the model you used last or one that is loaded. After that the names in the page's field say what runs.
 
 - **The folder** is `~/Library/Application Support/Shellstar/Chats`. All these chats share it, so one can read what another wrote. What they write there is yours: Shellstar never cleans it up, and removing Chats from the history leaves it where it is. **Show in Finder** on the page opens it.
 - **Keep to This Folder** is on for these chats, as their folder starts empty, unless you switch it off under **Settings…** on the page. With a harness that has never run on this Mac it comes on after its first chat, once it has set itself up. While it is on, a file you add from elsewhere is copied into the folder as you send the message, and yours stays where it is. The chat says once which name the copy has.
@@ -181,7 +181,7 @@ A local model sometimes goes in circles: it runs the same failing command again 
 
 A bar over the chat's terminal, or a notice over the composer in the Chat view, says what it found and offers:
 
-- **Interrupt**, which stops the turn and leaves the harness running. In a terminal it presses the harness's own key for that, Escape. It is not offered for Hermes Agent and Goose, which stop a turn there only with Ctrl+C, and that can end them;
+- **Interrupt**, which stops the turn and leaves the harness running. In a terminal it presses the harness's own key for that, Escape. It is not offered for Hermes Agent and Goose, which stop a turn there only with Ctrl+C, and that can end them. In Codex's terminal a command that has started goes on as a background terminal: `/stop` ends it, and with it the servers that Codex runs there;
 - **Interrupt and Ask Why**, which then waits until the harness takes input again and sends the model a fixed message: "You ran `npm run test:contrast` 5 times and it failed the same way each time. Stop, tell me what blocks you, and propose another approach before you go on." It is offered for Claude Code, Codex, OpenCode, Pi, Oh My Pi and Qwen Code, which say when the stopped turn is over, and not for a long reply, which has no step to ask about, nor in the Chat view, where you can ask yourself;
 - **Resume with Another Model…**, as for a chat that stopped.
 
@@ -213,7 +213,7 @@ A chat is in its terminal or in the Chat view, a conversation in a reading colum
 #### Writing a message
 
 - **A new chat** asks what the harness should do, as the project's page does, and offers up to three things to begin with, by what the folder holds: reviewing your uncommitted changes, explaining the project, and writing its instructions or running its tests. Choosing one writes it in the composer, for you to change and send.
-- **The composer** chooses the model, with what each one can do (see pictures, think, call tools) and its context, the mode in the harness's own words, and the effort where the harness takes one. `/` lists the harness's commands and the app's panels: Model, Permissions, MCP servers, Skills, Status, the context, Resume, Rename and, for Codex, Review; a command only the terminal has moves the chat there and types it for you to send. `@` finds the project's files, the changed ones first. Paste or drop pictures and files, or use **Add Files…**; an element you point at in the browser comes as a chip with its picture. A model or harness that cannot see a picture gets its path, and the chip says so. A message sent while a turn runs waits over the composer, where it can be edited, moved or sent now. Where Return does something else than send, a word beside the arrow says so: **Queue**, **Deny with This** or **Keep Planning**. What you type stays as you type it, here and in the app's other fields: macOS puts no full stop for two spaces, no curly quotes and no long dashes into a command. What the composer holds comes back after a quit.
+- **The composer** chooses the model, with what each one can do (see pictures, think, call tools) and its context, the mode in the harness's own words, and the effort where the harness takes one. `/` lists the harness's commands and the app's panels: Model, Permissions, MCP servers, Skills, Status, the context, Resume, Rename and, for Codex, Review; a command only the terminal has moves the chat there and types it for you to send. `@` finds the project's files, the changed ones first. Paste or drop pictures and files, or use **Add Files…**; an element you point at in the browser comes as a chip with its picture. A model or harness that cannot see a picture gets its path, and so does a harness that shows pictures only to a model known to see them, or, as Goose, only to models on its own list; the composer says so before you send. A file goes as what is in it or as its path, by the harness. A message sent while a turn runs waits over the composer, where it can be edited, moved or sent now. Where Return does something else than send, a word beside the arrow says so: **Queue**, **Deny with This** or **Keep Planning**. What you type stays as you type it, here and in the app's other fields: macOS puts no full stop for two spaces, no curly quotes and no long dashes into a command. What the composer holds comes back after a quit.
 - **Over the composer** a card holds, a line each, the plan the harness works through, the files the turn has changed so far, and at most one notice: a folder or hooks to trust, a chat that may be stuck, or a context that is almost full. While a question or a failure waits in the conversation, only a folder to trust is asked about there.
 - **Chats take turns.** A Mac answers one chat well and three badly. So on oMLX, Ollama and a custom endpoint on this Mac a message waits while another chat on the same engine is at work. It stands over the composer, says for whom, "Waiting for design-system · 1:12", and goes by itself; the chat's row says the same in grey. **Send Anyway** sends it at once, and **Edit** or Stop puts it back into the composer. A chat that asks you something holds nobody, and what goes into a turn that already runs never waits. A chat in its terminal can't be made to wait, and holds the others for two minutes at most after its last sign of work. A benchmark goes first and to its end, and the message says about how long that takes. llama-server says how many it answers at once, and that many chats go together. **Settings › Engine › Chats Take Turns** switches it off for an engine.
 - **Edit** on one of your messages takes a Claude Code or Codex conversation back to it, and its files too where you choose, and sends it again.
@@ -419,7 +419,7 @@ The Terminal menu runs each folder on the same engine as the window. An engine t
 
 - **oMLX** works as it always has: `omlx-cli` sets up the harness and starts it.
 - **Ollama**, at `127.0.0.1:11434`, or where `OLLAMA_HOST` says when that is this Mac. The window lists its chat models with the context window each gets, loads and unloads them, and shows the memory a loaded one takes. Ollama's own context window is 4K, 32K or 256K by the Mac's memory, and it cuts a longer prompt without a word, so **Start Ollama** runs `ollama serve` with `OLLAMA_CONTEXT_LENGTH` at 64K unless you set it. An Ollama you started yourself keeps its own window: the window says when that is too small for the harness, and a model below the harness's minimum cannot be chosen. **Load** keeps a model in memory until you unload it; one that a chat loads stays as long as Ollama keeps any, five minutes after the last request unless you told it otherwise. Ollama's cloud models are listed too, marked **Cloud**. Their prompts go to ollama.com, so they are never chosen for you, and a chat with Block Internet on doesn't start with one.
-- **Custom Endpoint**: a server that lists its models at `/v1/models`, at the address in **Settings › Engine › Address**. An address on this Mac is used at once. One on another computer is used only once you agree that chats then leave this Mac, for that scheme, host and port; over plain http the question says that prompts and the key travel unencrypted. The key, if the server needs one, goes into the Keychain under that address and into no file. On saving, the app asks the server which ways of asking it answers, and offers the harnesses those serve. Where the server's answer doesn't tell, Settings says so and the harnesses stay available. It recognizes **llama-server**, whose router mode loads and unloads models and whose slots give the live speed, and **LM Studio**, which it asks to load a model with a context window long enough for every harness. Any other server, such as mlx-lm, vLLM, Jan, LocalAI, exo or Osaurus, gets its model list and no more.
+- **Custom Endpoint**: a server that lists its models at `/v1/models`, at the address in **Settings › Engine › Address**. An address on this Mac is used at once. One on another computer is used only once you agree that chats then leave this Mac, for that scheme, host and port; over plain http the question says that prompts and the key travel unencrypted. The key, if the server needs one, goes into the Keychain under that address and into no file. When macOS asks about your keychain first, the app goes on meanwhile and says so where the key is needed; after a no, **Try Again** is beside **API Key**. On saving, the app asks the server which ways of asking it answers, and offers the harnesses those serve. Where the server's answer doesn't tell, Settings says so and the harnesses stay available. It recognizes **llama-server**, whose router mode loads and unloads models and whose slots give the live speed, and **LM Studio**, which it asks to load a model with a context window long enough for every harness. Any other server, such as mlx-lm, vLLM, Jan, LocalAI, exo or Osaurus, gets its model list and no more.
 - On Ollama and on an endpoint the app sets up each harness itself: Claude Code (through `ollama launch claude` on Ollama, never with `--yes`), Codex, OpenCode, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose, each from what the server answers. Hermes Agent and OpenClaw can be set up only in their own settings files, so there they are listed as not available, with the reason. [Starting a harness](how-it-works.md#starting-a-harness) says what each is given.
 
 What each engine tells the window:
@@ -467,7 +467,7 @@ Claude Code is what a folder starts until you choose otherwise. The panel that o
 
 oMLX starts a harness with the harness's own updater switched off. Claude Code, for one, neither updates itself nor says that it could when it is started that way, so a harness you only ever start from here stays at the version you installed. The app fills that gap:
 
-- It asks the harness of the project you are looking at which version it is (`claude --version`, through your login shell), and once a day it asks the npm registry which version is the newest. When yours is older, a line under the field says so, "Claude Code 2.1.354 is available", and adds "not checked yet" when this Shellstar was not tried with that version.
+- It asks the harness of the project you are looking at which version it is (`claude --version`, through your login shell), and once a day it asks the npm registry which version is the newest. When yours is older, a line under the field says so, "Claude Code 2.1.355 is available", and adds "not checked yet" when this Shellstar was not tried with that version.
 - **Update…** on that line runs the harness's own update command in the window, after asking: `claude update`, `codex update`, `opencode upgrade`, and so on. You see what it prints and can answer when it asks. **Project › Update *Harness*…** does the same at any time.
 - The update is for your whole account, not for one project. Chats that are running keep the version they started with. When it has finished, **New Chat** under it starts one with the new version.
 - Hermes, Mistral Vibe and Goose are not on npm, so the app cannot say when they have something newer. Their update command is offered all the same: `hermes update`, `vibe update`, `goose update`. Qwen Code and Oh My Pi are asked for at npm (`@qwen-code/qwen-code`, `@oh-my-pi/pi-coding-agent`) and updated with `qwen update` and `omp update`.
@@ -475,7 +475,7 @@ oMLX starts a harness with the harness's own updater switched off. Claude Code, 
 
 A harness that changes can change how it speaks, too:
 
-- The Chat view was checked with Claude Code 2.1.353, Codex 0.179.0, Pi 1.10.0, Copilot CLI 1.0.129, Qwen Code 0.30.3, Mistral Vibe 3.2.4, Oh My Pi 19.7, Goose 1.63.0, OpenCode 1.19.6 and Hermes Agent 1.0.4, and the terminal with OpenClaw 2026.12.12. A newer version usually works. **Check Setup** says when yours is newer.
+- The Chat view was checked with Claude Code 2.1.355, Codex 0.179.0, Pi 1.11.0, Copilot CLI 1.0.129, Qwen Code 0.31.0, Mistral Vibe 3.2.7, Oh My Pi 19.8.9, Goose 1.64.0, OpenCode 2.6.6 and 1.19.6, and Hermes Agent 1.0.8, and the terminal with OpenClaw 2026.12.12. A newer version usually works. **Check Setup** says when yours is newer.
 - When the Chat view can't follow a version, the chat says so on a card, with **Open in Terminal**, where the conversation goes on. That harness's new chats then begin in the terminal, and the line under the project's field says so, until the harness or Shellstar is updated or you press **Try Chat Again** there.
 - A mode that Shellstar doesn't know is never guessed from its name. The chat goes on in one it knows that asks as much or more, and says so; where there is none, it doesn't start.
 - **Copy Details** on that card copies the versions and the names of the messages that were not understood, never anything of the conversation, for a report.
@@ -656,10 +656,10 @@ Check Setup changes only what is the app's own: it loads a model when you ask, r
 
 **Window › Harness Benchmark** (⇧⌘B) compares harnesses on your Mac. Each harness gets the same coding tasks, one at a time, in a sandbox, and hidden tests score what it left. The window shows:
 
-- which tasks each harness solved;
+- which tasks each model solves with each harness, and which it doesn't;
+- why a run failed: what it did not do, its last steps and what it changed;
 - the time and tokens it took per task solved;
 - whether it broke what worked before, and whether it ran the project's tests;
-- how its tool calls went;
 - what the result means, in a few plain sentences.
 
 Claude Code, Codex, OpenCode, Pi, Qwen Code, Oh My Pi, Goose, Mistral Vibe, Copilot CLI and OpenClaw take part, those of them that are installed. OpenClaw says what it did only as it ends, so its steps appear then, one for each tool it used. Hermes is not in the benchmark, and the window names it under its list of harnesses, with why. Hermes Agent runs its tools in a separate background service, outside the benchmark's sandbox. The window is also **Open…** in **Settings › Harnesses**.
@@ -691,14 +691,15 @@ When a result names a best harness, as Likely or Clear, **Use *harness* for *pro
   - Add others under **Compare With** to run the same harnesses and tasks on each.
   - Each model is loaded in its turn, with the one before unloaded, and every harness is warmed up on it.
   - The time adds up over the models.
-- **Repeats.** Choose how many times each task runs with each harness: 1, 3 or 5. Published comparisons run each task 5 times. **Patience** multiplies each task's time limit, for a slow model or Mac.
+- **Repeats.** Choose how many times each task runs with each harness: 1, 3 or 5. Published comparisons run each task 5 times.
+- **Patience** multiplies each task's time limit. **For This Mac's Speed**, the default, gives a slow model 2× or 4×, by how fast Shellstar has seen it work on this Mac; a model not seen yet is measured once it is loaded. The sheet before the start says how much, and the result keeps it. You can also choose 1×, 2× or 4× yourself, for every model.
 
 Before the start, a sheet says what will happen:
 
 - which models are loaded and unloaded;
 - how many runs there are;
 - about how long it takes;
-- how small a gap in success the run can tell from chance, as "With 11 tasks run 3 times, only gaps in success of about 35 points can be told from chance." It is reckoned from earlier results of the suite on this Mac, where there are some.
+- how small a gap in success the run can tell from chance, as "With 11 tasks run 3 times, only gaps in success of about 45 points or more can be told from chance." It is reckoned from earlier results of the suite on this Mac, where there are some.
 
 Each task's time is reckoned from what it takes at a known speed, scaled by how fast the model has been on this Mac. Earlier runs of the same task count instead, once there are some. The Mac stays awake meanwhile, and chats should wait, since they would share the engine. If it sleeps all the same, with its lid closed, the benchmark waits until it wakes, and the time it slept is not counted.
 
@@ -723,7 +724,7 @@ With fewer than six tasks the result shows how each did, and names no best. A ta
 
 - Each model on this Mac is first asked for one tool call, as a harness can't work without them. A model that makes none, asked twice, is left out. An answer that is cut off or never comes, or an engine that refuses the question, leaves nobody out.
 - Each harness then answers one short prompt on each model, its cold start. One that the model's reply never reaches is left out on that model, after one more try unless it ran out of time.
-- The result says who was left out and why, and counts it neither for nor against them. When nothing could be run at all, the benchmark pauses and says so. **Resume** tries what was left out again.
+- The result says who was left out and why, and counts it neither for nor against them. When nothing could be run at all, the benchmark pauses and says so. **Resume** tries what was left out again, and **Run It Anyway** in the result runs it all the same.
 - Then every run works in a fresh copy of its task with every permission, inside a macOS sandbox. The sandbox lets it:
   - write only in that copy and in settings folders of its own, not yours;
   - open no other app;
@@ -731,7 +732,7 @@ With fewer than six tasks the result shows how each did, and names no best. A ta
   - reach nothing on the network but a proxy of the app's, which passes on only its requests for the model's replies: no admin route of the engine's, no model download, and not the engine's own key.
 - Hidden tests score the copy afterwards.
 
-The window shows each run's mark and the steps of the one under way, on the model being run.
+The window shows the same table as a finished result, in the order the tasks run, and it fills as the runs end. The models that are done stay in view. Beside the table are the newest steps of the run under way; click a mark to see why an earlier run failed, while the next one works.
 
 - **Pause After This Run** stops after the run in progress is scored.
 - **Resume** goes on later.
@@ -742,24 +743,52 @@ Quitting asks first while a run is under way. So does closing the main window wh
 
 ### The result
 
+A result has two pages, chosen in the window's bar: **Tasks** and **Figures**.
+
+**Tasks** says where a model solves the tasks and where not.
+
+- **The line on top** names who solved most, where the tasks can tell. Where several solved as much it names them all, and where others are too close to call it says so. A harness whose tool failed every time it was called is named under it, with what the tool said, because its figures are of a harness without that tool.
+- **The table** has a row for each task and a column for each model:
+  - a full disc with a tick: solved every time;
+  - a ring, filled in part: solved sometimes;
+  - an empty ring with a cross: never;
+  - an exclamation mark: the harness failed by itself, which says nothing of the model.
+
+  The number beside a mark counts the runs, as 9/12, so that one run is seen to be one.
+- **Harnesses** turns the table round, with a column for each harness. The menu beside it takes the runs of one harness alone, or of one model.
+- **What Differs First** puts the hardest tasks on top and folds those that everybody solved into one line. **By Ability** groups the tasks by what they ask for most: finding the cause, following a long ticket, changing many files, exact edits. With so few tasks in a group, read the marks and not a verdict. **As They Run** keeps the suite's order.
+- **Click a mark**, or go to it with the arrow keys, and the pane beside the table says why. In a small window the pane opens under the table, with the first mark you click. The × or Esc closes it. It has:
+  - the ticket in a sentence, and the whole of it behind **Show Ticket**;
+  - a mark for each run, by harness;
+  - the reason, such as "Its last reply was cut off at 32,768 tokens, before it changed anything." or "Did part of it: 7 of 11 hidden tests pass.";
+  - what it doesn't do yet, in the hidden tests' words, and whether what worked before still does;
+  - its last steps, what it changed, what its model said or thought last, and the end of what the tests printed;
+  - **All Figures…**, or the Return key, for every figure of the run.
+
+One model with several harnesses has a column for each harness. One model with one harness is a list: each task, and how long it took or why it failed. A task this Mac could not run stands apart with the reason, such as "Needs Go 1.22 or later".
+
+**Figures** has the rest.
+
 - **What the Results Say** opens with the few lines that decide, one line each:
   - the winner on each model, marked Tie, Likely or Clear, with **Use *harness* for *project***;
+  - a tool of a harness's that never worked;
+  - who was left out before the tasks, and why;
   - who broke tests that passed before;
   - who ran the project's tests, and who said it was done while its tests were red;
   - the prompt a harness reads before each task, and what it costs in time;
   - on Quick, that no gap in success can be called.
 
-  **Show All** adds the rest: time per task solved, with on how many tasks the slowest took longer than the quickest; which model each harness did better on, the pairs best at both, pass^k, the tasks every harness solved every time or none did, tool errors, crashes, memory and limits. With several models, each model's lines sit under its name, and the grid below gives the counts. Hover over a line for the whole sentence, with every figure.
+  **Show All** adds the rest: time per task solved, with how much longer the slowest took where harnesses that are alike would seldom differ as much; which model each harness did better on, the pairs best at both, pass^k, the tasks every harness solved every time or none did, tool errors, crashes, memory and limits. With several models, each model's lines sit under its name, and the grid below gives the counts. Hover over a line for the whole sentence, with every figure.
 - **With several models**, a grid comes next: harnesses as rows, models as columns. Each cell holds:
   - the share solved, with the 95% interval in its tooltip;
   - the time per task solved.
 
-  The most solved on each model is bold. The pairs that no other beats at both are tinted. A picker chooses the model whose summary and tasks are shown.
+  The most solved on each model is bold. The pairs that no other beats at both are tinted. A picker chooses the model whose summary is shown.
 - **The summary** has a row per harness:
-  - **Solved**, the share of tasks solved, with its 95% interval. Its tooltip says over how many tasks and runs, pass^k where every task ran k times, the runs left out for a setup problem, and why the other runs failed: wrong fix, broke what worked, changed nothing, never used a tool, tool errors, unreadable tool call, reply cut off, out of time or turns, stopped by the memory guard, or crashed.
+  - **Solved**, the share of tasks solved, with its 95% interval. Its tooltip says over how many tasks and runs, pass^k where every task ran k times, the runs left out for a setup problem, and why the other runs failed: wrong fix, broke what worked, changed nothing, never used a tool, tool errors, unreadable tool call, reply cut off, reply broken off by the engine, out of time or turns, stopped by the memory guard, or crashed.
   - **Per Solved**: the time of every run, failed ones too, over the tasks solved.
   - **Time**: the median time of a run that passed.
-  - **Tokens** per task solved.
+  - **Tokens** per task solved: those the model worked on, read anew or written, and after the plus, in grey, those that came from the engine's cache, which take next to no time.
   - **Broke**: the runs that broke tests which passed before.
   - **Ran Tests**: the runs that ran the project's tests, and how many ended with them passing.
   - **Tool Errors**.
@@ -768,10 +797,6 @@ Quitting asks first while a run is under way. So does closing the main window wh
 
   The best in each column is bold.
 - **Success Against Time** plots each harness, or each harness on each model, by the share it solved against its minutes per task solved. Where every harness solved the same share, **Time per Task Solved** shows a bar for each instead, the quickest first.
-- **The task grid** has a mark per run, with each task's kind and language. A task this Mac could not run says why, such as **Not run · Needs Go 1.22 or later**, and the header counts only the tasks that ran: **17 of 20 tasks**. A half-filled mark is a run that failed but solved part of what was asked. Click a mark, and its sheet says why the run ended as it did:
-  - the reason in a sentence, such as "Its last reply was cut off at 32,768 tokens, before it changed anything." or "Did part of it: 7 of 11 hidden tests pass.";
-  - what it doesn't do yet, in the hidden tests' words, and whether what worked before still does;
-  - its last steps, what it changed, what its model said or thought last, and the end of what the tests printed. **Figures** under them has the rest.
 
 On a finished result, two buttons run more:
 
@@ -780,7 +805,7 @@ On a finished result, two buttons run more:
 
 Harnesses update themselves. Where one, or the engine, is another version than the result's runs were made with, the window asks before **Resume** or either **Repeat** adds runs: **Run Again…** measures the new version alone, and **Go On** adds the runs, and the advice then says that the figures are of both versions.
 
-With k runs of every task, the summary and the advice also say **pass^k**, how likely a harness is to solve a task all k times, and **pass@k**, at least once.
+With k runs of every task, the summary and What the Results Say also give **pass^k**, how likely a harness is to solve a task all k times, and **pass@k**, at least once.
 
 Tokens, the cache and the model's time are counted from the replies themselves, on every engine; on oMLX its own history also says whether another app used it during a run. A figure the engine does not give, such as the model's memory, is left out, and the result says so.
 
@@ -790,10 +815,10 @@ A run the engine or the setup failed, **Setup Problem**, is run once more and le
 
 - Results are kept in `~/.config/shellstar/benchmark/results`, one file each, and listed in the window's sidebar.
 - **Export** saves one as CSV, JSON or Markdown, ready for an issue, or in the shapes leaderboards read: a **Harbor Job Folder** or a **SWE-bench Report**. The Markdown of a paused or stopped benchmark says so, and how many of its runs were done. It also says the budget every harness had and the settings each sent the model, such as its temperature.
-- A small mark beside a result's facts says **Standard** when it ran by the standard rules: Patience 1×, the same limit of turns for every harness, and every task as this app ships it. Otherwise it says **Custom**. Hover over it for why. Compare a result with someone else's only when both are Standard.
+- A small mark beside a result's facts says **Standard** when it ran by the standard rules: time limits by this Mac's speed or at 1×, the same limit of turns for every harness, and every task as this app ships it. Otherwise it says **Custom**. Hover over it for why. Compare a result with someone else's only when both are Standard.
 - What a run changed, the end of what its hidden tests printed where it failed and what its model wrote last stay with the result, in a small private file for each run. No export has them, and none names your home folder.
-- Each run's folder is in `~/Library/Caches/Shellstar/Benchmark` for a week, or as **Keep Run Folders** in the window's setup says. **Delete Run Folders…** under the history removes them. **Move to Trash** in a result's right-click menu takes the result and its runs' files out of the history; the Finder can put them back.
-- Results made by earlier versions open as they did. They are called Classic, and figures they did not count show as a dash.
+- Each run's folder is in `~/Library/Caches/Shellstar/Benchmark` for a week, or as **Keep Run Folders** in the window's setup says. **Delete Run Folders…** under the history removes them. **Move to Trash** in a result's right-click menu takes the result and its runs' files out of the history; the Finder can put them back. Deleting one of your own tasks deletes what its runs changed too.
+- Results made by earlier versions open as they did. Figures they did not count show as a dash, and what they didn't keep, such as the change itself, the window says is missing.
 
 ### How the benchmark works
 
@@ -841,7 +866,8 @@ Results from different Macs compare only roughly. Speed depends on the chip, on 
 
 #### What does a model need?
 
-- **Enough context.** Context is how much text a model can hold at once: the harness's prompt, the files read and the work so far. Claude Code needs a context of at least 48K tokens; a token is about three-quarters of a word. The other harnesses set no minimum. The window greys out a harness that needs more than a chosen model has, and says why.
+- **Enough context.** Context is how much text a model can hold at once: the harness's prompt, the files read and the work so far. Claude Code needs a context of at least 48K tokens; a token is about three-quarters of a word. The other harnesses set no minimum. The window greys out a harness that needs more than a chosen model has, and says why. About half the runs of the Work suite grow past 64K, so it also warns of a model that holds less.
+- **Enough size.** A small model may solve nothing: in our own tests a 4B model solved none of Quick or Classic. The window says so before the start for a model under 15B.
 - **Tool calls that come through the engine.** A tool call is the model's request to read a file, edit it or run a command, which the harness carries out. The engine has to turn the model's output into calls the harness understands. When that goes wrong, it shows in **Tool Errors**. A failed run with three or more of them is put down to "tool errors" in the tooltip of **Solved**, unless a crash, the time limit or a broken test explains it first.
 
 #### What do the figures mean?
@@ -849,7 +875,7 @@ Results from different Macs compare only roughly. Speed depends on the chip, on 
 - **Solved**: the share of each task's runs that solved it, averaged over the tasks, so that each task counts once. The bar is the 95% interval, the range the true share is likely in. Few tasks make it wide, and so do repeats that agree with each other: three runs of a task tell less than three tasks. The tooltip says why the other runs failed.
 - **Per Solved**: all the time spent, failed runs included, divided by the tasks solved. What one solved task costs.
 - **Time**: the median time of a run that passed, the one in the middle.
-- **Tokens**: the tokens read and written, and the requests made, per task solved.
+- **Tokens**: the tokens the model worked on, read anew or written, per task solved, and beside them those from the engine's cache.
 - **Broke**: the runs that broke something that worked before: a keep test failed.
 - **Ran Tests**: the runs that ran the project's tests, and how many of them ended with the tests passing.
 - **Tool Errors**: over all the harness's runs, tool calls that were malformed (**bad calls**) and edits that did not apply (**failed edits**); with both, **3 calls, 5 edits**. A failed command, such as a test run that fails, is not an error.
@@ -880,9 +906,9 @@ A reviewer who did not write the tasks then checked each test against its ticket
 #### How much can I trust it?
 
 - The Work suite is marked **Preview** in the window and in its results: its tasks are new, and how hard they are is still being checked against real models. Until that is done, read its results as a first look.
-- **Hard**, in preview too, has six tasks meant to be harder than Work's. How hard they are is not yet measured on a model. Choose it to see which harness solves more: on Work, most runs pass, and harnesses differ mostly in time.
+- **Hard**, in preview too, has six tasks meant to be harder than Work's. How hard they are is not yet measured on a model. Choose it to see which harness solves more: on Work, most runs pass, and harnesses differ mostly in time. Six tasks run once can't tell any gap in success from chance, and run 3 times only one of about 90 points.
 - **Quick**, with four tasks, says a lot about time, tokens, broken tests and how a harness's tools suit the model. It says little about who solves more: every gap in success is a tie, however often it runs.
-- For a real decision, run **Standard** or **Full** with 3 repeats overnight. With 11 tasks run 3 times, a gap of about 35 points can be told from chance; with 20, about 25. The window says this for your choice before the start.
+- For a real decision, run **Standard** or **Full** with 3 repeats overnight. With 11 tasks run 3 times, a gap of about 45 points can be told from chance; with 20, about 30. The window says this for your choice before the start.
 - More tasks help more than more runs. Repeats tell most where the harnesses disagreed: **Repeat the Close Calls** runs only those, in a fraction of the time of full repeats.
 - Published comparisons run each task 5 times, as Terminal-Bench requires. **Repeat Every Task** adds one run of each, up to 5.
 

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// Finds the switches and buttons whose label is more than one view: macOS 26 leaves the second line empty in a menu, so they
 /// are to be a `MenuSwitch` or a `MenuButton`. Part of SHELLSTAR_TEST_ONLY=header.
@@ -31,15 +31,35 @@ extension Tests {
             if let reason { Text(reason) }
         }
         """#
-        check(twoLined(sample) == [3, 9, 11, 17, 21], "A switch or a button with a second line is found, however it is written: \(twoLined(sample))")
+        check(twoLined(sample) == [3, 9, 11, 17, 21, 22], "A switch or a button with a second line is found, however it is written: \(twoLined(sample))")
         let files = ((try? fm.contentsOfDirectory(atPath: "Sources")) ?? []).filter { $0.hasSuffix(".swift") && $0 != "MenuSwitch.swift" }.sorted()
         let found = files.flatMap { file in twoLined((try? String(contentsOfFile: "Sources/" + file, encoding: .utf8)) ?? "").map { "Sources/\(file):\($0)" } }
         check(files.count > 100 && found.isEmpty, "Every switch with a second line is a MenuSwitch, and every button a MenuButton, whose line macOS 26 shows too: "
               + (found.isEmpty ? "\(files.count) files" : found.joined(separator: ", ")))
     }
 
-    /// The lines with a `Toggle` or a button's label of more than one view. A button that begins with a `Label` is let through:
-    /// macOS 26 was seen to draw what is under one.
+    /// The second line has the title's ink, which is legible on a menu of macOS 26 in both appearances, on the grounds measured
+    /// there: a dark menu over a white window and a light one over a dark picture are the hardest.
+    static func menuContrast() {
+        func luminance(_ c: [CGFloat]) -> CGFloat {
+            let parts = c.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+            return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+        }
+        /// `ground`: a grey, from 0 to 1.
+        func contrast(_ ink: NSColor, _ look: NSAppearance.Name, on ground: CGFloat) -> CGFloat {
+            var over = NSColor.clear
+            NSAppearance(named: look)?.performAsCurrentDrawingAppearance { over = ink.usingColorSpace(.sRGB) ?? .clear }
+            let drawn = [over.redComponent, over.greenComponent, over.blueComponent].map { $0 * over.alphaComponent + ground * (1 - over.alphaComponent) }
+            let a = luminance(drawn), b = luminance([ground, ground, ground])
+            return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+        }
+        let line = MenuLines.line("Until this chat ends"), dark = contrast(.labelColor, .darkAqua, on: 0.41), light = contrast(.labelColor, .aqua, on: 0.93)
+        check(line.runs.allSatisfy { $0.foregroundColor == nil && $0.appKit.foregroundColor == nil && $0.font != nil } && dark >= 4.5 && light >= 4.5,
+              "A menu's second line has the title's ink, 4.5:1 or more on macOS 26's menus: \(dark) in dark, \(light) in light")
+        check(contrast(.secondaryLabelColor, .darkAqua, on: 0.41) < 4.5, "The colour of a second line elsewhere would not have it there")
+    }
+
+    /// The lines with a `Toggle` or a button's label of more than one view.
     private static func twoLined(_ source: String) -> [Int] {
         let text = Array(source.utf8), words = ["Toggle(", "Button(", "label:"].map { Array($0.utf8) }
         func at(_ i: Int, _ sign: Unicode.Scalar) -> Bool { i < text.count && UInt32(text[i]) == sign.value }
@@ -79,7 +99,7 @@ extension Tests {
             }
             let views = String(decoding: own, as: UTF8.self).split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty && !$0.hasPrefix(".") && !$0.hasPrefix("let ") }
-            if views.count > 1, at(i, "T") || !views[0].hasPrefix("Label") { lines.append(line) }
+            if views.count > 1 { lines.append(line) }
         }
         return lines
     }

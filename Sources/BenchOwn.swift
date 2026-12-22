@@ -646,7 +646,7 @@ enum OwnPlaces {
                    ".claude/shell-snapshots", ".claude/debug", ".claude/image-cache"],
         "codex": [".codex/sessions", ".codex/archived_sessions", ".codex/history.jsonl", ".codex/log", ".codex/state_*", ".codex/logs_*", ".codex/shell_snapshots"],
         "opencode": [".local/share/opencode/opencode*", ".local/share/opencode/storage", ".local/share/opencode/snapshot", ".local/share/opencode/log",
-                     ".local/share/opencode/tool-output"],
+                     ".local/share/opencode/tool-output", ".local/share/opencode/shell"],
         "pi": [".pi/agent/sessions"],
         "omp": [".omp/agent/sessions", ".omp/agent/agent.db*", ".omp/agent/history.db*", ".omp/logs"],
         "qwen": [".qwen/projects", ".qwen/tmp", ".qwen/history", ".qwen/todos", ".qwen/debug"],
@@ -824,7 +824,7 @@ enum OwnNote {
     /// The advice that stands: under six tasks only what went wrong with a run or the Mac, never a word that sets one
     /// harness or model against another.
     static func advice(_ advice: [BenchAdvice], for result: BenchResult) -> [BenchAdvice] {
-        compares(result) ? advice : advice.filter { [.crashes, .memory, .limits, .stale, .conditions, .mixed, .leftOut].contains($0.kind) }
+        compares(result) ? advice : advice.filter { [.crashes, .memory, .limits, .stale, .conditions, .mixed, .leftOut, .dead].contains($0.kind) }
     }
     /// Under the results: a task may suit the harness that solved it first. "3 of 4 tasks were kept from chats with Pi, 1
     /// from Codex. Such tasks may suit the harness they came from."

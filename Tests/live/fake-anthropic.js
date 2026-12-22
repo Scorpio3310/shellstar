@@ -10,9 +10,12 @@
 //   [todo]           a TodoWrite plan, then text
 //   [think]          a thinking block, then text
 //   [slow]           text that streams for about 15 seconds (for interrupts)
+//   [tool <name> <text>]  a call of the tool by that name, an MCP server's too, with the text as its words, then text
+//   [grep <word>], [glob <pattern>]  a call of Grep or Glob, then text
 //   [late]           one line of text after 10 seconds of nothing, as a local model reading a long prompt
 //   anything else    one line of text
 // Every request's body goes to bodies/ in its folder, one line each to requests.log.
+// FAKE_EYES=1 lists two models more, one that sees and one that is said not to; the first says nothing of it.
 const http = require('http'), fs = require('fs'), path = require('path');
 const PORT = +process.argv[2], DIR = process.argv[3], LOG = path.join(DIR, 'requests.log'), BODIES = path.join(DIR, 'bodies');
 fs.mkdirSync(BODIES, { recursive: true });
@@ -56,7 +59,7 @@ const checks = { question: 'Which checks should run?', header: 'Checks', multiSe
 function plan(body) {
   const { prompt, results, lastResult, lastError } = scene(body);
   const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
-  const word = hasTools ? (prompt.match(/\[(bash|write|edit|ask|todo|think|slow|late)(?:\s+([^\]]+))?\]/) || []) : [];
+  const word = hasTools ? (prompt.match(/\[(bash|write|edit|ask|todo|think|slow|late|tool|grep|glob)(?:\s+([^\]]+))?\]/) || []) : [];
   const arg = (word[2] || '').trim();
   const id = 'toolu_fake' + String(count).padStart(4, '0');
   const tool = (name, input) => ({ type: 'tool_use', id, name, input });
@@ -79,6 +82,21 @@ function plan(body) {
         { content: 'Write the summary', status: 'pending', activeForm: 'Writing the summary' }] })] : [text('The plan is set.')];
     case 'think':
       return [{ type: 'thinking', thinking: 'The person wants a greeting. A short one will do.', signature: 'fake-signature-' + count }, text('Hi! I thought about it first.')];
+    case 'grep': case 'glob': {
+      if (results) return [text('The search said: ' + lastResult.trim().slice(0, 160))];
+      const name = word[1] === 'grep' ? 'Grep' : 'Glob';
+      if (!body.tools.some((t) => t.name === name)) return [text('No search tool among: ' + body.tools.map((t) => t.name).join(', '))];
+      return [tool(name, name === 'Grep' ? { pattern: arg, output_mode: 'content' } : { pattern: arg })];
+    }
+    case 'tool': {
+      const [, name, words] = arg.match(/^(\S+)\s*(.*)$/) || [0, arg, ''], t = body.tools.find((t) => t.name === name || (t.name || '').endsWith('__' + name));
+      const called = body.messages.flatMap((m) => m.role === 'assistant' && Array.isArray(m.content) ? m.content.filter((b) => b.type === 'tool_use') : []).pop();
+      if (results && called && called.name !== 'ToolSearch') return [text('The tool said: ' + lastResult.trim().slice(0, 120))];
+      if (t) return [tool(t.name, { text: words })];
+      // A tool that is only named so far is looked up first, as Claude Code has its models do.
+      if (!results && body.tools.some((t) => t.name === 'ToolSearch')) return [tool('ToolSearch', { query: name, max_results: 5 })];
+      return [text('There is no tool ' + name + ' among: ' + body.tools.map((t) => t.name).join(', '))];
+    }
     case 'late':
       return [text('A late reply.'), 'late'];
     case 'slow':
@@ -159,7 +177,7 @@ http.createServer((req, res) => {
         res.end(JSON.stringify({ input_tokens: Math.max(1, Math.round(raw.length / 4)) }));
       } else if (req.method === 'GET' && url.startsWith('/v1/models')) {
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ data: [{ type: 'model', id: 'demo-model', display_name: 'Demo model', created_at: '2026-01-01T00:00:00Z' }], has_more: false, first_id: 'demo-model', last_id: 'demo-model' }));
+        res.end(JSON.stringify({ data: [{ type: 'model', id: 'demo-model', display_name: 'Demo model', created_at: '2026-01-01T00:00:00Z' }, ...(process.env.FAKE_EYES ? [['demo-eyes', true], ['demo-blind', false]] : []).map(([id, vision]) => ({ id, type: 'model', display_name: id, created_at: '2026-01-01T00:00:00Z', capabilities: { vision }, architecture: { input_modalities: vision ? ['text', 'image'] : ['text'] } }))], has_more: false, first_id: 'demo-model', last_id: 'demo-model' }));
       } else { res.writeHead(404, { 'content-type': 'application/json' }); res.end(JSON.stringify({ type: 'error', error: { type: 'not_found_error', message: 'fake-anthropic: no route for ' + req.method + ' ' + url } })); }
     } catch (e) { log('#' + k + ' failed: ' + e.message); try { res.end(); } catch {} }
   });

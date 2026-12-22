@@ -56,6 +56,8 @@ final class CodexScript: Sendable {
         return Array(all[..<(first ?? all.endIndex)])
     }
 
+    /// A line of the server's beyond the session.
+    func say(_ line: String) { continuation.yield(.line(Data(line.utf8))) }
     var connection: CodexAppServerEngine.Connection {
         CodexAppServerEngine.Connection(output: output, send: { self.take($0) }, stop: { self.stop() })
     }
@@ -221,7 +223,7 @@ private func codexValue(_ line: String) -> CodexAppServer.JSON? {
 }
 /// What the engine writes as it starts a new thread with Codex's default permission.
 private func codexHello() -> [CodexAppServer.JSON?] {
-    [#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"shellstar","title":"\#(appName)","version":"\#(version)"},"capabilities":{"experimentalApi":false}}}"#,
+    [#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"shellstar","title":"\#(appName)","version":"\#(version)"},"capabilities":{"experimentalApi":true}}}"#,
      #"{"method":"initialized"}"#,
      #"{"id":2,"method":"thread/start","params":{"model":"\#(codexModel)","cwd":"\#(codexProject)","approvalPolicy":"on-request","sandbox":"workspace-write"}}"#]
         .map(codexValue)
@@ -893,12 +895,96 @@ extension Tests {
 
         check(script.written == codexHello() + [
                 codexTurn(3, "Start the dev server", more: #""approvalPolicy":"never","sandboxPolicy":{"type":"dangerFullAccess"},"#),
-                codexValue(#"{"id":4,"method":"turn/interrupt","params":{"threadId":"\#(codexThread)","turnId":"019b3c2e-9000-7000-8000-000000000004"}}"#)]
+                codexValue(#"{"id":4,"method":"turn/interrupt","params":{"threadId":"\#(codexThread)","turnId":"019b3c2e-9000-7000-8000-000000000004"}}"#),
+                codexValue(#"{"id":5,"method":"thread/backgroundTerminals/list","params":{"threadId":"\#(codexThread)"}}"#)]
               && script.mismatches.isEmpty && script.done,
               "Codex: the permission set since goes with the next turn as a policy and a sandbox, and Stop is turn/interrupt for the turn")
-        check(chat.turns.first?.stop == .cancelled && codexTool(chat, "call_5")?.status == .failed
+        check(chat.turns.first?.stop == .cancelled && codexTool(chat, "call_5")?.status == .cancelled
               && codexTool(chat, "call_5")?.output == "ready on http://localhost:5173\n" && chat.session.status == .ended(error: nil),
               "Codex: a stopped turn ends cancelled, with what its command printed")
+        try await chatCodexEngineOutlived()
+    }
+
+    /// A Codex without the list of its background terminals: the app ends the command's processes, and only where that
+    /// fails the chat says that it still runs, with a Stop of its own.
+    static func chatCodexEngineOutlived() async throws {
+        let all = try CodexScript.steps("interrupt.jsonl"), turn = "019b3c2e-9000-7000-8000-000000000004"
+        guard let list = all.firstIndex(where: { if case .app(let line) = $0 { line.contains("backgroundTerminals/list") } else { false } }) else { return check(false, "Codex: the list is asked for") }
+        let stopped = [CodexScript.Step.server(#"{"id":9,"error":{"code":-32600,"message":"Invalid request: unknown variant `thread/backgroundTerminals/list`"}}"#),
+                       .server(#"{"id":8,"result":{}}"#),
+                       .server(#"{"method":"turn/completed","params":{"threadId":"\#(codexThread)","turn":{"id":"\#(turn)","items":[],"status":"interrupted"}}}"#)]
+        for ends in [true, false] {
+            let script = CodexScript(try CodexScript.handshake() + all[...list] + stopped), asked = Shared<[String]>([]), ending = Shared(ends)
+            let engine = CodexAppServerEngine(messages: "message", patience: .seconds(1)) { _, _ in
+                var connection = script.connection
+                connection.end = { command in asked.set(asked.get() + [command]); return ending.get() }
+                return connection
+            }
+            let watch = CodexWatch(engine, model: codexModel)
+            try await engine.start(ChatStart(folder: codexProject, model: codexModel, permission: .bypass, resume: nil))
+            try await engine.send(ChatUserMessage(text: "Start the dev server"))
+            _ = await watch.wait { codexTool($0, "call_5")?.output.isEmpty == false }
+            await engine.interrupt()
+            @Sendable func note(_ chat: ChatTranscript) -> ChatNote? { chat.turns.flatMap(\.items).lazy.compactMap { if case .notice(let note) = $0.content, $0.id == "runs:call_5" { note } else { nil } }.last }
+            if ends {
+                _ = await watch.wait { _ in !asked.get().isEmpty }
+                try await Task.sleep(for: .milliseconds(60))
+                check(asked.get() == ["npm run dev"] && note(watch.chat) == nil && codexTool(watch.chat, "call_5")?.status == .cancelled,
+                      "Codex: without its list the app ends the command by its processes, and it reads Stopped: \(asked.get())")
+            } else {
+                let chat = await watch.wait { note($0) != nil }
+                check(note(chat) == ChatNote(level: .warning, text: "Codex ended the turn, but this command still runs: npm run dev", running: "call_5"),
+                      "Codex: a command that nothing ends is named, with a Stop: \(note(chat)?.text ?? "none")")
+                check(await !engine.end(command: "call_5") && note(watch.chat)?.running == "call_5", "Codex: that Stop leaves the note while it still runs")
+                ending.set(true)
+                let ended = await engine.end(command: "call_5"), after = await watch.wait { note($0)?.running == nil }
+                check(ended && note(after) == ChatNote(level: .info, text: "Stopped: npm run dev"), "Codex: and says so once it has ended: \(note(after)?.text ?? "none")")
+            }
+            await engine.stop()
+        }
+
+        // A server that runs on when its turn has ended: its line says so until Codex says how it ended, and has a Stop.
+        let handed = all[..<(all.firstIndex { if case .app(let line) = $0 { line.contains("turn/interrupt") } else { false } } ?? all.endIndex)]
+        let done = CodexScript.Step.server(#"{"method":"turn/completed","params":{"threadId":"\#(codexThread)","turn":{"id":"\#(turn)","items":[],"status":"completed"}}}"#)
+        func over(_ status: String, _ exit: Int) -> CodexScript.Step {
+            .server(#"{"method":"item/completed","params":{"threadId":"\#(codexThread)","turnId":"\#(turn)","item":{"type":"commandExecution","id":"call_5","command":"npm run dev","status":"\#(status)","exitCode":\#(exit)}}}"#)
+        }
+        let listed = [CodexScript.Step.app(#"{"id":9,"method":"thread/backgroundTerminals/list","params":{"threadId":"\#(codexThread)"}}"#),
+                      .server(#"{"id":9,"result":{"data":[{"itemId":"call_5","processId":"77","command":"npm run dev","cwd":"/p"}],"nextCursor":null}}"#),
+                      .app(#"{"id":10,"method":"thread/backgroundTerminals/terminate","params":{"threadId":"\#(codexThread)","processId":"77"}}"#), .server(#"{"id":10,"result":{"terminated":true}}"#), over("failed", -1)]
+        for (more, stops, status) in [([over("completed", 0)], false, ChatToolCall.Status.done), ([over("failed", 1)], false, .failed), ([over("failed", 143)], false, .cancelled), (listed, true, .cancelled)] {
+            let script = CodexScript(try CodexScript.handshake() + handed + [done] + (stops ? more : []))
+            let engine = CodexAppServerEngine(messages: "message", patience: .seconds(2)) { _, _ in script.connection }
+            let watch = CodexWatch(engine, model: codexModel)
+            try await engine.start(ChatStart(folder: codexProject, model: codexModel, permission: .bypass, resume: nil))
+            try await engine.send(ChatUserMessage(text: "Start the dev server"))
+            let chat = await watch.wait { $0.turns.first?.stop != nil }
+            check(chat.turns.first?.stop == .endTurn && codexTool(chat, "call_5")?.status == .runsOn, "Codex: a command that outlives its turn still runs: \(codexTool(chat, "call_5").map { "\($0.status)" } ?? "none")")
+            if stops {
+                let ended = await engine.end(command: "call_5")
+                check(ended && script.mismatches.isEmpty && script.done, "Codex: Stop on its line has Codex end it: \(script.mismatches.prefix(1))")
+            } else { for case .server(let line) in more { script.say(line) } }
+            let after = await watch.wait { codexTool($0, "call_5")?.status != .runsOn }
+            check(codexTool(after, "call_5")?.status == status && !after.turns.flatMap(\.items).contains { if case .notice(let note) = $0.content { note.running != nil } else { false } },
+                  "Codex: and says what came of it: \(codexTool(after, "call_5").map { "\($0.status)" } ?? "none") for \(status)")
+            await engine.stop()
+        }
+
+        // By its shell, which has the command as its last word, below Codex's program and nowhere else.
+        let table = ProcessTree.table()
+        if let own = table.first(where: { $0.pid == getpid() }), let above = table.first(where: { $0.pid == own.parent }) {
+            let words: (pid_t) -> [String] = { $0 == own.pid ? ["/bin/zsh", "-lc", "npm run dev"] : ["other"] }
+            check(CodexCommands.shells(of: "npm run dev", below: above.pid, in: table, words: words) == [own]
+                  && CodexCommands.shells(of: "npm run", below: above.pid, in: table, words: words).isEmpty
+                  && CodexCommands.shells(of: "npm run dev", below: own.pid, in: table, words: words).isEmpty, "Codex: a command's shell is known by its last word, below Codex")
+        }
+        let shell = Process(), project = fm.temporaryDirectory
+        shell.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        shell.arguments = ["-lc", "sleep 41; true"]
+        shell.currentDirectoryURL = project
+        try shell.run()
+        let gone = await CodexCommands.end("sleep 41; true", below: getpid())
+        check(gone && !shell.isRunning || { shell.waitUntilExit(); return gone }(), "Codex: and it ends with what it started")
     }
 
     // MARK: Resume
@@ -1059,5 +1145,37 @@ extension Tests {
               && !blocks.contains { if case .notice(_, let note) = $0 { note.level == .error } else { false } },
               "Codex: a turn OpenAI refused for want of a sign-in has the sign-in card, in place of the error's note: \(blocks)")
         await signIn.stop()
+
+        // A reply that reached the longest it may be, as 0.179.0 tells of an engine's `response.incomplete` (VM, 2026-12-22): the card with Continue, and
+        // no note beside it. Its records say it too.
+        let sentence = "Incomplete response returned, reason: max_output_tokens"
+        let short = CodexScript(try CodexScript.handshake() + [
+            .app(#"{"id":3,"method":"turn/start","params":{}}"#),
+            .server(#"{"id":3,"result":{"turn":{"id":"cut","items":[],"status":"inProgress"}}}"#),
+            .server(#"{"method":"turn/started","params":{"threadId":"\#(codexThread)","turn":{"id":"cut","items":[],"status":"inProgress"}}}"#),
+            .server(#"{"method":"item/started","params":{"threadId":"\#(codexThread)","turnId":"cut","item":{"type":"agentMessage","id":"half","text":""}}}"#),
+            .server(#"{"method":"item/agentMessage/delta","params":{"threadId":"\#(codexThread)","turnId":"cut","itemId":"half","delta":"The first half"}}"#),
+            .server(#"{"method":"error","params":{"error":{"message":"\#(sentence)","codexErrorInfo":"other"},"willRetry":false,"threadId":"\#(codexThread)","turnId":"cut"}}"#),
+            .server(#"{"method":"turn/completed","params":{"threadId":"\#(codexThread)","turn":{"id":"cut","items":[],"status":"failed","error":{"message":"\#(sentence)","codexErrorInfo":"other"}}}}"#),
+        ])
+        let (limited, _) = codexEngine(short)
+        let limitedWatch = CodexWatch(limited, model: codexModel)
+        try await limited.start(ChatStart(folder: codexProject, model: codexModel, permission: .auto, resume: nil))
+        try await limited.send(ChatUserMessage(text: "Write a book"))
+        let half = ChatBlock.of(await limitedWatch.wait { $0.turns.first?.stop != nil }.turns)
+        check(half.last.map { if case .problem(_, .cut) = $0 { true } else { false } } == true && half.contains { if case .text(_, let text) = $0 { text.text == "The first half" } else { false } }
+              && !half.contains { if case .notice = $0 { true } else { false } }, "Codex: a reply that was cut at its longest has the card for it, and no note: \(half)")
+        await limited.stop()
+        for (error, stop) in [(#","error":{"message":"\#(sentence)","codex_error_info":"other"}"#, ChatTurn.Stop.maxTokens), ("", .endTurn),
+                              (#","error":{"message":"stream disconnected before completion","codex_error_info":"other"}"#, .error("stream disconnected before completion"))] {
+            var past = ChatTranscript(session: ChatSession(harness: "codex", folder: codexProject, model: codexModel, permission: .auto))
+            for event in CodexHistory.events([
+                #"{"timestamp":"2026-12-22T09:03:11.400Z","type":"event_msg","payload":{"type":"task_started","turn_id":"cut"}}"#,
+                #"{"timestamp":"2026-12-22T09:03:11.489Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"cut","item":{"type":"UserMessage","id":"u","content":[{"type":"text","text":"Write a book"}]}}}"#,
+                #"{"timestamp":"2026-12-22T09:03:11.536Z","type":"event_msg","payload":{"type":"item_completed","turn_id":"cut","item":{"type":"AgentMessage","id":"half","content":[{"type":"Text","text":"The first half"}]}}}"#,
+                #"{"timestamp":"2026-12-22T09:03:11.545Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"cut","last_agent_message":null\#(error)}}"#,
+            ].map { Substring($0) }) { past.apply(event) }
+            check(past.turns.last?.stop == stop, "Codex: and so after the app has been quit, and one that failed reads as failed: \(String(describing: past.turns.last?.stop))")
+        }
     }
 }

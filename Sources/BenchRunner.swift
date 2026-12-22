@@ -3,7 +3,7 @@ import Synchronization
 
 /// What the benchmark knows of a harness beyond what chats know: how it is run headless, with its own JSON events
 /// and every permission, and what it needs at a small context. The words were tried in the macOS 26 VM on
-/// Claude Code 2.1.346, OpenCode 1.19.6, Pi 1.10.0, Codex, Qwen Code 0.30.1, Oh My Pi 19.6.1, Goose 1.63.0 and
+/// Claude Code 2.1.346, OpenCode 1.19.6 and 2.6.6, Pi 1.10.0, Codex, Qwen Code 0.30.1, Oh My Pi 19.6.1, Goose 1.63.0 and
 /// Mistral Vibe 3.2.3, and in the macOS 27 VM on Copilot CLI 1.0.127 and OpenClaw 2026.12.12 (Tests/BenchFixtures
 /// has their streams).
 struct BenchHarness: Identifiable, Equatable, Sendable {
@@ -117,9 +117,14 @@ struct BenchHarness: Identifiable, Equatable, Sendable {
     }
     /// Folders of the run's home that hold only the harness's own program, unpacked as it starts: they are removed
     /// once the run is over, kept or not. Copilot CLI unpacks itself, about 330 MB, into its cache folder whenever
-    /// that folder does not have it yet, which a run's never does.
+    /// that folder does not have it yet, which a run's never does. OpenCode 2 unpacks its ripgrep and its terminal, 6 MB,
+    /// where version 1 has the ripgrep that the run was brought.
     func unpacked(home: URL) -> [URL] {
-        id == "copilot" ? [home.appendingPathComponent("cache/copilot/pkg")] : []
+        switch id {
+        case "copilot": [home.appendingPathComponent("cache/copilot/pkg")]
+        case "opencode": [home.appendingPathComponent("cache/opencode/bin")]
+        default: []
+        }
     }
     /// `path` from the folder `base`, with `..` where it leaves it.
     static func relative(_ path: String, from base: String) -> String {
@@ -147,17 +152,48 @@ struct BenchHarness: Identifiable, Equatable, Sendable {
     ]
 
     /// The options of a harness's headless command that only some versions have, as its help lists them: Codex's
-    /// `--ephemeral`, which keeps no session file. Asked once, outside the sandbox.
-    @concurrent static func options(_ id: String, shell: ChatShell, environment: [String: String], program: String = "codex") async -> Set<String> {
-        guard id == "codex" else { return [] }
-        if let known = asked.withLock({ $0[program] }) { return known }
-        guard let help = await BenchProcess.output([shell.path] + shell.arguments([program, "exec", "--help"]), environment: environment,
-                                                   patience: .seconds(20)) else { return [] }
-        let found: Set<String> = help.contains("--ephemeral") ? ["--ephemeral"] : []
+    /// `--ephemeral`, which keeps no session file, and OpenCode's `--server`, which version 2 has (see `served`). Asked
+    /// outside the sandbox: Codex once, OpenCode before each run, as one that was updated since could not run otherwise.
+    /// Its last answer stands where it gives none.
+    @concurrent static func options(_ id: String, shell: ChatShell, environment: [String: String], program: String? = nil) async -> Set<String> {
+        let command: String, option: String, program = program ?? id
+        switch id {
+        case "codex": (command, option) = ("exec", "--ephemeral")
+        case "opencode": (command, option) = ("run", "--server")
+        default: return []
+        }
+        let known = asked.withLock { $0[program] }
+        if let known, id == "codex" { return known }
+        guard let help = await BenchProcess.output([shell.path] + shell.arguments([program, command, "--help"]), environment: environment,
+                                                   patience: .seconds(20)) else { return known ?? [] }
+        let found: Set<String> = help.contains(option + " ") ? [option] : []
         asked.withLock { $0[program] = found }
         return found
     }
     private static let asked = Mutex<[String: Set<String>]>([:])
+
+    /// The start of OpenCode 2 in a run. Its `run` is only the client of a server, which does the work and which it starts
+    /// on a port that nobody knows before: the run's sandbox opens the engine's port alone, and `run` then ends within a
+    /// second on "Transport: EPERM". So the run starts that server itself, on `port`, which its sandbox opens too, waits
+    /// for it and names it to `run`, with a password made for the one run, and ends it as `run` ends. Both start with
+    /// `launch`, which gives OpenCode its provider. zsh, for its lists of words; it reads no file of the person's.
+    static func served(_ launch: [String], _ words: [String], port: Int) -> [String] {
+        ["/bin/zsh", "-f", "-c", """
+        port=$1 launch=("${@:3:$2}"); shift $((2 + $2))
+        "${launch[@]}" serve --port $port > /dev/null & server=$!
+        until /usr/bin/nc -z 127.0.0.1 $port 2> /dev/null; do
+          kill -0 $server 2> /dev/null || { wait $server; exit $(( $? ? $? : 1 )) }
+          /bin/sleep 0.05
+        done
+        "${launch[@]}" "$@"; ended=$?
+        kill $server 2> /dev/null; wait $server 2> /dev/null
+        exit $ended
+        """, "opencode", String(port), String(launch.count)] + launch
+            + words.prefix(1) + ["--server", "http://127.0.0.1:\(port)"] + words.dropFirst()
+    }
+    /// The variable both ends of that server read its password from.
+    static let serverPassword = "OPENCODE_PASSWORD"
+
     static func named(_ id: String) -> BenchHarness? { supported.first { $0.id == id } }
     /// Not a harness: the checks' stand-in that solves each task with its reference solution and runs its visible
     /// tests, through the same sandboxes, toolchain settings and verifier as a harness. See `BenchRunner.oracle`.
@@ -731,9 +767,6 @@ struct BenchRunner: Sendable {
         defer { BenchRunner.restore(kept) }
         try BenchSandbox.makeFolders(folders)
         BenchSandbox.bring(harness.id, to: folders)
-        try BenchSandbox.agentProfile(cell: folders, port: engine.port, hidden: hidden + engine.secrets.map { URL(fileURLWithPath: $0) },
-                                      outside: outside.files, root: root, with: BenchSandbox.helpers + rules)
-            .write(to: folders.profile, atomically: true, encoding: .utf8)
         var values = agentEnvironment(folders)
         values.merge(outside.environment) { $1 }
         values.merge(harness.environment(window: window)) { $1 }
@@ -742,7 +775,14 @@ struct BenchRunner: Sendable {
         values.merge(start.environment) { $1 }
         let options = await self.options(harness.id, shell, values)
         let words = harness.arguments(prompt: prompt, model: engine.reference(harness.id, model), turns: turns, options: options)
-        let command = [shell.path] + shell.arguments([BenchSandbox.sandbox, "-f", folders.profile.path] + launch + start.words + words)
+        // OpenCode 2 works through a server, which gets a port of the run's own.
+        let served = options.contains("--server") ? try BenchProxy.freePort() : nil
+        if served != nil { values[BenchHarness.serverPassword] = UUID().uuidString }
+        try BenchSandbox.agentProfile(cell: folders, port: engine.port, own: served,
+                                      hidden: hidden + engine.secrets.map { URL(fileURLWithPath: $0) }, outside: outside.files, root: root, with: BenchSandbox.helpers + rules)
+            .write(to: folders.profile, atomically: true, encoding: .utf8)
+        let begin = launch + start.words, inside = served.map { BenchHarness.served(begin, words, port: $0) } ?? begin + words
+        let command = [shell.path] + shell.arguments([BenchSandbox.sandbox, "-f", folders.profile.path] + inside)
 
         // The run's budget, counted from here: the proxy refuses its requests for a reply past the task's limit of turns.
         let proxy = engine.proxy
@@ -1110,7 +1150,7 @@ struct BenchRunner: Sendable {
         // The engine broke off the last reply, most often as it couldn't read a tool call the model wrote. The harness ended
         // on that, and did not crash.
         if trace.failed, requests?.last(where: { BenchProxy.generating.contains($0.path) })?.broken == true {
-            return (.failed, "The engine broke off the model's reply: " + (said ?? "it gave no reason."))
+            return (.failed, BenchStats.brokenOff + (said ?? "it gave no reason."))
         }
         if trace.failed || !trace.finished || ending.status != 0 {
             // What the harness said last, where its trace says nothing: most often why it stopped.

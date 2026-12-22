@@ -214,6 +214,8 @@ extension Tests {
         engine.pace = { model in paces.withLock { $0[model] } }
         var runner = BenchRunner(engine: engine, shell: ChatShell(path: "/bin/zsh", flags: []), root: base,
                                  hidden: suite.tasks.map(\.hidden), keeping: .week, settle: .milliseconds(200))
+        // No harness of this Mac is asked for its options.
+        runner.options = { _, _, _ in [] }
         runner.environment = env.merging(["STUB_FIXTURES": fm.currentDirectoryPath + "/Tests/BenchFixtures", "STUB_LOG": log.path,
                                           "STUB_SUITE": try benchAnswers(suite, in: root).path]) { $1 }
         let archive = BenchArchive(folder: base.appendingPathComponent("results"))

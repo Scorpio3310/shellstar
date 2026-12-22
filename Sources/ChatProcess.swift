@@ -230,7 +230,8 @@ struct ChatLaunch: Equatable, Sendable {
         }
         // After the browser's: OpenCode's inline configuration then has both.
         if let hooks = hooking {
-            let wired = HookWiring.environment(tool: tool, setup: hooks, base: values, kept: kept)
+            let wired = HookWiring.environment(tool: tool, setup: hooks, base: values, kept: kept,
+                                               terminal: terminal && !(tool == "opencode" && OpenCodePackage.strands(folder: path, base: values)))
             values.merge(wired) { $1 }
             // Notice Stuck Chats: a key of this run's own for the fingerprints of its tool calls. The app does not keep it.
             if wired[HookWire.helperVariable] != nil, HookWiring.harnesses.contains(tool), setup.steps() {

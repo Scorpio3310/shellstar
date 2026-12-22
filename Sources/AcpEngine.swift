@@ -49,6 +49,7 @@ actor AcpEngine: ChatEngine {
     private let continuation: AsyncStream<ChatEvent>.Continuation
     private let connect: @Sendable (ChatStart, [String]) throws -> Connection
     private let patience: Duration, grace: Duration, lull: Duration
+    private let first: @Sendable (ChatStart) -> Duration?
     private let names: @Sendable () async -> [String: String]
     /// The engine's ids of its models by their other names, once they were needed (`names`).
     private var aliases: [String: String] = [:]
@@ -182,15 +183,17 @@ actor AcpEngine: ChatEngine {
     /// waits for the agent to say it has stopped, before the program is ended, and `lull` how long the agent says
     /// nothing before a turn it opened by itself is over (see `attend`). `aliases` says the engine's ids of its models
     /// by their other names, under which a recipe may register them, as oMLX's does for Copilot CLI: it is asked only
-    /// where the agent runs a model that isn't the chat's by its name, or offers none by it.
+    /// where the agent runs a model that isn't the chat's by its name, or offers none by it. `first`: how long the start's
+    /// own requests wait instead, for an agent that fetches something first (see `AcpHarness.fetching`).
     init(harness: String, messages: String? = nil, patience: Duration = .seconds(120), grace: Duration = .seconds(5), lull: Duration = .seconds(30),
          aliases: @escaping @Sendable () async -> [String: String] = { [:] }, cut: @escaping @Sendable (String, String) -> Bool = { _, _ in false },
-         connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
+         first: @escaping @Sendable (ChatStart) -> Duration? = { _ in nil }, connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
         self.harness = harness
         names = aliases
         self.cut = cut
         self.connect = connect
         self.patience = patience
+        self.first = first
         self.grace = grace
         self.lull = lull
         tag = messages ?? "acp-" + UUID().uuidString.prefix(8).lowercased()
@@ -664,7 +667,7 @@ actor AcpEngine: ChatEngine {
         guard let connection, !ended else { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
         let id = nextID
         nextID += 1
-        let patience = patience, name = Harness.named(harness).name
+        let patience = introduced ? patience : max(patience, begun.flatMap(first) ?? patience), name = Harness.named(harness).name
         return try await withCheckedThrowingContinuation { waiter in
             waiters[id] = waiter
             if !connection.send(Acp.request(id, method, params)) {

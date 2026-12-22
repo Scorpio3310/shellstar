@@ -2264,7 +2264,7 @@ struct Tests {
         check(codex.launcher.isEmpty && codex.harness == ["--cross-session", "--tools-profile", "x", "--opus", "big"]
               && claw.launcher == ["--tools-profile", "minimal"] && claw.harness == ["--cross-session"],
               "An option oMLX has for one harness is just a word for another")
-        check(fault("--model x") == "--model cannot be set here. The model is chosen in the Model row." && fault("--model=x") != nil
+        check(fault("--model x") == "--model cannot be set here. The model is chosen on the project's page." && fault("--model=x") != nil
               && fault("--api-key secret", for: "codex")?.hasPrefix("--api-key cannot be set here.") == true && fault("-- --model x") == nil
               && fault("--cross-session=1") == "--cross-session takes no value." && fault("--opus") == "--opus needs a value after it."
               && fault("--opus --sonnet") != nil && fault("--sonnet=") != nil

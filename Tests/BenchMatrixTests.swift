@@ -652,7 +652,7 @@ extension Tests {
         model.use("pi")
         await picker.settled()
         check(picker.tool == "pi" && store.harnesses()[folders[0].path] == "pi" && model.notice == "shellstar now uses Pi." && model.useTitle("pi") == nil,
-              "Use Pi sets the project's harness, as its Harness row does")
+              "Use Pi sets the project's harness, as choosing it on the project's page does")
         model.project = folders[1].path
         model.use("pi")
         await picker.settled()

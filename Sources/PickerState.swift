@@ -1827,7 +1827,7 @@ final class PickerState {
     func compareHarnesses() { if let preset = harnessesQuestion { openBenchmarkPreset(preset) } }
     func compareModels() { if let preset = modelsQuestion { openBenchmarkPreset(preset) } }
 
-    /// Makes a harness a project's, as its Harness row does: the Harness Benchmark's "Use <harness> for <project>".
+    /// Makes a harness a project's, as choosing it on the project's page does: the Harness Benchmark's "Use <harness> for <project>".
     func useHarness(_ id: String, for folder: String) {
         if folder == path { pickHarness(id); return }
         guard projects.contains(where: { $0.path == folder }), Harness.valid(id), harness(in: folder).id != id else { return }

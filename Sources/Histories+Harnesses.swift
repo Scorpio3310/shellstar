@@ -520,6 +520,21 @@ enum GooseStore {
             && parts.allSatisfy { $0.unicodeScalars.allSatisfy { ("0" ... "9").contains($0) } }
     }
 
+    /// The command and the words of an extension that Goose keeps with a conversation, by its name: an extension of its own
+    /// that the conversation began with (`--with-extension`, or ACP's `mcpServers`) starts again whenever it goes on.
+    static func program(of name: String, in id: String, at url: URL = GooseStore.database) -> [String]? {
+        guard names(id) else { return nil }
+        return Usage.consult(url) { database -> [String]? in
+            guard Histories.columns(of: "sessions", in: database).isSuperset(of: ["id", "extension_data"]) else { return nil }
+            return Histories.rows(database, "SELECT extension_data FROM sessions WHERE id = ?", [id]) { row -> [String]? in
+                let kept = Histories.text(row, 0).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) } as? [String: Any] ?? [:]
+                return kept.values.lazy.compactMap { ($0 as? [String: Any])?["extensions"] as? [[String: Any]] }.joined()
+                    .first { $0["name"] as? String == name }
+                    .flatMap { entry in (entry["cmd"] as? String).map { [$0] + (entry["args"] as? [String] ?? []) } }
+            }?.first
+        }
+    }
+
     static func list(for path: String, at url: URL = GooseStore.database) -> [Chat] {
         let folders = Histories.spellings(path)
         return Usage.consult(url) { database -> [Chat]? in

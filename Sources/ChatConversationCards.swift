@@ -733,13 +733,7 @@ struct ChatApprovalCard: View {
     @ViewBuilder
     private func menu(_ answers: [ChatApprovalWords.Answer]) -> some View {
         ForEach(answers) { more in
-            Button {
-                answer(more)
-            } label: {
-                Text(more.title)
-                if let help = more.keeps { Text(help) }
-            }
-            .help(more.help)
+            MenuButton(title: more.title, note: more.keeps) { answer(more) }.help(more.help)
         }
     }
 

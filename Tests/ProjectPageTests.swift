@@ -74,6 +74,13 @@ extension Tests {
               "Across to the model that is chosen, and past one that can't be")
         check(claude.moved(.init(column: 1, id: "gone"), down: 1)?.id == "Qwen4-35B-A3B-oQ6e-mtp", "A row that has gone meanwhile leads back to the chosen one")
 
+        // The engines are one step up from the top of either list.
+        var wide = claude
+        wide.engines = [.init(id: "omlx", name: "oMLX", chosen: true), .init(id: "ollama", name: "Ollama")]
+        let up = wide.moved(start, down: -1)
+        check(up == .init(column: 2, id: "omlx") && wide.moved(up, across: 1)?.id == "ollama" && wide.moved(wide.moved(up, across: 1), across: 1)?.id == "ollama"
+              && wide.moved(up, down: 1) == start && wide.moved(start, down: 1)?.id == "pi", "and up from the top to the engines, across them, and down again")
+
         let ids = ["Qwen4-35B-A3B-oQ6e-mtp", "Qwen3-4B", "mlx-community/gpt-oss-20b-MXFP4", "Nemotron-3-Nano-30B", "llama3.3"]
         check(ProjectRuns.short(ids[0], among: ids) == "Qwen4-35B" && ProjectRuns.short(ids[2], among: ids) == "gpt-oss-20b"
               && ProjectRuns.short(ids[1], among: ids) == "Qwen3-4B" && ProjectRuns.short(ids[4], among: ids) == "llama3.3",
@@ -410,7 +417,11 @@ extension Tests {
         mac.words = ""
         _ = await press(36, "\r")
         check(state.terminals.chats.count == 1, "With nothing written Return begins a chat, as ever")
-        check([Command.changeModel, .load, .continueChat, .resume, .openFolder, .pin, .find].allSatisfy { $0.shortcut?.modifiers.contains(.command) == true },
+        mac.open("shop")
+        state.perform(.changeRuns)
+        check(state.drafts.choosing, "The panel of harness, model and engine has a key as well")
+        state.drafts.choosing = false
+        check([Command.changeModel, .changeRuns, .load, .continueChat, .resume, .openFolder, .pin, .find].allSatisfy { $0.shortcut?.modifiers.contains(.command) == true },
               "What the bare letters did has a key with ⌘")
         let menu = MainMenu.make(target: NSObject(), action: #selector(NSText.copy(_:))).bar
         let titles = menu.items.compactMap(\.submenu).flatMap(\.items).map(\.tag)
@@ -562,6 +573,8 @@ extension Tests {
         check(shown.earlier.count == 3 && shown.earlier.map(\.id) == sample.prefix(3).map(\.id), "Then the earlier ones, newest first, and always a few of them")
         let same = OpenChat.still(folder: "/tmp/shop", model: large, phase: .running, title: "Fix the login redirect loop")
         same.note(session: sample[0].id)
+        check(!ProjectChats.entries(open: [same], earlier: [sample[0]]).more && ProjectChats.entries(open: [], earlier: sample, most: 3).more == (sample.count > 3),
+              "Show All is there only where there are others than the page shows")
         check(!ProjectChats.entries(open: [same], earlier: sample).earlier.contains { $0.id == sample[0].id }, "A chat that is open is not listed a second time among the earlier ones")
     }
 }

@@ -376,6 +376,8 @@ extension Tests {
         check(window.title == "shop" && window.subtitle == shortened(there.path) && !tools.contains(where: labels().contains)
               && part("oMLX status") == nil && button("Start oMLX") != nil,
               "One that is there has its path, and a stopped engine is said on the page, with Start, not in a capsule too: \(window.subtitle)")
+        check(found.filter { $0.text == "Mode" }.count == 1 && found.filter { $0.text == "Harness, model and engine" }.count == 1,
+              "VoiceOver finds each choice in the page's field once: \(found.filter { $0.text == "Mode" }.map(\.role))")
         check(terminals.chats.isEmpty, "The header's checks leave no chat behind")
     }
 

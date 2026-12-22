@@ -259,7 +259,7 @@ What it does not promise:
 | Continue the last chat | ⇧⌘N | C |
 | Resume an earlier chat | ⇧⌘O, or click a chat | R |
 | Change the model for the folder | ⌘K, or click the names in the field | M |
-| Change the harness or the engine for the folder | Click the names in the field | T |
+| Change the harness, the model or the engine for the folder | ⌥⌘K, or click the names in the field; the arrows and Return choose | T |
 | Extra arguments for the folder | **Project Settings…** on the project's page | |
 | What every agent should know about the folder | **Project Settings…** on the project's page | |
 | Load or unload the model | ⌘L, and L in the model list | |

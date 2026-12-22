@@ -667,7 +667,10 @@ enum Fence {
     }
     /// The trial, in the very process that becomes the harness: it must not be able to write outside, and leaves its
     /// receipt. Status 78 is the launcher's for a chat that could start nothing.
+    /// The pipes and files that the person's shell has open, such as a prompt's helper's, are handed on to all that it starts,
+    /// and an open one is held by no rule on paths: they are closed first.
     static let trial = """
+        for f in /dev/fd/<3->(N:t); do [[ ! -e /dev/fd/$f ]] || exec {f}>&-; done 2>/dev/null
         if { : > $FENCE_OUTSIDE/$FENCE_NONCE } 2>/dev/null; then
             rm -f -- $FENCE_OUTSIDE/$FENCE_NONCE
             { print -rn -- open $FENCE_NONCE > $FENCE_RECEIPT } 2>/dev/null

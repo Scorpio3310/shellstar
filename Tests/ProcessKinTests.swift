@@ -11,6 +11,7 @@ extension Tests {
         kinKinds()
         try await kinFollows(root)
         try await kinNet(root)
+        try await kinShell(root)
         try await kinEngines(root)
         try await kinSwitch(root)
         try await kinBuild(root)
@@ -157,6 +158,76 @@ extension Tests {
         let left = await ProcessKin.end(kin.strays(of: id).filter { $0.kind == .own }, patience: .seconds(3))
         check(left.map(\.entry) == [stubborn].compactMap { $0 } && started.allSatisfy { ProcessTree.alive($0.value) == netted.contains($0.key) },
               "The switch ends all of them, and what does not end for a request is left and told of: \(left.count)")
+    }
+
+    // MARK: The person's shell
+
+    /// A chat starts through the person's shell, whose files start programs of their own. Those are not the chat's; what the
+    /// harness or its commands start is, whatever its name. Here a shell stands in for it, and becomes a launcher of that name.
+    private static func kinShell(_ root: URL) async throws {
+        let ours = Shared<Set<pid_t>>([getpid()]), app = getpid()
+        let folder = root.appendingPathComponent("shell"), kin = ProcessKin(responsible: { ours.get().contains($0) ? app : $0 })
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let launcher = folder.appendingPathComponent(ProcessKin.launcher)
+        try Data("#!/bin/bash\neval \"$COMMANDS\"\nsleep 3\n".utf8).write(to: launcher)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcher.path)
+        kin.start()
+        defer { kin.stop() }
+        var all: [String: ProcessEntry] = [:]
+        defer { for entry in all.values { end(entry) } }
+        /// As a daemon does: twice forked, in a session of its own.
+        func forks(_ name: String) -> String {
+            "NAME=\(name) /usr/bin/perl -MPOSIX -e 'exit if fork; setsid(); exit if fork; open STDIN, \"/dev/null\"; open STDOUT, \">/dev/null\"; open STDERR, \">/dev/null\"; exec \"/bin/sh\", \"-c\", $ENV{BODY}'"
+        }
+        func own(_ name: String) -> String { "NAME=\(name) nohup /bin/sh -c \"$BODY\" >/dev/null 2>&1 &" }
+        /// One start: an agent and a daemon of the shell's files, a helper of theirs that starts another program once the
+        /// launcher runs, and what the launcher starts.
+        func start(_ number: Int, _ id: UUID, kept: Bool, unseen: Bool = false) async throws {
+            let files = [own("agent\(number)"), forks("forks\(number)"),
+                         "( /bin/sh -c 'sleep 1.5; NAME=later\(number) nohup /bin/sh -c \"$BODY\" >/dev/null 2>&1 &' >/dev/null 2>&1 & )"]
+            let pipe = try chat("sleep 0.5; " + files.joined(separator: "\n") + "\nexec '\(launcher.path)'", folder, ["COMMANDS": own("command\(number)")])
+            guard let leader = pipe.leader else { return check(false, "The shell runs") }
+            kin.follow(leader, chat: id, folder: folder.path, kept: kept)
+            for name in ["agent", "forks", "later", "command"] { if let pid = await Self.number(name + "\(number)", in: folder) { all[name + "\(number)"] = ProcessTree.entry(pid) } }
+            await over(pipe)
+            ours.update { $0.formUnion(all.values.map(\.pid)) }
+        }
+        func names(_ strays: [ProcessStray]) -> [String] { all.filter { one in strays.contains { $0.entry == one.value } }.map(\.key).sorted() }
+        let row = UUID()
+        try await start(1, row, kept: false)
+        check(all.count == 4 && all.values.allSatisfy { ProcessTree.alive($0) }, "The shell's files and the launcher have started theirs: \(all.keys.sorted())")
+        check(names(kin.strays(of: row)) == ["command1"] && names(kin.loose(of: row)) == ["command1"], "What the person's shell started is not the chat's, nor what that starts later; what a command left is: \(names(kin.strays(of: row)))")
+        try await start(2, row, kept: true)
+        check(names(kin.strays(of: row)) == ["command1", "command2"] && names(kin.loose(of: row)) == ["command1"],
+              "In the fence nothing without a sandbox is the harness's, and what a command left before still counts: \(names(kin.strays(of: row))), \(names(kin.loose(of: row)))")
+        // SSH's agent, as a harness starts it that reads the shell's files for a command.
+        let asks = try chat("sleep 0.5; /usr/bin/ssh-agent -a \"$KIN/s\" > \"$KIN/said\"; sed -n 's/.*Agent pid \\([0-9]*\\).*/\\1/p' \"$KIN/said\" > \"$KIN/ssh\"; sleep 1", URL(fileURLWithPath: "/private/tmp/kin-\(getpid())"))
+        defer { try? fm.removeItem(atPath: "/private/tmp/kin-\(getpid())") }
+        if let leader = asks.leader { kin.follow(leader, chat: row, folder: folder.path) }
+        all["ssh"] = await number("ssh", in: URL(fileURLWithPath: "/private/tmp/kin-\(getpid())")).flatMap(ProcessTree.entry)
+        await over(asks)
+        ours.update { $0.formUnion(all.values.map(\.pid)) }
+        check(all["ssh"] != nil && names(kin.strays(of: row)).contains("ssh") && names(kin.loose(of: row)) == ["command1"], "SSH's agent is what a command left, and undoes no fence: its socket is shut there: \(names(kin.loose(of: row)))")
+        end(all["command1"])
+        check(await wait { names(kin.loose(of: row)).isEmpty }, "With that one gone nothing undoes the fence")
+        let fresh = UUID()
+        try await start(3, fresh, kept: true)
+        check(names(kin.loose(of: fresh)).isEmpty && names(kin.strays(of: fresh)) == ["command3"], "Nor does anything in a chat that was kept from its first start: \(names(kin.loose(of: fresh)))")
+
+        // One that nobody saw start may be a chat's that ever ran without the fence, and no other's.
+        let pipe = try chat("sleep 1; " + forks("unseen") + "\nsleep 4", folder)
+        guard let leader = pipe.leader, let pid = await number("unseen", in: folder), let unseen = ProcessTree.entry(pid) else { return check(false, "One more runs") }
+        all["unseen"] = unseen
+        ours.update { $0.insert(pid) }
+        await over(pipe)
+        for kept in [true, false] {
+            let late = ProcessKin(responsible: { ours.get().contains($0) ? app : $0 }), id = UUID()
+            late.start()
+            defer { late.stop() }
+            late.follow(leader, chat: id, folder: "/elsewhere", kept: kept)
+            check(late.strays(of: id).contains { $0.entry == unseen && $0.kind == .unclear } && late.loose(of: id).contains { $0.entry == unseen } == !kept,
+                  kept ? "In a chat that was always kept a program that nobody saw start undoes nothing" : "In one that ever ran without the fence it does")
+        }
     }
 
     // MARK: The net

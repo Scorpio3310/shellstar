@@ -12,6 +12,7 @@ extension Tests {
         headerPlan()
         await headerPlaces()
         headerPane()
+        headerMenus()
         try await headerWindow(temp)
     }
 

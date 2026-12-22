@@ -288,9 +288,8 @@ enum ChatBelow: Equatable, Sendable {
     case waiting, done, stopped, failed
 
     /// `seen`: the turn whose end the person has had in view, once it was over.
-    static func of(_ last: ChatTurn?, running: Bool, asks: Bool, broke: Bool = false, seen: String?) -> ChatBelow {
+    static func of(_ last: ChatTurn?, running: Bool, asks: Bool, seen: String?) -> ChatBelow {
         if asks { return .waiting }
-        if broke { return .failed }
         guard let last, !running, last.id != seen else { return .plain }
         return switch last.stop {
         case nil: .plain
@@ -298,6 +297,15 @@ enum ChatBelow: Equatable, Sendable {
         case .cancelled, .maxTokens: .stopped
         case .refusal, .error: .failed
         }
+    }
+
+    /// The block that a chat opens at: the person's message that its last turn answers, the last of them if they said more in
+    /// it. Nil where the end is what one looks for: a turn that was stopped or went wrong, or that said nothing.
+    static func start(_ placed: [ChatBlock.Placed], of last: ChatTurn?) -> String? {
+        guard let last, last.stop == .endTurn, placed.last?.turn == last.id else { return nil }
+        let own = placed.reversed().prefix { $0.turn == last.id }
+        guard let words = own.firstIndex(where: { if case .text = $0.block { true } else { false } }) else { return nil }
+        return own[words...].first { if case .user = $0.block { true } else { false } }?.id
     }
 
     var words: String? {

@@ -342,7 +342,7 @@ extension NetworkHub {
         return switches
     }
     /// What a new chat starts with.
-    var newChat: NetSwitches { NetSwitches(blocked: policy.blockNewChats, quiet: policy.quietNewChats) }
+    var newChat: NetSwitches { NetSwitches(blocked: policy.blockNewChats || newChatsUntold, quiet: policy.quietNewChats) }
     /// What Block Internet cannot do for each harness.
     static var blockGaps: [String: String] { NetworkBlock.gaps }
     /// What there is to know of a harness whose tools run in a program apart from the chat (see `NetworkGateway`). Nil for

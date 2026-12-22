@@ -15,6 +15,19 @@ extension PickerState {
         return NetSwitches(blocked: project.blocked ?? network.newChat.blocked, quiet: project.quiet ?? network.newChat.quiet)
     }
 
+    /// Whether a new chat in a folder is blocked for want of an answer alone: the Keychain can't say how the person has new chats
+    /// begin, and the project says nothing of it.
+    func newChatsUntold(in folder: String) -> Bool { network.newChatsUntold && networks.of(folder).network.blocked == nil }
+    /// A new chat gets its project's list, and where it is blocked for want of an answer its page says so. That is not the
+    /// person's word on the chat, and isn't written down as one. `heir`: it goes on for a chat that they had blocked (`blocked(_:)`),
+    /// which is their word on this one as well.
+    func beginsNew(_ chat: OpenChat, in folder: String, heir: Bool = false) {
+        network.give(chat.id, networks.of(folder).network.list)
+        if !heir, newChatsUntold(in: folder) { network.untold[chat.id] = .init(new: true) }
+    }
+    /// Whether a chat is blocked by the person's word, and not for want of an answer.
+    func blocked(_ chat: OpenChat) -> Bool { network.untold[chat.id] == nil && network.next(chat.id).blocked }
+
     /// Why single sites can't be blocked for a chat, in a sentence for its page. Nil when they can.
     func sitesRefused(_ chat: OpenChat, on hub: NetworkHub? = nil) -> String? {
         if let why = Self.sitesRefused(chat.tool) { return why }

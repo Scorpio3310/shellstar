@@ -338,7 +338,7 @@ private final class LiveLaunch: Sendable {
         return await answer(chat, option, after: before, of: prompt)
     }
     /// How many turns have ended that have this prompt, or any. A harness may say something before the first, in a turn of its own.
-    private static func ended(_ chat: ChatSessionController, _ prompt: String?) -> Int {
+    static func ended(_ chat: ChatSessionController, _ prompt: String?) -> Int {
         chat.turns.count { turn in
             turn.stop != nil && (prompt.map { prompt in turn.items.contains { if case .user(let said) = $0.content { said.text.contains(prompt) } else { false } } } ?? true)
         }
@@ -854,9 +854,9 @@ extension Tests {
                     let table = ProcessTree.table()
                     var grew = !below.isEmpty
                     while grew { grew = table.reduce(false) { below.contains($1.parent) && below.insert($1.pid).inserted || $0 } }
-                    let pids = below
+                    let pids = below, asked = "Please greet \(word)"
                     killing = Task { @MainActor in
-                        while !Task.isCancelled, chat.turns.last?.stop == nil { try? await Task.sleep(for: .milliseconds(1)) }
+                        while !Task.isCancelled, LiveRun.ended(chat, asked) == 0 { try? await Task.sleep(for: .milliseconds(1)) }
                         for pid in pids { kill(pid, SIGKILL) }
                     }
                 }

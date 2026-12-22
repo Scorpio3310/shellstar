@@ -297,7 +297,7 @@ extension PickerState {
         catch { return back("Nothing was copied. " + chatWords(error)) }
         let next = openInChat(in: project, model: model.id, tool: runs.id, engine: engine, switches: switches)
         next.limit = model.limit
-        network.give(next.id, networks.of(project).network.list)
+        beginsNew(next, in: project, heir: blocked(chat))
         next.conversation?.draft = LooseChats.summary(turns: conversation.turns, plan: conversation.plan, title: SidebarWords.own(chat) ?? "",
                                                       harness: chat.harness.name, copied: copied.copied,
                                                       left: goOnFiles(conversation, in: from).map(\.name).filter { !copied.copied.contains($0) })

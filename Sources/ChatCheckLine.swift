@@ -43,7 +43,7 @@ struct ChatCheckLine: View {
     }
 
     /// A run that passed or failed has something to show. The others say it all in the line.
-    private var opens: Bool { run.state == .passed || run.failed }
+    private var opens: Bool { run.state == .passed || run.failed || run.blocked != nil }
 
     private var line: some View {
         HStack(alignment: open ? .firstTextBaseline : .center, spacing: 8) {
@@ -74,7 +74,9 @@ struct ChatCheckLine: View {
             }
             Button("Stop", action: actions.stop).controlSize(.small).fixedSize().help("Ends the check and everything it started")
         } else {
-            Text(run.words).foregroundStyle(tint).monospacedDigit().fixedSize().help(run.detail ?? "")
+            // A host can be so long that the command would have no room left. The banner has it, and the help here.
+            Text(run.blocked == nil ? run.words : "Blocked").foregroundStyle(tint).monospacedDigit().fixedSize()
+                .help([run.blocked == nil ? nil : run.words, run.detail].compactMap(\.self).joined(separator: ". "))
             if opens {
                 Text(ChatTimes.length(run.took)).foregroundStyle(ChatInk.secondary).monospacedDigit().fixedSize()
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)

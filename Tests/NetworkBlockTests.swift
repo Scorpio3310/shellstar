@@ -131,7 +131,7 @@ extension Tests {
         HarnessPort.others.withLock { $0 = [other.port] }
         defer { HarnessPort.others.withLock { $0 = [] } }
         let shut = LocalServices.shut(tool: "opencode", home: home.path, own: mine), beside = LocalServices.shut(tool: "claude", home: home.path)
-        check(mine != theirs && HarnessPort.pool.contains(mine) && shut[mine] == nil && shut[theirs] == .harness && shut[other.port] == .harness && shut[4096] == nil && beside[mine] == .harness && beside[4096] == .harness && shut[22] == .ssh,
+        check(mine != theirs && HarnessPort.pool.contains(mine) && shut[mine] == nil && shut[theirs] == .harness && shut[other.port] == .harness && shut[4096] == .harness && beside[mine] == .harness && beside[4096] == .harness && shut[22] == .ssh,
               "Every held chat has the ports of the app's harnesses shut, but for its own")
         let now = try await seen("claude")
         check(now.ports.isEmpty, "The server of another chat's harness is not reached: \(now.ports)")

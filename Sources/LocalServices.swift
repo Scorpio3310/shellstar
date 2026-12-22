@@ -140,8 +140,7 @@ enum LocalServices {
         var ports: [Int: Kind] = [:]
         for port in HarnessPort.pool { ports[port] = .harness }
         for port in HarnessPort.others.withLock({ $0 }) { ports[port] = .harness }
-        // Its own server is still there.
-        if tool != "opencode" { ports[4096] = .harness }
+        ports[4096] = .harness
         if tool != "openclaw" { ports[NetworkGateway.port(environment: environment, user: home)] = .openclaw }
         (ports[22], ports[2375], ports[2376]) = (.ssh, .docker, .docker)
         if let own { ports[own] = nil }

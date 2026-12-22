@@ -1091,6 +1091,25 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     assert fenced("codex", SHELLSTAR_BLOCK_PROFILE=fence)["args"] == plain + ["--no-daemon"] + own
     assert fenced("codex")["args"] == plain + own
     (root/"bin/codex").unlink()
+    # OpenCode's terminals share a service from version 2 on, with the first chat's engine and hooks: every chat leaves it
+    # alone, kept or not, in Terminal too. Version 1 has none, and no word for it.
+    plain, program = ["launch", "opencode", "--model", "Qwen4"], root/"bin/opencode"
+    kept = program.read_text() if program.exists() else None
+    first, second = "  -s, --session   session id to continue", "  --standalone   Run with a private server\\n  --session, -s string   Session ID"
+    for said, words in ((first, []), (second, ["--", "--standalone"])):
+        executable(program, f"printf -- '{said}\\n'")
+        found = fenced("opencode")["args"]
+        assert found == plain + words, (said, found)
+        assert fenced("opencode", SHELLSTAR_BLOCK_PROFILE=fence)["args"] == plain + words, said
+        assert fenced("opencode", inside=False)["args"] == plain + words, said
+    executable(program, "exit 3")
+    assert fenced("opencode")["args"] == plain
+    chat("new", str(one), "Qwen4", tool="opencode", SHELLSTAR_BLOCK_PROFILE=fence, SHELLSTAR_OMLX_CLI=str(root/"probe"))
+    wait_for("Nothing was started")
+    stop(78)
+    assert not (root/"probed").exists(), "a blocked OpenCode started though it said no version"
+    program.unlink() if kept is None else program.write_text(kept)
+    print("PASS  Every OpenCode 2 terminal gets a server of its own, and a blocked one whose version isn't known does not start")
     theirs, sets = {"XDG_STATE_HOME": "/theirs"}, "TMPDIR=/private/tmp/\nXDG_STATE_HOME=/ours/Block"
     found = fenced("claude", SHELLSTAR_BLOCK_PROFILE=fence, SHELLSTAR_BLOCK_SETS=sets, **theirs)["environment"]
     assert found["XDG_STATE_HOME"] == "/ours/Block" and found["TMPDIR"] == "/private/tmp/" and "SHELLSTAR_BLOCK_SETS" not in found, found.get("XDG_STATE_HOME")

@@ -531,10 +531,10 @@ extension Tests {
               "OpenCode 1's words for a stopped command are known")
         // The same in what the harnesses keep, as Tests/live/run.sh recorded it: Codex and Pi say that it failed.
         let rollout = ((try? String(contentsOfFile: "Tests/Fixtures/codex-rollout/stopped.jsonl", encoding: .utf8)) ?? "").split(separator: "\n")
-        let pi = [#"{"type":"message","id":"a","message":{"role":"user","content":[{"type":"text","text":"Run it"}]}}"#,
-                  #"{"type":"message","id":"b","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_fake0022","name":"bash","arguments":{"command":"sleep 8"}}],"stopReason":"toolUse"}}"#,
-                  #"{"type":"message","id":"c","message":{"role":"toolResult","toolCallId":"call_fake0022","toolName":"bash","content":[{"type":"text","text":"Command aborted"}],"details":{},"isError":true}}"#,
-                  #"{"type":"message","id":"d","message":{"role":"assistant","content":[],"stopReason":"aborted","errorMessage":"This operation was aborted"}}"#].map { Substring($0) }
+        let pi = [#"{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"Run it"}]}}"#,
+                  #"{"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_fake0022","name":"bash","arguments":{"command":"sleep 8"}}],"stopReason":"toolUse"}}"#,
+                  #"{"type":"message","id":"c","parentId":"b","message":{"role":"toolResult","toolCallId":"call_fake0022","toolName":"bash","content":[{"type":"text","text":"Command aborted"}],"details":{},"isError":true}}"#,
+                  #"{"type":"message","id":"d","parentId":"c","message":{"role":"assistant","content":[],"stopReason":"aborted","errorMessage":"This operation was aborted"}}"#].map { Substring($0) }
         // Codex writes the failed command and what went back to the model in either order.
         let turned = rollout.count == 6 ? Array(rollout[..<3]) + [rollout[4], rollout[3], rollout[5]] : []
         for (name, events) in [("codex", CodexHistory.events(rollout)), ("codex, the other way round", CodexHistory.events(turned)), ("pi", PiHistory.events(pi, folder: "/p").events)] {

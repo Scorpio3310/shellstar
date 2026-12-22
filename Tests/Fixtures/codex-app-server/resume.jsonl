@@ -4,7 +4,7 @@
 # A new connection that resumes the thread of session.jsonl by its id and goes on with it; then a thread whose
 # provider is no longer set up, and one that is asked to change its provider. The two errors' words are
 # from the server's sources (ModelProviderError's Display, ConfigManager::load_for_resume).
-> {"id":1,"method":"initialize","params":{"clientInfo":{"name":"shellstar","title":"Shellstar","version":"1.0"},"capabilities":{"experimentalApi":false}}}
+> {"id":1,"method":"initialize","params":{"clientInfo":{"name":"shellstar","title":"Shellstar","version":"1.0"},"capabilities":{"experimentalApi":true}}}
 < {"id":1,"result":{"userAgent":"shellstar/0.179.0 (Mac OS 26.4.0; arm64) unknown (shellstar; 1.0)","codexHome":"/Users/person/.codex","platformFamily":"unix","platformOs":"macos"}}
 > {"method":"initialized"}
 > {"id":2,"method":"thread/resume","params":{"threadId":"019b3c2e-8f41-7a52-9d0e-3c5a1f2b7e10"}}

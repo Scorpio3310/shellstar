@@ -172,7 +172,7 @@ enum StuckWords {
     /// What Interrupt does. In its own terminal Codex leaves a command that has started running, and says how to end it.
     static func interrupt(_ harness: String, _ name: String, terminal: Bool) -> String {
         (terminal ? "Presses Escape in the chat, which stops \(name)'s turn." : "Stops \(name)'s turn.") + " \(name) goes on running."
-            + (terminal && harness == "codex" ? " A command that has started goes on as a background terminal: /stop ends it, and your servers with it." : "")
+            + (terminal && harness == "codex" ? " A command that has started goes on as a background terminal: /stop ends it, and with it the servers that Codex runs there." : "")
     }
 
     /// What happened, over the bar: "Claude Code ran the same failing command 5 times".

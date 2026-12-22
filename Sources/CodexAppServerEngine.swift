@@ -406,6 +406,7 @@ actor CodexAppServerEngine: ChatEngine {
         }
         guard write(line) else { throw ChatEngineError.notRunning }
         approvals[approval] = nil
+        if option != .deny, running[asked.tool] != nil { awaited.insert(asked.tool) }
         emit(.approvalResolved(id: approval, .chosen(option)))
         if option != .deny, !asked.tool.isEmpty { emit(.toolUpdated(id: asked.tool, ChatToolUpdate(status: .running))) }
         settleLingering()
@@ -1305,6 +1306,8 @@ actor CodexAppServerEngine: ChatEngine {
             let network = asked.networkApprovalContext.map { "It would reach \($0.host) over \($0.protocol)." }
             // The request has the command that runs, and not what would be typed into it.
             let input = asked.kind == "writeStdin" ? "The command runs already. Codex does not say here what the input is." : nil
+            // One that has not started yet ends with a stopped turn.
+            awaited.remove(asked.itemId)
             var approval = ChatApproval(tool: asked.itemId, kind: .execute, summary: summary, detail: Self.lines(asked.reason, network, input), options: options)
             approval.rules = amendment.map { [Self.rule($0)] } ?? []
             wait(id, .command(amendment: amendment), thread: asked.threadId, turn: asked.turnId, approval: asked.approvalId, approval,

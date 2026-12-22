@@ -1760,6 +1760,7 @@ struct BenchAdviceCard: View {
         case .stale: "arrow.triangle.2.circlepath"
         case .conditions: "thermometer.medium"
         case .mixed: "arrow.triangle.branch"
+        case .leftOut: "minus.circle"
         }
     }
 }

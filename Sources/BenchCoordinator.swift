@@ -22,6 +22,14 @@ struct BenchPlan: Equatable, Sendable {
     var tier: BenchTask.Tier?
     /// Tasks that run `closeCallRepeats` more times than `repeats`: the close calls of a result, run again.
     var closeCalls: [String] = []
+    /// Whether each model's Patience goes by its own speed on this Mac (`fit`). Else `patience`, which the person chose,
+    /// is every model's.
+    var bySpeed = false
+    /// How many times slower than the reference speed each model is, by its id, as far as that is known. A model that is
+    /// not in it is measured once it is loaded.
+    var slowness: [String: Double] = [:]
+    /// Runs also what a failed warm-up or a model that calls no tool would leave out: Run It Anyway.
+    var anyway = false
 
     /// Up to five: what published comparisons use, as Terminal-Bench asks.
     static let repeatChoices = [1, 3, 5]
@@ -54,7 +62,7 @@ struct BenchPlan: Equatable, Sendable {
                     let turn = harnesses.isEmpty ? 0 : (index + number - 1) % harnesses.count
                     for harness in harnesses[turn...] + harnesses[..<turn] {
                         cells.append(BenchRunner.Cell(run: Self.folder(run, model: place), task: task, harness: harness, model: chosen.id,
-                                                      window: chosen.window, repeat: number, order: cells.count + 1, patience: patience))
+                                                      window: chosen.window, repeat: number, order: cells.count + 1, patience: patience(of: chosen.id)))
                     }
                 }
             }
@@ -90,7 +98,8 @@ struct BenchPlan: Equatable, Sendable {
     func estimate(history: [BenchResult] = [], skipping skipped: Set<String> = [], speeds: [String: Speed] = [:],
                   after made: BenchResult? = nil) -> Double {
         let done = made.map { made in Set(made.counted.map(made.cell(of:))) } ?? []
-        let all = cells(run: "estimate", skipping: skipped).filter { !done.contains(BenchCoordinator.key($0)) }
+        func out(_ harness: String, _ model: String) -> Bool { !anyway && made?.leftOut(harness, on: model) == true }
+        let all = cells(run: "estimate", skipping: skipped).filter { !done.contains(BenchCoordinator.key($0)) && !out($0.harness.id, $0.model) }
         var total = 0.0
         for (place, chosen) in lineup.enumerated() {
             if made != nil, !all.contains(where: { $0.model == chosen.id }) { continue }
@@ -107,10 +116,10 @@ struct BenchPlan: Equatable, Sendable {
             for cell in all where cell.model == chosen.id {
                 let task = cell.task
                 // No run takes longer than its time limit: a slow model's minutes, scaled up to six times, often would.
-                let limit = Double(task.timeout) * patience
+                let limit = Double(task.timeout) * cell.patience
                 total += min(past(task.id, cell.harness.id) ?? task.minutes.map { $0 * 60 * slow } ?? limit / 3, limit) + 15
             }
-            for harness in harnesses where made?.coldStart(of: harness.id, model: chosen.id)?.ok != true {
+            for harness in harnesses where made?.coldStart(of: harness.id, model: chosen.id)?.ok != true && !out(harness.id, chosen.id) {
                 total += BenchStats.median(earlier.compactMap { $0.coldStart(of: harness.id, model: chosen.id) }.filter(\.ok).compactMap(\.seconds)) ?? 120
             }
             // oMLX's own estimate of a load is about 2.5 s a gigabyte.
@@ -133,6 +142,17 @@ struct BenchPlan: Equatable, Sendable {
         if result.matrix { plan.models = result.setup.models ?? [] }
         plan.tier = result.suite.tier
         plan.closeCalls = result.settings.closeCalls ?? []
+        // The limits its runs had, not those a speed measured since would give.
+        plan.bySpeed = result.bySpeed
+        if plan.bySpeed { for id in result.models { plan.slowness[id] = result.facts(of: id).slowness } }
+        return plan
+    }
+
+    /// A plan that also runs what a result left out, because a warm-up failed or its model called no tool. Nil where it
+    /// left out nothing.
+    static func anyway(_ result: BenchResult, suites: [BenchSuite]) -> BenchPlan? {
+        guard result.leftOut, var plan = resuming(result, suites: suites) else { return nil }
+        plan.anyway = true
         return plan
     }
 
@@ -394,8 +414,8 @@ final class BenchCoordinator {
         return found
     }
 
-    private func perform(_ plan: BenchPlan, earlier: BenchResult?, mixing: Bool, runner given: BenchRunner) async {
-        var runner = given
+    private func perform(_ asked: BenchPlan, earlier: BenchResult?, mixing: Bool, runner given: BenchRunner) async {
+        var plan = asked, runner = given
         let engine = runner.engine
         var now: [String: String] = [:]
         for harness in plan.harnesses { now[harness.id] = await versions(harness.id) }
@@ -421,6 +441,7 @@ final class BenchCoordinator {
             value.problem = nil
         } else {
             let id = BenchResult.identifier()
+            if plan.bySpeed { plan.patience = plan.lineup.map { plan.patience(of: $0.id) }.max() ?? 1 }
             var records: [BenchHarnessRecord] = []
             for harness in plan.harnesses {
                 let words = harness.arguments(prompt: "<prompt>", model: engine.reference(harness.id, plan.model), turns: plan.suite.tasks.first?.maxTurns ?? 80)
@@ -435,8 +456,14 @@ final class BenchCoordinator {
                 suite: .init(id: plan.suite.id, version: plan.suite.version, title: plan.suite.title, tasks: plan.suite.tasks.map(\.id),
                              tier: plan.tier, preview: plan.suite.preview ? true : nil),
                 settings: .init(repeats: plan.repeats, patience: plan.patience, maxTurns: plan.suite.tasks.map(\.maxTurns).max() ?? 80,
-                                keeping: plan.keeping),
+                                keeping: plan.keeping, patienceBy: plan.bySpeed ? "speed" : nil),
                 harnesses: records)
+            // What is known of each model's speed before it is loaded.
+            if plan.bySpeed {
+                for id in value.models where plan.slowness[id] != nil {
+                    value.note(id) { $0.slowness = plan.slowness[id]; $0.patience = plan.patience(of: id) }
+                }
+            }
         }
         // Repeat the Close Calls goes on with a finished result: its close calls run twice more. Repeat Every Task runs
         // each task once more.
@@ -490,9 +517,19 @@ final class BenchCoordinator {
         var given: Set<String> = []
         /// How many cells in a row were given up.
         var lost = 0
+        /// The harnesses left out in this go, each with its model. A result that is gone on with tries them again first.
+        var out: Set<String> = []
         func left(_ cell: BenchRunner.Cell) -> Bool {
-            // A cell already scored is not run again.
-            !given.contains(Self.key(cell)) && !value.runs.contains { $0.outcome.counts && value.cell(of: $0) == Self.key(cell) }
+            // A cell already scored is not run again, nor one of a harness that was left out on its model.
+            !given.contains(Self.key(cell)) && !out.contains(cell.model + "|" + cell.harness.id)
+                && !value.runs.contains { $0.outcome.counts && value.cell(of: $0) == Self.key(cell) }
+        }
+        /// Writes down that a harness's tasks on a model are not run, and why. Its earlier runs there stay.
+        func leave(_ harness: BenchHarness, _ model: String, _ cold: BenchColdStart) {
+            var cold = cold
+            cold.leftOut = true
+            value.warm(harness.id, model, cold)
+            out.insert(model + "|" + harness.id)
         }
         for (place, chosen) in plan.lineup.enumerated() {
             let mine = cells.filter { $0.model == chosen.id }
@@ -506,20 +543,66 @@ final class BenchCoordinator {
                 return finish(value, state: value.runs.isEmpty ? .failed : .paused, problem: "Can't load \(chosen.id): \(why)")
             }
             loaded = chosen.id
+            let began = Date()
+            // What the model does when a harness asks for no effort: one model at two efforts does as differently as two.
+            if value.facts(of: chosen.id).effort == nil, let thinks = await engine.catalog("pi").model(chosen.id)?.traits.unasked {
+                value.note(chosen.id) { $0.effort = thinks ? "on" : "off" }
+            }
 
-            for harness in plan.harnesses {
-                guard let index = value.harnesses.firstIndex(where: { $0.id == harness.id }),
-                      value.coldStart(of: harness.id, model: chosen.id)?.ok != true || renewed.contains(harness.id) else { continue }
+            // One tool call, asked of each model before its runs: a harness works by them, and a model that makes none would
+            // fail every task of the night the same way. Only a plain no counts, given twice: a slow answer, one cut off as it
+            // thought, or an engine that refused the question say nothing of the model.
+            var answer: ToolProbe.Answer?
+            if value.facts(of: chosen.id).toolCheck != "called", let question = engine.question {
+                await idle(engine)
+                if stopping.on { return finish(value, state: .stopped) }
+                answer = await question(chosen.id)
+                if let word = answer.flatMap({ Self.word(of: $0.result) }), word != "called", !stopping.on { answer = await question(chosen.id) }
+                let word = answer.flatMap { Self.word(of: $0.result) }
+                value.note(chosen.id) { $0.toolCheck = word }
+                if let word, word != "called", !plan.anyway {
+                    let why = BenchPlan.noTools(chosen.id, text: word == "text", engine: engine.name)
+                    for harness in plan.harnesses { leave(harness, chosen.id, BenchColdStart(harness: harness.id, error: why)) }
+                    guard store(value) else { awake.hold(false); return }
+                }
+            }
+            // A model whose speed isn't known yet has time to spare for its warm-up: it may be slow, and able all the same.
+            let known = !plan.bySpeed || plan.slowness[chosen.id] != nil
+            let ready = known ? plan.patience(of: chosen.id)
+                : max(2, BenchPlan.patience(slowness: BenchPlan.slowness(answer?.speed.map { Speed(generation: $0) })))
+
+            for harness in plan.harnesses where !out.contains(chosen.id + "|" + harness.id) {
+                guard value.coldStart(of: harness.id, model: chosen.id)?.ok != true || renewed.contains(harness.id) else { continue }
                 if stopping.on { return finish(value, state: .stopped) }
                 phase = .warming(harness.name)
                 await idle(engine)
                 let folder = BenchPlan.folder(value.id, model: place)
-                var cold = await runner.warmUp(harness, model: chosen.id, window: chosen.window, run: folder, patience: plan.patience,
-                                               stop: { [stopping] in stopping.on })
-                if cold.setup && !stopping.on { cold = await runner.warmUp(harness, model: chosen.id, window: chosen.window, run: folder,
-                                                                         patience: plan.patience, stop: { [stopping] in stopping.on }) }
-                if chosen.id == value.setup.model { value.harnesses[index].coldStart = cold }
-                if several { value.harnesses[index].coldStarts = (value.harnesses[index].coldStarts ?? [:]).merging([chosen.id: cold]) { $1 } }
+                func warm() async -> BenchColdStart {
+                    await runner.warmUp(harness, model: chosen.id, window: chosen.window, run: folder, patience: ready,
+                                        stop: { [stopping] in stopping.on })
+                }
+                var cold = await warm()
+                // One that ran out of its time would do so again; any other failure is tried once more.
+                if cold.setup || cold.leftOut == true && cold.error != BenchColdStart.late, !stopping.on { cold = await warm() }
+                if stopping.on { return finish(value, state: .stopped) }
+                if cold.leftOut == true, !plan.anyway {
+                    leave(harness, chosen.id, cold)
+                } else {
+                    cold.leftOut = nil
+                    value.warm(harness.id, chosen.id, cold)
+                }
+                guard store(value) else { awake.hold(false); return }
+            }
+
+            // Its speed, now that it has answered: its tasks' limits go by it. A model that has runs already keeps theirs.
+            if !known, !value.counted.contains(where: { value.model(of: $0) == chosen.id }) {
+                let slow = BenchPlan.slowness(BenchPlan.speed(question: answer, warm: engine.usage(began)))
+                plan.slowness[chosen.id] = slow
+                value.note(chosen.id) { $0.slowness = slow; $0.patience = plan.patience(of: chosen.id) }
+                let longest = value.settings.patience
+                plan.patience = longest
+                value.provenance?.patience = longest
+                self.plan = plan
                 guard store(value) else { awake.hold(false); return }
             }
 
@@ -533,10 +616,11 @@ final class BenchCoordinator {
                     await idle(engine)
                     if stopping.on { return finish(value, state: .stopped) }
                     phase = .running
-                    current = cell
-                    live = BenchLive()
                     var numbered = cell
                     numbered.order = value.runs.count + 1
+                    numbered.patience = plan.patience(of: chosen.id)
+                    current = numbered
+                    live = BenchLive()
                     var run = await runner.run(numbered, stop: { [stopping] in stopping.on }, live: { [weak self] update in
                         Task { @MainActor in self?.live = update }
                     })
@@ -581,7 +665,21 @@ final class BenchCoordinator {
             }
         }
         await BenchSandbox.prune(root: runner.root, keep: [value.id])
+        // Nothing ran at all: that is no result, and the reason is what there is to say.
+        if value.counted.isEmpty, let why = BenchAdvisor.leftOut(value).first {
+            return finish(value, state: .paused, problem: "No task was run. " + why.text)
+        }
         finish(value, state: .finished)
+    }
+    /// What a result keeps of the answer to the tool question: "called", or "none" and "text" where it made no call that
+    /// the engine could read. Nil where the answer says neither.
+    private nonisolated static func word(of result: ToolProbe.Result) -> String? {
+        switch result {
+        case .called: "called"
+        case .noCall: "none"
+        case .text: "text"
+        case .malformed, .truncated, .refused, .timeout, .unreachable: nil
+        }
     }
 
     /// Waits until the engine answers nothing else and no chat of the app works on it, for a while. Another client's requests would slow the run and

@@ -643,6 +643,26 @@ Both are only for chats in the window. While new chats open in Terminal and **Bl
 
 **What was refused** comes from macOS's log: each deny rule carries the run's name, and one `log stream` for the app reads the kernel's lines (`FenceLog`), only while a kept chat runs in the Chat view.
 
+### Run Later
+
+A list of tasks that run while nobody is there, each as a chat in the Chat view, in a worktree of its own. The values and the rules are in `Sources/RunLater.swift`, which does nothing by itself, so that the checks drive whole nights through it; `RunLaterRunner.swift` does what they say; `PickerState+RunLater.swift` joins them to the window.
+
+**Two plain machines.** `LaterWatch` is shown a task's chat every two seconds and says when the task is over. `LaterNight` says which task is next and why the whole list stops. Time at work is counted by the clock that stands still while the Mac sleeps (`LaterMoment.awake`); a jump of the one that does not is a night's sleep, and the row says from when to when.
+
+**No fence, no start.** A task is ready only in a project set to **Keep to this folder, and don't ask**, asked again when its turn comes. Its harness is started, and its message goes only once `Fence.kept` names the process that is the harness, and where the list blocks the internet, macOS says of that same process that it is kept off the network (`NetworkBlock.fenced`). Both are asked again at every look, and a task that loses one is ended.
+
+**Nothing is answered.** `LaterChat`, all the list knows of a chat, has no way to answer a card. What Don't Ask in This Folder allows it allows as in any chat.
+
+**Every step has an end.** Making the worktree, starting the harness, asking the engine and ending the program each have a limit (`RunLater.bounded`). A harness that starts after its limit is ended and gets nothing. A program that nothing ends stops the list, as it would work on beside the next task.
+
+**The worktree** is made by `LaterGround` from the project's last commit with `git worktree add`, on a branch `later/<words>`. It takes along what git leaves out and a check needs (`ProjectNeeds`). What changed is all that differs from that commit, committed or not, and the files that are new.
+
+**Trust** (`LaterTrust`). The person's yes for the project counts in the worktree while every file there that can run something, as `ChatFolderTrust.found` names them, with the hooks' own files, is byte for byte the project's. A link has to say the same and lead to the same, and not out of the worktree. The chat asks this at every start through a gate of its own. In the evening the list names a file that is changed and not committed, as the worktree would have the old one.
+
+**The file.** `run-later.json` is written before each step that could go wrong; a list that can't be written is not run. As the app starts, `LaterList.recovered` turns what ran into an interruption, and a start that was to come into a line that says so. `PickerState.freeze` closes the list before the chats are ended.
+
+**On the engine** a task's chat waits as any other, and always behind the person's (`ChatWaiter.later`). It calls nobody while it works (`OpenChat.unattended`).
+
 ### The views and the history
 
 The toolbar's button, the Network tab with its header (`NetworkHeader`) and Network History read the chat's connections from the network hub (`NetworkHub`). The pane beside the terminal opens when the browser is shown or the chat is in `NetworkHub.tabs`; the tab is in front while the chat is in `tabs`, with the browser kept behind it. The globe takes the chat out of `tabs` to bring the browser forward, so `PickerState.browserShown` means the browser is in front, and the Network button, or **View › Show Network**, closes the whole pane when its tab shows. Online leaves out the local model and other addresses on the Mac, which the footer and the history count apart. "Local" is the address and nothing else: loopback, one of the Mac's own addresses or its own name. A model on another computer is **Model · remote** with its host in the list, the header, the footer and the history, and counts as online. So does a cloud model of Ollama's: the harness connects to Ollama on this Mac, and the hub gives that connection the host its model runs at (`NetworkHub.modelPlace`), with "Through Ollama on this Mac" in its details.

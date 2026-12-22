@@ -103,6 +103,16 @@ enum Recipe {
     static var ompChatConfig: [String: Any] {
         ompConfig.merging(["tools": ["approval": NSNull()], "bash": ["patterns": [Any]()]]) { $1 }
     }
+    /// The same for a chat with the app's browser, whose server comes with its session.
+    /// - The browser's helper is known by the chat it runs below: Oh My Pi's shared program would start it outside every chat.
+    /// - Its tools are there from the first message on: Oh My Pi goes on without them after a quarter of a second otherwise.
+    /// - They are tools. Oh My Pi otherwise lists a server's as commands for its shell, and puts such a command in the
+    ///   background while its step waits for the person's answer.
+    static let ompBrowserConfigFile = "omp-chat-browser-config.yml"
+    static var ompBrowserConfig: [String: Any] {
+        ompChatConfig.merging(["tools": ["approval": NSNull(), "commands": false] as [String: Any],
+                               "mcp": ["shared": false, "startupTimeoutMs": 5000] as [String: Any]]) { $1 }
+    }
     /// Whether Oh My Pi starts for the Chat view: its ACP server, `--mode acp`.
     static func ompChat(_ words: [String]) -> Bool {
         words.contains("--mode=acp") || zip(words, words.dropFirst()).contains { $0 == "--mode" && $1 == "acp" }
@@ -366,9 +376,11 @@ enum Recipe {
                     environment: [String: String], profile: ModelProfile? = nil) throws -> EngineRun.Plan {
         let model = launch.model
         let chat = ompChat(launch.words)
-        let file = folder.appendingPathComponent(ompFile), config = folder.appendingPathComponent(chat ? ompChatConfigFile : ompConfigFile)
+        let browser = chat && !(environment[BrowserWire.helperVariable] ?? "").isEmpty
+        let file = folder.appendingPathComponent(ompFile)
+        let config = folder.appendingPathComponent(browser ? ompBrowserConfigFile : chat ? ompChatConfigFile : ompConfigFile)
         try write(Data(ompExtension.utf8), to: file)
-        try write(Data(try text(chat ? ompChatConfig : ompConfig).utf8), to: config)
+        try write(Data(try text(browser ? ompBrowserConfig : chat ? ompChatConfig : ompConfig).utf8), to: config)
         let entry = piModel(profile ?? ModelProfile(id: model, context: context), context: context)
         let asking = asks(target, environment: environment)
         let described: [String: Any] = ["baseUrl": target.openAI, "api": "openai-completions",

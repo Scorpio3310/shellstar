@@ -2,7 +2,7 @@ import Foundation
 import Synchronization
 
 /// How a chat's harness is told of the browser: the MCP server or instructions it is started with, in
-/// each harness's own words, without changing any of its configuration files. Goose and Hermes Agent get the
+/// each harness's own words, without changing any of its configuration files. Goose, Oh My Pi and Hermes Agent get the
 /// server with their session in the Chat view (`Session`). Hermes Agent's terminal is the exception,
 /// with a skill the person adds to its folder from Settings (see `HermesBrowser`).
 ///
@@ -50,11 +50,11 @@ enum BrowserWiring {
     }
     /// The ACP agents that get the server with their session: they have no word for it as they start (`goose acp`), or
     /// read servers from their own files alone. The words for their terminals are left out then.
-    static let sessions: Set<String> = ["goose", HermesBrowser.tool]
+    static let sessions: Set<String> = ["goose", "omp", HermesBrowser.tool]
     /// The harnesses whose questions about the browser the app answers in the Chat view with Use Browser Tools Without
     /// Asking on, as nothing told at their start does: those, and Pi, whose steps are commands that the app's own
     /// extension asks about. Hermes Agent asks about no step.
-    static let answered: Set<String> = ["goose", "pi"]
+    static let answered: Set<String> = ["goose", "omp", "pi"]
     /// The browser for a session of the chat that `launch` starts. Hermes's gateway starts the helper, outside every
     /// chat, so the server carries the chat's pass.
     static func session(_ tool: String, launch: ChatLaunch, setup: Setup?) -> Session {
@@ -129,8 +129,8 @@ enum BrowserWiring {
             // Beside the ones of the person's own configuration, which stays as it is. Goose keeps it with the conversation,
             // though, so the recipe leaves it out where it is there already (see `Recipe.gooseWords`).
             words = ["--with-extension", server + ":" + ([setup.helper] + arguments(setup)).map(HermesBrowser.quoted).joined(separator: " ")]
-        case "pi":
-            // Pi does not ask before a command.
+        case "pi", "omp":
+            // In their terminals neither asks before a command, unless the person's own settings for Oh My Pi say so.
             if let folder = skillFolder(setup) { words = ["--skill", folder] }
         case HermesBrowser.tool:
             // Its skill is in its own folder, where the person put it, so no word names it here.

@@ -1,0 +1,538 @@
+account/rateLimits/updated
+account/rateLimits/updated  emittedAtMs: number
+account/rateLimits/updated  method: string
+account/rateLimits/updated  params.rateLimits.credits: null
+account/rateLimits/updated  params.rateLimits.individualLimit: null
+account/rateLimits/updated  params.rateLimits.limitId: string
+account/rateLimits/updated  params.rateLimits.limitName: null
+account/rateLimits/updated  params.rateLimits.normalModelSlug: null
+account/rateLimits/updated  params.rateLimits.planType: null
+account/rateLimits/updated  params.rateLimits.primary: null
+account/rateLimits/updated  params.rateLimits.rateLimitReachedType: null
+account/rateLimits/updated  params.rateLimits.secondary: null
+account/rateLimits/updated  params.rateLimits.spendControlReached: null
+account/rateLimits/updated  params.rateLimits: object
+account/rateLimits/updated  params: object
+answer to hooks/list
+answer to hooks/list  id: number
+answer to hooks/list  result.data: list
+answer to hooks/list  result.data[].cwd: string
+answer to hooks/list  result.data[].errors: list
+answer to hooks/list  result.data[].hooks: list
+answer to hooks/list  result.data[].warnings: list
+answer to hooks/list  result: object
+answer to initialize
+answer to initialize  id: number
+answer to initialize  result.codexHome: string
+answer to initialize  result.platformFamily: string
+answer to initialize  result.platformOs: string
+answer to initialize  result.userAgent: string
+answer to initialize  result: object
+answer to thread/resume
+answer to thread/resume  id: number
+answer to thread/resume  result.activePermissionProfile: null
+answer to thread/resume  result.approvalPolicy: string
+answer to thread/resume  result.approvalsReviewer: string
+answer to thread/resume  result.collaborationMode.mode: string
+answer to thread/resume  result.collaborationMode.settings.developer_instructions: null
+answer to thread/resume  result.collaborationMode.settings.model: string
+answer to thread/resume  result.collaborationMode.settings.reasoning_effort: null
+answer to thread/resume  result.collaborationMode.settings: object
+answer to thread/resume  result.collaborationMode: object
+answer to thread/resume  result.cwd: string
+answer to thread/resume  result.disabledPluginIds: list
+answer to thread/resume  result.initialTurnsPage: null
+answer to thread/resume  result.instructionSources: list
+answer to thread/resume  result.itemsBackwardsCursor: string
+answer to thread/resume  result.itemsRevision: string
+answer to thread/resume  result.model: string
+answer to thread/resume  result.modelProvider: string
+answer to thread/resume  result.multiAgentMode: string
+answer to thread/resume  result.reasoningEffort: null
+answer to thread/resume  result.runtimeWorkspaceRoots: list
+answer to thread/resume  result.sandbox.excludeSlashTmp: bool
+answer to thread/resume  result.sandbox.excludeTmpdirEnvVar: bool
+answer to thread/resume  result.sandbox.networkAccess: bool
+answer to thread/resume  result.sandbox.type: string
+answer to thread/resume  result.sandbox.writableRoots: list
+answer to thread/resume  result.sandbox: object
+answer to thread/resume  result.serviceTier: null
+answer to thread/resume  result.thread.*: bool
+answer to thread/resume  result.thread.agentNickname: null
+answer to thread/resume  result.thread.agentRole: null
+answer to thread/resume  result.thread.attachedToThreadId: null
+answer to thread/resume  result.thread.canAcceptDirectInput: bool
+answer to thread/resume  result.thread.cliVersion: string
+answer to thread/resume  result.thread.createdAt: number
+answer to thread/resume  result.thread.cwd: string
+answer to thread/resume  result.thread.daybreakEnabled: null
+answer to thread/resume  result.thread.environments: list
+answer to thread/resume  result.thread.environments[].cwd: string
+answer to thread/resume  result.thread.environments[].environmentId: string
+answer to thread/resume  result.thread.environments[].runtimeWorkspaceRoots: list
+answer to thread/resume  result.thread.ephemeral: bool
+answer to thread/resume  result.thread.extra: null
+answer to thread/resume  result.thread.forkedFromId: null
+answer to thread/resume  result.thread.gitInfo.branch: string
+answer to thread/resume  result.thread.gitInfo.originUrl: null
+answer to thread/resume  result.thread.gitInfo.sha: string
+answer to thread/resume  result.thread.gitInfo: object
+answer to thread/resume  result.thread.historyMode: string
+answer to thread/resume  result.thread.id: string
+answer to thread/resume  result.thread.model: string
+answer to thread/resume  result.thread.modelProvider: string
+answer to thread/resume  result.thread.name: null
+answer to thread/resume  result.thread.originator: string
+answer to thread/resume  result.thread.parentThreadId: null
+answer to thread/resume  result.thread.path: string
+answer to thread/resume  result.thread.preview: string
+answer to thread/resume  result.thread.projectId: null
+answer to thread/resume  result.thread.reasoningEffort: null
+answer to thread/resume  result.thread.recencyAt: number
+answer to thread/resume  result.thread.section: null
+answer to thread/resume  result.thread.sectionEnteredAt: null
+answer to thread/resume  result.thread.sessionId: string
+answer to thread/resume  result.thread.source: string
+answer to thread/resume  result.thread.status.type: string
+answer to thread/resume  result.thread.status: object
+answer to thread/resume  result.thread.threadSource: null
+answer to thread/resume  result.thread.turns: list
+answer to thread/resume  result.thread.turns[].clientTurnId: null
+answer to thread/resume  result.thread.turns[].completedAt: number
+answer to thread/resume  result.thread.turns[].durationMs: number
+answer to thread/resume  result.thread.turns[].error: null
+answer to thread/resume  result.thread.turns[].id: string
+answer to thread/resume  result.thread.turns[].items: list
+answer to thread/resume  result.thread.turns[].itemsView: string
+answer to thread/resume  result.thread.turns[].rootTurnId: string
+answer to thread/resume  result.thread.turns[].startedAt: number
+answer to thread/resume  result.thread.turns[].status: string
+answer to thread/resume  result.thread.updatedAt: number
+answer to thread/resume  result.thread: object
+answer to thread/resume  result.turnsBackwardsCursor: string
+answer to thread/resume  result: object
+answer to thread/start
+answer to thread/start  id: number
+answer to thread/start  result.activePermissionProfile: null
+answer to thread/start  result.approvalPolicy: string
+answer to thread/start  result.approvalsReviewer: string
+answer to thread/start  result.cwd: string
+answer to thread/start  result.disabledPluginIds: list
+answer to thread/start  result.instructionSources: list
+answer to thread/start  result.model: string
+answer to thread/start  result.modelProvider: string
+answer to thread/start  result.multiAgentMode: string
+answer to thread/start  result.reasoningEffort: null
+answer to thread/start  result.runtimeWorkspaceRoots: list
+answer to thread/start  result.sandbox.excludeSlashTmp: bool
+answer to thread/start  result.sandbox.excludeTmpdirEnvVar: bool
+answer to thread/start  result.sandbox.networkAccess: bool
+answer to thread/start  result.sandbox.type: string
+answer to thread/start  result.sandbox.writableRoots: list
+answer to thread/start  result.sandbox: object
+answer to thread/start  result.serviceTier: null
+answer to thread/start  result.thread.*: bool
+answer to thread/start  result.thread.agentNickname: null
+answer to thread/start  result.thread.agentRole: null
+answer to thread/start  result.thread.attachedToThreadId: null
+answer to thread/start  result.thread.canAcceptDirectInput: bool
+answer to thread/start  result.thread.cliVersion: string
+answer to thread/start  result.thread.createdAt: number
+answer to thread/start  result.thread.cwd: string
+answer to thread/start  result.thread.daybreakEnabled: null
+answer to thread/start  result.thread.environments: list
+answer to thread/start  result.thread.environments[].cwd: string
+answer to thread/start  result.thread.environments[].environmentId: string
+answer to thread/start  result.thread.environments[].runtimeWorkspaceRoots: list
+answer to thread/start  result.thread.ephemeral: bool
+answer to thread/start  result.thread.extra: null
+answer to thread/start  result.thread.forkedFromId: null
+answer to thread/start  result.thread.gitInfo: null
+answer to thread/start  result.thread.historyMode: string
+answer to thread/start  result.thread.id: string
+answer to thread/start  result.thread.model: string
+answer to thread/start  result.thread.modelProvider: string
+answer to thread/start  result.thread.name: null
+answer to thread/start  result.thread.originator: string
+answer to thread/start  result.thread.parentThreadId: null
+answer to thread/start  result.thread.path: string
+answer to thread/start  result.thread.preview: string
+answer to thread/start  result.thread.projectId: null
+answer to thread/start  result.thread.reasoningEffort: null
+answer to thread/start  result.thread.recencyAt: number
+answer to thread/start  result.thread.section: null
+answer to thread/start  result.thread.sectionEnteredAt: null
+answer to thread/start  result.thread.sessionId: string
+answer to thread/start  result.thread.source: string
+answer to thread/start  result.thread.status.type: string
+answer to thread/start  result.thread.status: object
+answer to thread/start  result.thread.threadSource: null
+answer to thread/start  result.thread.turns: list
+answer to thread/start  result.thread.updatedAt: number
+answer to thread/start  result.thread: object
+answer to thread/start  result: object
+answer to turn/interrupt
+answer to turn/interrupt  id: number
+answer to turn/interrupt  result: object
+answer to turn/start
+answer to turn/start  id: number
+answer to turn/start  result.turn.clientTurnId: null
+answer to turn/start  result.turn.completedAt: null
+answer to turn/start  result.turn.durationMs: null
+answer to turn/start  result.turn.error: null
+answer to turn/start  result.turn.id: string
+answer to turn/start  result.turn.items: list
+answer to turn/start  result.turn.itemsView: string
+answer to turn/start  result.turn.rootTurnId: string
+answer to turn/start  result.turn.startedAt: null
+answer to turn/start  result.turn.status: string
+answer to turn/start  result.turn: object
+answer to turn/start  result: object
+deprecationNotice
+deprecationNotice  emittedAtMs: number
+deprecationNotice  method: string
+deprecationNotice  params.details: null
+deprecationNotice  params.summary: string
+deprecationNotice  params: object
+item/agentMessage/delta
+item/agentMessage/delta  emittedAtMs: number
+item/agentMessage/delta  method: string
+item/agentMessage/delta  params.delta: string
+item/agentMessage/delta  params.itemId: string
+item/agentMessage/delta  params.threadId: string
+item/agentMessage/delta  params.turnId: string
+item/agentMessage/delta  params: object
+item/completed agentMessage
+item/completed agentMessage  emittedAtMs: number
+item/completed agentMessage  method: string
+item/completed agentMessage  params.completedAtMs: number
+item/completed agentMessage  params.contentTokenCount: null
+item/completed agentMessage  params.item.completedAtMs: number
+item/completed agentMessage  params.item.delivery: null
+item/completed agentMessage  params.item.id: string
+item/completed agentMessage  params.item.memoryCitation: null
+item/completed agentMessage  params.item.moderation: null
+item/completed agentMessage  params.item.phase: null
+item/completed agentMessage  params.item.questions: null
+item/completed agentMessage  params.item.startedAtMs: number
+item/completed agentMessage  params.item.text: string
+item/completed agentMessage  params.item.type: string
+item/completed agentMessage  params.item: object
+item/completed agentMessage  params.threadId: string
+item/completed agentMessage  params.turnId: string
+item/completed agentMessage  params: object
+item/completed commandExecution
+item/completed commandExecution  emittedAtMs: number
+item/completed commandExecution  method: string
+item/completed commandExecution  params.completedAtMs: number
+item/completed commandExecution  params.contentTokenCount: null
+item/completed commandExecution  params.item.aggregatedOutput: null
+item/completed commandExecution  params.item.aggregatedOutput: string
+item/completed commandExecution  params.item.command: string
+item/completed commandExecution  params.item.commandActions: list
+item/completed commandExecution  params.item.completedAtMs: number
+item/completed commandExecution  params.item.cwd: string
+item/completed commandExecution  params.item.durationMs: null
+item/completed commandExecution  params.item.durationMs: number
+item/completed commandExecution  params.item.exitCode: null
+item/completed commandExecution  params.item.exitCode: number
+item/completed commandExecution  params.item.id: string
+item/completed commandExecution  params.item.pluginId: null
+item/completed commandExecution  params.item.processId: null
+item/completed commandExecution  params.item.processId: string
+item/completed commandExecution  params.item.scriptPath: null
+item/completed commandExecution  params.item.source: string
+item/completed commandExecution  params.item.startedAtMs: number
+item/completed commandExecution  params.item.status: string
+item/completed commandExecution  params.item.type: string
+item/completed commandExecution  params.item: object
+item/completed commandExecution  params.threadId: string
+item/completed commandExecution  params.turnId: string
+item/completed commandExecution  params: object
+item/completed fileChange
+item/completed fileChange  emittedAtMs: number
+item/completed fileChange  method: string
+item/completed fileChange  params.completedAtMs: number
+item/completed fileChange  params.contentTokenCount: null
+item/completed fileChange  params.item.changes: list
+item/completed fileChange  params.item.changes[].diff: string
+item/completed fileChange  params.item.changes[].kind.type: string
+item/completed fileChange  params.item.changes[].kind: object
+item/completed fileChange  params.item.changes[].path: string
+item/completed fileChange  params.item.completedAtMs: number
+item/completed fileChange  params.item.id: string
+item/completed fileChange  params.item.startedAtMs: number
+item/completed fileChange  params.item.status: string
+item/completed fileChange  params.item.type: string
+item/completed fileChange  params.item: object
+item/completed fileChange  params.threadId: string
+item/completed fileChange  params.turnId: string
+item/completed fileChange  params: object
+item/completed userMessage
+item/completed userMessage  emittedAtMs: number
+item/completed userMessage  method: string
+item/completed userMessage  params.completedAtMs: number
+item/completed userMessage  params.contentTokenCount: null
+item/completed userMessage  params.item.clientId: string
+item/completed userMessage  params.item.completedAtMs: number
+item/completed userMessage  params.item.content: list
+item/completed userMessage  params.item.content[].text: string
+item/completed userMessage  params.item.content[].text_elements: list
+item/completed userMessage  params.item.content[].type: string
+item/completed userMessage  params.item.id: string
+item/completed userMessage  params.item.startedAtMs: number
+item/completed userMessage  params.item.type: string
+item/completed userMessage  params.item: object
+item/completed userMessage  params.threadId: string
+item/completed userMessage  params.turnId: string
+item/completed userMessage  params: object
+item/started agentMessage
+item/started agentMessage  emittedAtMs: number
+item/started agentMessage  method: string
+item/started agentMessage  params.item.completedAtMs: null
+item/started agentMessage  params.item.delivery: null
+item/started agentMessage  params.item.id: string
+item/started agentMessage  params.item.memoryCitation: null
+item/started agentMessage  params.item.moderation: null
+item/started agentMessage  params.item.phase: null
+item/started agentMessage  params.item.questions: null
+item/started agentMessage  params.item.startedAtMs: number
+item/started agentMessage  params.item.text: string
+item/started agentMessage  params.item.type: string
+item/started agentMessage  params.item: object
+item/started agentMessage  params.startedAtMs: number
+item/started agentMessage  params.threadId: string
+item/started agentMessage  params.turnId: string
+item/started agentMessage  params: object
+item/started commandExecution
+item/started commandExecution  emittedAtMs: number
+item/started commandExecution  method: string
+item/started commandExecution  params.item.aggregatedOutput: null
+item/started commandExecution  params.item.command: string
+item/started commandExecution  params.item.commandActions: list
+item/started commandExecution  params.item.completedAtMs: null
+item/started commandExecution  params.item.cwd: string
+item/started commandExecution  params.item.durationMs: null
+item/started commandExecution  params.item.exitCode: null
+item/started commandExecution  params.item.id: string
+item/started commandExecution  params.item.pluginId: null
+item/started commandExecution  params.item.processId: null
+item/started commandExecution  params.item.scriptPath: null
+item/started commandExecution  params.item.source: string
+item/started commandExecution  params.item.startedAtMs: number
+item/started commandExecution  params.item.status: string
+item/started commandExecution  params.item.type: string
+item/started commandExecution  params.item: object
+item/started commandExecution  params.startedAtMs: number
+item/started commandExecution  params.threadId: string
+item/started commandExecution  params.turnId: string
+item/started commandExecution  params: object
+item/started fileChange
+item/started fileChange  emittedAtMs: number
+item/started fileChange  method: string
+item/started fileChange  params.item.changes: list
+item/started fileChange  params.item.changes[].diff: string
+item/started fileChange  params.item.changes[].kind.type: string
+item/started fileChange  params.item.changes[].kind: object
+item/started fileChange  params.item.changes[].path: string
+item/started fileChange  params.item.completedAtMs: null
+item/started fileChange  params.item.id: string
+item/started fileChange  params.item.startedAtMs: number
+item/started fileChange  params.item.status: string
+item/started fileChange  params.item.type: string
+item/started fileChange  params.item: object
+item/started fileChange  params.startedAtMs: number
+item/started fileChange  params.threadId: string
+item/started fileChange  params.turnId: string
+item/started fileChange  params: object
+item/started userMessage
+item/started userMessage  emittedAtMs: number
+item/started userMessage  method: string
+item/started userMessage  params.item.clientId: string
+item/started userMessage  params.item.completedAtMs: null
+item/started userMessage  params.item.content: list
+item/started userMessage  params.item.content[].text: string
+item/started userMessage  params.item.content[].text_elements: list
+item/started userMessage  params.item.content[].type: string
+item/started userMessage  params.item.id: string
+item/started userMessage  params.item.startedAtMs: number
+item/started userMessage  params.item.type: string
+item/started userMessage  params.item: object
+item/started userMessage  params.startedAtMs: number
+item/started userMessage  params.threadId: string
+item/started userMessage  params.turnId: string
+item/started userMessage  params: object
+remoteControl/status/changed
+remoteControl/status/changed  emittedAtMs: number
+remoteControl/status/changed  method: string
+remoteControl/status/changed  params.environmentId: null
+remoteControl/status/changed  params.installationId: string
+remoteControl/status/changed  params.serverName: string
+remoteControl/status/changed  params.status: string
+remoteControl/status/changed  params: object
+request item/commandExecution/requestApproval
+request item/commandExecution/requestApproval  id: number
+request item/commandExecution/requestApproval  method: string
+request item/commandExecution/requestApproval  params.availableDecisions: list
+request item/commandExecution/requestApproval  params.availableDecisions[].acceptWithExecpolicyAmendment.execpolicy_amendment: list
+request item/commandExecution/requestApproval  params.availableDecisions[].acceptWithExecpolicyAmendment: object
+request item/commandExecution/requestApproval  params.command: string
+request item/commandExecution/requestApproval  params.commandActions: list
+request item/commandExecution/requestApproval  params.cwd: string
+request item/commandExecution/requestApproval  params.environmentId: string
+request item/commandExecution/requestApproval  params.itemId: string
+request item/commandExecution/requestApproval  params.kind: string
+request item/commandExecution/requestApproval  params.proposedExecpolicyAmendment: list
+request item/commandExecution/requestApproval  params.startedAtMs: number
+request item/commandExecution/requestApproval  params.threadId: string
+request item/commandExecution/requestApproval  params.turnId: string
+request item/commandExecution/requestApproval  params: object
+request item/fileChange/requestApproval
+request item/fileChange/requestApproval  id: number
+request item/fileChange/requestApproval  method: string
+request item/fileChange/requestApproval  params.grantRoot: null
+request item/fileChange/requestApproval  params.itemId: string
+request item/fileChange/requestApproval  params.reason: null
+request item/fileChange/requestApproval  params.startedAtMs: number
+request item/fileChange/requestApproval  params.threadId: string
+request item/fileChange/requestApproval  params.turnId: string
+request item/fileChange/requestApproval  params: object
+serverRequest/resolved
+serverRequest/resolved  emittedAtMs: number
+serverRequest/resolved  method: string
+serverRequest/resolved  params.requestId: number
+serverRequest/resolved  params.threadId: string
+serverRequest/resolved  params: object
+thread/goal/cleared
+thread/goal/cleared  emittedAtMs: number
+thread/goal/cleared  method: string
+thread/goal/cleared  params.threadId: string
+thread/goal/cleared  params: object
+thread/started
+thread/started  emittedAtMs: number
+thread/started  method: string
+thread/started  params.thread.*: bool
+thread/started  params.thread.agentNickname: null
+thread/started  params.thread.agentRole: null
+thread/started  params.thread.attachedToThreadId: null
+thread/started  params.thread.canAcceptDirectInput: bool
+thread/started  params.thread.cliVersion: string
+thread/started  params.thread.createdAt: number
+thread/started  params.thread.cwd: string
+thread/started  params.thread.daybreakEnabled: null
+thread/started  params.thread.environments: list
+thread/started  params.thread.environments[].cwd: string
+thread/started  params.thread.environments[].environmentId: string
+thread/started  params.thread.environments[].runtimeWorkspaceRoots: list
+thread/started  params.thread.ephemeral: bool
+thread/started  params.thread.extra: null
+thread/started  params.thread.forkedFromId: null
+thread/started  params.thread.gitInfo: null
+thread/started  params.thread.historyMode: string
+thread/started  params.thread.id: string
+thread/started  params.thread.model: string
+thread/started  params.thread.modelProvider: string
+thread/started  params.thread.name: null
+thread/started  params.thread.originator: string
+thread/started  params.thread.parentThreadId: null
+thread/started  params.thread.path: string
+thread/started  params.thread.preview: string
+thread/started  params.thread.projectId: null
+thread/started  params.thread.reasoningEffort: null
+thread/started  params.thread.recencyAt: number
+thread/started  params.thread.section: null
+thread/started  params.thread.sectionEnteredAt: null
+thread/started  params.thread.sessionId: string
+thread/started  params.thread.source: string
+thread/started  params.thread.status.type: string
+thread/started  params.thread.status: object
+thread/started  params.thread.threadSource: null
+thread/started  params.thread.turns: list
+thread/started  params.thread.updatedAt: number
+thread/started  params.thread: object
+thread/started  params: object
+thread/status/changed
+thread/status/changed  emittedAtMs: number
+thread/status/changed  method: string
+thread/status/changed  params.status.activeFlags: list
+thread/status/changed  params.status.type: string
+thread/status/changed  params.status: object
+thread/status/changed  params.threadId: string
+thread/status/changed  params: object
+thread/tokenUsage/updated
+thread/tokenUsage/updated  emittedAtMs: number
+thread/tokenUsage/updated  method: string
+thread/tokenUsage/updated  params.threadId: string
+thread/tokenUsage/updated  params.tokenUsage.last.cacheWriteInputTokens: number
+thread/tokenUsage/updated  params.tokenUsage.last.cachedInputTokens: number
+thread/tokenUsage/updated  params.tokenUsage.last.inputTokens: number
+thread/tokenUsage/updated  params.tokenUsage.last.outputTokens: number
+thread/tokenUsage/updated  params.tokenUsage.last.reasoningOutputTokens: number
+thread/tokenUsage/updated  params.tokenUsage.last.totalTokens: number
+thread/tokenUsage/updated  params.tokenUsage.last: object
+thread/tokenUsage/updated  params.tokenUsage.modelContextWindow: number
+thread/tokenUsage/updated  params.tokenUsage.total.cacheWriteInputTokens: number
+thread/tokenUsage/updated  params.tokenUsage.total.cachedInputTokens: number
+thread/tokenUsage/updated  params.tokenUsage.total.inputTokens: number
+thread/tokenUsage/updated  params.tokenUsage.total.outputTokens: number
+thread/tokenUsage/updated  params.tokenUsage.total.reasoningOutputTokens: number
+thread/tokenUsage/updated  params.tokenUsage.total.totalTokens: number
+thread/tokenUsage/updated  params.tokenUsage.total: object
+thread/tokenUsage/updated  params.tokenUsage: object
+thread/tokenUsage/updated  params.turnId: string
+thread/tokenUsage/updated  params: object
+turn/completed
+turn/completed  emittedAtMs: number
+turn/completed  method: string
+turn/completed  params.threadId: string
+turn/completed  params.turn.clientTurnId: null
+turn/completed  params.turn.completedAt: number
+turn/completed  params.turn.durationMs: number
+turn/completed  params.turn.error: null
+turn/completed  params.turn.id: string
+turn/completed  params.turn.items: list
+turn/completed  params.turn.itemsView: string
+turn/completed  params.turn.items[].completedAtMs: number
+turn/completed  params.turn.items[].delivery: null
+turn/completed  params.turn.items[].id: string
+turn/completed  params.turn.items[].memoryCitation: null
+turn/completed  params.turn.items[].moderation: null
+turn/completed  params.turn.items[].phase: null
+turn/completed  params.turn.items[].questions: null
+turn/completed  params.turn.items[].startedAtMs: number
+turn/completed  params.turn.items[].text: string
+turn/completed  params.turn.items[].type: string
+turn/completed  params.turn.rootTurnId: string
+turn/completed  params.turn.startedAt: number
+turn/completed  params.turn.status: string
+turn/completed  params.turn: object
+turn/completed  params: object
+turn/diff/updated
+turn/diff/updated  emittedAtMs: number
+turn/diff/updated  method: string
+turn/diff/updated  params.diff: string
+turn/diff/updated  params.threadId: string
+turn/diff/updated  params.turnId: string
+turn/diff/updated  params: object
+turn/started
+turn/started  emittedAtMs: number
+turn/started  method: string
+turn/started  params.threadId: string
+turn/started  params.turn.clientTurnId: null
+turn/started  params.turn.completedAt: null
+turn/started  params.turn.durationMs: null
+turn/started  params.turn.error: null
+turn/started  params.turn.id: string
+turn/started  params.turn.items: list
+turn/started  params.turn.itemsView: string
+turn/started  params.turn.rootTurnId: string
+turn/started  params.turn.startedAt: number
+turn/started  params.turn.status: string
+turn/started  params.turn: object
+turn/started  params: object
+warning
+warning  emittedAtMs: number
+warning  method: string
+warning  params.message: string
+warning  params.threadId: string
+warning  params: object

@@ -67,6 +67,8 @@ protocol Engine: Sendable {
     func prepare(_ id: String) async -> Outcome
     /// Requests it is answering or holding. Nil when it does not say.
     func activity() async -> Int?
+    /// How many requests it answers at once, for chats that take turns (see `ChatTurns`). Nil when it does not say.
+    func places() async -> Int?
     /// How fast each model works at this moment. Nil when it does not say.
     func pace() async -> [String: Pace]?
     /// How fast each model has been over the last week, and over the last hours.
@@ -85,6 +87,7 @@ extension Engine {
     func has(_ capability: EngineCapabilities) -> Bool { capabilities.contains(capability) }
     var target: Recipe.Target? { nil }
     var local: Bool { true }
+    func places() async -> Int? { nil }
     func prepare(_ id: String) async -> Outcome { await change(.load, id) }
 }
 

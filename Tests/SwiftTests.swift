@@ -298,6 +298,8 @@ struct Tests {
         setenv("SHELLSTAR_UPDATE_FEED", "http://127.0.0.1:1/releases", 1)
         // The benchmark's run folders: a benchmark window of the checks measures and deletes its own, never this Mac's.
         setenv("SHELLSTAR_BENCH_DIR", temp.appendingPathComponent("bench-runs").path, 1)
+        // The copies kept for Undo. The chats of the other checks take none: the checks of Undo have a keeper of their own.
+        setenv("SHELLSTAR_UNDO_DIR", temp.appendingPathComponent("undo-copies").path, 1)
         // Hermes Agent's home, where Settings puts the browser's skill: a check that falls through to the real one finds
         // an empty folder of its own, never this Mac's, which holds the person's skills and keys.
         setenv("HERMES_HOME", temp.appendingPathComponent("hermes-home").path, 1)
@@ -305,6 +307,8 @@ struct Tests {
         setenv("SHELLSTAR_NEW_CHATS", "terminal", 1)
         // Whether a program outside the app has a conversation open is asked of the checks' own stand-ins only.
         setenv("SHELLSTAR_OTHER_WRITERS", "none", 1)
+        // Only now: the environment is read once, by the first who asks.
+        UndoKeeper.shared.keeps = false
         if CommandLine.arguments.contains("--render") {
             defer { try? fm.removeItem(at: temp) }
             try render(Store(temp))
@@ -365,10 +369,14 @@ struct Tests {
         /// project with no model.
         /// =projectcheck draws only those of a project's own check after a turn.
         /// =gitwork draws only those of that group.
+        /// =loosechats draws only those of that group.
+        /// =benchown draws only those of that group.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "browser" { try renderBrowser(Store(store.dir.appendingPathComponent("browser-pictures"))); return }
         if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }
+        // SHELLSTAR_RENDER_ONLY=undo draws the states of Undo a Turn, into build/undo.
+        if only == "undo" { try renderUndo(); return }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
                                 chats: { _ in sample }, fetch: { _, _ in fatalError("Unexpected request during render") },
                                 services: services)
@@ -825,8 +833,16 @@ struct Tests {
                 try renderGitWork(suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "benchown" {
+                try renderBenchOwn(suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "instructions" {
                 try renderInstructions(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
+            if only == "loosechats" {
+                try renderLooseChats(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
             for size in [LauncherLayout.standard, LauncherLayout.minimum] {
@@ -928,6 +944,7 @@ struct Tests {
             try renderUpdates(state, suffix) { try render($0, $1, $2, appearance) }
             try renderBenchmark(state, suffix) { try render($0, $1, $2, appearance) }
             try renderBenchMatrix(state, suffix) { try render($0, $1, $2, appearance) }
+            try renderLooseChats(state, suffix) { try render($0, $1, $2, appearance) }
 
             try firstStart()
         }
@@ -936,6 +953,7 @@ struct Tests {
         try renderBrowser(Store(store.dir.appendingPathComponent("browser-pictures")))
         try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures")))
         try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures")))
+        try renderUndo()
     }
 
     /// The item in the menu bar in each of its states, on a light and a dark bar, at six times its size.
@@ -1005,6 +1023,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "statusbar" { try await statusBarChecks(temp); return }
         // SHELLSTAR_TEST_ONLY=composer runs the checks of the composer and of what stands over it alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "composer" { try await composerChecks(temp); return }
+        // SHELLSTAR_TEST_ONLY=turns runs the checks of chats that take turns on an engine alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "turns" { try await chatTurns(temp); return }
         // SHELLSTAR_TEST_ONLY=network runs the checks of what the chats send and get over the network alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "network" { try await network(temp); return }
         // SHELLSTAR_TEST_ONLY=checksetup runs Check Setup's checks alone.
@@ -1013,6 +1033,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "context" { try await contextReports(temp); return }
         // SHELLSTAR_TEST_ONLY=instructions runs the checks of the projects' instructions alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "instructions" { try await instructions(temp); return }
+        // SHELLSTAR_TEST_ONLY=loosechats runs the checks of the chats without a project, and of the shortcut's small window, alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "loosechats" { try await looseChats(temp); return }
         // SHELLSTAR_TEST_ONLY=tables walks every harness through every table that names harnesses, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "tables" { try harnessTables(temp); return }
         // SHELLSTAR_TEST_ONLY=fence runs Keep to This Folder's checks alone: the profile is tried on this Mac.
@@ -1023,6 +1045,10 @@ struct Tests {
         // =gitsheets those of their sheets, their question and the draft of a message.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitwork" { try await gitWork(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitsheets" { try await gitSheets(temp); return }
+        // SHELLSTAR_TEST_ONLY=undo runs the checks of Undo a Turn alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "undo" { try await turnUndo(temp); return }
+        // SHELLSTAR_TEST_ONLY=benchown runs the checks of the benchmark of the person's own tasks alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchown" { try await benchOwn(temp); return }
         // SHELLSTAR_TEST_ONLY=chatcodex runs the checks of the Chat view's wire to Codex alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcodex" { try await chatCodex(); return }
         // SHELLSTAR_TEST_ONLY=acp runs the checks of the Chat view's ACP engine alone.
@@ -1853,6 +1879,7 @@ struct Tests {
         try await sidebarList(temp)
         try await statusBarChecks(temp)
         try await composerChecks(temp)
+        try await chatTurns(temp)
         try await header(temp)
         try await settingsWindow(temp)
         try await benchmark(temp)
@@ -1881,6 +1908,9 @@ struct Tests {
         try await projectCheck(temp)
         try await gitWork(temp)
         try await gitSheets(temp)
+        try await looseChats(temp)
+        try await turnUndo(temp)
+        try await benchOwn(temp)
         try await chatIndex(temp)
     }
 

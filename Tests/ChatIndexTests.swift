@@ -1183,6 +1183,41 @@ extension Tests {
         terminals.close(mended)
         terminals.show(chat)
 
+        // The column itself, in a window that is never shown: it opens where the words were said, far from the last question,
+        // where any other chat opens, and stays where the person scrolls it from there.
+        let long = (1 ... 40).map { "Paragraph \($0) of an answer that is longer than any window shows at once, so that its start and its end are far apart." }.joined(separator: "\n\n")
+        try world.claude(8, [.person("Where is it?"), .model(long), .person("And there?"), .model("The columnword is in here."), .person("What else?"), .model(long), .person("Thanks"), .model(long)],
+                         time: 1_797_200_000)
+        state.reopen(Chat(id: SearchWorld.id(8), title: "Where", time: Date(timeIntervalSince1970: 1_797_200_000), harness: "claude"))
+        guard let far = terminals.shown, far !== chat, let talk = far.conversation else { return check(false, "search: a long chat") }
+        talk.look(for: "columnword", at: ChatSpot(block: "another name", at: 3, text: "The columnword is in here."))
+        let host = NSHostingView(rootView: ChatConversationView(state: state, chat: far, conversation: talk))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 620), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        enhancedAccessibility(true)
+        /// How far the words are from the window's middle, as a part of its height.
+        func off() -> CGFloat? {
+            elements(window).first { $0.text.contains("columnword is in here") && $0.frame.height > 0 }.map { ($0.frame.midY - window.frame.midY) / window.frame.height }
+        }
+        func rest(_ times: Int) async throws { for _ in 0 ..< times { try await Task.sleep(for: .milliseconds(50)); host.layoutSubtreeIfNeeded() } }
+        check(await searchUntil { host.layoutSubtreeIfNeeded(); return talk.loaded && talk.sought == nil }, "search: the column takes the place once the turns are there")
+        try await rest(24)
+        let middle = off()
+        check(middle.map { abs($0) < 0.25 } == true, "search: the column shows the words in its middle: \(String(describing: middle))")
+        func find<Kind: NSView>(_ view: NSView, _ kind: Kind.Type) -> Kind? { (view as? Kind) ?? view.subviews.lazy.compactMap { find($0, kind) }.first }
+        guard let column = find(host, ChatScrollWatch.Finder.self)?.enclosingScrollView else { return check(false, "search: the column is there") }
+        let place = column.contentView.bounds.minY
+        column.contentView.scroll(to: NSPoint(x: 0, y: place + 400))
+        column.reflectScrolledClipView(column.contentView)
+        try await rest(8)
+        check(abs(column.contentView.bounds.minY - place - 400) <= 1, "search: and goes where the person scrolls it: \(column.contentView.bounds.minY - place)")
+        enhancedAccessibility(false)
+        window.contentView = nil
+        window.close()
+        terminals.close(far)
+        terminals.show(chat)
+
         // A chat that is gone.
         guard let lost = inside.hits.last else { return check(false, "search: a last row") }
         try fm.removeItem(at: places.claude.appendingPathComponent(Sessions.folderName(world.shop)).appendingPathComponent(lost.session + ".jsonl"))

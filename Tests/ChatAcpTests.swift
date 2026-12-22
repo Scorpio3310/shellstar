@@ -328,6 +328,9 @@ func acpReplayed(_ harness: String, _ name: String, program: Int = 0, answers: [
         }
     }
     await watch.quiet()
+    // What was recorded is what the app knows: a name it does not know there would be told of in every chat.
+    let unknown = watch.events.compactMap { if case .unread(let name) = $0 { name.words } else { nil } }
+    if !unknown.isEmpty { throw ChatEngineError.refused("\(harness)'s recording has messages the engine does not know: \(Set(unknown).sorted())") }
     return AcpReplay(script: script, watch: watch, engine: engine)
 }
 

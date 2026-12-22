@@ -119,6 +119,11 @@ extension Tests {
         var cut = ask
         cut.plan.files = same(three) + [lock, made]
         cut.plan.turn.cut = true
+        var killed = cut
+        killed.plan.files = [undoFile("README.md", 1, 0, .changed, .unsaid)] + (1 ... 301).map { undoFile("many/\($0).txt", 1, 0, .new, .unsaid) }
+        var stayed = undoTurn((1 ... 200).map { undoFile("many/\($0).txt", 1, 0, .new) })
+        stayed.count = 2_002
+        stayed.undone = Undone(picture: "", files: [], stayed: [UndoPath("many/1999.txt")], mark: "", finished: true, at: time)
         func preparing(_ files: [DiffModel]) -> ChatTurnChanges { ChatTurnChanges(files, nil, folder: folder, preparing: true) }
         states += [
             ("cant-many", 460, page { card(changes([], late), review: false) }),
@@ -129,6 +134,8 @@ extension Tests {
             ("preparing-one", 460, page { card(preparing(one)) }),
             ("preparing-narrow", 300, page { card(preparing(three)) }),
             ("sheet-after-a-cut", nil, sheet(cut)),
+            ("sheet-after-a-kill", nil, sheet(killed)),
+            ("undone-except-one", 460, page { card(changes([], stayed), review: false) }),
             ("more-turn-at-work", 460, page { card(changes(one, undoTurn(same(one)), busy: true)) }),
             ("more-switched-branch", 460, page { card(changes(three, switched)) }),
             ("more-refused", 460, page { card(changes(three, turn, trouble: UndoReason.elsewhere.words)) }),

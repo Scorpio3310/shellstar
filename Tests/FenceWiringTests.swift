@@ -357,13 +357,26 @@ extension Tests {
         // The folder's trust, which Codex can't write down in the fence.
         let base = root.appendingPathComponent("codex"), folder = base.appendingPathComponent("shop"), home = base.appendingPathComponent("home")
         for url in [folder, home] { try fm.createDirectory(at: url, withIntermediateDirectories: true) }
-        let record = ChatFolderTrust.Record(defaults: LooseDefaults()), place = ChatFolderTrust.spellings(folder.path).last!
-        func trust() -> String? { FenceWiring.codex([], folder: folder.path, record: record, home: home).first { $0.hasPrefix("projects=") } }
-        check(trust() == "projects={\"\(place)\"={trust_level=\"untrusted\"}}", "A folder nobody has trusted is said to be none: \(trust() ?? "nothing")")
-        record.keep(ChatFolderTrust(harness: "codex", folder: folder.path, found: []))
-        check(trust() == "projects={\"\(place)\"={trust_level=\"trusted\"}}", "One the person trusted in the Chat view is")
-        try Data("[projects.\"\(place)\"]\ntrust_level = \"untrusted\"\n".utf8).write(to: home.appendingPathComponent("config.toml"))
-        check(trust() == nil, "And where Codex's own settings know it, they count")
+        let place = ChatFolderTrust.spellings(folder.path).last!, settings = home.appendingPathComponent("config.toml")
+        let untrusted = "projects={\"\(place)\"={trust_level=\"untrusted\"}}"
+        func trust(_ terminal: Bool) -> String? {
+            FenceWiring.codex([], folder: folder.path, terminal: terminal, home: home).first { $0.hasPrefix("projects=") }
+        }
+        check(trust(false) == untrusted, "In the Chat view a folder that Codex's settings don't know is said not to be trusted: \(trust(false) ?? "nothing")")
+        check(trust(true) == nil, "In the terminal nothing is said of one that is in no project, as Codex would ask about it for that alone")
+        try Data("model = \"m\"\n".utf8).write(to: settings)
+        check(trust(true) == nil, "Nor when its settings are there and don't name it")
+        // What makes it a project for Codex, which then asks whatever it hears: the answer that it can go on with.
+        let marks = [folder.appendingPathComponent(".codex"), folder.appendingPathComponent(".git"), base.appendingPathComponent(".git")]
+        for mark in marks {
+            try fm.createDirectory(at: mark, withIntermediateDirectories: true)
+            check(trust(true) == untrusted && trust(false) == untrusted, "With \(mark.path.dropFirst(base.path.count + 1)) it is said not to be trusted, in the terminal too")
+            try fm.removeItem(at: mark)
+        }
+        try Data("project_root_markers = [\"shop.toml\"]\n".utf8).write(to: settings)
+        check(trust(true) == untrusted, "And where the person named other marks of a project's top")
+        try Data("[projects.\"\(place)\"]\ntrust_level = \"trusted\"\n".utf8).write(to: settings)
+        check(trust(true) == nil && trust(false) == nil, "Where Codex's own settings know it, they count")
     }
 
     // MARK: The window

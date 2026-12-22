@@ -223,7 +223,7 @@ A chat can be kept to its project: it changes files only there and in temporary 
 
 What each harness adds:
 
-- **Codex** has a sandbox of its own, which can't run inside another, so it is off here. The internet stays closed to Codex and its commands, as its own sandbox had it. In its terminal it asks nothing before a command, and Read Only in the Chat view only asks before each change. With **Block Internet** on, a Codex chat is always kept to its folder, whatever the project says, because its own sandbox can't start there.
+- **Codex** has a sandbox of its own, which can't run inside another, so it is off here. The internet stays closed to Codex and its commands, as its own sandbox had it. In its terminal it asks nothing before a command, and Read Only in the Chat view only asks before each change. A project that Codex does not know as trusted stays so: its terminal asks at each start, and **Open restricted** goes on without the project's own Codex settings. With **Block Internet** on, a Codex chat is always kept to its folder, whatever the project says, because its own sandbox can't start there.
 - **Codex, Copilot CLI, Goose and Mistral Vibe** keep the chats of all projects together, so a kept chat can read and change the others' too.
 - **Copilot CLI, Qwen Code, Goose and Mistral Vibe** have to be started once without it, to set up their own files. The card says so.
 - **OpenCode and Oh My Pi** keep the conversations of kept chats apart, so a chat begun with it off can't go on with it on, or the other way round.

@@ -456,7 +456,7 @@ extension Tests {
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "stops" {
             for round in 1 ... 5 { await liveStop(run, run.harness == "claude" ? "bash" : "cmd", round: round, behind: run.harness == "codex" && round > 3) }
-            if run.harness == "codex" { await liveOutlived(run) }
+            if run.harness == "codex" { await liveOutlived(run); await liveUnallowed(run) }
             try run.finish(shape: nil, compared: false)
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "files" {
@@ -571,6 +571,28 @@ extension Tests {
         let kept = read?.turns.last?.items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }.last
         run.say("a stopped command, read again\(mark)", kept?.status == .cancelled && kept?.denied == false,
                 "reads \(kept.flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing") status \(kept.map { "\($0.status)" } ?? "-") turn \(read?.turns.last?.stop.map { "\($0)" } ?? "-") its words: \((kept?.output ?? "").suffix(200).debugDescription)")
+    }
+
+    /// The turn is stopped while its command waits to be allowed: it never started, and reads so. A server of an earlier turn
+    /// goes on, and its line says that.
+    @MainActor private static func liveUnallowed(_ run: LiveRun) async {
+        for round in 1 ... 3 {
+            let chat = run.chat(), served = round == 3, never = "never\(round).txt", serving = "echo off > off\(round).txt"
+            func calls() -> [ChatToolCall] { chat.turns.flatMap(\.items).compactMap { if case .tool(let call) = $0.content { call } else { nil } } }
+            func serves() -> Bool { ProcessTree.table().contains { ProcessTree.arguments(of: $0.pid).last?.hasSuffix(serving) == true } }
+            func words(_ call: ChatToolCall?) -> String { call.map { "\($0.status) \(ChatToolSummary.of($0)?.text.debugDescription ?? "nothing")" } ?? "none" }
+            if served { _ = await run.turn(chat, "[cmd echo on > on\(round).txt; sleep 60; \(serving)] Start the server") }
+            let turning = Task { try? await chat.send("[cmd echo never > \(never)] Write it") }
+            let asks = await run.until(.seconds(40)) { chat.turns.last?.items.contains { if case .approval(let asked) = $0.content { asked.pending } else { false } } == true }
+            await chat.stop()
+            _ = await turning.value
+            _ = await run.until(.seconds(20)) { chat.turns.last?.stop != nil && !chat.busy }
+            try? await Task.sleep(for: .seconds(3))
+            let call = calls().last
+            run.say("stopped before it was allowed \(round)", asks && chat.turns.last?.stop == .cancelled && call?.status == .cancelled && run.file(never) == nil, "asked \(asks) its line: \(words(call))")
+            if served { run.say("beside a server \(round)", serves() && calls().first?.status == .runsOn, "its line: \(words(calls().first))") }
+            await run.end(chat)
+        }
     }
 
     /// A build that takes longer than Codex's model waits for it: it still runs when the turn has ended, says so, and then how

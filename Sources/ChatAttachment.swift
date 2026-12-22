@@ -452,11 +452,11 @@ extension ChatSessionController {
     /// (`Recipe.plan`): to another Mistral Vibe sends "[Image]", Qwen Code "[image: image/png]", and the picture is lost.
     /// They go as their paths then, and the composer says so.
     ///
-    /// Hermes Agent loses none. It has a model describe the picture in a request of its own, the chat's own unless its
-    /// settings say that one can't see: then OpenRouter's, Nous's or DeepInfra's, where the person has set one up, and a
-    /// request that fails goes on to the providers of their `fallback_providers`. Nothing a run can say changes that: the
-    /// side tasks run in its gateway and go by its config.yaml alone (source of 1.0.4 and 1.0.8). So a picture is handed to
-    /// it only where the chat's model surely takes it.
+    /// Hermes Agent loses none. It has a model describe the picture in a side task: the chat's own, unless its settings say
+    /// that this one can't see. Then the picture goes to OpenRouter, Nous or DeepInfra, where the person is signed in to one
+    /// (seen in 1.0.4 and 1.0.8). Nothing a run can say changes that: side tasks run in its gateway and go by its
+    /// config.yaml alone. So a picture is handed to it only where the chat's model surely takes it. That doesn't close it: a
+    /// model that looks at the path with Hermes's own tool sends the picture the same way (see the guide's words on it).
     static let seesWhenTold: Set<String> = ["codex", "copilot", "pi", "opencode", "omp", "qwen", "vibe", "hermes"]
     private var withheld: Bool { unlisted || vision != .sees && Self.seesWhenTold.contains(harness) }
     /// Goose 1.63.0 gives pictures to the models it knows from a list of its own, and only a file in the person's settings

@@ -63,7 +63,7 @@ extension PickerState {
             },
             busy: { [weak conversation] in conversation?.busy ?? true },
             held: { [weak conversation, weak chat] in conversation?.holdsCheck(stuck: chat?.stuck != nil) },
-            send: { [weak conversation] in await conversation?.sendCheck($0) ?? false },
+            send: { [weak conversation] in await conversation?.sendCheck($0, asked: $1) ?? false },
             interrupt: { [weak conversation] in Task { await conversation?.stop() } },
             after: { [weak conversation] in _ = await conversation?.undo.extend($0) },
             settled: { [weak conversation] in conversation?.checkSettled($0) }), runner: checkRunner)

@@ -535,6 +535,7 @@ enum Fence {
         lines += LocalServices.rules(plan.shut, tag: plan.run)
         // The key of the editor's server lies among the harness's own files, which the fence leaves open.
         lines.append(LocalServices.editor(tag: plan.run))
+        lines.append(LocalServices.docker(tag: plan.run))
         lines.append("(deny mach-lookup \(no))")
         let offline = plan.offline || mine.offline
         say("allow mach-lookup", (services + (offline ? [] : [certificates]) + mine.mach).map { "(global-name \"\($0)\")" })

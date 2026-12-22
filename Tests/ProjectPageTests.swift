@@ -12,6 +12,7 @@ extension Tests {
         try pageWords()
         try pageKept(root)
         pageRoom()
+        try await pageCursor(root)
         try await pageDrafts(root)
         try await pageWaits(root)
         try await pageKeys(root)
@@ -28,6 +29,58 @@ extension Tests {
             try? await Task.sleep(for: .milliseconds(5))
         }
         return true
+    }
+
+    // MARK: Who has the keyboard
+
+    /// The page gives its field the keyboard by itself, but takes it from nobody who types in the search.
+    private static func pageCursor(_ root: URL) async throws {
+        let mac = try await PageMac(root, "page-cursor", projects: ["shop", "notes"]), state = mac.state
+        // How often a field was told to take the keyboard.
+        nonisolated(unsafe) var asked = 0
+        let observer = NotificationCenter.default.addObserver(forName: ChatAttachments.focusing, object: nil, queue: nil) { _ in asked += 1 }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 600), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        func settle() async throws {
+            for _ in 0 ..< 4 { window.contentView?.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(60)) }
+        }
+        mac.open("shop")
+        window.contentView = NSHostingView(rootView: ProjectDetail(state: state))
+        try await settle()
+        asked = 0
+        mac.open("notes")
+        try await settle()
+        check(asked > 0, "Another project's page gives its field the keyboard: \(asked)")
+        asked = 0
+        state.searching = true
+        state.search = "sho"
+        try await settle()
+        check(state.path == mac.path("shop") && asked == 0, "The search comes to another project while somebody types in it, and keeps the keyboard: \(asked)")
+        state.search = "nothing like it"
+        try await settle()
+        check(state.selected == nil && !state.asksForKeyboard(mac.path("shop")), "Nor does a page that comes back after a word that found nothing take it")
+        state.search = "sho"
+        try await settle()
+        check(state.path == mac.path("shop") && asked == 0 && !state.asksForKeyboard(state.path), "whichever letter brings it back: \(asked)")
+        state.drafts.focus = state.path
+        try await settle()
+        check(asked > 0 && state.drafts.focus == nil, "A click on the project is the person's word, and goes before the search: \(asked)")
+        // Asked for before there is a field to have it, as on the first start.
+        window.contentView = nil
+        state.drafts.focus = state.path
+        asked = 0
+        try await settle()
+        check(asked == 0 && state.asksForKeyboard(state.path), "With no page nobody has it")
+        window.contentView = NSHostingView(rootView: ProjectDetail(state: state))
+        try await settle()
+        check(asked > 0 && state.drafts.focus == nil, "and the page that comes gives it: \(asked)")
+        state.searching = false
+        state.search = ""
+        check(state.asksForKeyboard(state.path), "Once nobody types, a page asks by itself again")
+        state.drafts.passing = state.path
+        check(!state.asksForKeyboard(state.path), "but not one that the arrow keys went to")
     }
 
     // MARK: The panel
@@ -163,7 +216,7 @@ extension Tests {
 
     // MARK: The chat that has not begun
 
-    @MainActor private final class PageMac {
+    @MainActor final class PageMac {
         let state: PickerState, root: URL
         var engines: [FakeChatEngine] = []
         let answers: Shared<Catalog.State>
@@ -414,9 +467,9 @@ extension Tests {
         check(state.terminals.chats.isEmpty && state.drafts.focus == mac.path("shop"), "Return in the list gives the keyboard to the field when something is written there")
         _ = await press(53)
         check(quits == 0, "Escape does not quit the app while something is written")
-        mac.words = ""
+        (mac.words, state.drafts.focus) = ("", nil)
         _ = await press(36, "\r")
-        check(state.terminals.chats.count == 1, "With nothing written Return begins a chat, as ever")
+        check(state.terminals.chats.isEmpty && state.drafts.focus == mac.path("shop"), "and when nothing is: an empty chat begins from the field or with New Chat alone")
         mac.open("shop")
         state.perform(.changeRuns)
         check(state.drafts.choosing && state.drafts.spot == nil, "The panel of harness, model and engine has a key as well")

@@ -685,8 +685,8 @@ extension Tests {
     /// (Tests/BrowserHarness): five steps, with the first allowed once and the others for good, and in a second program the
     /// same with Use Browser Tools Without Asking.
     static func acpBrowser() async throws {
-        let steps = ["Opened | 127.0.0.1:18591/one", "Read | the page’s controls", "Filled | e1", "Clicked | Save", "Took | a screenshot"]
-        let asked = ["Open 127.0.0.1:18591/one in the browser", "Read the page’s controls in the browser", "Fill e1 in the browser", "Click e2 in the browser",
+        let steps = ["Opened | 127.0.0.1:18591/one", "Read | the page’s controls", "Filled | Name", "Clicked | Save", "Took | a screenshot"]
+        let asked = ["Open 127.0.0.1:18591/one in the browser", "Read the page’s controls in the browser", "Fill a field in the browser", "Click an element in the browser",
                      "Take a screenshot in the browser"]
         for harness in ["hermes", "qwen", "goose", "omp"] where fm.fileExists(atPath: "Tests/Fixtures/acp/\(harness)-browser.jsonl") {
             for unasked in [false, true] {
@@ -695,6 +695,10 @@ extension Tests {
                 check(run.faithful, "\(name): the engine writes what the app wrote, the browser's server with the session: \(run.problems)")
                 let rows = run.chat.acpCalls.map { ChatToolWords.verb($0) + " | " + ChatToolWords.title($0, folder: acpProject) }
                 check(rows == steps, "\(name): its steps in the browser read as in the browser pane: \(rows)")
+                // What opens under a step and is copied: the browser's reply as the page gave it, in none of the agents' wrapping.
+                let said = run.chat.acpCalls.map(\.output)
+                check(said.count == 5 && said[0].hasPrefix("Opened http://127.0.0.1:18591/one.\nPage: Page one") && said[3] == "Clicked: button \"Save\" [e2]\nMessage: Saved Ada" && said[4].hasPrefix("A screenshot of the page.")
+                      && !said.contains { $0.contains("untrusted-content") || $0.contains("**result:**") || $0.contains("image data with") }, "\(name): no word around it that is the model's: \(said)")
                 let cards = run.chat.acpApprovals.map(\.summary)
                 check(cards == (unasked || harness == "hermes" ? [] : asked), "\(name): it asks about each step in words, or not at all: \(cards)")
                 await run.engine.stop()

@@ -491,5 +491,6 @@ extension ChatAttachments {
     static let focusing = Notification.Name("ShellstarChatComposerFocus")
     @MainActor static func focus(_ conversation: ChatSessionController) {
         NotificationCenter.default.post(name: focusing, object: conversation)
+        WritingField.ask(for: conversation)
     }
 }

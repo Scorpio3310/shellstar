@@ -531,9 +531,14 @@ struct ChatToolSummary: Equatable, Sendable {
 /// The words of a tool call's line.
 enum ChatToolWords {
     /// The second line of a call that started a subagent: its newest step while it works, and what it came back with, by
-    /// its first words, once it is done. Nil for any other call.
+    /// its first words, once it is done. Of a step in the browser, what came of it. Nil for any other call.
     static func under(_ step: ChatSteps.Step, folder: String) -> String? {
-        guard prose(step.call) || !step.inner.isEmpty else { return nil }
+        // A step in the browser is done by no one else: under it stands what came of it, where that says more.
+        if step.inner.isEmpty, let (command, _) = ChatMCPTool.browser(step.call.name, input: step.call.arguments) {
+            guard let news = ChatBrowserReply.news(command, step.call), ChatMCPTool.words(step.call)?.title.contains(news) != true else { return nil }
+            return ChatMarks.shown(news)
+        }
+        guard delegated(step.call) || !step.inner.isEmpty else { return nil }
         switch step.call.status {
         case .pending, .running:
             return step.inner.last.map { verb($0) + " " + title($0, folder: folder) } ?? (step.call.status == .running ? "Starting" : nil)
@@ -595,10 +600,11 @@ enum ChatToolWords {
         return name.isEmpty ? "Tool" : name
     }
 
-    /// Whether the call's line is said in words rather than a command or a path: what a subagent was set to do.
-    static func prose(_ call: ChatToolCall) -> Bool {
-        call.kind == .other && delegates.contains(call.name) || ChatMCPTool.browser(call.name, input: call.arguments) != nil
-    }
+    /// Whether the call set a subagent to work.
+    static func delegated(_ call: ChatToolCall) -> Bool { call.kind == .other && delegates.contains(call.name) }
+    /// Whether the call's line is said in words rather than a command or a path: what a subagent was set to do, or a step in
+    /// the browser.
+    static func prose(_ call: ChatToolCall) -> Bool { delegated(call) || ChatMCPTool.browser(call.name, input: call.arguments) != nil }
 
     /// What a change does to its files: makes them ("Add"), deletes them ("Delete"), or else changes them ("Edit").
     static func change(_ call: ChatToolCall) -> String {
@@ -1054,10 +1060,14 @@ struct ChatAnswers: Equatable, Sendable {
     /// The labels chosen, in the order the card has them, and the words written last.
     var answers: [[String]] {
         question.parts.indices.map { index in
-            let labels = question.parts[index].choices.map(\.label).filter { chosen[index].contains($0) }
-            let words = other[index].trimmingCharacters(in: .whitespacesAndNewlines)
-            return labels + (writing[index] && !words.isEmpty ? [words] : [])
+            question.parts[index].choices.map(\.label).filter { chosen[index].contains($0) } + own(index)
         }
+    }
+    /// The person's own words, in the parts where "Other…" is chosen.
+    var words: [String] { question.parts.indices.flatMap(own) }
+    private func own(_ part: Int) -> [String] {
+        let words = other[part].trimmingCharacters(in: .whitespacesAndNewlines)
+        return writing[part] && !words.isEmpty ? [words] : []
     }
     /// Every part has an answer.
     var ready: Bool { answers.allSatisfy { !$0.isEmpty } }
@@ -1481,6 +1491,19 @@ extension ChatSessionController {
     /// The person's answer on a question's card. Skip answers nothing.
     func answer(_ id: String, _ answers: ChatAnswers?, question: ChatQuestion) async throws {
         try await answer(id, with: answers?.answers ?? ChatAnswers.skipped(question))
+        forms[id] = nil
+    }
+    /// What the question's card holds. Another question that came by the same id starts anew.
+    func form(of id: String, _ question: ChatQuestion) -> ChatAnswers {
+        forms[id].flatMap { $0.question.parts == question.parts ? $0 : nil } ?? ChatAnswers(question)
+    }
+    /// The person's own words on the cards of questions that wait. A quit ends the questions, and the composer keeps the
+    /// words (`KeptComposer`).
+    var answerWords: [String] {
+        (transcript.openTurn?.items ?? []).flatMap { item -> [String] in
+            guard case .question(let question) = item.content, question.pending else { return [] }
+            return form(of: item.id, question).words
+        }
     }
 
     /// The person's answer on a plan's card: start on it in a mode, or keep planning, with what to change.

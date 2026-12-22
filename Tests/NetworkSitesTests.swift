@@ -55,7 +55,7 @@ extension Tests {
         LocalNames.standIn(hosts: "127.0.0.1 shop.test")
         defer { LocalNames.stand.withLock { $0 = nil } }
         let letting = { AddSite.words(NetSite.typed($0), blocked: ["youtube.com"], letting: true, allowed: ["github.com"]) }
-        check(letting("example.com") == "Allows example.com and www.example.com, and no other name under it." && letting("github.com") == "github.com is allowed already." && letting("nas.local").hasPrefix("nas.local can’t be allowed by its name.")
+        check(letting("example.com") == "Allows example.com, with or without www. before it, and no other name under it." && letting("github.com") == "github.com is allowed already." && letting("nas.local").hasPrefix("nas.local can’t be allowed by its name.")
               && letting("youtube.com").hasPrefix("Allows youtube.com") && letting("shop.test") == "shop.test is on this Mac, so it is always reached." && field("shop.test").hasPrefix("Blocks shop.test"),
               "and with the internet blocked what it lets through, which is less than a block takes: \(letting("example.com"))")
     }

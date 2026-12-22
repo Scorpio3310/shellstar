@@ -118,7 +118,8 @@ extension Tests {
         says(NetworkAnswer(NetSummary(blocked: 2), blocked: true, allowed: ["mcp.example.com"], whose: "for this chat"), "Only mcp.example.com can be reached", "You allowed it for this chat. 2 attempts were stopped.", "One site let through")
         says(NetworkAnswer(NetSummary(), blocked: true, allowed: ["a.example", "b.example"]), "Only 2 sites can be reached", "You allowed them.", "Two sites let through, one of them for the project")
         says(NetworkAnswer(NetSummary(), blocked: true, allowed: ["a.example"], whose: "in coffee-store", lan: true), "Only a.example and your network can be reached", "You allowed it in coffee-store.", "With the local network it isn't the site alone")
-        says(NetworkAnswer(NetSummary(), blocked: true, allowed: ["a.example"], whose: "for this chat", shares: true), "a.example can be reached", "Other sites at its provider may be, too. You allowed it for this chat.", "Nor with a provider that answers for its other sites")
+        says(NetworkAnswer(NetSummary(), blocked: true, allowed: ["a.example"], whose: "for this chat", shares: ["a.example"]), "a.example can be reached", "Other sites at its provider may be, too. You allowed it for this chat.", "Nor with a provider that answers for its other sites")
+        says(NetworkAnswer(NetSummary(), blocked: true, allowed: ["a.example", "b.example"], shares: ["b.example"]), "2 sites can be reached", "Other sites at the provider of b.example may be, too. You allowed them.", "of which it says whose, among several")
         says(NetworkAnswer(NetSummary(), blocked: true, allowed: ["a.example"], looked: false), "The internet is blocked, except for a.example", "Looking for programs that still run from before.", "Nor is all of it called blocked before the first look")
         says(NetworkAnswer(NetSummary(), blocked: false, place: "ollama.com"), "Your prompts leave this Mac", "The model runs at ollama.com. What the chat reads and writes goes there.", looks: true, "A cloud model, before anything was sent")
         says(NetworkAnswer(NetSummary(), blocked: false, watched: false), "Not watched", "What this chat sends can’t be shown. Watch Network Traffic in Settings › Chats counts for new chats.", looks: true, "Not watched")
@@ -172,7 +173,8 @@ extension Tests {
               && NetworkWords.block(on: false, wait: NetworkWait(switches: NetSwitches(blocked: true)), place: nil, allowed: 0, harness: "claude") == "Still open. Blocks when the reply ends."
               && NetworkWords.block(on: true, wait: NetworkWait(switches: NetSwitches()), place: nil, allowed: 0, harness: "claude") == "From the next message on."
               && NetworkWords.block(on: true, wait: nil, place: nil, allowed: 2, harness: "claude") == "Only this Mac, its model and the 2 sites you allowed."
-              && NetworkWords.block(on: true, wait: nil, place: nil, allowed: 1, lan: true, harness: "claude") == "Only this Mac, its model, your network and the site you allowed.",
+              && NetworkWords.block(on: true, wait: nil, place: nil, allowed: 1, lan: true, harness: "claude") == "Only this Mac, its model, your network and the site you allowed."
+              && NetworkWords.block(on: true, wait: nil, place: nil, allowed: 1, shares: true, harness: "claude") == "This Mac, its model and the site you allowed.",
               "Under Block Internet stands what it means for the harness, or why it can't help")
         check(NetworkWords.skip(on: true, wait: nil, blocked: false, harness: "codex", name: "Codex") == "Codex is asked. Codex still checks GitHub."
               && NetworkWords.skip(on: false, wait: nil, blocked: false, harness: "pi", name: "Pi") == "Pi is asked. Commands still go out."

@@ -44,10 +44,10 @@ extension NetworkWords {
         return enclosed ? "ssh and a few other programs have no internet until this chat starts again." : nil
     }
     /// Under Block Internet in a project's sheet.
-    static func project(blocked: Bool, lan: Bool, allowed: Int) -> String {
+    static func project(blocked: Bool, lan: Bool, allowed: Int, shares: Bool = false) -> String {
         guard blocked else { return "New chats can use the internet." }
         guard allowed > 0 else { return lan ? "New chats reach only this Mac, the model on it and your network." : "New chats reach only this Mac and the model on it." }
-        return "New chats reach only this Mac, its model" + (lan ? ", your network" : "") + " and \(allowed == 1 ? "the site" : "the \(allowed) sites") you allowed."
+        return "New chats reach \(shares ? "" : "only ")this Mac, its model" + (lan ? ", your network" : "") + " and \(allowed == 1 ? "the site" : "the \(allowed) sites") you allowed."
     }
     static let doubt = (title: "This list may have been changed outside Shellstar",
                         text: "Shellstar’s own copy of it in the Keychain is missing or can’t be read. Until you decide, only what it blocks counts.")
@@ -243,7 +243,7 @@ struct AddSite: View {
         case .site(let name) where letting && LocalNames.here(name): "\(name) is on this Mac, so it is always reached."
         case .site(let name) where letting && allowed.contains(name): "\(name) is allowed already."
         case .site(let name) where letting && NetAllowance.both(name).isEmpty: "\(name) can’t be allowed by its name. For a device on your network, use Local Network."
-        case .site(let name) where letting: "Allows \(name) and www.\(name), and no other name under it."
+        case .site(let name) where letting: "Allows \(name), with or without www. before it, and no other name under it."
         case .site(let name) where blocked.contains(name): "\(name) is blocked already."
         case .site(let name): "Blocks \(name) and everything under it, such as www.\(name)."
         case .unfinished(let words), .no(let words): words
@@ -338,7 +338,7 @@ struct NetworkSheet: View {
             }
             if known.doubted { SitesDoubt { book.settle(path, trust: $0) } }
             VStack(alignment: .leading, spacing: 0) {
-                NetworkSwitch(title: "Block Internet", line: NetworkWords.project(blocked: blocked, lan: known.network.lan == true, allowed: stands.count(where: \.allowed)), help: NetworkWords.blockHelp, on: blocked) { on in
+                NetworkSwitch(title: "Block Internet", line: NetworkWords.project(blocked: blocked, lan: known.network.lan == true, allowed: stands.count(where: \.allowed), shares: stands.contains(where: \.shares)), help: NetworkWords.blockHelp, on: blocked) { on in
                     book.save(path) { $0.blocked = on == state.network.newChat.blocked ? nil : on }
                 }
                 Divider().padding(.leading, 12)

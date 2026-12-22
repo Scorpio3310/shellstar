@@ -816,6 +816,7 @@ extension Tests {
         await launch()
         guard let early = state.terminals.chats.first, await until(.seconds(15), { screen(early).contains("RAN:hermes:") }) else { return check(false, "A Hermes chat starts") }
         gateway.withLock { $0 = .open }
+        state.gatewayRequest = nil
         state.network.change(early.id, blocked: true, quiet: false)
         _ = await until { state.gatewayRequest != nil }
         let offer = state.gatewayRequest

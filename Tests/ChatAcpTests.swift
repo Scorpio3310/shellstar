@@ -123,7 +123,9 @@ final class AcpScript: Sendable {
                 return have?["modeId"] == want?["modeId"] ? nil : problem
             case "session/set_config_option":
                 return have?["configId"] == want?["configId"] && have?["value"] == want?["value"] ? nil : problem
-            case "session/load", "session/cancel":
+            case "session/new", "session/load":
+                return have?["sessionId"] == want?["sessionId"] && (want?["mcpServers"] == nil || have?["mcpServers"] == want?["mcpServers"]) ? nil : problem
+            case "session/cancel":
                 return have?["sessionId"] == want?["sessionId"] ? nil : problem
             default:
                 return nil
@@ -247,7 +249,7 @@ private func acpOpened(_ steps: [AcpScript.Step]) -> AcpJSON? {
 /// research's driver asked that the Chat view has no call for is left out with its answer: the list of sessions, a
 /// model that is the one the session runs, options the composer does not show, a mode by its option where the
 /// session has modes of its own. `resume` loads the session the recording loads.
-func acpReplayed(_ harness: String, _ name: String, program: Int = 0, answers: [[String]] = [["Violet"]]) async throws -> AcpReplay {
+func acpReplayed(_ harness: String, _ name: String, program: Int = 0, answers: [[String]] = [["Violet"]], unasked: Bool = false) async throws -> AcpReplay {
     var steps = try AcpScript.programs(name)[program]
     let opened = acpOpened(steps)
     let offer = opened.map(Acp.Offer.init) ?? Acp.Offer()
@@ -282,7 +284,14 @@ func acpReplayed(_ harness: String, _ name: String, program: Int = 0, answers: [
     }.first
     let mode = offer.mode ?? offer.option("mode")?.current ?? "ask"
     let script = AcpScript(steps)
-    let engine = AcpEngine(harness: harness, messages: "message", grace: .seconds(30)) { _, _ in script.connection }
+    // The app's browser, where the session was given its server.
+    let servers = steps.lazy.compactMap { step -> [AcpJSON]? in
+        guard case .app(let line) = step, let value = AcpJSON.parse(line), value["method"]?.string?.hasPrefix("session/") == true else { return nil }
+        return value["params"]?["mcpServers"]?.array
+    }.first ?? []
+    var connection = script.connection
+    connection.browser = BrowserWiring.Session(servers: servers, unasked: unasked)
+    let engine = AcpEngine(harness: harness, messages: "message", grace: .seconds(30)) { [connection] _, _ in connection }
     let watch = AcpWatch(engine, permission: ChatPermission(rawValue: mode))
     try await engine.start(ChatStart(folder: acpProject, model: "demo-model", permission: ChatPermission(rawValue: mode), resume: loaded))
     var rounds = 0
@@ -363,6 +372,7 @@ extension Tests {
         try await acpVibe()
         try await acpOmp()
         try await acpGoose()
+        try await acpBrowser()
         try await acpOpenCode()
         try await acpHermes()
         try await acpCrossLoads()
@@ -657,6 +667,27 @@ extension Tests {
         check(loaded.faithful, "goose: loading: \(loaded.problems)")
         check(Array(loaded.chat.acpUsers.prefix(acpAsked.count)) == acpAsked, "goose: the loaded conversation: \(loaded.chat.acpUsers)")
         await loaded.engine.stop()
+    }
+
+    /// The app's browser in a session, from what each agent sent in the macOS 27 VM once it was started as the app starts it
+    /// (Tests/BrowserHarness): five steps, with the first allowed once and the others for good, and in a second program the
+    /// same with Use Browser Tools Without Asking.
+    static func acpBrowser() async throws {
+        let steps = ["Opened | 127.0.0.1:18591/one", "Read | the page’s controls", "Filled | e1", "Clicked | Save", "Took | a screenshot"]
+        let asked = ["Open 127.0.0.1:18591/one in the browser", "Read the page’s controls in the browser", "Fill e1 in the browser", "Click e2 in the browser",
+                     "Take a screenshot in the browser"]
+        for harness in ["hermes", "qwen", "goose", "omp"] where fm.fileExists(atPath: "Tests/Fixtures/acp/\(harness)-browser.jsonl") {
+            for unasked in [false, true] {
+                let run = try await acpReplayed(harness, harness + "-browser", program: unasked ? 1 : 0, unasked: unasked && BrowserWiring.answered.contains(harness))
+                let name = harness + (unasked ? ", without asking" : "")
+                check(run.faithful, "\(name): the engine writes what the app wrote, the browser's server with the session: \(run.problems)")
+                let rows = run.chat.acpCalls.map { ChatToolWords.verb($0) + " | " + ChatToolWords.title($0, folder: acpProject) }
+                check(rows == steps, "\(name): its steps in the browser read as in the browser pane: \(rows)")
+                let cards = run.chat.acpApprovals.map(\.summary)
+                check(cards == (unasked || harness == "hermes" ? [] : asked), "\(name): it asks about each step in words, or not at all: \(cards)")
+                await run.engine.stop()
+            }
+        }
     }
 
     static func acpOpenCode() async throws {

@@ -123,7 +123,7 @@ struct ChatOpening: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // At once with what the folder holds, a moment later: a question that came first would move up for it.
-        .opacity(project == nil ? 0 : 1)
+        .opacity(project == nil && !loose ? 0 : 1)
         .task(id: chat.folder) {
             let folder = chat.folder
             project = await Task.detached { ChatProject.read(folder) }.value

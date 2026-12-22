@@ -2114,12 +2114,15 @@ extension Tests {
         let listed = Shared<[Chat]>([]), held = Shared(false)
         let store = Store(base.appendingPathComponent("settings"))
         let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
+        // Chats at work on one engine have it asked whether it is (`ChatTurns`): it says nothing.
+        var services = inert
+        services.activity = { _ in nil }
         // Claude Code's list, which a check holds back to see what the page shows while it is read.
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in
             let limit = Date().addingTimeInterval(10)
             while held.get(), Date() < limit { usleep(5_000) }
             return listed.get()
-        }, fetch: { _, _ in result }, services: inert, setup: setup)
+        }, fetch: { _, _ in result }, services: services, setup: setup)
         state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
         state.terminals.chatMode.engine = { chat, _ in FakeChatEngine(harness: chat.tool) }
         state.catalog = result

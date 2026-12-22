@@ -92,6 +92,9 @@ import AppKit
         letGo()
     }
 
+    /// Find's move is not over, and the person has not scrolled since.
+    var finds: Bool { finding.map { .now < $0 } ?? false }
+
     private func keep(_ now: Bool) {
         leaving = false
         opening = false

@@ -108,6 +108,10 @@ extension Tests {
         try draw("settings-letter", form(ShortcutRow(keeper: letter), 92))
         try draw("copied", page(ChatNoteView(note: ChatNote(level: .info, text: LooseFiles.words([("beans.txt", "beans 2.txt")])))))
 
+        // A new chat before its first message.
+        let asking = OpenChat.still(folder: LooseChats.folder, model: "m", tool: "pi", mode: .new, phase: .running)
+        try draw("opening", page(ChatOpening(state: state, chat: asking, conversation: ChatSessionController(harness: "pi", folder: asking.folder, model: "m") { _ in FakeChatEngine(harness: "pi") })))
+
         // The sheet.
         func sheeted(_ editor: GoOnEditor) -> some View {
             while !editor.project.isEmpty, !editor.looked { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01)) }

@@ -201,6 +201,12 @@ extension Tests {
         walk.same("The files a folder is asked about for", "Sources/ChatFolderTrust.swift",
                   Set(walk.ids.filter { !ChatFolderTrust.found($0, folder: project.path, top: nil, from: project.path).isEmpty }),
                   asked, "`ChatFolderTrust.asked`")
+        // Whether that yes counts in the worktree of a task of Run Later, which nobody is asked about at night.
+        let later = "Sources/RunLaterTrust.swift"
+        walk.table("What else is compared in a task's worktree", later, of: asked,
+                   none: ["omp": "its extensions, hooks, tools and plugins are among the files it is asked about for"]) { !LaterTrust.also($0).isEmpty }
+        walk.cases("Trusted by the harness's own record", later, from: "static func covers(", to: "default:",
+                   asked.subtracting(["opencode", "omp"]), "the harnesses that keep a record of trusted folders; for the others there is the app's")
     }
 
     // MARK: What a chat is given as it starts
@@ -579,6 +585,7 @@ extension Tests {
         "ChatConversation.swift": "what an answer that is remembered lets through, for the three whose answers the app words itself",
         "ChatPanels.swift": "renaming, where the harness keeps the name with the conversation",
         "ChatProblems.swift": "the command that signs in, where the harness has one",
+        "ChatProcess.swift": "one thing each that a start needs: Pi's first message, Codex's trust in the folder, and OpenCode's package and limit",
         "ChatSessionController.swift": "Codex's own commands and first mode, and Pi's modes, which are walked as Modes",
         "NetworkGateway.swift": "the three that leave a program of their own running for all their chats: two gateways, and Oh My Pi's",
     ]

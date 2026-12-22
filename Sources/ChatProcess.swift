@@ -125,6 +125,8 @@ struct ChatSetup: Sendable {
     var instructions: @Sendable (String, String, [String: String]) -> [String: String] = {
         InstructionWiring.environment(tool: $0, path: $1, base: $2)
     }
+    /// What oMLX said of a model's window, for OpenCode's limit of a reply there (see `OpenCodeLimit`).
+    var window: @Sendable (String) -> OpenCodeLimit.Window? = { OpenCodeLimit.window(of: $0) }
     /// Whether the chats of a folder are to be kept to it (Keep to This Folder), asked only of a launch that does not say
     /// (see `Fence.Word`).
     var kept: @Sendable (String) -> Bool = { Store().fence(for: $0).on }
@@ -228,6 +230,13 @@ struct ChatLaunch: Equatable, Sendable {
         }
         // After the hooks': OpenCode's inline configuration then has their plugin and the instructions.
         values.merge(setup.instructions(tool, path, values)) { $1 }
+        if tool == "opencode" { values.merge(OpenCodePackage.environment(folder: path, base: values)) { $1 } }
+        // On oMLX, whose launcher starts OpenCode with a limit that leaves a small window no room. The recipe names it elsewhere.
+        if tool == "opencode", engine?.kind == .omlx,
+           let content = OpenCodeLimit.content(model: model, window: setup.window(model), existing: values[BrowserWiring.opencodeVariable],
+                                               project: OpenCodeLimit.project(path)) {
+            values[BrowserWiring.opencodeVariable] = content
+        }
         values.merge(fenced) { $1 }
         // Last: the chat's proxy. The launcher script puts its variables back just before the harness starts.
         let network = NetworkWiring.make(setup.network(), tool: tool, folder: path, model: model, engine: engine,

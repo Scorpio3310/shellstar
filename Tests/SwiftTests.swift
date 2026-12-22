@@ -1818,7 +1818,7 @@ struct Tests {
         check(Command.allCases.filter { !(needChat + [.worktreeChat, .updateHarness]).contains($0) }.allSatisfy(picker.enabled)
               && !needChat.contains(where: picker.enabled) && !picker.checked(.keepAwake) && !picker.enabled(.worktreeChat)
               && !picker.enabled(.updateHarness),
-              "With a project, a model and oMLX, every command is enabled except the seventeen that need an open chat, the one that needs a repository and the harness update before its version is known")
+              "With a project, a model and oMLX, every command is enabled except the eighteen that need an open chat, the one that needs a repository and the harness update before its version is known")
         picker.show(.models)
         check(Command.allCases.filter(picker.enabled) == [.find, .reload, .settings], "A sheet leaves only Find, Reload and Settings enabled")
         picker.perform(.newChat)
@@ -2021,6 +2021,11 @@ struct Tests {
         check(Harness.known.filter { !$0.package.isEmpty }.allSatisfy { HarnessVersion.package($0.package) } && HarnessVersion.package("opencode-ai")
               && !["", "@scope", "@/x", "a/b", "../x", "@a/b/c", "A", "a b", "@a/b?c", "a%2Fb", "-/x", ".hidden"].contains(where: HarnessVersion.package),
               "A package is asked for by a name npm could take, and by nothing that could lead elsewhere")
+        let codes = Harness.named("opencode")
+        check([nil, "1.19.6", "2.0.0", "2.6.6", "10.1", "next"].map { codes.package(for: $0) } == ["opencode-ai", "opencode-ai", "@opencode/cli", "@opencode/cli", "@opencode/cli", "opencode-ai"]
+              && HarnessVersion.package("@opencode/cli") && Harness.known.filter { $0.id != "opencode" }.allSatisfy { $0.package(for: "2.6.6") == $0.package }
+              && HarnessVersion.read("opencode v2.6.6") == "2.6.6",
+              "OpenCode 2 is looked up where it is published, which is another package than version 1's")
         let table = Harness.known.map {
             [$0.id, $0.continues.joined(separator: " "), $0.resumes.joined(separator: " "), $0.update.joined(separator: " "), $0.package].joined(separator: "|")
         }

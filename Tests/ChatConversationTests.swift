@@ -31,6 +31,10 @@ extension Tests {
         chatConversationRevertEnds()
         chatConversationRevertLinks()
         try await chatConversationRevertAgain()
+        chatConversationCards()
+        chatConversationCounts()
+        try await chatConversationEnds()
+        try await chatConversationRests()
         chatConversationToolTabs()
         try await chatConversationRevertNote()
         chatConversationRewindAgrees()
@@ -1042,6 +1046,131 @@ extension Tests {
         let empty = DiffModel(path: folder + "/empty.ts", created: true)
         check(ChatRevert.remaining([empty], reverted: [ChatRevert.whole(empty.path)]).isEmpty, "A file made empty goes by its name")
         await conversation.end()
+    }
+
+    /// A turn's card of changes, and the line that says what a turn does (review of 21 December).
+    private static func chatConversationCards() {
+        func edit(_ path: String) -> DiffModel { DiffModel.replacing("a", with: "b", path: path, line: 1) }
+        func turn(_ id: String) -> ChatTurn {
+            ChatTurn(id: id, items: [ChatItem(id: "user-" + id, content: .user(ChatUserMessage(text: "Change them")))], stop: .endTurn,
+                     diffs: [edit("/p/one.ts"), edit("/p/two.ts")])
+        }
+        let turns = [turn("t1"), turn("t2")], kept = ChatBlock.Kept()
+        func cards(_ reverted: Set<String>) -> [String: [String]] {
+            var cards: [String: [String]] = [:]
+            for block in ChatBlock.placed(turns, folder: "/p", reverted: reverted, kept: kept).map(\.block) {
+                if case .changes(let turn, let files) = block { cards[turn] = files.map(\.path) }
+            }
+            return cards
+        }
+        let both = ["/p/one.ts", "/p/two.ts"], first = Set(ChatRevert.keyed(edit("/p/one.ts")).map(\.key))
+        check(cards([]) == ["t1": both, "t2": both], "Each turn's card has the files it changed")
+        // Taken back after the first turn, and made again the same in the second.
+        for pass in 1 ... 2 {
+            let shown = cards(first)
+            check(shown == ["t1": ["/p/two.ts"], "t2": both], "A change taken back and made again the same is in the later turn's card, look \(pass): \(shown)")
+        }
+
+        var call = ChatToolCall(name: "Task", kind: .other, title: "Look around", input: "{}", inputState: .whole, status: .running)
+        call.output = ""
+        let ask = ChatItem(id: "ask", content: .approval(ChatApproval(tool: nil, kind: .execute, summary: "Run npm test", options: [.once, .deny])), parent: "task")
+        let task = ChatItem(id: "task", content: .tool(call))
+        check(ChatProgress.doing(ChatTurn(id: "t", items: [task])) == "Working" && ChatProgress.doing(ChatTurn(id: "t", items: [task, ask])) == "Waiting for you",
+              "A turn whose subagent asks waits for the person, as its card does")
+    }
+
+    /// The counts a test runner prints are found in time that grows with the output, also in one that is a long number.
+    private static func chatConversationCounts() {
+        check(ChatToolSummary.tests("Tests  3 failed | 12 passed (15)")?.text == "3 failed" && ChatToolSummary.tests("ok\n0 failed\n12 passed\n")?.text == "12 passed"
+              && ChatToolSummary.tests("it failed") == nil && ChatToolSummary.tests("a failed\n7 passed")?.text == "7 passed",
+              "A test run's row says how many failed, or passed")
+        let text = "3 failed, then 12 passed\nx 4 failed"
+        check(ChatToolSummary.counts(of: "failed", in: text).map { String(text[$0]) } == ["3 failed", "4 failed"]
+              && ChatToolSummary.counts(of: "passed", in: text).map { String(text[$0]) } == ["12 passed"], "each where it stands")
+        let styled = ChatOutputView.styled(text)
+        let coloured = styled.runs.filter { $0.foregroundColor != nil }.map { String(styled[$0.range].characters) }
+        check(coloured == ["3 failed", "12 passed", "4 failed"], "and those words are coloured, no others: \(coloured)")
+        // The thread's own time, so that a busy Mac says nothing. The old way took 27 seconds here.
+        func spent() -> Double { var now = timespec(); clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now); return Double(now.tv_sec) + Double(now.tv_nsec) / 1e9 }
+        let digits = String(repeating: "7", count: 20_000), before = spent()
+        check(ChatToolSummary.tests(digits) == nil, "A long number is no count")
+        _ = ChatOutputView.styled(digits + " failed")
+        check(spent() - before < 3, "and costs no time to speak of: \(spent() - before) s")
+    }
+
+    /// What was on its way when a program goes comes back to the composer: a message sent with Send Now whose turn was
+    /// still being stopped, and the one the harness had not answered, with what waited behind it (review of 21 December:
+    /// Medium 3, Low 4).
+    private static func chatConversationEnds() async throws {
+        func ends(_ error: String?, _ prepare: @MainActor (ChatSessionController) -> Void) async throws -> ChatSessionController {
+            let engine = FakeChatEngine()
+            let conversation = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in engine }
+            conversation.draft = "First"
+            try await conversation.submit()
+            _ = await waitFor { conversation.status == .working }
+            prepare(conversation)
+            await engine.say(.ended(error: error))
+            _ = await waitFor { if case .ended = conversation.phase { true } else { false } }
+            return conversation
+        }
+        let jumped = try await ends(nil) { conversation in
+            conversation.jumping = ChatQueuedMessage(text: "Now this")
+            conversation.queued = [ChatQueuedMessage(text: "Later that")]
+        }
+        check(jumped.jumping == nil && jumped.queued.isEmpty && jumped.draft == "First\n\nNow this\n\nLater that",
+              "A message sent with Send Now comes back when the program goes, before the queue and after the one it was to follow: \(jumped.draft)")
+        let crashed = try await ends("It crashed") { $0.queued = [ChatQueuedMessage(text: "Second")] }
+        check(crashed.draft == "First\n\nSecond", "After a crash the unanswered message comes back with the queue behind it: \(crashed.draft)")
+        let written = try await ends("It crashed") { conversation in
+            conversation.queued = [ChatQueuedMessage(text: "Second")]
+            conversation.draft = "Being written"
+        }
+        check(written.draft == "Second\n\nBeing written", "but not into what the person writes: \(written.draft)")
+    }
+
+    /// Messages that waited when the app quit, or when the chat went to its terminal, wait for the person: the queue says
+    /// so, nothing sends them, and Send keeps their order (live checks of 22 December).
+    private static func chatConversationRests() async throws {
+        func restored(_ engine: FakeChatEngine, draft: String = "") async throws -> ChatSessionController {
+            let before = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in FakeChatEngine() }
+            before.queued = [ChatQueuedMessage(text: "First"), ChatQueuedMessage(text: "Second")]
+            before.draft = draft
+            let conversation = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in engine }
+            KeptComposer(before)?.restore(into: conversation)
+            return conversation
+        }
+        func sent(_ engine: FakeChatEngine) async -> [String] { await engine.asked.filter { $0.hasPrefix("send") } }
+        check(ChatQueuedRow.resting(1) == "Not sent yet" && ChatQueuedRow.resting(3) == "3 not sent yet", "The queue says that its messages are not sent yet")
+
+        // With nothing running, and once the program runs, as after the terminal and back.
+        let engine = FakeChatEngine(), conversation = try await restored(engine, draft: "Third")
+        check(conversation.resting && conversation.queued.count == 2, "After a quit the queue waits for the person")
+        conversation.begin()
+        _ = await waitFor { conversation.status == .idle }
+        try? await Task.sleep(for: .milliseconds(100))
+        let early = await sent(engine)
+        check(conversation.resting && early.isEmpty, "also once the harness runs, and nothing goes by itself: \(early)")
+        try await conversation.submit()
+        check(await waitFor { await sent(engine) == ["send First\n\nSecond\n\nThird"] } && conversation.queued.isEmpty && conversation.draft.isEmpty,
+              "A message sent then goes behind them, in one with them: \(await sent(engine))")
+        await conversation.end()
+
+        let other = FakeChatEngine(), second = try await restored(other)
+        second.sendResting()
+        check(await waitFor { await sent(other) == ["send First\n\nSecond"] } && !second.resting && second.queued.isEmpty,
+              "Send starts the harness and sends them in their order: \(await sent(other))")
+        await second.end()
+
+        // One of them sent alone takes none of the others along.
+        let third = FakeChatEngine(), alone = try await restored(third)
+        if let last = alone.queued.last { try await alone.sendNow(last.id) }
+        _ = await waitFor { alone.status == .working }
+        await third.say(.turnEnded(.endTurn, usage: nil))
+        _ = await waitFor { alone.status == .idle }
+        try? await Task.sleep(for: .milliseconds(100))
+        let went = await sent(third)
+        check(went == ["send Second"] && alone.queued.map(\.text) == ["First"] && alone.resting, "Send Now on one leaves the other where it waits: \(went)")
+        await alone.end()
     }
 
     /// The approval card's keys: ⌘↩ allows once, never for good; Esc denies once, never for good; and once a note is

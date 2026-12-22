@@ -392,6 +392,21 @@ extension ChatSessionController: ChatInLine {
         line?.giveUp()
     }
 
+    /// Messages that were kept wait in the queue, after a quit or a move to the terminal and back, and nothing is to send
+    /// them: the queue says so, with Send beside it.
+    var resting: Bool {
+        guard held == nil, transcript.openTurn == nil, !opening, phase != .starting else { return false }
+        return queued.contains(where: \.kept)
+    }
+    /// Send over the queue: what was kept goes, all of it, in its order.
+    func sendResting() {
+        guard resting else { return }
+        for index in queued.indices { queued[index].kept = false }
+        sends += 1
+        guard line?.enter(self) ?? true else { return }
+        goOn()
+    }
+
     /// Sends what waits, as one message, as the terminals send their queues; a command goes alone. Each stays in the queue,
     /// where it can still be taken out, until the program has been seen to run. What does not go is given back to the
     /// composer.

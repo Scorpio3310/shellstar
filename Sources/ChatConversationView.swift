@@ -67,7 +67,6 @@ struct ChatConversationView: View {
     let state: PickerState
     let chat: OpenChat
     @Bindable var conversation: ChatSessionController
-    /// Opens at the end of the conversation.
     /// Keeps the column at its end, until the person scrolls away from it.
     @State private var scroll = ChatScroll()
     /// The block the column was opened at (see `open`).
@@ -291,7 +290,7 @@ struct ChatConversationView: View {
             if !state.browserShown { state.toggleBrowser() }
             Task { if let refused = await state.browsers.navigate(chat, to: url.absoluteString) { state.notice = refused } }
             return true
-        }, attach: { [conversation] url in Task { await conversation.attach([url]) } })
+        }, attach: { [conversation] url in ChatAdding.add(to: conversation) { await conversation.attach([url]) } })
     }
 
     /// The pointer went into a turn's block, or out of it. Out of one, the actions stay a moment, in case it goes into

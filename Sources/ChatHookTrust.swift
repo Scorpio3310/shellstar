@@ -110,7 +110,7 @@ struct ChatHookTrustCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if !trust.listed.isEmpty {
                         Button {
-                            withAnimation(.easeOut(duration: 0.15)) { listed.toggle() }
+                            withAnimation(ChatMotion.quick) { listed.toggle() }
                         } label: {
                             Label(listed ? "Hide Hooks" : "Show Hooks", systemImage: listed ? "chevron.down" : "chevron.right")
                                 .labelStyle(DisclosureLabel())

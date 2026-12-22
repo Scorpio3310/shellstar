@@ -82,7 +82,9 @@ final class OpenChats {
     @ObservationIgnored var devServer: (OpenChat, URL, DevServerSource) -> Bool = { _, _, _ in false }
     /// A file whose path the person clicked in a chat's terminal, and its line where one was named (see
     /// `TerminalGate.opensFile`). True: it was opened.
-    @ObservationIgnored var opensFile: (OpenChat, URL, Int?, _ refused: Bool) -> Bool = { _, _, _, _ in false }
+    @ObservationIgnored var opensFile: (OpenChat, URL, Int?) -> Bool = { _, _, _ in false }
+    /// A chat's program has ended, and its terminal still has what it said last.
+    @ObservationIgnored var over: (OpenChat) -> Void = { _ in }
     /// The person pressed Return in a chat's terminal: they wrote to its program.
     @ObservationIgnored var submitted: (OpenChat) -> Void = { _ in }
     /// A chat's turn ended, well or not. The files in its folder may have changed, and its conversation is saved.
@@ -177,7 +179,7 @@ final class OpenChats {
         chat.ended = { [weak self] in self?.ended($0) }
         chat.bell = effects.bell
         chat.devServer = { [weak self] in self?.devServer($0, $1, $2) ?? false }
-        chat.opensFile = { [weak self] in self?.opensFile($0, $1, $2, $3) ?? false }
+        chat.opensFile = { [weak self] in self?.opensFile($0, $1, $2) ?? false }
         chat.submitted = { [weak self] in self?.submitted($0) }
         chat.counted = { [weak self] in self?.counted($0) }
         if chats.isEmpty { makeRoom() }
@@ -317,6 +319,7 @@ final class OpenChats {
     /// A chat's program ended by itself. One that quit with an error or was killed needs the person, as a chat that
     /// waits does: the same mark, Dock number, sound and notification.
     private func ended(_ chat: OpenChat) {
+        over(chat)
         if !leaving, let call = chat.stop { signalled(chat, call) }
         report()
     }
@@ -410,9 +413,10 @@ final class OpenChats {
         }
     }
     func focus() { if shown != nil { focusRequests += 1 } }
-    /// True once for each request to put the keyboard into the terminal. The window asks when it draws.
-    func takeFocusRequest() -> Bool {
-        guard focusHandled != focusRequests else { return false }
+    /// True once for each request to put the keyboard into the terminal of `chat`. The window asks when it draws. The
+    /// terminal of the chat before it may be drawn once more first, and must not take the request with it as it goes.
+    func takeFocusRequest(for chat: OpenChat) -> Bool {
+        guard focusHandled != focusRequests, shownID == chat.id else { return false }
         focusHandled = focusRequests
         return true
     }
@@ -449,6 +453,17 @@ final class OpenChats {
         let item = NSMenuItem()
         item.tag = Int(action.rawValue)
         view.performFindPanelAction(item)
+        if action == .showFindPanel { Self.once(in: view) }
+    }
+    /// SwiftTerm's search field says each letter twice: as changed text, which finds, and as its action, which is Find
+    /// Next. A word that was typed ended at its second match. Return and the arrows do not go through the action.
+    private static func once(in view: NSView) {
+        for part in view.subviews {
+            if let field = part as? NSSearchField {
+                field.sendsSearchStringImmediately = false
+                field.sendsWholeSearchString = true
+            } else { once(in: part) }
+        }
     }
     /// Keys that the app answers before the terminal sees them.
     func intercept(_ event: NSEvent, responder: NSResponder?) -> Bool {

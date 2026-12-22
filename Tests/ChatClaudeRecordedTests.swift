@@ -748,6 +748,25 @@ extension Tests {
         check(log.chat.session.status == .idle && !log.chat.turns.contains { $0.stop == nil }, "And the person's own words end that wait as well: \(how(log))")
         await engine.stop()
 
+        // The last net: Claude Code is idle, and no result came for the turn, whatever it was.
+        let runs = #"{"type":"system","subtype":"session_state_changed","state":"running"}"#
+        (claude, engine, log) = try await played([runs, Played.begins, Played.words("m1", "Half a word"), Played.idle], to: "/something", grace: .milliseconds(60))
+        await log.settle(.milliseconds(200))
+        check(log.chat.session.status == .idle && log.chat.turns.map(\.stop) == [.endTurn], "Idle with nothing at work is the turn's end, also without a result: \(how(log))")
+        try await engine.send(ChatUserMessage(text: "And this"))
+        claude.say(Played.idle, runs, Played.begins)
+        await log.settle(.milliseconds(200))
+        check(log.chat.session.status == .working && log.chat.turns.count == 2, "The word from just before a message was read does not end what it began: \(how(log))")
+        claude.say(Played.words("m2", "Yes."), Played.result(1), Played.idle)
+        await log.settle(.milliseconds(200))
+        check(log.chat.turns.map(\.stop) == [.endTurn, .endTurn], "It ends with its result, once: \(how(log)) \(log.events.count { if case .turnEnded = $0 { true } else { false } })")
+        check(log.events.count { if case .turnEnded = $0 { true } else { false } } == 2, "And nobody is told of an end twice")
+        try await engine.send(ChatUserMessage(text: "Ask first"))
+        claude.say(runs, Played.begins, #"{"type":"control_request","request_id":"q","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"c9","input":{"command":"make"}}}"#, Played.idle)
+        await log.settle(.milliseconds(200))
+        check(log.chat.session.status == .waitingApproval, "What waits for the person's answer is not over: \(how(log))")
+        await engine.stop()
+
         // A command alone in the background is most often a server.
         (claude, engine, log) = try await played([Played.begins, Played.call("run", "Bash", #"{"command":"npm start","run_in_background":true}"#),
                                                   #"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"x","task_type":"local_bash"}]}"#,

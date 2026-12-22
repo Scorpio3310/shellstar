@@ -1200,9 +1200,9 @@ extension Tests {
         func off() -> CGFloat? {
             elements(window).first { $0.text.contains("columnword is in here") && $0.frame.height > 0 }.map { ($0.frame.midY - window.frame.midY) / window.frame.height }
         }
-        func rest(_ times: Int) async throws { for _ in 0 ..< times { try await Task.sleep(for: .milliseconds(50)); host.layoutSubtreeIfNeeded() } }
+        func pass(_ times: Int) async throws { for _ in 0 ..< times { try await Task.sleep(for: .milliseconds(50)); host.layoutSubtreeIfNeeded() } }
         check(await searchUntil { host.layoutSubtreeIfNeeded(); return talk.loaded && talk.sought == nil }, "search: the column takes the place once the turns are there")
-        try await rest(24)
+        try await pass(24)
         let middle = off()
         check(middle.map { abs($0) < 0.25 } == true, "search: the column shows the words in its middle: \(String(describing: middle))")
         func find<Kind: NSView>(_ view: NSView, _ kind: Kind.Type) -> Kind? { (view as? Kind) ?? view.subviews.lazy.compactMap { find($0, kind) }.first }
@@ -1210,7 +1210,7 @@ extension Tests {
         let place = column.contentView.bounds.minY
         column.contentView.scroll(to: NSPoint(x: 0, y: place + 400))
         column.reflectScrolledClipView(column.contentView)
-        try await rest(8)
+        try await pass(8)
         check(abs(column.contentView.bounds.minY - place - 400) <= 1, "search: and goes where the person scrolls it: \(column.contentView.bounds.minY - place)")
         enhancedAccessibility(false)
         window.contentView = nil

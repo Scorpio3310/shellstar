@@ -418,7 +418,7 @@ The Terminal menu runs each folder on the same engine as the window. An engine t
 
 - **oMLX** works as it always has: `omlx-cli` sets up the harness and starts it.
 - **Ollama**, at `127.0.0.1:11434`, or where `OLLAMA_HOST` says when that is this Mac. The window lists its chat models with the context window each gets, loads and unloads them, and shows the memory a loaded one takes. Ollama's own context window is 4K, 32K or 256K by the Mac's memory, and it cuts a longer prompt without a word, so **Start Ollama** runs `ollama serve` with `OLLAMA_CONTEXT_LENGTH` at 64K unless you set it. An Ollama you started yourself keeps its own window: the window says when that is too small for the harness, and a model below the harness's minimum cannot be chosen. **Load** keeps a model in memory until you unload it; one that a chat loads stays as long as Ollama keeps any, five minutes after the last request unless you told it otherwise. Ollama's cloud models are listed too, marked **Cloud**. Their prompts go to ollama.com, so they are never chosen for you, and a chat with Block Internet on doesn't start with one.
-- **Custom Endpoint**: a server that lists its models at `/v1/models`, at the address in **Settings › Engine › Address**. An address on this Mac is used at once. One on another computer is used only once you agree that chats then leave this Mac, for that scheme, host and port; over plain http the question says that prompts and the key travel unencrypted. The key, if the server needs one, goes into the Keychain under that address and into no file. On saving, the app asks the server which ways of asking it answers, and offers the harnesses those serve. Where the server's answer doesn't tell, Settings says so and the harnesses stay available. It recognizes **llama-server**, whose router mode loads and unloads models and whose slots give the live speed, and **LM Studio**, which it asks to load a model with a context window long enough for every harness. Any other server, such as mlx-lm, vLLM, Jan, LocalAI, exo or Osaurus, gets its model list and no more.
+- **Custom Endpoint**: a server that lists its models at `/v1/models`, at the address in **Settings › Engine › Address**. An address on this Mac is used at once. One on another computer is used only once you agree that chats then leave this Mac, for that scheme, host and port; over plain http the question says that prompts and the key travel unencrypted. The key, if the server needs one, goes into the Keychain under that address and into no file. On saving, or once a server that was down answers, the app asks which ways of asking it has, and offers the harnesses those serve. Where the server's answer doesn't tell, Settings says so and the harnesses stay available. It recognizes **llama-server**, whose router mode loads and unloads models and whose slots give the live speed (one started with a single model has it loaded as long as it runs), and **LM Studio**, which it asks to load a model with a context window long enough for every harness. Any other server, such as mlx-lm, vLLM, Jan, LocalAI, exo or Osaurus, gets its model list and no more.
 - On Ollama and on an endpoint the app sets up each harness itself: Claude Code (through `ollama launch claude` on Ollama, never with `--yes`), Codex, OpenCode, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose, each from what the server answers. Hermes Agent and OpenClaw can be set up only in their own settings files, so there they are listed as not available, with the reason. [Starting a harness](how-it-works.md#starting-a-harness) says what each is given.
 
 What each engine tells the window:
@@ -427,11 +427,13 @@ What each engine tells the window:
 | --- | --- | --- | --- | --- | --- |
 | Context window of each model | Yes | Yes | Yes | Yes | No: the window says to check the server's |
 | Load and Unload | Yes | Yes | In router mode | Yes | No buttons |
-| Memory | Each model's, and the limit | Each model's, without a limit | A loaded model's size | Each model's size | No |
-| Live speed in the status bar | Yes | No | Yes | No | No |
+| Memory a model takes | Yes, of the limit | Yes, a loaded one's with its context; no limit | A loaded one's size, without its context | Each one's size, without its context | No |
+| Live speed in the status bar | Yes, writing and reading | No | Yes, writing | No | No |
+| Speed of the newest reply, in the Chat view | Yes | Yes | Yes | Yes | Yes |
 | Typical speed, load time | Yes | No | No | No | No |
 | Requests in flight before an unload | Yes | No: it asks first | Yes | No: it asks first | |
 | Started by the app | Yes | Yes | No | No | No |
+| This Mac's CPU, GPU and memory | Yes | Yes | Yes | Yes | Yes |
 
 On every engine Claude Code gets a reply limit of a quarter of the context window, at most 32,000 tokens (`CLAUDE_CODE_MAX_OUTPUT_TOKENS`), unless you set one: without it a small window ends in "Prompt is too long".
 

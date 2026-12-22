@@ -361,6 +361,14 @@ struct EndpointEngine: Engine {
         return found
     }
 
+    /// Whether llama-server is told to answer several requests at once, each in a part of the context (`--parallel 2`), and
+    /// not all of them in the whole of it (`--kv-unified`), as it does by itself.
+    static func splits(_ args: [String]) -> Bool {
+        guard !args.contains("--kv-unified"), !args.contains("-kvu"),
+              let at = args.lastIndex(where: { $0 == "--parallel" || $0 == "-np" }), at + 1 < args.count else { return false }
+        return (Int(args[at + 1]) ?? 1) > 1
+    }
+
     static func read(models data: Data, tool: String, preset: EndpointPreset) -> Catalog {
         let name = EngineKind.endpoint.name
         guard let list = object(data)?["data"] as? [[String: Any]] else { return Catalog(state: .invalid, engine: name) }
@@ -375,6 +383,9 @@ struct EndpointEngine: Engine {
         for entry in list {
             guard let id = entry["id"] as? String, printable(id), !id.isEmpty, !id.hasPrefix("-"), ids.insert(id).inserted else { continue }
             let status = (entry["status"] as? [String: Any])?["value"] as? String
+            // A download under way or cut off, and a model that writes no text: speech or decisions, as llama-server says.
+            if let status, ["downloading", "incomplete"].contains(status) { continue }
+            if let writes = (entry["architecture"] as? [String: Any])?["output_modalities"] as? [String], !writes.isEmpty, !writes.contains("text") { continue }
             let meta = entry["meta"] as? [String: Any]
             let args = (entry["status"] as? [String: Any])?["args"] as? [String] ?? []
             let given = args.firstIndex { $0 == "--ctx-size" || $0 == "-c" }
@@ -387,12 +398,16 @@ struct EndpointEngine: Engine {
             let window = (meta?["n_ctx"] as? Int) ?? asked ?? (entry["max_model_len"] as? Int)
             let limit = (window ?? trained).flatMap { $0 > 0 ? $0 : nil }
             if limit == nil { unknown = true }
+            // A llama-server of one model has no state for it. It lists it once it is in memory, with what it holds.
+            let only = preset == .llama && status == nil && meta != nil
             var reason = "", blocked = false
             if let floor = harness.minimum, let limit, limit < floor { blocked = true; reason = "Requires " + Catalog.size(floor) }
             let size = (meta?["size"] as? Int).flatMap { $0 > 0 ? $0 : nil }
-            var model = Model(id: id, alias: "", loaded: status == "loaded", loading: status == "loading", favorite: false, limit: limit,
-                              reason: reason, blocked: blocked, estimated: window == nil && limit != nil, size: size)
-            // Without a state of its own, a model the server lists is one it serves.
+            // Until it is loaded, the window of a model that several replies share is a guess: each gets its part of it.
+            let shared = meta?["n_ctx"] == nil && splits(args)
+            var model = Model(id: id, alias: "", loaded: status == "loaded" || only, loading: status == "loading", favorite: false, limit: limit,
+                              reason: reason, blocked: blocked, estimated: limit != nil && (window == nil || shared), size: size)
+            // Without a state of its own, a model the server lists is one it serves, and does not unload.
             model.served = status == nil
             model.traits = ModelTraits.listed(entry)
             if model.traits.vision == nil { model.traits.vision = sight[id] }
@@ -442,10 +457,15 @@ struct EndpointEngine: Engine {
             case .generic:
                 return .failed("\(name) does not load or unload models on request.")
             case .llama:
-                // Its router answers at once and loads in the background: the list then says "loading".
+                // Its router answers a load at once and loads in the background: the list then says "loading". It answers an
+                // unload at once too, unless it is asked to wait for the model to be gone.
                 let body = try JSONSerialization.data(withJSONObject: ["model": id])
-                let (code, data) = try await link.send("/models/\(change.rawValue)", method: "POST", body: body)
-                if code == 200 { return .done }
+                let (code, data) = try await link.send(change == .load ? "/models/load" : "/models/unload?wait=1", method: "POST", body: body)
+                if code == 200 { return change == .load ? try await arrival(of: id, link) : .done }
+                // It refuses to load a model that is loaded or on its way, for another request or since the list was read.
+                if code == 400, change == .load, let state = try? await routed(id, link)?["value"] as? String, ["loading", "loaded"].contains(state) {
+                    return try await arrival(of: id, link)
+                }
                 // A server of one model has no router to ask, and the model it serves is loaded as long as it runs.
                 if code == 404, change == .load, let listed = try? await link.send("/v1/models").1,
                    let models = EndpointEngine.object(listed)?["data"] as? [[String: Any]],
@@ -474,6 +494,34 @@ struct EndpointEngine: Engine {
                 return .done
             }
         } catch { return .failed(Catalog(state: Catalog.failure(error), engine: name).message) }
+    }
+    /// The state of a model in the list of llama-server's router: its `value`, and `failed` with an `exit_code` once a load
+    /// did not work. Nil when the list does not have it, or does not come.
+    private func routed(_ id: String, _ link: ServerLink) async throws -> [String: Any]? {
+        let (code, data) = try await link.send("/v1/models")
+        guard code == 200, let list = EndpointEngine.object(data)?["data"] as? [[String: Any]] else { return nil }
+        return list.first { $0["id"] as? String == id }?["status"] as? [String: Any]
+    }
+    /// What a load comes to that llama-server's router has begun: it is waited for, as every other engine's is, so that a
+    /// chat learns the window the model got, and a person that it did not load. Ends when the server does.
+    private func arrival(of id: String, _ link: ServerLink, every pause: Duration = .milliseconds(400)) async throws -> Outcome {
+        let deadline = ContinuousClock.now + .seconds(1800)
+        var absent = 0
+        while ContinuousClock.now < deadline {
+            switch try await routed(id, link) {
+            case let state? where ["loaded", "sleeping"].contains(state["value"] as? String ?? ""): return .done
+            case let state? where state["failed"] as? Bool == true:
+                let status = (state["exit_code"] as? Int).map { " (exit status \($0))" } ?? ""
+                return .failed("llama-server could not load \(id)\(status). What it printed says why.")
+            case let state? where state["value"] as? String == "loading": absent = 0
+            // Gone from its list, or unloaded again for another: a few looks, as the list may be a moment behind.
+            default:
+                absent += 1
+                if absent > 5 { return .failed("llama-server did not load \(id).") }
+            }
+            try await Task.sleep(for: pause)
+        }
+        return .failed(Catalog(state: .timeout, engine: name).message)
     }
     private func failure(_ change: Catalog.Change, _ code: Int, _ data: Data) -> Outcome {
         let said = EndpointEngine.object(data)

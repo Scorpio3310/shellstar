@@ -396,6 +396,7 @@ struct ChatReviewSheet: View {
     let conversation: ChatSessionController
     @Environment(\.dismiss) private var dismiss
     @State private var folded: Set<String> = []
+    @State private var tops = ChatReviewTops()
     @State private var problem: String?
     @State private var asking: Asking?
 
@@ -502,6 +503,7 @@ struct ChatReviewSheet: View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Button {
+                    if open { tops.show(file.path) }
                     withAnimation(ChatMotion.snappy) {
                         if open { folded.insert(file.path) } else { folded.remove(file.path) }
                     }
@@ -545,6 +547,7 @@ struct ChatReviewSheet: View {
             let shape = RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous)
             shape.fill(ChatColumn.card).overlay(shape.strokeBorder(ChatColumn.line))
         }
+        .background(alignment: .top) { ChatReviewTop(path: file.path, tops: tops).frame(height: 1) }
         .coordinateSpace(.named("card"))
     }
 
@@ -633,4 +636,25 @@ private struct ChatReviewHead: View {
         let shape = UnevenRoundedRectangle(topLeadingRadius: ChatRadius.card, topTrailingRadius: ChatRadius.card, style: .continuous)
         Rectangle().fill(ChatColumn.page).overlay(shape.fill(ChatColumn.card)).overlay(shape.strokeBorder(ChatColumn.line))
     }
+}
+
+/// Where the files' cards begin. A file's head may stand at the top of the sheet, far down its card: folded there, the card would
+/// be out of view above, and the sheet in the middle of the next file. So the card's own top comes to the head first.
+@MainActor private final class ChatReviewTops {
+    fileprivate var views: [String: NSView] = [:]
+
+    func show(_ path: String) {
+        guard let view = views[path], let scroll = view.enclosingScrollView else { return }
+        let clip = scroll.contentView, top = view.convert(view.bounds, to: clip).minY
+        guard top < clip.bounds.minY else { return }
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: top))
+        scroll.reflectScrolledClipView(clip)
+    }
+}
+private struct ChatReviewTop: NSViewRepresentable {
+    let path: String
+    let tops: ChatReviewTops
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) { tops.views[path] = view }
+    static func dismantleNSView(_ view: NSView, coordinator: ()) {}
 }

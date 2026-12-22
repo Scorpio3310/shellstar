@@ -286,8 +286,11 @@ final class ChatDiffTextView: NSTextView, @preconcurrency NSLayoutManagerDelegat
         return true
     }
 
-    // Tab goes on to the sheet's buttons, and a click still takes the keys here.
+    // Tab goes on to the sheet's buttons, and a click still takes the keys here. Return is for the button that Return presses.
     override var canBecomeKeyView: Bool { false }
+    override func keyDown(with event: NSEvent) {
+        if [36, 76].contains(event.keyCode) { nextResponder?.keyDown(with: event) } else { super.keyDown(with: event) }
+    }
     // What it stands in scrolls, not the text.
     override func scrollWheel(with event: NSEvent) { nextResponder?.scrollWheel(with: event) }
     // A selection that is drawn past the edge scrolls the box, and what the box stands in.

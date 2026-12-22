@@ -12,6 +12,7 @@ extension Tests {
         try await kinFollows(root)
         try await kinNet(root)
         try await kinEngines(root)
+        try await kinNext()
         try await kinSwitch(root)
         try await kinBuild(root)
         try await networkStrays(root)
@@ -366,6 +367,38 @@ extension Tests {
         await OpenChats.sweep(three, kin: late)
         check(!late.strays(of: three).contains { window.contains($0.entry) } && window.allSatisfy(ProcessTree.alive), "nor when nobody saw it start, before it has a port")
         await idle.stop(grace: .milliseconds(200))
+    }
+
+    /// One that is stopped takes nothing of the next one's: each of the checks above has its own, one after the other.
+    private static func kinNext() async throws {
+        func run(_ path: String, _ words: [String]) throws -> Process {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: path)
+            process.arguments = words
+            process.standardOutput = FileHandle.nullDevice
+            try process.run()
+            return process
+        }
+        var missed = 0
+        for _ in 0 ..< 60 {
+            let last = ProcessKin(), next = ProcessKin(), id = UUID()
+            last.start()
+            // A build and a few looks, so that the last one's thread is told of forks and has to wait as it is stopped.
+            let build = try run("/bin/sh", ["-c", "i=0; while [ $i -lt 60 ]; do /usr/bin/true; i=$((i+1)); done"])
+            if let entry = ProcessTree.entry(build.processIdentifier) { last.follow(entry, chat: id, folder: "/", mark: "KIN=next") }
+            let looks = Task.detached { for _ in 0 ..< 4 { _ = last.strays(of: id) } }
+            try await Task.sleep(for: .milliseconds(Int.random(in: 5 ... 30)))
+            last.stop()
+            next.start()
+            let one = try run("/bin/sleep", ["20"])
+            if await !wait({ next.saw(one.processIdentifier) }) { missed += 1 }
+            next.stop()
+            one.terminate()
+            one.waitUntilExit()
+            build.waitUntilExit()
+            await looks.value
+        }
+        check(missed == 0, "What starts after one was stopped is seen by the next: \(missed) of 60 were not")
     }
 
     private static func umask0() -> Bool {

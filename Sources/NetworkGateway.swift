@@ -77,6 +77,21 @@ enum NetworkGateway {
         return true
     }
 
+    /// Stops a harness's gateway with its own command, in the shell a chat starts in, and waits until none runs with the
+    /// internet. A gateway that launchd keeps is only stopped that way: ended, it would come back.
+    @concurrent static func stop(_ tool: String, setup: ChatSetup, patience: Duration = .seconds(12)) async -> Bool {
+        guard harnesses.contains(tool) else { return false }
+        let values = ChatEnvironment.make(setup.environment, version: setup.release)
+        _ = await BenchProcess.run([setup.shell.path] + setup.shell.arguments([tool, "gateway", "stop"]), environment: values,
+                                   directory: values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/", patience: .seconds(20))
+        let clock = ContinuousClock(), end = clock.now + patience
+        while await state(tool) == .open {
+            guard clock.now < end else { return false }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        return true
+    }
+
     // MARK: Oh My Pi
 
     /// Where the background program of a harness lives for the chats with Block Internet, and the variable that leads the

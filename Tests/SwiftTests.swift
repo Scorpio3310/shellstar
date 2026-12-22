@@ -240,6 +240,7 @@ struct Tests {
         writing: { _ in nil },
         // Nor does any harness's gateway.
         gateway: { _ in .none },
+        stopGateway: { _, _ in false },
         // No settings of a harness's are read for the names of its MCP servers.
         toolServers: { _, _ in [] },
         // Every conversation was written down.

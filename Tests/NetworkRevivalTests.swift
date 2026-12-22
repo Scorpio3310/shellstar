@@ -766,9 +766,10 @@ extension Tests {
         setup.shell = ChatShell(path: "/bin/sh", flags: [])
         setup.release = "1.0.0"
         setup.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
-        let gateway = Mutex(State.none), retired = Mutex(0), goes = Mutex(true)
+        let gateway = Mutex(State.none), retired = Mutex(0), goes = Mutex(true), stops = Mutex(0)
         var services = inert
         services.gateway = { _ in gateway.withLock { $0 } }
+        services.stopGateway = { _, _ in stops.withLock { $0 += 1 }; gateway.withLock { $0 = .none }; return true }
         services.retireGateway = { _ in retired.withLock { $0 += 1 }; return goes.withLock { $0 } }
         let result = try Catalog.parse(list, tool: "hermes", settings: LocalSettings(), defaultID: large)
         let state = PickerState(store: Store(root.appendingPathComponent("gateway-settings")), handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in [] },
@@ -807,6 +808,30 @@ extension Tests {
         goes.withLock { $0 = true }
         await launch()
         check(stuck == 1 && state.terminals.chats.count == 2 && retired.withLock({ $0 }) == 2, "One that such a chat left behind is ended first, and a chat with the internet starts once it has gone")
+
+        // A new chat's own gateway runs with the internet before its first message. Switched on then, the app can stop it.
+        for chat in state.terminals.chats { state.terminals.close(chat) }
+        _ = await until { !state.terminals.busy }
+        gateway.withLock { $0 = .none }
+        await launch()
+        guard let early = state.terminals.chats.first, await until(.seconds(15), { screen(early).contains("RAN:hermes:") }) else { return check(false, "A Hermes chat starts") }
+        gateway.withLock { $0 = .open }
+        state.network.change(early.id, blocked: true, quiet: false)
+        _ = await until { state.gatewayRequest != nil }
+        let offer = state.gatewayRequest
+        check(offer == GatewayRequest(chat: early.id, tool: "hermes") && early.over && state.network.blocked.contains(early.id) && stops.withLock({ $0 }) == 0 && offer?.words.contains("hermes gateway start") == true,
+              "Switched on before its first message, a Hermes chat stops, and the app offers to stop its gateway: \(state.notice)")
+        if let offer { state.stopGateway(offer) }
+        check(await until(.seconds(15), { !early.over && screen(early).contains("RAN:hermes:blocked") }) && stops.withLock({ $0 }) == 1 && state.terminals.chats.count == 1, "Stopped by the person's word, the chat starts blocked in its place: \(state.notice)")
+        // With another Hermes chat open it is that one's gateway too, and nothing is offered.
+        gateway.withLock { $0 = .fenced([]) }
+        await launch()
+        gateway.withLock { $0 = .open }
+        state.gatewayRequest = nil
+        state.network.policy.blockNewChats = true
+        await launch()
+        check(state.gatewayRequest == nil && state.notice == NetworkGateway.problem("hermes", blocked: true, .open), "Not while another of its chats is open")
+        state.network.policy.blockNewChats = false
 
         // In the Chat view the same is asked before the program starts.
         gateway.withLock { $0 = .open }

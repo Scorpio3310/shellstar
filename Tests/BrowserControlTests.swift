@@ -82,6 +82,27 @@ extension Tests {
               && route(301, "p1", [BrowserControl.Shell(id: h1, pid: 1, started: nil, pass: "p1")]) == .none,
               "A chat whose shell has gone, or that launchd stands for, is given nothing at its pass")
 
+        // In the Chat view Hermes gives a session's commands the PATH of its gateway, with the script and the pass of the chat
+        // that started it. The session the command says it is of names its own chat, whatever pass came along.
+        func routed(_ pass: String?, _ session: String?, served: Bool = true, _ shells: [BrowserControl.Shell]) -> BrowserControl.Route {
+            BrowserControl.route(301, pass: pass, session: session, served: served, shells: shells, table: table)
+        }
+        let sessions = [BrowserControl.Shell(id: h1, pid: 200, started: nil, pass: "p1", session: "local-1"),
+                        BrowserControl.Shell(id: h2, pid: 400, started: nil, pass: "p2", session: "local-2")]
+        check(routed("p1", "local-2", sessions) == .chat(h2) && routed("p1", "local-1", sessions) == .chat(h1) && routed(nil, "local-2", sessions) == .chat(h2),
+              "A command of a session in the Chat view is its own chat's, also with the pass of the chat that started the gateway")
+        check(routed("p1", "20261222_1", sessions) == .chat(h1) && routed("p1", "", sessions) == .chat(h1) && routed(nil, "20261222_1", sessions) == .none
+              && routed("p2", "local-2", passing) == .chat(h2),
+              "A session no chat has leaves the pass to say it, and says nothing by itself")
+        check(routed("p1", "local-2", served: false, sessions) == .none && routed(nil, "local-9", sessions + [
+                  BrowserControl.Shell(id: a, pid: 100, started: nil, session: "local-9"), BrowserControl.Shell(id: c, pid: 300, started: nil, session: "local-9")]) != .chat(a)
+              && routed(nil, "local-2", [BrowserControl.Shell(id: h2, pid: 999, started: nil, session: "local-2")]) == .none,
+              "Nor does a session count outside Hermes's gateway, where two chats have it, or once its chat's program has gone")
+        let moved = [BrowserControl.Shell(id: h1, pid: 200, started: nil, pass: "p9", former: "p1"), BrowserControl.Shell(id: h2, pid: 400, started: nil, pass: "p2")]
+        check(routed("p1", nil, moved) == .chat(h1) && routed("p9", nil, moved) == .chat(h1) && routed("p1", nil, served: false, moved) == .none
+              && routed("p2", nil, [BrowserControl.Shell(id: h1, pid: 200, started: nil, pass: "p9", former: "p2"), moved[1]]) == .none,
+              "A conversation that went on in the terminal is still its chat's by the pass it had in the Chat view, which its server in the gateway keeps")
+
         // Below Hermes's gateway: one of the process's parents is one, as far up as the table goes.
         let hermes = [
             ProcessEntry(pid: 1, parent: 0, group: 1),
@@ -130,6 +151,9 @@ extension Tests {
         check(parsed(#"{"id":4,"command":"status","pass":"abc"}"#) == BrowserRequest(id: 4, command: .status, pass: "abc")
               && !String(decoding: try! JSONEncoder().encode(BrowserRequest(id: 1, command: .status)), as: UTF8.self).contains("pass"),
               "A request's pass is read, and a request without one says nothing of it")
+        check(parsed(#"{"id":4,"command":"status","session":"local-1"}"#) == BrowserRequest(id: 4, command: .status, session: "local-1")
+              && !String(decoding: try! JSONEncoder().encode(BrowserRequest(id: 1, command: .status)), as: UTF8.self).contains("session"),
+              "So is the session of Hermes's that a command is of")
         check(parsed(#"{"command":"back","later":{"a":[1]},"arguments":{"ref":"e1","new":true}}"#)
                 == BrowserRequest(id: 0, command: .back, arguments: BrowserArguments(ref: "e1")),
               "Fields this version does not know are ignored")

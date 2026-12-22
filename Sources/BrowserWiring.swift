@@ -2,7 +2,8 @@ import Foundation
 import Synchronization
 
 /// How a chat's harness is told of the browser: the MCP server or instructions it is started with, in
-/// each harness's own words, without changing any of its configuration files. Hermes Agent is the exception,
+/// each harness's own words, without changing any of its configuration files. Hermes Agent gets the
+/// server with their session in the Chat view (`Session`). Hermes Agent's terminal is the exception,
 /// with a skill the person adds to its folder from Settings (see `HermesBrowser`).
 ///
 /// Every MCP server is started with the socket in its arguments. Codex passes none of its environment to
@@ -40,12 +41,38 @@ enum BrowserWiring {
         current.withLock { $0 = setup }
     }
 
+    /// The browser for a session in the Chat view, where the harness takes MCP servers with a session.
+    struct Session: Sendable {
+        /// As ACP's `session/new` and `session/load` take them, beside the ones of the person's own settings.
+        var servers: [AcpJSON] = []
+        /// Use Browser Tools Without Asking: the app itself answers what the agent asks about them (see `answered`).
+        var unasked = false
+    }
+    /// The ACP agents that get the server with their session: they have no word for it as they start (`goose acp`), or
+    /// read servers from their own files alone. The words for their terminals are left out then.
+    static let sessions: Set<String> = [HermesBrowser.tool]
+    /// The harnesses whose questions about the browser the app answers in the Chat view with Use Browser Tools Without
+    /// Asking on, as nothing told at their start does: those, and Pi, whose steps are commands that the app's own
+    /// extension asks about. Hermes Agent asks about no step.
+    static let answered: Set<String> = ["pi"]
+    /// The browser for a session of the chat that `launch` starts. Hermes's gateway starts the helper, outside every
+    /// chat, so the server carries the chat's pass.
+    static func session(_ tool: String, launch: ChatLaunch, setup: Setup?) -> Session {
+        let values = launch.values
+        guard let setup, sessions.contains(tool), values[BrowserWire.helperVariable] == setup.helper,
+              values[BrowserWire.socketVariable] == setup.socket else { return Session() }
+        let pass = launch.browserPass.map { [AcpJSON.object(["name": .string(BrowserWire.passVariable), "value": .string($0.code)])] }
+        let entry = AcpJSON.object(["name": .string(server), "command": .string(setup.helper),
+                                    "args": .array(arguments(setup).map(AcpJSON.string)), "env": .array(pass ?? [])])
+        return Session(servers: [entry], unasked: setup.unasked && answered.contains(tool))
+    }
+
     /// The server's name where a name may have a dash in it.
     static let server = "shellstar-browser"
     /// The same where it is a TOML key or an identifier: Codex and Mistral Vibe.
     static let identifier = "shellstar_browser"
-    /// Seconds Codex gives one call: an approval waits 2 minutes for the person, then the page loads. The helper
-    /// waits 200 for the app, so its own answer comes before Codex gives up.
+    /// Seconds Codex gives one call: an approval waits 2 minutes for the person, then the page loads. The
+    /// helper waits 200 for the app, so its own answer comes before they give up.
     static let timeout = 210
     /// The Agent Skill for harnesses that learn the command-line helper instead, in the app's Resources.
     static let skill = "BrowserSkill"

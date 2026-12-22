@@ -78,6 +78,8 @@ struct BrowserLink: Sendable {
     /// The pass every request carries, from `SHELLSTAR_BROWSER_PASS`. Hermes Agent's chats give their commands one:
     /// those run outside the chat's shell, where the app cannot see which chat they belong to.
     let pass: String?
+    /// The session of Hermes Agent's that this command is of, from `HERMES_SESSION_ID`.
+    let session: String?
     /// The longest a reply can take: an approval waits up to two minutes, and the page loads after it.
     static let patience: Double = 200
     /// The most bytes `sun_path` takes, its closing zero included.
@@ -86,6 +88,7 @@ struct BrowserLink: Sendable {
     init(socket: String, environment: [String: String] = [:]) {
         self.socket = socket
         pass = environment[BrowserWire.passVariable].flatMap { $0.isEmpty ? nil : $0 }
+        session = environment[BrowserWire.sessionVariable].flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// `--socket`, else `SHELLSTAR_BROWSER_SOCKET`, else `browser.sock` in Shellstar's settings folder.
@@ -114,6 +117,7 @@ struct BrowserLink: Sendable {
         encoder.outputFormatting = [.withoutEscapingSlashes]
         var request = request
         if request.pass == nil { request.pass = pass }
+        if request.session == nil { request.session = session }
         guard var line = try? encoder.encode(request) else { return .failure(.tooLong) }
         line.append(0x0A)
         guard line.count <= BrowserWire.lineLimit else { return .failure(.tooLong) }

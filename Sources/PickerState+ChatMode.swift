@@ -103,7 +103,9 @@ extension PickerState {
             }, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: tool, engine: runs,
                                                  switches: switches, setup: setup)
-                return .pipe(try run.start(launch, words: words, adding: try AcpHarness.environment(tool, existing: launch.values, folder: start.folder)))
+                let browser = BrowserWiring.session(tool, launch: launch, setup: setup.browser())
+                return .pipe(try run.start(browser.servers.isEmpty ? launch : launch.without(BrowserWire.wordsVariable), words: words,
+                                           adding: try AcpHarness.environment(tool, existing: launch.values, folder: start.folder)), browser: browser)
             })
         case "pi":
             let run = chat.pipeRun()

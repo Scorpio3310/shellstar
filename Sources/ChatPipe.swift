@@ -523,6 +523,12 @@ extension ChatLaunch {
         return values
     }
 
+    /// The same launch without one of its variables.
+    func without(_ name: String) -> ChatLaunch {
+        ChatLaunch(executable: executable, arguments: arguments, environment: environment.filter { !$0.hasPrefix(name + "=") }, directory: directory,
+                   start: start, browserPass: browserPass, network: network, moveWords: moveWords)
+    }
+
     func piped(_ words: [String], adding extra: [String: String] = [:]) throws -> ChatLaunch {
         guard !words.isEmpty, words.allSatisfy(printable) else { throw LauncherError.invalid }
         guard extra.allSatisfy({ !$0.key.isEmpty && $0.key.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "_") }

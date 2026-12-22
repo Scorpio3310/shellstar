@@ -98,6 +98,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// A Hermes Agent chat's pass for the browser, for this run. Its folder goes when the run ends.
     var browserPass: HermesBrowser.Pass? { shellPass ?? piped?.browserPass }
     @ObservationIgnored private var shellPass: HermesBrowser.Pass?
+    /// The pass this conversation had in the Chat view, once it goes on in the terminal. Hermes's gateway keeps the MCP
+    /// server that the conversation got there, and that server says this pass for as long as the gateway runs.
+    var formerPass: String? { viewPass.flatMap { $0.session == session ? $0.code : nil } }
+    @ObservationIgnored private var viewPass: (session: String, code: String)?
     /// The run's own proxy, which watches its connections. It stops when the run ends.
     var network: ChatNetwork? { shellNetwork ?? piped?.network }
     @ObservationIgnored private var shellNetwork: ChatNetwork?
@@ -541,6 +545,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         guard let controller = conversation else { return nil }
         conversation = nil
         controller.heard = { _ in }
+        if let id = controller.session, let pass = piped?.browserPass { viewPass = (id, pass.code) }
         endPipeRun()
         if let id = controller.session, KeptChat.named(id) { session = id }
         activity = nil

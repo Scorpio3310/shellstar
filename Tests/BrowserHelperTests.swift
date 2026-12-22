@@ -461,6 +461,8 @@ extension Tests {
         let (_, unpassed) = await ask(["status"], [BrowserWire.passVariable: ""])
         check(passing.status == 0 && passed?.pass == "chat-pass" && unpassed != nil && unpassed?.pass == nil,
               "The helper puts \(BrowserWire.passVariable) on its request, and no pass where it is empty")
+        let (_, sessioned) = await ask(["status"], [BrowserWire.sessionVariable: "local-1"])
+        check(sessioned?.session == "local-1" && sessioned?.pass == nil && passed?.session == nil, "And the session that Hermes Agent says a command is of")
         // The script a Hermes chat's commands find on PATH, with what Hermes's gateway may have from elsewhere.
         let script = short.appendingPathComponent("hermes-command")
         try Data(HermesBrowser.script(helper: helper, socket: socket, pass: "from-script").utf8).write(to: script)

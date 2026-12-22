@@ -49,11 +49,11 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
         let step = NSFont.systemFont(ofSize: type.step), gap: CGFloat = 8
         // The mark, the chevron, and what stands between the words and the buttons.
         let fixed = ChatStep.mark + gap + gap + 10 + gap + 4 + gap + (changes.slow ? 16 + gap : 0)
-        let counted = changes.counts ? [changes.added > 0 || changes.removed == 0 ? "+\(changes.added)" : nil, changes.removed > 0 ? "−\(changes.removed)" : nil].compactMap(\.self) : []
+        let counted = changes.counts ? [changes.added > 0 || changes.removed == 0 ? "+" + ChatCounts.words(changes.added) : nil, changes.removed > 0 ? "−" + ChatCounts.words(changes.removed) : nil].compactMap(\.self) : []
         let counts = changes.added + changes.removed > 0 ? counted.reduce(gap) { $0 + wide($1, .monospacedDigitSystemFont(ofSize: type.step, weight: .regular)) + 5 } : 0
         func buttons(_ titles: [String]) -> CGFloat { titles.reduce(0) { $0 + wide($1, .systemFont(ofSize: NSFont.smallSystemFontSize)) + 23 + gap } }
         let reviews = review != nil && changes.undo != .undone ? ["Review"] : [], undoes = changes.undo == .none ? [] : [changes.undo == .preparing ? ChatTurnChanges.prepares : changes.undo == .can ? "Undo" : "Redo"]
-        let all = buttons(reviews + undoes + (changes.undo == .undone ? [] : extras)), short = buttons(reviews) + 34 + gap
+        let all = buttons(reviews + undoes + (changes.undo == .undone ? [] : extras)), short = buttons(reviews) + 34 + gap + (changes.undo == .preparing ? 16 + gap : 0)
         let bold = NSFont.systemFont(ofSize: type.step, weight: .medium), left = width - 24 - fixed
         if let one {
             let badge = one.badge.map { wide($0, .preferredFont(forTextStyle: .caption1)) + 14 + gap } ?? 0
@@ -78,7 +78,7 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
                 if named == nil || changes.foot != nil {
                     VStack(alignment: .leading, spacing: 4) {
                         if named == nil { ForEach(changes.rows) { line($0) } }
-                        if changes.more > 0 { Text("And \(changes.more) more").foregroundStyle(ChatInk.secondary) }
+                        if changes.more > 0 { Text("And " + ChatCounts.words(changes.more) + " more").foregroundStyle(ChatInk.secondary) }
                         if let foot = changes.foot {
                             Text(foot).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 2)
                         }
@@ -142,14 +142,18 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
             HStack(spacing: 8) {
                 if changes.slow { ProgressView().controlSize(.mini).accessibilityLabel("At work") }
                 if menu {
+                    // Without room for the words they are the mark's.
+                    if changes.undo == .preparing { ProgressView().controlSize(.mini).help(ChatTurnChanges.prepares).accessibilityLabel(ChatTurnChanges.prepares) }
                     reviewing
-                    Menu {
-                        undoing
-                        extra
-                    } label: {
-                        Label("More", systemImage: "ellipsis").labelStyle(.iconOnly)
+                    if changes.undo != .preparing || !extras.isEmpty {
+                        Menu {
+                            if changes.undo != .preparing { undoing }
+                            extra
+                        } label: {
+                            Label("More", systemImage: "ellipsis").labelStyle(.iconOnly)
+                        }
+                        .menuIndicator(.hidden)
                     }
-                    .menuIndicator(.hidden)
                 } else {
                     undoing
                     reviewing
@@ -162,7 +166,7 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
     @ViewBuilder private var undoing: some View {
         switch changes.undo {
         case .none: EmptyView()
-        // No button that is only grey: it says what it waits for. In the menu it is a line like the others.
+        // No button that is only grey: it says what it waits for.
         case .preparing: Text(ChatTurnChanges.prepares).foregroundStyle(ChatInk.secondary).help("The files as they are after this turn are still being copied")
         case .can: Button("Undo", action: undo).disabled(changes.blocked != nil).help(help ?? "Put the files this turn changed back as they were before it")
         case .undone, .partly: Button("Redo", action: redo).disabled(changes.blocked != nil).help(help ?? "Put this turn’s changes back")

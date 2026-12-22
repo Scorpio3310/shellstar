@@ -608,10 +608,10 @@ struct ChatTurnChanges: Equatable {
     var removed: Int { rows.reduce(0) { $0 + ($1.removed ?? 0) } + rest.removed }
     private var rest = (added: 0, removed: 0)
     var heading: String {
-        let changed = count == 1 ? "1 file changed" : "\(count) files changed"
+        let number = ChatCounts.words(count), changed = count == 1 ? "1 file changed" : number + " files changed"
         switch undo {
         case .undone: return changed + " · Undone"
-        case .partly: return "Undone, except " + (count == 1 ? "1 file" : "\(count) files")
+        case .partly: return "Undone, except " + (count == 1 ? "1 file" : number + " files")
         case .none where count == 0: return "Files may have changed"
         default: return changed
         }

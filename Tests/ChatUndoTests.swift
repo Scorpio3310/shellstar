@@ -68,7 +68,7 @@ extension Tests {
         var missing = undoTurn([undoFile("many/f1.txt"), undoFile("many/f2.txt")])
         (missing.missing, missing.count, missing.added, missing.removed) = (.late, 2_001, 2_001, 3)
         let cant = ChatTurnChanges([], missing, folder: folder)
-        check(cant.undo == .none && cant.heading == "2001 files changed" && cant.added == 2_001 && cant.removed == 3
+        check(cant.undo == .none && cant.heading == "2,001 files changed" && cant.added == 2_001 && cant.removed == 3
               && cant.foot == "Can’t be undone: its files changed before they could be copied. By a command it ran, or by you meanwhile.", "A turn without Undo says why on its card: \(cant.foot ?? "nothing")")
         (missing.files, missing.count, missing.added, missing.removed) = ([], 0, nil, nil)
         let unknown = ChatTurnChanges([], missing, folder: folder), said = ChatTurnChanges(edited, missing, folder: folder)

@@ -494,7 +494,7 @@ extension Tests {
             return count
         }
         check(try await dotted(nil) == 0, "Before the agent does anything the globe has no dot")
-        _ = await hub.perform(BrowserRequest(id: 1, command: .status, client: chat.harness.name), for: chat)
+        hub.step(chat.id, .click, "Clicked Pay", ok: true)
         check(BrowserBusyDot.latest(hub, chat.id) != nil, "A step of the agent's counts")
         let unseen = try await dotted(nil), behind = try await dotted(.network), seen = try await dotted(.browser)
         check(unseen > 20 && behind > 20 && seen == 0, "The dot is there with the pane closed, \(unseen) pixels, and with the network in view, \(behind), and not while the browser is: \(seen)")

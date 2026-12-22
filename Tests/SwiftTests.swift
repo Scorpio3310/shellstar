@@ -615,7 +615,7 @@ struct Tests {
             }
             if name.hasPrefix("ChatView") {
                 // The whole window's pictures have widths where the facts are signs.
-                check(barInView(window) && surfaceItem(window) != nil, "The bar has the chat's name, Chat | Terminal and the side pane's button in view · " + name)
+                check(barInView(window) && surfaceItem(window) != nil, "The bar has the chat's name, Chat | Terminal and the side pane's two signs in view · " + name)
             }
             guard let rep = output.bitmapImageRepForCachingDisplay(in: bounds) else { fatalError() }
             // In a window the rows that scroll under the toolbar, the search field and the bar at the bottom are faded

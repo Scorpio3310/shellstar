@@ -73,6 +73,8 @@ extension PickerState {
         let model = conversation.model.isEmpty ? chat.model : conversation.model
         let begin = { [self] in
             let next = openInChat(in: chat.folder, model: model, tool: chat.tool, engine: chat.engine ?? engine, switches: switches, fence: chat.fenceChoice)
+            // Blocked for want of an answer, so is this one.
+            if network.untold[chat.id] != nil { network.untold[next.id] = .init(new: true) }
             next.limit = chat.limit
             network.listed[next.id] = network.listed[chat.id]
             next.conversation?.draft = text

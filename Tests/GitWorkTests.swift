@@ -179,6 +179,23 @@ extension Tests {
         let none = await work.run(["--version"], fenced: nil), asked = await work.ask(["--version"], place)
         check(none.end == .missing && asked.end == .missing && none.fault("?") == "git was not found on this Mac.", "Without git, that is what is said")
 
+        // A shell that starts git at the very moment it is told to stop, and is gone: git goes with it, before there is an answer.
+        work = lab.work
+        work.patience = .seconds(1)
+        lab.program("trap : INT\necho $$ > \"\(lab.root.path)/on\"\nwhile :; do sleep 0.05; done", lab.bin + "/last")
+        lab.program("trap 'last & exit 0' INT\nwhile :; do sleep 0.05; done", lab.bin + "/last-moment")
+        repeat {
+            try? fm.removeItem(atPath: lab.root.path + "/on")
+            work.fence = { _, _ in ["last-moment"] }
+            let stopped = await work.run(["--version"], fenced: [path])
+            // One that still ran would have said so by then.
+            try? await Task.sleep(for: .milliseconds(500))
+            let last = pid_t(lab.read(lab.root.path + "/on").trimmingCharacters(in: .whitespacesAndNewlines)).flatMap(ProcessTree.entry)
+            if let last { kill(last.pid, SIGKILL) }
+            check(stopped.end == .late && last == nil, "What a stopped shell started last is gone too when the answer comes")
+            work.patience *= 2
+        } while !fm.fileExists(atPath: lab.root.path + "/on")
+
         // The fence.
         work = lab.work
         work.fence = { _, _ in nil }
@@ -723,7 +740,8 @@ extension Tests {
             var patience = 2
             try? fm.removeItem(atPath: lab.root.path + "/began")
             repeat {
-                work.patience = .seconds(patience)
+                // Only the merge is cut off: what puts the folder back has its own time, as in the app.
+                work.mergePatience = .seconds(patience)
                 patience *= 2
                 let tried = try await work.tryMerge(filtered)
                 // Taking it back runs no filter over files that are the shop's own.
@@ -733,6 +751,75 @@ extension Tests {
         }
         work = lab.work
         lab.git("config", "--remove-section", "filter.slow", in: shop); try fm.removeItem(atPath: shop + "/.git/info/attributes")
+
+        // So is what they write in a file of the merge's while git is still at it, before there is a merge that could be ended.
+        lab.git("config", "filter.slow.smudge", "slow", in: shop); lab.write("*.slow filter=slow\n", shop + "/.git/info/attributes")
+        for (label, line) in [("under what the merge has of it", "echo mine >> a.txt"), ("over all of it", "echo mine > a.txt")] {
+            lab.program("cd '\(shop)'; \(line); while :; do sleep 0.05; done", lab.bin + "/slow")
+            let whole = lab.git("ls-files", "--stage", "-v", in: shop) + lab.git("status", "--porcelain=v2", in: shop)
+            work.mergePatience = .seconds(3)
+            let end = await work.merge(try await work.tryMerge(place)), at = lab.git("rev-parse", "--short", "main", in: shop)
+            check(lab.read(shop + "/a.txt").hasSuffix("mine\n"), "What is written \(label) while git writes the files is not written over: \(end)")
+            let restore = "git -C '\(shop)' restore --source=\(at) -- a.txt"
+            check(end == .half("git stopped half way, and shop could not be put back as it was: look at a.txt. main has not moved: it is at \(at). This brings a.txt back, without what was changed in it since:", command: restore), "And it is told, with what brings the file back: \(end)")
+            lab.run(["/bin/sh", "-c", restore], in: lab.root.path)
+            check(whole == lab.git("ls-files", "--stage", "-v", in: shop) + lab.git("status", "--porcelain=v2", in: shop), "Which it does")
+            work.mergePatience = nil
+        }
+        lab.git("config", "--remove-section", "filter.slow", in: shop); try fm.removeItem(atPath: shop + "/.git/info/attributes")
+        // What the person writes while a hook runs is theirs, whatever the hook says then.
+        lab.hook("pre-merge-commit", "echo 'gone on' > c.txt; mkdir -p later; echo new > later/new.txt; exit 1", in: shop)
+        let meanwhile = await work.merge(try await work.tryMerge(place))
+        check(meanwhile == .refused(hook: "pre-merge-commit", output: []), "Refused, and no more than that, when the person wrote meanwhile: \(meanwhile)")
+        check(lab.read(shop + "/c.txt") == "gone on\n" && lab.read(shop + "/later/new.txt") == "new\n", "What the person wrote while the hook ran is not written over")
+        check(lab.read(shop + "/a.txt").hasPrefix("1\n") && !fm.fileExists(atPath: shop + "/new") && !fm.fileExists(atPath: shop + "/.git/MERGE_HEAD"), "And the merge is taken back around it")
+        lab.write("not committed\n", shop + "/c.txt"); try fm.removeItem(atPath: shop + "/later")
+        // Another git has a lock for a moment, as an editor's has.
+        lab.hook("pre-merge-commit", "touch \"$GIT_DIR/ORIG_HEAD.lock\" .git/ORIG_HEAD.lock; (sleep 1; rm -f .git/ORIG_HEAD.lock) > /dev/null 2>&1 & exit 1", in: shop)
+        try await fails("A lock that another git has for a moment") { if case .refused(hook: "pre-merge-commit", _) = $0 { true } else { false } }
+        // A file the merge has changed, which the person goes on with: git does not take that merge back. What is said to do then does.
+        lab.hook("pre-merge-commit", "echo mine >> a.txt; exit 1", in: shop)
+        let whole = lab.git("ls-files", "--stage", "-v", in: shop) + lab.git("status", "--porcelain=v2", in: shop), stuck = await work.merge(try await work.tryMerge(place))
+        let abort = "git -C '\(shop)' merge --abort"
+        check(stuck == .half("git stopped half way, and shop could not be put back as it was: look at a.txt. main has not moved: it is at \(lab.git("rev-parse", "--short", "main", in: shop)). The merge is still open there. This ends it, once what you changed there is out of the way:", command: abort),
+              "A merge that can't be taken back is told with what to do: \(stuck)")
+        check(lab.read(shop + "/a.txt").hasSuffix("mine\n"), "And what the person wrote is there")
+        lab.git("restore", "a.txt", in: shop); lab.run(["/bin/sh", "-c", abort], in: lab.root.path)
+        check(whole == lab.git("ls-files", "--stage", "-v", in: shop) + lab.git("status", "--porcelain=v2", in: shop) && !fm.fileExists(atPath: shop + "/.git/MERGE_HEAD"), "The command that is told brings the folder back")
+        lab.git("update-ref", "ORIG_HEAD", "HEAD~", in: shop)
+        // A lock that nobody takes away.
+        lab.hook("pre-merge-commit", "touch .git/index.lock; exit 1", in: shop)
+        let held = await work.merge(try await work.tryMerge(place))
+        if case .half(let words, command: abort) = held { check(words.contains("git left its lock behind: delete ") && words.hasSuffix("The merge is still open there. This ends it:"), "A lock that stays is named: \(words)") } else { check(false, "\(held)") }
+        try fm.removeItem(atPath: shop + "/.git/index.lock"); lab.run(["/bin/sh", "-c", abort], in: lab.root.path)
+        check(whole == lab.git("ls-files", "--stage", "-v", in: shop) + lab.git("status", "--porcelain=v2", in: shop) && !fm.fileExists(atPath: shop + "/.git/MERGE_HEAD"), "Without it the command that is told brings the folder back")
+        lab.git("update-ref", "ORIG_HEAD", "HEAD~", in: shop)
+        // The same where git was killed before it noted that a merge is open: only what is staged is left of it.
+        lab.hook("pre-merge-commit", "touch .git/index.lock; kill -9 $PPID", in: shop)
+        let staged = await work.merge(try await work.tryMerge(place)), reset = "git -C '\(shop)' reset"
+        if case .half(let words, command: reset) = staged {
+            check(words.contains("git left its lock behind: delete ") && words.hasSuffix(" What is staged is not as it was. This takes all of it back out, and changes no file:") && !words.contains("look at"), "What is staged, and no file, is told: \(words)")
+        } else { check(false, "\(staged)") }
+        try fm.removeItem(atPath: shop + "/.git/index.lock"); lab.run(["/bin/sh", "-c", reset], in: lab.root.path)
+        check(whole == lab.git("ls-files", "--stage", "-v", in: shop) + lab.git("status", "--porcelain=v2", in: shop), "That command brings the folder back too")
+        lab.git("update-ref", "ORIG_HEAD", "HEAD~", in: shop)
+        // A Mac on which no git starts any more, as one that has run out of open files: for a moment, and for longer.
+        let gone = lab.root.path + "/gone"
+        lab.program("[ -e \"\(gone)\" ] && exit 71\nexec \"\(lab.git)\" \"$@\"", lab.bin + "/fails")
+        work.tool = lab.bin + "/fails"
+        lab.hook("pre-merge-commit", "touch \"\(gone)\"; (sleep 2; rm \"\(gone)\") > /dev/null 2>&1 & exit 1", in: shop)
+        try await fails("A Mac that starts no git for a moment") { if case .refused(hook: "pre-merge-commit", _) = $0 { true } else { false } }
+        lab.hook("pre-merge-commit", "touch \"\(gone)\"; exit 1", in: shop)
+        work.pauses = [0.1]
+        let silent = await work.merge(try await work.tryMerge(place))
+        if case .half(let words, command: nil) = silent { check(words.hasSuffix("Shellstar looks again when you next open it."), "One that starts none for longer: \(words)") } else { check(false, "\(silent)") }
+        try fm.removeItem(atPath: gone); try fm.removeItem(atPath: shop + "/.git/hooks/pre-merge-commit")
+        check(fm.fileExists(atPath: shop + "/.git/MERGE_HEAD"), "The merge is open then")
+        work = lab.work
+        let later = await work.recover(tree)
+        check(later.count == 1 && later[0].left.isEmpty && !later[0].unsure && later[0].text.hasSuffix("Nothing was merged, and shop is as it was."), "The next start takes it back: \(later.map(\.text))")
+        check(whole == lab.git("ls-files", "--stage", "-v", in: shop) + lab.git("status", "--porcelain=v2", in: shop) && lab.read(shop + "/c.txt") == "not committed\n" && !fm.fileExists(atPath: shop + "/.git/MERGE_HEAD")
+              && lab.git("rev-parse", "ORIG_HEAD", in: shop) == lab.git("rev-parse", "HEAD~", in: shop), "And all is as it was")
 
         // The disk is full half way: a file longer than what may be written.
         var random = SystemRandomNumberGenerator()

@@ -171,16 +171,39 @@ enum LooseChats {
     /// The files of a chat that can go along: what it changed in its folder and has not deleted, by their paths in it.
     /// One outside the folder is not the chats', and stays out.
     static func files(_ changes: [DiffModel], in folder: String) -> [GoOnFile] {
-        let root = ChatChanges.plain(folder), real = ChatChanges.resolved(folder)
         var files: [GoOnFile] = []
         for change in changes where !change.deleted {
-            let path = ChatChanges.plain(ChatChanges.absolute(change.path, folder: folder))
-            let name: String
-            if path.hasPrefix(root + "/") { name = String(path.dropFirst(root.count + 1)) }
-            else if path.hasPrefix(real + "/") { name = String(path.dropFirst(real.count + 1)) }
-            else { continue }
-            guard printable(name), !files.contains(where: { $0.name == name }) else { continue }
+            guard let name = name(of: change.path, in: folder), printable(name), !files.contains(where: { $0.name == name }) else { continue }
             files.append(GoOnFile(name: name, added: change.added, removed: change.removed))
+        }
+        return files
+    }
+    private static func isFolder(_ path: String) -> Bool {
+        var directory: ObjCBool = false
+        return fm.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
+    }
+    /// A file's path in the folder. Nil for one outside it.
+    private static func name(of path: String, in folder: String) -> String? {
+        let path = ChatChanges.plain(ChatChanges.absolute(path, folder: folder))
+        for root in [ChatChanges.plain(folder), ChatChanges.resolved(folder)] where path.hasPrefix(root + "/") { return String(path.dropFirst(root.count + 1)) }
+        return nil
+    }
+    /// The files that the person gave the chat with their messages (`turns`), the ones in its folder and those that stayed
+    /// where they were. Of these only what was `sent` in this run of the app: a path from the harness's records may be the
+    /// chat's own word. Without folders, elements of a page, and the pictures that the app keeps (in `kept`), as pasted ones.
+    static func given(_ turns: [ChatTurn], sent: Set<String>, in folder: String, kept: String) -> [GoOnFile] {
+        var files: [GoOnFile] = []
+        for turn in turns {
+            for item in turn.items where item.parent == nil {
+                guard case .user(let message) = item.content else { continue }
+                for one in message.attachments where one.kind != .element && !one.path.isEmpty && !isFolder(one.path) {
+                    let inside = name(of: one.path, in: folder)
+                    guard inside != nil || sent.contains(turn.id) && !ChatChanges.within(one.path, kept) else { continue }
+                    let name = inside ?? (one.path as NSString).lastPathComponent
+                    guard printable(name), !files.contains(where: { $0.name == name }) else { continue }
+                    files.append(GoOnFile(name: name, given: true, source: inside == nil ? one.path : nil))
+                }
+            }
         }
         return files
     }
@@ -205,7 +228,15 @@ struct GoOnFile: Identifiable, Equatable, Sendable {
     var name: String
     var added = 0
     var removed = 0
+    /// The person gave it, with a message.
+    var given = false
+    /// Where it is, when that is not the chats' folder.
+    var source: String? = nil
     var id: String { name }
+
+    static func sources(_ files: [GoOnFile]) -> [String: String] {
+        Dictionary(files.compactMap { file in file.source.map { (file.name, $0) } }) { first, _ in first }
+    }
 }
 
 // MARK: - Copying
@@ -231,6 +262,8 @@ enum LooseCopy {
         case runs
         /// It is no file that can be read.
         case unreadable
+        /// Keys are kept there.
+        case key
     }
     struct Fault: LocalizedError, Equatable, Sendable {
         var reason: String
@@ -241,8 +274,9 @@ enum LooseCopy {
         var left: [String: Left] = [:]
     }
 
-    /// What of these would be left out of a copy now, without copying.
-    static func look(_ names: [String], from: String, to: String) -> [String: Left] {
+    /// What of these would be left out of a copy now, without copying. `given`: where those are that the person gave and that
+    /// are not in the chats' folder, by their names.
+    static func look(_ names: [String], from: String, to: String, given: [String: String] = [:]) -> [String: Left] {
         guard let source = root(from) else { return Dictionary(names.map { ($0, .gone) }) { first, _ in first } }
         defer { close(source) }
         let target = root(to)
@@ -251,7 +285,7 @@ enum LooseCopy {
         for name in names {
             guard let parts = parts(name) else { left[name] = .unreadable; continue }
             if runs(parts) { left[name] = .runs; continue }
-            switch open(parts, in: source) {
+            switch given[name].map(opened) ?? open(parts, in: source) {
             case .failure(let why): left[name] = why
             case .success(let file):
                 close(file)
@@ -264,7 +298,7 @@ enum LooseCopy {
     /// Copies the files, each into a folder of the same name, made when it is missing. Throws when the project can't
     /// take one, with nothing of this call left there. `meanwhile` is called for each file once nothing was in its way and
     /// before it is made: the checks put something there then, as another program may.
-    static func copy(_ names: [String], from: String, to: String, meanwhile: (String) -> Void = { _ in }) throws(Fault) -> Outcome {
+    static func copy(_ names: [String], from: String, to: String, given: [String: String] = [:], meanwhile: (String) -> Void = { _ in }) throws(Fault) -> Outcome {
         guard !names.isEmpty else { return Outcome() }
         guard let source = root(from) else { throw Fault(reason: "The chats' folder isn't there any more.") }
         defer { close(source) }
@@ -276,7 +310,7 @@ enum LooseCopy {
             guard let parts = parts(name) else { outcome.left[name] = .unreadable; continue }
             if runs(parts) { outcome.left[name] = .runs; continue }
             let file: Int32
-            switch open(parts, in: source) {
+            switch given[name].map(opened) ?? open(parts, in: source) {
             case .failure(let why): outcome.left[name] = why; continue
             case .success(let found): file = found
             }
@@ -363,6 +397,20 @@ enum LooseCopy {
         return .success(file)
     }
 
+    /// Opens a file of the person's, wherever it is, by the rules of a file that goes with a message (`LooseFiles.open`): none
+    /// under a name that a harness, git or a shell would run or take for instructions, and never a key.
+    private static func opened(_ path: String) -> Result<Int32, Left> {
+        let name = (path as NSString).lastPathComponent
+        guard LooseFiles.names(name).first == name else { return .failure(.runs) }
+        do throws(LooseFiles.Shut) { return .success(try LooseFiles.open(path)) } catch {
+            switch error {
+            case .key: return .failure(.key)
+            case .gone: return .failure(.gone)
+            case .folder, .unreadable: return .failure(.unreadable)
+            }
+        }
+    }
+
     /// What in the project is in a file's way. A name counts as the disk counts it, whatever its case, and so does a link
     /// that points nowhere.
     private static func occupied(_ parts: [String], in root: Int32) -> Left? {
@@ -446,6 +494,7 @@ extension LooseCopy.Left {
         case .link: "It is a link, so it is not copied"
         case .runs: "It can run commands in a project, so it is not copied"
         case .unreadable: "It can't be read, so it is not copied"
+        case .key: "Keys are kept there, so it is not copied"
         }
     }
 }

@@ -137,9 +137,9 @@ extension Tests {
         for harness in ["claude", "codex", "pi"] + AcpHarness.harnesses.sorted() {
             let conversation = ChatSessionController(harness: harness, folder: "/p", model: "mystery") { _ in FakeChatEngine(harness: harness) }
             conversation.vision = .unknown
-            let told = ["claude", "hermes"].contains(harness), name = Harness.named(harness).name
+            let told = harness == "claude", name = Harness.named(harness).name
             check(told ? conversation.sight == .unknown && conversation.blindness == nil
-                  : conversation.sight == .blind && conversation.blindness == (harness == "goose" ? ChatAttachmentWords.unlisted(name) : ChatAttachmentWords.withheld(name)),
+                  : conversation.sight == .blind && conversation.blindness == (harness == "goose" ? ChatAttachmentWords.unlisted(name) : harness == "hermes" ? ChatAttachmentWords.elsewhere(name) : ChatAttachmentWords.withheld(name)),
                   "\(harness) with a model nothing says of: \(conversation.blindness ?? "the picture goes")")
             conversation.vision = .sees
             check((conversation.sight == .sees) == (harness != "goose") && (conversation.blindness == nil) == (harness != "goose"),

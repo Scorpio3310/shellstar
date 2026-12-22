@@ -107,6 +107,10 @@ struct BrowserDoing: Sendable, Equatable {
             for chat in oldValue.subtracting(offline) { release(chat) }
         }
     }
+    /// Those of them that reach the devices on the local network all the same, as their commands do. Set by the window.
+    var near: Set<UUID> = [] {
+        didSet { for chat in near.symmetricDifference(oldValue) where offline.contains(chat) { nearChanged(chat) } }
+    }
     /// The sites blocked for each chat while the rest is open. Set by the window, as `offline` is.
     var shut: [UUID: Set<String>] = [:] {
         didSet {
@@ -122,6 +126,8 @@ struct BrowserDoing: Sendable, Equatable {
     @ObservationIgnored var withheld: Set<UUID> = []
     /// What the pane says about tabs it could not open, per chat, such as at the most tabs. The pane clears it.
     var tabProblems: [UUID: String] = [:]
+    /// Of those, what the next page takes away: that one did not open, or what it was missing.
+    @ObservationIgnored var unopenedLines: [UUID: String] = [:]
     /// Raised when the person opens a tab, so that the pane puts the keyboard into the address field.
     var addressFocus: [UUID: Int] = [:]
     /// Raised when the keyboard is to go into the chat's page from outside the pane, as when the terminal it was in
@@ -499,8 +505,7 @@ struct BrowserDoing: Sendable, Equatable {
     /// A line in the pane about a page that did not open.
     func unopened(_ record: Record, _ url: URL, _ why: String) {
         guard isOpen(record) else { return }
-        tabProblems[record.chat] = barred(record.chat, url) ? barredWords(record.chat, url)
-            : "\(Self.display(url)) did not open. " + (why.hasSuffix(".") ? why : why + ".")
+        say(unopened: barred(record.chat, url) ? barredWords(record.chat, url) : "\(Self.display(url)) did not open. " + (why.hasSuffix(".") ? why : why + "."), record.chat)
     }
     /// Reload in a tab's menu: the person's own step, in that tab.
     func reload(_ chat: UUID, _ name: String) {
@@ -707,12 +712,13 @@ struct BrowserDoing: Sendable, Equatable {
         var refusal = Refusal(serial: serial, url: url, site: Self.web(url) ? Self.site(url) : Self.display(url), reason: reason,
                               project: record.tab.project, patience: patience, tab: record.name)
         if reason == .site, case .site(let shut) = bar(chat, url) { refusal.shut = shut }
+        (refusal.near, refusal.device) = (near.contains(chat), BrowserWall.device(url))
         // A closed chat keeps nothing.
         guard reason != .closed else { return refusal }
         var list = refusals[chat] ?? []
         list.append(refusal)
         refusals[chat] = Array(list.suffix(10))
-        if reason == .internet || reason == .site { tabProblems[chat] = barredWords(chat, url) }
+        if reason == .internet || reason == .site { say(unopened: barredWords(chat, url), chat) }
         if ![.closed, .off].contains(reason) { step(chat, .open, "Blocked \(Self.clip(refusal.site, 60))", ok: false, tab: record.name) }
         return refusal
     }
@@ -1055,7 +1061,7 @@ struct BrowserDoing: Sendable, Equatable {
         }
         if !offline.contains(chat.id), let sites = shut[chat.id], !sites.isEmpty { lines.append(BrowserWall.agent(sites)) }
         if offline.contains(chat.id) {
-            lines.append(BrowserWall.agent)
+            lines.append(BrowserWall.agent(near: near.contains(chat.id)))
         } else if anySite.contains(chat.id) {
             lines.append("The person allowed any site for this chat: sites beyond this Mac open without asking until the chat closes.")
         } else if policy.anySite {
@@ -2662,6 +2668,8 @@ extension BrowserHub {
         var tab = ""
         /// The site that the person blocked, which this one is or is under. Nil of `site`: it goes by a number.
         var shut: String? = nil
+        /// Whether Local Network was on beside Block Internet, and whether this is a device there.
+        var near = false, device = false
 
         /// For the agent: `own` when it asked for the page itself, else the page went there on its own.
         func words(_ say: Speech, own: Bool) -> String {
@@ -2687,8 +2695,13 @@ extension BrowserHub {
                 return own ? "Nobody answered the question to allow \(site) within \(BrowserHub.span(patience)), so it was not opened. Ask the person in the chat to allow it, then try again."
                            : "The page tried to open \(site), but nobody allowed it in time. It stayed where it was."
             case .internet:
-                return own ? "Block Internet is on for this chat, so its browser opens only this Mac (localhost, 127.0.0.1). \(site) was not opened, and the person was not asked. Go on without it, or say in the chat that you need it."
-                           : "The page tried to open \(site). Block Internet is on for this chat, so its browser opens only this Mac. It stayed where it was."
+                if device, !near {
+                    return own ? "\(site) is a device on the local network, and Local Network is off for this chat. It was not opened, and the person was not asked. Go on without it, or say in the chat that you need it: they can switch Local Network on, on the chat's Network page."
+                               : "The page tried to open \(site), a device on the local network, and Local Network is off for this chat. It stayed where it was."
+                }
+                let reach = BrowserWall.reason(near: near)
+                return own ? "\(reach.dropLast())\(near ? "" : " (localhost, 127.0.0.1)"). \(site) was not opened, and the person was not asked. Go on without it, or say in the chat that you need it."
+                           : "The page tried to open \(site). \(reach) It stayed where it was."
             case .site:
                 guard let shut else {
                     return own ? "\(site) did not open: while sites are blocked for this chat, its browser opens the others by name, not by number."

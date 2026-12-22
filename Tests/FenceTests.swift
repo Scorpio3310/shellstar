@@ -170,6 +170,30 @@ extension Tests {
               && refusal("Sandbox: claude(1) deny(1) file-write-create /Users/a/.claude/debug/x\nshellstar-chat-7") == nil
               && refusal("Sandbox: zsh(1) deny(1) file-write-create /Users/a/Library/Caches/Shellstar/Fence/outside/n\nshellstar-chat-7") == nil,
               "macOS services, the harness's own places and the launcher's trial are not places a chat was kept out of")
+        // A harness's own housekeeping beyond its settings, as macOS's log has it for each (22 December 2026).
+        func told(_ harness: String, _ program: String, _ op: String, _ path: String) -> Bool {
+            Fence.refusal(from: "Sandbox: \(program)(12) deny(1) \(op) \(path)\nshellstar-chat-7", tag: "shellstar-chat-7", harness: harness, project: "/Users/a/Sites/shop", home: "/Users/a") != nil
+        }
+        let housekeeping: [(harness: String, program: String, op: String, paths: [String])] = [
+            ("claude", "claude.exe", "file-write-create", ["Library/Caches/claude-cli-nodejs", "Library/Caches/claude-cli-nodejs/-Users-a-Sites-shop/mcp-logs-shellstar", ".claude.json.lock", ".claude.json.tmp.89008.cf6ebebba83f"]),
+            ("claude", "2.1.353", "file-write-create", ["Library/Caches/claude-cli-nodejs"]), ("claude", "claude.exe", "file-read-data", [""]),
+            ("copilot", "copilot", "file-read-data", ["Library/Application Support/Microsoft/DeveloperTools/deviceid"]),
+            ("opencode", "opencode.exe", "file-read-data", ["", ".opencode", ".claude", ".config"]),
+            ("qwen", "node", "file-read-data", [".npm-global"]),
+            ("omp", "omp", "file-read-data", ["", "Sites", ".config"]),
+        ]
+        for row in housekeeping {
+            let paths = row.paths.map { $0.isEmpty ? "/Users/a" : "/Users/a/" + $0 }
+            check(paths.filter { told(row.harness, row.program, row.op, $0) } == [], "\(row.harness): what it asks for by itself and works without is no line under a turn")
+            // The same from a command of the chat, and what lies beside or below it from the harness itself.
+            check(paths.allSatisfy { told(row.harness, "cat", row.op, $0) }, "\(row.harness): a command of the chat that wants the same is told of")
+        }
+        check(told("opencode", "opencode.exe", "file-read-data", "/Users/a/.claude/settings.json") && told("opencode", "opencode.exe", "file-read-data", "/Users/a/Documents")
+              && told("omp", "omp", "file-read-data", "/Users/a/Documents") && told("omp", "omp", "file-write-create", "/Users/a/Sites") && told("omp", "omp", "file-read-data", "/Users/a/Sites/other")
+              && told("claude", "claude.exe", "file-write-create", "/Users/a/Library/Caches/claude-cli") && told("claude", "claude.exe", "file-read-data", "/Users/a/Documents") && told("claude", "claude.exe", "file-write-create", "/Users/a/.claude.json.lock.txt")
+              && told("qwen", "node", "file-read-data", "/Users/a/.npm-global/lib") && told("copilot", "copilot", "file-read-data", "/Users/a/Library/Application Support/Microsoft"),
+              "Any other place is told of, whoever asked: beside these, above them and in them")
+        check(told("codex", "codex", "file-write-create", "/Users/a/Library/Caches/claude-cli-nodejs"), "and each harness has only its own")
         check(Fence.watch.contains("--process") && Fence.watch.last!.contains(#"sender == "Sandbox""#) && Fence.watch.last!.contains("shellstar-chat-")
               && Fence.tag("x").hasPrefix("shellstar-chat-") && !Fence.trialTag.hasPrefix("shellstar-chat-"),
               "The log is watched for the kernel's lines about chats alone")

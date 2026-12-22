@@ -551,7 +551,7 @@ enum OwnVerifier {
             verdict.problem = "Can't prepare the check: \(error.localizedDescription)"
             return (verdict, nil)
         }
-        guard let profile = try? profile(cell, hidden: hidden) else {
+        guard let profile = try? profile(cell, hidden: hidden, repository: task.task.repository) else {
             verdict.problem = "Can't fence in the check."
             return (verdict, nil)
         }
@@ -627,10 +627,10 @@ enum OwnVerifier {
     }
 
     /// The hidden tests' profile, with the places shut that hold the answer: the check runs what a harness wrote.
-    static func profile(_ cell: BenchSandbox.Cell, hidden: [URL]) throws -> String {
+    static func profile(_ cell: BenchSandbox.Cell, hidden: [URL], repository: URL? = nil) throws -> String {
         let shut = try hidden.map { "(deny file-read-data (subpath " + (try BenchSandbox.quoted(BenchSandbox.real($0.path))) + "))" }
         let own = try [cell.verify, cell.temporary].map { "(allow file-read-data (subpath " + (try BenchSandbox.quoted(BenchSandbox.real($0.path))) + "))" }
-        return try BenchSandbox.verifyProfile(cell: cell) + (shut + own).joined(separator: "\n") + "\n"
+        return try BenchSandbox.verifyProfile(cell: cell) + (shut + own + (repository.map { BenchSandbox.swift($0) } ?? [])).joined(separator: "\n") + "\n"
     }
 }
 
@@ -911,7 +911,7 @@ enum OwnExport {
             text += "| Harness | Solved | 95% interval | Median time | Tokens per task |\n| --- | --- | --- | --- | --- |\n"
             for row in BenchSummary.make(result, model: result.matrix ? model : nil) {
                 let tokens = row.prompt.map { $0 + (row.completion ?? 0) }
-                text += "| \(row.name) | \(row.passed) of \(row.total) | \(BenchFormat.interval(row)) | \(BenchFormat.duration(row.medianAll)) | \(BenchFormat.tokens(tokens)) |\n"
+                text += "| \(row.name) | \(row.total > 0 ? "\(row.passed) of \(row.total)" : "–") | \(BenchFormat.interval(row)) | \(BenchFormat.duration(row.medianAll)) | \(BenchFormat.tokens(tokens)) |\n"
             }
             let solved = result.suite.tasks.map { task -> String in
                 "| \(task) | " + result.harnesses.map { harness in

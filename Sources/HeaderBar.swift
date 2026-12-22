@@ -2,10 +2,11 @@ import SwiftUI
 import AppKit
 
 // The bar over a chat. At its start the chat's name, which opens the chat's menu (HeaderMenu.swift), and under it where
-// the chat works: its folder, the branch and what is not committed. At its end Chat | Terminal and the one button for the
-// side pane. Between them, in words and only while it is so, what a person should know of the chat: that its prompts leave
-// this Mac, that the internet is blocked, that the Mac is kept awake. While the engine is not ready its capsule
-// (`EngineCapsule`) is there too. What the bar has room for is worked out in `HeaderPlan`.
+// the chat works: its folder, the branch and what is not committed. At its end Chat | Terminal and the two signs
+// for the side pane, the browser and the network (SidePane.swift). Between them, in words and only while it is so, what a
+// person should know of the chat: that its prompts leave this Mac, that the internet is blocked, that the Mac is kept awake.
+// While the engine is not ready its capsule (`EngineCapsule`) is there too. What the bar has room for is worked out in
+// `HeaderPlan`.
 
 // MARK: What it says
 
@@ -95,9 +96,9 @@ struct HeaderPlan: Equatable {
     /// The most the engine's capsule may take.
     var capsule: CGFloat = 0
 
-    /// The gap macOS leaves before the facts and after them, and before what follows the name; the one between two items on
-    /// glass; and the side pane's button. macOS 26 draws the glass wider than macOS 27.
-    static let gap: CGFloat = HeaderRoom.wide ? 9 : 8, between: CGFloat = HeaderRoom.wide ? 16 : 8, pane: CGFloat = HeaderRoom.wide ? 39 : 36
+    /// The gap macOS leaves before the facts and after them, and before what follows the name, and the one between two items
+    /// on glass. macOS 26 draws the glass wider than macOS 27.
+    static let gap: CGFloat = HeaderRoom.wide ? 9 : 8, between: CGFloat = HeaderRoom.wide ? 16 : 8
     /// A name is not cut to less than this for Chat | Terminal's words.
     static let least: CGFloat = 104
     /// A name longer than this doesn't take the facts their words: it is cut.
@@ -111,7 +112,7 @@ struct HeaderPlan: Equatable {
     static func of(room: CGFloat, wanted: CGFloat, facts: [HeaderFact], capsule: (whole: CGFloat, least: CGFloat) = (0, 0), offered: Bool,
                    waits: Bool = false) -> HeaderPlan {
         func left(_ said: Int, _ compact: Bool) -> CGFloat {
-            var taken = pane + gap + spare
+            var taken = SidePanePicker.width + gap + spare
             if offered { taken += (compact ? ChatSurfacePicker.compactWidth : ChatSurfacePicker.width) + (waits ? ChatSurfacePicker.clock : 0) + between }
             if capsule.whole > 0 { taken += capsule.whole + between }
             if !facts.isEmpty { taken += HeaderFacts.width(facts, said: said) + gap }
@@ -170,7 +171,7 @@ struct HeaderToolbar: ToolbarContent {
             ToolbarItem(placement: .primaryAction) { HeaderSurface(state: state, chat: chat, compact: plan.compact) }
             ToolbarSpacer(.fixed, placement: .primaryAction)
         }
-        ToolbarItem(placement: .primaryAction) { SidePaneButton(state: state, chat: chat) }
+        ToolbarItem(placement: .primaryAction) { SidePanePicker(state: state, chat: chat) }
     }
 }
 
@@ -267,11 +268,12 @@ struct HeaderFacts: View {
     @Environment(\.networkHub) private var networkStandIn
     @Environment(\.browserHub) private var browserStandIn
 
-    /// Between two facts, between a sign and its words, a sign's own place, and what follows the last one.
-    static let space: CGFloat = 14, step: CGFloat = 5, sign: CGFloat = 16, end: CGFloat = 6
+    /// After a fact in words, between two signs alone, between a sign and its words, a sign's own place, and what follows
+    /// the last one.
+    static let space: CGFloat = 14, near: CGFloat = 8, step: CGFloat = 5, sign: CGFloat = 16, end: CGFloat = 6
 
     var body: some View {
-        HStack(spacing: Self.space) {
+        HStack(spacing: 0) {
             ForEach(Array(facts.enumerated()), id: \.element) { index, fact in
                 Button { act(fact) } label: {
                     HStack(spacing: Self.step) {
@@ -288,6 +290,7 @@ struct HeaderFacts: View {
                 .accessibilityLabel(fact.words)
                 .accessibilityValue(HeaderRoom.wide ? help(fact) : "")
                 .help(help(fact))
+                .padding(.leading, Self.before(index, said: said))
             }
         }
         .padding(.trailing, Self.end)
@@ -298,7 +301,7 @@ struct HeaderFacts: View {
 
     private func act(_ fact: HeaderFact) {
         switch fact {
-        case .leaves, .blocked: NetworkTab.show(chat.id, true, network: networkStandIn ?? state.network, browsers: browserStandIn ?? state.browsers)
+        case .leaves, .blocked: SidePane(chat: chat.id, network: networkStandIn ?? state.network, browsers: browserStandIn ?? state.browsers).press(.network, state)
         case .awake: state.terminals.keepAwake(chat, false)
         }
     }
@@ -309,36 +312,12 @@ struct HeaderFacts: View {
         }
     }
 
+    /// The room before a fact: less between two that are signs alone.
+    private static func before(_ index: Int, said: Int) -> CGFloat { index == 0 ? 0 : index <= said ? space : near }
     static func width(_ facts: [HeaderFact], said: Int) -> CGFloat {
-        facts.enumerated().reduce(end + space * CGFloat(max(0, facts.count - 1))) {
-            $0 + sign + ($1.offset < said ? step + HeaderText.width($1.element.words, HeaderText.fact) : 0)
+        facts.enumerated().reduce(end) {
+            $0 + before($1.offset, said: said) + sign + ($1.offset < said ? step + HeaderText.width($1.element.words, HeaderText.fact) : 0)
         }
-    }
-}
-
-/// The one button for the pane beside the chat, at the bar's end, where the pane is. It opens the page the pane last had,
-/// the browser at first. As the sidebar's own button it doesn't change while the pane is open: the pane says so. A dot in
-/// the agent's colour while the agent works in the browser and nobody sees it.
-struct SidePaneButton: View {
-    let state: PickerState
-    let chat: OpenChat
-    @Environment(\.networkHub) private var networkStandIn
-    @Environment(\.browserHub) private var browserStandIn
-
-    var body: some View {
-        let network = networkStandIn ?? state.network, browsers = browserStandIn ?? state.browsers
-        let pane = SidePane(chat: chat.id, network: network, browsers: browsers)
-        Button { pane.toggle(state) } label: {
-            Label { Text(SidePane.title) } icon: {
-                Image(systemName: "sidebar.right")
-                    .overlay(alignment: .topTrailing) { BrowserBusyDot(chat: chat, hub: browsers, seen: pane.page == .browser).offset(x: 5, y: -4) }
-            }
-        }
-        // VoiceOver reads it as a switch, with the page as its value.
-        .accessibilityAddTraits(.isToggle)
-        .accessibilityValue(pane.page?.rawValue ?? "Closed")
-        .help(pane.help(harness: chat.harness.name))
-        .background(ToolbarMarker(kind: .tools))
     }
 }
 

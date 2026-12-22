@@ -269,6 +269,7 @@ extension NetworkHub {
         if wait.switches.blocked, !now.blocked, mine.blocked == nil { mine.blocked = false }
         if wait.switches.quiet, !now.quiet, mine.quiet == nil { mine.quiet = false }
         own[chat] = mine
+        said.insert(chat)
     }
     /// What a chat's programs run with, as the window shows it. What they start with is `next`.
     func switches(of chat: UUID) -> NetSwitches { NetSwitches(blocked: blocked.contains(chat), quiet: quiet.contains(chat), rules: rules[chat] ?? NetRules()) }
@@ -281,6 +282,7 @@ extension NetworkHub {
         // A site let through is so while the rest is blocked. Blocked again, the chat begins with none.
         if !switches.blocked { allowed[chat] = nil }
         // Whatever started the chat's programs, it took what waited (`next`).
+        if waiting[chat] != nil { said.insert(chat) }
         waiting[chat] = nil
         older.remove(chat)
         told.insert(chat)
@@ -301,6 +303,9 @@ extension NetworkHub {
         if switches.quiet != before.quiet { mine.quiet = switches.quiet }
         mine.ruled(switches.rules)
         own[chat] = mine
+        said.insert(chat)
+        // The person's word on it is what was missing. On its sites alone it is not.
+        if switches.blocked != before.blocked { untold[chat] = nil } else { untold[chat]?.own.ruled(switches.rules) }
     }
     /// A chat from the app's last run, or one of a conversation that is opened again, with what it had of its own.
     func revive(_ chat: UUID, _ mine: OwnSwitches, usual: NetSwitches? = nil) {
@@ -337,7 +342,7 @@ extension NetworkHub {
         return switches
     }
     /// What a new chat starts with.
-    var newChat: NetSwitches { NetSwitches(blocked: policy.blockNewChats, quiet: policy.quietNewChats) }
+    var newChat: NetSwitches { NetSwitches(blocked: policy.blockNewChats || newChatsUntold, quiet: policy.quietNewChats) }
     /// What Block Internet cannot do for each harness.
     static var blockGaps: [String: String] { NetworkBlock.gaps }
     /// What there is to know of a harness whose tools run in a program apart from the chat (see `NetworkGateway`). Nil for

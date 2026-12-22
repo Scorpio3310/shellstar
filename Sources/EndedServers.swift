@@ -10,8 +10,10 @@ enum EndedServers {
         guard let leader = chat.process else { return [] }
         let table = ProcessTree.table(), members = ProcessTree.members(of: leader.pid, in: table), below = Set(members.map(\.pid))
         let strays = ProcessKin.shared.strays(of: chat.id, in: table).filter { $0.kind == .own }.map(\.entry)
+        // An engine that the chat's launcher has just started runs on.
+        let engines = ProcessKin.engines(among: members)
         var ports: Set<Int> = []
-        for entry in members + strays {
+        for entry in members + strays where !engines.contains(entry) {
             let open = NetSockets.tcp(of: entry.pid).filter { $0.tcp && $0.remotePort == 0 && $0.localPort > 0 }.map(\.localPort)
             guard !open.isEmpty, !below.contains(entry.pid) || NetChain.origin(entry.pid, leader: leader.pid, table: table, tool: chat.tool).command != nil else { continue }
             ports.formUnion(open)

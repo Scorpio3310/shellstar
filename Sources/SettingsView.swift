@@ -377,7 +377,12 @@ struct SettingsRow: View {
         case "network-quiet":
             toggle(networkBinding(\.quietNewChats))
         case "network-block":
-            toggle(networkBinding(\.blockNewChats))
+            // While the Keychain can't say how it was, new chats begin blocked, and so it shows.
+            toggle(Binding(get: { state.network.newChat.blocked }, set: { on in
+                var policy = state.network.policy
+                policy.blockNewChats = on
+                state.setNetworkPolicy(policy, saysNewChats: true)
+            }))
         default:
             toggle(Binding(get: { state.notifications }, set: state.setNotifications))
         }

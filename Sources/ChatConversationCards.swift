@@ -63,7 +63,7 @@ struct ChatToolRow: View {
     var body: some View {
         let shows = ChatToolWords.opens(call), opens = shows || !thoughts.isEmpty
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: ChatStep.gap) {
+            HStack(alignment: .top, spacing: ChatStep.gap) {
                 Button(action: toggle) {
                     ChatStepLine(symbol: ChatToolWords.symbol(call.kind), open: open, opens: opens, under: open ? nil : under) { line }
                 }
@@ -78,6 +78,7 @@ struct ChatToolRow: View {
                 if call.status == .runsOn {
                     Button("Stop") { Task { await conversation.end(command: id) } }
                         .buttonStyle(.plain).font(type.stepFont).foregroundStyle(Color(nsColor: .linkColor)).fixedSize()
+                        .frame(minHeight: ChatStep.height(type))
                         .help("Ends this command and what it started").accessibilityLabel("Stop " + ChatToolWords.title(call, folder: conversation.folder))
                 }
             }
@@ -262,6 +263,8 @@ struct ChatOutputView: View {
     /// What else the call can show.
     var tabs: ChatToolTabs? = nil
     static let lines = 40
+    /// As many as its box shows without scrolling, or so. With more, its head says how many there are.
+    static let fits = 13
     static let few = 8
     /// The most lines an output shows opened. Copy takes all of it.
     static let most = 2_000
@@ -278,7 +281,7 @@ struct ChatOutputView: View {
         let limit = all ? Self.most : Self.lines
         let shown = tail ? every.suffix(limit) : every.prefix(limit)
         let left = every.count - shown.count
-        return box(all || every.count > Self.lines ? every.count : nil) {
+        return box(all || every.count > Self.fits ? every.count : nil) {
             ScrollView([.vertical, .horizontal]) {
                 VStack(alignment: .leading, spacing: 0) {
                     if tail, left > 0 { more(left) }
@@ -1262,6 +1265,8 @@ struct ChatChangesCard: View {
     let files: [DiffModel]
     /// A turn runs, so nothing is undone. The column says it: asked here, the card would be gone through at every word.
     let busy: Bool
+    /// The newest card of the chat. Going on in a project takes the whole chat along, so it stands on this one alone.
+    var last = true
     @Environment(\.chatScroll) private var scroll
     @State private var reviewing = false
     /// The changes a command made, read once the card is open.
@@ -1280,15 +1285,15 @@ struct ChatChangesCard: View {
                      undo: { Task { await undo.undo(turn, edits: conversation.turns.first { $0.id == turn }.map(ChatUndo.edits) ?? []) } },
                      redo: { Task { await undo.redo(turn) } },
                      review: reviews ? { reviewing = true } : nil,
-                     extras: LooseChats.is(conversation.folder) ? [GoOnButton.title]
+                     extras: LooseChats.is(conversation.folder) ? (last ? [GoOnButton.title] : [])
                          : state.chat(of: conversation).flatMap { state.git.offer(state.gitChat($0)) } == nil ? [] : ["Commit…"],
                      extra: {
                          // A chat without a project has Go On in a Project… where a project's has Commit….
-                         GoOnButton(state: state, conversation: conversation)
+                         if last { GoOnButton(state: state, conversation: conversation) }
                          if let chat = state.chat(of: conversation) { GitCommitButton(desk: state.git, chat: state.gitChat(chat)) }
                      }, check: {
                          if let checker = conversation.checker, let run = checker.runs[turn] {
-                             ChatCheckFoot(line: ChatCheckLine(run: run, open: conversation.checkOpen(turn), acts: checker.acts(turn),
+                             ChatCheckFoot(line: ChatCheckLine(run: run, open: conversation.checkOpen(turn), acts: checker.acts(turn), sends: checker.sends,
                                                                actions: conversation.checkActions(turn, state)))
                          }
                      })
@@ -1314,6 +1319,13 @@ extension ChatSessionController {
         guard let checker else { return ChatCheckActions() }
         return ChatCheckActions(flip: { [weak self] in self?.folds.flip(checker.fold(turn)) },
                                 stop: { checker.stopRun() }, runAgain: { checker.run(on: turn) }, sendBack: { checker.sendBack() },
-                                edit: { [weak self] in if let self { state.showCheck(self.folder) } })
+                                edit: { [weak self] in if let self { state.showCheck(self.folder) } },
+                                bring: { [weak self] name in
+                                    guard let self else { return }
+                                    let folder = self.folder
+                                    Task { [weak self] in
+                                        if let why = await ProjectNeeds.bring(name, to: folder) { self?.refuse(why) } else { checker.run(on: turn) }
+                                    }
+                                })
     }
 }

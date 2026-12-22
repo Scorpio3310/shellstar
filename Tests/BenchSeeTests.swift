@@ -15,6 +15,8 @@ extension Tests {
         benchNameless()
         try benchWhy()
         try benchOldResults()
+        try benchNeverRan()
+        benchChoiceInk()
         benchTable()
         benchLayout()
         benchBestLine()
@@ -321,6 +323,58 @@ extension Tests {
               "What really went wrong in four runs of a 4B is told apart: \(why.sorted { $0.key < $1.key }.map { (BenchWhy.line($0.value) ?? "") + " " + (BenchWhy.beside($0.value) ?? "") }.joined(separator: " | "))")
         check(BenchStats.failures(easy.runs).map(\.0).contains(.brokenOff) && BenchStats.failures(easy.runs).map(\.0).contains(.unread) && BenchStats.failures(easy.runs).map(\.0).contains(.limit),
               "Each has a reason of its own: \(BenchStats.failures(easy.runs).map { "\($0.1) \($0.0.rawValue)" }.joined(separator: ", "))")
+    }
+
+    /// A 0 says that it was tried and not solved. What never ran is a dash, an empty field, or said as that.
+    static func benchNeverRan() throws {
+        let tasks = (1 ... 4).map { "t\($0)" }
+        func result(_ rows: [String]) -> BenchResult {
+            var result = benchLetters([("a-4B", rows)], tasks: tasks)
+            result.setup.models = nil
+            return result
+        }
+        var one = result(["F .", "F .", "F .", "F ."])
+        var cold = BenchColdStart(harness: "codex")
+        cold.error = "Ran out of time."
+        cold.leftOut = true
+        one.harnesses[1].coldStart = cold
+        let table = BenchTable(one, by: .harnesses, order: .suite)
+        check(table.heading == "Solved, of 4" && table.columns.map(table.score) == ["0", "–"] && table.columns.map(table.solved) == [0, nil]
+              && table.columns.map(table.spoken) == ["Solved 0 of 4 tasks", "None of its tasks has run"],
+              "The table has a 0 for what was tried and a dash for what never ran: \(table.columns.map(table.score)) \(table.columns.map(table.spoken))")
+        // One that is under way, or was stopped: each number says out of how many.
+        let half = BenchTable(result(["F P", "F P", "F .", "F ."]), by: .harnesses, order: .suite)
+        check(half.heading == "Solved, of those run" && half.columns.map(half.score) == ["0/4", "2/2"] && half.spoken(half.columns[1]).hasPrefix("Solved 2 of the 2 tasks that ran, "),
+              "Where some have run only a part, each says of how many: \(half.columns.map(half.score)) \(half.columns.map(half.spoken))")
+        // What is exported.
+        let lines = BenchExport.text(one, as: .csv).components(separatedBy: "\n"), head = lines.firstIndex { $0.hasPrefix("harness,version,passed") }!
+        func row(_ harness: String) -> [String: String] {
+            let line = lines[(head + 1)...].first { $0.hasPrefix(harness + ",") } ?? ""
+            return Dictionary(zip(lines[head].components(separatedBy: ","), line.components(separatedBy: ",")), uniquingKeysWith: { $1 })
+        }
+        let tried = row("pi"), never = row("codex"), counts = ["passed", "retries", "timeouts", "crashes", "memory", "runs_tests_known"]
+        check(tried["passed"] == "0" && tried["runs"] == "4" && tried["timeouts"] == "0" && never["runs"] == "0" && counts.allSatisfy { never[$0] == "" } && never["rate"] == "" && never["pressure"] == "",
+              "The CSV has nothing in the fields of a harness that never ran but that it had no run: \(counts.map { "\($0) \(never[$0] ?? "?")" })")
+        let text = BenchExport.text(one, as: .markdown).components(separatedBy: "\n")
+        check(text.contains { $0.hasPrefix("| Pi | 0% |") && $0.contains("| 0/4 | None |") } && text.contains { $0.hasPrefix("| Codex | – | – | – | – | After its warm-up | – |") },
+              "The Markdown too, and it says that it was left out: \(text.filter { $0.hasPrefix("| Pi |") || $0.hasPrefix("| Codex |") })")
+        one.suite = .init(id: "own", version: 1, title: "My Tasks", tasks: tasks)
+        let own = BenchExport.text(one, as: .markdown).components(separatedBy: "\n")
+        check(own.contains { $0.hasPrefix("| Pi | 0 of 4 |") } && own.contains { $0.hasPrefix("| Codex | – |") }, "So does that of one's own tasks: \(own.filter { $0.hasPrefix("| Pi |") || $0.hasPrefix("| Codex |") })")
+    }
+
+    /// What stands beside a choice of tasks can be read on the form's ground, as measured on macOS 26 in both appearances.
+    private static func benchChoiceInk() {
+        func contrast(_ look: NSAppearance.Name, on ground: [CGFloat]) -> CGFloat {
+            func light(_ c: [CGFloat]) -> CGFloat { zip([0.2126, 0.7152, 0.0722], c).reduce(0) { $0 + $1.0 * ($1.1 <= 0.04045 ? $1.1 / 12.92 : pow(($1.1 + 0.055) / 1.055, 2.4)) } }
+            var ink = NSColor.clear
+            NSAppearance(named: look)!.performAsCurrentDrawingAppearance { ink = ChatInk.secondaryColor.usingColorSpace(.sRGB) ?? .clear }
+            let drawn = zip([ink.redComponent, ink.greenComponent, ink.blueComponent], ground).map { $0 * ink.alphaComponent + $1 * (1 - ink.alphaComponent) }
+            let (a, b) = (light(drawn), light(ground))
+            return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+        }
+        let day = contrast(.aqua, on: [248, 248, 248].map { $0 / 255 }), night = contrast(.darkAqua, on: [40, 46, 49].map { $0 / 255 })
+        check(day >= 4.5 && night >= 4.5, "The tasks' details have 4.5:1 and more on the form: \(day) in light, \(night) in dark")
     }
 
     /// A result of which nothing ran, as both of its harnesses were left out, each for a reason of its own.

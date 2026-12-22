@@ -383,13 +383,20 @@ extension Tests {
         }
         try await settled()
         var found = elements(window)
-        let labels = { window.toolbar?.items.map(\.label) ?? [] }
-        /// The one button for the pane beside the chat.
-        func button() -> Element? { found.first { $0.text == SidePane.title && ["AXButton", "AXCheckBox"].contains($0.role) } }
-        check(labels().contains(SidePane.title) && button()?.value == "Closed" && button()?.help == "Show the browser (⌥⌘B). Online · 5 hosts. ↑ 332 KB ↓ 11.5 MB so far.",
-              "While a chat is shown the bar has the side pane's button, which says how the chat is doing with the network in its tooltip")
+        /// The two signs for the pane beside the chat, and what each says of itself.
+        func sign(_ page: SidePane.Page) -> Element? { paneSign(found, page) }
+        func says(_ browser: String, _ connections: String) -> Bool { sign(.browser)?.value.hasPrefix(browser) == true && sign(.network)?.value.hasPrefix(connections) == true }
+        check(says("Closed", "Closed") && sign(.browser)?.help == "Show the browser (⌥⌘B)." && sign(.network)?.help == "Show the chat’s connections. Online · 5 hosts. ↑ 332 KB ↓ 11.5 MB so far.",
+              "While a chat is shown the bar has a sign for the browser and one for the network, both closed; the network's tooltip says how the chat is doing with it")
+        /// Each sign's tooltip, from the left: a view of its own over the sign.
+        func tips() -> [String] {
+            let views = ToolbarMarker.item(window, .tools)?.view?.descendants.compactMap { $0 as? BarTip.Tip } ?? []
+            return views.filter { $0.bounds.width > 20 && $0.bounds.height > 20 }.sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }.map { $0.toolTip ?? "" }
+        }
+        check(tips() == [sign(.browser)?.help, sign(.network)?.help], "Each sign has its own tooltip, over itself: \(tips())")
+        check(found.filter { SidePane.Page.allCases.map(\.rawValue).contains($0.text) && ["AXButton", "AXCheckBox", "AXRadioButton"].contains($0.role) }.count == 2, "Each page has one sign, in the bar and nowhere else")
         func inView() -> Bool { barInView(window) && surfaceItem(window) != nil }
-        check(inView(), "Chat | Terminal and the side pane's button are in view")
+        check(inView(), "Chat | Terminal and the side pane's signs are in view")
         // At once, as a zoom or a tiled window does: an item can go into the toolbar's menu with the buttons, and comes back.
         window.setContentSize(LauncherLayout.minimum)
         try await settled()
@@ -398,27 +405,32 @@ extension Tests {
         hub.blocked.insert(chat.id)
         try await settled()
         found = elements(window)
-        check(button()?.help.contains("Block Internet is on") == true && found.contains { $0.text == "Internet Blocked" }, "Blocked, the bar and the button say so")
+        check(sign(.network)?.help.contains("Block Internet is on") == true && found.contains { $0.text == "Internet Blocked" }, "Blocked, the bar and the network's sign say so")
         hub.blocked.remove(chat.id)
         hub.unwatched.insert(chat.id)
         try await settled()
         found = elements(window)
-        check(button()?.help.contains("Shellstar does not see this chat's connections") == true,
+        check(sign(.network)?.help.contains("Shellstar does not see this chat's connections") == true,
               "A chat that runs without a proxy of its own says it is not watched, whatever the setting")
         hub.unwatched.remove(chat.id)
 
-        // The pane has its two pages in words over them.
-        func tab(_ name: String) -> Element? { found.first { $0.text == name && $0.role == "AXRadioButton" } }
-        check(button()?.press() == true && hub.tabs.isEmpty && browsers.shown == [chat.id], "The button opens the pane at the browser")
+        // The pane has no row for its two pages: what it shows begins at its top.
+        check(sign(.browser)?.press() == true && hub.tabs.isEmpty && browsers.shown == [chat.id], "The globe opens the pane at the browser")
         try await settled()
         found = elements(window)
-        check(button()?.value == "Browser" && button()?.help.hasPrefix("Hide the side pane.") == true && tab("Browser") != nil && tab("Network") != nil,
-              "The pane's first row has Browser and Network, and the button says which of them is open")
-        check(tab("Network")?.press() == true && hub.tabs == [chat.id] && browsers.shown == [chat.id],
-              "Network shows the chat's connections beside the terminal, the browser behind them")
+        check(says("Open", "Closed") && sign(.browser)?.help.hasPrefix("Hide the browser (⌥⌘B).") == true && inView(), "It says that the browser is open and that a press hides it, and every item stays in view")
+        /// How far the middle of the pane's first line is under the bar.
+        func under(_ element: Element?) -> CGFloat { element.map { window.convertToScreen(window.contentLayoutRect).maxY - $0.frame.midY } ?? -1 }
+        let address = under(found.first { $0.role == "AXButton" && $0.text == "Back" })
+        check(abs(address - (8 + BrowserToolbar.button.height / 2)) < 1.5, "The browser's own row is the pane's first, right under the bar: its middle is \(address) points under it")
+        check(sign(.network)?.press() == true && hub.tabs == [chat.id] && browsers.shown == [chat.id],
+              "The network's sign turns to the chat's connections beside the terminal, the browser behind them")
         try await settled()
         found = elements(window)
-        check(button()?.value == "Network", "The button says so then")
+        check(says("Closed", "Open") && sign(.network)?.help.hasPrefix("Hide the chat’s connections. ") == true && inView() && tips() == [sign(.browser)?.help, sign(.network)?.help],
+              "The signs say so then, and so do their tooltips: \(tips())")
+        let headline = under(found.first { $0.text == "5 sites were reached" })
+        check(abs(headline - address) < 2, "The Network page begins there too, its headline on the line where the address was, so that nothing jumps: \(headline) and \(address) points")
         check(found.contains { $0.text == "5 sites were reached" } && found.contains { $0.text.hasPrefix("↑ 332 KB ↓ 11.5 MB. The model runs on this Mac.") }, "The page answers first: how many sites were reached, and how much went")
         check(found.contains { $0.text.hasPrefix("api.anthropic.com, Usage statistics, sent 316 KB, received 16 KB") } && found.contains { $0.text.hasPrefix("registry.npmjs.org, npm install, ") }
               && ["Commands the agent ran", "Tools", "Claude Code itself", "The model"].allSatisfy { name in found.contains { $0.text == name } },
@@ -477,9 +489,31 @@ extension Tests {
         check(found.first { $0.text.hasPrefix("registry.npmjs.org, npm install, ") }?.press() == true, "The row closes")
         try await settled()
         found = elements(window)
-        check(button()?.press() == true && hub.tabs.isEmpty && browsers.shown.isEmpty, "Pressed again, the button hides the pane")
-        check(button()?.press() == true && hub.tabs == [chat.id], "And opens it at the connections, where it was")
-        check(SidePane(chat: chat.id, network: hub, browsers: browsers).page == .network, "They are what the pane shows")
+        check(sign(.network)?.press() == true && hub.tabs.isEmpty && browsers.shown.isEmpty, "Pressed again, the network's sign hides the pane")
+        try await settled()
+        found = elements(window)
+        check(says("Closed", "Closed") && sign(.network)?.press() == true && hub.tabs == [chat.id] && SidePane(chat: chat.id, network: hub, browsers: browsers).page == .network,
+              "And once more it opens at the connections at once, the browser not before them")
+        // Each chat has its own pane, as it was left.
+        let beside = OpenChat.still(folder: folder, model: large, tool: "pi", phase: .running)
+        terminals.add(beside)
+        state.show(beside)
+        try await settled()
+        found = elements(window)
+        check(says("Closed", "Closed"), "Another chat's pane is closed")
+        state.show(chat)
+        terminals.close(beside)
+        try await settled()
+        found = elements(window)
+        check(says("Closed", "Open"), "And this one's is at the connections, where it was")
+        // The browser off in Settings: its sign can't be pressed and says why.
+        browsers.policy.enabled = false
+        try await settled()
+        found = elements(window)
+        check(says("Off", "Open") && sign(.browser)?.enabled == false && sign(.browser)?.help == SidePane.off && sign(.network)?.enabled == true && inView(),
+              "With the browser off in Settings its sign is off and its tooltip says where it is switched on: \(sign(.browser)?.value ?? "none")")
+        browsers.policy.enabled = true
+        try await settled()
         NetworkTab.show(chat.id, false, network: hub, browsers: browsers)
 
         // View › Show Browser and Show Network share the pane: each brings its own to the front, and hides the pane when its own shows.
@@ -520,7 +554,7 @@ extension Tests {
         found = elements(window)
         check(found.contains { $0.text == "npm install zod" } && found.contains { $0.text == "Programs: claude, then zsh, then npm, then node" },
               "An open row shows the command and the programs that led to it")
-        check(button()?.press() == true, "The Network button can be pressed")
+        check(sign(.network)?.press() == true, "The network's sign can be pressed")
         try await settled()
         check(hub.tabs.isEmpty && !NetworkTab.open(chat.id, network: hub, browsers: browsers), "And it closes the pane")
         browsers.policy.enabled = true
@@ -615,7 +649,7 @@ extension Tests {
         terminals.close(chat)
         state.select(state.projects[0])
         try await settled()
-        check(!labels().contains(SidePane.title), "With no chat shown the toolbar has no button for the pane")
+        check(ToolbarMarker.item(window, .tools) == nil, "With no chat shown the toolbar has no signs for the pane")
         check(terminals.chats.isEmpty, "The network checks leave no chat behind")
     }
 
@@ -733,7 +767,7 @@ extension Tests {
                 NetworkPagePicture(name: "Gateway", hub: hub(hermes, blocked, [model(hermes, 410_000, 96_000), flow(2, hermes, "api.github.com", .harness("update"), address: "api.github.com:443", outcome: .blocked)]), chat: hermes)]
     }
 
-    /// The toolbar's button, the tab in a window, at the narrowest, wide and blocked, and the history.
+    /// The toolbar's signs, the page in a window, at the narrowest, wide and blocked, and the history.
     static func renderNetwork(_ store: Store) throws {
         _ = NSApplication.shared
         func turn(_ seconds: Double) { RunLoop.current.run(until: Date(timeIntervalSinceNow: seconds)) }

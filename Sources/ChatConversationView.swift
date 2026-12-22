@@ -95,6 +95,7 @@ struct ChatConversationView: View {
         let (looking, matches, chosen, found) = (conversation.find.looking, shown.matches, shown.chosen, shown.found), folds = conversation.folds
         // The newest reply's actions always show; the others' while the pointer is over their turn.
         let newest = placed.last { if case .footer = $0.block { true } else { false } }?.turn
+        let changed = Self.changed(placed)
         // While an earlier message is written again, it is marked, and what sending it takes back is dimmed.
         let edited = conversation.editing.flatMap { conversation.target(of: $0)?.item.id }
         let going = edited.flatMap { id in placed.firstIndex { $0.id == id } }.map { Set(placed[$0...].map(\.id)) } ?? []
@@ -115,7 +116,8 @@ struct ChatConversationView: View {
                         ChatBlockView(state: state, chat: chat, conversation: conversation, block: entry.block,
                                       shown: entry.turn == hovered || entry.turn == newest,
                                       live: folds.watched.contains(entry.turn), headed: entry.headed,
-                                      unfolded: entry.turn == found || folds.shows(ChatWork.id(entry.turn), standard: false))
+                                      unfolded: entry.turn == found || folds.shows(ChatWork.id(entry.turn), standard: false),
+                                      last: entry.turn == changed)
                             .environment(\.chatFindMark, ChatFinding.mark(entry.id, query: looking, chosen: chosen))
                             .environment(\.chatEditing, edited)
                             .opacity(going.contains(entry.id) && entry.id != edited ? 0.4 : 1)
@@ -267,11 +269,13 @@ struct ChatConversationView: View {
         var chosen: ChatFindMatch?
         var found: String?
     }
+    /// The turn with the newest card of changes.
+    static func changed(_ placed: [ChatBlock.Placed]) -> String? { placed.last { if case .changes = $0.block { true } else { false } }?.turn }
     /// `plan`: the plan of steps that shows over the composer, which is not shown in the column too.
     private func shown(without plan: String?) -> Shown {
         let undoable = conversation.undo.carded, checked = conversation.checker.map { Set($0.runs.keys) } ?? []
         func column(_ work: (String) -> ChatWork.Shown) -> [ChatBlock.Placed] {
-            let made = ChatBlock.placed(conversation.turns, folder: conversation.folder, reverted: conversation.reverted,
+            let made = ChatBlock.placed(conversation.said, folder: conversation.folder, reverted: conversation.reverted,
                                          undoable: undoable, checked: checked, kept: conversation.blocks, work: work)
             var all = ChatBlock.ending(made.filter { $0.id != plan }, phase: conversation.phase, setup: conversation.setup,
                                         unfollowed: conversation.unfollowed)
@@ -304,12 +308,7 @@ struct ChatConversationView: View {
     /// Files open in the person's editor; a page of a server on this Mac in the browser beside the chat, where the
     /// browser is on.
     private var links: ChatLinks {
-        ChatLinks(folder: conversation.folder, editor: state.editor, local: { [state, chat] url in
-            guard state.browsers.policy.enabled, state.terminals.shown?.id == chat.id else { return false }
-            if !state.browserShown { state.toggleBrowser() }
-            Task { if let refused = await state.browsers.navigate(chat, to: url.absoluteString) { state.notice = refused } }
-            return true
-        }, attach: { [conversation] url in ChatAdding.add(to: conversation) { await conversation.attach([url]) } })
+        ChatLinks(folder: conversation.folder, editor: state.editor, local: { [state, chat] url in state.opensLink(url, in: chat) }, attach: { [conversation] url in ChatAdding.add(to: conversation) { await conversation.attach([url]) } })
     }
 
     /// The pointer went into a turn's block, or out of it. Out of one, the actions stay a moment, in case it goes into
@@ -400,6 +399,8 @@ struct ChatBlockView: View {
     var headed = false
     /// The turn's work is open under its line.
     var unfolded = false
+    /// The card of changes is the chat's newest.
+    var last = true
 
     var body: some View {
         switch block {
@@ -440,10 +441,10 @@ struct ChatBlockView: View {
         case .compaction(_, let compaction):
             ChatCompactionView(compaction: compaction)
         case .changes(let turn, let files):
-            ChatChangesCard(state: state, conversation: conversation, turn: turn, files: files, busy: conversation.busy)
+            ChatChangesCard(state: state, conversation: conversation, turn: turn, files: files, busy: conversation.busy, last: last)
         case .check(let turn):
             if let checker = conversation.checker, let run = checker.runs[turn] {
-                ChatCheckCard(run: run, open: conversation.checkOpen(turn), acts: checker.acts(turn), actions: conversation.checkActions(turn, state))
+                ChatCheckCard(run: run, open: conversation.checkOpen(turn), acts: checker.acts(turn), sends: checker.sends, actions: conversation.checkActions(turn, state))
             }
         case .planned(let item, let text):
             ChatPlannedCard(state: state, conversation: conversation, id: item.id, text: text)

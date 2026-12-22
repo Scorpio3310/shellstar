@@ -88,7 +88,7 @@ extension PickerState {
         }
         let chat = openInChat(in: work.folder, model: task.model, tool: task.harness, engine: engine, switches: switches, fence: setting,
                               quietly: true, trust: gate)
-        network.give(chat.id, networks.of(task.folder).network.list)
+        beginsNew(chat, in: task.folder)
         chat.name(topic: task.name)
         if engine.identity == self.engine.identity, let model = catalog.models.first(where: { $0.id == task.model }) { chat.limit = model.limit }
         return LaterWindowChat(self, chat)

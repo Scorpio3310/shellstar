@@ -412,6 +412,12 @@ extension Tests {
             return homes[id].flatMap { values[$0] }?.hasPrefix(cell.home.path) == true
         }
 
+        // A task of the person's own has its answer in the chat it was kept from: no run may read any harness's records.
+        walk.table("Records out of a run's reach", "Sources/BenchOwn.swift", names: OwnPlaces.records.keys,
+                   missing: "has no place in `OwnPlaces.records`, so a run could read its chats, where the answer to a task of the person's own is") {
+            OwnPlaces.records[$0]?.isEmpty == false
+        }
+
         // Started on every engine, and named to it as its launch names it.
         let endpoint = EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:9911", wires: ["messages", "responses", "chat"]), key: "",
                                       helper: "/opt/Shellstar", live: EndpointLive())
@@ -529,7 +535,7 @@ extension Tests {
         walk.sentence("README: the harnesses", readme, from: "The harnesses are ", to: "; where npm", all, "`Harness.known`")
         walk.sentence("README: what it uses", readme, from: "- The harnesses it starts:", to: "\n", all, "`Harness.known`")
 
-        walk.sentence("Guide: the harnesses", guide, from: "in a project's details lists the others:", to: ".", others, "`Harness.known`")
+        walk.sentence("Guide: the harnesses", guide, from: "from the names in a project's field lists the others:", to: ".", others, "`Harness.known`")
         walk.sentence("Guide: Compact", guide, from: "It is offered for", to: ", whose own command",
                       Set(known.filter { !$0.compact.isEmpty }.map(\.id)), "`Harness.compact`")
         walk.sentence("Guide: Interrupt", guide, from: "It is not offered for", to: ", which stop a turn", Set(walk.ids.filter { StuckKeys.escapes($0) == nil }),
@@ -572,8 +578,8 @@ extension Tests {
         "ChatConversation.swift": "what an answer that is remembered lets through, for the three whose answers the app words itself",
         "ChatPanels.swift": "renaming, where the harness keeps the name with the conversation",
         "ChatProblems.swift": "the command that signs in, where the harness has one",
-        "NetworkGateway.swift": "the harnesses whose tools run in a gateway or a background program of their own, which Block Internet has to hold too",
         "ChatSessionController.swift": "Codex's own commands and first mode, and Pi's modes, which are walked as Modes",
+        "NetworkGateway.swift": "the three that leave a program of their own running for all their chats: two gateways, and Oh My Pi's",
     ]
 
     private static func tablesNobodyWalks(_ walk: inout HarnessWalk) {

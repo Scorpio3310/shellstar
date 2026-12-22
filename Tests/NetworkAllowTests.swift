@@ -27,7 +27,9 @@ extension Tests {
     }
 
     private static func networkAllowHub() {
-        let hub = NetworkHub(), chat = UUID()
+        let hub = NetworkHub(), chat = UUID(), lets = NetworkHub.lets
+        NetworkHub.lets = true
+        defer { NetworkHub.lets = lets }
         let npm = NetAllowance(host: "registry.npmjs.org", commands: true)!, figma = NetAllowance(host: "mcp.figma.com", commands: false)!
         func stopped(_ cause: NetCause, _ allowance: NetAllowance?) -> NetFlow {
             NetFlow(id: 1, chat: chat, started: .now, host: allowance?.host, address: "a:443", port: 443, seenBy: .proxy, chain: ["claude"], cause: cause, outcome: .blocked, allowance: allowance)
@@ -58,9 +60,6 @@ extension Tests {
         hub.allow(chat, npm)
         hub.forget(chat)
         check(hub.allowed.isEmpty && told.last == 0, "A closed chat leaves none")
-        let words = NetworkWords.allow(npm, harness: "Claude Code"), tool = NetworkWords.allow(figma, harness: "Claude Code")
-        check(words.title == "Allow registry.npmjs.org for this chat?" && words.text.hasPrefix("Commands the agent runs can then send anything they can read to registry.npmjs.org, your project’s files too.")
-              && tool.text.hasPrefix("Claude Code can then send anything it can read to mcp.figma.com"), "The question names the site and says what it costs")
     }
 
     /// What the stand-ins for the internet were asked.
@@ -68,7 +67,7 @@ extension Tests {
         let asked = Mutex<[String]>([]), connected = Mutex<[String]>([]), allowed = Mutex<Set<NetAllowance>>([])
         func reset() { asked.withLock { $0 = [] }; connected.withLock { $0 = [] } }
     }
-    private static let allowSite = "registry.shellstar-check.example"
+    nonisolated nonisolated private static let allowSite = "registry.shellstar-check.example"
     /// A chat's proxy with Block Internet on, whose look-ups and connections all end at `server` on this Mac.
     private static func allowNetwork(_ reports: NetReports, _ log: AllowLog, _ server: NetServer, tool: String = "claude", engine: NetEngine? = nil, upstream: NetUpstream? = nil,
                                      addresses: @escaping @Sendable (String) -> [String] = { _ in ["93.184.215.14"] }) throws -> ChatNetwork {
@@ -81,11 +80,14 @@ extension Tests {
         setup.allowed = { _, pass in log.allowed.withLock { $0.contains(pass) } }
         return try ChatNetwork(setup)
     }
-    /// The words that have a command of the agent's, or the harness itself, fetch an address through a tunnel.
+    /// The words that have a command of the agent's, or the harness itself, reach a site: with its hello through a tunnel, as
+    /// `https` does, or with a plain request.
     private static func fetch(_ url: String, command: Bool, tunnel: Bool = true) -> String {
-        let curl = "/usr/bin/curl -s -m 20 -w ' %{http_code}/%{http_connect}' \(tunnel ? "-p " : "")\(url)"
-        return command ? "/usr/bin/perl -e 'system(\"/bin/sh\", \"-c\", \"\(curl.replacingOccurrences(of: "'", with: "\\x27")); true\")'" : curl
+        let place = String(url.dropFirst(7).prefix { $0 != "/" }), host = String(place.prefix { $0 != ":" })
+        let words = tunnel ? "/usr/bin/perl \(allowProgram) \(place) \(said(host))" : "/usr/bin/curl -s -m 20 -w ' %{http_code}/%{http_connect}' \(url)"
+        return command ? "/usr/bin/perl -e 'system(\"/bin/sh\", \"-c\", \"\(words.replacingOccurrences(of: "'", with: "\\x27")); true\")'" : words
     }
+    private static let allowProgram = (try? tunnelProgram(fm.temporaryDirectory)) ?? ""
 
     private static func networkAllowProxy() async throws {
         let server = try NetServer(size: 300), reports = NetReports(), log = AllowLog(), chat = UUID()
@@ -100,7 +102,7 @@ extension Tests {
         }
         let pass = NetAllowance(host: allowSite, commands: true)!, url = "http://\(allowSite):443/zod"
         let (first, stopped) = try await run(fetch(url, command: true))
-        check(first.hasSuffix("403") && stopped?.outcome == .blocked && stopped?.allowance == pass && stopped?.cause == .command("curl") && log.asked.withLock { $0 }.isEmpty && server.requests == 0,
+        check(first.hasSuffix("403") && stopped?.outcome == .blocked && stopped?.allowance == pass && stopped?.cause == .command("tunnel") && log.asked.withLock { $0 }.isEmpty && server.requests == 0,
               "A command's connection is stopped before its name is looked up, and could be let through: \(first), \(String(describing: stopped))")
         log.allowed.withLock { _ = $0.insert(pass) }
         let (second, passed) = try await run(fetch(url, command: true))

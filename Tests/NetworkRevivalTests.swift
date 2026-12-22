@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Synchronization
 
@@ -12,6 +13,7 @@ extension Tests {
         try await networkWaits(root)
         try await networkBeginsAgain(root)
         try await networkGateways(root)
+        try await networkGatewayCommands(root)
         try await networkGatewayChats(root)
     }
 
@@ -84,12 +86,19 @@ extension Tests {
         let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
         // Whether Claude Code has written no conversation down yet.
         let unsaid = Mutex(false)
+        // The conversations of Claude Code in the folder, and what its other harnesses' gateway waits for.
+        let known = Mutex<[Chat]>([]), waits = Mutex(false), asking = Mutex(0)
         var services = inert
         services.recorded = { _, _, _ in unsaid.withLock { !$0 } }
+        services.gateway = { _ in
+            asking.withLock { $0 += 1 }
+            while waits.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(20)) }
+            return .none
+        }
         let given = services
         /// The app, started again on the same settings. The engines are the app's own.
-        func window(_ policy: NetworkPolicy = NetworkPolicy()) async -> PickerState {
-            let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in [] }, fetch: { _, _ in result },
+        func window(_ policy: NetworkPolicy = NetworkPolicy(), history: NetworkHistory? = nil) async -> PickerState {
+            let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in known.withLock { $0 } }, fetch: { _, _ in result },
                                     services: given, setup: setup)
             state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
             var host = state.terminals.chatMode
@@ -99,6 +108,7 @@ extension Tests {
             state.terminals.chatMode = host
             state.catalog = result
             state.network.policy = policy
+            state.network.history = history
             state.choose(folder.path)
             state.pickModel(large)
             state.setNewChats(.terminal)
@@ -254,7 +264,7 @@ extension Tests {
         ran("claude", false, 1_000); ran("claude", true, 2_000); ran("pi", true, 1_000); ran("pi", false, 2_000)
         let rows = ["claude", "pi", "qwen"].map { KeptChat(folder: folder.path, harness: $0, model: large) }
         let told = PickerState.ran(rows, history), untold = PickerState.ran(rows, nil), all = PickerState.ran(Array(rows.prefix(2)), history)
-        check(told.blocked == [ChatSwitches.key("claude", folder.path)] && told.unknown && untold.blocked.isEmpty && untold.unknown && !all.unknown,
+        check(told.blocked == [ChatSwitches.key("claude", folder.path)] && told.used && !told.untold && untold.blocked.isEmpty && untold.untold && !untold.used && all.used,
               "A row of an earlier version is taken for one with Block Internet when its project's newest chat with that harness ran with it")
         for name in [Store.chatSwitches, Store.chatSwitchesUnread] { try? fm.removeItem(at: store.file(name)) }
         try store.keep(chats: [rows[0]])
@@ -264,6 +274,65 @@ extension Tests {
         state = await window()
         check(once == PickerState.unsaidSwitches && state.notice.isEmpty, "When nothing tells, the window says so, once: \(once)")
         await crash(state)
+
+        // Version 0.6.0 (its third beta) noted no Block Internet that was switched on while a chat ran. A stopped connection shows it.
+        func upgraded(_ name: String, stops: [Bool], _ rows: [KeptChat]) async throws -> (PickerState, NetworkHistory) {
+            for file in [Store.chatSwitches, Store.chatSwitchesUnread, Store.chatSwitchesSince] { try? fm.removeItem(at: store.file(file)) }
+            try store.keep(chats: rows)
+            guard let kept = NetworkHistory(file: root.appendingPathComponent(name + ".sqlite")) else { throw LauncherError.invalid }
+            for (index, stopped) in stops.enumerated() {
+                let chat = UUID()
+                kept.began(NetworkHistory.Chat(id: chat, project: folder.path, harness: "claude", model: large, engine: "", started: Date(timeIntervalSince1970: 1_000 + Double(index)), ended: nil, blocked: false, run: chat))
+                kept.keep(NetFlow(id: Int64(index + 1), chat: chat, run: chat, started: Date(timeIntervalSince1970: 1_001), host: "example.com", address: "example.com:443", port: 443, seenBy: .proxy,
+                                    chain: ["claude"], cause: .unknown, outcome: stopped ? .blocked : .closed))
+            }
+            return (await window(history: kept), kept)
+        }
+        func row(_ session: String, _ surface: ChatSurface? = nil) -> KeptChat { KeptChat(folder: folder.path, harness: "claude", model: large, session: session, surface: surface) }
+        (state, _) = try await upgraded("stopped", stops: [true], [row(session)])
+        let alone = await start { if let row = state.terminals.chats.first { state.resume(in: row) }; await state.settled() }
+        check(alone == "resume:terminal:blocked" && state.olderRequest == nil, "A chat whose own connection was stopped comes back blocked, and nothing is asked: \(alone)")
+        await crash(state)
+        (state, _) = try await upgraded("never", stops: [false, false], [row(session)])
+        let unused = await start { if let row = state.terminals.chats.first { state.resume(in: row) }; await state.settled() }
+        check(unused == "resume:terminal:open" && state.olderRequest == nil && state.notice.isEmpty && store.olderChats() == nil, "Who never used Block Internet is asked nothing: \(unused)")
+        await crash(state)
+        // Two chats in the folder, one of them blocked: only the person knows which.
+        (state, _) = try await upgraded("either", stops: [true, false], [row(session), row(other), row("3d4e5f6a-7b8c-4d9e-8f0a-2b3c4d5e6f7a", .chat)])
+        guard state.terminals.chats.count == 3 else { return check(false, "Three rows come back") }
+        let (one, two, three) = (state.terminals.chats[0], state.terminals.chats[1], state.terminals.chats[2]), quietly = starts().count
+        state.resume(in: one)
+        let asks = state.olderRequest
+        state.cancelOlder()
+        await state.settled()
+        check(asks?.subject == .row(one.id) && starts().count == quietly && state.network.next(one.id).blocked && state.olderRequest == nil, "Of the others the person is asked before anything starts, and Cancel starts nothing")
+        state.resume(in: one)
+        let blocked = await start { if let request = state.olderRequest { state.confirmOlder(request, blocked: true) }; await state.settled() }
+        state.resume(in: two)
+        let open = await start { if let request = state.olderRequest { state.olderRequest = nil; state.confirmOlder(request, blocked: false) }; await state.settled() }
+        check(blocked == "resume:terminal:blocked" && open == "resume:terminal:open", "Block starts it blocked, and Leave Open open: \(blocked), \(open)")
+        send(three)
+        _ = await until { state.olderRequest != nil }
+        let before = starts().count
+        let viewed = await start { if let request = state.olderRequest { state.confirmOlder(request, blocked: true) } }
+        check(viewed == "resume:chat:blocked" || viewed == "new:chat:blocked", "In the Chat view the first message waits for the answer: \(viewed), \(before)")
+        await crash(state)
+        state = await window()
+        let again = await start { if let row = state.terminals.chats.first(where: { $0.session == other }) { state.resume(in: row) }; await state.settled() }
+        check(again == "resume:terminal:open" && state.olderRequest == nil && state.network.older.isEmpty, "Once: after the next quit nothing is asked: \(again)")
+        // From the list: a conversation from before, and one of this version.
+        let old = "4e5f6a7b-8c9d-4e0f-9a1b-3c4d5e6f7a8b", new = "5f6a7b8c-9d0e-4f1a-8b2c-4d5e6f7a8b9c"
+        known.withLock { $0 = [Chat(id: old, title: "Before", time: .distantPast), Chat(id: new, title: "Since", time: Date().addingTimeInterval(60))] }
+        state.loadChats()
+        _ = await until { state.chats.count >= 2 }
+        state.launch("resume", chat: old)
+        let listedOld = await start { if let request = state.olderRequest { state.confirmOlder(request, blocked: true) }; await state.settled() }
+        let listedNew = await start { state.launch("resume", chat: new); await state.settled() }
+        check(listedOld == "resume:terminal:blocked" && listedNew == "resume:terminal:open" && state.olderRequest == nil && store.keptOffline("claude", old, folder: folder.path),
+              "A conversation from the list is asked about when it is from before, and the answer is kept: \(listedOld), \(listedNew)")
+        known.withLock { $0 = [] }
+        await crash(state)
+        try? fm.removeItem(at: store.file(Store.chatSwitchesSince))
 
         // Claude Code writes a conversation down with its first message. Switched before that, the chat begins it again.
         unsaid.withLock { $0 = true }
@@ -279,6 +348,201 @@ extension Tests {
         unsaid.withLock { $0 = false }
         let on = await start { state.network.change(fresh.id, blocked: false, quiet: false); await state.settled() }
         check(on == "resume:terminal:open" && fresh.moveWords.isEmpty, "and once it has been written down it goes on with it: \(on), \(fresh.moveWords)")
+        await crash(state)
+
+        // Once the switch is on, nothing of the chat has the internet any more, whatever is asked or not known after that. Two
+        // chats of Claude Code in one folder, and nobody knows which conversation the second one has.
+        for name in [Store.chatSwitches, Store.chatSwitchesUnread] { try? fm.removeItem(at: store.file(name)) }
+        try store.keep(chats: [])
+        state = await window()
+        _ = await start { state.launch("new"); await state.settled() }
+        state.terminals.chats.first?.note(session: other)
+        /// The person switches Block Internet on, and says Stop and Block where a reply may be under way.
+        func block(_ chat: OpenChat) {
+            state.network.change(chat.id, blocked: true, quiet: false)
+            if let request = state.blockRequest { state.confirmBlock(request, now: true) }
+        }
+        func second() async -> OpenChat? {
+            for chat in state.terminals.chats.dropFirst() { state.terminals.close(chat) }
+            _ = await until { !state.terminals.busy }
+            _ = await start { state.launch("new"); await state.settled() }
+            guard state.terminals.chats.count == 2, let chat = state.terminals.chats.last, await until(.seconds(15), { chat.running && screen(chat).contains("RAN:") }) else { return nil }
+            return chat
+        }
+        /// The person presses Return in the chat's terminal.
+        func press(_ chat: OpenChat) {
+            _ = chat.intercept(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                                                isARepeat: false, keyCode: 36)!)
+        }
+        // Alone in its folder, where an older conversation is: whatever starts it again, it does not go on with that one.
+        let older = Chat(id: "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f", title: "Yesterday's", time: .distantPast)
+        known.withLock { $0 = [older] }
+        for returned in [false, true] {
+            for chat in state.terminals.chats { state.terminals.close(chat) }
+            _ = await until { !state.terminals.busy }
+            _ = await start { state.launch("new"); await state.settled() }
+            guard let lone = state.terminals.chats.first, await until(.seconds(15), { lone.running && screen(lone).contains("RAN:") }) else { return check(false, "A chat opens") }
+            var ways: [String] = []
+            for way in 0 ..< 4 {
+                if returned { press(lone) }
+                ways.append(await start {
+                    switch way {
+                    case 0: block(lone)
+                    case 1:
+                        // Off waits where a reply may be under way, until the person says now.
+                        state.network.change(lone.id, blocked: false, quiet: false)
+                        state.switchNow(lone.id)
+                    case 2:
+                        await state.terminals.halt(lone)
+                        state.resume(in: lone)
+                    default:
+                        await state.terminals.halt(lone)
+                        state.launch("continue", replacing: lone)
+                    }
+                })
+                _ = await until(.seconds(15)) { lone.running && screen(lone).contains("RAN:") }
+            }
+            check(ways == ["new:terminal:blocked", "new:terminal:open", "new:terminal:open", "new:terminal:open"] && state.terminals.chats.count == 1,
+                  "A chat that said nothing begins anew, \(returned ? "after a Return that began no conversation" : "with nothing pressed"), and never goes on with an older one: \(ways)")
+            // Its program calls it by what was said, though no record has it: Copilot CLI writes one as it ends.
+            lone.name(topic: "Fix the cart")
+            await state.terminals.halt(lone)
+            let named = await start { state.resume(in: lone) }
+            check(named == "continue:terminal:open", "One that is called by what was said in it goes on: \(named)")
+            for chat in state.terminals.chats { state.terminals.close(chat) }
+            _ = await until { !state.terminals.busy }
+            _ = await start { state.launch("new"); await state.settled() }
+            guard let speaking = state.terminals.chats.first, await until(.seconds(15), { speaking.running && screen(speaking).contains("RAN:") }) else { return check(false, "A chat opens") }
+            // Something was said by now.
+            known.withLock { $0 = [Chat(id: session, title: "Its own", time: Date().addingTimeInterval(60)), older] }
+            press(speaking)
+            let said = await start { block(speaking) }
+            check(said == "resume:terminal:blocked" && speaking.session == session, "Once it has a conversation of its own it goes on with that one: \(said), \(speaking.session ?? "none")")
+            known.withLock { $0 = [older] }
+        }
+        for chat in state.terminals.chats { state.terminals.close(chat) }
+        _ = await until { !state.terminals.busy }
+        _ = await start { state.launch("new"); await state.settled() }
+        state.terminals.chats.first?.note(session: other)
+        known.withLock { $0 = [] }
+        /// Nothing runs in the chat, and nothing begins by itself.
+        func stays(_ chat: OpenChat, _ program: ProcessEntry?, says: Bool = true) async -> Bool {
+            let count = starts().count
+            guard await until(.seconds(15), { chat.over && (!says || !state.notice.isEmpty) }) else { return false }
+            try? await Task.sleep(for: .milliseconds(400))
+            return chat.over && starts().count == count && program.map { !ProcessTree.table().contains($0) } == true && state.network.blocked.contains(chat.id) && state.network.next(chat.id).blocked
+        }
+        guard let silent = await second() else { return check(false, "A second chat opens") }
+        let old = silent.process
+        let anew = await start { block(silent) }
+        check(anew == "new:terminal:blocked" && state.screen == .projects && state.terminals.chats.count == 2 && state.network.blocked.contains(silent.id) && old.map { !ProcessTree.table().contains($0) } == true,
+              "Block Internet on in a chat that nothing was said in, beside another one: it begins anew, blocked, and nothing is asked: \(anew), \(state.screen), \(state.notice)")
+        // The same when Return was pressed, as for the question whether the folder is trusted, and no conversation came of it.
+        guard let trusting = await second() else { return check(false, "A second chat opens") }
+        known.withLock { $0 = [Chat(id: other, title: "The first one", time: Date().addingTimeInterval(60)), Chat(id: session, title: "Yesterday's", time: .distantPast)] }
+        press(trusting)
+        let still = await start { block(trusting) }
+        check(still == "new:terminal:blocked" && state.screen == .projects, "also after a Return that began no conversation: \(still), \(state.notice)")
+
+        // Something was said, and nobody knows in which conversation.
+        guard let lost = await second() else { return check(false, "A second chat opens") }
+        known.withLock { $0.append(Chat(id: session, title: "Whose?", time: Date().addingTimeInterval(60))) }
+        press(lost)
+        var program = lost.process
+        block(lost)
+        check(await stays(lost, program) && state.notice.contains("does not know which conversation"), "One whose conversation is not known stops, blocked, and the window says so: \(state.notice)")
+        state.resume(in: lost)
+        _ = await until { !state.launchPending }
+        let sheet = state.screen
+        state.show(.projects)
+        check(await stays(lost, program, says: false) && sheet == .chats, "The list that Resume opens, left with Cancel, leaves it so (\(sheet))")
+        state.resume(in: lost)
+        _ = await until { !state.launchPending }
+        let picked = await start { state.resumeInPicker(); await state.settled() }
+        check(picked == "resume:terminal:blocked" && state.terminals.chats.count == 2, "Claude Code's own list, opened from there, runs blocked in its place: \(picked)")
+        await state.terminals.halt(lost)
+        let fresher = await start { state.restart(lost); await state.settled() }
+        check(fresher == "new:terminal:blocked", "and New Chat begins blocked in its place: \(fresher)")
+        guard let chosen = await second() else { return check(false, "A second chat opens") }
+        press(chosen)
+        program = chosen.process
+        block(chosen)
+        _ = await stays(chosen, program)
+        let listing = await start { state.launch("resume", chat: session, replacing: chosen); await state.settled() }
+        check(listing == "resume:terminal:blocked", "A conversation chosen from the list goes on blocked too: \(listing)")
+        known.withLock { $0 = [] }
+
+        // Whatever else keeps it from starting again: it has ended by then.
+        guard let away = await second() else { return check(false, "A second chat opens") }
+        program = away.process
+        state.setChatPlace(.terminal)
+        await state.settled()
+        block(away)
+        check(await stays(away, program) && state.notice.contains("New chats open in Terminal"), "New chats that open in Terminal: \(state.notice)")
+        state.setChatPlace(.window)
+        await state.settled()
+        guard let idle = await second() else { return check(false, "A second chat opens") }
+        program = idle.process
+        state.catalog = Catalog(state: .checking, engine: "oMLX")
+        block(idle)
+        check(await stays(idle, program) && state.notice.hasPrefix("Block Internet is on, so Claude Code was stopped here."), "An engine whose models are not known: \(state.notice)")
+        state.catalog = result
+        // Another chat is starting at that moment: this one ends at once, and begins after it.
+        guard let between = await second() else { return check(false, "A second chat opens") }
+        program = between.process
+        waits.withLock { $0 = true }
+        state.launch("new", tool: "hermes")
+        let starting = state.launchPending
+        block(between)
+        let gone = await until { between.over }, waiting = starts().count
+        waits.withLock { $0 = false }
+        _ = await until { starts().count == waiting + 2 }
+        check(starting && gone && starts().suffix(2).contains("new:terminal:blocked") && starts().suffix(2).contains("new:terminal:open"), "A chat that is starting meanwhile: \(starting), \(gone), \(starts().suffix(2))")
+
+        // Switched while the very chat is on its way to its next start: it starts as the person says last.
+        guard let claw = state.terminals.chats.last, claw.tool == "hermes" else { return check(false, "A Hermes chat opens") }
+        await state.terminals.halt(claw)
+        asking.withLock { $0 = 0 }
+        waits.withLock { $0 = true }
+        state.restart(claw)
+        _ = await until { asking.withLock { $0 } > 0 }
+        let late = await start {
+            block(claw)
+            waits.withLock { $0 = false }
+        }
+        check(late == "new:terminal:blocked", "One that is about to start as it is switched on starts blocked: \(late)")
+
+        // Quiet and Keep to This Folder end it first in the same way.
+        guard let hushed = await second() else { return check(false, "A second chat opens") }
+        known.withLock { $0 = [Chat(id: session, title: "Whose?", time: Date().addingTimeInterval(60))] }
+        press(hushed)
+        state.network.change(hushed.id, blocked: false, quiet: true)
+        state.switchNow(hushed.id)
+        check(await until { hushed.over && state.notice.hasPrefix("Skip Statistics and Updates is on") } && state.network.next(hushed.id) == NetSwitches(quiet: true), "Quiet: \(state.notice)")
+        guard let fenced = await second() else { return check(false, "A second chat opens") }
+        press(fenced)
+        state.switchFence(fenced, on: true)
+        check(await until { fenced.over && state.notice.hasPrefix("Keep to This Folder is on") }, "Keep to This Folder: \(state.notice)")
+        let within = await start { state.restart(fenced); await state.settled() }
+        check(within == "new:terminal:open+kept", "and it is kept when it starts: \(within)")
+        known.withLock { $0 = [] }
+
+        // Moved to its terminal at that moment, as the live case began.
+        for chat in state.terminals.chats.dropFirst() { state.terminals.close(chat) }
+        _ = await until { !state.terminals.busy }
+        let moving = state.openInChat(in: folder.path, model: large, tool: "claude", engine: state.engine, switches: NetSwitches())
+        _ = await until { starts().last == "new:chat:open" }
+        unsaid.withLock { $0 = true }
+        let trip = Task { await state.move(moving, to: .terminal) }
+        _ = await until { moving.moving != nil }
+        block(moving)
+        await trip.value
+        _ = await until { state.shutting[moving.id] != nil }
+        await state.shutting[moving.id]?.value
+        await state.settled()
+        check(await until { moving.running && screen(moving).contains("RAN:") } && screen(moving).contains(":blocked") && starts().last?.hasSuffix(":blocked") == true && state.network.blocked.contains(moving.id),
+              "Switched on while the chat moves, it runs blocked where it arrives: \(starts().suffix(4)), \(state.notice)")
+        unsaid.withLock { $0 = false }
         await crash(state)
     }
 
@@ -381,6 +645,58 @@ extension Tests {
         let kept = await until { if case .fenced = NetworkGateway.openclaw(port: port) { true } else { false } }
         check(mine == .open && kept,
               "A gateway at its port is open outside a sandbox, and fenced in one")
+    }
+
+    /// Hermes's gateway is launchd's, so its commands are not below the chat's program, and macOS shows the environment of
+    /// none of its own programs. The chat's proxy takes a command of the gateway's all the same, and nobody else's.
+    private static func networkGatewayCommands(_ root: URL) async throws {
+        guard let own = ProcessTree.executable(of: getpid()) else { return check(false, "This program's file is known") }
+        let bin = root.appendingPathComponent("gateway-bin")
+        try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+        for name in ["python3", "someone"] { try fm.copyItem(atPath: own, toPath: bin.appendingPathComponent(name).path) }
+        let server = try NetServer(size: 300), reports = NetReports()
+        defer { server.stop() }
+        let words = ["-m", "hermes_cli.main", "gateway", "run"]
+        /// What a program that the gateway runs gets of the chat's proxy, and what the list says of it.
+        func ask(_ words: [String], tool: String = "hermes", program: String = "python3", blocked: Bool = false, handedOn: Bool = false, under: [String] = []) async throws -> (String, NetFlow?) {
+            var setup = netSetup(reports)
+            let port = server.port, chat = UUID()
+            setup.tool = tool
+            setup.connect = { _, _ in Wire.connect("127.0.0.1", port, patience: 5) }
+            if blocked { reports.blocked.withLock { _ = $0.insert(chat) } }
+            let network = try ChatNetwork(setup), last = reports.latest.last?.id ?? 0
+            defer { network.end() }
+            let process = Process(), output = Pipe(), proxy = network.harnessEnvironment()
+            let curl = "/usr/bin/curl -s -m 20 -o /dev/null -w '%{http_code}' http://\(netHost)/"
+            let set = proxy.filter { $0.key != ChatNetwork.nodeVariable }.map { "\($0.key)='\($0.value)'" }.sorted().joined(separator: " ")
+            let command = [bin.appendingPathComponent(program).path] + words, all = under + command
+            process.executableURL = URL(fileURLWithPath: all[0])
+            process.arguments = Array(all.dropFirst())
+            process.environment = ["PATH": "/usr/bin:/bin", "SHELLSTAR_TEST_STANDIN": "run", "SHELLSTAR_TEST_THEN": (handedOn ? "" : set + " ") + curl + "; true"].merging(handedOn ? proxy : [:]) { $1 }
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            // The chat's own program runs beside it, and is no parent of it.
+            _ = try await netChat("/bin/sleep 3", environment: [:]) { leader in
+                network.begin(chat: chat, leader: leader)
+                try? process.run()
+            }
+            let said = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            return (said, await reports.ended(within: 1) { $0.id > last })
+        }
+        let (fine, flow) = try await ask(words)
+        check(fine == "200" && server.requests == 1 && flow?.chain.count == 3 && flow?.chain.first == "hermes" && flow?.chain.last == "curl" && flow?.cause == .command("curl") && flow?.detail == nil,
+              "macOS's curl below Hermes's gateway goes through the proxy of the chat it was told of: \(fine), \(String(describing: flow?.chain))")
+        let (every, shared) = try await ask(words, handedOn: true)
+        check(every == "200" && server.requests == 2 && shared?.detail == NetworkGateway.shared("hermes"), "With the proxy from the gateway's own environment it goes too, and the list says that it may be another chat's: \(every), \(shared?.detail ?? "none")")
+        for (what, answer) in [("a Python that is no gateway", try await ask(["-m", "hermes_cli.main", "gateway", "status"])), ("another program with the gateway's words", try await ask(words, program: "someone")),
+                               ("the gateway of another harness", try await ask(words, tool: "claude")),
+                               ("a gateway that a sandbox keeps off the internet", try await ask(words, under: [NetworkBlock.sandbox, "-p", try NetworkBlock.profile(sockets: [])]))] {
+            check(answer.0 == "403" && answer.1 == nil && server.requests == 2, "Not taken: a command of \(what) (\(answer.0))")
+        }
+        let (stopped, listed) = try await ask(words, blocked: true)
+        check(stopped == "403" && listed?.outcome == .blocked && server.requests == 2, "With Block Internet it gets no further than before (\(stopped))")
     }
 
     private static func networkGatewayChats(_ root: URL) async throws {

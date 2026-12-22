@@ -85,6 +85,8 @@ final class OpenChats {
     @ObservationIgnored var opensFile: (OpenChat, URL, Int?) -> Bool = { _, _, _ in false }
     /// A chat's program has ended, and its terminal still has what it said last.
     @ObservationIgnored var over: (OpenChat) -> Void = { _ in }
+    /// The chats whose program is being ended for a switch (see `halt`).
+    @ObservationIgnored private var halting: Set<OpenChat.ID> = []
     /// The person pressed Return in a chat's terminal: they wrote to its program.
     @ObservationIgnored var submitted: (OpenChat) -> Void = { _ in }
     /// A chat's turn ended, well or not. The files in its folder may have changed, and its conversation is saved.
@@ -93,6 +95,8 @@ final class OpenChats {
     @ObservationIgnored var counted: (OpenChat) -> Void = { _ in }
     /// What a chat in Chat mode needs of the app: each chat gets it as it is listed.
     @ObservationIgnored var chatMode = ChatModeHost()
+    /// Since when each chat has needed the person.
+    @ObservationIgnored let waits = ChatWaits()
     /// The chats on one engine take turns.
     @ObservationIgnored let turns = ChatTurns()
     /// The engine a chat's model runs on. Nil for one that needs none here: an update, or a model on another computer.
@@ -116,6 +120,7 @@ final class OpenChats {
     init() {
         turns.facts = { [weak self] in self?.facts() ?? [] }
         turns.shown = { [weak self] in self?.shownID }
+        waits.follow(self)
     }
     /// How the chats are at this moment, for the engines' lines. A turn whose end the app may have missed holds nobody.
     private func facts() -> [ChatTurns.Fact] {
@@ -161,8 +166,9 @@ final class OpenChats {
         startSoon(chat)
         return chat
     }
-    /// Lists a chat without showing it.
-    func add(_ chat: OpenChat) {
+    /// Gives a chat what it needs of the app for its Chat view: as it is listed, and before that to one a project's page
+    /// holds.
+    func host(_ chat: OpenChat) {
         var host = chatMode
         if host.retire == nil { host.retire = { [weak self] in await self?.end($0)?.value } }
         if host.release == nil { host.release = { [weak self] in await self?.end(OpenChat.Retired(conversation: $0))?.value } }
@@ -171,6 +177,10 @@ final class OpenChats {
         }
         if host.turns == nil { host.turns = turns }
         chat.chatMode = host
+    }
+    /// Lists a chat without showing it.
+    func add(_ chat: OpenChat) {
+        host(chat)
         chat.signalled = { [weak self] in self?.signalled($0, $1) }
         chat.calmed = { [weak self] in self?.calmed($0) }
         chat.stuckChanged = { [weak self] in self?.stuckChanged($0, fresh: $1) }
@@ -229,7 +239,7 @@ final class OpenChats {
         mix(chat)
         if notifies { effects.prepare() }
         // One that moves once its reply has ended leaves the person where they are by then.
-        if chat.moving == nil || shownID == chat.id { show(chat, focus: true) }
+        if chat.moving == nil && !chat.aside || shownID == chat.id { show(chat, focus: true) }
         startSoon(chat)
     }
     /// Lists the chats of the last run again, under the ones that are open. None of them is shown
@@ -320,7 +330,7 @@ final class OpenChats {
     /// waits does: the same mark, Dock number, sound and notification.
     private func ended(_ chat: OpenChat) {
         over(chat)
-        if !leaving, let call = chat.stop { signalled(chat, call) }
+        if !leaving, !halting.contains(chat.id), let call = chat.stop { signalled(chat, call) }
         report()
     }
     /// A turn ended, well or in an error. Claude Code says only that it has finished, also when oMLX refused the
@@ -331,7 +341,7 @@ final class OpenChats {
         guard chat.tool == Harness.standard, chat.conversation == nil else {
             // A harness's hooks say why, where they do, and in Chat mode the harness's own events. They may say that a
             // turn failed when the program says only that it is done.
-            chat.conclude(ChatCall.turn(failed: failed || chat.turnReason != nil, reason: chat.turnReason), after: count)
+            chat.conclude(chat.verdict ?? ChatCall.turn(failed: failed || chat.turnReason != nil, reason: chat.turnReason), after: count)
             return
         }
         let read = turnEnd, wait = settling, leader = chat.process, folder = chat.folder, session = chat.session
@@ -368,6 +378,21 @@ final class OpenChats {
         report()
     }
 
+    /// Ends what runs in a chat in its terminal, and everything it started, also what left it for the background. The row
+    /// stays as an ended one, with what its terminal says. Nobody is called for it: the person asked for this.
+    func halt(_ chat: OpenChat) async {
+        chat.stay()
+        guard chat.conversation == nil, !chat.cancelHeld(), let leader = chat.process else { return }
+        halting.insert(chat.id)
+        defer { halting.remove(chat.id) }
+        let strays = chat.network.map { ProcessTree.strays($0.mark) } ?? []
+        var targets = ProcessTree.targets(for: leader)
+        targets.leftovers += strays
+        await ProcessTree.end(targets)
+        // The terminal hears of it a moment later.
+        let clock = ContinuousClock(), limit = clock.now + .seconds(3)
+        while !chat.over, chat.process == leader, clock.now < limit { try? await Task.sleep(for: .milliseconds(20)) }
+    }
     /// Closes a chat for good: its terminal goes, and so does everything it started.
     func close(_ chat: OpenChat) {
         guard let index = chats.firstIndex(where: { $0 === chat }) else { return }
@@ -380,6 +405,7 @@ final class OpenChats {
     @discardableResult
     private func end(_ retired: OpenChat.Retired) -> Task<Void, Never>? {
         guard !retired.targets.isEmpty || retired.conversation != nil else { return nil }
+        retired.conversation?.checker?.close()
         let task = Task {
             await retired.conversation?.end()
             if !retired.targets.isEmpty { _ = await ProcessTree.end(retired.targets) }

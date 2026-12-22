@@ -1,5 +1,4 @@
 import AppKit
-import ObjectiveC
 
 // How a chat without a project starts, and how one goes on in a project. Both go the way of a project: its folder is
 // selected, its engine says what it has, and the chat starts there.
@@ -43,15 +42,6 @@ struct LooseWords: Equatable, Sendable {
 }
 
 extension PickerState {
-    private nonisolated(unsafe) static var deskKey: UInt8 = 0
-    /// The window's desk for the chats without a project.
-    var loose: LooseDesk {
-        if let desk = objc_getAssociatedObject(self, &Self.deskKey) as? LooseDesk { return desk }
-        let desk = LooseDesk()
-        objc_setAssociatedObject(self, &Self.deskKey, desk, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-        return desk
-    }
-
     // MARK: Starting
 
     /// File › New Chat Without a Project, New Chat in the menu bar, and Just Chat.

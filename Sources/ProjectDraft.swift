@@ -1,0 +1,151 @@
+import Foundation
+
+// What is being written on a project's page. The page's field is the Chat view's composer, over a chat that has not
+// begun: it has a conversation with a composer, files, a mode and its project's harness, model and engine, and it is in
+// no list and runs nothing. Return puts that same chat into the window and sends what its composer holds, so nothing is
+// written twice. Each project keeps its own, also across a quit, as a chat's composer is kept.
+
+/// The chats that have not begun, by their projects' folders.
+@MainActor @Observable final class ProjectDrafts {
+    fileprivate(set) var chats: [String: OpenChat] = [:]
+    /// The project whose field is to have the keyboard now: its folder, until its page has given it.
+    var focus: String?
+    /// The project that the arrow keys went to in the sidebar, by its folder: they go on through the list, and its field
+    /// leaves them there. Every other way to a page is to write on it.
+    @ObservationIgnored var passing: String?
+    /// What the composers held when the app quit, until their projects' pages show.
+    @ObservationIgnored fileprivate var before: [String: KeptComposer] = [:]
+    /// What the settings folder has.
+    @ObservationIgnored fileprivate var kept: [KeptDraft]?
+    /// The settings folder has none any more. What is being written now is written there again at the next look.
+    func gone() { if kept != nil { kept = [] } }
+}
+
+/// What a project's field held when the app quit.
+struct KeptDraft: Codable, Equatable, Sendable {
+    var folder: String
+    var composer: KeptComposer
+
+    static let most = 50
+    /// Whether everything in it is something the app could have written.
+    var sound: Bool { folder.hasPrefix("/") && printable(folder) && composer.queued.isEmpty && composer.sound }
+}
+
+extension PickerState {
+    /// The selected project's chat that has not begun. Nil while no project is selected, and for a harness without a Chat
+    /// view: its page has no field.
+    var draft: OpenChat? { drafts.chats[path] }
+
+    /// Has the selected project's page a chat to write in, on the harness, model and engine the project uses now. After a
+    /// change of one of them it is made again, and what was written goes with it.
+    func settleDraft() {
+        guard selected != nil, ChatSurface.offered(tool) else { return }
+        let folder = path, before = drafts.chats[folder]
+        let model = chosen?.id ?? modelID, engine = engine
+        if let before, before.tool == tool, before.model == model, before.engine?.identity == engine.identity { return }
+        let chat = OpenChat.conversing(folder: folder, model: model, tool: tool, engine: engine, font: terminals.font, theme: terminals.theme)
+        terminals.host(chat)
+        chat.draftInChat { [weak self, weak chat] in
+            guard let self, let chat else { return }
+            self.begin(chat)
+        }
+        guard let conversation = chat.conversation else { return }
+        drafts.chats[folder] = chat
+        if let left = before?.conversation { carry(from: left, to: conversation) }
+        drafts.before.removeValue(forKey: folder)?.restore(into: conversation)
+    }
+    /// Moves what one composer holds to another, and the mode, where both are of one harness: another one's words do not
+    /// name one of its modes. A picture that is still being made ready comes a moment later.
+    private func carry(from left: ChatSessionController, to next: ChatSessionController) {
+        if left.harness == next.harness { next.take(mode: left.permission) }
+        next.draft = [left.draft, next.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        next.attachments = left.attachments + next.attachments
+        left.draft = ""
+        left.attachments = []
+        guard ChatAdding.busy(left) else { return }
+        ChatAdding.add(to: next) {
+            _ = await ChatAdding.done(left)
+            next.add(left.attachments)
+            left.attachments = []
+        }
+    }
+
+    /// Where a new chat of the harness begins: where Settings says, or with ⌥ in the other place. One whose version the
+    /// Chat view could not follow begins in its terminal; ⌥ goes by the person.
+    func place(of harness: String, option: Bool = false) -> ChatSurface {
+        guard ChatSurface.begins(harness), option || !unreadHarnesses.holds(harness, installed: installedVersions[harness]) else { return .terminal }
+        return option ? newChats.other : newChats
+    }
+    /// Whether a new chat of the selected project opens in a terminal, the window's or Terminal's.
+    var opensInTerminal: Bool { chatPlace == .terminal || place(of: tool) == .terminal }
+
+    /// Return on the page: the chat begins with what its composer holds. With nothing written it begins empty, as New Chat
+    /// does. What stands in the way is said, and the words stay in the field.
+    func begin(_ chat: OpenChat) {
+        guard drafts.chats[chat.folder] === chat, chat.folder == path, !launchPending, let conversation = chat.conversation else { return }
+        // A picture just pasted goes with it.
+        if ChatAdding.busy(conversation) {
+            Task { if await ChatAdding.done(conversation) { begin(chat) } }
+            return
+        }
+        // Asked here, over the field: in the chat it would stand between the words and their answer.
+        if place(of: chat.tool, option: optionHeld()) == .chat, chatPlace == .window, conversation.asksTrust() { return }
+        // The words wait for the engine. One that is stopped is started for them.
+        let stopped = catalog.state == .offline && !absent && engine.has(.start)
+        if stopped || starting || [.checking, .loading].contains(catalog.state) {
+            beginWhenReady(chat)
+            if stopped, !starting { startServer() }
+            return
+        }
+        launch("new", draft: chat)
+    }
+    /// Whether something is written on a project's page.
+    func drafted(_ folder: String) -> Bool {
+        guard let conversation = drafts.chats[folder]?.conversation else { return false }
+        return !conversation.attachments.isEmpty || !conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    /// What was written on a project's page goes along to the worktree that was made for it, which is selected now, and
+    /// its chat begins there.
+    func beginInWorktree(of origin: String) {
+        settleDraft()
+        guard let left = drafts.chats[origin]?.conversation, let draft, let next = draft.conversation, left !== next else { return }
+        carry(from: left, to: next)
+        begin(draft)
+    }
+    /// The project keeps to its folder in another way now, or no longer: a chat that was to ask nothing in its folder, or
+    /// begins as one now, goes with it.
+    func followFence() {
+        guard let conversation = draft?.conversation else { return }
+        let setting = fence(for: path)
+        if setting.on, setting.unasked { conversation.take(mode: .inFolder) }
+        else if conversation.permission == .inFolder { conversation.take(mode: ChatSessionController.standard(tool)) }
+    }
+    /// The page's chat is in the window: the project's next one starts with an empty field.
+    func leaveDraft(_ chat: OpenChat) {
+        if drafts.chats[chat.folder] === chat { drafts.chats[chat.folder] = nil }
+    }
+
+    // MARK: Across a quit
+
+    /// Reads what the fields held when the app quit. Nothing while the chats from last time are not brought back.
+    func restoreDrafts() {
+        guard drafts.kept == nil else { return }
+        let found = store.drafts()
+        drafts.kept = found
+        for item in found where drafts.chats[item.folder] == nil { drafts.before[item.folder] = item.composer }
+    }
+    /// Writes what the fields hold, when it is not what was written last.
+    func keepDrafts() {
+        guard restoresChats, let before = drafts.kept else { return }
+        var held = drafts.before
+        for (folder, chat) in drafts.chats { held[folder] = KeptComposer(chat.conversation)?.words }
+        let next = held.map { KeptDraft(folder: $0.key, composer: $0.value) }.filter(\.sound).sorted { $0.folder < $1.folder }
+        guard next != before else { return }
+        drafts.kept = next
+        enqueue { [self] in
+            do { try await save { try $0.keep(drafts: next) } }
+            // Not there yet. The next look finds the difference again.
+            catch { if drafts.kept == next { drafts.kept = before } }
+        }
+    }
+}

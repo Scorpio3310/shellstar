@@ -104,14 +104,28 @@ extension OpenChat {
 
     /// Begins a new chat's conversation in the Chat view, with no terminal first. Claude Code's is given its id as it
     /// begins, as a chat moved there before its first message is (see `ChatSurface.named`); another harness's says its own.
+    /// The conversation of a chat that was written on a project's page goes on (see `draftInChat`).
     func beginInChat() {
-        guard conversation == nil, phase == .starting, mode == .new, ChatSurface.begins(tool) else { return }
-        let controller = conversation(ChatSurface.named.contains(tool) ? UUID().uuidString.lowercased() : nil)
-        // Nothing is written down yet, and there is nothing to read.
-        controller.recorded = false
-        controller.load(nil)
+        guard phase == .starting, mode == .new, ChatSurface.begins(tool), conversation == nil || conversation?.page != nil else { return }
+        let controller = conversation ?? unwritten()
+        controller.page = nil
         enterChat(controller, resting: false)
         controller.begin()
+    }
+    /// Gives a new chat its conversation without starting anything: a project's page holds it, with the composer the
+    /// person writes the first message in. `begin` is asked by whatever would start the harness.
+    func draftInChat(_ begin: @escaping @MainActor () -> Void) {
+        guard conversation == nil, phase == .starting, mode == .new, ChatSurface.offered(tool) else { return }
+        let controller = unwritten()
+        controller.page = begin
+        enterChat(controller, resting: true)
+    }
+    /// A controller for a conversation that has not begun: nothing is written down yet, and there is nothing to read.
+    private func unwritten() -> ChatSessionController {
+        let controller = conversation(ChatSurface.named.contains(tool) ? UUID().uuidString.lowercased() : nil)
+        controller.recorded = false
+        controller.load(nil)
+        return controller
     }
 
     /// A chat from the last time the app ran that was in Chat mode: its turns show, read from the harness's records,
@@ -135,7 +149,7 @@ extension OpenChat {
     /// is shown: it says them again, and nothing is sent (see `ChatSessionController.asleep`). Not while another program
     /// has the conversation open: the chat says where instead, and stays as it is.
     func wakeInChat() {
-        guard let controller = conversation, controller.asleep, let id = controller.session else { return }
+        guard let controller = conversation, controller.asleep, let id = controller.session, chatMode.asksFirst?(self) != true else { return }
         if let writer = chatMode.writing?(self, id) { return controller.note(writer) }
         controller.wake()
     }
@@ -159,6 +173,12 @@ extension OpenChat {
             return self.chatMode.writing?(self, session)
         }
         controller.gate = chatMode.trust
+        controller.checking = { [weak self, weak controller] in
+            guard let self, let controller else { return nil }
+            return self.chatMode.checker?(self, controller)
+        }
+        controller.checker = controller.checking()
+        controller.keptTo = { [weak self] in self.flatMap { $0.chatMode.keptTo?($0) } }
         controller.startRefusal = { [weak self] in
             guard let self, let ask = self.chatMode.startRefusal else { return nil }
             return await ask(self)
@@ -173,6 +193,7 @@ extension OpenChat {
             guard let self else { return }
             self.chatMode.lost?(self, loss)
         }
+        controller.undo.name = { [weak self] in self.map { $0.title.isEmpty ? $0.tool : $0.title } ?? "Another chat" }
         if let left {
             controller.reverted = left.reverted
             controller.untold = left.untold

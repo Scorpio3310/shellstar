@@ -77,15 +77,14 @@ struct ChatStarter: Equatable, Identifiable {
     }
 }
 
-/// A new chat before its first message: what it is for, and a few things to begin with, right over the composer they
-/// write in. Choosing one sends nothing: the person reads it, changes it and sends it.
+/// A new chat before its first message: a few things to begin with, under the composer they write in, as on a project's
+/// page. Choosing one sends nothing: the person reads it, changes it and sends it.
 struct ChatOpening: View {
     let state: PickerState
     let chat: OpenChat
     let conversation: ChatSessionController
     /// Nil until the folder was read.
     @State private var project: ChatProject?
-    @Environment(\.chatType) private var type
 
     /// Not while the turns of a conversation from before are read, nor while the folder waits for the person's trust:
     /// that is the one question then.
@@ -95,36 +94,60 @@ struct ChatOpening: View {
     static func begins(_ conversation: ChatSessionController) -> Bool { shows(conversation) && conversation.active && !conversation.recorded }
 
     var body: some View {
-        let starters = Self.begins(conversation) ? project.map {
+        // One without a project is for anything: nothing in its folder is what it is about.
+        let loose = LooseChats.is(chat.folder)
+        let starters = Self.begins(conversation) && !loose ? project.map {
             ChatStarter.all($0, repository: state.path == chat.folder ? state.repository : nil,
                             file: conversation.commands.contains { $0.named("init") } ? ChatCommand.instructions[chat.tool] : nil)
         } ?? [] : []
-        VStack(alignment: .leading, spacing: 10) {
-            Text("What should \(chat.harness.name) do in \(chat.name)?")
+        // The stack is there before the starters are: a task on a view that is empty never runs.
+        VStack(alignment: .leading, spacing: 0) { ChatStarters(starters: starters, conversation: conversation) }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .task(id: chat.folder) {
+                let folder = chat.folder
+                project = await Task.detached { ChatProject.read(folder) }.value
+            }
+    }
+
+    /// What it is for, over the composer.
+    struct Question: View {
+        let chat: OpenChat
+        var body: some View { QuestionText(words: ChatOpening.question(chat.harness.name, folder: chat.folder)) }
+    }
+    static func question(_ harness: String, folder: String) -> String {
+        LooseChats.is(folder) ? "What do you want to ask?" : "What should \(harness) do in \(Project(path: folder).name)?"
+    }
+    struct QuestionText: View {
+        let words: String
+        @Environment(\.chatType) private var type
+        var body: some View {
+            Text(words)
                 .font(.system(size: type.words + 6, weight: .semibold))
                 // Two lines at most: with no limit it wraps letter by letter at the least width, and the window takes
                 // that for its least height.
                 .lineLimit(2).truncationMode(.middle)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 14)
+                .padding(.horizontal, ProjectPage.inset)
                 .accessibilityAddTraits(.isHeader)
-            if !starters.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(starters) { starter in
-                        ChatStarterRow(starter: starter) {
-                            conversation.draft = ChatStarter.written(starter, over: conversation.draft, of: starters)
-                            ChatAttachments.focus(conversation)
-                        }
+        }
+    }
+}
+
+/// Things to begin with, a row each. Choosing one writes it in the composer and sends nothing.
+struct ChatStarters: View {
+    let starters: [ChatStarter]
+    let conversation: ChatSessionController
+
+    var body: some View {
+        if !starters.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(starters) { starter in
+                    ChatStarterRow(starter: starter) {
+                        conversation.draft = ChatStarter.written(starter, over: conversation.draft, of: starters)
+                        ChatAttachments.focus(conversation)
                     }
                 }
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // At once with what the folder holds, a moment later: a question that came first would move up for it.
-        .opacity(project == nil ? 0 : 1)
-        .task(id: chat.folder) {
-            let folder = chat.folder
-            project = await Task.detached { ChatProject.read(folder) }.value
         }
     }
 }

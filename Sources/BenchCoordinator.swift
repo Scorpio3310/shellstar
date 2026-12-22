@@ -228,6 +228,9 @@ final class BenchCoordinator {
     @ObservationIgnored var chatWorks: @MainActor () -> Bool = { false }
     @ObservationIgnored var toolchains: @Sendable () async -> BenchToolchains = { await BenchToolchains.look() }
     @ObservationIgnored var versions: @Sendable (String) async -> String? = { _ in nil }
+    /// The places that hold the answers of the person's own tasks, for the ones a plan has. The app sets it: without it
+    /// none of their tasks runs.
+    @ObservationIgnored var places: @MainActor ([OwnTask]) async -> OwnPlaces.Found? = { _ in nil }
     /// Where the self-test tries to connect, which must fail.
     @ObservationIgnored var outside: (host: String, port: Int) = ("1.1.1.1", 443)
     /// How long to wait for an engine that went away to come back, as it does after an update, before the run pauses.
@@ -391,7 +394,8 @@ final class BenchCoordinator {
         return found
     }
 
-    private func perform(_ plan: BenchPlan, earlier: BenchResult?, mixing: Bool, runner: BenchRunner) async {
+    private func perform(_ plan: BenchPlan, earlier: BenchResult?, mixing: Bool, runner given: BenchRunner) async {
+        var runner = given
         let engine = runner.engine
         var now: [String: String] = [:]
         for harness in plan.harnesses { now[harness.id] = await versions(harness.id) }
@@ -445,9 +449,19 @@ final class BenchCoordinator {
         value.skipped = plan.suite.tasks.compactMap { task in found.reason(for: task).map { BenchSkip(task: task.id, reason: $0) } }
         let check = await BenchSandbox.selfTest(port: engine.port, outside: outside, hidden: runner.hidden, root: runner.root)
         guard check.ok else { return finish(value, state: .failed, problem: check.problem) }
+        // The person's own tasks have their answers on this Mac, in the project itself: shut, and tried whether they are.
+        if plan.suite.id == BenchOwn.suite {
+            let tasks = plan.suite.tasks.compactMap { try? OwnTask.read($0.folder) }
+            guard tasks.count == plan.suite.tasks.count else { return finish(value, state: .failed, problem: "One of your tasks can't be read. Nothing was run.") }
+            guard let places = await places(tasks) else { return finish(value, state: .failed, problem: "Where the answers to your tasks are is not known. Nothing was run.") }
+            runner.hidden += places.all
+            if let problem = await OwnSeal.test(places.tried, hidden: runner.hidden, root: runner.root).problem {
+                return finish(value, state: .failed, problem: problem)
+            }
+        }
         // Where the tasks came from, as their hashes say now. A result begun before its tasks changed can't go on with
         // the new ones; one from before hashes were recorded goes on without them, so it is never taken for Standard.
-        let provenance = await BenchProvenance.make(plan.suite, patience: plan.patience, proxy: engine.proxy != nil)
+        let provenance = plan.suite.id == BenchOwn.suite ? nil : await BenchProvenance.make(plan.suite, patience: plan.patience, proxy: engine.proxy != nil)
         if let then = value.provenance, let provenance, !then.changed(provenance).isEmpty {
             let changed = then.changed(provenance)
             return finish(value, state: .failed, problem: "The tasks changed since this result began: \(BenchAdvisor.list(changed)). "

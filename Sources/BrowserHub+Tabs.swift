@@ -65,6 +65,8 @@ extension BrowserHub {
         var console = Console()
         var network = Network()
         var known: Known?
+        /// The page, by its generation, whose agent has heard that a form can be filled in one call.
+        var told: Int?
         /// The agent's last view of the page: what the replies to actions tell the changes against.
         var view: View?
         /// A site allowed once: it stays allowed while the tab stays on it.
@@ -141,7 +143,7 @@ extension BrowserHub {
             element.row = named(element.row)
             return element
         }
-        func named(_ row: PageRow?) -> PageRow? { row.map { PageRow(text: $0.text, lines: $0.lines, controls: $0.controls.map(named)) } }
+        func named(_ row: PageRow?) -> PageRow? { row.map { PageRow(text: $0.text, listed: $0.listed, lines: $0.lines, controls: $0.controls.map(named)) } }
         var url: URL? { inner.url }
         var title: String { inner.title }
         var loading: Bool { inner.loading }
@@ -165,6 +167,7 @@ extension BrowserHub {
         }
         func settle(timeout: Duration) async { await inner.settle(timeout: timeout) }
         var restless: Bool { inner.restless }
+        var idle: Bool { inner.idle }
         func evaluate(_ body: String, arguments: [String: Any], in world: WKContentWorld) async throws -> Any? {
             try await inner.evaluate(body, arguments: arguments, in: world)
         }
@@ -686,13 +689,16 @@ extension BrowserHub {
                 throw Stop(.failed, "The browser has \(Self.mostTabs) tabs, the most it can have. Close one first with \(say.tool(.tabs)) close.")
             }
             let fresh = records(id).isEmpty
+            // A page's name alone is the project's, by the page that is open now, and one that is nowhere makes no tab.
+            var named: URL?
+            if let raw = Self.word(arguments.url) { named = try await projectPage(raw, chat, on: groups[id]?.agentRecord?.page.url) }
             let record = make(id, project: chat.folder, by: .agent)
             if fresh { shown.insert(id) }
             guard let raw = Self.word(arguments.url) else {
                 return Outcome("Opened \(record.name), an empty tab. It is your tab now: open a page in it with \(say.tool(.open)).",
                                step: "Opened a new tab", record: record)
             }
-            guard let url = Self.address(raw) else {
+            guard let url = named ?? Self.address(raw) else {
                 throw Stop(.badRequest, "\(Self.quoted(raw)) is not an address the browser can open. \(record.name) is open, empty, and it is your tab now.")
             }
             let text = try await load(url, in: record, arguments, say,

@@ -54,12 +54,15 @@ extension Tests {
         state = PickerState(store: store, setup: setup)
         engine = Engines.make(["hermes", "openclaw"].contains(harness) ? .omlx : .endpoint, store: store)
         startBrowser()
+        // Each chat with a proxy of the app's, as the app has it at first.
+        if given["SHELLSTAR_LIVE_WATCH"] == "true" { watch = NetworkWatch.start(hub: state.network) }
     }
+    private var watch: NetworkWatch?
     private func startBrowser() {
         state.browsers.start(store: state.store, helper: app.appendingPathComponent("Contents/Helpers/shellstar-browser").path,
                              resources: app.appendingPathComponent("Contents/Resources").path, chats: { [state] in state.terminals.chats })
     }
-    func close() async { await state.terminals.closeAll(); state.browsers.stop() }
+    func close() async { await state.terminals.closeAll(); state.browsers.stop(); watch?.stop() }
 
     // MARK: What it says
 
@@ -88,12 +91,14 @@ extension Tests {
         var missing: String? { all["missing"] as? String }
         var number: Int { all["k"] as? Int ?? 0 }
         /// A request of the script's, not a title's or a summary's.
-        var mine: Bool { !(all["script"] as? String ?? "").isEmpty }
+        var mine: Bool { !script.isEmpty }
+        var script: String { (all["script"] as? String ?? "").trimmingCharacters(in: .whitespaces) }
     }
-    private func facts(after mark: Int = 0) -> [Fact] {
+    /// `of`: only what was asked with these steps, and what subagents asked: another chat may be at work at the same time.
+    private func facts(after mark: Int = 0, of steps: [String]? = nil) -> [Fact] {
         guard let text = try? String(contentsOf: log, encoding: .utf8) else { return [] }
         return text.split(separator: "\n").compactMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]).map(Fact.init) }
-            .filter { $0.number > mark }
+            .filter { $0.number > mark && (steps == nil || $0.sub || !$0.mine || $0.script == steps?.joined(separator: " | ").prefix(120).trimmingCharacters(in: .whitespaces)) }
     }
     private var mark: Int { facts().last?.number ?? 0 }
     private func page(_ name: String) -> String { "http://127.0.0.1:\(port + 1)/\(name)" }
@@ -159,7 +164,7 @@ extension Tests {
             if chat.over { result.stop = "the program ended"; break }
             try? await Task.sleep(for: .milliseconds(20))
         }
-        result.facts = facts(after: from)
+        result.facts = facts(after: from, of: steps)
         result.steps = Array((state.browsers.steps[chat.id] ?? []).dropFirst(stepped))
         for turn in talk.transcript.turns.dropFirst(before) {
             for item in turn.items { if case .tool(let call) = item.content {
@@ -214,16 +219,19 @@ extension Tests {
         var result = Turn()
         let from = mark, stepped = state.browsers.steps[chat.id]?.count ?? 0, end = clock.now + limit
         // As the person pastes it: Return once the terminal shows it, and again where the first came too early.
-        chat.view.pasteText("[[\(steps.joined(separator: " | "))]] Go")
-        _ = await Tests.until(.seconds(3)) { Tests.screen(chat).contains("]] Go") || Tests.screen(chat).range(of: "(?i)pasted", options: .regularExpression) != nil }
-        for _ in 0 ..< 3 {
+        // One that is still loading, as Mistral Vibe does for seconds, loses what came before its first screen: once more then.
+        func shows() -> Bool { Tests.screen(chat).contains("]] Go") || Tests.screen(chat).range(of: "(?i)pasted", options: .regularExpression) != nil }
+        func asked() -> Bool { self.facts(after: from, of: steps).contains { $0.mine && !$0.sub } }
+        for attempt in 0 ..< 4 where !asked() {
+            if attempt == 0 || !shows() { chat.view.pasteText("[[\(steps.joined(separator: " | "))]] Go") }
+            _ = await Tests.until(.seconds(3)) { shows() }
             try? await Task.sleep(for: .milliseconds(350))
             chat.view.send(txt: "\r")
-            if await Tests.until(.milliseconds(2500), { self.facts(after: from).contains { $0.mine } }) { break }
+            if await Tests.until(.milliseconds(2500), { asked() }) { break }
         }
         var seen = 0, moved = clock.now, nudged = 0
         while clock.now < end, !chat.over {
-            result.facts = facts(after: from)
+            result.facts = facts(after: from, of: steps)
             if result.done { result.ended = true; break }
             if let said = result.main.last?.words, !said.isEmpty { result.ended = true; break }
             let now = result.facts.count + (state.browsers.steps[chat.id]?.count ?? 0)
@@ -265,7 +273,19 @@ extension Tests {
         for view in views where view == "terminal" || ChatSurface.begins(harness) { await run(view) }
     }
 
+    /// A chat with Block Internet: its browser opens this Mac alone, and nothing in the page gets out.
+    private func blocked(_ view: String) async {
+        if let fenced = view == "chat" ? await begin(blocked: true) : await terminal(blocked: true) {
+            let inside = await use(fenced, view, ["open \(page("inside"))", "shot", "open \(page("reach"))", "wait Tried all", "text", "open https://example.com/"], answers: [.always], limit: .seconds(40))
+            let tried = inside.facts.lazy.map(\.last).first { $0.contains("Tried all:") } ?? ""
+            say(view, "blocked", inside.did.contains("/inside") && inside.last.contains("Block Internet") && tried.contains("thismac=reached") && !tried.contains("=OUT"), "\(Self.short(tried.range(of: "Tried all:").map { String(tried[$0.lowerBound...]) } ?? "the page did not say", 170)) | \(inside.did) | \(Self.short(inside.last.isEmpty ? inside.said + inside.stop : inside.last, 160))")
+            state.terminals.close(fenced)
+        } else { say(view, "blocked", false, "it did not start") }
+    }
+
     private func run(_ view: String) async {
+        // By itself, with no chat before it: Hermes Agent's gateway of an open chat is not kept off the internet.
+        if only == ["blocked"] { await blocked(view); return }
         let started = clock.now
         guard let chat = view == "chat" ? await begin() : await terminal() else { say(view, "start", false, "it did not start"); return }
         say(view, "start", true, "\((clock.now - started).formatted(.units(allowed: [.seconds], width: .narrow, fractionalPart: .show(length: 1))))")
@@ -399,14 +419,7 @@ extension Tests {
             } else { say(view, "resumed", false, "it did not start again") }
         } else { state.terminals.close(chat) }
 
-        if wants("blocked") {
-            if let fenced = view == "chat" ? await begin(blocked: true) : await terminal(blocked: true) {
-                let inside = await use(fenced, view, ["open \(page("inside"))", "shot", "open \(page("reach"))", "wait Tried all", "text", "open https://example.com/"], answers: [.always], limit: .seconds(40))
-                let tried = inside.facts.lazy.map(\.last).first { $0.contains("Tried all:") } ?? ""
-                say(view, "blocked", inside.did.contains("/inside") && inside.last.contains("Block Internet") && tried.contains("thismac=reached") && !tried.contains("=OUT"), "\(Self.short(tried.range(of: "Tried all:").map { String(tried[$0.lowerBound...]) } ?? "the page did not say", 170)) | \(inside.did) | \(Self.short(inside.last.isEmpty ? inside.said + inside.stop : inside.last, 160))")
-                state.terminals.close(fenced)
-            } else { say(view, "blocked", false, "it did not start") }
-        }
+        if wants("blocked") { await blocked(view) }
         if wants("unasked") {
             policy { $0.unasked = true }
             if let free = view == "chat" ? await begin() : await terminal() {

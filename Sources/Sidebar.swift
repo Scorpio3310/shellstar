@@ -15,14 +15,23 @@ struct SidebarGroup: Identifiable {
     let unlisted: Bool
     /// The open chats under it, newest first.
     let chats: [OpenChat]
-    /// The chats the list shows under it: all of them, or while it is folded, those that wait or stopped and the one shown.
+    /// The chats the list shows under it: all of them, or while it is folded, those that need the person and the one shown.
     /// While searching, the ones that match.
     let shown: [OpenChat]
     /// Folded by the person, and nothing is being searched for.
     let folded: Bool
+    /// The chats without a project: always first, with a symbol of their own and no pin.
+    var loose: Bool { LooseChats.is(project.path) }
     var id: String { project.path }
     /// How many of its chats the folded row leaves out. Its row says the number.
     var hidden: Int { folded ? chats.count - shown.count : 0 }
+    /// What goes on in the chats the folded row leaves out, as far as somebody would look for it: one at work, one that
+    /// has finished unseen.
+    @MainActor var hiddenMoods: [SidebarMood] {
+        guard folded else { return [] }
+        let kept = Set(shown.map(\.id)), moods = Set(chats.filter { !kept.contains($0.id) }.map(SidebarMood.of))
+        return [.working, .done].filter(moods.contains)
+    }
 }
 
 /// A row of the sidebar: a project, or an open chat under its project.
@@ -76,8 +85,12 @@ enum SidebarMood: Int, Comparable {
     case stopped
 
     static func < (a: SidebarMood, b: SidebarMood) -> Bool { a.rawValue < b.rawValue }
-    /// What a folded project still shows, and what the capsule over Open Folder… counts.
+    /// What a folded project still shows.
     var needs: Bool { self == .waiting || self == .stopped }
+    /// It wants the person to do something: what the bell counts, and what has a second line that says what and for how long.
+    var calls: Bool { needs || self == .stuck }
+    /// No program runs in it.
+    var over: Bool { self == .dormant || self == .ended }
 
     @MainActor static func of(_ chat: OpenChat) -> SidebarMood {
         if chat.stopped { return .stopped }
@@ -173,6 +186,41 @@ enum SidebarWords {
         let rest = words.dropFirst(name.count)
         return capitalized(String(rest.hasPrefix("is ") ? rest.dropFirst(3) : rest))
     }
+    /// What a row says of a chat that needs the person. A permission is put as the question it is, "Run npm test?" for
+    /// "approve Bash: npm test": the row is narrow, and its bell says already that the chat asks.
+    @MainActor static func ask(_ chat: OpenChat) -> String {
+        guard SidebarMood.of(chat) == .waiting, let call = (chat.attention ? chat.call : nil) ?? chat.waiting,
+              call.headline.hasSuffix(" asks for permission"), !call.text.isEmpty else { return line(chat) }
+        return question(call.text, in: chat.folder)
+    }
+    static func question(_ text: String, in folder: String) -> String {
+        var words = capitalized(text)
+        let approve = "approve "
+        if text.hasPrefix(approve) {
+            // The tool, and what it would do. A tool that is not known keeps its name.
+            let rest = text.dropFirst(approve.count)
+            guard let colon = rest.range(of: ": "), let verb = verbs[rest[..<colon.lowerBound].lowercased()] else { return words }
+            var what = String(rest[colon.upperBound...])
+            // A file in the project by its place there. The end of a path tells files apart, and the end is what is cut.
+            let place = folder.hasSuffix("/") ? folder : folder + "/"
+            if verb != "Run", what.hasPrefix(place) { what = String(what.dropFirst(place.count)) }
+            guard !what.isEmpty else { return words }
+            words = verb + " " + what
+        }
+        return words.hasSuffix("?") || words.hasSuffix("…") ? words : words + "?"
+    }
+    /// The harnesses' names for the tools that ask most often.
+    private static let verbs: [String: String] = {
+        let names = ["Run": ["bash", "shell", "sh", "powershell", "terminal", "exec", "exec_command", "execute", "execute_command",
+                             "run_command", "run_shell_command", "run_terminal_cmd", "local_shell"],
+                     "Edit": ["edit", "multiedit", "notebookedit", "edit_file", "apply_patch", "patch", "str_replace", "search_replace"],
+                     "Write": ["write", "write_file", "create", "create_file"],
+                     "Read": ["read", "read_file"],
+                     "Fetch": ["webfetch", "web_fetch", "fetch"]]
+        return Dictionary(uniqueKeysWithValues: names.flatMap { verb, tools in tools.map { ($0, verb) } })
+    }()
+    /// At the right of a chat whose message waits for the engine. Its tooltip says for which chat.
+    static let inLine = "In line"
     /// "approve Bash: npm test" reads as the start of a line.
     /// A name with a capital of its own further on, such as oMLX, stays as it is written.
     static func capitalized(_ text: String) -> String {
@@ -274,7 +322,10 @@ extension PickerState {
             if !listed.contains(place) && under[place] == nil { unlisted.append(Project(path: place)) }
             under[place, default: []].append(chat)
         }
-        let order = projects.filter(\.pinned) + ranked(projects.filter { !$0.pinned } + unlisted)
+        // The chats without a project first, above the pinned projects, once there are any.
+        let loose = (projects + unlisted).filter { LooseChats.is($0.path) }, first = Set(loose.map(\.path))
+        let order = loose + projects.filter { $0.pinned && !first.contains($0.path) }
+            + ranked((projects.filter { !$0.pinned } + unlisted).filter { !first.contains($0.path) })
         let unlistedPaths = Set(unlisted.map(\.path))
         // The project page that is shown. A project stays in the list while it is selected, whatever else would leave it out.
         let selectedPath = shownID == nil ? path : nil
@@ -303,15 +354,21 @@ extension PickerState {
             // Of the others without chats, the newest few. The one selected counts among them, so that selecting
             // another row never brings one in or takes one out.
             if worktree && chats.isEmpty { continue }
-            if chats.isEmpty && !project.pinned && !stays.contains(project.path) {
+            if chats.isEmpty && !project.pinned && !stays.contains(project.path) && !first.contains(project.path) {
                 idle += 1
                 if idle > Self.idleProjects && project.path != selectedPath { continue }
             }
             let isFolded = !chats.isEmpty && folded.contains(project.path)
-            let shown = isFolded ? chats.filter { SidebarMood.of($0).needs || $0.id == shownID } : chats
+            let shown = isFolded ? chats.filter { SidebarMood.of($0).calls || $0.id == shownID } : chats
             groups.append(SidebarGroup(project: project, unlisted: isUnlisted, chats: chats, shown: shown, folded: isFolded))
         }
         return groups
+    }
+
+    /// Whether a chat's row names its harness: only when it isn't the one its project uses, which the project's page says.
+    /// A folder that is not listed has no page.
+    func namesHarness(_ chat: OpenChat, in group: SidebarGroup) -> Bool {
+        group.unlisted || chat.tool != harness(in: group.project.path).id
     }
 
     /// The rows of the list, top to bottom.
@@ -415,7 +472,7 @@ extension PickerState {
         select(project)
     }
 
-    // MARK: The capsule for chats out of view
+    // MARK: The rows in view
 
     /// Which rows of the sidebar are in view, by their place in the list as it is now.
     var sidebarInView: Range<Int>? { Self.inView(sidebarSpan, rows: sidebarRows) }
@@ -425,33 +482,6 @@ extension PickerState {
         guard let span, let first = rows.firstIndex(where: { $0.id == span.first }),
               let last = rows.firstIndex(where: { $0.id == span.last }), first <= last else { return nil }
         return first ..< last + 1
-    }
-
-    /// How many chats that wait or stopped are out of view above the list's visible rows and below them, given which rows
-    /// are in view. Each side names the nearest such chat, which a click on its capsule shows.
-    struct OutOfView: Equatable {
-        var waiting = 0
-        var stopped = 0
-        var nearest: OpenChat.ID?
-        var any: Bool { waiting + stopped > 0 }
-    }
-    static func outOfView(_ rows: [SidebarRow], inView: Range<Int>?) -> (above: OutOfView, below: OutOfView) {
-        var above = OutOfView(), below = OutOfView()
-        guard let inView, !rows.isEmpty else { return (above, below) }
-        for (index, row) in rows.enumerated() where !inView.contains(index) {
-            guard let chat = row.chat else { continue }
-            let mood = SidebarMood.of(chat)
-            guard mood.needs else { continue }
-            if index < inView.lowerBound {
-                if mood == .waiting { above.waiting += 1 } else { above.stopped += 1 }
-                // The nearest above is the last one before the rows in view.
-                above.nearest = chat.id
-            } else {
-                if mood == .waiting { below.waiting += 1 } else { below.stopped += 1 }
-                if below.nearest == nil { below.nearest = chat.id }
-            }
-        }
-        return (above, below)
     }
 
     // MARK: Kept between starts

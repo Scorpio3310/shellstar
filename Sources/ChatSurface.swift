@@ -165,11 +165,18 @@ struct ChatModeHost {
     /// What waits for the end of the chat's reply and comes before its next message: Block Internet and Quiet as the person
     /// switched them meanwhile. It returns once that is done, or can't be.
     var beforeNext: (@MainActor (_ chat: OpenChat) async -> Void)?
+    /// Something is asked before the chat's program may start (`beforeNext`): it does not start by itself.
+    var asksFirst: (@MainActor (_ chat: OpenChat) -> Bool)?
     /// The lines of the engines, where a chat's messages wait for the others (see `ChatTurns`). `OpenChats` sets it.
     var turns: ChatTurns?
     /// Asks about a folder the person has not trusted yet before the harness starts in it (see ChatFolderTrust.swift).
     /// Nil asks nothing: the app sets it.
     var trust: ChatFolderGate?
+    /// The project's check after each turn of a conversation (see ChatChecker.swift). Nil runs none: the app sets it.
+    var checker: (@MainActor (OpenChat, ChatSessionController) -> ChatChecker?)?
+    /// What a chat that is kept to its folder can read, and where copies of what it can't go
+    /// (`ChatSessionController.keptTo`).
+    var keptTo: (@MainActor (_ chat: OpenChat) -> KeptFiles?)?
     /// What the chat's conversation asks of Keep to This Folder. Nil: nothing is kept.
     var keeping: (@MainActor (_ chat: OpenChat) -> ChatKeeping)?
     /// Whether the chat begins in Don't Ask in This Folder, as its project says.

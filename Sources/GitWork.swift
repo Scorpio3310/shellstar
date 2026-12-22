@@ -256,13 +256,17 @@ struct GitWork: Sendable {
     ///   - fenced: the folders it may write in, for the fence; nil runs it without one. Only what runs no program of the
     ///     project's may go without: no hook, no filter, no merge driver.
     ///   - guarded: a line of shell that must hold right before git starts, with its own arguments. Else it ends with 97.
+    ///     In `notes`, git's number is written when it starts, and the file for its end gets a new date when it is over,
+    ///     for whoever comes after this app: that takes no room on a full disk.
     @concurrent func run(_ arguments: [String], variables: [String: String] = [:], input: Data? = nil, fenced: [String]?,
-                         guarded: (line: String, arguments: [String])? = nil) async -> GitAnswer {
+                         guarded: (line: String, arguments: [String], notes: URL)? = nil) async -> GitAnswer {
         guard let tool else { return GitAnswer(end: .missing) }
         var command = [tool] + arguments
         if let guarded {
-            command = ["/bin/sh", "-c", "git=$1; count=$2; shift 2; " + guarded.line + " || exit 97; shift \"$count\"; exec \"$git\" \"$@\"", "sh",
-                       tool, String(guarded.arguments.count)] + guarded.arguments + arguments
+            command = ["/bin/sh", "-c", "git=$1; number=$2; over=$3; count=$4; shift 4; " + guarded.line + " || exit 97; shift \"$count\"; "
+                        + "/bin/sh -c 'echo $$ > \"$1\"; shift; exec \"$@\"' sh \"$number\" \"$git\" \"$@\"; code=$?; /usr/bin/touch \"$over\"; exit $code", "sh",
+                       tool, guarded.notes.appendingPathComponent(GitRecord.process).path, guarded.notes.appendingPathComponent(GitRecord.over).path,
+                       String(guarded.arguments.count)] + guarded.arguments + arguments
         }
         if let fenced {
             guard let inside = fence(command, fenced), !inside.isEmpty else { return GitAnswer(end: .unfenced) }

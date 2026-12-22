@@ -521,7 +521,8 @@ enum Fence {
                 + (try [proj, cache].map { "(remote unix-socket \(try sub($0)))" }) + sockets)
         }
         lines.append("(deny mach-lookup \(no))")
-        say("allow mach-lookup", (services + mine.mach).map { "(global-name \"\($0)\")" })
+        let offline = plan.offline || mine.offline
+        say("allow mach-lookup", (services + (offline ? [] : [certificates]) + mine.mach).map { "(global-name \"\($0)\")" })
         return lines.joined(separator: "\n") + "\n"
     }
     /// The macOS services a harness and its tools can't do without. All others are refused.
@@ -530,6 +531,12 @@ enum Fence {
         diagnosticd bsd.dirhelper trustd.agent trustd cfprefsd.agent cfprefsd.daemon SystemConfiguration.configd
         SystemConfiguration.DNSConfiguration FSEvents
         """.split(whereSeparator: \.isWhitespace).map { "com.apple." + $0 }
+    /// Judges a server's certificate for the programs that bring their own list of roots, curl and macOS's Python among
+    /// them, when that list does not know the root: without it some sites end in "unable to get local issuer certificate".
+    /// Apple's own app sandbox opens it to every app, and it changes no trust. But it has `trustd` fetch the address that a
+    /// certificate names for its issuer, for a program that can't reach it (seen on macOS 27.3): a certificate made for it
+    /// could carry something out. So it is for a chat whose internet is open, and shut where the chat's is.
+    static let certificates = "com.apple.TrustEvaluationAgent"
     /// The launcher's word to `sandbox-exec` (`-D TTY=/dev/ttys012`): the terminal the chat was started in.
     static let terminalParameter = "TTY"
 

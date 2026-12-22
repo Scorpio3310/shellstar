@@ -42,6 +42,9 @@ extension Tests {
             Thread.detachNewThread { [self] in serve() }
         }
         var requests: Int { state.withLock { $0.requests } }
+        /// What came before the empty line of each request.
+        let said = Mutex<[String]>([])
+        var heads: [String] { said.withLock { $0 } }
         func stop() { state.withLock { $0.stopped = true } }
 
         private func serve() {
@@ -53,6 +56,7 @@ extension Tests {
                 Thread.detachNewThread { [self] in
                     var buffer: [UInt8] = []
                     if case .found = Wire.head(client, &buffer, limit: 64 << 10, patience: 10) {
+                        said.withLock { $0.append(String(decoding: buffer, as: UTF8.self)) }
                         state.withLock { $0.requests += 1 }
                         let body = [UInt8](repeating: UInt8(ascii: "x"), count: size)
                         if delay > 0 {
@@ -691,7 +695,7 @@ extension Tests {
         again.resetSettings()
         check(again.network.policy == NetworkPolicy() && NetworkPolicy.load(from: store) == NetworkPolicy(), "Reset to Defaults puts them back")
         check(SettingsCatalog.rows(in: .chats).filter { $0.section == "Network" }.map(\.title)
-              == ["Watch Network Traffic", "Keep Network History", "Start New Chats Quiet", "Block Internet in New Chats"],
+              == ["Watch Network Traffic", "Keep Network History", "Skip Statistics and Updates", "Block Internet in New Chats"],
               "Settings › Chats has the Network section's four rows, Clear… beside Keep Network History")
     }
 }

@@ -833,9 +833,10 @@ browser_opener() {
 # app set PATH, and may have set one of their own. Hermes hands this PATH to the commands it runs for the chat.
 browser_path() {
   if ((EMBEDDED)) && [[ ${SHELLSTAR_BROWSER_PATH:-} == /* && $SHELLSTAR_BROWSER_PATH != *[:[:cntrl:]]* ]]; then
+    # Behind the chat's own folder stands the one of every chat's, for a conversation that goes on in a later one.
     case ":$PATH:" in
       ":$SHELLSTAR_BROWSER_PATH:"*) ;;
-      *) export PATH="$SHELLSTAR_BROWSER_PATH${PATH:+:$PATH}" ;;
+      *) export PATH="$SHELLSTAR_BROWSER_PATH:${SHELLSTAR_BROWSER_PATH%/*}/session${PATH:+:$PATH}" ;;
     esac
   fi
   unset SHELLSTAR_BROWSER_PATH
@@ -1806,7 +1807,7 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
   fi
   while :; do
     note=""
-    ((ASKS_QUIET && !EMBEDDED)) && note="Quiet is only for chats in the Shellstar window. This one starts without it."
+    ((ASKS_QUIET && !EMBEDDED)) && note="Skip Statistics and Updates is only for chats in the Shellstar window. This one starts without it."
     # A harness that has no such way begins a new chat, and says so.
     if [ "$mode" = continue ] && [ -z "$RUN_CONT" ]; then note="${note:+$note }$RUN_NAME cannot continue a chat from here. This is a new one."; mode=new; fi
     [ "$mode" = resume ] || session=""

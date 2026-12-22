@@ -9,6 +9,9 @@ struct PickerView: View {
     @State private var sidebarGaveWay = false
     @Environment(\.browserHub) private var browserHub
     @Environment(\.networkHub) private var networkHub
+    @Environment(\.sidebarWidth) private var sidebarWidth
+    /// How wide the sidebar is now, for what stands over it.
+    @State private var sidebarSeen: CGFloat?
 
     private var selection: Binding<String?> {
         Binding(get: { state.listSelection }, set: { tag in
@@ -22,7 +25,12 @@ struct PickerView: View {
             }
             // A search finds a project by its chats too, so the project is looked up among all of them.
             guard let item = state.projects.first(where: { $0.path == tag }) else { return }
+            // The list moves its own selection with the arrow keys while it has the keyboard, and they go on through it. A
+            // click on a project is to write there.
+            let click = [.leftMouseDown, .leftMouseUp].contains(NSApp.currentEvent?.type)
+            state.drafts.passing = click ? nil : item.path
             state.select(item)
+            if click { state.drafts.focus = item.path }
         })
     }
 
@@ -36,13 +44,23 @@ struct PickerView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $state.columns) {
             sidebar
-                .navigationSplitViewColumnWidth(min: SidebarRoom.sidebar.least, ideal: SidebarRoom.sidebar.ideal, max: SidebarRoom.sidebar.most)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarSeen = $0 }
+                // Over the list, beside the button that hides it.
+                .toolbar { if state.columns != .detailOnly { SidebarTools(state: state, width: sidebarSeen) } }
+                // The last: a column takes its width from the outermost view alone.
+                .navigationSplitViewColumnWidth(min: sidebarWidth ?? SidebarRoom.sidebar.least, ideal: sidebarWidth ?? SidebarRoom.sidebar.ideal,
+                                              max: sidebarWidth ?? SidebarRoom.sidebar.most)
         } detail: {
             // An open chat brings its own terminal. Nothing here makes one or keeps one.
             Group {
                 if let chat = state.terminals.shown { ChatDetail(state: state, chat: chat) }
                 else { ProjectDetail(state: state) }
             }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if let refusal = state.loose.refusal {
+                        LooseChatsBanner(refusal: refusal) { state.loose.refusal = nil }.padding(.horizontal, 20).padding(.vertical, 8)
+                    }
+                }
                 // Room for the chat beside its pane: the sidebar cannot be dragged into it, and gives way in a narrow window.
                 .navigationSplitViewColumnWidth(min: SidebarRoom.detail(paneOpen), ideal: SidebarRoom.detail(paneOpen))
                 .background(SidebarRoom(open: paneOpen, shown: state.columns != .detailOnly, gaveWay: sidebarGaveWay) { step in
@@ -50,12 +68,13 @@ struct PickerView: View {
                     sidebarGaveWay = step == .collapse
                 })
                 // The room left of the chat's tools in the toolbar, which the title, the tools and the engine's capsule change.
-                .background(ToolbarRoom(room: $headerRoom, key: "\(state.terminals.shownID?.uuidString ?? state.path) \(state.browserShown) \(engineCapsule)"))
+                .background(ToolbarRoom(room: $headerRoom, key: "\(state.terminals.shownID?.uuidString ?? state.path) \(state.browserShown) \(engineCapsule) \(corner)"))
                 // The window is named after what it shows. The app's name is already in the menu bar.
                 .navigationTitle(state.terminals.shown?.name ?? state.selected?.name ?? "Projects")
                 // Under the chat's name: its harness and where its folder is. The status bar says the engine and the model.
                 .navigationSubtitle(ChatHeader.subtitle(state))
                 .toolbar {
+                    SidebarCorner(state: state)
                     // In the middle while the engine is not ready: what is wrong, with Start or Reload. See `EngineCapsule`.
                     if engineCapsule {
                         ToolbarItem(placement: .status) { EngineCapsule(state: state) }
@@ -78,18 +97,28 @@ struct PickerView: View {
                 }
         }
         .modifier(NativeSearch(text: $state.search, focused: $state.searching,
-                               placement: .sidebar, prompt: "Search Projects"))
+                               placement: .sidebar, prompt: "Search"))
         .sheet(isPresented: presented(.models)) { ModelBrowser(state: state) }
         .modifier(UnloadConfirmation(state: state, screen: .projects))
         .sheet(isPresented: presented(.chats)) { ChatBrowser(state: state) }
         .sheet(isPresented: presented(.options)) { LaunchOptionsSheet(state: state) }
         .sheet(isPresented: presented(.worktree)) { WorktreeSheet(state: state) }
         .sheet(isPresented: presented(.instructions)) { InstructionsSheet(state: state) }
+        .sheet(isPresented: presented(.check), onDismiss: { state.closeCheck() }) {
+            if let editor = state.checkEditor {
+                CheckSheet(editor: editor, project: URL(fileURLWithPath: editor.path).lastPathComponent,
+                           remove: { state.saveCheck(nil) }, cancel: { state.show(.projects) }, save: { state.saveCheck($0) })
+            }
+        }
+        .sheet(item: Binding(get: { state.loose.going }, set: { state.loose.going = $0 })) { GoOnSheet(state: state, editor: $0) }
         .modifier(CloseConfirmation(state: state))
         .modifier(MoveConfirmation(state: state))
+        .modifier(BlockConfirmation(state: state))
+        .modifier(OlderConfirmation(state: state))
         .modifier(UnloadOthersConfirmation(state: state))
         .modifier(InstallNote(state: state))
         .modifier(UpdateConfirmation(state: state))
+        .gitDesk(state.git)
         .dropDestination(for: URL.self) { urls, _ in state.open(urls) }
         // Shown again, by the person or by `SidebarRoom`, the sidebar is the person's to hide.
         .onChange(of: state.columns) { _, columns in if columns != .detailOnly { sidebarGaveWay = false } }
@@ -101,8 +130,14 @@ struct PickerView: View {
         return NetworkTab.open(chat.id, network: networkHub ?? state.network, browsers: browserHub ?? state.browsers)
     }
 
+    /// What stands before the title while the sidebar is hidden: its width moves the title. See `SidebarCorner`.
+    private var corner: Int { state.columns == .detailOnly ? state.callers : -1 }
+
     /// Whether the toolbar has the engine's capsule. See `EngineCapsule.shown`.
-    private var engineCapsule: Bool { EngineCapsule.shown(ChatHeader.Facts(state), starting: state.starting) }
+    /// A project's page says it under its field, beside what else its next chat waits for.
+    private var engineCapsule: Bool {
+        (state.terminals.shown != nil || state.selected == nil) && EngineCapsule.shown(ChatHeader.Facts(state), starting: state.starting)
+    }
 
     /// One list of the projects with their chats under them. See `SidebarList`.
     private var sidebar: some View { SidebarList(state: state, selection: selection) }

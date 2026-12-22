@@ -77,6 +77,8 @@ struct ChatConversationView: View {
     /// them, so that they do not flicker in the room between blocks.
     @State private var hovered: String?
     @State private var hovers = 0
+    /// Where the conversation ends in the window's content (see `chatFoot`).
+    @State private var foot: CGFloat?
 
     var body: some View {
         // Find goes to its match by this, which is done with it then. A `ScrollPosition` keeps the place it was sent to,
@@ -95,6 +97,7 @@ struct ChatConversationView: View {
         let going = edited.flatMap { id in placed.firstIndex { $0.id == id } }.map { Set(placed[$0...].map(\.id)) } ?? []
         // Where the turns read from the harness's records end.
         let seam = conversation.restoredTurn.flatMap { turn in placed.last { $0.turn == turn }?.id }
+        let opens = ChatDock.opens(conversation, empty: blocks.isEmpty)
         // Where a turn ends that was kept out of something.
         let keptOut = conversation.keptOut, kept = keptOut.isEmpty ? [:]
             : Dictionary(keptOut.keys.compactMap { turn in placed.last { $0.turn == turn }.map { ($0.id, turn) } }) { $1 }
@@ -125,6 +128,8 @@ struct ChatConversationView: View {
                     ChatPhaseLine(state: state, chat: chat, conversation: conversation, thought: shown.thought)
                         .padding(.top, ChatRhythm.live(after: blocks.last)).id("progress")
                 }
+                // Where a chat without a project went on, at its end.
+                GoneOnLine(state: state, chat: chat).id("went")
                 if conversation.fromSearch, conversation.phase == .resting, !blocks.isEmpty { ChatRestingLine(harness: chat.harness.name).padding(.top, 14) }
             }
             .frame(maxWidth: ChatColumn.width, alignment: .leading)
@@ -198,14 +203,24 @@ struct ChatConversationView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            ChatDock(state: state, chat: chat, conversation: conversation, empty: blocks.isEmpty)
-            // The docked bars and the composer keep to the conversation's column: one edge on each side for all.
-            .frame(maxWidth: ChatColumn.width)
-            .padding(.horizontal, ChatColumn.margin).padding(.top, 4).padding(.bottom, 14)
-            .frame(maxWidth: .infinity)
-            .background(alignment: .top) {
-                // The column's text goes under the composer, and fades out before it.
-                LinearGradient(colors: [ChatColumn.page.opacity(0), ChatColumn.page], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.25))
+            if !opens {
+                ChatDock(state: state, chat: chat, conversation: conversation, opens: false)
+                // The docked bars and the composer keep to the conversation's column: one edge on each side for all.
+                .frame(maxWidth: ChatColumn.width)
+                .padding(.horizontal, ChatColumn.margin).padding(.top, 4).padding(.bottom, 14)
+                .frame(maxWidth: .infinity)
+                .background(alignment: .top) {
+                    // The column's text goes under the composer, and fades out before it.
+                    LinearGradient(colors: [ChatColumn.page.opacity(0), ChatColumn.page], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.25))
+                }
+            }
+        }
+        // Before the first message the same stands at the top, where the project's page has it.
+        .overlay(alignment: .top) {
+            if opens {
+                ChatDock(state: state, chat: chat, conversation: conversation, opens: true)
+                    .frame(maxWidth: ChatColumn.width)
+                    .padding(.horizontal, ChatColumn.margin).padding(.top, ProjectPage.top)
             }
         }
         .animation(ChatMotion.snappy, value: conversation.find.shown)
@@ -214,6 +229,8 @@ struct ChatConversationView: View {
             _ = chat.drop(urls)
         }
         .environment(\.chatLinks, links)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { foot = $0 }
+        .environment(\.chatFoot, foot)
         // ⌘+, ⌘− and ⌘0 are of both views of a chat.
         .environment(\.chatType, .beside(terminal: state.terminals.fontSize))
     }
@@ -250,8 +267,10 @@ struct ChatConversationView: View {
     }
     /// `plan`: the plan of steps that shows over the composer, which is not shown in the column too.
     private func shown(without plan: String?) -> Shown {
+        let undoable = Set(conversation.undo.turns.keys), checked = conversation.checker.map { Set($0.runs.keys) } ?? []
         func column(_ work: (String) -> ChatWork.Shown) -> [ChatBlock.Placed] {
-            let made = ChatBlock.placed(conversation.turns, folder: conversation.folder, reverted: conversation.reverted, kept: conversation.blocks, work: work)
+            let made = ChatBlock.placed(conversation.turns, folder: conversation.folder, reverted: conversation.reverted,
+                                         undoable: undoable, checked: checked, kept: conversation.blocks, work: work)
             var all = ChatBlock.ending(made.filter { $0.id != plan }, phase: conversation.phase, setup: conversation.setup,
                                         unfollowed: conversation.unfollowed)
             ChatRhythm.settle(&all)
@@ -392,7 +411,11 @@ struct ChatBlockView: View {
     var body: some View {
         switch block {
         case .user(let item, let message):
-            ChatUserBubble(message: message, folder: conversation.folder, id: item.id, conversation: conversation)
+            if CheckMessage.isOne(message.text) {
+                ChatSentBackLine(tries: conversation.checker?.tries(of: message.text))
+            } else {
+                ChatUserBubble(message: message, folder: conversation.folder, id: item.id, conversation: conversation)
+            }
         case .text(_, let text):
             if !text.streaming, ChatCheck.toolAsText(text.text) {
                 ChatCallAsText(text: text.text)
@@ -415,11 +438,20 @@ struct ChatBlockView: View {
         case .plan(_, let todos):
             ChatPlanView(todos: todos)
         case .notice(_, let note):
-            ChatNoteView(note: note)
+            if let line = note.git {
+                GitLineView(line: line) {
+                    guard let step = line.step, let chat = state.terminals.chats.first(where: { $0.conversation === conversation }) else { return }
+                    state.git.go(step, state.gitChat(chat))
+                }
+            } else { ChatNoteView(note: note) }
         case .compaction(_, let compaction):
             ChatCompactionView(compaction: compaction)
         case .changes(let turn, let files):
-            ChatChangesCard(state: state, conversation: conversation, id: "changes:" + turn, files: files)
+            ChatChangesCard(state: state, conversation: conversation, turn: turn, files: files, busy: conversation.busy)
+        case .check(let turn):
+            if let checker = conversation.checker, let run = checker.runs[turn] {
+                ChatCheckCard(run: run, open: conversation.checkOpen(turn), acts: checker.acts(turn), actions: conversation.checkActions(turn, state))
+            }
         case .planned(let item, let text):
             ChatPlannedCard(state: state, conversation: conversation, id: item.id, text: text)
         case .proposal(let item, let plan, let call):
@@ -457,8 +489,10 @@ struct ChatUserBubble: View {
     }
 
     var body: some View {
-        // What the app said after the person's words, of files taken back in the Review sheet, shows apart and quietly.
-        let (said, note) = ChatRevert.parted(message.text)
+        // What the app told the harness after the person's words, of files taken back, undone or redone, shows apart and
+        // quietly.
+        let parted = ChatUndo.parted(message.text, harness: conversation.map { Harness.named($0.harness).name } ?? "The harness")
+        let said = parted.text
         let long = Self.long(said)
         // A match of find inside it opens it.
         let open = opened || !long || (mark.map { !ChatFinding.ranges(of: $0.query, in: said).isEmpty } ?? false)
@@ -502,11 +536,7 @@ struct ChatUserBubble: View {
                         }
                     }
                 }
-                if let note {
-                    Label(note, systemImage: "arrow.uturn.backward")
-                        .font(type.metaFont).foregroundStyle(ChatInk.secondary).lineLimit(2).multilineTextAlignment(.trailing)
-                        .help("The message told the harness of this, so that it reads those files again")
-                }
+                ChatUndoTold(notes: parted.notes)
                 if editing {
                     Label("Editing", systemImage: "pencil").font(type.metaFont).foregroundStyle(.tint)
                 }

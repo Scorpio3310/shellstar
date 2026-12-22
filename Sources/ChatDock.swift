@@ -6,8 +6,9 @@ enum ChatDockNotice: Equatable, Sendable, CaseIterable {
     // In the order they come. The first two always show: with a folder that waits for the person's trust nothing starts,
     // and the edit of an earlier message is what the composer itself holds, begun by the person.
     case folder, edit
-    /// Hooks that wait for trust; a chat that goes in circles; a context that is nearly full; and a line to know of.
-    case hooks, stuck, context, note
+    /// Hooks that wait for trust; a chat that goes in circles; failures of the project's check that go back by themselves,
+    /// and how that ended; a context that is nearly full; a line to know of; and that turns can't be undone in this folder.
+    case hooks, stuck, check, context, note, undo
 
     /// What the conversation is at, as far as its notices go.
     enum Moment: Equatable, Sendable {
@@ -23,7 +24,7 @@ enum ChatDockNotice: Equatable, Sendable, CaseIterable {
     func shows(at moment: Moment) -> Bool {
         switch self {
         case .folder, .edit: true
-        case .hooks, .stuck, .note: moment == .resting || moment == .running
+        case .hooks, .stuck, .check, .note, .undo: moment == .resting || moment == .running
         case .context: moment == .resting
         }
     }
@@ -52,10 +53,13 @@ struct ChatDock: View {
     let state: PickerState
     let chat: OpenChat
     let conversation: ChatSessionController
-    /// Nothing stands in the conversation yet.
-    let empty: Bool
-    /// A first message that waits has answered the question a new chat asks.
-    private var opens: Bool { empty && conversation.queued.isEmpty && ChatOpening.shows(conversation) }
+    /// The chat has no message yet (see `opens`): it looks as its project's page does, with the question and the composer
+    /// at the top, and things to begin with under them.
+    let opens: Bool
+    /// `empty`: nothing stands in the conversation yet. A first message that waits has answered the question a new chat asks.
+    static func opens(_ conversation: ChatSessionController, empty: Bool) -> Bool {
+        empty && conversation.queued.isEmpty && ChatOpening.shows(conversation)
+    }
     /// How full the context was when the person put its strip away.
     @State private var putAway: Double?
 
@@ -66,9 +70,7 @@ struct ChatDock: View {
         let notice = Self.notice(state, chat, conversation, putAway: putAway)
         let shape = RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous)
         VStack(alignment: .leading, spacing: 8) {
-            if opens {
-                ChatOpening(state: state, chat: chat, conversation: conversation).padding(.bottom, 6)
-            }
+            if opens { ChatOpening.Question(chat: chat).padding(.bottom, 4) }
             if todos != nil || !changed.isEmpty || notice != nil {
                 VStack(spacing: 0) {
                     if let todos { ChatPlanStrip(conversation: conversation, todos: todos) }
@@ -88,8 +90,9 @@ struct ChatDock: View {
                 .overlay(shape.strokeBorder(ChatColumn.line))
             }
             // A folder that is gone has nothing to work in: the conversation is there to be read.
-            ChatComposer(state: state, chat: chat, conversation: conversation, noticed: notice != nil)
+            ChatComposer(state: state, chat: chat, conversation: conversation, noticed: notice != nil, high: opens)
                 .disabled(!state.available(chat.folder))
+            if opens { ChatOpening(state: state, chat: chat, conversation: conversation).padding(.top, 12) }
         }
     }
 
@@ -103,8 +106,10 @@ struct ChatDock: View {
             case .edit: conversation.editing != nil
             case .hooks: conversation.hookTrust != nil
             case .stuck: chat.stuck != nil
+            case .check: conversation.checker?.banner != nil
             case .context: ChatContextStrip.shown(state.contextPanel(chat), putAway: putAway)
             case .note: conversation.notice != nil
+            case .undo: conversation.undo.off != nil && !conversation.undo.hidden
             }
         }
     }
@@ -115,8 +120,13 @@ struct ChatDock: View {
         case .edit: if let edit = conversation.editing { ChatEditBanner(chat: chat, conversation: conversation, edit: edit) }
         case .hooks: ChatHookTrustCard(conversation: conversation)
         case .stuck: if let stuck = chat.stuck { StuckStrip(state: state, chat: chat, finding: stuck) }
+        case .check:
+            if let checker = conversation.checker, let banner = checker.banner {
+                ChatCheckBanner(banner: banner, stop: { checker.stopLoop() }, sendBack: { checker.sendBack() }, close: { checker.putAway() })
+            }
         case .context: ChatContextStrip(state: state, chat: chat, conversation: conversation) { putAway = $0 }
         case .note: ChatBanner(symbol: "info.circle", text: conversation.notice, close: { conversation.note(nil) })
+        case .undo: if let reason = conversation.undo.off { ChatUndoOff(reason: reason) { conversation.undo.hidden = true } }
         }
     }
 }
@@ -124,6 +134,8 @@ struct ChatDock: View {
 extension EnvironmentValues {
     /// The strip is a row of the dock's card (`ChatDock`): it has no ground, edge or corners of its own.
     @Entry var chatDocked = false
+    /// Where the page ends that a composer stands at the top of, in the window's content: its lists hang down as far.
+    @Entry var chatFoot: CGFloat?
 }
 
 private struct ChatStripCard: ViewModifier {

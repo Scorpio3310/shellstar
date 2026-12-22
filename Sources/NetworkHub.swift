@@ -47,6 +47,24 @@ struct NetFlow: Sendable, Equatable, Identifiable, Codable {
     var online: Bool { !NetFlow.local(host ?? address) }
     /// To the chat's model, on another computer.
     var modelElsewhere: Bool { cause == .model && online }
+    /// To a device on this Mac's own network, by its number or its `.local` name. A site whose name leads there is not told
+    /// from others here: only what was asked for is looked at.
+    var near: Bool {
+        guard online, !modelElsewhere, let asked = (host ?? NetworkHistory.hostOnly(address)).lowercased() as String? else { return false }
+        return asked.hasSuffix(".local") || NetFlow.near(asked)
+    }
+    /// Whether an address by its number is of a network like the one at home or at work, or of one cable or radio.
+    static func near(_ address: String) -> Bool {
+        let bare = NetEngine.bare(address)
+        var four = in_addr(), six = in6_addr()
+        if inet_pton(AF_INET, bare, &four) == 1 {
+            let number = UInt32(bigEndian: four.s_addr)
+            return number >> 24 == 10 || number >> 20 == 0xAC1 || number >> 16 == 0xC0A8 || number >> 16 == 0xA9FE
+        }
+        guard inet_pton(AF_INET6, bare, &six) == 1 else { return false }
+        let first = withUnsafeBytes(of: &six) { UInt16($0[0]) << 8 | UInt16($0[1]) }
+        return first >> 9 == 0xFC >> 1 || first >> 6 == 0xFE80 >> 6
+    }
     /// It ends at the engine on this Mac, which passes it on (see `NetworkHub.modelPlace`).
     var passedOn: Bool { modelElsewhere && NetFlow.local(address) }
     /// It went around the chat's proxy. One to the engine on this Mac was never to go through it.
@@ -135,6 +153,8 @@ enum NetOutcome: Sendable, Equatable, Codable {
 struct NetSummary: Sendable, Equatable {
     /// Hosts reached that are not on this Mac.
     var hosts = 0
+    /// Of those, the devices on this Mac's own network.
+    var near = 0
     var sent: Int64 = 0
     var received: Int64 = 0
     /// Attempts Block Internet stopped.
@@ -189,6 +209,9 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     @ObservationIgnored var own: [UUID: OwnSwitches] = [:]
     /// The chats from the app's last run, and of conversations opened again, that have started nothing yet.
     @ObservationIgnored var revived: Set<UUID> = []
+    /// The chats that an older version left, of which only the person knows whether Block Internet was on (`PickerState.olderChat`).
+    /// Until they have said it, one that starts all the same starts with it.
+    var older: Set<UUID> = []
     /// The switches that wait for a running chat's reply to end (see `NetworkWait`). Its programs run on as `blocked` and
     /// `quiet` say, which is what every view shows of it.
     var waiting: [UUID: NetworkWait] = [:]
@@ -278,7 +301,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
 
     func summary(_ chat: UUID) -> NetSummary {
         var result = NetSummary()
-        var hosts = Set<String>()
+        var hosts = Set<String>(), near = Set<String>()
         lazy var still = modelPlace.map { $0(chat) != nil } ?? true
         for flow in flows[chat] ?? [] {
             if flow.outcome == .blocked { result.blocked += 1; continue }
@@ -292,12 +315,13 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
                 }
             }
             guard flow.online else { continue }
-            hosts.insert(flow.name)
+            if hosts.insert(flow.name).inserted, flow.near { near.insert(flow.name) }
             result.sent += flow.sent
             result.received += flow.received
             if flow.direct { result.direct += 1 }
         }
         result.hosts = hosts.count
+        result.near = near.count
         return result
     }
 
@@ -314,6 +338,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         rules[chat] = nil
         enclosed.remove(chat)
         told.remove(chat)
+        older.remove(chat)
         own[chat] = nil
         revived.remove(chat)
         tabs.remove(chat)

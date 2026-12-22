@@ -23,6 +23,8 @@ enum ChatMCPTool {
             let tool = parts[2...].joined(separator: "__")
             return tool.isEmpty ? nil : (parts[1], tool)
         }
+        // The app's extension for Pi and Oh My Pi registers them itself (see `BrowserExtension`).
+        if name.hasPrefix(BrowserExtension.prefix + BrowserWire.toolPrefix) { return (BrowserWiring.server, String(name.dropFirst(BrowserExtension.prefix.count))) }
         let bare = name.hasPrefix("mcp__") ? name.dropFirst(5) : name[...]
         for server in own where bare.hasPrefix(server) {
             let rest = bare.dropFirst(server.count), tool = rest.drop { !$0.isLetter && !$0.isNumber }

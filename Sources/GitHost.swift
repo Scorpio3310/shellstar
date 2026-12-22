@@ -9,15 +9,28 @@ extension PickerState {
     /// chat had changed at that moment.
     func gitChat(_ chat: OpenChat) -> GitChat {
         var git = GitChat(folder: chat.folder)
+        git.loose = LooseChats.is(chat.folder)
         let conversation = chat.conversation
-        git.changed = conversation?.standing
+        git.changes = { [weak conversation] in conversation?.standing }
+        git.fence = { [weak self, weak chat] in chat.flatMap { self?.gitFence($0) } }
         git.chats = { [weak self] in self?.chats(within: $0).map { GitChat.Other(title: SidebarWords.title($0), harness: $0.harness.name) } ?? [] }
         git.working = { [weak self] in self?.chats(within: $0).contains(where: Self.atWork) ?? true }
         git.silent = { [weak self] in self?.chats(within: $0).first { $0.running && $0.conversation == nil && $0.activity == nil }?.harness.name }
         git.listed = { [weak self] folder in self?.projects.contains { $0.path == folder } ?? false }
         git.source = { [weak self, weak chat] in chat.flatMap { self?.draftSource($0) } }
+        git.check = { [weak conversation] in conversation?.checker?.last.flatMap { GitCheck($0.run, stale: $0.stale) } }
+        // After a merge, in the folder it went into: the project's own sheet shows it, and what it printed.
+        if !checks.isEmpty, let check = check(for: chat.folder), check.on, check.sound {
+            git.runCheck = { [weak self] folder in self?.git.follow { self?.showCheck(folder, trying: true) } }
+        }
         git.reveal = { NSWorkspace.shared.activateFileViewerSelecting($0) }
         if let conversation {
+            git.note = { [weak conversation] in conversation?.note($0) }
+            // What was never copied, and a chat whose turns were not, nobody can tell of: then nothing is said.
+            git.changedSince = { [weak conversation] paths in
+                guard !paths.isEmpty, case .success(let still)? = await conversation?.undo.compare(paths) else { return [] }
+                return Set(paths.filter { still[$0] == .changed })
+            }
             git.send = { [weak self] text in
                 Task {
                     do { try await conversation.send(text) } catch { self?.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription }
@@ -35,6 +48,59 @@ extension PickerState {
             edit(project, remove: true)
         }
         return git
+    }
+
+    /// The fence for what git runs of a repository's own for a chat that is kept to its folder: its hooks and its filters,
+    /// which the chat may have written. Nil for a chat that is not kept.
+    private func gitFence(_ chat: OpenChat) -> GitWork.Fence? {
+        let setting = fence(of: chat)
+        // By the run it has, or by what it would start with next: either is enough.
+        guard keeping(chat).on() || setting.on else { return nil }
+        return Self.gitFence(chat.folder, also: setting.also, offline: network.switches(of: chat.id).blocked || Fence.harnesses[chat.tool]?.offline == true)
+    }
+    /// It is around the folder git works in: the chat's own, and for a merge the repository's. When it can't be made, git
+    /// is not started.
+    nonisolated static func gitFence(_ folder: String, also: [String], offline: Bool) -> GitWork.Fence {
+        { command, folders in
+            guard let top = folders.first else { return nil }
+            let own = GitPlace.real(folder) ?? folder, project = own.hasPrefix(top + "/") ? own : top
+            let git = Fence.gitFencing(for: project)
+            guard let start = try? Fence.start(FencePlan(project: project, extra: also, cache: Fence.cacheFolder(for: project, harness: "").path, tag: "shellstar-git",
+                                                         harness: "", common: git.common, worktree: git.worktree, offline: offline)) else { return nil }
+            return [Fence.sandbox, "-p", start.profile, "/usr/bin/env"] + start.environment.sorted { $0.key < $1.key }.map { $0.key + "=" + $0.value } + command
+        }
+    }
+
+    /// Looks at the folders of the open chats for what the menus say of them, one after another.
+    func lookAtGit(_ chats: [OpenChat]? = nil) {
+        var seen: Set<String> = []
+        let folders = (chats ?? terminals.chats).filter { seen.insert($0.folder).inserted }.map(gitChat)
+        guard !folders.isEmpty else { return }
+        Task { for chat in folders { await git.look(chat) } }
+    }
+    /// Takes back what is left of merges that the app was stopped in, at its start.
+    func takeBackMerges() {
+        let folders = projects.filter { !LooseChats.is($0.path) }.map { project in
+            let setting = store.fence(for: project.path)
+            return (folder: project.path, fence: setting.on ? Self.gitFence(project.path, also: setting.also, offline: false) : nil)
+        }
+        Task { await git.recover(folders) }
+    }
+
+    /// What the menu bar's Chat menu says of the chat shown. Nil for every other command, and where there is nothing to say.
+    func reason(_ command: Command) -> String? {
+        guard [.commit, .mergeBack, .removeWorktree].contains(command), let chat = terminals.shown, let offer = git.offer(gitChat(chat)) else { return nil }
+        let reason = switch command {
+        case .commit: offer.commit
+        case .mergeBack: offer.linked ? offer.merge : nil
+        default: offer.linked ? offer.remove : nil
+        }
+        return reason.map(GitOffer.under)
+    }
+    /// Whether one of the three can be asked for in the chat shown.
+    func gitCan(_ command: Command) -> Bool {
+        guard let chat = terminals.shown, let offer = git.offer(gitChat(chat)) else { return false }
+        return (command == .commit || offer.linked) && reason(command) == nil
     }
 
     /// The chats in a folder or in one inside it, those that have ended too.
@@ -67,16 +133,16 @@ extension PickerState {
 struct GitCommitButton: View {
     let desk: GitDesk
     let chat: GitChat
-    /// Before the sheet opens: the Review sheet closes itself.
-    var before: () -> Void = {}
+    /// Closes the sheet that the button is in. The next one opens when it has gone.
+    var leave: (() -> Void)?
 
     var body: some View {
         if let offer = desk.offer(chat) {
             Button("Commit…") {
-                before()
-                desk.commit(chat)
+                guard let leave else { return desk.commit(chat) }
+                desk.commitNext(chat)
+                leave()
             }
-            .controlSize(.small)
             .disabled(offer.commit != nil)
             .help(offer.commit ?? "Commit what the chat changed")
         }

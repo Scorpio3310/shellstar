@@ -90,10 +90,17 @@ enum ChatHeader {
 
     /// The window's subtitle under the chat's name: its harness and its folder's path, "Claude Code · ~/Sites/shop". The
     /// status bar says the model and the engine. While the bar is hidden the model joins the subtitle, between them.
+    /// Without a chat it says of the selected project where its folder is, its branch and what is uncommitted there.
     @MainActor static func subtitle(_ state: PickerState) -> String {
-        guard let chat = state.terminals.shown else { return "" }
+        guard let chat = state.terminals.shown else {
+            guard let project = state.selected else { return "" }
+            if LooseChats.is(project.path) { return "Chats without a project" }
+            guard state.available(project.path) else { return "The folder isn’t there" }
+            return [shortened(project.path), state.repository?.summary].compactMap { $0 }.joined(separator: " · ")
+        }
         let model = state.statusBar || chat.mode == .update ? "" : state.model(of: chat)
-        return [chat.harness.name, model, shortened(chat.folder)].filter { !$0.isEmpty }.joined(separator: " · ")
+        // The folder of the chats without a project is deep in the Library, and says nothing here.
+        return [chat.harness.name, model, LooseChats.is(chat.folder) ? "" : shortened(chat.folder)].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     #if TESTING
@@ -330,9 +337,9 @@ private struct CapsuleButtonStyle: ButtonStyle {
 // MARK: The room in the toolbar
 
 /// Marks a toolbar item among the toolbar's, so that `ToolbarRoom` can tell which is which: the first of the chat's tools
-/// (Keep Mac Awake), after which come the others, and the engine's capsule.
+/// (Keep Mac Awake), after which come the others, the engine's capsule, and what stands over the sidebar (`SidebarTools`).
 struct ToolbarMarker: NSViewRepresentable {
-    enum Kind { case tools, engine }
+    enum Kind { case tools, engine, sidebar }
     let kind: Kind
 
     final class Mark: NSView {

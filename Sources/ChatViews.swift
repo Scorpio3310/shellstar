@@ -567,6 +567,38 @@ struct MoveConfirmation: ViewModifier {
     }
 }
 
+/// Asks before Block Internet, switched on while a chat replies, stops the reply.
+struct BlockConfirmation: ViewModifier {
+    let state: PickerState
+
+    func body(content: Content) -> some View {
+        content.alert(state.blockRequest?.title ?? "Block the internet?", isPresented: Binding(
+            get: { state.blockRequest != nil && state.screen == .projects },
+            set: { if !$0 { state.cancelBlock() } }), presenting: state.blockRequest) { request in
+            if request.known {
+                Button("Block When the Reply Ends") { state.confirmBlock(request, now: false) }.keyboardShortcut(.defaultAction)
+            }
+            Button("Stop and Block", role: .destructive) { state.confirmBlock(request, now: true) }
+            Button("Cancel", role: .cancel) { state.cancelBlock() }
+        } message: { Text($0.words) }
+    }
+}
+
+/// Asks whether Block Internet was on in a chat that an older version left, before its program starts.
+struct OlderConfirmation: ViewModifier {
+    let state: PickerState
+
+    func body(content: Content) -> some View {
+        content.alert("Was Block Internet on in this chat?", isPresented: Binding(
+            get: { state.olderRequest != nil && state.screen == .projects },
+            set: { if !$0 { state.olderRequest = nil } }), presenting: state.olderRequest) { request in
+            Button("Block") { state.confirmOlder(request, blocked: true) }.keyboardShortcut(.defaultAction)
+            Button("Leave Open") { state.confirmOlder(request, blocked: false) }
+            Button("Cancel", role: .cancel) { state.cancelOlder() }
+        } message: { Text($0.words) }
+    }
+}
+
 /// Asks before a harness's own update command is run. The command is shown as it will be typed.
 struct UpdateConfirmation: ViewModifier {
     let state: PickerState

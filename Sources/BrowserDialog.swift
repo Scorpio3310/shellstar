@@ -143,6 +143,8 @@ extension BrowserHub {
         guard let record = groups[chat]?.record(dialog.tab), dialogs[chat]?.contains(where: { $0.id == dialog.id }) == true else { return }
         if quiet { record.tab.silence() }
         settle(record, dialog.id, answer)
+        // A dialog with a field had the keyboard: it goes back to the page, so that ⌘R, ⌘F and ⌘+ stay the page's.
+        if dialog.hasFields { pageFocus[chat, default: 0] += 1 }
     }
     /// A key for the dialog from the page or the window: Return is OK, Escape Cancel. A prompt's OK takes the text in its
     /// field, so its Return counts there only. False when the key is neither.
@@ -204,7 +206,7 @@ extension BrowserHub {
             lines.append("Answered: " + answers.joined(separator: ", ") + ".")
             if let refused = heard.last(where: { $0.answer == .cancel }) {
                 lines.append((refused.unread ? "It was not OK because you had not read it yet. " : "")
-                             + "To answer OK, do the step that opened it again with dialog \"accept\""
+                             + "If it asks about the right thing and OK is what is wanted, do the step that opened it again with dialog \"accept\""
                              + (refused.dialog.kind == .prompt ? ", or with the text to put in it." : "."))
             }
             for item in heard where item.dialog.kind != .alert {

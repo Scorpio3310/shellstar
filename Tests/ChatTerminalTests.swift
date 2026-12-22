@@ -252,11 +252,16 @@ extension Tests {
             windows.append(window)
         }
         /// A running chat in its terminal that has no program, for what the window says of it.
+        /// A chat made by hand. The network is told of it, as by every start in the app: it would start blocked otherwise.
+        func add(_ chat: OpenChat) {
+            picker.network.set(chat.id, NetSwitches())
+            terminals.add(chat)
+        }
         func still(_ folder: URL, _ tool: String, _ phase: OpenChat.Phase = .running, activity: ChatActivity? = nil, session: String? = nil,
                    title: String = "") -> OpenChat {
             let chat = OpenChat.still(folder: folder.path, model: large, tool: tool, phase: phase, title: title, activity: activity)
             if let session { chat.note(session: session) }
-            terminals.add(chat)
+            add(chat)
             return chat
         }
         /// A chat in the Chat view, on `engine`, whose conversation can go on in the terminal.
@@ -266,7 +271,7 @@ extension Tests {
             terminals.chatMode.recorded = { _, _, _ in true }
             let chat = OpenChat.still(folder: url.path, model: large, tool: "claude", phase: .running, activity: .idle)
             chat.note(session: "4b3a2918-0f7e-4d6c-9b5a-" + String(format: "%012x", abs(name.hashValue) % 0xFFFF_FFFF_FFFF))
-            terminals.add(chat)
+            add(chat)
             // Choosing the project shows its page.
             picker.choose(url.path)
             picker.pickModel(large)
@@ -356,7 +361,7 @@ extension Tests {
         terminals.chatMode.recorded = { _, _, _ in false }
         let chat = OpenChat.still(folder: url.path, model: large, tool: "claude", phase: .running, activity: .idle)
         chat.note(session: id)
-        terminals.add(chat)
+        bench.add(chat)
         let moving = Task { await chat.switchToChat() }
         _ = await until { chat.conversation != nil }
         guard let conversation = chat.conversation else { check(false, "The chat goes to the Chat view"); return }
@@ -379,7 +384,7 @@ extension Tests {
         terminals.chatMode.retire = { _ in for await _ in second.stream { break } }
         let closed = OpenChat.still(folder: url.path, model: large, tool: "claude", phase: .running, activity: .idle)
         closed.note(session: id)
-        terminals.add(closed)
+        bench.add(closed)
         let leaving = Task { await closed.switchToChat() }
         _ = await until { closed.conversation != nil }
         let gone = closed.conversation, waiting = Task { try? await gone?.send("Too late") }

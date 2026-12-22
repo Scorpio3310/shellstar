@@ -230,7 +230,7 @@ struct NetworkPage: View {
             .onHover { inside = $0 }
         }
         .onChange(of: inside) { _, on in if on { still.hold(now) } else if asking == nil { still.release() } }
-        .onChange(of: asking) { was, asks in if asks != nil { still.hold(now) } else if was != nil, !inside { still.release(asked: true) } }
+        .onChange(of: asking) { was, asks in if asks != nil { still.ask(now) } else if was != nil, !inside { still.release(asked: true) } }
         .scrollBounceBehavior(.basedOnSize)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityElement(children: .contain)

@@ -192,7 +192,7 @@ struct NetChoices: Equatable {
         var places: [NetPlace]
         /// The person's sites, which stand over the rows.
         var sites: [SiteStand]
-        /// The line under the headline, which could break anew as attempts are counted.
+        /// The line under the headline as the question opened: it could break anew as attempts are counted.
         var line = ""
     }
     private(set) var kept: Kept?
@@ -206,6 +206,11 @@ struct NetChoices: Equatable {
         going?.cancel()
         going = nil
         if kept == nil { kept = now }
+    }
+    /// The question opens over them.
+    func ask(_ now: Kept) {
+        hold(now)
+        kept?.line = now.line
     }
     /// The pointer left. Not at once: it may only have crossed the edge. `asked`: the question over a row has closed, and macOS
     /// says that the pointer is back among them only once it moves.

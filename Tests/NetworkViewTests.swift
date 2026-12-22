@@ -401,6 +401,9 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         check(now.rows.map(\.id) == before.map(\.id) && now.new > 500 && now.rows.map { $0.latest.first?.allowance } == before.map { $0.latest.first?.allowance } && still.kept?.line == "3 attempts were stopped.",
               "Hundreds of new sites neither move the row that is asked about nor change what it asks: \(now.new) wait")
 
+        still.ask(.init(places: [], sites: [], line: "You allowed it. 9 attempts were stopped."))
+        check(still.kept?.line == "You allowed it. 9 attempts were stopped." && still.kept?.places.count == 3, "The line under the headline is the one of when the question opened, and the rows are those that stood there")
+
         // The keys of a question, which come to the window behind it.
         func key(_ code: UInt16, _ letter: String = "\r", repeats: Bool = false, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
             NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil, characters: letter, charactersIgnoringModifiers: letter, isARepeat: repeats, keyCode: code)!

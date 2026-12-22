@@ -49,7 +49,9 @@ Below, two things the app does while you work, each with its switch, before eith
 - **Notifications**: whether a chat that waits for you, finishes or stops can say so while you are elsewhere. **Allow…** lets macOS ask now rather than at the first chat; where notifications for Shellstar are off in System Settings, **Open System Settings…** goes there.
 - **Check for Updates Automatically**: the same switch as in **Settings › About**. On a first start the daily question to GitHub waits until the first project is opened, so that this choice comes first.
 
-Then choose a folder: **Open Folder…**, or drop one on the window or on the app icon. Press **Return** and pick a model the first time. The chat starts in the window, and the folder remembers that model.
+**Just Chat** starts without a folder: a chat for a question, on the model that is loaded ([Chats without a project](#chats-without-a-project)). It is on once the rows above it are there.
+
+Or choose a folder: **Open Folder…**, or drop one on the window or on the app icon. Press **Return** and pick a model the first time. The chat starts in the window, and the folder remembers that model.
 
 ## Chats
 
@@ -84,6 +86,15 @@ Every harness but OpenClaw keeps its conversations on your Mac and says which fo
 - A chat keeps its history when you resume it with a different model.
 - Claude Code deletes transcripts after 30 days by default. Change `cleanupPeriodDays` in Claude Code's settings to keep them longer.
 - One conversation is open in one program at a time: two would each write their own turns into it and lose the other's. A chat that another chat here runs, or that its harness has open outside the app, in Terminal.app say, does not open a second time, in its terminal or the Chat view: the app says where it runs, and it goes on once that one has closed. In the Chat view this is looked at again before each message, so one opened elsewhere afterwards stops the next message too, which stays in the composer.
+
+### Chats without a project
+
+To ask something without choosing a folder, use **Just Chat** on the welcome screen, **File › New Chat Without a Project** (⌃⌘N), or **New Chat** in the menu bar item. The chat opens in **Chats**, a project that Shellstar keeps itself. It is first in the sidebar once there is a first chat, and its page has an engine, a harness, a model and recent chats like any other. The first chat takes Pi when it is installed, as it sends a model the least to read before your question, else the harness you used last, and the model you used last or one that is loaded. After that the page's rows say what runs.
+
+- **The folder** is `~/Library/Application Support/Shellstar/Chats`. All these chats share it, so one can read what another wrote. What they write there is yours: Shellstar never cleans it up, and removing Chats from the history leaves it where it is. **Show in Finder** on the page opens it.
+- **Keep to This Folder** is on for these chats, as their folder starts empty, unless you switch it off on the page. With a harness that has never run on this Mac it comes on after its first chat, once it has set itself up. While it is on, a file you add from elsewhere is copied into the folder as you send the message, and yours stays where it is. The chat says once which name the copy has.
+- **When it becomes work**, choose **Go On in a Project…** on the card of what a turn changed, in the File menu or in the chat's right-click menu. A new chat opens in the project you choose, with a summary of this one in its composer to read, change and send. The files you tick are copied along. One whose name the project has already is not copied, and neither are links and files that a harness or git would run, such as `.mcp.json`. The first chat stays where it is.
+- **From any app.** Record a shortcut in **Settings › General › Shortcut for a New Chat**, with ⌃, ⌥ or ⌘ among the keys. It opens a small window over whatever you are doing. Return sends the message and shows the chat in Shellstar; Esc closes the window, and what you wrote is there the next time, until you quit. Pictures and files can be dropped or pasted on it. macOS needs no permission for this. It says when another program has the keys for itself, but not when one only listens for them too: if both answer, choose other keys. In another keyboard layout the shortcut stays on the same keys.
 
 ### Waiting chats and notifications
 
@@ -194,6 +205,7 @@ A chat is in its terminal or in the Chat view, a conversation in a reading colum
 | --- | --- | --- |
 | New chat | Return or ⌘N | Return |
 | New chat in a git worktree | ⌥⌘N, or **Worktree…** | |
+| New chat without a project | ⌃⌘N, or a shortcut of your own from any app | |
 | Continue the last chat | C or ⇧⌘N | C |
 | Resume an earlier chat | R or ⇧⌘O, or click a chat | R |
 | Change the model for the folder | M or ⌘K | M |
@@ -713,7 +725,7 @@ Once a day the app asks GitHub whether a newer release is out. When one is, a no
 
 **Settings** (⌘,) is a window of its own. Its panes are in a sidebar, and each row says in a line what a change does. A change applies at once.
 
-- **General**: what opens at the start (the project window or the Terminal menu), whether the chats you had open are listed again, light or dark, and the item in the menu bar.
+- **General**: what opens at the start (the project window or the Terminal menu), whether the chats you had open are listed again, light or dark, the item in the menu bar, and the shortcut for a new chat from any app.
 - **Engine**: the engine of new projects, and the custom endpoint's address and key.
 - **Chats**: whether chats run in the window or in Terminal, whether a new chat in the window begins in the Chat view or its terminal, whether stuck chats are noticed, notifications, and the network: watching each chat's connections, keeping their history, and whether new chats start Quiet or without the internet.
 - **Terminal**: the font and text size of every chat.
@@ -736,6 +748,7 @@ Once a day the app asks GitHub whether a newer release is out. When one is, a no
 - To match a running Codex chat with its conversation it asks macOS for the names of the files that the chat's own processes have open. Before it opens an earlier conversation it looks whether the harness has it open elsewhere, among your account's programs: Codex's open files, Claude Code's list of running sessions, and the words the other harnesses' programs were started with. It reads nothing through those files.
 - For the status bar it reads which session Claude Code lists for the chat's own process (`~/.claude/sessions`) and, from that session's transcript, the model, the effort and the token counts of the newest reply. Nothing else of the conversation is looked at for it, and not even that while the status bar is hidden. The same list of sessions tells the app which conversation a chat runs, so that Continue finds it. The Mac's CPU, GPU and memory come from macOS itself, once a second while the bar shows them on screen, and go nowhere. While chats run the app also listens for macOS's word that memory runs short, which costs nothing between changes.
 - Its own state is in `~/.config/shellstar`, which only your user can open: recent and pinned folders, the model, the harness and the launch options per folder, the chosen interface, the terminal's font and text size, which version of a harness the Chat view could not follow, and which chats were open when it last quit. That last list, `open-chats.json`, names folders, harnesses, models, conversation ids and titles, which may be the first line of your first message. For a chat in the Chat view it also keeps what the composer held (the words you had not sent, the queued messages and the paths of their files) and the last six turns that were stopped or failed: your message, up to 2,000 characters, the reply of a stopped one as far as it came, up to 8,000, and an error's words. They go once the chat is closed. `chat-view-chats.json` lists up to 400 of the Chat view's conversations, each with its folder, harness, id, title, model and when it was last at work. Pictures you add to a message are kept as copies in `attachments`, readable only by you, for 30 days, and your **Just for Me** instructions in `instructions`. Removing a folder from the list leaves the folder itself alone. A folder joins the recent list when its session ran for ten seconds or ended without an error (`MIN_SESSION` in the config changes the ten seconds).
+- Chats without a project work in `~/Library/Application Support/Shellstar/Chats`, which is made at the first one and which only your user can open. What they write there is yours: nothing in the app removes it, or anything in it.
 - If the file with the saved models cannot be read, the launcher starts with an empty list, keeps the damaged file next to it as `project-models.damaged-<time>.json` and says so once.
 - To learn which harnesses are installed it runs oMLX's `omlx-cli launch list` through your login shell, as a chat would be started, or on another engine a helper of the app's that does the same. Either only looks for the programs on your `PATH`. To learn which version a harness is it runs that harness with `--version` the same way.
 - Two requests leave your Mac on their own. Once a day the app asks the npm registry, `registry.npmjs.org`, for the newest version of the harness of the project you are looking at. The request names the package, such as `@anthropic-ai/claude-code`, and nothing else: no key, no cookie, nothing about you, your projects or your chats. **Settings › Harnesses › Check for Harness Updates** turns it off. Nothing is downloaded or installed until you choose **Update…**, and then it is the harness's own command that does it.

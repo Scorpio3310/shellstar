@@ -134,6 +134,10 @@ Each chat stays in the sidebar under its project until you close it. One that as
   <img src="docs/images/plan-light.png" alt="A Claude Code chat in Plan mode whose plan waits on an orange card, with Keep Planning, Accept Edits and Start; in the sidebar its row has a bell and says Start on the plan, and a chat in another project waits to run npm test -- auth" width="840">
 </picture></p>
 
+### Just a question
+
+A chat needs no project. **Just Chat**, or **File › New Chat Without a Project** (⌃⌘N), opens one at once, and a shortcut you record brings up a small window for it [over any app](docs/guide.md#chats-without-a-project). When it turns into work, **Go On in a Project…** opens a chat there with a summary and the files it made.
+
 ### Engines, harnesses and instructions
 
 Every project has its own [engine](docs/guide.md#engines), [harness](docs/guide.md#harnesses), model and [instructions](docs/guide.md#instructions). oMLX, Ollama and a server such as llama-server or LM Studio run the models. The harnesses are Claude Code, Codex, OpenCode, OpenClaw, Hermes Agent, Pi, Mistral Vibe, Copilot CLI, Qwen Code, Oh My Pi and Goose; where npm has a newer version of one, the project says so, and **Update…** runs the harness's own update. When the Chat view can't follow a new version, the chat [goes on in its terminal](docs/guide.md#updating-a-harness).

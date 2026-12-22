@@ -127,10 +127,19 @@ final class OpenChats {
         chats.map { chat in
             var fact = ChatTurns.Fact(id: chat.id, name: chat.name, folder: chat.folder, engine: engine(chat))
             if chat.running, chat.conversation?.unfollowed == nil {
-                switch chat.activity {
-                case .working: fact.state = .working
-                case .waiting: fact.state = .asking
-                default: break
+                // By the turn itself where the app has it: a row that says Working when nothing is would keep the others waiting.
+                switch chat.conversation?.status {
+                case .working, .retrying: fact.state = .working
+                case .waitingApproval, .waitingQuestion: fact.state = .asking
+                // Its check runs, and what fails goes back to the model at once.
+                case .idle: if chat.activity == .working, chat.conversation?.holdsEnd == true { fact.state = .working }
+                case .starting, .ended: break
+                case nil:
+                    switch chat.activity {
+                    case .working: fact.state = .working
+                    case .waiting: fact.state = .asking
+                    default: break
+                    }
                 }
             }
             fact.terminal = chat.conversation == nil

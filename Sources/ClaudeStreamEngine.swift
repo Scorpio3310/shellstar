@@ -154,6 +154,8 @@ actor ClaudeStreamEngine: ChatEngine {
     private var held: (stop: ChatTurn.Stop, usage: ChatUsage)?
     /// Nothing but the agents works for the turn: the main conversation says nothing and has been asked nothing.
     private var rests = false
+    /// Claude Code said last that it is idle.
+    private var idles = false
     /// The line of the agents stands.
     private var crewTold = false
     private var lulls = 0
@@ -329,6 +331,7 @@ actor ClaudeStreamEngine: ChatEngine {
                 for task in crew.all { _ = write(.control(requestID: requestIDs.next(), .other("stop_task", ["task_id": .string(task)]))) }
                 return leave()
             }
+            if self.turn == turn, interrupted, idles { return over(turn) }
             // Claude Code said yes, and the turn has some time to end: a tool that cleans up after itself, a hook.
             try? await Task.sleep(for: grace * 2)
             if self.turn == turn, interrupted, !signalled { signal() }
@@ -651,7 +654,7 @@ actor ClaudeStreamEngine: ChatEngine {
             guard strays(event) else { return late(event, parent) }
             open()
             // No result comes for it: it ends as a turn does whose reply is over.
-            held = (.endTurn, ChatUsage())
+            held = (.endTurn, ChatUsage(context: context, window: window))
             rests = true
             if !crew.isEmpty { tellCrew() }
         }
@@ -773,7 +776,8 @@ actor ClaudeStreamEngine: ChatEngine {
         case .system("session_title_changed", let raw):
             if let title = raw["title"]?.string { say(.title(title)) }
         case .system("session_state_changed", let raw):
-            if raw["state"]?.string == "idle" { idle() }
+            idles = raw["state"]?.string == "idle"
+            if idles { idle() }
         case .system(let line, let raw) where ClaudeCrew.lines.contains(line):
             crewed(line, raw)
         case .unknown("conversation_reset", let raw):
@@ -1247,6 +1251,19 @@ actor ClaudeStreamEngine: ChatEngine {
     /// of each.
     private func idle() {
         if interrupted, held != nil { leave() } else { settle() }
+        guard let turn, held == nil else { return }
+        // The turn's result comes before this word. Should none have, whatever the turn was, it is over all the same. Not at
+        // once: the word may be from just before Claude Code read the message that began the turn, and then it says that it
+        // runs.
+        let grace = grace
+        Task {
+            try? await Task.sleep(for: grace, clock: .suspending)
+            over(turn)
+        }
+    }
+    private func over(_ turn: String) {
+        guard idles, self.turn == turn, held == nil, crew.isEmpty, asked.isEmpty || interrupted else { return }
+        end(interrupted || signalled ? .cancelled : .endTurn, ChatUsage(context: context, window: window))
     }
 
     /// Nothing is left to wait for: the turn ends as its reply did. What an agent asked still waits for its answer.

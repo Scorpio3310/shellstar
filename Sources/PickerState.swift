@@ -221,8 +221,6 @@ final class PickerState {
     /// Block Internet or Quiet switched for a running chat, until the chat has started again with them. See
     /// PickerState+Network.swift.
     @ObservationIgnored var networkRestarts: [UUID: NetworkRestart] = [:]
-    /// The programs outside a chat's sandbox that the person stopped once already (see `noticeStrays`).
-    @ObservationIgnored var strayStops: Set<NetStray.ID> = []
     /// Switches that wait for a chat's reply to end (`NetworkHub.waiting`): who watches for its end, and the start under way.
     @ObservationIgnored var switchWatches: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var switchStarts: [UUID: Task<Void, Never>] = [:]

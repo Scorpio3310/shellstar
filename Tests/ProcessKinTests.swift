@@ -176,7 +176,7 @@ extension Tests {
         check(named.contains { $0.id == NetStray.id(daemon) && $0.unclear } && named.contains { $0.id == NetStray.id(group) && !$0.unclear && $0.sharedBy == nil },
               "Both are named to the window: \(named.map(\.name))")
         check(named.count == 2 && late.strays(of: id).count > 2, "and not the commands below them")
-        check(await NetStray.outside([id], kin: late, fenced: { _ in true }).isEmpty, "What a sandbox keeps off the network is not")
+        check(await NetStray.outside([id], kin: late, fenced: { _ in true })[id] == [], "What a sandbox keeps off the network is not")
         await OpenChats.sweep(id, kin: late)
         check(ProcessTree.alive(daemon) && !ProcessTree.alive(group), "The switch ends the chat's own, and never what is not clear")
 

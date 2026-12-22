@@ -70,31 +70,27 @@ enum ProjectNeeds {
         let target = copy + "/" + name
         try clone(project + "/" + name, to: target)
         // Swift's build folder holds the packages as repositories, and needs them to be some.
-        return prune(target, repositories: name != ".build").map { name + "/" + $0 }
+        return prune(target, above: name, repositories: name != ".build").map { name + "/" + $0 }
     }
 
-    /// Removes every file and folder under `folder` whose name says that it holds a secret, and says which they were.
-    static func prune(_ folder: String, repositories: Bool = false) -> [String] {
+    /// Removes every file under `folder` whose name, or a folder's above it, says that it holds a secret, and says which
+    /// they were. `above`: the folder's own path in the project, where it is not the project itself.
+    static func prune(_ folder: String, above: String = "", repositories: Bool = false) -> [String] {
         var found: [String] = []
-        walk(folder) { path, _ in
+        // From the folder that is taken on, as its own name says whether these are packages.
+        let top = above.isEmpty ? "" : above + "/"
+        walk(folder) { path, kind in
             let name = (path as NSString).lastPathComponent
-            guard secret(name) || repositories && name.lowercased() == ".git" else { return true }
-            found.append(path)
-            return false
+            let gone = repositories && name.lowercased() == ".git" || (kind == .folder ? TurnUndo.named(name.lowercased()) : secret(top + path))
+            if gone { found.append(path) }
+            return !gone
         }
         for path in found { BenchSandbox.remove(URL(fileURLWithPath: folder + "/" + path)) }
         return found
     }
 
-    /// Whether a name says that it holds a secret: the names that Undo never copies.
-    ///
-    /// STEP 2, once Undo is in: `TurnUndo.secret(UndoPath(name))`, so that there is one list.
-    static func secret(_ name: String) -> Bool {
-        let name = name.lowercased()
-        if name == ".env" || name.hasPrefix(".env.") && name != ".env.example" { return true }
-        return name.hasSuffix(".pem") || name.hasSuffix(".key") || name.hasSuffix(".p12") || name.hasPrefix("id_")
-            || name == ".npmrc" || name == ".netrc" || name.contains("credentials")
-    }
+    /// Whether a file's path in the project says that it holds a secret: the one list is Undo's.
+    static func secret(_ path: String) -> Bool { TurnUndo.secret(UndoPath(path)) }
 
     // MARK: Copies
 

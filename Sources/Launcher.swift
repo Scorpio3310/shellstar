@@ -294,6 +294,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private let awake = KeepAwake()
     /// The app's item in the menu bar, once there is a window to bring back with it.
     private(set) var menuBar: MenuBarItem?
+    /// The small window for a new chat that the shortcut opens over any app.
+    private(set) lazy var quick: QuickChatWindow = {
+        let quick = QuickChatWindow(state: state)
+        quick.chat.summon = { [weak self] in self?.summon(nil) }
+        return quick
+    }()
     /// Where that item gets its place from. The checks hand in none.
     var menuBarPlace: @MainActor () -> NSStatusItem? = { MenuBarItem.system() }
     /// How long quitting waits for a change that is still being saved. One save gives up on a held lock after two seconds.
@@ -402,6 +408,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // Each chat started from now on gets its own proxy while Watch Network Traffic is on.
         networkWatch = NetworkWatch.start(hub: state.network)
         networkHistory = HubNetworkHistory(hub: state.network)
+        // The copies kept for Undo: at the start and once a day, what is too old or too much goes.
+        state.undoKeeper = .shared
+        Task(priority: .background) {
+            while !Task.isCancelled {
+                await UndoKeeper.shared.tidy()
+                try? await Task.sleep(for: .seconds(24 * 60 * 60))
+            }
+        }
         #endif
         if !opened { present() }
         #if !TESTING
@@ -426,6 +440,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func applicationDidResignActive(_ notification: Notification) { state.terminals.away() }
     func applicationDidBecomeActive(_ notification: Notification) {
         renew()
+        // A program that had the shortcut may have quit meanwhile.
+        state.shortcut.retry()
         // Leave to notify may have been given or taken in System Settings meanwhile: the welcome screen says it as it is.
         if let notifier { Task { [state] in state.notificationLeave = await notifier.leave() } }
         // Coming forward for the click on the update notification, the app leaves that window in front.
@@ -520,6 +536,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let menuBar = MenuBarItem(state: state, place: menuBarPlace)
         menuBar.actions = MenuBarItem.Actions(
             show: { [weak self] in self?.summon($0) },
+            newChat: { [weak self] in self?.summon(nil); self?.state.chatWithoutProject() },
             openFolder: { [weak self] in self?.summon(nil); self?.state.perform(.openFolder) },
             settings: { [weak self] in NSApp.activate(ignoringOtherApps: true); self?.showSettings() },
             // The question about running chats is an alert, and an alert of an app that is behind is not seen.
@@ -531,6 +548,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         #if !TESTING
         // Only the copy with the window looks for updates. The checks ask nothing of GitHub by themselves.
         state.updates.begin()
+        // And only that one has the shortcut. The checks take none on the Mac they run on.
+        HotKey.shared.pressed = { [weak self] in self?.quick.toggle() }
+        state.shortcut.begin()
         #endif
     }
     private func noteOcclusion() {
@@ -659,7 +679,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let coordinator = BenchCoordinator(runner: BenchRunner(engine: BenchEngine.make(state.engine)), archive: BenchArchive(state.store))
         coordinator.chatsBusy = { [weak state] in state?.terminals.chats.contains { $0.activity == .working } ?? false }
         coordinator.versions = { [weak state] id in await state?.benchmarkVersion(of: id) }
-        let model = BenchWindowModel(coordinator: coordinator, archive: coordinator.archive, suites: BenchSuite.available(), state: state)
+        // Their own tasks stay out of every run's reach, wherever they are: the project, the app's copies and results, and
+        // what the harnesses wrote down of the chats.
+        let own = BenchOwn()
+        coordinator.places = { [weak state] tasks in
+            guard let state else { return nil }
+            let app = [homeURL.appendingPathComponent("Library/Application Support/Shellstar"), UndoKeeper.standard, state.store.dir.appendingPathComponent("benchmark")]
+            return await OwnPlaces.find(tasks, store: own.root, projects: state.projects.map(\.path), app: app)
+        }
+        let model = BenchWindowModel(coordinator: coordinator, archive: coordinator.archive, suites: BenchSuite.available(), state: state, own: own)
         var line = state.engine.line
         // The engine is read again at each start: the project shown, its port or its tool may have changed since.
         model.refresh = { [weak state, weak coordinator] in
@@ -770,6 +798,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         settings?.orderOut(nil)
         updateWindow?.orderOut(nil)
         benchmarkWindow?.orderOut(nil)
+        quick.close()
         leaving = true
         // What is open now is what the next start offers. It is noted before the chats end.
         state.freeze()

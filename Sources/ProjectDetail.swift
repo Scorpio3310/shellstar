@@ -219,14 +219,14 @@ struct ProjectDetail: View {
                     ContextShortNote(state: state)
                     ModelNeed(state: state)
                 } header: {
-                    projectIdentity(project)
+                    if LooseChats.is(project.path) { LooseChatsIdentity { state.revealLoose() } } else { projectIdentity(project) }
                 }
-                // The second card: what each chat is given and how it is kept. Each row stands alone, so feature 9 can
-                // leave one out for a chat without a project.
+                // The second card: what each chat is given and how it is kept. The chats without a project have no
+                // instructions and no check: there is no project for them to be about.
                 Section {
-                    InstructionsRow(state: state)
+                    if !LooseChats.is(state.path) { InstructionsRow(state: state) }
                     FenceRow(state: state)
-                    // Check After Each Turn — feature f-check adds its row here. Keep this seam for it.
+                    // Check After Each Turn: feature f-check adds its row here, not for the chats without a project.
                     launchOptions
                 }
                 recentChats
@@ -534,7 +534,7 @@ struct ProjectDetail: View {
             }
             Spacer()
             // Only a project in a repository can have a worktree.
-            if state.repository != nil {
+            if state.repository != nil, !LooseChats.is(state.path) {
                 Button("Worktree…", systemImage: "arrow.triangle.branch") { state.perform(.worktreeChat) }
                     .help("Start a new chat on a new branch, in a worktree of its own (⌥⌘N)")
             }

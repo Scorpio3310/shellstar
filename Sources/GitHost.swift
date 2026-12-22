@@ -9,6 +9,7 @@ extension PickerState {
     /// chat had changed at that moment.
     func gitChat(_ chat: OpenChat) -> GitChat {
         var git = GitChat(folder: chat.folder)
+        git.loose = LooseChats.is(chat.folder)
         let conversation = chat.conversation
         git.changes = { [weak conversation] in conversation?.standing }
         git.fence = { [weak self, weak chat] in chat.flatMap { self?.gitFence($0) } }
@@ -20,6 +21,11 @@ extension PickerState {
         git.reveal = { NSWorkspace.shared.activateFileViewerSelecting($0) }
         if let conversation {
             git.note = { [weak conversation] in conversation?.note($0) }
+            // What was never copied, and a chat whose turns were not, nobody can tell of: then nothing is said.
+            git.changedSince = { [weak conversation] paths in
+                guard !paths.isEmpty, case .success(let still)? = await conversation?.undo.compare(paths) else { return [] }
+                return Set(paths.filter { still[$0] == .changed })
+            }
             git.send = { [weak self] text in
                 Task {
                     do { try await conversation.send(text) } catch { self?.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription }
@@ -69,7 +75,7 @@ extension PickerState {
     }
     /// Takes back what is left of merges that the app was stopped in, at its start.
     func takeBackMerges() {
-        let folders = projects.map { project in
+        let folders = projects.filter { !LooseChats.is($0.path) }.map { project in
             let setting = store.fence(for: project.path)
             return (folder: project.path, fence: setting.on ? Self.gitFence(project.path, also: setting.also, offline: false) : nil)
         }

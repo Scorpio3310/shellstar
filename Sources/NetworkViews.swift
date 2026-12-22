@@ -257,14 +257,23 @@ struct NetworkHeader: View {
         return words.isEmpty ? nil : words.joined(separator: " ")
     }
 
+    /// What waits for the end of the chat's reply, in a sentence.
+    static func waits(_ wait: NetworkWait, now: NetSwitches) -> String {
+        let when = wait.ends ? "From the next message on" : "Once the chat starts again"
+        var parts: [String] = []
+        if wait.switches.blocked != now.blocked { parts.append(wait.switches.blocked ? "the internet is blocked" : "the internet is open") }
+        if wait.switches.quiet != now.quiet { parts.append(wait.switches.quiet ? "Quiet is on" : "Quiet is off") }
+        return when + " " + parts.joined(separator: " and ") + "."
+    }
+
     var body: some View {
         let hub = standIn ?? state.network
         let status = NetworkStatus(hub, chat: chat.id)
-        let blocked = hub.blocked.contains(chat.id), quiet = hub.quiet.contains(chat.id)
+        let blocked = hub.blocked.contains(chat.id), quiet = hub.quiet.contains(chat.id), wanted = hub.wanted(chat.id)
         let block = NetworkSwitchButton(title: "Block Internet", onTitle: "Internet Blocked", symbol: "shield", tint: NetworkSwitchButton.orange,
-                                        help: Self.blockWords(chat.tool), on: blocked) { hub.change(chat.id, blocked: $0, quiet: quiet) }
+                                        help: Self.blockWords(chat.tool), on: blocked) { _ in hub.change(chat.id, blocked: !wanted.blocked, quiet: wanted.quiet) }
         let calm = NetworkSwitchButton(title: "Quiet", symbol: "moon", tint: NetworkSwitchButton.indigo,
-                                       help: Self.quietWords(chat.tool), on: quiet) { hub.change(chat.id, blocked: blocked, quiet: $0) }
+                                       help: Self.quietWords(chat.tool), on: quiet) { _ in hub.change(chat.id, blocked: wanted.blocked, quiet: !wanted.quiet) }
         VStack(alignment: .leading, spacing: 8) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
@@ -288,6 +297,13 @@ struct NetworkHeader: View {
             if let line = Self.line(blocked: blocked, quiet: quiet, harness: chat.tool, name: chat.harness.name, model: hub.summary(chat.id).modelHost) {
                 Text(line).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if let wait = hub.waiting[chat.id] {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(Self.waits(wait, now: hub.switches(of: chat.id))).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    Button("Restart Now") { state.switchNow(chat.id) }.controlSize(.small)
+                        .help("Ends the reply that is being written and starts \(chat.harness.name) again")
+                }
             }
             NetFilterPicker(filter: $filter)
                 .padding(.leading, -2)

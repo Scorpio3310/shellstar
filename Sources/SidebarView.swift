@@ -141,7 +141,11 @@ struct SidebarList: View {
         } else if let row = rows.first(where: { ids.contains($0.id) }) {
             if let chat = row.chat {
                 GitMenuItems(desk: state.git, chat: state.gitChat(chat))
-                Button("Show in Finder", systemImage: "folder") { state.reveal(Project(path: chat.folder)) }
+                if LooseChats.is(chat.folder) {
+                    Button(GoOnButton.title, systemImage: "arrow.right.circle") { state.askGoOn(chat) }.disabled(state.goOnRefusal(chat) != nil)
+                    Divider()
+                }
+                Button("Show in Finder", systemImage: "folder") { if LooseChats.is(chat.folder) { state.revealLoose() } else { state.reveal(Project(path: chat.folder)) } }
                 KeepAwakeToggle(state: state, chat: chat)
                 // The Chat view has it in the composer's mode menu.
                 if chat.conversation == nil, chat.mode != .update, !chat.over { FenceToggle(state: state, chat: chat, on: chat.fence?.on == true) }
@@ -169,12 +173,14 @@ struct SidebarList: View {
             }
             Divider()
         }
-        Button("Show in Finder", systemImage: "folder") { state.reveal(item ?? group.project) }
+        Button("Show in Finder", systemImage: "folder") { if LooseChats.is(path) { state.revealLoose() } else { state.reveal(item ?? group.project) } }
             .disabled(!state.available(path))
         if let item {
             Button(state.title(.editor), systemImage: "chevron.left.forwardslash.chevron.right") { state.openInEditor(item) }
                 .disabled(state.editor == nil || !state.available(path))
-            Button(item.pinned ? "Unpin" : "Pin", systemImage: item.pinned ? "pin.slash" : "pin") { state.edit(item, remove: false) }
+            if !LooseChats.is(path) {
+                Button(item.pinned ? "Unpin" : "Pin", systemImage: item.pinned ? "pin.slash" : "pin") { state.edit(item, remove: false) }
+            }
         }
         if !group.chats.isEmpty {
             Divider()
@@ -208,7 +214,7 @@ struct SidebarProjectRow: View {
     var body: some View {
         let project = group.project, over = hovering || pointer == project.path
         HStack(spacing: 4) {
-            Label(project.name, systemImage: available ? "folder" : "externaldrive.badge.exclamationmark")
+            Label(project.name, systemImage: group.loose ? LooseChats.symbol : available ? "folder" : "externaldrive.badge.exclamationmark")
                 .lineLimit(1).truncationMode(.middle)
                 // On the folder and its name alone. Over the whole row it was the only tooltip, also over the buttons
                 // that come under the pointer, which have their own.
@@ -234,7 +240,7 @@ struct SidebarProjectRow: View {
                     Text("\(group.hidden)").font(SidebarText.small(size)).monospacedDigit().foregroundStyle(.secondary)
                         .accessibilityHidden(true)
                 }
-                if project.pinned {
+                if project.pinned, !group.loose {
                     Image(systemName: "pin").font(SidebarText.small(size)).foregroundStyle(.secondary).accessibilityHidden(true)
                 }
             }

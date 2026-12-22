@@ -1032,7 +1032,9 @@ enum BenchExport {
     /// `installed` as the window has it, so that a result that did not record whether its suite was a preview is
     /// marked as the window marks it. Harbor's job folder gives its job's `result.json`.
     static func text(_ result: BenchResult, as kind: Kind, installed: [String: String] = [:]) -> String {
-        switch kind {
+        // Of the person's own tasks: figures alone, and nothing of the kinds that would hold their code.
+        if result.suite.own { return OwnExport.text(result, as: kind) ?? "" }
+        return switch kind {
         case .csv: csv(result)
         case .json: String(decoding: (try? BenchArchive.encoder.encode(result)) ?? Data(), as: UTF8.self)
         case .markdown: markdown(result, installed: installed)
@@ -1307,7 +1309,7 @@ enum BenchAdvisor {
         advice += limits(result, pooled)
         advice += stale(result, installed: installed)
         advice += comparability(result, installed: installed)
-        return advice
+        return result.suite.own ? OwnNote.advice(advice, for: result) : advice
     }
 
     /// The winner on a model: by the rate over the tasks every harness ran there, then by time. Each gap behind it is

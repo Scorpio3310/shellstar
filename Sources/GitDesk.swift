@@ -14,6 +14,8 @@ import AppKit
     }
     /// The chat's folder.
     var folder: String
+    /// A chat without a project: its folder is the app's, also where that lies in a repository, so none of the three is for it.
+    var loose = false
     /// What the chat changed and the person has not taken back (`ChatSessionController.standing`). Nil in the terminal,
     /// where the app does not know: then every file is listed and none is ticked.
     var changed: [DiffModel]? {
@@ -228,6 +230,7 @@ struct GitOffer: Equatable, Sendable {
     /// about to open, and after each of the three steps. It asks git nothing that could start a program of the repository's.
     func look(_ chat: GitChat) async {
         let folder = chat.folder
+        guard !chat.loose else { return }
         // One look at a time for a folder: a big repository may take a second.
         guard looking.insert(folder).inserted else { return }
         defer { looking.remove(folder) }
@@ -240,6 +243,7 @@ struct GitOffer: Equatable, Sendable {
     }
     /// What can be done in a chat's folder. Nil outside a git repository, where none of the three is shown.
     func offer(_ chat: GitChat) -> GitOffer? {
+        guard !chat.loose else { return nil }
         let known = repositories[chat.folder] ?? (Git.repository(chat.folder) != nil)
         repositories[chat.folder] = known
         guard known else { return nil }

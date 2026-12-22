@@ -15,6 +15,7 @@ extension Tests {
         try await gitRemoveQuestion(temp)
         try await gitOffers(temp)
         try await gitWindow(temp)
+        try await gitAfterUndo(temp)
     }
 
     // MARK: The model's draft
@@ -402,6 +403,10 @@ extension Tests {
         let own = talk.chat(shop), linked = talk.chat(tree)
         check(desk.offer(talk.chat(lab.root.path)) == nil, "Outside a repository none of the three is there")
         check(desk.offer(own) == GitOffer() && desk.offer(linked) == GitOffer(linked: true), "Before it was looked at, all can be clicked")
+        var loose = own
+        loose.loose = true
+        await desk.look(loose)
+        check(desk.offer(loose) == nil && desk.glances.isEmpty, "Nor for a chat without a project, also when its folder lies in a repository")
         await desk.look(own); await desk.look(linked)
         check(desk.offer(own)?.commit == "Everything the chat changed is committed." && desk.offer(own)?.linked == false, "Nothing to commit")
         check(desk.offer(linked)?.remove == nil && desk.offer(linked)?.merge == nil, "A worktree with nothing new can go")
@@ -497,6 +502,12 @@ extension Tests {
         check(!three.contains(where: state.enabled) && state.reason(.commit) == GitOffer.under(GitDesk.wait) && state.reason(.mergeBack) == nil, "While a chat works there, Commit… waits, and the other two are not for it")
         check(state.gitChat(chat).working(shop) && !state.gitChat(chat).working(tree) && state.gitChat(chat).listed(tree) && !state.gitChat(chat).listed(lab.root.path), "The window knows who works where, and which folders are its own")
 
+        // A chat without a project has no changes to bring home. It goes on in one.
+        let loose = OpenChat.still(folder: LooseChats.folder, model: large, tool: "claude", phase: .running, activity: .idle)
+        state.terminals.add(loose); state.show(loose)
+        check(state.gitChat(loose).loose && !state.gitChat(chat).loose && !three.contains(where: state.enabled) && three.allSatisfy { state.reason($0) == nil }, "A chat without a project has none of the three")
+        state.show(own)
+
         // What was taken back at the start is said, one after another.
         let one = GitRecovery(shop: "shop", branch: "fix", target: "main"), two = GitRecovery(shop: "shop", branch: "fix", target: "main", back: [GitPath("c.txt")])
         state.git.tell(one); state.git.tell(two)
@@ -521,6 +532,39 @@ extension Tests {
             ChatBlock.placed(turn.turns, folder: tree) { _ in shown }.map(\.block).compactMap { block in switch block { case .changes: "card"; case .notice: "line"; case .tools: "steps"; default: nil } }
         }
         check(kinds(.whole).suffix(2) == ["card", "line"] && kinds(.folded).suffix(2) == ["card", "line"], "It stands under the turn's card, also when the turn's work is folded: \(kinds(.whole)), \(kinds(.folded))")
+        state.terminals.endAll()
+    }
+
+    /// "You changed this after the chat": the copies that Undo keeps of a turn say it.
+    @MainActor private static func gitAfterUndo(_ temp: URL) async throws {
+        let lab = try GitLab(temp, "after undo"), shop = lab.repository("shop"), keeper = UndoKeeper(lab.root.appendingPathComponent("Undo"), limits: UndoLimits(), tools: UndoFuzz.tools(lab.root))
+        let state = PickerState(store: Store(lab.root.appendingPathComponent("settings")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert,
+                                engines: { _, _ in FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .offline) }) })
+        state.git = GitDesk(work: lab.work)
+        let fake = FakeChatEngine(), conversation = ChatSessionController(harness: "claude", folder: shop, model: large, session: nil, copies: keeper) { _ in fake }
+        let chat = OpenChat.still(folder: shop, model: large, tool: "claude", phase: .running, activity: .idle)
+        chat.enterChat(conversation, resting: false)
+        state.terminals.add(chat); state.show(chat)
+        let a = shop + "/a.txt", b = shop + "/b.txt"
+        let early = await state.gitChat(chat).changedSince([a])
+        check(early.isEmpty, "Before a turn was copied nobody can tell, and nothing is said")
+        try await conversation.send("Change both")
+        await lab.until { conversation.busy && conversation.turns.count == 1 }
+        for (id, path, text) in [("1", a, "a2\n"), ("2", b, "b2\n")] {
+            await fake.say(.toolStarted(id: id, name: "Edit", kind: .edit, title: "Edit"))
+            await fake.say(.toolUpdated(id: id, ChatToolUpdate(status: .done, diffs: [.replacing(lab.read(path), with: text, path: path)])))
+            lab.write(text, path)
+        }
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        await lab.until { !conversation.busy }
+        _ = await conversation.undo.result(of: conversation.turns[0].id)
+        lab.write("a3\n", a)
+        let since = await state.gitChat(chat).changedSince([a, b])
+        check(since == [a], "Only the file that was changed after the turn: \(since)")
+        let model = CommitModel(state.gitChat(chat), work: lab.work)
+        await model.load()
+        check(model.own.map(\.shown) == ["a.txt", "b.txt"] && model.own.map(\.note) == ["You changed this after the chat", nil], "The sheet says it of that one: \(model.own.map { ($0.shown, $0.note ?? "") })")
+        await conversation.end()
         state.terminals.endAll()
     }
 
@@ -673,7 +717,7 @@ extension Tests {
         for (name, changes) in [("Card", 3), ("CardOff", 0)] {
             window.git.show(GitGlance(linked: true, branch: "fix-login", changes: changes), for: folder.path)
             try draw(name, column(VStack(alignment: .leading, spacing: 10) {
-                ChatChangesCard(state: window, conversation: conversation, id: "changes:1", files: files)
+                ChatChangesCard(state: window, conversation: conversation, turn: "1", files: files, busy: false)
                 if changes == 0 { GitLineView(line: .committed("3f2a91c", subject: "Refuse codes that have ended", linked: true)) {} }
             }))
         }

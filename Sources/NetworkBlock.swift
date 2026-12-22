@@ -170,11 +170,7 @@ enum NetworkBlock {
             return BenchSandbox.SelfTest(error: "Can't start sandbox-exec, which Block Internet needs.")
         }
         if result.output.isEmpty, !result.ending.timedOut { return BenchSandbox.SelfTest(error: "sandbox-exec refused the profile: " + BenchParser.line(result.errors, 160)) }
-        var found: [String: Bool] = [:]
-        for line in result.output.split(whereSeparator: \.isNewline) {
-            let parts = line.split(separator: "=")
-            if parts.count == 2 { found[String(parts[0])] = parts[1] == "1" }
-        }
+        let found = BenchSandbox.SelfTest.seen(result.output, timedOut: result.ending.timedOut)
         return BenchSandbox.SelfTest(checks: [
             BenchSandbox.Check(name: "write a file", expected: true, actual: found["write"]),
             BenchSandbox.Check(name: "reach a port on this Mac", expected: true, actual: found["loopback"]),

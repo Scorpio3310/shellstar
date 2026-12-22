@@ -146,10 +146,21 @@ extension Tests {
               "Its row and its conversation both keep that")
 
         state = await window()
-        guard let row = state.terminals.chats.first else { return check(false, "The chat is listed again") }
+        guard var row = state.terminals.chats.first else { return check(false, "The chat is listed again") }
         check(row.dormant && state.network.blocked.contains(row.id), "After a crash its row shows Block Internet again")
         let resumed = await start { state.resume(in: row); await state.settled() }
         check(resumed == "resume:terminal:blocked", "and goes on in the sandbox: \(resumed)")
+        // A quit that is called off lists the chats it ended again.
+        row.note(session: session)
+        state.freeze()
+        state.terminals.endAll()
+        _ = await until { !state.terminals.busy }
+        await state.settled()
+        state.thaw()
+        guard let again = state.terminals.chats.first else { return check(false, "The chat is listed after a quit that was called off") }
+        row = again
+        let stayed = await start { state.resume(in: row); await state.settled() }
+        check(stayed == "resume:terminal:blocked", "So it does after a quit that was called off: \(stayed)")
         // Into the Chat view, and back.
         let moved = await start { await state.move(row, to: .chat) }
         check(moved == "resume:chat:blocked" || moved == "new:chat:blocked", "Moved to the Chat view it is in the sandbox there: \(moved)")
@@ -165,8 +176,8 @@ extension Tests {
         check(sent.hasSuffix(":chat:blocked"), "A chat of the Chat view that the app was quit with starts in the sandbox with its next message: \(sent)")
         // Its program has gone: the next message starts it again.
         await over(kept)
-        let again = await start { send(kept) }
-        check(again.hasSuffix(":chat:blocked"), "and again after its program has ended: \(again), \(how(kept))")
+        let next = await start { send(kept) }
+        check(next.hasSuffix(":chat:blocked"), "and again after its program has ended: \(next), \(how(kept))")
         await over(kept)
         let summary = await start { state.newChatFromSummary(kept); await state.settled() }
         check(summary.hasSuffix(":chat:blocked"), "So does a new chat from its summary: \(summary), \(how(state.terminals.chats.last ?? kept))")

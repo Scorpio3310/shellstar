@@ -2105,7 +2105,7 @@ final class PickerState {
         frozen = false
         terminals.leaving = false
         guard restoresChats, let kept = keptChats, terminals.chats.isEmpty else { return }
-        terminals.restore(kept)
+        revive(kept)
     }
     func setRestoresChats(_ on: Bool) {
         let previous = restoresChats

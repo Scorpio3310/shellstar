@@ -28,13 +28,13 @@ enum NetworkWiring {
 
     /// A chat's proxy and the variables that send the chat's programs to it. Nil without a setup, or when no
     /// proxy could be started.
-    static func make(_ setup: Setup?, tool: String, folder: String, model: String, engine: (any Engine)?, sealed: Bool = false) -> ChatNetwork? {
+    static func make(_ setup: Setup?, tool: String, folder: String, model: String, engine: (any Engine)?, sealed: Bool = false, run: UUID = UUID()) -> ChatNetwork? {
         guard let setup else { return nil }
         let place = engine.flatMap(NetEngine.of)
         do {
             return try ChatNetwork(ChatNetwork.Setup(tool: tool, folder: folder, model: model, engine: place, upstream: setup.upstream(),
                                                      report: setup.report, blocked: setup.blocked, sealed: sealed, allowed: setup.allowed,
-                                                     began: setup.began, ended: setup.ended, apart: setup.apart))
+                                                     began: setup.began, ended: setup.ended, apart: setup.apart), run: run)
         } catch {
             setup.trouble("\(appName) could not start a chat's proxy, so that chat's connections are not watched.")
             return nil
@@ -152,6 +152,8 @@ enum NetworkWiring {
                 }
                 history?.began(NetworkWatch.record(network, chat: chat, blocked: shared.state.withLock { $0.blocked.contains(chat) }))
                 sockets.watch(network)
+                let run = network.run
+                Task { @MainActor [weak hub] in hub?.serves?(chat, run, true) }
             },
             ended: { network in
                 sockets.forget(network)
@@ -159,7 +161,9 @@ enum NetworkWiring {
                     state.live[ObjectIdentifier(network)] = nil
                     return state.history
                 }
-                guard network.chat != nil else { return }
+                guard let chat = network.chat else { return }
+                let run = network.run
+                Task { @MainActor [weak hub] in hub?.serves?(chat, run, false) }
                 // The connections' last news goes first, so that the history's last word on the chat is its end.
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(600))

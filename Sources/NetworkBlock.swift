@@ -44,9 +44,9 @@ enum NetworkBlock {
     /// The profile a chat with Block Internet runs under. `sockets` are the app's own sockets that the chat's programs
     /// talk to: the hooks' and the browser's. `gateway` are the sockets of a gateway that the chat's harness runs its tools
     /// in, which is made in the sandbox too (see `NetworkGateway`): the chat may listen there as well. So it may at any
-    /// socket in `realms`: the folders that only chats with Block Internet use, and its project. `services`: what is shut of the
+    /// socket in `realms`: the folders that only chats with Block Internet use, and its project. `shut`: what is shut of the
     /// person's own on this Mac (`LocalServices`).
-    static func profile(sockets: [String], gateway: [String] = [], realms: [String] = [], services: [String] = [],
+    static func profile(sockets: [String], gateway: [String] = [], realms: [String] = [], shut: [String] = [],
                         with helpers: [String] = BenchSandbox.helpers) throws -> String {
         // The sandbox compares the path as the disk resolves it: /tmp is /private/tmp. Both spellings are allowed.
         func named(_ sockets: [String]) throws -> [String] {
@@ -78,7 +78,9 @@ enum NetworkBlock {
             "(allow network-outbound (remote ip \"localhost:*\"))",
             "(allow network-bind (local ip \"localhost:*\"))",
             "(allow network-inbound (local ip \"localhost:*\"))",
-        ] + databases + allowed + helpers + services).joined(separator: "\n") + "\n"
+        ] + databases + services + allowed + helpers + shut).joined(separator: "
+") + "
+"
     }
     /// The sockets of a database on this Mac, where `psql` and `mysql` look first. Their ports are open to the chat anyway.
     /// No others in the shared folders: Docker's starts containers that have the internet, tmux's and an editor's run
@@ -86,6 +88,12 @@ enum NetworkBlock {
     private static let databases = [
         "(allow network-outbound (remote unix-socket (path-regex #\"^/private/tmp/\\.s\\.PGSQL\\.[0-9]+$\")))",
         "(allow network-outbound (remote unix-socket (path-literal \"/private/tmp/mysql.sock\")))",
+    ]
+    /// What another program's service on this Mac is asked with, where it runs commands for who asks: OpenCode 2 writes the
+    /// password of the one its terminals share into its state folder, wherever that is. With it a plain `opencode run` in the
+    /// chat had its command run by that service, outside. Without it OpenCode starts a server of its own, in here.
+    private static let services = [
+        "(deny file-read* file-write* (regex #\"/\\.?state/opencode/service[^/]*\\.json$\"))",
     ]
     /// The temporary folder of the chats with Block Internet, in the account's own, which macOS clears up: tools such as tsx
     /// and Turborepo listen at sockets there, and in the account's own any program's would be within reach. Short, as a
@@ -102,9 +110,10 @@ enum NetworkBlock {
 
     /// What a chat's environment gets for Block Internet and Quiet: the profile for the launcher script, and the
     /// harness's own switches. `sockets` are the app's sockets the chat may talk to, `folder` its project, `temporary` the
-    /// account's temporary folder, and `port` the one its harness's own server gets (`HarnessPort`).
+    /// account's temporary folder, `port` the one its harness's own server gets (`HarnessPort`),
+    /// and `tag` the word by which macOS's log tells its refusals from another chat's.
     static func environment(tool: String, switches: NetSwitches, sockets: [String], folder: String? = nil, home: String = homeURL.path,
-                            temporary: String? = nil, port: Int? = nil) throws -> [String: String] {
+                            temporary: String? = nil, port: Int? = nil, tag: String? = nil) throws -> [String: String] {
         var result: [String: String] = [:]
         if switches.quiet {
             result.merge(NetworkQuiet.values[tool] ?? [:]) { $1 }
@@ -116,8 +125,8 @@ enum NetworkBlock {
             let project = folder.flatMap { Fence.holdsHome($0, home: home) || Fence.holdsKeys($0, home: home) ? nil : $0 }
             let gateway = tool == HermesBrowser.tool ? NetworkGateway.sockets(hermes: HermesBrowser.current, environment: env.merging(["TMPDIR": temporary]) { $1 }) : []
             result[profileVariable] = try profile(sockets: sockets, gateway: gateway, realms: [realm?.folder, temporary, project].compactMap { $0 },
-                                                  services: LocalServices.lines(tool: tool, home: home)
-                                                      + LocalServices.rules(LocalServices.shut(tool: tool, home: home, own: port)))
+                                                  shut: LocalServices.lines(tool: tool, home: home, tag: tag)
+                                                      + LocalServices.rules(LocalServices.shut(tool: tool, home: home, own: port), tag: tag))
             result[setsVariable] = (["TMPDIR=" + temporary + "/", LocalServices.runtime(in: temporary)] + (realm.map { [$0.variable + "=" + $0.folder] } ?? [])).joined(separator: "\n")
         }
         return result

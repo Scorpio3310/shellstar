@@ -48,6 +48,18 @@ extension Tests {
         let outside = await curl("https://\(NetworkBlock.nowhere.host)/")
         check(outside.status == 7 && outside.seconds < 5,
               "An address off this Mac is refused at once, by the sandbox, rather than left to time out")
+        // The password of a service that would run its commands outside is closed, and what lies beside it is not.
+        let state = root.appendingPathComponent(".local/state/opencode")
+        try fm.createDirectory(at: state, withIntermediateDirectories: true)
+        for name in ["service.json", "service-next.json", "model.json"] { try Data("words".utf8).write(to: state.appendingPathComponent(name)) }
+        func inside(_ words: String...) async -> Int32 {
+            await BenchProcess.run([NetworkBlock.sandbox, "-p", fenced] + words, environment: ["PATH": "/usr/bin:/bin"], directory: root.path,
+                                   patience: .seconds(30))?.ending.status ?? -1
+        }
+        let first = await inside("/bin/cat", state.appendingPathComponent("service.json").path), next = await inside("/bin/cat", state.appendingPathComponent("service-next.json").path)
+        let put = await inside("/bin/cp", "/etc/shells", state.appendingPathComponent("service.json").path), beside = await inside("/bin/cat", state.appendingPathComponent("model.json").path)
+        check(first == 1 && next == 1 && put == 1 && beside == 0,
+              "The file with the password of OpenCode's shared service can be neither read nor written there, and the others can: \(first) \(next) \(put) \(beside)")
         let lookup = await curl("https://example.invalid/")
         check(lookup.status == 6 && lookup.seconds < 5, "No name is looked up: DNS is outside too")
     }
@@ -119,13 +131,29 @@ extension Tests {
         HarnessPort.others.withLock { $0 = [other.port] }
         defer { HarnessPort.others.withLock { $0 = [] } }
         let shut = LocalServices.shut(tool: "opencode", home: home.path, own: mine), beside = LocalServices.shut(tool: "claude", home: home.path)
-        check(mine != theirs && HarnessPort.pool.contains(mine) && !shut.contains(mine) && shut.contains(theirs) && shut.contains(other.port) && !shut.contains(4096) && beside.contains(mine) && beside.contains(4096),
+        check(mine != theirs && HarnessPort.pool.contains(mine) && shut[mine] == nil && shut[theirs] == .harness && shut[other.port] == .harness && shut[4096] == nil && beside[mine] == .harness && beside[4096] == .harness && shut[22] == .ssh,
               "Every held chat has the ports of the app's harnesses shut, but for its own")
         let now = try await seen("claude")
         check(now.ports.isEmpty, "The server of another chat's harness is not reached: \(now.ports)")
         let made = try ChatLaunchPorts.launch(root, tool: "opencode"), given = Int(made.values[HarnessPort.variable] ?? "") ?? 0
-        check(HarnessPort.pool.contains(given) && made.profile.contains("(remote tcp \"*:\(theirs)\")") && !made.profile.contains("(remote tcp \"*:\(given)\")"),
+        check(HarnessPort.pool.contains(given) && made.profile.contains("(remote tcp \"*:\(theirs)\")") && made.profile.contains(".harness\") (remote tcp") && !made.profile.contains("(remote tcp \"*:\(given)\")"),
               "OpenCode is told its port, and only that one of them is open to it: \(given)")
+
+        // Who is refused learns why: the rule puts its word into macOS's log, and the page lists the service with the reason.
+        let run = UUID(), log = FenceLog(read: { _ in {} })
+        var told: [String] = []
+        log.listen(services: run.uuidString) { told.append($0.rawValue + " " + $1) }
+        func line(_ text: String) -> Data { (try? JSONSerialization.data(withJSONObject: ["eventMessage": text])) ?? Data() }
+        log.take(line("Sandbox: docker(4711) deny(1) network-outbound /private/var/run/docker.sock\nshellstar-chat-\(run.uuidString).docker"))
+        log.take(line("Sandbox: ssh(4712) deny(1) network-outbound remote:*:22\nshellstar-chat-\(run.uuidString).ssh"))
+        log.take(line("Sandbox: ssh(4713) deny(1) network-outbound remote:*:22\nshellstar-chat-\(UUID().uuidString).ssh"))
+        log.take(line("Sandbox: cat(4714) deny(1) file-read-data /x\nshellstar-chat-\(run.uuidString).unheard"))
+        log.leave(services: run.uuidString)
+        log.take(line("Sandbox: ssh(4715) deny(1) network-outbound remote:*:22\nshellstar-chat-\(run.uuidString).ssh"))
+        check(told == ["docker docker", "ssh ssh"] && LocalServices.Kind.allCases.allSatisfy { $0.words.contains("while the internet is blocked") }, "A refused service is told by the run, with the program that asked: \(told)")
+        let tagged = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(blocked: true), sockets: [], home: home.path, temporary: home.path, tag: run.uuidString)[NetworkBlock.profileVariable] ?? ""
+        let asked = await BenchProcess.run([NetworkBlock.sandbox, "-p", tagged, "/bin/cat", home.path + "/.openclaw/openclaw.json"], environment: ["PATH": "/usr/bin:/bin"], patience: .seconds(30))
+        check(["docker", "ssh", "jupyter", "editor", "openclaw", "hermes", "harness", "login"].allSatisfy { tagged.contains(run.uuidString + "." + $0 + "\")") } && asked?.ending.status == 1, "macOS takes each rule with its word, and it still holds")
 
         let held = try NetworkBlock.program(in: root.path, home: home.path, temporary: home.path)
         check(held.command.prefix(2) == [NetworkBlock.sandbox, "-p"] && held.command.last?.contains("*:22") == true && held.environment["TMPDIR"]?.hasSuffix("/shellstar-block/") == true

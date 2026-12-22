@@ -309,6 +309,12 @@ final class PickerState {
         // The browser beside a chat with Block Internet opens only this Mac, too.
         network.blocks = { [browsers] in browsers.offline = $0 }
         network.modelPlace = { [weak self] in self?.modelPlace($0) }
+        network.serves = { [weak self] chat, run, began in
+            guard let self else { return }
+            // Only for a chat with Block Internet: macOS's log is read by one program while there is one.
+            guard began, self.network.blocked.contains(chat) else { return self.fenceLog.leave(services: run.uuidString) }
+            self.fenceLog.listen(services: run.uuidString) { [weak self] in self?.refusedService(chat, run: run, $0, program: $1) }
+        }
         terminals.chatMode = countingContext(chatModeHost())
         // The chats on one engine take turns (see ChatTurns.swift): on whichever engine a chat runs, but not with a model
         // that the engine only passes on to another computer.

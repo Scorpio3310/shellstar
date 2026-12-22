@@ -521,7 +521,7 @@ enum Fence {
                 + (try [proj, cache].map { "(remote unix-socket \(try sub($0)))" }) + sockets)
         }
         // The services and the other harnesses on this Mac that would run its commands outside.
-        lines += LocalServices.rules(plan.shut)
+        lines += LocalServices.rules(plan.shut, tag: String(plan.tag.dropFirst(Fence.tag("").count)))
         lines.append("(deny mach-lookup \(no))")
         let offline = plan.offline || mine.offline
         say("allow mach-lookup", (services + (offline ? [] : [certificates]) + mine.mach).map { "(global-name \"\($0)\")" })
@@ -556,7 +556,7 @@ enum Fence {
         var sockets: [String] = []
         var offline = false
         /// The ports on this Mac it does not reach (`LocalServices.shut`).
-        var shut: [Int]? = nil
+        var shut: [Int: LocalServices.Kind]? = nil
 
         static let variable = "SHELLSTAR_FENCE"
         /// A nonce is part of a file's name.
@@ -1121,7 +1121,7 @@ struct FencePlan: Equatable, Sendable {
     /// The app's own sockets the chat may talk to: the hooks' and the browser's.
     var sockets: [String] = []
     /// The ports on this Mac it does not reach, whether the internet is open or not (`LocalServices.shut`).
-    var shut: [Int] = []
+    var shut: [Int: LocalServices.Kind] = [:]
     /// Block Internet on too: one profile holds both, as sandboxes don't nest.
     var offline = false
     var home: String = Fence.home

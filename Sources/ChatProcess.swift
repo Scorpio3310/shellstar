@@ -191,6 +191,7 @@ struct ChatLaunch: Equatable, Sendable {
         // The fence's words, and those of the person's trust in the folder, are of this start alone: `moveWords`, which the
         // chat's next start has again, stay as they were given. Codex's sandbox must never be off in a chat that is not kept.
         // The port of the harness's own server, which the chats that are held have shut.
+        let run = UUID()
         let port = HarnessPort.harnesses.contains(tool) ? HarnessPort.take() : nil
         if let port { values[HarnessPort.variable] = String(port) }
         let home = values["HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? homeURL.path
@@ -214,7 +215,7 @@ struct ChatLaunch: Equatable, Sendable {
         }
         // The app's sockets stay within reach of a chat with Block Internet.
         let fenced = try NetworkBlock.environment(tool: tool, switches: switches, sockets: [hooking?.socket, browsing?.socket].compactMap { $0 },
-                                                  folder: path, home: home, temporary: values["TMPDIR"], port: port)
+                                                  folder: path, home: home, temporary: values["TMPDIR"], port: port, tag: run.uuidString)
         var pass: HermesBrowser.Pass?
         if let browser = browsing {
             // A Hermes chat's own pass, new for each run of a chat.
@@ -244,7 +245,7 @@ struct ChatLaunch: Equatable, Sendable {
         values.merge(fenced) { $1 }
         // Last: the chat's proxy. The launcher script puts its variables back just before the harness starts.
         let network = NetworkWiring.make(setup.network(), tool: tool, folder: path, model: model, engine: engine,
-                                         sealed: kept && Fence.harnesses[tool]?.offline == true)
+                                         sealed: kept && Fence.harnesses[tool]?.offline == true, run: run)
         if let network { values.merge(network.environment()) { $1 } }
         let begins = values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/"
         return ChatLaunch(executable: setup.shell.path, arguments: setup.shell.arguments(command),

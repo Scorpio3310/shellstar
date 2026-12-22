@@ -9,7 +9,7 @@ enum EndedServers {
     @MainActor static func ports(of chat: OpenChat) -> [Int] {
         guard let leader = chat.process else { return [] }
         let table = ProcessTree.table(), members = ProcessTree.members(of: leader.pid, in: table), below = Set(members.map(\.pid))
-        let strays = chat.network.map { ProcessTree.strays($0.mark) } ?? []
+        let strays = ProcessKin.shared.strays(of: chat.id, in: table).filter { $0.kind == .own }.map(\.entry)
         var ports: Set<Int> = []
         for entry in members + strays {
             let open = NetSockets.tcp(of: entry.pid).filter { $0.tcp && $0.remotePort == 0 && $0.localPort > 0 }.map(\.localPort)

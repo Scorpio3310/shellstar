@@ -408,6 +408,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if !TESTING
+        // Before any chat starts, so that none of its programs starts unseen.
+        ProcessKin.shared.start(before: state.store.leftRunning(), tell: { [store = state.store] left in try? store.record(leftRunning: left) })
         // The checks start the browser themselves, in folders of their own.
         let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/shellstar-browser").path
         state.browsers.start(store: state.store, helper: fm.isExecutableFile(atPath: helper) ? helper : nil,
@@ -853,13 +855,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             NSApp.terminate(nil)
         }
     }
-    /// What has to be over before the app may go. No process that a chat started outlives the app:
+    /// What has to be over before the app may go. No process that is still below a chat outlives the app:
     /// ending them takes two seconds at most. Then a change that is still being saved lands.
     private func settle() async {
         await state.terminals.closeAll()
         _ = await state.finished(within: grace)
         // A launch that was on its way when the app was asked to go has opened its chat meanwhile.
         await state.terminals.closeAll()
+        // What a chat had put into the background may run on: the app's next run names it.
+        await Task.detached { ProcessKin.shared.report(all: true) }.value
     }
     /// Whether the app may go: no chat is running in the window, or the person agrees to end them.
     private func agreed() -> Bool { state.quitQuestion.map(confirm) ?? true }

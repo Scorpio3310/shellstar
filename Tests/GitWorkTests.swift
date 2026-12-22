@@ -572,8 +572,15 @@ extension Tests {
         old.tool = lab.bin + "/old-git"
         try await tries("git before 2.38", old) { $0.finding == .obstacle("Merge Back needs git 2.38 or later.") }
         lab.write("x\n", tree + "/x.txt"); lab.write("x\n", tree + "/y.txt")
-        try await tries("Files that are not committed", work) { $0.finding == .uncommitted(2) }
+        try await tries("Files that are not committed", work) { $0.finding == .uncommitted([GitPath("x.txt"), GitPath("y.txt")]) && $0.left.isEmpty }
+        lab.write("KEY=1\n", tree + "/.env.local")
+        try await tries("A secret beside them", work) { $0.finding == .uncommitted([GitPath("x.txt"), GitPath("y.txt")]) }
         for name in ["x.txt", "y.txt"] { try fm.removeItem(atPath: tree + "/" + name) }
+        try await tries("A new secret alone stays behind, by its name", work) { clean($0) && $0.left == [GitPath(".env.local")] }
+        lab.git("add", ".env.local", in: tree)
+        try await tries("Once it is staged it is the person's to decide", work) { $0.finding == .uncommitted([GitPath(".env.local")]) }
+        lab.git("rm", "-q", "--cached", ".env.local", in: tree)
+        try fm.removeItem(atPath: tree + "/.env.local")
 
         // The person's own in the shop.
         lab.write("mine\n", shop + "/c.txt"); lab.write("mine\n", shop + "/mine.txt")
@@ -861,6 +868,14 @@ extension Tests {
         check(full.reason == nil && full.extras.map(\.path.text) == [".env", "b.txt", "deep/a.log", "node_modules"] && full.extras[3].size ?? 0 >= 9000 && full.extras[1].hidden,
               "What is not in git is named, a likely secret first: \(full.extras)")
         check(full.warning?.hasPrefix("Not in git, and going to the Trash with it: .env, b.txt, deep/a.log, node_modules (") == true, "In words: \(full.warning ?? "")")
+
+        lab.write("KEY=2\n", tree + "/.env.local")
+        let secret = try await work.look(place, listed: true)
+        check(secret.reason == nil && secret.extras.map(\.path.text) == [".env", ".env.local", "b.txt", "deep/a.log", "node_modules"],
+              "A new file that looks like a secret has to be in no commit, and is named: \(secret.reason ?? "") \(secret.extras.map(\.path.text))")
+        let unnamed = await work.remove(full)
+        if case .changed(let now) = unnamed { check(now.extras.count == 5 && fm.fileExists(atPath: tree + "/.env.local"), "One that was not named stops it") } else { check(false, "One that was not named stops it: \(unnamed)") }
+        try fm.removeItem(atPath: tree + "/.env.local")
 
         /// A try that has to be stopped before anything is done.
         func stopped(_ label: String, _ work: GitWork, as seen: GitRemoval, end: @escaping @Sendable (String) async -> Void = { _ in }, besides: Set<String> = [], _ wanted: (GitRemovalEnd) -> Bool) async {

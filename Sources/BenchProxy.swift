@@ -70,6 +70,9 @@ final class BenchProxy: Sendable {
         /// A streamed reply's events that carried generated text or a tool call. A reply cut off before its end never says
         /// its usage: what it wrote is reckoned from these (see `usage`). Nil for a reply that was not streamed.
         var chunks: Int? = nil
+        /// True when the engine ended the reply in the middle with an error of its own, as oMLX does when it can't read a
+        /// tool call the model wrote. Its words are not kept here: the harness says them.
+        var broken: Bool? = nil
         /// Whether the harness went away before the reply ended: the engine's work was stopped.
         var aborted = false
         /// Why the proxy answered itself, when it did.
@@ -595,6 +598,7 @@ final class BenchProxy: Sendable {
                 record.cached = meter.cached
                 record.completion = meter.said ? meter.completion : nil
                 record.chunks = meter.events ? meter.tokens : nil
+                record.broken = meter.broken ? true : nil
                 if !meter.events { record.firstToken = nil }
             } else if record.status == 0 && record.aborted {
                 // The harness went away before the engine began its reply, as when its run ended while the engine still
@@ -687,6 +691,8 @@ final class BenchProxy: Sendable {
         private(set) var completion: Int?
         /// Events that carried generated text or a tool call.
         private(set) var tokens = 0
+        /// Whether the engine sent an error in place of the rest of the reply.
+        private(set) var broken = false
         /// Whether `completion` is the whole reply's. Anthropic's first event names a count too, of what is not written yet.
         private(set) var said = false
         // Anthropic says the prompt in three parts: read anew, read from the cache, written to it.
@@ -795,6 +801,9 @@ final class BenchProxy: Sendable {
                 return false
             case "content_block_delta":
                 return true
+            case "error":
+                broken = true
+                return false
             case "content_block_start", "content_block_stop", "message_stop", "ping":
                 return false
             // OpenAI's Responses.
@@ -802,11 +811,13 @@ final class BenchProxy: Sendable {
                 let response = object["response"] as? [String: Any]
                 model = model ?? (response?["model"] as? String).map { BenchParser.line($0, 120) }
                 usage(response?["usage"])
+                if type == "response.failed" { broken = true }
                 return false
             default:
                 if type.hasPrefix("response.") { return type.hasSuffix(".delta") }
             }
             // OpenAI's chat completions and completions.
+            if object["error"] is [String: Any] || object["error"] is String { broken = true }
             model = model ?? (object["model"] as? String).map { BenchParser.line($0, 120) }
             if object["usage"] is [String: Any] { usage(object["usage"]) }
             var token = false

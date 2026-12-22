@@ -1078,6 +1078,11 @@ struct BenchRunner: Sendable {
         if trace.memory { return (.memory, said) }
         if ending.timedOut { return (.timeout, "Ran out of time.") }
         if let turns { return (.failed, "Ran out of turns: the task allows \(turns) requests to the model.") }
+        // The engine broke off the last reply, most often as it couldn't read a tool call the model wrote. The harness ended
+        // on that, and did not crash.
+        if trace.failed, requests?.last(where: { BenchProxy.generating.contains($0.path) })?.broken == true {
+            return (.failed, "The engine broke off the model's reply: " + (said ?? "it gave no reason."))
+        }
         if trace.failed || !trace.finished || ending.status != 0 {
             // What the harness said last, where its trace says nothing: most often why it stopped.
             let status = trace.finished ? "Exited with status \(ending.status)." : "Ended without a result."

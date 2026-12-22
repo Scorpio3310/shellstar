@@ -2392,6 +2392,18 @@ extension Tests {
             let events = String(decoding: recorded[name]!, as: UTF8.self).components(separatedBy: "\n\n")
             tokenAt[name] = events.firstIndex { meter.feed(Array(($0 + "\n\n").utf8)[...]) }
         }
+        func ended(_ path: String, _ events: [String]) -> Bool {
+            var meter = BenchProxy.Meter(path: path, head: head("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream"))
+            for event in events { _ = meter.feed(Array(("data: " + event + "\n\n").utf8)[...]) }
+            meter.finish()
+            return meter.broken
+        }
+        let word = #"{"choices":[{"delta":{"content":"a"}}]}"#
+        check(ended("/v1/chat/completions", [word, #"{"error":{"message":"unreadable","type":"server_error"}}"#])
+              && ended("/v1/messages", [#"{"type":"error","error":{"type":"api_error","message":"x"}}"#])
+              && ended("/v1/responses", [#"{"type":"response.failed","response":{"error":{"message":"x"}}}"#])
+              && !ended("/v1/chat/completions", [word, #"{"choices":[],"error":null}"#]) && sizes.allSatisfy { $0.allSatisfy { !$0.broken } },
+              "An error the engine sends in the middle of a reply is seen, in each of the three ways of asking")
         let reply = #"{"model":"q","usage":{"prompt_tokens":1200,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":1024}}}"#
         let quiet = head("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(reply.utf8.count)")
         var whole = BenchProxy.Meter(path: "/v1/chat/completions", head: quiet)

@@ -823,6 +823,10 @@ struct Tests {
                 try renderApproval(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "fence" {
+                try renderFence(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "projectcheck" {
                 try renderProjectCheck(suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -1003,6 +1007,10 @@ struct Tests {
         // Tests/browser.sh runs the browser's checks alone, and SHELLSTAR_TEST_ONLY=updater the app's own updates.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "security" { try await security(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browser" { try await browser(temp); return }
+        // SHELLSTAR_TEST_ONLY=browserwaits runs the checks of what the browser waits for alone, which "browser" has too.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browserwaits" { try await browserWaits(temp); return }
+        // SHELLSTAR_TEST_ONLY=browserspeed times the browser's steps, and checks nothing: Tests/browser-speed.sh.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browserspeed" { try await browserSpeed(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "updater" { try await updater(temp); return }
         // Tests/hooks.sh runs the hooks' checks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "hooks" { try await hooks(temp); return }

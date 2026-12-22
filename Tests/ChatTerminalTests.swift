@@ -333,8 +333,12 @@ extension Tests {
         await third.turn(true)
         _ = await until { now.replying }
         await ChatComposer.typeInTerminal("/doctor", state: picker, chat: now)
-        check(now.surface == .chat && now.conversation?.draft == "/doctor" && !picker.notice.isEmpty,
+        check(now.surface == .chat && now.conversation?.draft == "/doctor" && now.conversation?.refusal?.hasSuffix("Send it once the reply has ended.") == true,
               "A command only the terminal has does not stop the reply: it waits in the field")
+        await third.turn(false)
+        check(await until { !now.replying && now.conversation?.refusal == nil }, "and once the reply has ended, the chat no longer says to wait for it")
+        await third.turn(true)
+        _ = await until { now.replying }
         picker.requestMove(now, to: .terminal)
         if let asked = picker.moveRequest { picker.confirmMove(asked, now: true) }
         check(await until { now.surface == .terminal && now.moving == nil && !now.over }, "Stop and Move moves at once")
@@ -413,7 +417,9 @@ extension Tests {
         picker.thaw()
         let back = SlowChatEngineBox(SlowChatEngine())
         terminals.chatMode.engine = { _, start in back.start(start) }
+        picker.notice = OpenChat.stillMoving
         await picker.move(chat, to: .chat)
+        check(picker.notice.isEmpty, "Once a chat has moved, the window no longer says that it does: \(picker.notice)")
         check(chat.surface == .chat && held(chat.conversation) && chat.heldComposer == nil && chat.session == id,
               "Back in the Chat view the draft, the picture and both queued messages are there again")
         await back.engine.end()

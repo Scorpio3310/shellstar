@@ -52,6 +52,8 @@ struct ChatSetupProblem: Equatable, Sendable {
     var title: String
     var words: String
     var advice: String
+    /// It is Keep to This Folder that kept it, whose card has ways on of its own (`FenceNotice`).
+    var fence: Fence.Stop? = nil
 }
 
 /// A harness driven with structured messages instead of a terminal, one engine to a chat. What its program says

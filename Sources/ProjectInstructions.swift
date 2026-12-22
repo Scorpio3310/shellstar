@@ -279,12 +279,18 @@ enum InstructionWiring {
     static func environment(tool: String, path: String, base: [String: String], store: Store = Store()) -> [String: String] {
         let owner = ProjectInstructions.owner(path)
         let files = InstructionFiles.scan(path)
-        let personal = store.personalInstructions(owner)
+        var personal = store.personalInstructions(owner), file = personal.isEmpty ? nil : store.personalFile(owner).path
+        // A chat that is kept to its folder is told what is closed to it, after the person's own words.
+        if let ask = Fence.Ask.of(base) {
+            personal = [personal, Fence.words(ask)].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            // Two take them from a file, which has to have both. Without it they are told nothing of the fence.
+            if tool == "opencode" || tool == "copilot" { file = store.keptInstructions(owner, clean(personal)) ?? file }
+        }
         // Codex's own, from the configuration of the Codex the chat starts, which the app's word would take the place of.
         let codexHome = base["CODEX_HOME"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil } ?? CodexStore.root
         let codexOwn = tool == "codex" && !personal.isEmpty ? codexInstructions(codexHome.appendingPathComponent("config.toml")) : nil
         let plan = plan(tool: tool, files: files, readsClaude: store.readsClaudeEverywhere(owner), personal: personal,
-                        personalFile: personal.isEmpty ? nil : store.personalFile(owner).path, base: base, codexOwn: codexOwn)
+                        personalFile: file, base: base, codexOwn: codexOwn)
         var result = plan.environment
         if !plan.words.isEmpty { result[wordsVariable] = plan.words.joined(separator: separator) }
         return result

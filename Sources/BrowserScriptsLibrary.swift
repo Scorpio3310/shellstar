@@ -1148,6 +1148,34 @@ extension PageScripts {
         const el = resolve(a.ref);
         return shows(el) && !blocked(el, true);
       }
+      // Whether a field holds exactly this text. What a snapshot shows of its value is tidied and shortened.
+      function holds(a) {
+        const el = controlOf(resolve(a.ref)), lines = s => String(s == null ? '' : s).replace(/\r\n?/g, '\n');
+        return typeof el.value === 'string' && lines(el.value) === lines(a.text);
+      }
+      // Whether the page shows a text, an element or both, told as soon as it does, or after `limit` milliseconds without.
+      // It looks when the page changes, at most every 50 ms on one that changes all the time. What changes without a word
+      // to the observer, as a style sheet that comes in or a frame's own page does, is seen at the end.
+      function comes(a) {
+        const met = () => (!a.text || contains(a)) && (!a.ref || showing(a));
+        if (met()) return true;
+        return new Promise((done, fail) => {
+          let last = performance.now(), next = 0;
+          const over = settle => { observer.disconnect(); clearTimeout(next); clearTimeout(end); settle(); };
+          const look = final => {
+            next = 0;
+            last = performance.now();
+            let there;
+            try { there = met(); } catch (e) { over(() => fail(e)); return; }
+            if (there || final) over(() => done(there));
+          };
+          const observer = new MutationObserver(() => {
+            if (!next) next = setTimeout(look, Math.max(0, last + 50 - performance.now()), false);
+          });
+          observer.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+          const end = setTimeout(look, Math.max(0, a.limit | 0), true);
+        });
+      }
       // Where an element is now, as target has it but without scrolling to it: for the outline round what the agent
       // clicked, when the click moved it. Null when it is gone or hidden.
       function placed(a) {
@@ -1422,7 +1450,7 @@ extension PageScripts {
         return { element: item, text, selector: selector || null, url: location.href, title: cut(clean(document.title || ''), 100) };
       }
 
-      const api = { snapshot, find, target, setValue, select: choose, text: readText, contains, focused, element, showing, placed, inspect, notices, wide, locate };
+      const api = { snapshot, find, target, setValue, holds, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, wide, locate };
       const tidy = (key, value) => typeof value === 'string' && value.toWellFormed ? value.toWellFormed() : value;
       // `base`: the last ref the tab's pages have given. A page that has given none yet goes on from it, so that a ref
       // names one element for as long as the tab lives, and an old one is known as old. Every answer says how far it got.
@@ -1432,11 +1460,14 @@ extension PageScripts {
         try { r = JSON.parse(request); } catch (e) { return JSON.stringify({ ok: false, error: 'script', message: 'The request is not JSON.' }); }
         const f = Object.prototype.hasOwnProperty.call(api, r.method) ? api[r.method] : null;
         if (!f) return JSON.stringify({ ok: false, error: 'script', message: 'The page library has no call ' + r.method + '.' });
-        try { const value = f(r.args || {}); return JSON.stringify({ top: counter, ok: true, value }, tidy); }
-        catch (e) {
-          if (e && e.shellstar) return JSON.stringify({ top: counter, ok: false, error: e.shellstar, message: e.message }, tidy);
-          return JSON.stringify({ ok: false, error: 'script', message: String(e && e.message || e) }, tidy);
+        const said = value => JSON.stringify({ top: counter, ok: true, value }, tidy);
+        const failed = e => e && e.shellstar ? JSON.stringify({ top: counter, ok: false, error: e.shellstar, message: e.message }, tidy)
+          : JSON.stringify({ ok: false, error: 'script', message: String(e && e.message || e) }, tidy);
+        try {
+          const value = f(r.args || {});
+          return value instanceof Promise ? value.then(said, failed) : said(value);
         }
+        catch (e) { return failed(e); }
         finally { active = null; }
       }
       Object.defineProperty(globalThis, '__shellstar', {

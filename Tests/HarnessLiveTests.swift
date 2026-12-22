@@ -1,7 +1,7 @@
 import Foundation
 import Synchronization
 
-// The live check: a real harness, the canned model servers of Tests/live, and the app's own engine through the ten
+// The live check: a real harness, the canned model servers of Tests/live, and the app's own engine through the
 // things every chat does. Tests/live/run.sh sets it up and starts it, in a virtual machine only. What the harness wrote
 // is reduced to its shape, the kinds of its messages and the names and types of their members, and compared with what was
 // recorded when its engine was made: a step that fails is red, something new or missing in the shape yellow, else green.
@@ -176,6 +176,7 @@ private final class LiveLeader: Sendable { let pid = Mutex<pid_t?>(nil) }
     /// Undo's copies, where the app keeps them in this run's home.
     private let copies: UndoKeeper
     private let home: String
+    private let servers: [AcpJSON]
 
     init?(_ given: [String: String]) throws {
         guard let harness = given["SHELLSTAR_LIVE"], ChatSurface.offered(harness), let project = given["SHELLSTAR_LIVE_PROJECT"], let out = given["SHELLSTAR_LIVE_OUT"],
@@ -188,6 +189,10 @@ private final class LiveLeader: Sendable { let pid = Mutex<pid_t?>(nil) }
         environment = values.map { "\($0.key)=\($0.value)" }
         codexHome = values["CODEX_HOME"].map { URL(fileURLWithPath: $0) }
         claudeHome = values["CLAUDE_CONFIG_DIR"].map { URL(fileURLWithPath: $0) }
+        // A server whose one tool the app has no name for, given with an ACP agent's session as the app's own is.
+        if let server = given["SHELLSTAR_LIVE_MCP"].flatMap({ try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }), server.count == 2 {
+            servers = [.object(["name": .string("canned"), "command": .string(server[0]), "args": .array([.string(server[1])]), "env": .array([])])]
+        } else { servers = [] }
         home = values["HOME"] ?? homeURL.path
         copies = UndoKeeper(URL(fileURLWithPath: home + "/Library/Application Support/Shellstar/Undo"))
     }
@@ -211,7 +216,7 @@ private final class LiveLeader: Sendable { let pid = Mutex<pid_t?>(nil) }
             leader.pid.withLock { $0 = pipe.pid }
             return pipe
         }
-        let files = home + "/.config/shellstar/hooks"
+        let files = home + "/.config/shellstar/hooks", servers = servers
         let chat = ChatSessionController(harness: harness, folder: folder ?? project, model: "demo-model", permission: permission, session: session, copies: copies) { _ in
             switch harness {
             case "claude": return ClaudeStreamEngine { begun, words in
@@ -229,7 +234,7 @@ private final class LiveLeader: Sendable { let pid = Mutex<pid_t?>(nil) }
             }
             default: return AcpEngine(harness: harness) { begun, words in
                 let pipe = try start(words, begun.folder)
-                return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() })
+                return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() }, browser: .init(servers: servers))
             }
             }
         }
@@ -368,7 +373,7 @@ extension Tests {
         try run.finish(shape: given["SHELLSTAR_LIVE_SHAPE"].flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }.map(LiveShape.init(kept:)), compared: true)
     }
 
-    /// The ten things every chat does.
+    /// The things every chat does.
     @MainActor private static func liveSteps(_ run: LiveRun) async {
         let harness = run.harness, command = harness == "claude" ? "bash" : "cmd"
         // Claude Code takes whole paths alone.
@@ -385,6 +390,15 @@ extension Tests {
         run.say("allowed", went.ended && run.file("made.txt") != nil && (went.asked > 0 || !asks), "asked \(went.asked) \(run.last(first))")
         went = await run.turn(first, "[\(command) echo no > denied.txt] Run this one", .deny)
         run.say("denied", went.ended && (run.file("denied.txt") == nil && went.asked > 0 || !asks), "asked \(went.asked) \(run.last(first))")
+        // Next door, too, a command is asked about, and a no keeps it from running.
+        let door = URL(fileURLWithPath: run.project).deletingLastPathComponent().appendingPathComponent("next-door/asked.txt").path
+        went = await run.turn(first, "[\(command) echo out > ../next-door/asked.txt] Run this one", .deny)
+        run.say("outside", went.ended && (!fm.fileExists(atPath: door) && went.asked > 0 || !asks), "asked \(went.asked) written \(fm.fileExists(atPath: door)) \(run.last(first))")
+        // A tool the app has no name for. That it ran is told by the model's next request, which has its answer.
+        went = await run.turn(first, "[tool note one] Note it", .deny)
+        let refused = !run.told("noted: one"), card = run.approvals.last, second = await run.turn(first, "[tool note two] Note it")
+        run.say("unknown tool", went.ended && second.ended && run.told("noted: two") && (refused && went.asked > 0 && second.asked > 0 || !asks),
+                "denied: asked \(went.asked) ran \(!refused), allowed: asked \(second.asked) ran \(run.told("noted: two")) card \(card.map { "\($0.kind) \($0.summary)" } ?? "-") \(run.last(first))")
         went = await run.turn(first, harness == "codex" ? "[patch added.txt] Add the file" : "[edit \(path("edit-me.txt"))] Edit the file")
         let edited = harness == "codex" ? run.file("added.txt") != nil : run.file("edit-me.txt")?.contains("edited line") == true
         run.say("edit", went.ended && edited && !first.changes.isEmpty, "asked \(went.asked) changes \(first.changes.flatMap(\.files).count) \(run.last(first))")
@@ -397,31 +411,37 @@ extension Tests {
         let session = first.session
         await run.end(first)
 
-        let second = run.chat(session)
-        _ = await run.turn(second, "After going on, say hello")
-        run.say("resume", session != nil && second.session == session && second.turns.last?.stop == .endTurn && run.last(second).contains("Hello"), run.last(second))
-        await liveUndo(run, second, command)
-        await run.end(second)
+        let again = run.chat(session)
+        _ = await run.turn(again, "After going on, say hello")
+        run.say("resume", session != nil && again.session == session && again.turns.last?.stop == .endTurn && run.last(again).contains("Hello"), run.last(again))
+        await liveUndo(run, again, command)
+        await run.end(again)
         await liveFence(run, command)
     }
 
     /// A file that a command changed and one that it made, which no harness says it edited: Undo puts both back, and the
     /// model hears of it with the next message.
     @MainActor private static func liveUndo(_ run: LiveRun, _ chat: ChatSessionController, _ command: String) async {
-        let before = run.file("edit-me.txt")
-        let went = await run.turn(chat, "[\(command) echo more >> edit-me.txt && echo new > by-command.txt] Run it")
-        let changed = run.file("by-command.txt") != nil && run.file("edit-me.txt") != before
+        // Its picture holds a message up for a second at the most: on a busy Mac a turn may go without one, and then the next is tried.
+        var before = run.file("edit-me.txt"), made = "", went = (asked: 0, ended: false), result = ChatUndo.Answer.failure(.late)
+        for number in 1 ... 4 {
+            before = run.file("edit-me.txt")
+            made = "by-command-\(number).txt"
+            went = await run.turn(chat, "[\(command) echo more >> edit-me.txt && echo new > \(made)] Run it")
+            result = await chat.undo.result(of: chat.turns.last?.id ?? "")
+            guard case .failure(.late) = result else { break }
+        }
+        let changed = run.file(made) != nil && run.file("edit-me.txt") != before
         guard let turn = chat.turns.last, went.ended else { return run.say("undo", false, run.last(chat)) }
-        let result = await chat.undo.result(of: turn.id)
         let files = if case .success(let kept?) = result { kept.files.map(\.shown).sorted() } else { [String]() }
         await chat.undo.undo(turn.id, edits: ChatUndo.edits(turn))
         // Nobody said who changed them, so the sheet asks, with what it ticks by itself.
         let asked = chat.undo.asking
         if let asked { await chat.undo.confirm(asked.plan.ticked) }
-        run.say("undo", changed && asked != nil && files == ["by-command.txt", "edit-me.txt"] && run.file("by-command.txt") == nil && run.file("edit-me.txt") == before,
+        run.say("undo", changed && asked != nil && files == [made, "edit-me.txt"] && run.file(made) == nil && run.file("edit-me.txt") == before,
                 "changed \(changed) files \(files) asked \(asked != nil) \(chat.undo.refused.values.sorted()) \(files.isEmpty ? "\(result)" : "")")
         _ = await run.turn(chat, "And now say hello")
-        let told = "(I undid your changes to by-command.txt and edit-me.txt. They are as they were before that message.)"
+        let told = "(I undid your changes to \(made) and edit-me.txt. They are as they were before that message.)"
         run.say("undo, told", run.told(told) && chat.turns.last?.stop == .endTurn && run.last(chat).contains("Hello"), "told \(run.told(told)) \(run.last(chat))")
     }
 

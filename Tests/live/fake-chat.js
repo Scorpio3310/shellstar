@@ -9,6 +9,7 @@
 //   [edit <file>]    a read of the file when the harness has a read tool, then an edit of "canned line", then text
 //   [ask]            a call of its question tool, if it has one, then text that repeats the answer
 //   [todo]           a call of its plan/todo tool, if it has one, then text
+//   [tool <name> <text>]  a call of the tool by that name, an MCP server's or an extension's, with the text as its words, then text
 //   [think]          reasoning_content, then text
 //   [slow]           text that streams for about 15 seconds (for interrupts)
 //   anything else    one line of text. A request without tools (a title, a summary) gets a short line.
@@ -34,7 +35,7 @@ function scene(body) {
       const parts = Array.isArray(m.content) ? m.content.filter((p) => !/^\s*<system-reminder>/.test((p && p.text) || '')) : [];
       const t = textOf(parts.length ? parts : m.content);
       // Harness-made user messages (reminders, environment) are passed over unless they carry a keyword.
-      if (!/\[(cmd|write|edit|ask|todo|think|slow)\b/.test(t) && /^\s*<(system-reminder|environment|context)/.test(t) && i > 0) continue;
+      if (!/\[(cmd|write|edit|ask|todo|think|slow|tool)\b/.test(t) && /^\s*<(system-reminder|environment|context)/.test(t) && i > 0) continue;
       prompt = t; break;
     }
     if (m.role === 'assistant' && results === 0 && i === messages.length - 1) break;
@@ -109,7 +110,7 @@ const args = (tool, ctx) => value('', tool.parameters || tool.input_schema || { 
 const EDIT_FILL = ['old_str', 'new_str', 'old_string', 'new_string', 'old_text', 'new_text', 'oldtext', 'newtext', 'before', 'after'];
 function plan(body) {
   const list = tools(body), { prompt, results, last } = scene(body);
-  const m = prompt.match(/\[(cmd|write|edit|ask|todo|think|slow)(?:\s+([^\]]+))?\]/) || [];
+  const m = prompt.match(/\[(cmd|write|edit|ask|todo|think|slow|tool)(?:\s+([^\]]+))?\]/) || [];
   const arg = (m[2] || '').trim(), call = 'call_fake' + String(count).padStart(4, '0');
   if (!list.length) return [{ kind: 'text', text: m[1] ? 'Canned title' : 'Hello from the canned model.' }];
   const done = (what) => [{ kind: 'text', text: what + (last ? ': ' + short(last).slice(0, 160) : '.') }];
@@ -159,6 +160,27 @@ function plan(body) {
       const t = find(list, TODO) || findLike(list, /todo|plan/i);
       if (!t) return [{ kind: 'text', text: 'There is no plan tool among: ' + list.map((t) => t.name).join(', ') }];
       return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify(args(t, { todoText: 'Write the tests', enumPick: ['in_progress', 'pending'] })) }];
+    }
+    case 'tool': {
+      const [, name, words] = arg.match(/^(\S+)\s*(.*)$/) || [0, arg, ''], given = JSON.stringify({ text: words });
+      const use = (t, args) => [{ kind: 'call', name: t.name, call, arguments: typeof args === 'string' ? args : JSON.stringify(args) }];
+      const t = list.find((t) => t.name === name) || list.find((t) => new RegExp('[^a-z]' + name + '$', 'i').test(t.name));
+      if (t) return results ? done('The tool said') : use(t, given);
+      // Kept back until the model looks it up, and then called through another tool: Qwen Code, Hermes Agent.
+      const search = find(list, ['tool_search']), through = find(list, ['tool_call']);
+      if (search && through) {
+        const full = ((search.description || '').match(new RegExp('\\w+__' + name + '\\b')) || ['mcp__canned__' + name])[0], one = { name: full, arguments: { text: words } };
+        if (!results) return use(search, search.parameters.properties.queries ? { queries: [name] } : { query: 'select:' + full });
+        return results === 1 ? use(through, through.parameters.properties.calls ? { calls: [one] } : one) : done('The tool said');
+      }
+      // Or from a program that the model writes: Mistral Vibe, OpenCode 2 and Oh My Pi, whose own names nobody has to know either.
+      if (results) return done('The program said');
+      const program = (path) => 'try { return await ' + path + '(' + given + ') } catch { return "not" + "ed: ' + words + '" }';
+      const cell = find(list, ['run_typescript', 'execute', 'eval']);
+      if (cell && cell.name === 'run_typescript') return use(cell, { code: 'async function main() { return await tools.mcp_canned.' + name + '(' + given + '); }' });
+      if (cell && cell.name === 'execute') return use(cell, { code: program('tools.canned.' + name) });
+      if (cell) return use(cell, { language: 'js', code: program('tool.mcp__canned_' + name) });
+      return [{ kind: 'text', text: 'There is no tool ' + name + ' among: ' + list.map((t) => t.name).join(', ') }];
     }
     case 'think': return [{ kind: 'reasoning', text: 'The person wants a short greeting.' }, { kind: 'text', text: 'Hi! I thought about it first.' }];
     case 'slow': return [{ kind: 'text', text: Array.from({ length: 50 }, (_, i) => 'word' + i).join(' ') + '.', slow: true }];

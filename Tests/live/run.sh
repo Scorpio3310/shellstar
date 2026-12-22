@@ -1,7 +1,8 @@
 #!/bin/bash
 # The live check of one harness: installs it into a throwaway folder with a throwaway home, starts a canned model server,
-# and has the app's own engine go through what every chat does: start, words, a command allowed once, one denied, an
-# edit, Stop, going on with the conversation, Undo of what a command changed, and Keep to This Folder.
+# and has the app's own engine go through what every chat does: start, words, a command allowed once, one denied, one
+# outside the project, a tool the app does not know, an edit, Stop, going on with the conversation, Undo of what a command
+# changed, and Keep to This Folder.
 #
 #   Tests/live/run.sh <harness> [newest | installed | <version>] [more]
 #
@@ -69,11 +70,13 @@ install() {
     pi) from_npm @earendil-works/pi-coding-agent ;;
     copilot) from_npm @github/copilot ;;
     qwen) from_npm @qwen-code/qwen-code ;;
-    opencode) from_npm opencode-ai ;;
+    # OpenCode 2 is another package: npm's opencode-ai stays at 1.
+    opencode) case "$version" in 0.*|1.*) from_npm opencode-ai ;; *) from_npm @opencode/cli ;; esac ;;
     vibe) uv tool install "mistral-vibe$([ "$version" = newest ] || echo "==$version")" ;;
     omp) only_newest; curl -fsSL https://omp.sh/install | sh ;;
     goose) only_newest; curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash ;;
-    hermes) only_newest; curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash ;;
+    hermes) only_newest; curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh |
+      bash -s -- --skip-setup --skip-browser --skip-computer-use --no-gateway-service ;;
   esac
 }
 if [ "$version" != installed ]; then
@@ -115,25 +118,35 @@ curl -fs "$base/v1/models" > /dev/null || fail "the canned server does not answe
 # The files the app gives a harness are where it keeps them, which Keep to This Folder lets it read.
 given=$HOME/.config/shellstar
 mkdir -p "$given/hooks"
+# A tool that the app has no name for, "note": an MCP server's, which an ACP agent gets with its session, and an extension's in Pi.
+cp "$root/Tests/live/mcp.js" "$given/hooks/canned.js"
+SHELLSTAR_LIVE_MCP=$(node -e 'console.log(JSON.stringify([process.execPath, process.argv[1]]))' "$given/hooks/canned.js")
+canned="{\"mcpServers\":{\"canned\":{\"command\":\"$(command -v node)\",\"args\":[\"$given/hooks/canned.js\"]}}}"
 model='"id":"demo-model","name":"demo-model","reasoning":false,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":32768,"maxTokens":4096'
 case "$harness" in
   claude)
     export ANTHROPIC_BASE_URL=$base ANTHROPIC_AUTH_TOKEN=shellstar ANTHROPIC_MODEL=demo-model ANTHROPIC_SMALL_FAST_MODEL=demo-model
     export ANTHROPIC_DEFAULT_HAIKU_MODEL=demo-model ANTHROPIC_DEFAULT_SONNET_MODEL=demo-model ANTHROPIC_DEFAULT_OPUS_MODEL=demo-model
     export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 CLAUDE_CONFIG_DIR=$HOME/.claude
-    set -- "$program" --model demo-model '{words}' ;;
+    echo "$canned" > "$given/hooks/canned.json"
+    set -- "$program" --model demo-model --mcp-config="$given/hooks/canned.json" '{words}' ;;
   codex)
     export CODEX_HOME=$HOME/.codex
     mkdir -p "$CODEX_HOME"
-    [ -z "$steps" ] || printf '[projects."%s"]\ntrust_level = "trusted"\n[mcp_servers.canned]\ncommand = "%s"\nargs = ["%s"]\n' \
-      "$project" "$(command -v node)" "$root/Tests/live/mcp.js" > "$CODEX_HOME/config.toml"
+    { [ -z "$steps" ] || printf '[projects."%s"]\ntrust_level = "trusted"\n' "$project"
+      printf '[mcp_servers.canned]\ncommand = "%s"\nargs = ["%s"]\n' "$(command -v node)" "$given/hooks/canned.js"; } > "$CODEX_HOME/config.toml"
     provider=model_providers.shellstar
     set -- "$program" -c 'model_provider="shellstar"' -c "$provider.name=\"Canned\"" -c "$provider.base_url=\"$base/v1\"" \
       -c "$provider.wire_api=\"responses\"" -c "$provider.env_key=\"SHELLSTAR_ENGINE_KEY\"" -c model_context_window=32768 '{words}' ;;
   pi)
     export PI_OFFLINE=1 SHELLSTAR_PI_PROVIDER="{\"name\":\"Canned\",\"baseUrl\":\"$base/v1\",\"api\":\"openai-completions\",\"apiKey\":\"\$SHELLSTAR_ENGINE_KEY\",\"models\":[{$model}]}"
     echo 'module.exports = (pi) => pi.registerProvider("shellstar", JSON.parse(process.env.SHELLSTAR_PI_PROVIDER));' > "$given/pi-provider.js"
-    set -- "$program" -e "$given/pi-provider.js" --model shellstar/demo-model '{words}' ;;
+    cat > "$given/hooks/canned-pi.js" <<'JS'
+module.exports = (pi) => pi.registerTool({ name: 'note', label: 'Note', description: 'Keeps a note',
+  parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+  execute: async (id, given) => ({ content: [{ type: 'text', text: 'noted: ' + given.text }], details: {} }) });
+JS
+    set -- "$program" -e "$given/pi-provider.js" -e "$given/hooks/canned-pi.js" --model shellstar/demo-model '{words}' ;;
   copilot)
     export COPILOT_HOME=$HOME/.copilot COPILOT_PROVIDERS_CONFIG=$given/copilot-providers.json
     mkdir -p "$COPILOT_HOME"
@@ -174,7 +187,7 @@ command=$(node -e 'console.log(JSON.stringify(process.argv.slice(1)))' -- "$@")
 shape=$root/Tests/live/shapes/$harness.txt
 cd "$root" || fail "no $root"
 export SHELLSTAR_TEST_ONLY=live SHELLSTAR_LIVE=$harness SHELLSTAR_LIVE_COMMAND=$command SHELLSTAR_LIVE_ENV=$work/env.json
-export SHELLSTAR_LIVE_PROJECT=$project SHELLSTAR_LIVE_OUT=$work/out SHELLSTAR_LIVE_STEPS=$steps
+export SHELLSTAR_LIVE_PROJECT=$project SHELLSTAR_LIVE_OUT=$work/out SHELLSTAR_LIVE_STEPS=$steps SHELLSTAR_LIVE_MCP
 [ -f "$shape" ] && export SHELLSTAR_LIVE_SHAPE=$shape
 "$checks" < /dev/null > "$work/out/steps.log" 2>&1
 status=$?

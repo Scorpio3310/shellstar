@@ -485,7 +485,7 @@ struct ChatServersPanel: View {
 
     private func act(_ work: @escaping @MainActor () async throws -> Void) {
         Task {
-            do { try await work() } catch { state.notice = chatWords(error) }
+            await conversation.asked(work)
             await load()
         }
     }
@@ -618,9 +618,7 @@ struct ChatModelPanel: View {
 
     private func choose(_ model: String) {
         close()
-        Task {
-            do { try await conversation.setModel(model) } catch { state.notice = chatWords(error) }
-        }
+        Task { await conversation.asked { try await conversation.setModel(model) } }
     }
 }
 
@@ -710,9 +708,7 @@ struct ChatRenamePanel: View {
     private func save() {
         let words = name
         close()
-        Task {
-            do { try await conversation.rename(words) } catch { state.notice = chatWords(error) }
-        }
+        Task { await conversation.asked { try await conversation.rename(words) } }
     }
 }
 
@@ -765,8 +761,6 @@ struct ChatReviewPanel: View {
     private func start() {
         let chosen = Self.target(target, words)
         close()
-        Task {
-            do { try await conversation.review(chosen) } catch { state.notice = chatWords(error) }
-        }
+        Task { await conversation.asked { try await conversation.review(chosen) } }
     }
 }

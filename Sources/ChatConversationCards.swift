@@ -570,9 +570,7 @@ struct ChatApprovalCard: View {
     private func act(_ work: @escaping @MainActor () async throws -> Void) {
         sending = true
         Task {
-            do { try await work() } catch {
-                state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            }
+            await conversation.asked(work)
             sending = false
         }
     }
@@ -782,9 +780,7 @@ struct ChatPlanCard: View {
     private func act(_ work: @escaping @MainActor () async throws -> Void) {
         sending = true
         Task {
-            do { try await work() } catch {
-                state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            }
+            await conversation.asked(work)
             sending = false
         }
     }
@@ -889,9 +885,7 @@ struct ChatPlannedCard: View {
     private func start() {
         sending = true
         Task {
-            do { try await conversation.send(Self.start) } catch {
-                state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            }
+            await conversation.asked { try await conversation.send(Self.start) }
             sending = false
         }
     }
@@ -976,9 +970,7 @@ struct ChatQuestionCard: View {
     private func send(_ answers: ChatAnswers?) {
         let id = id, question = question
         Task {
-            do { try await conversation.answer(id, answers, question: question) } catch {
-                state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            }
+            await conversation.asked { try await conversation.answer(id, answers, question: question) }
         }
     }
 }

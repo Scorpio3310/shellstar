@@ -82,6 +82,8 @@ extension PickerState {
         guard chat.refusal(to: surface) == nil, chat.replying || chat.mayReply else {
             Task { await move(chat, to: surface) }
             return
+        // What was asked of the chat while it moved can be asked again now.
+        if chat.moving == nil, notice == OpenChat.stillMoving { notice = "" }
         }
         moveRequest = MoveRequest(chat: chat.id, surface: surface, harness: chat.harness.name, known: chat.replying,
                                   asks: SidebarMood.of(chat) == .waiting, queued: chat.conversation?.queued.count ?? 0)

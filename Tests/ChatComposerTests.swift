@@ -131,13 +131,18 @@ extension Tests {
         check(ChatOpening.shows(chat) && !ChatOpening.begins(chat) && chat.sending == .send, "After Not Now it still offers nothing to begin with")
         chat.begin()
         check(chat.folderTrust != nil && !ChatOpening.begins(chat), "The next start asks again")
+        let went = await chat.asked { try await chat.enter() }
+        check(!went && chat.refusal == "Claude Code starts here once you trust the folder." && chat.draft == "Hello", "A message sent meanwhile stays, and the chat says why: \(chat.refusal ?? "-")")
         chat.trustFolder()
+        check(chat.refusal == nil, "Once the folder is trusted, that is said no longer")
         check(await soon { ChatOpening.begins(chat) }, "Once the folder is trusted, it does")
         check(chat.hint("Claude Code") == "Ask Claude Code, / for commands, @ for files", "A new chat's field says what a message can hold")
         check(chat.hint("Claude Code") { $0.count < 40 } == "Ask Claude Code…", "in fewer words where they would take a second line")
         _ = await soon { chat.phase == .running }
         chat.draft = ""
-        try await chat.send("Go")
+        chat.refuse("No")
+        let sent = await chat.asked { try await chat.send("Go") }
+        check(sent && chat.refusal == nil, "What the chat refused goes once it does what is asked next")
         _ = await soon { chat.status == .working }
         check(chat.hint("Claude Code") == "Queue a message for Claude Code…", "While a turn runs the field says that a message waits for its end")
         chat.draft = "More"

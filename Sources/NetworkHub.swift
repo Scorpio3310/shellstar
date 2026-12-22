@@ -33,6 +33,8 @@ struct NetFlow: Sendable, Equatable, Identifiable, Codable {
     /// What the cause was in words, when the app knows it: the tool call's command or URL, as the hooks or the
     /// harness's transcript say it. Shown in the row's details.
     var detail: String? = nil
+    /// The service on this Mac that Block Internet shuts, for a program that asked for one (`LocalServices`).
+    var service: LocalServices.Kind? = nil
     /// What the person can let through of a connection that Block Internet stopped, or let through of one that passed
     /// although it is on. Nil for every other. See `NetAllowance`.
     var allowance: NetAllowance? = nil
@@ -280,6 +282,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     @ObservationIgnored var labeller: (@MainActor (NetFlow) -> NetFlow)?
     /// The history on disk, while Keep Network History is on. Set by the app's watch.
     @ObservationIgnored var history: NetworkHistory?
+    /// A chat's run began or ended: the window hears of the services that Block Internet refuses it. Set by the window.
+    @ObservationIgnored var serves: (@MainActor (_ chat: UUID, _ run: UUID, _ began: Bool) -> Void)?
 
     /// The person switched Block Internet or Quiet for a chat. Asked for what it is to have already, nothing happens.
     func change(_ chat: UUID, blocked: Bool, quiet: Bool) {
@@ -322,6 +326,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         var hosts = Set<String>(), near = Set<String>()
         lazy var still = modelPlace.map { $0(chat) != nil } ?? true
         for flow in flows[chat] ?? [] {
+            // A service on this Mac that is shut was no attempt to go online.
+            if flow.service != nil { continue }
             if flow.outcome == .blocked { result.blocked += 1; continue }
             if flow.cause == .model {
                 result.modelSent += flow.sent

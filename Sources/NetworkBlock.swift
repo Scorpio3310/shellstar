@@ -46,8 +46,10 @@ enum NetworkBlock {
     /// The profile a chat with Block Internet runs under. `sockets` are the app's own sockets that the chat's programs
     /// talk to: the hooks' and the browser's. `gateway` are the sockets of a gateway that the chat's harness runs its tools
     /// in, which is made in the sandbox too (see `NetworkGateway`): the chat may listen there as well. So it may at any
-    /// socket in `realms`: the folders that only chats with Block Internet use, and its project.
-    static func profile(sockets: [String], gateway: [String] = [], realms: [String] = [], with helpers: [String] = BenchSandbox.helpers) throws -> String {
+    /// socket in `realms`: the folders that only chats with Block Internet use, and its project. `shut`: what is shut of the
+    /// person's own on this Mac (`LocalServices`).
+    static func profile(sockets: [String], gateway: [String] = [], realms: [String] = [], shut: [String] = [],
+                        with helpers: [String] = BenchSandbox.helpers) throws -> String {
         // The sandbox compares the path as the disk resolves it: /tmp is /private/tmp. Both spellings are allowed.
         func named(_ sockets: [String]) throws -> [String] {
             var paths: [String] = []
@@ -78,7 +80,7 @@ enum NetworkBlock {
             "(allow network-outbound (remote ip \"localhost:*\"))",
             "(allow network-bind (local ip \"localhost:*\"))",
             "(allow network-inbound (local ip \"localhost:*\"))",
-        ] + databases + services + allowed + helpers).joined(separator: "\n") + "\n"
+        ] + databases + services + allowed + helpers + shut).joined(separator: "\n") + "\n"
     }
     /// The sockets of a database on this Mac, where `psql` and `mysql` look first. Their ports are open to the chat anyway.
     /// No others in the shared folders: Docker's starts containers that have the internet, tmux's and an editor's run
@@ -107,10 +109,11 @@ enum NetworkBlock {
     }
 
     /// What a chat's environment gets for Block Internet and Quiet: the profile for the launcher script, and the
-    /// harness's own switches. `sockets` are the app's sockets the chat may talk to, `folder` its project, and `temporary`
-    /// the account's temporary folder.
+    /// harness's own switches. `sockets` are the app's sockets the chat may talk to, `folder` its project, `temporary` the
+    /// account's temporary folder, `port` the one its harness's own server gets (`HarnessPort`),
+    /// and `tag` the word by which macOS's log tells its refusals from another chat's.
     static func environment(tool: String, switches: NetSwitches, sockets: [String], folder: String? = nil, home: String = homeURL.path,
-                            temporary: String? = nil) throws -> [String: String] {
+                            temporary: String? = nil, port: Int? = nil, tag: String? = nil) throws -> [String: String] {
         var result: [String: String] = [:]
         if switches.quiet {
             result.merge(NetworkQuiet.values[tool] ?? [:]) { $1 }
@@ -121,10 +124,19 @@ enum NetworkBlock {
             // A project that holds the home folder, or the places of keys and settings in it, holds other programs' sockets too.
             let project = folder.flatMap { Fence.holdsHome($0, home: home) || Fence.holdsKeys($0, home: home) ? nil : $0 }
             let gateway = tool == HermesBrowser.tool ? NetworkGateway.sockets(hermes: HermesBrowser.current, environment: env.merging(["TMPDIR": temporary]) { $1 }) : []
-            result[profileVariable] = try profile(sockets: sockets, gateway: gateway, realms: [realm?.folder, temporary, project].compactMap { $0 })
-            result[setsVariable] = (["TMPDIR=" + temporary + "/"] + (realm.map { [$0.variable + "=" + $0.folder] } ?? [])).joined(separator: "\n")
+            result[profileVariable] = try profile(sockets: sockets, gateway: gateway, realms: [realm?.folder, temporary, project].compactMap { $0 },
+                                                  shut: LocalServices.lines(tool: tool, home: home, tag: tag)
+                                                      + LocalServices.rules(LocalServices.shut(tool: tool, home: home, own: port), tag: tag))
+            result[setsVariable] = (["TMPDIR=" + temporary + "/", LocalServices.runtime(in: temporary)] + (realm.map { [$0.variable + "=" + $0.folder] } ?? [])).joined(separator: "\n")
         }
         return result
+    }
+
+    /// The command and the variables for a program that the app runs for such a chat, such as its project's check.
+    static func program(in folder: String, home: String = homeURL.path, temporary: String? = nil) throws -> (command: [String], environment: [String: String]) {
+        let made = try environment(tool: "", switches: NetSwitches(blocked: true), sockets: [], folder: folder, home: home, temporary: temporary)
+        let sets = (made[setsVariable] ?? "").split(separator: "\n").map { $0.split(separator: "=", maxSplits: 1).map(String.init) }.filter { $0.count == 2 }
+        return ([sandbox, "-p", made[profileVariable] ?? ""], Dictionary(sets.map { ($0[0], $0[1]) }) { $1 })
     }
 
     /// Whether a sandbox keeps this process off the network: Block Internet's, or another as strict. macOS says it of any
@@ -306,6 +318,18 @@ extension NetworkHub {
         if older.contains(chat) { switches.blocked = true }
         return switches
     }
+    #if TESTING
+    /// In the app whatever starts a chat has told the hub of it. A check that adds one by hand and forgets to (`set`) has a
+    /// chat that starts blocked, and waits for the sandbox to be tried out first, which takes seconds on a busy Mac: that
+    /// check fell now and then, and stops here every time instead.
+    func mustKnow(_ chat: OpenChat) {
+        guard !told.contains(chat.id) else { return }
+        // Not a crash, which would leave a report on the Mac the checks run on.
+        fflush(stdout)
+        fputs("FAILED: a check started a chat that the network was never told of: \(chat.harness.name) in \(chat.name)\n", stderr)
+        exit(1)
+    }
+    #endif
     /// The same, for a chat whose programs are about to start with them.
     func starting(_ chat: UUID) -> NetSwitches {
         let switches = next(chat)

@@ -42,6 +42,7 @@ extension Tests {
         try await ollama(temp)
         try await recipes(temp)
         try modelProfiles(temp)
+        try openCodeSearch(temp)
         try openCodeLimit(temp)
         try await endpoint(temp)
         try await engineChoice(temp)
@@ -49,6 +50,7 @@ extension Tests {
         try await engineLocal(temp)
         try await launchFenced(temp)
         try await launchStandIn(temp)
+        try launchSearch(temp)
     }
 
     // MARK: A first start, on a Mac with one engine or another

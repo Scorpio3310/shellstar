@@ -5,6 +5,9 @@ import Foundation
 /// and when the window comes in use; not in between: git takes its time in a large repository.
 @MainActor @Observable final class ChatPlaces {
     private(set) var found: [String: Repository] = [:]
+    /// Goes up when the window reads everything again, as with Look Again and ⌘R: the shown chat's folder is read then too.
+    private(set) var round = 0
+    func again() { round += 1 }
 
     /// The branch comes from two small files and shows at once. The count needs git and follows, or never comes.
     func look(_ folder: String, _ services: Services) async {
@@ -26,6 +29,12 @@ import Foundation
 }
 
 extension PickerState {
+    /// What a look at the branch and the changes follows: which chat is shown, its replies, the window in use, a commit, a
+    /// folder that has gone or is back, and Look Again. `active`: the window is in use.
+    func placeKey(_ active: Bool) -> String {
+        guard let chat = terminals.shown else { return "" }
+        return "\(chat.id) \(chat.replying) \(active) \(git.open) \(available(chat.folder)) \(places.round)"
+    }
     /// Where a chat works, for the line under its name.
     func headerLine(_ chat: OpenChat) -> HeaderLine {
         let model = statusBar || chat.mode == .update ? "" : self.model(of: chat)

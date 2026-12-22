@@ -91,6 +91,7 @@ enum NetWho: Int, CaseIterable, Sendable {
     case command, tool, harness, near, here, model
 
     init(_ flow: NetFlow) {
+        if flow.service != nil { self = .here; return }
         // Where it went says more than who asked, of what is close by.
         if flow.cause != .model, !flow.online { self = .here; return }
         if flow.near { self = .near; return }
@@ -164,12 +165,15 @@ struct NetPlace: Identifiable, Equatable {
         return places.reversed()
     }
     static func name(_ flow: NetFlow) -> String {
+        if let service = flow.service { return service.name }
         guard !(flow.cause == .model && !flow.online) else { return "On this Mac" }
         guard let host = flow.host else { return flow.address }
         return [80, 443].contains(flow.port) || flow.modelElsewhere ? host : ChatNetwork.joined(host, flow.port)
     }
     static func why(_ flow: NetFlow, who: NetWho? = nil, harness: String) -> String {
-        switch flow.cause {
+        // A service that is shut says so at once: else its row reads as if Docker, say, were broken.
+        if flow.service != nil, let detail = flow.detail { return detail }
+        return switch flow.cause {
         // Under these headings nothing else says who asked.
         case .harness(nil) where who == .near || who == .here, .unknown where who == .near || who == .here:
             flow.chain.count > 1 ? flow.process : harness + " itself"
@@ -604,8 +608,10 @@ struct NetPlaceRow: View {
                 ForEach(all, id: \.title) { choice in Button(choice.title) { act(choice.step) } }
                 Divider()
             }
-            Button("Copy Host") { Self.copy(place.latest.first?.host ?? place.name) }
-            if let address = place.latest.first?.address { Button("Copy Address") { Self.copy(address) } }
+            if place.latest.first?.service == nil {
+                Button("Copy Host") { Self.copy(place.latest.first?.host ?? place.name) }
+                if let address = place.latest.first?.address { Button("Copy Address") { Self.copy(address) } }
+            }
         }
     }
     private static func copy(_ text: String) {
@@ -626,8 +632,8 @@ struct NetPlaceDetails: View {
                     Text(flow.chain.joined(separator: " › ")).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(ChatInk.secondary)
                         .accessibilityLabel("Programs: " + flow.chain.joined(separator: ", then "))
                 }
-                if let detail = flow.detail, !detail.isEmpty, detail != place.why {
-                    Text(ChatMarks.shown(detail)).font(.system(size: 12, design: flow.cause.kind == .command || flow.cause.kind == .tool ? .monospaced : .default))
+                if let detail = flow.detail, !detail.isEmpty, detail != place.why || flow.service != nil {
+                    Text(ChatMarks.shown(detail)).font(.system(size: 12, design: flow.service != nil ? .default : flow.cause.kind == .command || flow.cause.kind == .tool ? .monospaced : .default))
                         .lineLimit(6).textSelection(.enabled)
                 }
                 // The whole name, which the row may cut in the middle.

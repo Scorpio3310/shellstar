@@ -162,12 +162,18 @@ extension Tests {
         let answers: Shared<Catalog.State>
         let repositories = Shared<Set<String>>([])
         let started = Shared(0)
+        /// What the page hands to Terminal, where chats open there.
+        let handed = Shared<[[String]]>([])
 
         init(_ root: URL, _ name: String, projects: [String], catalog: Catalog.State = .ready, surface: ChatSurface = .chat) async throws {
             self.root = root.appendingPathComponent(name)
             for project in projects { try fm.createDirectory(at: self.root.appendingPathComponent(project), withIntermediateDirectories: true) }
             var setup = ChatSetup()
-            setup.script = { "/usr/bin/false" }
+            // A stand-in for the launcher script, for the chats that open in a terminal: notes the first message it was given.
+            let script = self.root.appendingPathComponent("stub.command")
+            try "#!/bin/sh\nprintf '%s' \"$SHELLSTAR_FIRST_MESSAGE\" > '\(self.root.path)/first.txt'\nIFS= read -r line\n".write(to: script, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+            setup.script = { script.path }
             setup.shell = ChatShell(path: "/bin/sh", flags: [])
             setup.release = "1.0.0"
             setup.environment = ["HOME": self.root.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]
@@ -190,7 +196,7 @@ extension Tests {
                 try store.record(self.root.appendingPathComponent(project).path, time: 1000 - index, limit: 20)
                 try store.assign(self.root.appendingPathComponent(project).path, model: large)
             }
-            state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, tool in answer(tool) }, services: services, setup: setup)
+            state = PickerState(store: store, handoff: { [handed] args in handed.update { $0.append(args) } }, chats: { _ in [] }, fetch: { _, tool in answer(tool) }, services: services, setup: setup)
             state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
             state.optionHeld = { false }
             state.reload()
@@ -210,6 +216,8 @@ extension Tests {
             state.select(state.projects.first { $0.path == path(project) }!)
             state.settleDraft()
         }
+        /// The first message that the last chat in a terminal began with.
+        var first: String? { try? String(contentsOf: root.appendingPathComponent("first.txt"), encoding: .utf8) }
         var words: String { get { state.draft?.conversation?.draft ?? "" } set { state.draft?.conversation?.draft = newValue } }
         func end() async {
             state.terminals.endAll()
@@ -431,7 +439,52 @@ extension Tests {
     private static func pageTerminal(_ root: URL) async throws {
         let mac = try await PageMac(root, "page-terminal", projects: ["shop"], surface: .terminal), state = mac.state
         mac.open("shop")
-        check(state.opensInTerminal, "Where new chats begin in the terminal, the page says so")
+        check(state.opensInTerminal && state.takesWords, "Where new chats begin in the terminal, their first message is written on the page too")
+        let long = "--Fix \"the\" total\nand $HOME `x` č"
+        mac.words = long
+        state.draft?.conversation?.attachments = [ChatAttachment(path: "/tmp/a shot.png", kind: .image), ChatAttachment(path: "/tmp/notes.md", kind: .file)]
+        state.begin(state.draft!)
+        await state.settled()
+        check(await soon { mac.first?.isEmpty == false } && mac.first == "--\n" + long + "\n[Image: /tmp/a shot.png]\n\n@/tmp/notes.md",
+              "and the chat starts with it, word for word, and with its files as their paths: \(mac.first ?? "-")")
+        check(state.terminals.shown?.surface == .terminal && state.terminals.shown.map { SidebarWords.title($0) } == "--Fix \"the\" total" && mac.engines.isEmpty,
+              "in its terminal, under its first line")
+        mac.open("shop")
+        check(mac.words.isEmpty && state.draft?.conversation?.attachments.isEmpty == true, "What was written there is gone from the page")
+        state.begin(state.draft!)
+        await state.settled()
+        check(await soon { state.terminals.chats.count == 2 && mac.first?.isEmpty == true }, "With nothing written the terminal opens as before")
+        // What can't be a word of the start stays.
+        mac.open("shop")
+        mac.words = String(repeating: "long ", count: 30_000)
+        state.begin(state.draft!)
+        await state.settled()
+        check(state.terminals.chats.count == 2 && mac.words.count == 150_000 && state.notice.contains("too long"), "A message too long for a command stays in the field, and the page says so: \(state.notice)")
+        mac.words = "@README.md explain"
+        check(ChatLaunch.first(mac.words, for: "pi") == "--\n @README.md explain" && ChatLaunch.first(mac.words, for: "qwen") == "--prompt-interactive=\n@README.md explain",
+              "Pi gets no word that begins with @, which it would open as a file")
+        func options(_ line: String) async {
+            state.show(.options)
+            state.optionsDraft = line
+            state.saveOptions()
+            await state.settled()
+        }
+        await options("--add-dir /tmp -- more")
+        check(!state.takesWords, "Behind launch options with a -- of their own a message would be one more of their words: the page has no field then")
+        await options("--verbose")
+        check(state.takesWords, "and has it with others")
+        await options("")
+        // In Terminal itself.
+        state.setChatPlace(.terminal)
+        await state.settled()
+        mac.words = "Fix it"
+        state.begin(state.draft!)
+        await state.settled()
+        check(mac.handed.get().last == [TerminalApp.firstMark, "--\nFix it", "--native", "new", mac.path("shop"), large, "claude"] && mac.words.isEmpty,
+              "A chat that opens in Terminal gets it as well: \(mac.handed.get())")
+        state.setChatPlace(.window)
+        await state.settled()
+        try pageScript()
         state.setNewChats(.chat)
         await state.settled()
         check(!state.opensInTerminal, "and takes the first message where they begin in the Chat view")
@@ -444,6 +497,32 @@ extension Tests {
         state.settleDraft()
         check(state.draft?.tool == "claude", "Back on another harness the field is there again")
         await mac.end()
+    }
+
+    /// The launcher script's part, and that of the file Terminal opens.
+    private static func pageScript() throws {
+        func run(_ words: String, _ environment: [String: String] = [:]) throws -> String {
+            let process = Process(), out = Pipe()
+            process.executableURL = URL(fileURLWithPath: "/bin/bash")
+            process.arguments = ["-c", words]
+            process.environment = ["PATH": "/usr/bin:/bin"].merging(environment) { $1 }
+            process.currentDirectoryURL = URL(fileURLWithPath: fm.currentDirectoryPath)
+            process.standardOutput = out
+            try process.run()
+            process.waitUntilExit()
+            return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        }
+        let show = #"eval "$(sed -n '/^first_words() {/,/^}/p' Shellstar.command)"; first_words "$MODE"; printf '%s|' "${#FIRST_WORDS[@]}" "${FIRST_WORDS[@]}" "${SHELLSTAR_FIRST_MESSAGE-unset}""#
+        let message = "-x \"a\"\n`b` $HOME\n", variable = ChatLaunch.firstVariable
+        check(try run(show, ["MODE": "new", "PIPED": "0", variable: "--\n" + message]) == "2|--|" + message + "|unset|", "The launcher script gives a new chat the message as its last word, whatever is in it")
+        check(try run(show, ["MODE": "new", "PIPED": "0", variable: "--prompt=\n" + message]) == "1|--prompt=" + message + "|unset|", "or in one word with the harness's option")
+        for (mode, piped, value) in [("resume", "0", "--\nHi"), ("new", "1", "--\nHi"), ("new", "0", "--"), ("new", "0", "--\n"), ("new", "0", "rm -rf\nHi")] {
+            check(try run(show, ["MODE": mode, "PIPED": piped, variable: value]).hasPrefix("0|") , "and none to one that goes on, that runs on pipes, or where the word is not the app's own: \(mode) \(value.debugDescription)")
+        }
+        let file = fm.temporaryDirectory.appendingPathComponent("shellstar-first-" + UUID().uuidString)
+        scratch.append(file)
+        try TerminalApp.command(script: "/bin/bash", args: ["-c", "printf %s \"$\(variable)\""], first: "--\nit's `x`\n$HOME").write(to: file, atomically: true, encoding: .utf8)
+        check(try run("/bin/bash '\(file.path)'") == "--\nit's `x`\n$HOME", "The file that Terminal opens hands it on as it was written")
     }
 
     /// The page of the chats without a project, whose folder is the app's own.

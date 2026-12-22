@@ -52,6 +52,7 @@ extension Tests {
         walk.table("The harness's own list of chats", file,
                    none: ["opencode": "no list from the command line", "openclaw": "no list", "goose": "no list",
                           "hermes": "its list is another command than the one oMLX starts"]) { !Harness.named($0).resumes.isEmpty }
+        walk.table("A first message for a chat in the terminal", file) { !Harness.named($0).first.isEmpty }
         walk.table("Opening one chat by its id", file, none: ["openclaw": "its sessions say no folder"]) { !Harness.named($0).opens.isEmpty }
         walk.table("Conversation ids", file, none: ["openclaw": "no chat of its is opened by an id"], names: ids.keys) { id in
             guard let session = ids[id], let words = Harness.named(id).arguments(.resume, session: session) else { return false }

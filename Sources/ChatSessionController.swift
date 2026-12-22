@@ -230,6 +230,12 @@ final class ChatSessionController {
     var fromSearch = false
     /// What the person wrote beside an answer, by the approval's id: what to change in a plan.
     var feedback: [String: String] = [:]
+    /// What is chosen and written on a question's card that waits, and the mode chosen on a plan's, by their ids. A look at
+    /// another chat takes the cards away, and these stay, as the draft does (see `form(of:_:)`).
+    var forms: [String: ChatAnswers] = [:]
+    var starts: [String: ChatApproval.Option] = [:]
+    /// How full the context was when the person put its strip away.
+    var contextPutAway: Double?
     /// What the last engine could take back of the conversation, and before any ran, what the harness can.
     private(set) var rewinding: ChatRewinding
 

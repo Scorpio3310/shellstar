@@ -221,7 +221,9 @@ enum ClaudeHistory {
             case "user": user(record, line)
             case "assistant": assistant(record, line)
             case "system": system(record)
-            default: break
+            // What the program notes beside the conversation is no part of a turn: it writes down that the next message was
+            // queued before that message, minutes after the turn ended.
+            default: return
             }
             if open { times.saw(record["timestamp"]?.string) }
         }

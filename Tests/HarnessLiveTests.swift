@@ -1375,7 +1375,8 @@ extension Tests {
         let watching = Task { @MainActor in
             while !Task.isCancelled {
                 if let words = chat.transcript.crew?.words, crews.last != words { crews.append(words) }
-                if !crews.isEmpty, !chat.busy { rested = true }
+                // Its end is after all of them are done.
+                if let last = crews.last, !last.hasPrefix("3 agents done"), !chat.busy { rested = true }
                 try? await Task.sleep(for: .milliseconds(20))
             }
         }

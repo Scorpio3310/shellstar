@@ -579,8 +579,13 @@ extension Tests {
         let steps = try ClaudeRecording.steps("workflow")
         // The recording up to the end of the workflow, and nothing after it.
         let last = steps.lastIndex { if case .claude(let line) = $0 { line.contains("\"background_tasks_changed\"") } else { false } } ?? 0
-        let recording = ClaudeRecording(Array(steps[...last]), effort: "high")
-        let engine = ClaudeStreamEngine(patience: .seconds(5), grace: .milliseconds(80)) { start, words in recording.connect(start, words) }
+        // Once it says that it is idle, that is the end at once; without that, a while of silence.
+        try await lulls(Array(steps[...last]) + [.claude(#"{"type":"system","subtype":"session_state_changed","state":"idle"}"#)], grace: .seconds(60))
+        try await lulls(Array(steps[...last]), grace: .milliseconds(80))
+    }
+    private static func lulls(_ steps: [ClaudeRecording.Step], grace: Duration) async throws {
+        let recording = ClaudeRecording(steps, effort: "high")
+        let engine = ClaudeStreamEngine(patience: .seconds(5), grace: grace) { start, words in recording.connect(start, words) }
         let log = RecordedLog(engine)
         try await engine.start(ChatStart(folder: recordedProject, model: "demo-model", permission: .ask))
         try await engine.send(ChatUserMessage(text: "[wf 3] do<touch made.txt> go"))

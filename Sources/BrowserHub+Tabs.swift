@@ -62,6 +62,8 @@ extension BrowserHub {
         var closedBy: Actor?
         /// The agent's changing commands running in it.
         var acting = 0
+        /// The agent has heard that the page has not drawn itself.
+        var undrawn = false
         var console = Console()
         var network = Network()
         var known: Known?

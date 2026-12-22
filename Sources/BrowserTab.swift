@@ -952,10 +952,18 @@ private struct Unchecked: @unchecked Sendable {
         let clock = ContinuousClock(), answer = Answered()
         asking = true
         defer { asking = false }
-        webView.callAsyncJavaScript(Self.turnScript, arguments: [:], in: nil, in: Self.engineWorld) { [weak self] result in
+        // A page that gets no frames now is not waited on for them at each step.
+        let patience = late ? 100 : 1000, page = generation
+        webView.callAsyncJavaScript(Self.turnScript, arguments: ["patience": patience], in: nil, in: Self.engineWorld) { [weak self] result in
             MainActor.assumeIsolated {
-                answer.moving = ((try? result.get()) as? NSNumber)?.intValue ?? 0 > 0
+                let told = (try? result.get()) as? [Any] ?? []
+                answer.moving = (told.first as? NSNumber)?.intValue ?? 0 > 0
                 answer.done = true
+                if let self, self.generation == page, told.count == 2, let drew = told[1] as? Bool {
+                    // Without its frames now, the page is asked once more, and tells when they come.
+                    if !drew, self.drawing == .done { self.draw() }
+                    self.drawing = drew ? .done : .late
+                }
                 self?.wake()
             }
         }
@@ -972,16 +980,17 @@ private struct Unchecked: @unchecked Sendable {
           channel.port2.postMessage(0);
         });
         channel.port1.close();
-        if (document.visibilityState !== 'visible') return 0;
+        if (document.visibilityState !== 'visible') return [0];
         const wait = (time) => new Promise((done) => setTimeout(done, time));
-        await Promise.race([new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))), wait(100)]);
+        const frames = new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))));
+        const drew = await Promise.race([frames, wait(patience).then(() => false)]);
         const moving = document.getAnimations().filter((each) => {
           if (each.playState !== 'running' || !each.effect) return false;
           const left = each.effect.getComputedTiming().endTime - (each.currentTime || 0);
           return left > 0 && left <= 600;
         });
         if (moving.length) await Promise.race([Promise.allSettled(moving.map((each) => each.finished)), wait(700)]);
-        return moving.length;
+        return [moving.length, drew];
         """#
 
     /// Suspends until something happens in the page, or for `limit`.
@@ -1018,22 +1027,44 @@ private struct Unchecked: @unchecked Sendable {
     /// The agent begins something in the page, which runs until `unattend` as it would beside the chat: also with
     /// the pane closed, the app hidden or in the Dock, or its window behind another one. Without this WebKit gives such a page no animation
     /// frames, and what it draws by them, or shows once a transition ends, never comes. A page that stood still until
-    /// now draws itself once before this returns.
-    func attend() async {
+    /// now draws itself once before this returns: on a Mac that a model keeps busy that can take a while. False when it
+    /// has not in `drawingLimit`: what waits for a frame may be missing then.
+    @discardableResult
+    func attend() async -> Bool {
         attending += 1
         parting?.cancel()
         parting = nil
-        guard !closed, !attended else { return }
-        holder?.lendIfPutAway()
-        let seen = webView.window.map { $0.isVisible && $0.occlusionState.contains(.visible) } == true
-        attended = true
-        attentionChanged()
-        guard !seen, url != nil, !loading else { return }
-        let drawn = Answered()
-        webView.callAsyncJavaScript(Self.frameScript, arguments: [:], in: nil, in: Self.engineWorld) { _ in
-            MainActor.assumeIsolated { drawn.done = true }
+        guard !closed else { return true }
+        if !attended {
+            holder?.lendIfPutAway()
+            let seen = webView.window.map { $0.isVisible && $0.occlusionState.contains(.visible) } == true
+            attended = true
+            attentionChanged()
+            if !seen, url != nil, !loading { draw() }
         }
-        await until(.milliseconds(250)) { drawn.done }
+        let clock = ContinuousClock(), deadline = clock.now + drawingLimit
+        while drawing == .asked, !closed, !Task.isCancelled, clock.now < deadline { await change(within: min(.milliseconds(100), deadline - clock.now)) }
+        // Nobody waits so long for it again until it has come: with the display asleep no page gets a frame.
+        if drawing == .asked { drawing = .late }
+        return drawing == .done
+    }
+    /// How long a page that comes into view may take to draw itself. The checks make it shorter.
+    var drawingLimit = Duration.seconds(2)
+    /// Whether the page has drawn itself since it came into view, or since a step in it: asked for, done, or not come in time.
+    private enum Drawing { case done, asked, late }
+    private var drawing = Drawing.done
+    /// The page has not drawn itself, though it was given its time.
+    var late: Bool { drawing == .late }
+    private func draw() {
+        drawing = .asked
+        let page = generation
+        webView.callAsyncJavaScript(Self.frameScript, arguments: [:], in: nil, in: Self.engineWorld) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.generation == page else { return }
+                self.drawing = .done
+                self.wake()
+            }
+        }
     }
     /// The agent is done with what it began. After a while without another command the page is slowed down again where
     /// nobody sees it, so that a page nobody uses costs nothing.
@@ -1054,11 +1085,9 @@ private struct Unchecked: @unchecked Sendable {
         // WebKit asks the view and its window again.
         surface.viewDidUnhide()
     }
-    /// Two frames: what the page has waiting for its next one has run by the second.
-    static let frameScript = """
-        if (document.visibilityState !== 'visible') return;
-        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-        """
+    /// Two frames: what the page has waiting for its next one has run by the second. They come once the page has heard
+    /// that it is in view, which may be after this has begun.
+    static let frameScript = "await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));"
 
     // MARK: Scripts
 
@@ -1310,7 +1339,7 @@ private struct Unchecked: @unchecked Sendable {
         configuration.afterScreenUpdates = true
         configuration.snapshotWidth = NSNumber(value: width)
         let image: NSImage
-        do { image = try await webView.takeSnapshot(configuration: configuration) } catch {
+        do { image = try await Self.pictured { try await self.webView.takeSnapshot(configuration: configuration) } } catch {
             throw BrowserError.unsupported("The page could not be pictured: \(Self.words(of: error))")
         }
         let data = Self.png(width: width, height: height) {
@@ -1318,6 +1347,16 @@ private struct Unchecked: @unchecked Sendable {
         }
         guard let data else { throw BrowserError.unsupported("The picture of the page could not be made into a PNG.") }
         return data
+    }
+
+    /// WebKit now and then gives no picture, on a busy Mac above all, and does the next time: it is asked three times
+    /// before anyone hears that there is none.
+    static func pictured<Picture>(_ take: @MainActor () async throws -> Picture) async throws -> Picture {
+        for pause in [Duration.milliseconds(150), .milliseconds(400)] {
+            if let picture = try? await take() { return picture }
+            try await Task.sleep(for: pause)
+        }
+        return try await take()
     }
 
     /// The tallest picture of a whole page, in pixels: about 3,300 tokens for a model that sees, at a laptop's width. A
@@ -1329,7 +1368,7 @@ private struct Unchecked: @unchecked Sendable {
     /// A page beyond 4,096 by `tallest` CSS pixels is pictured from its top left as far as that.
     private func pagePicture() async throws -> Data {
         let document: Data
-        do { document = try await webView.pdf(configuration: WKPDFConfiguration()) } catch {
+        do { document = try await Self.pictured { try await self.webView.pdf(configuration: WKPDFConfiguration()) } } catch {
             throw BrowserError.unsupported("The page could not be pictured: \(Self.words(of: error))")
         }
         guard let page = NSPDFImageRep(data: document), page.bounds.width >= 1, page.bounds.height >= 1 else {
@@ -2002,6 +2041,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         generation += 1
         // The documents that had requests in flight are gone.
         forgetWork()
+        drawing = .done
         if let navigationBegun { traffic.leftBehind(before: navigationBegun, at: .now) }
         for watch in watches where watch.target === navigation { watch.committed = true }
         // Signed in to one site at a time.

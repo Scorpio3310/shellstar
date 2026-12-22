@@ -235,14 +235,13 @@ extension ChatCapabilities {
 }
 
 extension PickerState {
-    /// The profile of the model a chat runs on, from the list of its engine when that is the engine the window lists,
-    /// and from the model's family alone otherwise.
+    /// The profile of the model a chat runs on, from the list of the chat's engine, and from the model's family alone while
+    /// that is not known.
     func profile(of chat: OpenChat, model: String? = nil) -> ModelProfile {
         let id = model ?? chat.conversation?.model ?? chat.model
         // A chat from last time has no engine until it goes on, which it does on the one chosen now: what that one's
         // list says of the model holds for it meanwhile, its window too.
-        guard chat.engine.map({ $0.identity == self.engine.identity }) ?? true else { return ModelProfile(id: id) }
-        return ModelProfile.of(id, in: catalog)
+        return ModelProfile.of(id, in: catalog(of: chat))
     }
 
     /// What a chat in the Chat view can do with its model now: its harness's capabilities, and pictures only for a model

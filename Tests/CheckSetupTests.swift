@@ -348,8 +348,10 @@ extension Tests {
             sent.update { $0.append(request) }
             return answer.get()
         }
-        probes.load = { _, id in
+        let loadedOn = Shared<[String]>([])
+        probes.load = { engine, id in
             loads.update { $0.append(id) }
+            loadedOn.update { $0.append(engine.identity) }
             current.update { $0.mark(id, loaded: true) }
             return .done
         }
@@ -469,6 +471,23 @@ extension Tests {
         check(model.subject.tool == "opencode" && sent.get().last?.route == .chat && model.report?.tally.hasSuffix("with OpenCode on oMLX") == true,
               "Check Setup: a project can be checked with another harness")
 
+        // From a chat that runs on another engine than its project's: that engine and the chat's model, until a project is chosen.
+        let their = "qwen3:8b"
+        let elsewhere = FakeEngine(kind: .ollama, answer: { _ in
+            Catalog(state: .ready, models: [Model(id: their, alias: "", loaded: false, loading: false, favorite: false, limit: 65_536, reason: "", blocked: false, estimated: false)])
+        })
+        model.show(path: app, tool: "pi", chat: CheckedChat(engine: elsewhere, model: their))
+        await idle()
+        check(model.report?.engine == "Ollama" && model.subject.model == their && model.subject.kind == .ollama && row("model")?.actions == [.load(their)]
+              && model.report?.tally.hasSuffix("for app with Pi on Ollama") == true,
+              "Check Setup: for a chat on another engine it checks that one and the chat's model: \(model.report?.tally ?? "-")")
+        model.perform(.load(their))
+        await idle()
+        check(loadedOn.get().last == elsewhere.identity && loads.get().last == their && model.report?.engine == "Ollama", "Check Setup: Load is that engine's, and it is checked again")
+        model.choose(path: app, tool: "pi")
+        await idle()
+        check(model.report?.engine == "oMLX" && model.subject.model == medium, "Check Setup: the project, chosen, is checked with its own engine and model")
+
         // A newer harness: Update… asks in the main window, as the project's own Update… does.
         versions.set(("0.177.4", "0.180.0"))
         model.choose(path: app)
@@ -522,7 +541,7 @@ extension Tests {
         probes.files = { _ in [] }
         probes.trial = { nil }
         delegate.checkProbes = probes
-        state.openCheckSetup(app, "codex")
+        state.openCheckSetup(app, "codex", nil)
         guard let shown = delegate.checkSetupWindow, let model = delegate.checkSetupModel else { fatalError("FAILED: Check Setup… opens its window") }
         defer { shown.contentViewController = nil; shown.close() }
         let minimum = shown.contentMinSize

@@ -573,6 +573,30 @@ extension Tests {
         await engine.stop()
     }
 
+    /// Of Qwen Code's two answers that are remembered, the card's is this project, and the one for every project is in its
+    /// menu, whichever comes first. The request is Qwen Code's of the VM, 21 December 2026.
+    static func acpNarrowest() async throws {
+        let project = #"{"optionId":"proceed_always_project","name":"Always Allow in project: sleep *","kind":"allow_always"}"#
+        let user = #"{"optionId":"proceed_always_user","name":"Always Allow for user: sleep *","kind":"allow_always"}"#
+        for (order, options) in [("as recorded", [project, user]), ("the other way round", [user, project])] {
+            let program = MadeProgram.acp(AcpScript.asking("qwen")) { program, method, _ in
+                guard method == "session/prompt" else { return false }
+                program.say(#"{"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"ses_1","options":[\#(options.joined(separator: ",")),{"optionId":"proceed_once","name":"Allow","kind":"allow_once"},{"optionId":"cancel","name":"Reject","kind":"reject_once"}],"toolCall":{"toolCallId":"call_1","status":"pending","title":"sleep 8","kind":"execute","rawInput":{"command":"sleep 8"}}}}"#)
+                return true
+            }
+            let engine = AcpEngine(harness: "qwen") { _, _ in program.agent }, watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+            try await engine.send(ChatUserMessage(text: "Go"))
+            let asked = await watch.wait { $0.pendingApproval != nil }
+            guard let approval = asked.pendingApproval?.approval else { check(false, "acp: Qwen Code asks"); continue }
+            let answers = ChatApprovalWords.answers(approval, harness: "qwen")
+            check(answers.buttons.map(\.title) == ["Always Allow in This Project: sleep *", "Allow Once"] && answers.remembered?.id == "proceed_always_project"
+                  && answers.more.map(\.title) == ["Always Allow in All Projects: sleep *"],
+                  "acp: Qwen Code's card offers this project, with every project in its menu, \(order): \(answers.buttons.map(\.title)) \(answers.more.map(\.title))")
+            await engine.stop()
+        }
+    }
+
     /// The models a conversation of Oh My Pi's ran on are named for its recipe, from its own records: a change of the
     /// model, and each reply's (as Oh My Pi 19.7.0 wrote them in the VM).
     static func acpEarlierModels() throws {

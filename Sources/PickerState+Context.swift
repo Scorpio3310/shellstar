@@ -29,7 +29,7 @@ extension PickerState {
     /// What the context popover shows for a chat: its report, else the status bar's tokens alone.
     func contextPanel(_ chat: OpenChat) -> ContextPanel {
         let facts = chat.conversation?.facts ?? chatFacts[chat.id]
-        let known = StatusItem.model(launched: chat.model, facts: facts, catalog: catalog)
+        let known = StatusItem.model(launched: chat.model, facts: facts, catalog: catalog(of: chat))
         let said = facts?.model ?? "", tokens = StatusItem.tokens(facts: facts, usage: chat.usage)
         // The count and the window the status bar says too (see `shownContext`).
         return ContextPanel.make(shownContext(chat), ContextPanel.Facts(

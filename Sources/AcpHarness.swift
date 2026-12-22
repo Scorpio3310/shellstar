@@ -310,6 +310,11 @@ enum AcpHarness {
         return titled.joined(separator: " ") + tail
     }
 
+    /// Whether an answer that is remembered is for every project of the person's: Qwen Code's "Always Allow for user: echo *".
+    static func everywhere(_ name: String?, id: String?) -> Bool {
+        id == "proceed_always_user" || name?.lowercased().hasPrefix("always allow for user") == true
+    }
+
     /// The tool's name, where the agent says it: Qwen Code's `_meta.toolName`, Mistral Vibe's `_meta.tool_name`,
     /// Goose's `_meta.goose.toolCall.toolName`, Oh My Pi's `name`.
     static func toolName(_ update: AcpJSON) -> String? {

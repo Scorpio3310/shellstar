@@ -623,7 +623,7 @@ extension Tests {
         let elsewhere = OpenChat.still(folder: folder, model: large, tool: "goose", mode: .new, phase: .running, activity: .idle,
                                        engine: FakeEngine(kind: .endpoint, answer: { _ in Catalog(state: .offline) }))
         check(ready.models.map(\.engineModel) == [large] && choices == [large, "minimax-m3:cloud"] && ChatModelMenu.models(state, elsewhere).isEmpty
-              && ChatModelMenu.none(state, elsewhere).hasPrefix("Choose ") && ChatModelMenu.none(state, goose).hasSuffix("lists no models"),
+              && ChatModelMenu.unlisted(state, elsewhere, [])?.hasPrefix("Asking ") == true && ChatModelMenu.unlisted(state, goose, [])?.hasSuffix("lists no models") == true,
               "The model menu has the engine's models, not only the one the harness was started with, and none of another engine's: \(choices)")
         state.catalog = Catalog(state: .timeout)
 
@@ -678,10 +678,9 @@ extension Tests {
         window.sendEvent(key("\r", 36))
         conversation.draft = "And then this"
         let returned = await commandSoon { conversation.draft == "/hello\n\nAnd then this" }
-        check(returned && state.notice == "The conversation is open in another chat.",
-              "A command that fails goes back in the field, and the words written since stay: \(conversation.draft), \(state.notice)")
+        check(returned && conversation.refusal == "The conversation is open in another chat." && state.notice.isEmpty && ChatDetail.asks(state, chat),
+              "A command that fails goes back in the field, and the words written since stay: \(conversation.draft), \(conversation.refusal ?? "-")")
         conversation.writers = writers
-        state.notice = ""
         await typed("/comp")
         await press(enter)
         let waiting = await sent().count == 1

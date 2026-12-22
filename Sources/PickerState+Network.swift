@@ -518,6 +518,8 @@ extension PickerState {
         })
         mendRecord()
         noteSwitches()
+        // The rows that waited for this have another word now than their file.
+        Task { await remember() }
     }
     /// Puts the file right where it says less of a conversation than the Keychain: it was another program's hand, and whoever reads
     /// the file goes by it.

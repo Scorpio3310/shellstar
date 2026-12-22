@@ -336,7 +336,7 @@ struct BrowserPane: View {
                 BrowserToolbar(state: state, chat: chat, page: page, focus: hub.addressFocus[chat.id] ?? 0,
                                site: AnyView(BrowserSiteButton(hub: hub, chat: chat, page: page.url,
                                                                settings: { state.openSettings(pane: .browser) }) { notice = $0 }),
-                               go: { go($0, hub: hub) }, submit: { open($0, hub: hub) })
+                               go: { step in Task { await hub.take(step, in: chat) } }, submit: { open($0, hub: hub) })
                     .padding(.horizontal, BrowserTabStrip.inset).padding(.vertical, 8)
                     // In front of the tabs and the page, for the callout under the agent's mark.
                     .zIndex(1)
@@ -419,48 +419,10 @@ struct BrowserPane: View {
         .accessibilityLabel("Browser")
     }
 
-    /// The person's step from the toolbar. It is allowed whatever the policy says: the person asked for it.
-    private func go(_ step: BrowserToolbar.Step, hub: BrowserHub) {
-        if step == .stop {
-            hub.frontTab(chat.id)?.webView.stopLoading()
-            return
-        }
-        Task {
-            do {
-                try await hub.steer(chat) { tab in
-                    switch step {
-                    case .back: try await tab.back()
-                    case .forward: try await tab.forward()
-                    case .reload: try await tab.reload()
-                    case .stop: break
-                    }
-                }
-            } catch { failed(Self.words(error), hub: hub) }
-        }
-    }
     private func open(_ typed: String, hub: BrowserHub) {
         guard !typed.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        Task {
-            // The keyboard goes to the page that opened, unless the person has put it somewhere else meanwhile.
-            if let why = await navigate(typed, hub: hub) { failed(why, hub: hub) } else { pageFocus += 1 }
-        }
-    }
-    /// Why the person's step came to nothing. It is the hub's to show until the next page is there: here it would go with the
-    /// address, which changes back as a page fails.
-    private func failed(_ why: String?, hub: BrowserHub) {
-        if let why, hub.tabProblems[chat.id] == nil { hub.say(unopened: why, chat.id) }
-    }
-    /// The one place that opens what the person typed. It returns the words to show when that fails, nil when it worked.
-    private func navigate(_ typed: String, hub: BrowserHub) async -> String? {
-        guard let url = Self.address(typed) else {
-            return "Type an address, such as localhost:3000 or example.com. The browser does not search the web."
-        }
-        do {
-            try await hub.steer(chat) { try await $0.open(url) }
-            return nil
-        } catch {
-            return Self.words(error).map { "Could not open \(Self.display(url)). " + $0 }
-        }
+        // The keyboard goes to the page that opened, unless the person has put it somewhere else meanwhile.
+        Task { if await hub.enter(typed, in: chat) { pageFocus += 1 } }
     }
 
     /// What the pane says before any page, in words for the harness at hand. `hermesSkill`: whether Hermes Agent has
@@ -478,16 +440,6 @@ struct BrowserPane: View {
         default: "\(harness.name) opens pages here. You can also type an address above."
         }
     }
-    /// What went wrong, for the person. A page that is slow to load goes on loading, and says so itself.
-    static func words(_ error: Error) -> String? {
-        guard let error = error as? BrowserError else { return nil }
-        switch error {
-        case .navigation(let words), .unsupported(let words), .script(let words), .dialog(let words), .timeout(let words):
-            return words.isEmpty ? "Something went wrong." : words.hasSuffix(".") ? words : words + "."
-        case .noElement, .staleRef: return nil
-        }
-    }
-
     /// What the person typed, as an address: a URL with its scheme, a path on this Mac, or a host with a port
     /// and a path perhaps. Hosts on this Mac, development names and explicit ports are plain http, others https.
     /// Words that are no address give nil: the browser does not send them to a search engine.

@@ -548,21 +548,20 @@ struct NetPlaceDetails: View {
                 }
                 if let detail = flow.detail, !detail.isEmpty, detail != place.why {
                     Text(ChatMarks.shown(detail)).font(.system(size: 12, design: flow.cause.kind == .command || flow.cause.kind == .tool ? .monospaced : .default))
-                        .lineLimit(6)
+                        .lineLimit(6).textSelection(.enabled)
                 }
                 // The whole name, which the row may cut in the middle.
-                if let host = flow.host, host.count > 30 { Text(ChatMarks.shown(host)).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary) }
+                if let host = flow.host, host.count > 30 { Text(ChatMarks.shown(host)).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary).textSelection(.enabled) }
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(place.latest) { Text(Self.facts($0)) }
                     if place.count > place.latest.count { Text("and \(place.count - place.latest.count) before") }
                 }
-                .font(.system(size: 11.5)).monospacedDigit().foregroundStyle(ChatInk.secondary)
+                .font(.system(size: 11.5)).monospacedDigit().foregroundStyle(ChatInk.secondary).textSelection(.enabled)
             } else {
                 Text("Nothing has asked for it yet.").font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 

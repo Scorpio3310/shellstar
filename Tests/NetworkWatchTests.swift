@@ -691,7 +691,7 @@ extension Tests {
         again.resetSettings()
         check(again.network.policy == NetworkPolicy() && NetworkPolicy.load(from: store) == NetworkPolicy(), "Reset to Defaults puts them back")
         check(SettingsCatalog.rows(in: .chats).filter { $0.section == "Network" }.map(\.title)
-              == ["Watch Network Traffic", "Keep Network History", "Skip Statistics and Updates in New Chats", "Block Internet in New Chats"],
+              == ["Watch Network Traffic", "Keep Network History", "Skip Statistics and Updates", "Block Internet in New Chats"],
               "Settings › Chats has the Network section's four rows, Clear… beside Keep Network History")
     }
 }

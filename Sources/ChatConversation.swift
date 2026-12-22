@@ -1180,6 +1180,8 @@ struct ChatPermissionMode: Equatable, Sendable, Identifiable {
     var symbol: String
     /// A symbol after its name that stays where only the mode's own has room, as the lock of one that keeps to a folder.
     var mark: String?
+    /// Why it asks now, although it is Don't Ask in This Folder.
+    var asks: String?
     var id: String { permission.rawValue }
 
     /// The names that every harness's modes share.
@@ -1207,10 +1209,12 @@ struct ChatPermissionMode: Equatable, Sendable, Identifiable {
                 ChatPermissionMode(permission: .bypass, title: neverAsk, note: "Claude Code’s Bypass Permissions: " + never.lowercased(), symbol: "exclamationmark.shield")]
     }
 
-    /// The app's own mode of a chat that is kept to its folder, with its lock while macOS says that the fence holds.
-    static func inFolder(held: Bool) -> ChatPermissionMode {
-        ChatPermissionMode(permission: .inFolder, title: "Don’t Ask in This Folder", note: "Edits and commands run; web pages and MCP tools ask",
-                           symbol: "hand.raised.slash", mark: held ? Fence.lockMark : nil)
+    /// The app's own mode of a chat that is kept to its folder, with its lock while macOS says that the fence holds. `asks`: why
+    /// it doesn't hold all of the chat now. The mode asks then, and is not called by a name that says otherwise.
+    static func inFolder(held: Bool, asks: String? = nil) -> ChatPermissionMode {
+        ChatPermissionMode(permission: .inFolder, title: asks == nil ? "Don’t Ask in This Folder" : "Asks for Now",
+                           note: asks.map(FenceWords.asks) ?? "Edits and commands run; web pages and MCP tools ask",
+                           symbol: asks == nil ? "hand.raised.slash" : "hand.raised", mark: held && asks == nil ? Fence.lockMark : nil, asks: asks)
     }
 
     static func named(_ permission: ChatPermission, harness: String) -> ChatPermissionMode {

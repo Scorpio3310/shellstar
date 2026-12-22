@@ -62,11 +62,12 @@ enum ChatBlock: Identifiable, Equatable {
 
     /// The blocks, each with its turn. With a folder, a turn's changes card leaves out the harness's own files
     /// (`ChatChanges.of(_:in:)`) and the parts the person took back (`reverted`); a file outside the project stays.
+    /// `undoable` are the turns that can be undone, which have the card whatever their harness said of them.
     /// `kept` has the blocks of the turns before the one that runs: the column asks at every word that comes, and only a turn that
     /// is not as it was is gone through again. `work` says how the work of a turn that is over shows.
-    static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = [], kept: Kept? = nil,
-                       work: (String) -> ChatWork.Shown = { _ in .whole }) -> [Placed] {
-        kept?.match(folder, reverted, turns)
+    static func placed(_ turns: [ChatTurn], folder: String? = nil, reverted: Set<String> = [], undoable: Set<String> = [],
+                       kept: Kept? = nil, work: (String) -> ChatWork.Shown = { _ in .whole }) -> [Placed] {
+        kept?.match(folder, reverted, undoable, turns)
         var placed: [Placed] = []
         /// A turn's first block stands from the end of the turn before it.
         func add(_ own: [Placed]) {
@@ -78,7 +79,7 @@ enum ChatBlock: Identifiable, Equatable {
             // A turn that has not changed shares its items' storage with the one kept, and is told from it at once.
             if let known = kept?.turns[turn.id], known.turn == turn { add(known.shown(work(turn.id))); continue }
             var blocks: [ChatBlock] = []
-            of(turn, folder: folder, reverted: reverted, into: &blocks)
+            of(turn, folder: folder, reverted: reverted, undoable: undoable.contains(turn.id), into: &blocks)
             let own = ChatRhythm.placed(blocks, turn: turn.id)
             kept?.made += 1
             // The turn that runs is another one at every word, and its work stays as it is.
@@ -110,12 +111,15 @@ enum ChatBlock: Identifiable, Equatable {
             }
         }
         fileprivate var turns: [String: Made] = [:]
-        private var folder: String?, reverted: Set<String> = []
+        private var folder: String?, reverted: Set<String> = [], undoable: Set<String> = []
         /// How many times a turn was gone through, for the checks.
         fileprivate(set) var made = 0
 
-        /// Drops what was made for another folder, with other parts taken back, or of turns that are gone.
-        fileprivate func match(_ folder: String?, _ reverted: Set<String>, _ now: [ChatTurn]) {
+        /// Drops what was made for another folder, with other parts taken back, or of turns that are gone, and of a turn
+        /// that can be undone since, or no longer: that is known only a moment after its end.
+        fileprivate func match(_ folder: String?, _ reverted: Set<String>, _ undoable: Set<String>, _ now: [ChatTurn]) {
+            for id in undoable.symmetricDifference(self.undoable) { turns[id] = nil }
+            self.undoable = undoable
             if folder != self.folder || reverted != self.reverted {
                 turns = [:]
                 self.folder = folder
@@ -130,7 +134,7 @@ enum ChatBlock: Identifiable, Equatable {
     /// Claude Code's call that puts a plan to the person, whose input holds the plan.
     static let proposing = "ExitPlanMode"
 
-    private static func of(_ turn: ChatTurn, folder: String?, reverted: Set<String>, into blocks: inout [ChatBlock]) {
+    private static func of(_ turn: ChatTurn, folder: String?, reverted: Set<String>, undoable: Bool, into blocks: inout [ChatBlock]) {
         // What is thought between two calls goes with the next one, once there is one; the calls stay one group.
         var group: [ChatItem] = [], thoughts: [ChatItem] = [], stepped = false
         func close() {
@@ -219,7 +223,7 @@ enum ChatBlock: Identifiable, Equatable {
         let files = folder.map { ChatChanges.of(turn, in: $0) } ?? ChatChanges.of(turn)
         // A file taken back in Review is no longer what the turn changed; a card left with none goes.
         let left = ChatRevert.remaining(files, reverted: reverted)
-        if turn.stop != nil, !left.isEmpty {
+        if turn.stop != nil, undoable || !left.isEmpty {
             blocks.append(.changes(turn: turn.id, left))
         }
         // A turn the person stopped says so under what it got to, said or not (see `ChatReplyFooter`).

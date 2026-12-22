@@ -17,6 +17,7 @@ Shellstar is a Mac app for coding agents on a model of your own. It starts Claud
 ### New since the last beta
 
 - **The Chat view.** Every harness but OpenClaw now opens as a conversation, and new chats begin there. If you'd rather have the terminal, choose it in **Settings › Chats › Open New Chats In**, or hold ⌥ as you start a chat.
+- **Undo a turn.** One click on a turn's card puts back the files it changed, in every harness the Chat view shows, also the ones its commands changed. What you changed since stays, and **Redo** takes it back.
 - **A harness can update without breaking your chats.** Shellstar says when yours is newer than the one it was checked with. When the Chat view can't follow a version, the chat goes on in its terminal, and new ones begin there until either is updated.
 - **Instructions for a project,** once for every harness: its `AGENTS.md`, and notes that are yours alone.
 - **What fills the context.** Click it in the status bar, for Claude Code and Codex. When it is almost full, compact it or go on in a new chat with a summary.

@@ -118,7 +118,7 @@ It needs:
 
 ### The Chat view
 
-A new chat opens as a conversation. Its steps fold into rows that say what each came to, such as "12 passed". Approvals, questions and plans are cards, with the whole command or the edit's diff. A turn that changed files ends with **Review**, where you can take back what you don't want. The composer has the model, the mode, `@` for files and `/` for commands. **Chat | Terminal** (⌘J) shows the same conversation in its terminal and back; OpenClaw alone stays in its terminal.
+A new chat opens as a conversation. Its steps fold into rows that say what each came to, such as "12 passed". Approvals, questions and plans are cards, with the whole command or the edit's diff. A turn that changed files ends with **Undo**, which puts them all back, also the ones its commands changed, and **Review**, where you take back only what you don't want. The composer has the model, the mode, `@` for files and `/` for commands. **Chat | Terminal** (⌘J) shows the same conversation in its terminal and back; OpenClaw alone stays in its terminal.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.png">
@@ -189,7 +189,7 @@ The [full guide](docs/guide.md) has the rest: every key, the Terminal menu, laun
 
 - **Your code and your conversations.** The model runs on your Mac, and the app itself sends neither anywhere. Ollama's cloud models are marked **Cloud** and never chosen for you. A server of yours on another computer gets nothing until you agree that chats go there, and its key stays in the Keychain.
 - **What the app reads.** The harnesses' records of conversations and oMLX's usage history, read-only. It takes what it shows, such as titles, sizes, models and token counts. For a project's branch and changes it runs `git status` with the repository's own hooks and filters switched off.
-- **What it keeps.** Its state is in `~/.config/shellstar`, readable by you alone: your projects and their settings, the open chats with what each composer holds and their last turns that failed or were stopped, and the pictures you add to a chat, for 30 days. The network history and the benchmark's results stay on this Mac as well, until you export one.
+- **What it keeps.** Its state is in `~/.config/shellstar`, readable by you alone: your projects and their settings, the open chats with what each composer holds and their last turns that failed or were stopped, and the pictures you add to a chat, for 30 days. For **Undo** it keeps copies of a project's files from before and after each turn, for 7 days, until you switch that off. The network history and the benchmark's results stay on this Mac as well, until you export one.
 - **What it asks the internet by itself.** Two things a day, each with its switch in Settings: the npm registry for the newest version of the harness you are looking at, and GitHub for Shellstar's releases. The requests name the package, or the repository and Shellstar's version, and nothing else.
 - **What harnesses report to it.** That a chat works, waits, finished or failed, with one short line and token counts, and of a tool call its name, a command's first words, an edited file's name and a fingerprint. Never a prompt, a reply or a tool's output. It comes over a socket that only your user can open.
 - **The agent's browser** keeps each project's website data apart from Safari and from other projects, and clears it when you ask.

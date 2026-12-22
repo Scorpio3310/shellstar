@@ -389,6 +389,14 @@ struct Store {
     func setTurnless(_ engines: Set<EngineKind>) throws {
         try locked { try write(EngineKind.allCases.filter(engines.contains).map { $0.rawValue + "\n" }.joined(), Store.turns) }
     }
+    /// Whether copies of what each turn changed are kept, by which it can be undone: Keep Copies for Undo. They are,
+    /// unless the file says off.
+    var undoKept: Bool {
+        ((try? read("undo-copies")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) != "off"
+    }
+    func setUndoKept(_ on: Bool) throws {
+        try locked { try write(on ? "on\n" : "off\n", "undo-copies") }
+    }
     /// The size of the text in the built-in terminal, in points.
     var fontSize: Int {
         Int(((try? read("font-size")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines))

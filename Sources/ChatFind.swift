@@ -63,7 +63,7 @@ enum ChatFinding {
     /// The texts of a block that find looks through, in the order the block shows them, as it shows them.
     static func texts(_ block: ChatBlock) -> [String] {
         switch block {
-        case .user(_, let message): [ChatRevert.parted(message.text).text]
+        case .user(_, let message): [ChatUndo.parted(message.text).text]
         case .text(_, let text), .planned(_, let text): ChatMarkdown.segments(text.text).compactMap(\.searchable)
         case .approval(_, let approval): approval.plan.map { ChatMarkdown.segments($0).compactMap(\.searchable) } ?? []
         case .proposal(_, let plan, _): ChatMarkdown.segments(plan).compactMap(\.searchable)

@@ -95,6 +95,7 @@ enum SettingsCatalog {
         // true of notifications only (the notifications row's help says it): so the pane fits its window.
         SettingsSection(pane: .chats, title: "Chats"),
         SettingsSection(pane: .chats, title: "Waiting Chats"),
+        SettingsSection(pane: .chats, title: "Undo"),
         SettingsSection(pane: .chats, title: "Network", footer: "For chats in \(appName)'s window, not those in Terminal."),
         SettingsSection(pane: .terminal, title: "Text", footer: "The colours follow Appearance, in General."),
         SettingsSection(pane: .harnesses, title: "New Projects", footer: "The Terminal menu uses the same choice."),
@@ -174,6 +175,7 @@ enum SettingsCatalog {
                     detail: "A notification when a chat you aren't looking at needs you.",
                     help: "Shows a notification when the harness asks for permission, has a question, has finished, has stopped with an error or may be stuck in a chat that you are not looking at, and when the engine of a running chat stops responding or the Mac's memory is critical while chats run. The mark in the sidebar and the number on the Dock icon show either way.",
                     keywords: ["alert", "banner", "bell", "badge", "Dock", "permission", "error", "stopped", "oMLX", "Ollama", "engine", "memory"]),
+        UndoCopiesLine.words,
         SettingText(id: "network-watch", pane: .chats, section: "Network", title: "Watch Network Traffic",
                     detail: "Shows where each new chat's programs connect, and how much they send.",
                     help: "Each new chat in this window gets a proxy of its own on this Mac, which sees the host each of its programs connects to, which program it was, and the bytes each way. It never sees inside an encrypted connection. Connections that go around the proxy, such as those to the local model, are seen too. Chats that run keep what they started with.",

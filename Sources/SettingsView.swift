@@ -358,6 +358,9 @@ struct SettingsRow: View {
             }
         case "stuck-chats":
             toggle(Binding(get: { state.noticesStuck }, set: state.setNoticesStuck))
+        case "undo-copies":
+            UndoCopiesLine(text: text, keeps: Binding(get: { state.undoKept }, set: state.setUndoKept), size: state.undoSize, delete: state.deleteUndoCopies)
+                .task { await state.measureUndo() }
         case "network-watch":
             toggle(networkBinding(\.watch))
         case "network-history":

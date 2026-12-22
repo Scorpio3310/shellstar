@@ -979,8 +979,6 @@ struct ChatPlanCard: View {
     let approval: ChatApproval
     let plan: String
     @State private var sending = false
-    /// The mode Start goes on in, until the person picks another (`ChatApprovalWords.start`).
-    @State private var mode: ChatApproval.Option?
 
     /// A plan longer than this scrolls inside the card.
     static let tallest: CGFloat = 360
@@ -1001,7 +999,8 @@ struct ChatPlanCard: View {
         let words = conversation.answering?.id == id ? conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         // Only the first card that waits takes the keys, and Esc is find's while its bar is up.
         let keys = conversation.transcript.pendingApproval?.id == id
-        let starts = ChatApprovalWords.starts(approval), start = mode ?? ChatApprovalWords.start(approval)
+        // The mode Start goes on in, until the person picks another.
+        let starts = ChatApprovalWords.starts(approval), start = conversation.starts[id] ?? ChatApprovalWords.start(approval)
         return ChatAskingCard(symbol: "list.bullet.clipboard", title: "Start on this plan?", since: conversation.meter.clock.asked[id]) {
             ChatPlanText(plan: plan)
         } leading: {
@@ -1017,7 +1016,7 @@ struct ChatPlanCard: View {
             if starts.count > 1 {
                 HStack(spacing: 4) {
                     Text("then").foregroundStyle(ChatInk.secondary)
-                    Picker("Then", selection: Binding(get: { start ?? .session }, set: { mode = $0 })) {
+                    Picker("Then", selection: Binding(get: { start ?? .session }, set: { conversation.starts[id] = $0 })) {
                         ForEach(starts, id: \.self) { Text(ChatApprovalWords.plan($0)).tag($0) }
                     }
                     .pickerStyle(.menu).labelsHidden().fixedSize()
@@ -1162,7 +1161,6 @@ struct ChatQuestionCard: View {
     let conversation: ChatSessionController
     let id: String
     let question: ChatQuestion
-    @State private var form: ChatAnswers?
     @Environment(\.chatType) private var type
 
     var body: some View {
@@ -1172,7 +1170,7 @@ struct ChatQuestionCard: View {
         }
     }
 
-    private var answers: ChatAnswers { form ?? ChatAnswers(question) }
+    private var answers: ChatAnswers { conversation.form(of: id, question) }
 
     private var card: some View {
         // The first question is the card's title; one after it heads its own choices.
@@ -1185,7 +1183,7 @@ struct ChatQuestionCard: View {
                         Button {
                             var next = answers
                             next.choose(index, choice.label)
-                            form = next
+                            conversation.forms[id] = next
                         } label: {
                             choiceRow(part, picked: answers.picked(index, choice.label), choice.label, choice.detail)
                         }
@@ -1197,7 +1195,7 @@ struct ChatQuestionCard: View {
                             var next = answers
                             next.other[index] = words
                             next.write(index, !words.isEmpty || next.writing[index])
-                            form = next
+                            conversation.forms[id] = next
                         }))
                         .textFieldStyle(.plain)
                     }

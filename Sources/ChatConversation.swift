@@ -1053,10 +1053,14 @@ struct ChatAnswers: Equatable, Sendable {
     /// The labels chosen, in the order the card has them, and the words written last.
     var answers: [[String]] {
         question.parts.indices.map { index in
-            let labels = question.parts[index].choices.map(\.label).filter { chosen[index].contains($0) }
-            let words = other[index].trimmingCharacters(in: .whitespacesAndNewlines)
-            return labels + (writing[index] && !words.isEmpty ? [words] : [])
+            question.parts[index].choices.map(\.label).filter { chosen[index].contains($0) } + own(index)
         }
+    }
+    /// The person's own words, in the parts where "Other…" is chosen.
+    var words: [String] { question.parts.indices.flatMap(own) }
+    private func own(_ part: Int) -> [String] {
+        let words = other[part].trimmingCharacters(in: .whitespacesAndNewlines)
+        return writing[part] && !words.isEmpty ? [words] : []
     }
     /// Every part has an answer.
     var ready: Bool { answers.allSatisfy { !$0.isEmpty } }
@@ -1480,6 +1484,19 @@ extension ChatSessionController {
     /// The person's answer on a question's card. Skip answers nothing.
     func answer(_ id: String, _ answers: ChatAnswers?, question: ChatQuestion) async throws {
         try await answer(id, with: answers?.answers ?? ChatAnswers.skipped(question))
+        forms[id] = nil
+    }
+    /// What the question's card holds. Another question that came by the same id starts anew.
+    func form(of id: String, _ question: ChatQuestion) -> ChatAnswers {
+        forms[id].flatMap { $0.question.parts == question.parts ? $0 : nil } ?? ChatAnswers(question)
+    }
+    /// The person's own words on the cards of questions that wait. A quit ends the questions, and the composer keeps the
+    /// words (`KeptComposer`).
+    var answerWords: [String] {
+        (transcript.openTurn?.items ?? []).flatMap { item -> [String] in
+            guard case .question(let question) = item.content, question.pending else { return [] }
+            return form(of: item.id, question).words
+        }
     }
 
     /// The person's answer on a plan's card: start on it in a mode, or keep planning, with what to change.

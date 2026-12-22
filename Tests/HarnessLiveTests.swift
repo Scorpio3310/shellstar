@@ -836,41 +836,58 @@ extension Tests {
         let folders = [(project, "")] + (given["SHELLSTAR_LIVE_TWIN"].map { [($0, "twin")] } ?? [])
         for (project, mark) in folders { for kind in ["open", "kept"] {
             guard kind == "open" || Fence.availability(harness, home: home).ok else { print("LIVE \(harness) history, kept: not offered"); continue }
+            // The terminal alone, again and again.
+            let times = given["SHELLSTAR_LIVE_TERMINALS"].flatMap(Int.init)
             func launch() -> LiveLaunch { LiveLaunch(kind, harness: harness, project: project, app: app, environment: values) }
             var word = "quince\(mark)\(kind)chat"
             // Hermes Agent is set up only by its own settings file, which the app's launcher leaves alone and this run has made.
-            let own = NetworkGateway.harnesses.contains(harness), chat = own ? run.chat(in: project) : run.chat(in: project, trusted: true, launched: launch())
-            chat.begin()
-            _ = await run.until { chat.running || !chat.active }
-            let went = await run.turn(chat, "Please greet \(word)")
-            run.say("history, \(kind), Chat view, one turn", went.ended && run.told(word) && chat.session != nil, "\(chat.phase) \(run.last(chat))")
-            made.append(LiveChat(kind: mark + kind, view: "Chat view", word: word, session: chat.session, folder: project))
-            await run.end(chat)
-
-            word = "quince\(mark)\(kind)terminal"
-            if own {
-                let shown = await run.terminal(["sleep:8", "still:", "Please greet \(word)", "key:return", "sleep:8", "still:", "sleep:3"], in: project).shown
-                run.say("history, \(kind), terminal, one turn", run.told(word), run.told(word) ? "" : "the model was never asked\n\(shown.suffix(1100))")
-                made.append(LiveChat(kind: mark + kind, view: "terminal", word: word, session: nil, folder: project))
-                continue
+            let own = NetworkGateway.harnesses.contains(harness), launched = launch(), chat = own ? run.chat(in: project) : run.chat(in: project, trusted: true, launched: launched)
+            if times == nil {
+                chat.begin()
+                _ = await run.until { chat.running || !chat.active }
+                let went = await run.turn(chat, "Please greet \(word)")
+                // Ended outright, as by a crash or a Mac that loses its power, once the answer is there.
+                if given["SHELLSTAR_LIVE_KILLED"] != nil {
+                    var below: Set<pid_t> = Set([launched.leader.withLock { $0 }].compactMap { $0 }), grew = !below.isEmpty
+                    let table = ProcessTree.table()
+                    while grew { grew = table.reduce(false) { below.contains($1.parent) && below.insert($1.pid).inserted || $0 } }
+                    for pid in below where pid > 1 { kill(pid, SIGKILL) }
+                    print("LIVE \(harness) history, \(kind): \(below.count) processes killed")
+                }
+                run.say("history, \(kind), Chat view, one turn", went.ended && run.told(word) && chat.session != nil, "\(chat.phase) \(run.last(chat))")
+                made.append(LiveChat(kind: mark + kind, view: "Chat view", word: word, session: chat.session, folder: project))
+                await run.end(chat)
+                if given["SHELLSTAR_LIVE_KILLED"] != nil { continue }
             }
-            let terminal = Process(), output = Pipe()
-            do {
-                let start = try launch().launch(folder: project, terminal: true)
-                terminal.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-                terminal.arguments = ["-I", fm.currentDirectoryPath + "/Tests/live/terminal.py", "sleep:6", "still:", "key:return", "sleep:2", "Please greet \(word)", "key:return",
-                                      "sleep:6", "still:", "sleep:3", "--", start.executable] + start.arguments
-                terminal.environment = start.values
-                terminal.currentDirectoryURL = URL(fileURLWithPath: start.start)
-                terminal.standardInput = FileHandle.nullDevice
-                terminal.standardOutput = output
-                terminal.standardError = output
-                try terminal.run()
-            } catch { run.say("history, \(kind), terminal, one turn", false, "not started: \(error)"); continue }
-            let shown = String(decoding: await Task.detached { output.fileHandleForReading.readDataToEndOfFile() }.value, as: UTF8.self)
-            terminal.waitUntilExit()
-            run.say("history, \(kind), terminal, one turn", run.told(word), run.told(word) ? "" : "the model was never asked\n\(shown.suffix(1100))")
-            made.append(LiveChat(kind: mark + kind, view: "terminal", word: word, session: nil, folder: project))
+
+            for turn in 1 ... (times ?? 1) {
+                word = "quince\(mark)\(kind)terminal" + (times == nil ? "" : "\(turn)x")
+                if own {
+                    let shown = await run.terminal(["sleep:8", "still:", "Please greet \(word)", "key:return", "sleep:8", "still:", "sleep:3"], in: project).shown
+                    run.say("history, \(kind), terminal, one turn", run.told(word), run.told(word) ? "" : "the model was never asked\n\(shown.suffix(1100))")
+                    made.append(LiveChat(kind: mark + kind, view: "terminal", word: word, session: nil, folder: project))
+                    continue
+                }
+                let terminal = Process(), output = Pipe()
+                do {
+                    let start = try launch().launch(folder: project, terminal: true)
+                    terminal.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                    terminal.arguments = ["-I", fm.currentDirectoryPath + "/Tests/live/terminal.py", "sleep:6", "still:", "key:return", "sleep:2", "Please greet \(word)", "key:return",
+                                          "sleep:6", "still:", "sleep:3", "--", start.executable] + start.arguments
+                    terminal.environment = start.values
+                    terminal.currentDirectoryURL = URL(fileURLWithPath: start.start)
+                    terminal.standardInput = FileHandle.nullDevice
+                    terminal.standardOutput = output
+                    terminal.standardError = output
+                    try terminal.run()
+                } catch { run.say("history, \(kind), terminal, one turn", false, "not started: \(error)"); continue }
+                let shown = String(decoding: await Task.detached { output.fileHandleForReading.readDataToEndOfFile() }.value, as: UTF8.self)
+                terminal.waitUntilExit()
+                let screen = run.out + "/terminal-\(mark)\(kind)-\(turn).txt"
+                try? shown.write(toFile: screen, atomically: true, encoding: .utf8)
+                run.say("history, \(kind), terminal, one turn", run.told(word), run.told(word) ? "" : "the model was never asked; the screen is in \(screen)")
+                made.append(LiveChat(kind: mark + kind, view: "terminal", word: word, session: nil, folder: project))
+            }
         } }
         try JSONEncoder().encode(made).write(to: URL(fileURLWithPath: run.out + "/history.json"))
     }

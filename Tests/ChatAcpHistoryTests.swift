@@ -91,7 +91,13 @@ extension Tests {
         }
         // Its record has no title yet: the list takes the prompt from the summary beside it, and no other conversation's.
         try write("meta.json", Data(#"{"session_id":"\#(early)","title":null,"first_prompt_preview":null,"start_time":"2026-12-22T10:53:04.585000+00:00","end_time":"2026-12-22T10:53:05.030000+00:00","environment":{"working_directory":"/p/early"},"origin_directory":"/p/early"}"#.utf8))
-        check(VibeStore.list(for: "/p/early", in: stores).isEmpty, "vibe: a conversation in which nothing was asked is not in the list")
+        func titles() -> [String] { VibeStore.list(for: "/p/early", in: stores).map(\.title) }
+        // Its program was killed before it wrote that summary: the conversation itself says what was asked, or that nothing was.
+        try write("generations/0000000000000000/manifest.json", Data(#"{"projection_state":{"chunks":[]}}"#.utf8))
+        try write("CURRENT", Data(#"{"session_id":"\#(early)","generation":"0000000000000000","snapshot_sequence":0}"#.utf8))
+        check(titles() == ["Please greet quinceopenchat"], "vibe: one that only its journal knows is listed under its prompt: \(titles())")
+        for number in ["0000000000000001", "0000000000000005"] { try write("journal/\(number).jsonl", Data()) }
+        check(titles().isEmpty, "vibe: a conversation in which nothing was asked is not in the list")
         for (owner, titles) in [("0b97b053-01cc-f3f7-3639-93d9392014c3", [String]()), (early, ["Please greet quinceopenchat"])] {
             try write("listing-summary.json", Data(#"{"summary_version":1,"entry":{"session_id":"\#(owner)","session":{"id":"\#(owner)","title":null,"preview":"Please greet quinceopenchat"}}}"#.utf8))
             check(VibeStore.list(for: "/p/early", in: stores).map(\.title) == titles, "vibe: one without a title is listed under its prompt: \(titles)")

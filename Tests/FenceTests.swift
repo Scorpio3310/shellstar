@@ -368,7 +368,10 @@ extension Tests {
              [".claude/projects/-other/a.jsonl", ".claude/history.jsonl", ".claude/.credentials.json"]),
             ("codex", [".codex/sessions/2026/a.jsonl", ".codex/state_5.sqlite", ".codex/state_5.sqlite-wal", ".codex/installation_id", ".codex/thread-writer-locks/a"], [".codex/config.toml"],
              [".codex/config.toml", ".codex/hooks.json", ".codex/state_5.sqlitex"], [".codex/auth.json", ".codex/history.jsonl"]),
-            ("opencode", [".config/opencode/.gitignore", "{fence}/opencode/opencode.db"], [".config/opencode/opencode.json"], [".config/opencode/opencode.json", ".local/share/opencode/opencode.db"],
+            // Its search lies in its cache, and the person's own would be run outside the fence.
+            ("opencode", [".config/opencode/.gitignore", "{fence}/opencode/opencode.db", "{fence}/cache/opencode/bin/new", "{fence}/cache/opencode/new.json"],
+             [".config/opencode/opencode.json", "{fence}/cache/opencode/models.json", "{fence}/cache/opencode/bin/rg"],
+             [".config/opencode/opencode.json", ".local/share/opencode/opencode.db", ".cache/opencode/models.json", ".cache/opencode/bin/rg", "{fence}/cache/opencode/bin/rg"],
              [".local/share/opencode/auth.json", ".local/share/opencode/opencode.db"]),
             ("pi", [".pi/agent/sessions/-{slug}--/a.jsonl", ".pi/agent/settings.json.lock", "{fence}/pi/auth.json"], [".pi/agent/settings.json"],
              [".pi/agent/settings.json", ".pi/agent/extensions/x.js", "{fence}/pi/extensions.js"], [".pi/agent/auth.json", ".pi/agent/sessions/--other--/a.jsonl"]),

@@ -35,6 +35,7 @@ extension Tests {
         try await looseStarts(root)
         try await looseWords(root)
         try await looseGoesOn(root)
+        try await looseGiven(root)
         looseShortcut()
         try looseKeeper(root)
         try await looseWindow(root)
@@ -704,6 +705,96 @@ extension Tests {
         }
         check(mac.state.store.harnesses()[shop] == "claude" && mac.state.store.assignments()[shop] == medium && mac.state.uses[mac.path("site")] == nil, "No project's rows were changed")
         await mac.end()
+    }
+
+    /// What the person gave the chat goes along as well, and Go On in a Project… stands on the newest card alone.
+    private static func looseGiven(_ root: URL) async throws {
+        let mac = try LooseMac(root, "given", installed: ["pi", "claude"], projects: ["shop"]), state = mac.state, shop = mac.path("shop")
+        try state.store.record(shop, time: 100, limit: 20)
+        try state.store.assign(shop, harness: "claude")
+        try state.store.assign(shop, model: medium)
+        state.reload()
+        await mac.ready()
+        let desk = mac.root.appendingPathComponent("Desktop")
+        try fm.createDirectory(at: desk, withIntermediateDirectories: true)
+        for (name, words) in ["beans.txt": "Yirgacheffe", "shot.png": "a picture", "notes.md": "mine"] { try words.write(to: desk.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        try "the shop's".write(toFile: shop + "/notes.md", atomically: true, encoding: .utf8)
+        let (started, _) = await mac.start(LooseWords(text: "What goes with these?", attachments: [
+            ChatAttachment(path: desk.path + "/beans.txt", kind: .file), ChatAttachment(path: desk.path + "/shot.png", kind: .image), ChatAttachment(path: desk.path + "/notes.md", kind: .file)]))
+        guard let chat = started, let conversation = chat.conversation, let engine = mac.engines.last else { return check(false, "A chat with files") }
+        _ = await soon { conversation.turns.contains { !$0.items.isEmpty } }
+        func wrote(_ name: String) -> DiffModel { DiffModel.writing("line\n", path: mac.folder + "/" + name) }
+        func ends(_ id: String, _ name: String) async throws {
+            try "the \(id)".write(toFile: mac.folder + "/" + name, atomically: true, encoding: .utf8)
+            await engine.say(.toolStarted(id: id, name: "write", kind: .edit, title: name), .toolUpdated(id: id, ChatToolUpdate(status: .done, diffs: [wrote(name)])),
+                             .textDelta(id: "a" + id, "Done."), .turnEnded(.endTurn, usage: nil))
+            _ = await soon { !conversation.busy }
+        }
+        try await ends("first", "plan.md")
+        state.askGoOn(chat)
+        guard let editor = state.loose.going else { return check(false, "The sheet comes up: \(state.notice)") }
+        await editor.settled()
+        check(editor.files.map(\.name) == ["plan.md", "beans.txt", "shot.png", "notes.md"] && editor.files.map(\.given) == [false, true, true, true],
+              "Copy Along has what the chat made, and what the person gave it: \(editor.files.map(\.name))")
+        check(editor.files.map { $0.source != nil } == [false, false, true, false] && editor.left == ["notes.md": .taken] && editor.ticked.map(\.name) == ["plan.md", "beans.txt", "shot.png"],
+              "the copies from the chats' folder, a picture that went inside the message from where it is, and none whose name is taken: \(editor.left)")
+        let done = await state.goOn(chat, in: shop, files: editor.ticked)
+        check(done == nil && text(URL(fileURLWithPath: shop + "/beans.txt")) == "Yirgacheffe" && text(URL(fileURLWithPath: shop + "/shot.png")) == "a picture"
+              && text(URL(fileURLWithPath: shop + "/notes.md")) == "the shop's" && text(desk.appendingPathComponent("beans.txt")) == "Yirgacheffe",
+              "They are in the project, whose own file stays, and the person's stay where they were: \(done ?? "")")
+        check(state.terminals.chats.last?.conversation?.draft.contains("Not copied: notes.md.") == true, "and the summary names the one that isn't: \(state.terminals.chats.last?.conversation?.draft ?? "-")")
+        state.loose.going = nil
+
+        // A second turn that changes something, and a third that doesn't.
+        state.show(chat)
+        conversation.draft = "Another"
+        try await conversation.submit()
+        _ = await soon { conversation.busy }
+        try await ends("second", "menu.md")
+        conversation.draft = "Thanks"
+        try await conversation.submit()
+        _ = await soon { conversation.busy }
+        await engine.say(.textDelta(id: "a3", "You're welcome."), .turnEnded(.endTurn, usage: nil))
+        _ = await soon { !conversation.busy }
+        let placed = ChatBlock.placed(conversation.turns, folder: mac.folder), cards = placed.compactMap { if case .changes(let turn, _) = $0.block { turn } else { nil } }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 1600), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ChatConversationView(state: state, chat: chat, conversation: conversation))
+        enhancedAccessibility(true)
+        var buttons = 0
+        let there = await soon {
+            window.contentView?.layoutSubtreeIfNeeded()
+            let texts = elements(window).map(\.text)
+            buttons = texts.filter { $0 == GoOnButton.title }.count
+            return texts.contains { $0.contains("menu.md") || $0.contains("You're welcome.") } && buttons > 0
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        window.contentView?.layoutSubtreeIfNeeded()
+        buttons = elements(window).filter { $0.text == GoOnButton.title }.count
+        enhancedAccessibility(false)
+        window.contentView = nil
+        window.close()
+        check(cards.count == 2 && ChatConversationView.changed(placed) == cards.last && there && buttons == 1, "Of two cards only the newest has Go On in a Project…: \(cards.count) cards, \(buttons) buttons")
+        await mac.end()
+
+        // What a message can name, and what of it is offered.
+        let folder = mac.folder, kept = mac.root.appendingPathComponent("kept").path
+        try fm.createDirectory(atPath: folder + "/drafts", withIntermediateDirectories: true)
+        func turn(_ id: String, _ files: [ChatAttachment]) -> ChatTurn { ChatTurn(id: id, items: [ChatItem(id: "u" + id, content: .user(ChatUserMessage(text: "t", attachments: files)))]) }
+        func file(_ path: String, _ kind: ChatAttachment.Kind = .file) -> ChatAttachment { ChatAttachment(path: path, kind: kind) }
+        let turns = [turn("old", [file(folder + "/beans.txt"), file(desk.path + "/theirs.txt")]),
+                     turn("new", [file(desk.path + "/beans.txt"), file(desk.path + "/shot.png", .image), file(kept + "/pasted.png", .image), file(desk.path + "/x.png", .element), file(folder + "/drafts"), file("")])]
+        check(LooseChats.given(turns, sent: ["new"], in: folder, kept: kept).map { $0.name + ($0.source == nil ? "" : " from its place") } == ["beans.txt", "shot.png from its place"],
+              "Offered are files in the chats' folder, and what was sent in this run: none that only the records name, no folder, no pasted picture, no element, and a name once: \(LooseChats.given(turns, sent: ["new"], in: folder, kept: kept).map(\.name))")
+        // By the rules of a file that goes with a message.
+        try "words".write(to: desk.appendingPathComponent("CLAUDE.md"), atomically: true, encoding: .utf8)
+        try "words".write(to: desk.appendingPathComponent(".hidden"), atomically: true, encoding: .utf8)
+        let key = Fence.home + "/.ssh/id_ed25519"
+        let given = ["CLAUDE.md": desk.path + "/CLAUDE.md", ".hidden": desk.path + "/.hidden", "id_ed25519": key, "gone.txt": desk.path + "/gone.txt", "Desktop": desk.path, "shot.png": desk.path + "/shot.png"]
+        let left = LooseCopy.look(given.keys.sorted(), from: folder, to: mac.root.path, given: given)
+        check(left == ["CLAUDE.md": .runs, ".hidden": .runs, "id_ed25519": .key, "gone.txt": .gone, "Desktop": .taken] || left == ["CLAUDE.md": .runs, ".hidden": .runs, "id_ed25519": .key, "gone.txt": .gone, "Desktop": .unreadable],
+              "Not one that a harness or a shell would run or follow, no key, no folder: \(left)")
+        check(try LooseCopy.copy(given.keys.sorted(), from: folder, to: mac.path("shop"), given: given).copied == [], "and copying keeps to the same, where one is there already: \(left.count)")
     }
 
     // MARK: The shortcut

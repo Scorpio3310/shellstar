@@ -50,6 +50,58 @@ extension Tests {
         let ended = AcpHistory.read(harness: "vibe", session: halted, places: cut)?.turns ?? []
         check(ended.map(\.stop) == [.cancelled] && ended.flatMap(\.items).contains { if case .tool(let call) = $0.content { call.status == .cancelled } else { false } },
               "vibe: a stopped command reads Stopped from the records too: \(ended.map(\.stop))")
+        // One whose program ended right after its answer: the snapshot is still the empty first one, and all of it in the
+        // journal, as it was recorded; and what else a step can do to an entry.
+        let early = "195fe40e-4fac-2f42-5152-b6d902ce8371"
+        let recordedLines = [
+            #"{"sequence":3,"type":"projection_delta","payload":{"delta":[{"op":"append_entry","entry":{"id":"u","type":"message","role":"user","content":[{"text":"Please greet quinceopenchat","type":"text"}],"createdAt":1797936785030,"updatedAt":1797936785030}},{"op":"set_envelope","state":{}}]}}"#,
+            #"{"sequence":4,"type":"action_intent","payload":{"action_id":"a"}}"#,
+            #"{"sequence":5,"type":"projection_delta","payload":{"delta":[{"op":"append_entry","entry":{"id":"e","type":"effect","toolCallId":"c","detail":{"kind":"tool","toolName":"bash","input":{"command":"ls"}},"state":{"status":"running"}}},{"op":"append_entry","entry":{"id":"x","type":"message","role":"assistant","content":[{"text":"Never mind","type":"text"}]}}]}}"#,
+            #"{"sequence":6,"type":"projection_delta","payload":{"delta":[{"op":"replace_entry","id":"e","entry":{"id":"e","type":"effect","toolCallId":"c","detail":{"kind":"tool","toolName":"bash","input":{"command":"ls"}},"state":{"status":"completed","output":{"content":[{"type":"text","text":"a.txt"}]}}}},{"op":"remove_entry","id":"x"}]}}"#,
+            #"{"sequence":7,"type":"projection_delta","payload":{"delta":[{"op":"append_entry","entry":{"id":"a","type":"message","role":"assistant","outcome":{"type":"committed"},"content":[{"text":"Hello from the canned model.","type":"text"}],"createdAt":1797936785121,"updatedAt":1797936785121}}]}}"#,
+        ]
+        let whole = ["Please greet quinceopenchat", "a.txt", "Hello from the canned model."], entries = recordedLines[0].components(separatedBy: #""entry":"#)[1].components(separatedBy: #"},{"op":"set_envelope""#)[0]
+        let chunk = String(repeating: "ab", count: 32), end = Data(recordedLines[4].utf8)
+        func write(_ path: String, _ data: Data) throws {
+            let file = stores.appendingPathComponent("unified/\(early)/" + path)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: file)
+        }
+        // The number of the last record in the snapshot, what the snapshot holds, how much of the last line was written, and
+        // what is to be read: nothing in the snapshot; the last line cut off as the program was killed, once within a letter;
+        // a snapshot that holds the prompt already although its number says less; one that says the journal is all in it.
+        let accent = Data(#"{"sequence":7,"type":"projection_delta","payload":{"delta":[{"op":"append_entry","entry":{"id":"a","content":[{"text":"caf\#u{E9}"#.utf8).dropLast()
+        for (what, last, held, tail, words) in [("only in the journal", 0, false, end, whole), ("a line cut off", 0, false, end.prefix(end.count / 2), Array(whole.prefix(2))),
+                                                ("a letter cut off", 0, false, Data(accent), Array(whole.prefix(2))), ("in both", 0, true, end, whole),
+                                                ("in the snapshot alone", 7, true, end, Array(whole.prefix(1)))] as [(String, Int, Bool, Data, [String])] {
+            try write("CURRENT", Data(#"{"session_id":"\#(early)","generation":"0000000000000000","snapshot_sequence":\#(last)}"#.utf8))
+            try write("generations/0000000000000000/manifest.json", Data(#"{"projection_state":{"chunks":[\#(held ? "\"\(chunk)\"" : "")]}}"#.utf8))
+            try write("chunks/\(chunk).json", Data("[\(entries)]".utf8))
+            try write("journal/0000000000000001.jsonl", Data((recordedLines[..<2].joined(separator: "\n") + "\n").utf8))
+            try write("journal/0000000000000005.jsonl", Data((recordedLines[2 ..< 4].joined(separator: "\n") + "\n").utf8) + tail)
+            let said = (AcpHistory.read(harness: "vibe", session: early, places: cut)?.turns ?? []).flatMap(\.items).compactMap { item -> String? in
+                switch item.content {
+                case .user(let message): message.text
+                case .assistant(let text): text.text
+                case .tool(let call): call.status == .done ? call.output : "\(call.status)"
+                default: nil
+                }
+            }
+            check(said == words, "vibe: a turn, \(what), is read once and as far as it goes: \(said)")
+        }
+        // Its record has no title yet: the list takes the prompt from the summary beside it, and no other conversation's.
+        try write("meta.json", Data(#"{"session_id":"\#(early)","title":null,"first_prompt_preview":null,"start_time":"2026-12-22T10:53:04.585000+00:00","end_time":"2026-12-22T10:53:05.030000+00:00","environment":{"working_directory":"/p/early"},"origin_directory":"/p/early"}"#.utf8))
+        func titles() -> [String] { VibeStore.list(for: "/p/early", in: stores).map(\.title) }
+        // Its program was killed before it wrote that summary: the conversation itself says what was asked, or that nothing was.
+        try write("generations/0000000000000000/manifest.json", Data(#"{"projection_state":{"chunks":[]}}"#.utf8))
+        try write("CURRENT", Data(#"{"session_id":"\#(early)","generation":"0000000000000000","snapshot_sequence":0}"#.utf8))
+        check(titles() == ["Please greet quinceopenchat"], "vibe: one that only its journal knows is listed under its prompt: \(titles())")
+        for number in ["0000000000000001", "0000000000000005"] { try write("journal/\(number).jsonl", Data()) }
+        check(titles().isEmpty, "vibe: a conversation in which nothing was asked is not in the list")
+        for (owner, titles) in [("0b97b053-01cc-f3f7-3639-93d9392014c3", [String]()), (early, ["Please greet quinceopenchat"])] {
+            try write("listing-summary.json", Data(#"{"summary_version":1,"entry":{"session_id":"\#(owner)","session":{"id":"\#(owner)","title":null,"preview":"Please greet quinceopenchat"}}}"#.utf8))
+            check(VibeStore.list(for: "/p/early", in: stores).map(\.title) == titles, "vibe: one without a title is listed under its prompt: \(titles)")
+        }
         let sessions = [
             ("copilot", "5c64551e-270e-4b2d-b02b-597ce3b2c9a0"), ("qwen", "1fb09b38-2046-4d6e-95a3-d452d8a0ab4b"),
             ("vibe", "7e6f1860-f0fe-d9f8-11ea-1822725548e6"), ("omp", "01a29678-2d72-74e3-b3d9-809c27c176fc"),

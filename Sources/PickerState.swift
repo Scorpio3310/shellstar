@@ -316,10 +316,15 @@ final class PickerState {
             return self.usualSwitches(in: chat.folder)
         }
         networks.trouble = { [weak self] in self?.notice = $0 }
+        networks.answered = { [weak self] in self?.keychainAnswered() }
         // The browser beside a chat with Block Internet opens only this Mac, too.
         network.blocks = { [browsers] in browsers.offline = $0 }
         // And beside one with sites blocked, none of those.
-        network.walls = { [browsers] in browsers.shut = $0.compactMapValues { $0.sites.isEmpty ? nil : $0.sites } }
+        network.walls = { [browsers] in
+            browsers.shut = $0.compactMapValues { $0.sites.isEmpty ? nil : $0.sites }
+            // With Local Network on it reaches the devices there, as the chat's commands do.
+            browsers.near = Set($0.filter { $0.value.lan == true }.keys)
+        }
         network.modelPlace = { [weak self] in self?.modelPlace($0) }
         network.serves = { [weak self] chat, run, began in
             guard let self else { return }
@@ -1042,7 +1047,7 @@ final class PickerState {
         let chats = watched
         var used: [String] = []
         for chat in chats { for id in own(chat) where catalog.model(id)?.loaded != false && !used.contains(id) { used.append(id) } }
-        let others = catalog.models.filter { $0.loaded && !used.contains($0.id) }.map(\.id)
+        let others = catalog.models.filter { $0.loaded && !$0.served && !used.contains($0.id) }.map(\.id)
         let models = chats.map { catalog.model($0.model)?.id ?? $0.model }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         var text = chats.count == 1 ? "\(models.first ?? "") is loaded for your chat in \(chats[0].name)."
             : "\(Phrase.list(models)) \(models.count == 1 ? "is" : "are") loaded for your \(chats.count) chats."
@@ -1477,6 +1482,8 @@ final class PickerState {
             starting = false
             if notice == catalog.message { notice = "" }
         }
+        // A server that was down when its address was saved is known by that address alone until it is looked at.
+        if [.ready, .empty].contains(result.state) { examineEndpointIfNeeded() }
         // The answer may be for the harness of a project that was selected when it was asked for.
         catalog = result.adapted(to: tool)
         noteHosts(result, of: engine.identity)
@@ -2121,9 +2128,12 @@ final class PickerState {
     /// while the server did not answer. Until it is, the harnesses it would start are all refused, in the benchmark
     /// window too, which starts no chat to look at it. A server that still does not answer is left as it is.
     func examineEndpointIfNeeded() {
-        guard let current = engine as? EndpointEngine, current.settings.wires.isEmpty, current.settings.allowed, !examining else { return }
+        guard let current = engine as? EndpointEngine, current.settings.wires.isEmpty, current.settings.allowed, !examining,
+              current.settings != wayless else { return }
         examine(current.settings)
     }
+    /// The endpoint whose server lists models and answers none of the ways. Only Check asks it again.
+    @ObservationIgnored private var wayless: EndpointSettings?
     /// The endpoint's key, into the Keychain under the endpoint's address. Empty removes it.
     func setEndpointKey(_ key: String) {
         guard let endpoint else { return }
@@ -2150,6 +2160,7 @@ final class PickerState {
                 kept.wires = found.wires.names
             }
             let saved = kept
+            wayless = [.ready, .empty].contains(found.state) && saved.wires.isEmpty ? saved : nil
             do {
                 try await save { try $0.saveEndpoint(saved) }
                 endpoint = saved
@@ -3024,10 +3035,12 @@ final class PickerState {
                     if let first, let draft { wentToTerminal(first, from: draft, as: started) }
                     // The project goes to the top of the sidebar. Not for a chat that started again for Block Internet or Quiet.
                     if switched == nil { self.started(in: project.path) }
+                    if let chat { network.heldAs[started.id] = chat }
                     // What the person had switched for the conversation stays its own, off as well as on.
                     if let own = chat.map({ ownSwitches(harness.id, $0) }), !own.isEmpty, started !== replacing {
                         network.own[started.id] = own
                         network.listed[started.id] = own.listed
+                        if let chat, networks.word(harness.id, chat) == .unknown { network.untold[started.id] = (filedSwitches(harness.id, chat), false) }
                         keep(started, own)
                     } else if switched == nil, started !== replacing { network.give(started.id, networks.of(project.path).network.list) }
                     noteSwitches()
@@ -3233,8 +3246,10 @@ final class PickerState {
     /// Whether the engine loads and unloads models on request. One that does not, as a server of one model, has
     /// no Load or Unload buttons at all: the model it serves is the one it has loaded.
     var loadable: Bool { engine.capabilities.contains(.loadUnload) }
+    /// The same for one model: a model that is served as long as its server runs has neither button.
+    func loadable(_ model: Model) -> Bool { loadable && !model.served }
     func canChange(_ model: Model) -> Bool {
-        loadable && catalog.state == .ready && transitions[model.id] == nil && !model.loading && (model.loaded ? !loadingAny : !model.blocked && !model.cloud)
+        loadable(model) && catalog.state == .ready && transitions[model.id] == nil && !model.loading && (model.loaded ? !loadingAny : !model.blocked && !model.cloud)
     }
     /// The tooltip of the Load or Unload button: what it does, or what it is waiting for.
     func hint(_ model: Model, load: String = "Load the model now") -> String {
@@ -3258,7 +3273,8 @@ final class PickerState {
         if let remote = model.remote { return "Runs at \(remote), not on this Mac: every prompt, file and reply of a chat goes there" }
         var parts: [String] = []
         if let bytes = model.memory {
-            parts.append(model.loaded ? "Uses \(Catalog.bytes(bytes)) of memory" : "Needs about \(Catalog.bytes(bytes)) of memory")
+            parts.append(catalog.weighs ? "Its weights \(model.loaded ? "take" : "need") \(Catalog.bytes(bytes)) of memory, and its context more"
+                         : model.loaded ? "Uses \(Catalog.bytes(bytes)) of memory" : "Needs about \(Catalog.bytes(bytes)) of memory")
         }
         if let ceiling = catalog.ceiling {
             parts.append("\(engine.name) allows its models \(Catalog.bytes(ceiling)) and has \(Catalog.bytes(catalog.used)) in use")
@@ -3604,7 +3620,7 @@ final class PickerState {
     func others(of chat: OpenChat) -> [String] {
         guard loadable, otherEngine(of: chat) == nil else { return [] }
         let own = Set(own(chat))
-        return catalog.models.filter { $0.loaded && !own.contains($0.id) }.map(\.id)
+        return catalog.models.filter { $0.loaded && !$0.served && !own.contains($0.id) }.map(\.id)
     }
     /// Asks before the models a chat does not run on are unloaded, naming them.
     func requestUnloadOthers(_ chat: OpenChat) {

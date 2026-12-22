@@ -208,6 +208,13 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     var unkept: [UUID: [NetStray]] = [:]
     /// False where the app can't be sure that it knows of all of them (`ProcessKin.certain`).
     var outsideCertain = true
+    /// The chats that are blocked because nobody can say whether the person had blocked them: the Keychain has not answered, or
+    /// can't be read. With what the app's files say, which may be another program's word, and whether they come from an older version.
+    var untold: [UUID: (own: OwnSwitches, older: Bool)] = [:]
+    /// The chats whose switches the person has just used, until that is written down.
+    @ObservationIgnored var said: Set<UUID> = []
+    /// The conversation each chat was opened with, or had when that was last written down.
+    @ObservationIgnored var heldAs: [UUID: String] = [:]
     /// The chats that a connection to another computer may have been of, whose program was over before anybody could tell.
     private(set) var untraced: Set<UUID> = []
     /// Not one that runs in the sandbox: nothing of it gets out but through its proxy, which knows who asks.
@@ -268,8 +275,6 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     var policy = NetworkPolicy()
     /// The chats whose pane beside the terminal shows the Network tab rather than the browser. See `NetworkTab`.
     var tabs: Set<UUID> = []
-    /// The chats whose pane had the Network page last. The pane's button opens it there again (`SidePane`).
-    @ObservationIgnored var last: Set<UUID> = []
     /// The chats that run without a proxy of their own, whose connections the app does not see: started while Watch
     /// Network Traffic was off, or when their proxy could not start.
     var unwatched: Set<UUID> = [] {
@@ -367,6 +372,9 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         blocked.remove(chat)
         outside[chat] = nil
         untraced.remove(chat)
+        untold[chat] = nil
+        said.remove(chat)
+        heldAs[chat] = nil
         unkept[chat] = nil
         quiet.remove(chat)
         waiting[chat] = nil
@@ -379,7 +387,6 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         own[chat] = nil
         revived.remove(chat)
         tabs.remove(chat)
-        last.remove(chat)
         unwatched.remove(chat)
     }
 }

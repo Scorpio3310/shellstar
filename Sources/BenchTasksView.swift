@@ -320,14 +320,14 @@ struct BenchTasksView: View {
                     .frame(width: layout.cell - 6).frame(width: layout.cell)
                     .help(column.full)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(column.full + ". " + spoken(column, table)).accessibilityAddTraits(.isHeader)
+                    .accessibilityLabel(column.full + ". " + table.spoken(column)).accessibilityAddTraits(.isHeader)
                 }
             }
             .padding(.bottom, 7)
             Divider()
             if totals {
-                total(table.columns.contains { column in table.tasks.contains { table.tile($0, column).runs.count > 1 } } ? "Solved every time, of \(table.tasks.count)" : "Solved, of \(table.tasks.count)", layout) { column in
-                    Text("\(table.solved(column))").font(.callout.weight(.semibold).monospacedDigit())
+                total(table.heading, layout) { column in
+                    Text(table.score(column)).font(.callout.weight(.semibold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
                 } table: { table }
                 .padding(.top, 7)
                 total("Time per solved task", layout) { column in
@@ -346,9 +346,6 @@ struct BenchTasksView: View {
         }
         // Each column's heading says it with its name.
         .accessibilityHidden(true)
-    }
-    private func spoken(_ column: BenchTable.Column, _ table: BenchTable) -> String {
-        "Solved \(table.solved(column)) of \(table.tasks.count) tasks" + (table.perSolved(column).map { ", \(BenchFormat.duration($0)) for each" } ?? "")
     }
     /// "7 min", "42 s", "1.4 h": a duration that a narrow column has room for.
     static func brief(_ seconds: Double?) -> String {

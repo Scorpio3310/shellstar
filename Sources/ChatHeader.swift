@@ -139,7 +139,7 @@ struct EngineCapsule: View {
     static func width(_ facts: ChatHeader.Facts) -> CGFloat {
         around(facts) + HeaderText.width(facts.words, NSFont.preferredFont(forTextStyle: .callout))
     }
-    static func least(_ facts: ChatHeader.Facts) -> CGFloat { min(width(facts), around(facts) + 72) }
+    static func least(_ facts: ChatHeader.Facts) -> CGFloat { min(width(facts), around(facts) + 62) }
     /// Its dot, its button at the widest that one gets, and the space between.
     private static func around(_ facts: ChatHeader.Facts) -> CGFloat {
         let font = NSFont.preferredFont(forTextStyle: .callout), bold = NSFont.systemFont(ofSize: font.pointSize, weight: .semibold)
@@ -325,7 +325,7 @@ private struct CapsuleButtonStyle: ButtonStyle {
     }
 }
 
-/// Chat | Terminal, before the side pane's button: where the shown chat's conversation is (see
+/// Chat | Terminal, before the side pane's signs: where the shown chat's conversation is (see
 /// `ChatSurface`). Choosing the other ends the program that runs and goes on with the same conversation there. A chat that
 /// cannot move says why in the line under it. Only the harnesses that have a Chat view offer it. Drawn on the toolbar's
 /// glass in a capsule of its own, and read by VoiceOver as a segmented control.
@@ -335,7 +335,7 @@ struct ChatSurfacePicker: View {
     var compact = false
 
     /// What it takes of the bar at most, drawn in words and in symbols (`HeaderPlan`), and the clock of a move that waits.
-    static let width: CGFloat = 134, compactWidth: CGFloat = 84, clock: CGFloat = 20
+    static let width: CGFloat = 134, compactWidth: CGFloat = 74, clock: CGFloat = 20
 
     static func offered(_ chat: OpenChat) -> Bool { ChatSurface.offered(chat.tool) && chat.mode != .update }
 
@@ -373,16 +373,11 @@ struct ChatSurfacePicker: View {
                     Text(title)
                 }
             }
-                .font(.callout.weight(chosen ? .semibold : .regular))
-                .foregroundStyle(chosen ? .primary : .secondary)
-                .lineLimit(1).fixedSize()
-                .padding(.horizontal, compact ? 8 : 10).frame(height: 24)
-                .background { if chosen { Capsule().fill(.quaternary) } }
-                .contentShape(Capsule())
+            .modifier(BarChoice(chosen: chosen, sign: compact))
         }
         .buttonStyle(.plain)
         // View › Show in Chat View and Show in Terminal move it too, with the key said for the mode it is not in.
-        .help(chat.movesLater ? "The chat moves when the reply ends. Press again to stay (⌘J)"
+        .barTip(chat.movesLater ? "The chat moves when the reply ends. Press again to stay (⌘J)"
               : (surface == .chat ? "Chat: go on with this conversation in the Chat view"
                : "Terminal: go on with this conversation in \(chat.harness.name)'s terminal") + (chosen ? "" : " (⌘J)"))
     }

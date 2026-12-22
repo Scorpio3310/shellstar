@@ -279,6 +279,30 @@ extension Tests {
         check(refused && chat.permission == .ask, "And the mode can't be chosen")
         await chat.end()
 
+        // Each harness that has the mode: its question is answered while the fence holds all of the chat, and else is asked.
+        on.set(true)
+        for harness in Fence.harnesses.keys.sorted() {
+            let engine = FakeChatEngine(harness: harness), chat = ChatSessionController(harness: harness, folder: "/x/shop", model: "m", permission: .inFolder) { _ in engine }
+            var keeping = keeping
+            keeping.why = { holds.get() ? nil : "1 program from before is not kept" }
+            chat.keeping = keeping
+            holds.set(false)
+            try await chat.send("Go")
+            func ask(_ id: String) async { await engine.say(.approval(id: id, ChatApproval(tool: nil, kind: .execute, summary: id))) }
+            await ask("loose")
+            let asked = await until { chat.pendingApproval?.id == "loose" }
+            try await Task.sleep(for: .milliseconds(30))
+            let unanswered = await engine.asked.allSatisfy { !$0.hasPrefix("respond") }, said = chat.permissionMode
+            check(asked && unanswered && said.asks != nil && said.title == "Asks for Now" && said.permission == .inFolder && chat.permissionModes.contains { $0.permission == .inFolder },
+                  "\(harness): while something of the chat is not kept, a command asks and the mode says so")
+            try await chat.deny("loose")
+            _ = await until { chat.pendingApproval == nil }
+            holds.set(true)
+            await ask("kept")
+            check(await until { await engine.asked.contains("respond kept once") } && chat.pendingApproval == nil && chat.permissionMode == .inFolder(held: true), "\(harness): when it is kept again the mode is back by itself")
+            await chat.end()
+        }
+
         // An answer that does not get there: the card asks after all.
         let deaf = DeafEngine()
         let other = ChatSessionController(harness: "claude", folder: "/x/shop", model: "m", permission: .inFolder) { _ in deaf }

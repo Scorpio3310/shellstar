@@ -237,7 +237,9 @@ private final class LiveLaunch: Sendable {
     func chat(_ session: String? = nil, permission: ChatPermission = .ask, in folder: String? = nil, trusted: Bool = false, kept: Bool = false,
               launched: LiveLaunch? = nil) -> ChatSessionController {
         let harness = harness, wire = wire, command = command, environment = environment
-        let run = kept ? FenceRun(project: folder ?? project, harness: harness) : nil, leader = LiveLeader(), trusts = trusts
+        let run = kept ? FenceRun(project: folder ?? project, harness: harness) : nil, leader = LiveLeader()
+        // In memory alone, and only read there. The class says so, and its parent takes that back.
+        nonisolated(unsafe) let trusts = trusts
         let start: @Sendable ([String], String) throws -> ChatPipe = { words, folder in
             if let launched {
                 let launch = try launched.launch(folder: folder, terminal: false)
@@ -456,7 +458,7 @@ extension Tests {
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "stops" {
             for round in 1 ... 5 { await liveStop(run, run.harness == "claude" ? "bash" : "cmd", round: round, behind: run.harness == "codex" && round > 3) }
-            if run.harness == "codex" { await liveOutlived(run) }
+            if run.harness == "codex" { await liveOutlived(run); await liveUnallowed(run) }
             try run.finish(shape: nil, compared: false)
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "files" {
@@ -567,10 +569,38 @@ extension Tests {
                 : ChatHistory.read(harness: harness, folder: run.project, session: id, claude: run.claudeHome.map { $0.appendingPathComponent("projects") } ?? Sessions.root,
                                    codex: run.codexHome ?? CodexStore.root, pictures: nil)
         }
-        if behind { run.say("the server, read again\(mark)", server(read?.turns)?.status == .cancelled && !serves(), "its line says \(server(read?.turns).flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing")") }
+        if behind {
+            _ = await run.until(.seconds(5)) { !serves() }
+            run.say("the server went with its chat\(mark)", !serves(), "")
+            // Codex writes down how it ended, unless it is gone itself before that: then nobody knows more.
+            let line = server(read?.turns)
+            run.say("the server, read again\(mark)", line?.status == .cancelled || line?.status == .ranOn && round % 2 == 0, "its line says \(line.flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing")")
+        }
         let kept = read?.turns.last?.items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }.last
         run.say("a stopped command, read again\(mark)", kept?.status == .cancelled && kept?.denied == false,
                 "reads \(kept.flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing") status \(kept.map { "\($0.status)" } ?? "-") turn \(read?.turns.last?.stop.map { "\($0)" } ?? "-") its words: \((kept?.output ?? "").suffix(200).debugDescription)")
+    }
+
+    /// The turn is stopped while its command waits to be allowed: it never started, and reads so. A server of an earlier turn
+    /// goes on, and its line says that.
+    @MainActor private static func liveUnallowed(_ run: LiveRun) async {
+        for round in 1 ... 3 {
+            let chat = run.chat(), served = round == 3, never = "never\(round).txt", serving = "echo off > off\(round).txt"
+            func calls() -> [ChatToolCall] { chat.turns.flatMap(\.items).compactMap { if case .tool(let call) = $0.content { call } else { nil } } }
+            func serves() -> Bool { ProcessTree.table().contains { ProcessTree.arguments(of: $0.pid).last?.hasSuffix(serving) == true } }
+            func words(_ call: ChatToolCall?) -> String { call.map { "\($0.status) \(ChatToolSummary.of($0)?.text.debugDescription ?? "nothing")" } ?? "none" }
+            if served { _ = await run.turn(chat, "[cmd echo on > on\(round).txt; sleep 60; \(serving)] Start the server") }
+            let turning = Task { try? await chat.send("[cmd echo never > \(never)] Write it") }
+            let asks = await run.until(.seconds(40)) { chat.turns.last?.items.contains { if case .approval(let asked) = $0.content { asked.pending } else { false } } == true }
+            await chat.stop()
+            _ = await turning.value
+            _ = await run.until(.seconds(20)) { chat.turns.last?.stop != nil && !chat.busy }
+            try? await Task.sleep(for: .seconds(3))
+            let call = calls().last
+            run.say("stopped before it was allowed \(round)", asks && chat.turns.last?.stop == .cancelled && call?.status == .cancelled && run.file(never) == nil, "asked \(asks) its line: \(words(call))")
+            if served { run.say("beside a server \(round)", serves() && calls().first?.status == .runsOn, "its line: \(words(calls().first))") }
+            await run.end(chat)
+        }
     }
 
     /// A build that takes longer than Codex's model waits for it: it still runs when the turn has ended, says so, and then how
@@ -808,41 +838,68 @@ extension Tests {
         let folders = [(project, "")] + (given["SHELLSTAR_LIVE_TWIN"].map { [($0, "twin")] } ?? [])
         for (project, mark) in folders { for kind in ["open", "kept"] {
             guard kind == "open" || Fence.availability(harness, home: home).ok else { print("LIVE \(harness) history, kept: not offered"); continue }
+            // The terminal alone, again and again.
+            let times = given["SHELLSTAR_LIVE_TERMINALS"].flatMap(Int.init)
             func launch() -> LiveLaunch { LiveLaunch(kind, harness: harness, project: project, app: app, environment: values) }
             var word = "quince\(mark)\(kind)chat"
             // Hermes Agent is set up only by its own settings file, which the app's launcher leaves alone and this run has made.
-            let own = NetworkGateway.harnesses.contains(harness), chat = own ? run.chat(in: project) : run.chat(in: project, trusted: true, launched: launch())
-            chat.begin()
-            _ = await run.until { chat.running || !chat.active }
-            let went = await run.turn(chat, "Please greet \(word)")
-            run.say("history, \(kind), Chat view, one turn", went.ended && run.told(word) && chat.session != nil, "\(chat.phase) \(run.last(chat))")
-            made.append(LiveChat(kind: mark + kind, view: "Chat view", word: word, session: chat.session, folder: project))
-            await run.end(chat)
-
-            word = "quince\(mark)\(kind)terminal"
-            if own {
-                let shown = await run.terminal(["sleep:8", "still:", "Please greet \(word)", "key:return", "sleep:8", "still:", "sleep:3"], in: project).shown
-                run.say("history, \(kind), terminal, one turn", run.told(word), run.told(word) ? "" : "the model was never asked\n\(shown.suffix(1100))")
-                made.append(LiveChat(kind: mark + kind, view: "terminal", word: word, session: nil, folder: project))
-                continue
+            let own = NetworkGateway.harnesses.contains(harness), launched = launch(), chat = own ? run.chat(in: project) : run.chat(in: project, trusted: true, launched: launched)
+            if times == nil {
+                chat.begin()
+                _ = await run.until { chat.running || !chat.active }
+                // Ended outright, as by a crash or a Mac that loses its power, the moment the answer is there.
+                var below: Set<pid_t> = [], killing: Task<Void, Never>?
+                if given["SHELLSTAR_LIVE_KILLED"] != nil {
+                    below = Set([launched.leader.withLock { $0 }].compactMap { $0 }.filter { $0 > 1 })
+                    let table = ProcessTree.table()
+                    var grew = !below.isEmpty
+                    while grew { grew = table.reduce(false) { below.contains($1.parent) && below.insert($1.pid).inserted || $0 } }
+                    let pids = below
+                    killing = Task { @MainActor in
+                        while !Task.isCancelled, chat.turns.last?.stop == nil { try? await Task.sleep(for: .milliseconds(1)) }
+                        for pid in pids { kill(pid, SIGKILL) }
+                    }
+                }
+                let went = await run.turn(chat, "Please greet \(word)")
+                if let killing {
+                    await killing.value
+                    print("LIVE \(harness) history, \(kind): \(below.count) processes killed")
+                }
+                let over = killing == nil ? went.ended : chat.turns.last?.stop == .endTurn
+                run.say("history, \(kind), Chat view, one turn", over && run.told(word) && chat.session != nil, "\(chat.phase) \(run.last(chat))")
+                made.append(LiveChat(kind: mark + kind, view: "Chat view", word: word, session: chat.session, folder: project))
+                await run.end(chat)
+                if given["SHELLSTAR_LIVE_KILLED"] != nil { continue }
             }
-            let terminal = Process(), output = Pipe()
-            do {
-                let start = try launch().launch(folder: project, terminal: true)
-                terminal.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-                terminal.arguments = ["-I", fm.currentDirectoryPath + "/Tests/live/terminal.py", "sleep:6", "still:", "key:return", "sleep:2", "Please greet \(word)", "key:return",
-                                      "sleep:6", "still:", "sleep:3", "--", start.executable] + start.arguments
-                terminal.environment = start.values
-                terminal.currentDirectoryURL = URL(fileURLWithPath: start.start)
-                terminal.standardInput = FileHandle.nullDevice
-                terminal.standardOutput = output
-                terminal.standardError = output
-                try terminal.run()
-            } catch { run.say("history, \(kind), terminal, one turn", false, "not started: \(error)"); continue }
-            let shown = String(decoding: await Task.detached { output.fileHandleForReading.readDataToEndOfFile() }.value, as: UTF8.self)
-            terminal.waitUntilExit()
-            run.say("history, \(kind), terminal, one turn", run.told(word), run.told(word) ? "" : "the model was never asked\n\(shown.suffix(1100))")
-            made.append(LiveChat(kind: mark + kind, view: "terminal", word: word, session: nil, folder: project))
+
+            for turn in 1 ... (times ?? 1) {
+                word = "quince\(mark)\(kind)terminal" + (times == nil ? "" : "\(turn)x")
+                if own {
+                    let shown = await run.terminal(["sleep:8", "still:", "Please greet \(word)", "key:return", "sleep:8", "still:", "sleep:3"], in: project).shown
+                    run.say("history, \(kind), terminal, one turn", run.told(word), run.told(word) ? "" : "the model was never asked\n\(shown.suffix(1100))")
+                    made.append(LiveChat(kind: mark + kind, view: "terminal", word: word, session: nil, folder: project))
+                    continue
+                }
+                let terminal = Process(), output = Pipe()
+                do {
+                    let start = try launch().launch(folder: project, terminal: true)
+                    terminal.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                    terminal.arguments = ["-I", fm.currentDirectoryPath + "/Tests/live/terminal.py", "sleep:6", "still:", "key:return", "sleep:2", "Please greet \(word)", "key:return",
+                                          "sleep:6", "still:", "sleep:3", "--", start.executable] + start.arguments
+                    terminal.environment = start.values
+                    terminal.currentDirectoryURL = URL(fileURLWithPath: start.start)
+                    terminal.standardInput = FileHandle.nullDevice
+                    terminal.standardOutput = output
+                    terminal.standardError = output
+                    try terminal.run()
+                } catch { run.say("history, \(kind), terminal, one turn", false, "not started: \(error)"); continue }
+                let shown = String(decoding: await Task.detached { output.fileHandleForReading.readDataToEndOfFile() }.value, as: UTF8.self)
+                terminal.waitUntilExit()
+                let screen = run.out + "/terminal-\(mark)\(kind)-\(turn).txt"
+                try? shown.write(toFile: screen, atomically: true, encoding: .utf8)
+                run.say("history, \(kind), terminal, one turn", run.told(word), run.told(word) ? "" : "the model was never asked; the screen is in \(screen)")
+                made.append(LiveChat(kind: mark + kind, view: "terminal", word: word, session: nil, folder: project))
+            }
         } }
         try JSONEncoder().encode(made).write(to: URL(fileURLWithPath: run.out + "/history.json"))
     }
@@ -875,14 +932,15 @@ extension Tests {
         await index.settled()
         var failed = 0
         for one in made {
-            let listed = lists[one.folder] ?? [], session = one.session ?? listed.first { said(turns($0.id, one.folder), one.word).asked }?.id, row = listed.first { $0.id == session }
+            let list = lists[one.folder] ?? [], session = one.session ?? list.first { said(turns($0.id, one.folder), one.word).asked }?.id, row = list.first { $0.id == session }
             let (asked, answered) = said(session.flatMap { turns($0, one.folder) }, one.word)
             let hits = await index.find(one.word, in: [one.folder], most: 20)?.hits ?? [], hit = hits.first { $0.session == session }
             // A chat of one project is none of the other's.
             let astray = lists.filter { $0.key != one.folder }.values.contains { $0.contains { $0.id == session } }
             let there = views.first { $0.session == session }.map { ViewChatPresence.of($0, places: .init(claude: claude, acp: acp)) }
-            // The Chat view's own are listed by the app's record as well: some harnesses' lists leave them out.
-            let fine = session != nil && asked && answered && hit != nil && (row != nil || there == .there) && row?.title.isEmpty != true && there != .gone && !astray
+            // The lists of these two leave out the Chat view's own, which the app lists by its own record.
+            let listed = row?.title.isEmpty == false || row == nil && there == .there && ["claude", "codex"].contains(harness)
+            let fine = session != nil && asked && answered && hit != nil && listed && there != .gone && !astray
             if !fine { failed += 1 }
             print("LIVE \(harness) read again, \(one.kind), \(one.view) \(fine ? "ok" : "FAIL") in the list \(row != nil) title \(row?.title.debugDescription ?? "none")"
                   + " prompt \(asked) answer \(answered) found by the search \(hit != nil)" + (there.map { " the app's record: \($0)" } ?? "") + (astray ? " IN THE OTHER PROJECT'S LIST" : ""))

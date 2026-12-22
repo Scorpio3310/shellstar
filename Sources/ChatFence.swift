@@ -36,8 +36,8 @@ final class FenceRun: Sendable {
 @MainActor @Observable final class ChatFence {
     /// Nil for a run that is not kept.
     let run: FenceRun?
-    /// Both proofs hold for the process that is the harness (`Fence.keeps`), as of the last look. The lock shows for this
-    /// alone. An answer that is not asked looks again (`proves`).
+    /// Both proofs hold for the process that is the harness (`Fence.keeps`), as of the last look. That is the harness alone:
+    /// the lock, and an answer that is not asked, need more (`PickerState.locked`, `PickerState.holds`).
     private(set) var held = false
     /// The chat's launcher, which the harness has to be below.
     @ObservationIgnored private let leader: @MainActor () -> pid_t?
@@ -62,7 +62,7 @@ final class FenceRun: Sendable {
 
     var on: Bool { run != nil }
 
-    /// Asks macOS now. Before each answer that is not asked, and when a turn begins and ends.
+    /// Asks macOS now.
     @discardableResult func proves() -> Bool {
         let proved = if !over, let ask = run?.asked, let leader = leader() { keeps(ask, leader) } else { false }
         if held != proved { held = proved }
@@ -99,8 +99,12 @@ struct ChatKeeping {
     var held: @MainActor () -> Bool = { false }
     /// How many programs of the chat still run outside the fence, from before it.
     var loose: @MainActor () -> Int = { 0 }
-    /// A look now, before an answer that is not asked.
+    /// A look now, before an answer that is not asked, and when a turn begins and ends: all of the chat is kept, not only its
+    /// harness (`PickerState.holds`).
     var look: @MainActor () -> Bool = { false }
+    /// Why the fence does not hold all of the chat, as of the last look, in words that follow a colon. Nil when it does, and
+    /// while nothing is known yet.
+    var why: @MainActor () -> String? = { nil }
     @discardableResult @MainActor func proves() -> Bool { look() }
     /// What the run was kept out of since this was last asked, for the line at a turn's end.
     var refused: @MainActor () -> [Fence.Refusal] = { [] }
@@ -116,14 +120,14 @@ struct ChatKeeping {
     private let read: Reader
     private var stop: (@Sendable () -> Void)?
     /// The runs that are listened for, by their names, with what each was refused and nobody has asked for yet.
-    private var runs: [String: (harness: String, found: [Fence.Refusal])] = [:]
+    private var runs: [String: (harness: String, project: String, found: [Fence.Refusal])] = [:]
     /// The runs whose refused services are told of (`LocalServices`), and whom.
     private var services: [String: @MainActor (LocalServices.Kind, String) -> Void] = [:]
 
     init(read: @escaping Reader = FenceLog.stream) { self.read = read }
 
     func listen(for run: FenceRun) {
-        runs[run.name] = (run.harness, [])
+        runs[run.name] = (run.harness, Fence.real(run.project), [])
         start()
     }
     /// The same for the services that a chat with Block Internet finds shut, by its run's name.
@@ -163,7 +167,7 @@ struct ChatKeeping {
             return heard(kind, program)
         }
         for (name, run) in runs where message.contains(name) {
-            guard run.found.count < Self.most, let refusal = Fence.refusal(from: message, tag: Fence.tag(name), harness: run.harness),
+            guard run.found.count < Self.most, let refusal = Fence.refusal(from: message, tag: Fence.tag(name), harness: run.harness, project: run.project),
                   !run.found.contains(refusal) else { return }
             runs[name]?.found.append(refusal)
             return

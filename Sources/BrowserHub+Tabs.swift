@@ -315,6 +315,10 @@ extension BrowserHub {
             guard let self, let record else { return }
             self.keptOut(record, address)
         }
+        tab.landed = { [weak self, weak record] _ in
+            guard let self, let record, self.groups[record.chat]?.frontRecord === record else { return }
+            self.landed(record.chat)
+        }
         tab.persons = { [weak record] in record?.isPersonal == true }
         if let wall = wall(of: chat) { tab.setWall(wall) }
         tab.leaves = { [weak self, weak record] in

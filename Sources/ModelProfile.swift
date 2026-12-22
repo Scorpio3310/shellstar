@@ -54,7 +54,8 @@ struct ModelTraits: Equatable, Sendable {
     }
 
     /// What an OpenAI-compatible server or LM Studio adds to a model of its list: a `type` of "vlm", and `capabilities`
-    /// as words ("vision", "multimodal", "tool_use", "tools") or as LM Studio's switches (`vision`, `trained_for_tool_use`).
+    /// as words ("vision", "multimodal", "tool_use", "tools") or as LM Studio's switches (`vision`, `trained_for_tool_use`,
+    /// `reasoning`). llama-server has an `architecture` with the `input_modalities`.
     static func listed(_ entry: [String: Any]) -> ModelTraits {
         var traits = ModelTraits()
         if entry["type"] as? String == "vlm" { traits.vision = true }
@@ -66,6 +67,15 @@ struct ModelTraits: Equatable, Sendable {
             if let vision = switches["vision"] as? Bool { traits.vision = vision }
             if let tools = switches["trained_for_tool_use"] as? Bool { traits.tools = tools }
             if let reasoning = switches["reasoning"] as? Bool { traits.thinking = reasoning }
+            // LM Studio's own list: the settings its thinking takes, "off" among them where it can be turned off.
+            if let reasoning = switches["reasoning"] as? [String: Any], let options = reasoning["allowed_options"] as? [String] {
+                traits.thinking = options.contains { $0 != "off" }
+                traits.switchable = options.contains("off")
+            }
+        }
+        // llama-server says what each model reads. Of one that is not loaded, "text" alone can also mean that it can't tell.
+        if traits.vision == nil, let reads = (entry["architecture"] as? [String: Any])?["input_modalities"] as? [String], !reads.isEmpty {
+            traits.vision = reads.contains("image") ? true : entry["meta"] is [String: Any] ? false : nil
         }
         return traits
     }

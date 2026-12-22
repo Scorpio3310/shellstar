@@ -424,6 +424,7 @@ struct Tests {
         if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }
         // SHELLSTAR_RENDER_ONLY=undo draws the states of Undo a Turn, into build/undo.
         if only == "undo" { try renderUndo(); return }
+        if only == "commands" { try renderCommands(); return }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
                                 chats: { _ in sample }, fetch: { _, _ in fatalError("Unexpected request during render") },
                                 services: services)
@@ -615,7 +616,7 @@ struct Tests {
             }
             if name.hasPrefix("ChatView") {
                 // The whole window's pictures have widths where the facts are signs.
-                check(barInView(window) && surfaceItem(window) != nil, "The bar has the chat's name, Chat | Terminal and the side pane's button in view · " + name)
+                check(barInView(window) && surfaceItem(window) != nil, "The bar has the chat's name, Chat | Terminal and the side pane's two signs in view · " + name)
             }
             guard let rep = output.bitmapImageRepForCachingDisplay(in: bounds) else { fatalError() }
             // In a window the rows that scroll under the toolbar, the search field and the bar at the bottom are faded
@@ -1008,6 +1009,7 @@ struct Tests {
         try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures")))
         try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures")))
         try renderUndo()
+        try renderCommands()
     }
 
     /// The item in the menu bar in each of its states, on a light and a dark bar, at six times its size.
@@ -1117,6 +1119,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "tables" { try harnessTables(temp); return }
         // SHELLSTAR_TEST_ONLY=fence runs Keep to This Folder's checks alone: the profile is tried on this Mac.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "fence" { try await fence(temp); return }
+        // SHELLSTAR_TEST_ONLY=underway runs the checks of a message between Return and the harness's word of it alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "underway" { try await chatUnderway(); return }
         // SHELLSTAR_TEST_ONLY=names runs those of them alone that look for a chat again in folders of every kind of name.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "names" { try await keptNames(temp); return }
         // SHELLSTAR_TEST_ONLY=projectcheck runs the checks of a project's own check after a turn alone.

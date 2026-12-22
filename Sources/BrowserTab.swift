@@ -524,6 +524,8 @@ private struct Unchecked: @unchecked Sendable {
     var persons: (() -> Bool)?
     /// Block Internet kept a load of the page's back.
     var keptOut: ((URL) -> Void)?
+    /// A page is there, in place of the one before.
+    var landed: ((URL) -> Void)?
     /// The tab a page opened this one from. Such a tab may close itself.
     private(set) var openedByPage = false
     /// The history and scroll position, kept by `close` for Reopen Closed Tab.
@@ -860,13 +862,16 @@ private struct Unchecked: @unchecked Sendable {
         // A hard press on a link shows its page in a view of the system's.
         surface.allowsLinkPreview = wall == nil
         let scripts = webView.configuration.userContentController
-        scripts.removeAllContentRuleLists()
         ruled = false
+        // The rules of the wall before stay on the page that is open until these are made.
+        if wall == nil || wall?.list != nil { scripts.removeAllContentRuleLists() }
         if let list = wall?.list {
             scripts.add(list)
             ruled = true
         }
     }
+    /// Puts the wall's rules on the page that is open, as soon as they are made.
+    func raiseWall() async { if let wall { _ = await stands(wall) } }
     /// Whether the wall stands, once its rules have been made. Without it no page loads.
     private func stands(_ wall: BrowserWall) async -> Bool {
         if !ruled {
@@ -874,7 +879,10 @@ private struct Unchecked: @unchecked Sendable {
             let list = await wall.rules()
             deciding -= 1
             guard let list, !closed, self.wall === wall else { return false }
-            if !ruled { webView.configuration.userContentController.add(list) }
+            if !ruled {
+                webView.configuration.userContentController.removeAllContentRuleLists()
+                webView.configuration.userContentController.add(list)
+            }
             ruled = true
         }
         return sealed
@@ -1587,6 +1595,7 @@ private struct Unchecked: @unchecked Sendable {
         asks = nil
         leaves = nil
         keptOut = nil
+        landed = nil
         persons = nil
         chooses = nil
         offers = nil
@@ -1981,7 +1990,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         let allowed = await admit(url) && !outside
         deciding -= 1
         guard !closed else { return .cancel }
-        if !allowed { for watch in watches { watch.refusal = outside ? wall?.sites == nil ? BrowserWall.reason : "\(Self.short(url)) is blocked for this chat." : "Not allowed to open \(Self.short(url))." } }
+        if !allowed { for watch in watches { watch.refusal = outside ? wall?.sites == nil ? wall?.near == false && BrowserWall.device(url) ? BrowserWall.unreached : BrowserWall.reason(near: wall?.near == true) : "\(Self.short(url)) is blocked for this chat." : "Not allowed to open \(Self.short(url))." } }
         return allowed ? .allow : .cancel
     }
 
@@ -2044,6 +2053,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         drawing = .done
         if let navigationBegun { traffic.leftBehind(before: navigationBegun, at: .now) }
         for watch in watches where watch.target === navigation { watch.committed = true }
+        if let there = webView.url, there.scheme != "about" { landed?(there) }
         // Signed in to one site at a time.
         if !passes.isEmpty { passes = passes.filter { $0.key.hasPrefix(Self.place(webView.url) + " ") } }
         activity()

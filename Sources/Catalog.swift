@@ -63,6 +63,8 @@ struct Model: Identifiable {
     /// every prompt goes there.
     var remote: String? = nil
     var cloud: Bool { remote != nil }
+    /// What the status bar and the composer's menu say of a model that runs elsewhere, in the place of its memory.
+    static let elsewhere = "in the cloud"
     /// Why a chat with Block Internet cannot use it: the engine, which runs outside the chat's sandbox, would send its
     /// prompts out all the same. Nil for a model of this Mac's.
     var offlineRefusal: String? {

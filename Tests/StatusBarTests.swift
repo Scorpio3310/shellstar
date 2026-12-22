@@ -63,6 +63,8 @@ extension Tests {
         catalog.engine = "Ollama"
         let cloud = StatusItem.line(launched: medium, facts: nil, catalog: catalog).first { $0.kind == .modelMemory }
         check(cloud?.said == "Model in the cloud" && cloud?.help.contains("ollama.com") == true, "A cloud model says so in the place of its memory: \(cloud?.said ?? "-")")
+        let listed = ChatModelMenu.note(catalog.models[0])
+        check(cloud.map { listed.hasSuffix(" · " + $0.text) } == true && !listed.contains("loaded"), "The composer's model menu says it in the same words: \(listed)")
     }
 
     /// A window of the app with one chat in the Chat view, run by `engine`.

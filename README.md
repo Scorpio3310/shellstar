@@ -72,8 +72,8 @@ A coding harness is the program that lets a model work in your project: read the
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-network-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-network-light.png">
-  <img src="docs/images/why-network-light.png" alt="The Network tab: Online, 3 hosts, Block Internet and Quiet, the filters, and the hosts the chat reached, each with why: git ls-remote, npm view and WebFetch" width="400">
-</picture><br><b>See what goes online</b><br>Each chat lists the hosts it reaches and why. Block Internet keeps a harness and what it runs to your Mac, and Quiet asks it not to send telemetry or look for updates.</td>
+  <img src="docs/images/why-network-light.png" alt="The Network page: 3 sites were reached, Block Internet and Skip Statistics and Updates, and the sites the chat reached, each with why: git ls-remote, npm view and WebFetch" width="400">
+</picture><br><b>See what goes online</b><br>Each chat says whether anything leaves your Mac, and lists the sites it reaches and why. Block Internet keeps a harness and what it runs to your Mac, and Skip Statistics and Updates asks it to do without both.</td>
 </tr></tbody>
 <tbody><tr>
 <td valign="top" width="50%"><picture>
@@ -167,11 +167,11 @@ A chat can have a browser beside it (⌥⌘B). The agent opens your dev server t
 
 ### Network
 
-The Network button shows the hosts a chat has reached, why each was reached, and how much went each way. **Block Internet** runs the harness and the programs it starts in a sandbox that reaches this Mac and the local model alone. It doesn't cover Hermes Agent's tools, which run outside the chat, or a proxy or tunnel that already runs on this Mac; [the guide](docs/guide.md#network) says what else is outside it. **Quiet** asks the harness, through its own switches, not to send telemetry or look for updates.
+The Network page says whether anything leaves your Mac, which sites a chat has reached and why, and how much went each way. **Block Internet** runs the harness and the programs it starts in a sandbox that reaches this Mac and the local model alone. One site can be let through for a chat. It doesn't cover a proxy or tunnel that already runs on this Mac; [the guide](docs/guide.md#network) says what else is outside it. **Skip Statistics and Updates** asks the harness, through its own switches, not to send usage statistics or look for updates.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/network-dark.png">
-  <img src="docs/images/network-light.png" alt="A Claude Code chat in the Chat view that read WCAG 2.2 and looked for a newer wcag-contrast, beside its Network tab: the hosts it reached, each with why, a web page it read or a command it ran, and how much went each way, with Block Internet and Quiet on top and the local model apart" width="840">
+  <img src="docs/images/network-light.png" alt="A Claude Code chat in the Chat view that read WCAG 2.2 and looked for a newer wcag-contrast, beside its Network page: the hosts it reached, each with why, a web page it read or a command it ran, and how much went each way, with Block Internet and Skip Statistics and Updates on top and the local model apart" width="840">
 </picture></p>
 
 ### Harness Benchmark

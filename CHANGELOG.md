@@ -6,7 +6,7 @@ The first stable version. Shellstar runs eleven coding harnesses on a model on y
 
 - **Updating.** From beta 3 to beta 8, **Shellstar › Check for Updates…** installs this version. From beta 1, beta 2 or 0.6.1, download the disk image below and drag Shellstar to Applications. It takes nothing over from 0.6.1, and leaves that version's folder as it is. From now on your copy gets final versions only, unless you choose Beta in **Settings › About › Update Channel**.
 - **If you'd rather have the terminal,** choose it in **Settings › Chats › Open New Chats In**, or hold ⌥ as you start a chat. **Chat | Terminal** (⌘J) moves a chat between the two at any time.
-- **Known limits.** Hermes Agent asks only before edits and commands it thinks dangerous, and Block Internet doesn't cover its tools, which run outside the chat. A chat that opens in Terminal can't be kept off the internet. OpenClaw stays in its terminal. Qwen Code, Oh My Pi, Goose and OpenClaw have no browser for agents.
+- **Known limits.** Hermes Agent asks only before edits and commands it thinks dangerous, and Block Internet doesn't cover its tools, which run outside the chat. A chat that opens in Terminal can't be kept off the internet. OpenClaw stays in its terminal, and has no browser for agents: it runs outside the chat.
 
 This is the short version. [Every change, in full](https://github.com/Scorpio3310/shellstar/blob/main/docs/history/1.0.0-betas.md) has the rest.
 
@@ -66,7 +66,7 @@ This is the short version. [Every change, in full](https://github.com/Scorpio331
 - **Your click asks before it takes over,** and Return in the chat gives the browser back.
 - **Tabs,** up to eight a chat, a look closer to Safari's, and **Clear Website Data…** for each project.
 - **Shorter answers for small models:** after each step the agent reads only what changed on the page.
-- **Hermes Agent** can use it too, once you turn on its skill in **Settings › Browser for Agents**.
+- **Qwen Code, Goose and Oh My Pi** have it too, and so does **Hermes Agent**: at once in the Chat view, and in its terminal once you turn on its skill in **Settings › Browser for Agents**.
 
 **Harness Benchmark**
 

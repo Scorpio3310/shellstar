@@ -705,7 +705,7 @@ struct Tests {
                 NSGraphicsContext.restoreGraphicsState()
             }
             let data = rep.representation(using: .png, properties: [:])!
-            precondition(data.count > 9000, "Blank preview")
+            if data.count <= 9000 { check(false, "The picture " + name + " is not blank: \(data.count) bytes") }
             try data.write(to: URL(fileURLWithPath: "build/Preview-" + name + ".png"))
             if name.hasPrefix("Projects") {
                 func visibleRows() -> Int? { children(output).compactMap { $0 as? NSOutlineView }.first?.numberOfRows }
@@ -1139,6 +1139,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
         // SHELLSTAR_TEST_ONLY=revival runs the checks of Block Internet on every way a chat begins again, and of the gateways.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "revival" { try await networkRevival(temp); return }
+        // SHELLSTAR_TEST_ONLY=benchsee runs the checks of what one sees of a benchmark's runs alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchsee" { try await benchSee(temp); return }
         // SHELLSTAR_TEST_ONLY=benchtrust runs the checks of what a benchmark's result may be trusted for alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchtrust" { try await benchTrust(temp); return }
         // A real benchmark through the proxy, in the macOS 26 VM only: it starts harnesses on a real engine.
@@ -1955,6 +1957,7 @@ struct Tests {
         try await benchmark(temp)
         try await benchMatrix(temp)
         try await benchTrust(temp)
+        try await benchSee(temp)
         try await browser(temp)
         try await hooks(temp)
         try await chatClaude()

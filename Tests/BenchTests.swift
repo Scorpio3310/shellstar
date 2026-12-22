@@ -1522,9 +1522,9 @@ extension Tests {
               && BenchExport.markdown(partial).contains("- State: paused, \(partial.done) of \(partial.planned) runs done, so the figures are partial\n"),
               "Markdown: the context window in the main window's units, and a run that did not finish says so, with how many runs it did")
         let json = BenchExport.text(result, as: .json)
-        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(json.utf8))) == result && json.contains("\"schema\" : 2")
+        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(json.utf8))) == BenchExport.placeless(result) && json.contains("\"schema\" : 2")
               && BenchExport.Kind.allCases.map(\.fileExtension) == ["csv", "json", "md", "", "json"],
-              "JSON is the result itself")
+              "JSON is the result itself, but for where its runs' folders are")
         // A result as schema 1 wrote it reads, with every field of schema 2 nil; and one of schema 2 reads back whole.
         let old = try? BenchArchive.decoder.decode(BenchResult.self, from: Data(contentsOf: URL(fileURLWithPath: "Tests/BenchFixtures/result-schema-1.json")))
         check(old?.schema == 1 && old?.runs.count == 2 && old?.setup.models == nil && old?.runs[0].verdict.groups == nil
@@ -1544,7 +1544,7 @@ extension Tests {
         matrix.runs[0].scope = BenchScope(hit: ["a.py"], missed: ["b.py"], outside: ["c.py"], tests: ["tests/test_a.py"])
         matrix.runs[0].solvedAt = 41.5
         let written = BenchExport.text(matrix, as: .json)
-        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(written.utf8))) == matrix && matrix.model(of: matrix.runs[0]) == "Qwen3-8B"
+        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(written.utf8))) == BenchExport.placeless(matrix) && matrix.model(of: matrix.runs[0]) == "Qwen3-8B"
               && matrix.model(of: matrix.runs[1]) == "Qwen3-Coder-30B" && written.contains("\"testUse\"") && written.contains("\"solvedAt\" : 41.5"),
               "A result of schema 2 with its models, and a run with every new figure, reads back the same")
 
@@ -1791,6 +1791,15 @@ extension Tests {
               && archive.load(done.id).map { ($0.state, $0.runs.map(\.id), $0.runs.map(\.outcome)) } ?? (.failed, [], []) == (done.state, done.runs.map(\.id), done.runs.map(\.outcome)),
               "Resumed, it runs the cells left in order, tries a setup problem once more, and writes the whole result"
               + (done.state == .finished ? "" : ": \(done.problem ?? "")"))
+        // What each run left, kept beside the result: Pi's copy of the solution, and what the tests said of OpenCode's nothing.
+        let kept = done.counted.map { ($0, archive.notes(of: $0, in: done.id)) }
+        let noteFiles = try FileManager.default.contentsOfDirectory(atPath: archive.notes(done.id).path), whole = try String(contentsOf: archive.file(done.id), encoding: .utf8)
+        check(kept.count == 8 && kept.allSatisfy { run, notes in
+                  run.outcome == .passed ? notes?.change?.contains("\n+++ b/") == true && notes?.output == nil
+                      : notes?.change == "" && notes?.output?.isEmpty == false && notes?.output?.contains("--- verdict ---") == false }
+              && kept.allSatisfy { ($0.1?.words?.count ?? 0) > 20 } && Set(done.counted.map(\.nonce)).count == 8
+              && noteFiles.count == 8 && !whole.contains("+++ b/"),
+              "Each run that counts leaves its change, the tests' words where it failed and its model's last, in a file of its own")
 
         coordinator.runner.environment["STUB_MODE"] = "hang"
         var short = plan

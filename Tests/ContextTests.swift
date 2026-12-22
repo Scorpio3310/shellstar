@@ -763,10 +763,16 @@ extension Tests {
         state.terminals.chatMode.engine = { _, _ in engine }
         state.terminals.chatMode.history = { _, _, _ in nil }
         state.terminals.chatMode.retire = { _ in }
+        // As every start in the app tells the network: a chat it was never told of starts blocked, and waits for the sandbox
+        // to be tried out first, which takes seconds on a busy Mac.
+        func add(_ chat: OpenChat) {
+            state.network.set(chat.id, NetSwitches())
+            state.terminals.add(chat)
+        }
         let chat = OpenChat.still(folder: root.path, model: "demo-model", tool: "claude", mode: .resume, phase: .running, activity: .idle)
         chat.note(session: "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c40")
-        state.terminals.add(chat)
-        _ = await chat.switchToChat()
+        add(chat)
+        let moved = await chat.switchToChat()
         func until(_ done: () -> Bool) async -> Bool {
             let clock = ContinuousClock(), end = clock.now + .seconds(5)
             while !done() {
@@ -775,7 +781,9 @@ extension Tests {
             }
             return true
         }
-        check(await until { chat.running } && chat.conversation != nil && state.chatContext[chat.id] == nil, "A chat in the Chat view, with no count yet")
+        check(chat.conversation != nil, "A chat moves to the Chat view: \(moved)")
+        check(await until { chat.running }, "Its program starts there: \(chat.phase), \(chat.conversation.map { "\($0.phase)" } ?? "no conversation")")
+        check(state.chatContext[chat.id] == nil, "With no count yet: \(String(describing: state.chatContext[chat.id]))")
         await engine.say(.usage(ChatUsage(input: 100, cachedInput: 53_900, output: 50, context: 54_000, window: 131_072)))
         check(await until { state.chatContext[chat.id] != nil } && state.chatContext[chat.id]?.total == 54_000
               && state.chatContext[chat.id]?.window == 131_072 && state.chatContext[chat.id]?.source == .total
@@ -796,7 +804,7 @@ extension Tests {
         state.catalog = try Catalog.parse(contextList, tool: "codex", settings: LocalSettings(), defaultID: "Qwen4-35B-A3B")
         let codex = OpenChat.still(folder: root.path, model: "Qwen4-35B-A3B", tool: "codex", mode: .resume, phase: .running, activity: .idle)
         codex.note(session: "01a27400-0000-7000-8000-0000000000c1")
-        state.terminals.add(codex)
+        add(codex)
         _ = await codex.switchToChat()
         check(await until { codex.running } && codex.conversation != nil, "A Codex chat in the Chat view")
         // What a resumed Codex says before the person writes is the conversation's history: the count of this run's request.
@@ -817,7 +825,7 @@ extension Tests {
             state.terminals.chatMode.engine = { _, _ in other }
             let chat = OpenChat.still(folder: root.path, model: "Qwen4-35B-A3B", tool: tool, mode: .resume, phase: .running, activity: .idle)
             chat.note(session: tool == "pi" ? "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b" : "20261221_1")
-            state.terminals.add(chat)
+            add(chat)
             _ = await chat.switchToChat()
             check(await until { chat.running } && chat.conversation != nil, "A \(name) chat in the Chat view")
             func line() -> String? { state.status(of: chat).first { $0.kind == .context }?.text }
@@ -845,7 +853,7 @@ extension Tests {
         state.terminals.chatMode.engine = { _, _ in copilotEngine }
         let copilot = OpenChat.still(folder: root.path, model: "Qwen4-35B-A3B", tool: "copilot", mode: .resume, phase: .running, activity: .idle)
         copilot.note(session: "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e73")
-        state.terminals.add(copilot)
+        add(copilot)
         copilot.hookReported(HookReport(context: 15 * 1024))
         func figure() -> String? { state.status(of: copilot).first { $0.kind == .context }?.text }
         check(figure() == "15K of 128K", "Copilot CLI's count in its terminal: \(figure() ?? "-")")
@@ -859,7 +867,7 @@ extension Tests {
         state.terminals.chatMode.engine = { _, _ in quiet }
         let later = OpenChat.still(folder: root.path, model: "Qwen4-35B-A3B", tool: "copilot", mode: .resume, phase: .running, activity: .idle)
         later.note(session: "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e74")
-        state.terminals.add(later)
+        add(later)
         later.hookReported(HookReport(context: 15 * 1024))
         await state.move(later, to: .chat)
         check(await until { later.running } && state.terminalCount(later) != nil, "Another, with the terminal's count")
@@ -881,7 +889,7 @@ extension Tests {
         state.terminals.chatMode.resume = { _, _, _ in }
         let qwen = OpenChat.still(folder: root.path, model: "Qwen4-35B-A3B", tool: "qwen", mode: .resume, phase: .running, activity: .idle)
         qwen.note(session: "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e76")
-        state.terminals.add(qwen)
+        add(qwen)
         await state.move(qwen, to: .chat)
         func qwenFigure() -> String? { state.status(of: qwen).first { $0.kind == .context }?.text }
         check(await until { qwen.running } && (state.status(of: qwen).first { $0.kind == .context }?.fraction ?? 0) == 0,

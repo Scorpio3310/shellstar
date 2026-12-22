@@ -274,12 +274,17 @@ struct BenchArchive: Sendable {
     func trash(_ id: String) -> Bool {
         guard Self.valid(id) else { return false }
         guard fm.fileExists(atPath: file(id).path) else { return true }
-        return (try? recycle(file(id))) != nil
+        guard (try? recycle(file(id))) != nil else { return false }
+        // Its runs' notes go with it, and never stay behind alone.
+        let notes = notes(id)
+        if fm.fileExists(atPath: notes.path), (try? recycle(notes)) == nil { try? fm.removeItem(at: notes) }
+        return true
     }
     /// Removes a result for good.
     func delete(_ id: String) throws {
         guard Self.valid(id), fm.fileExists(atPath: file(id).path) else { return }
         try fm.removeItem(at: file(id))
+        try? fm.removeItem(at: notes(id))
     }
 }
 
@@ -689,6 +694,18 @@ enum BenchStats {
         return (solved, unsolved)
     }
 
+    /// Whether a run's last reply ended at the limit its harness had asked for, and after how many tokens where that is
+    /// known. A result from before runs kept it has the stream's word and what the requests asked for.
+    static func cutOff(_ run: BenchRun) -> (is: Bool, tokens: Int?) {
+        if let cut = run.cut { return (true, cut) }
+        guard BenchTrace.cutOff(run.stop) else { return (false, nil) }
+        return (true, run.sampling?.first { ($0.tools ?? 0) > 0 && $0.maxTokens != nil }?.maxTokens)
+    }
+    /// The same in words: "Its last reply was cut off at 32,768 tokens".
+    static func cutOff(_ tokens: Int?) -> String {
+        "Its last reply was cut off" + (tokens.map { " at " + $0.formatted(.number.locale(Locale(identifier: "en_US"))) + " tokens" } ?? " at its limit")
+    }
+
     /// Why a run did not pass, in the words a person choosing a harness uses. In the order they are told.
     enum Failure: String, CaseIterable, Sendable {
         case crashed = "crashed"
@@ -1034,13 +1051,14 @@ enum BenchExport {
     static func text(_ result: BenchResult, as kind: Kind, installed: [String: String] = [:]) -> String {
         // Of the person's own tasks: figures alone, and nothing of the kinds that would hold their code.
         if result.suite.own { return OwnExport.text(result, as: kind) ?? "" }
-        return switch kind {
+        let text = switch kind {
         case .csv: csv(result)
-        case .json: String(decoding: (try? BenchArchive.encoder.encode(result)) ?? Data(), as: UTF8.self)
+        case .json: String(decoding: (try? BenchArchive.encoder.encode(placeless(result))) ?? Data(), as: UTF8.self)
         case .markdown: markdown(result, installed: installed)
         case .harbor: String(decoding: harbor(result)["result.json"] ?? Data(), as: UTF8.self)
         case .swebench: String(decoding: swebench(result), as: UTF8.self)
         }
+        return nameless(text)
     }
 
     /// One row per run, then a summary per harness. Unknown figures are empty, not 0.

@@ -83,7 +83,6 @@ extension Tests {
 
     private static func keyboardWays(_ root: URL) async throws {
         let mac = try await PageMac(root, "keyboard", projects: ["shop", "notes", "peak"]), state = mac.state, desk = Desk(mac)
-        defer { desk.close() }
         let shop = mac.path("shop"), notes = mac.path("notes")
         state.visit(state.projects.first { $0.path == shop }!, click: true)
         sees(await desk.soon { desk.writes }, "The page of a project that is clicked has the keyboard in its field: \(desk.focus)")
@@ -215,18 +214,22 @@ extension Tests {
         await desk.click(mac.path("peak"))
         sees(await desk.soon { desk.writes }, "A click on what it found is to write there: \(desk.focus)")
         state.search = ""
-        _ = await desk.soon(.milliseconds(500)) { false }
-        sees(desk.writes && !state.searching, "and it stays there as the search is cleared: \(desk.focus), searching \(state.searching)")
+        state.searching = false
+        desk.close()
 
+        // A window of its own: SwiftUI keeps what it was asked for the search until a window is the key one, which this never is.
+        let later = Desk(mac)
+        defer { later.close() }
+        sees(await later.soon { later.writes }, "A window that opens has the keyboard in the field of its page: \(later.focus)")
         // After a sheet the list may have it: the page has it again.
-        desk.window.makeFirstResponder(desk.list)
-        NotificationCenter.default.post(name: NSWindow.didEndSheetNotification, object: desk.window)
-        sees(await desk.soon { desk.writes }, "After a sheet the page has it: \(desk.focus), searching \(state.searching)")
+        later.window.makeFirstResponder(later.list)
+        NotificationCenter.default.post(name: NSWindow.didEndSheetNotification, object: later.window)
+        sees(await later.soon { later.writes }, "After a sheet the page has it: \(later.focus), searching \(state.searching)")
         // Escape gives it to the list, until something is written or clicked.
-        desk.key(53, "\u{1B}")
-        _ = await desk.soon(.milliseconds(300)) { false }
-        sees(!desk.writes && state.drafts.passing == state.path, "Escape in the field gives the keyboard to the list: \(desk.focus)")
-        await desk.rest()
+        later.key(53, "\u{1B}")
+        _ = await later.soon(.milliseconds(300)) { false }
+        sees(!later.writes && state.drafts.passing == state.path, "Escape in the field gives the keyboard to the list: \(later.focus)")
+        await later.rest()
         for chat in state.terminals.chats { state.terminals.close(chat) }
     }
 

@@ -31,6 +31,7 @@ extension Tests {
         chatCommandCapabilities()
         await chatComposerMenuKeys(root)
         try await chatQueue(root)
+        try await chatForms(root)
         try await chatSteer()
         await chatModelBadges()
         await chatContextNoteChoice(root)

@@ -177,7 +177,7 @@ A chat can have a browser beside it (⌥⌘B). The agent opens your dev server t
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/browser-dark.png">
-  <img src="docs/images/browser-light.png" alt="A Claude Code chat in the Chat view beside its browser: the browser steps it took, folded into rows, and its pointer on Add to Cart in a shop on this Mac, with the capsule Clicking Add Notebook to Cart" width="840">
+  <img src="docs/images/browser-light.png" alt="A Claude Code chat in the Chat view beside its browser: a line for each step, Opened, Clicked Products and Clicked Add Mug to Cart with what came of it, and its pointer on Add to Cart in a shop on this Mac, with the capsule Clicking Add Notebook to Cart" width="840">
 </picture></p>
 
 ### Network
@@ -193,11 +193,11 @@ The Network page says whether anything leaves your Mac, which sites a chat has r
 
 ### Harness Benchmark
 
-**Window › Harness Benchmark** (⇧⌘B) gives harnesses the same coding tasks on your Mac, on one model or several. Each run works in a sandbox, and hidden tests score what it left. **Quick**, the default, takes four tasks and about half an hour per harness. The result says in plain sentences what each solved, its time and its tokens, and [what that can and can't tell you](docs/guide.md#how-the-benchmark-works). A turn of your own can be [kept as a task](docs/guide.md#my-tasks).
+**Window › Harness Benchmark** (⇧⌘B) gives harnesses the same coding tasks on your Mac, on one model or several. Each run works in a sandbox, and hidden tests score what it left. **Quick**, the default, takes four tasks and about half an hour per harness. The result shows in a table which tasks each model and harness solved and why the others failed, with time and tokens, and says [what that can and can't tell you](docs/guide.md#how-the-benchmark-works). A turn of your own can be [kept as a task](docs/guide.md#my-tasks).
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.png">
-  <img src="docs/images/benchmark-light.png" alt="A Harness Benchmark result with example figures for five made-up models: Largest-120B solved all 11 tasks, the table of tasks and models, and beside it why one run failed: 6 of 11 hidden tests pass, its last steps and what it changed" width="840">
+  <img src="docs/images/benchmark-light.png" alt="A Harness Benchmark result with example figures for five made-up models: Largest-120B solved all 11 tasks, the table of tasks and models, and beside it why one run failed: 6 of 11 hidden tests pass, its last steps and the beginning of its change to transfers.py" width="840">
 </picture></p>
 
 <p align="center"><sub>Example figures, for models that don't exist.</sub></p>

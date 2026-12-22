@@ -241,7 +241,7 @@ struct LaterRow: View {
                 ProgressView().controlSize(.mini)
             }
         } else {
-            Text(place.map(String.init) ?? "").monospacedDigit().foregroundStyle(.secondary)
+            Text(place.map(String.init) ?? "").monospacedDigit().foregroundStyle(.secondary).fixedSize()
         }
     }
     private var second: String {
@@ -279,7 +279,7 @@ struct LaterRow: View {
     /// The question nobody answered, or the last lines of the failed check: all there is of it in the tooltip.
     private func said(_ note: String) -> some View {
         let failing = if case .failing = task.result?.kind { true } else { false }
-        return Text(failing ? note.split(separator: "\n").suffix(2).joined(separator: "\n") : "“\(note)”")
+        return Text(failing ? LaterResult.telling(note) : "“\(note)”")
             .font(failing ? .caption.monospaced() : .subheadline).foregroundStyle(.secondary)
             .lineLimit(failing ? 2 : 3).truncationMode(.tail).textSelection(.enabled).help(note)
     }

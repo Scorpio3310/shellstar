@@ -10,20 +10,21 @@ struct ChatToolGroup: View {
     let items: [ChatItem]
     /// The turn runs, or ended before the person's eyes: nothing in it closes by itself.
     var live = false
+    @Environment(\.chatScroll) private var scroll
 
     var body: some View {
         let long = live ? conversation.meter.clock.long : []
         VStack(alignment: .leading, spacing: 0) {
             ForEach(ChatSteps.of(items)) { step in
-                let tucked = step.thoughts.filter(tucks)
+                let tucked = step.thoughts.filter(tucks), open = conversation.folds.opens(step.id, in: items, live: live, long: long)
                 ForEach(step.thoughts.filter { !tucked.contains($0) }) { item in
                     if case .thinking(let thinking) = item.content { ChatThinkingView(conversation: conversation, id: item.id, thinking: thinking) }
                 }
                 ChatToolRow(conversation: conversation, id: step.id, call: step.call,
-                            open: conversation.folds.opens(step.id, in: items, live: live, long: long), thoughts: tucked,
+                            open: open, thoughts: tucked,
                             children: step.inner.count, under: ChatToolWords.under(step, folder: conversation.folder), answers: step.answers,
                             brief: step.call.kind == .execute && (step.call.status == .running || long.contains(step.id))) {
-                    withAnimation(ChatMotion.snappy) { conversation.folds.toggle(step.id, in: items, live: live, long: long) }
+                    scroll.fold(opens: !open) { conversation.folds.toggle(step.id, in: items, live: live, long: long) }
                 }
             }
         }
@@ -367,9 +368,10 @@ struct ChatOutputView: View {
 struct ChatAllLines: View {
     let count: Int
     @Binding var all: Bool
+    @Environment(\.chatScroll) private var scroll
 
     var body: some View {
-        Button { withAnimation(ChatMotion.snappy) { all.toggle() } } label: {
+        Button { scroll.fold(opens: !all) { all.toggle() } } label: {
             Text(all ? "Show Less" : "Show All \(count.formatted(.number.locale(Locale(identifier: "en_US")))) Lines")
                 .fixedSize().padding(.horizontal, 6).frame(minHeight: 22)
         }
@@ -979,8 +981,6 @@ struct ChatPlanCard: View {
     let approval: ChatApproval
     let plan: String
     @State private var sending = false
-    /// The mode Start goes on in, until the person picks another (`ChatApprovalWords.start`).
-    @State private var mode: ChatApproval.Option?
 
     /// A plan longer than this scrolls inside the card.
     static let tallest: CGFloat = 360
@@ -1001,7 +1001,8 @@ struct ChatPlanCard: View {
         let words = conversation.answering?.id == id ? conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         // Only the first card that waits takes the keys, and Esc is find's while its bar is up.
         let keys = conversation.transcript.pendingApproval?.id == id
-        let starts = ChatApprovalWords.starts(approval), start = mode ?? ChatApprovalWords.start(approval)
+        // The mode Start goes on in, until the person picks another.
+        let starts = ChatApprovalWords.starts(approval), start = conversation.starts[id] ?? ChatApprovalWords.start(approval)
         return ChatAskingCard(symbol: "list.bullet.clipboard", title: "Start on this plan?", since: conversation.meter.clock.asked[id]) {
             ChatPlanText(plan: plan)
         } leading: {
@@ -1017,7 +1018,7 @@ struct ChatPlanCard: View {
             if starts.count > 1 {
                 HStack(spacing: 4) {
                     Text("then").foregroundStyle(ChatInk.secondary)
-                    Picker("Then", selection: Binding(get: { start ?? .session }, set: { mode = $0 })) {
+                    Picker("Then", selection: Binding(get: { start ?? .session }, set: { conversation.starts[id] = $0 })) {
                         ForEach(starts, id: \.self) { Text(ChatApprovalWords.plan($0)).tag($0) }
                     }
                     .pickerStyle(.menu).labelsHidden().fixedSize()
@@ -1079,6 +1080,7 @@ struct ChatPlanLine: View {
     let plan: String
     @Environment(\.chatType) private var type
     @Environment(\.chatFindMark) private var mark
+    @Environment(\.chatScroll) private var scroll
 
     var body: some View {
         // A match of find inside the plan opens it.
@@ -1086,7 +1088,7 @@ struct ChatPlanLine: View {
         let open = conversation.folds.shows(id, standard: false) || found
         VStack(alignment: .leading, spacing: 4) {
             Button {
-                withAnimation(ChatMotion.snappy) { conversation.folds.flip(id) }
+                scroll.fold(opens: !open) { conversation.folds.flip(id) }
             } label: {
                 ChatStepLine(symbol: accepted ? "checkmark.circle" : "list.bullet.clipboard", open: open) {
                     Text(words).lineLimit(1).truncationMode(.tail)
@@ -1162,7 +1164,6 @@ struct ChatQuestionCard: View {
     let conversation: ChatSessionController
     let id: String
     let question: ChatQuestion
-    @State private var form: ChatAnswers?
     @Environment(\.chatType) private var type
 
     var body: some View {
@@ -1172,7 +1173,7 @@ struct ChatQuestionCard: View {
         }
     }
 
-    private var answers: ChatAnswers { form ?? ChatAnswers(question) }
+    private var answers: ChatAnswers { conversation.form(of: id, question) }
 
     private var card: some View {
         // The first question is the card's title; one after it heads its own choices.
@@ -1185,7 +1186,7 @@ struct ChatQuestionCard: View {
                         Button {
                             var next = answers
                             next.choose(index, choice.label)
-                            form = next
+                            conversation.forms[id] = next
                         } label: {
                             choiceRow(part, picked: answers.picked(index, choice.label), choice.label, choice.detail)
                         }
@@ -1197,7 +1198,7 @@ struct ChatQuestionCard: View {
                             var next = answers
                             next.other[index] = words
                             next.write(index, !words.isEmpty || next.writing[index])
-                            form = next
+                            conversation.forms[id] = next
                         }))
                         .textFieldStyle(.plain)
                     }
@@ -1252,6 +1253,7 @@ struct ChatChangesCard: View {
     let files: [DiffModel]
     /// A turn runs, so nothing is undone. The column says it: asked here, the card would be gone through at every word.
     let busy: Bool
+    @Environment(\.chatScroll) private var scroll
     @State private var reviewing = false
     /// The changes a command made, read once the card is open.
     @State private var read: [UndoPath: DiffModel] = [:]
@@ -1265,7 +1267,7 @@ struct ChatChangesCard: View {
         let undo = conversation.undo, changes = undo.card(turn, files: files, busy: busy)
         let id = "changes:" + turn, open = conversation.folds.shows(id, standard: false)
         ChatTurnCard(changes: changes, folder: conversation.folder, open: open, read: read,
-                     toggle: { withAnimation(ChatMotion.snappy) { conversation.folds.flip(id) } },
+                     toggle: { scroll.fold(opens: !open) { conversation.folds.flip(id) } },
                      undo: { Task { await undo.undo(turn, edits: conversation.turns.first { $0.id == turn }.map(ChatUndo.edits) ?? []) } },
                      redo: { Task { await undo.redo(turn) } },
                      review: reviews ? { reviewing = true } : nil,

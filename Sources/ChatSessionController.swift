@@ -191,6 +191,8 @@ final class ChatSessionController {
     /// What the chat can read while it is kept to its folder: a file from elsewhere is copied to where it can as its
     /// message goes (LooseFiles.swift). Nil copies nothing.
     @ObservationIgnored var keptTo: @MainActor () -> KeptFiles? = { nil }
+    /// What a ref or a tab of the chat's browser is called on its page (`BrowserHub.name`).
+    @ObservationIgnored var naming: @MainActor (_ ref: String) -> String? = { _ in nil }
     /// The copies made for the chat, by the files' own paths, and those the conversation has yet to tell of.
     @ObservationIgnored var copies: [String: LooseFiles.Copy] = [:]
     @ObservationIgnored var toldOf: [(name: String, copy: String)]?
@@ -228,6 +230,12 @@ final class ChatSessionController {
     var fromSearch = false
     /// What the person wrote beside an answer, by the approval's id: what to change in a plan.
     var feedback: [String: String] = [:]
+    /// What is chosen and written on a question's card that waits, and the mode chosen on a plan's, by their ids. A look at
+    /// another chat takes the cards away, and these stay, as the draft does (see `form(of:_:)`).
+    var forms: [String: ChatAnswers] = [:]
+    var starts: [String: ChatApproval.Option] = [:]
+    /// How full the context was when the person put its strip away.
+    var contextPutAway: Double?
     /// What the last engine could take back of the conversation, and before any ran, what the harness can.
     private(set) var rewinding: ChatRewinding
 
@@ -875,8 +883,11 @@ final class ChatSessionController {
     /// composer.
     func stop() async {
         if held != nil { return unqueue() }
+        if engine != nil { transcript.stop() }
         await engine?.interrupt()
     }
+    /// Stop on the note about a command that outlived its turn.
+    func end(command id: String) async { _ = await engine?.end(command: id) }
     func approve(_ id: String, _ option: ChatApproval.Option = .once) async throws { try await live().respond(to: id, with: option) }
     /// Answers an approval with one of its choices (`ChatApproval.offered`), by the choice's id.
     func approve(_ id: String, choosing choice: String) async throws { try await live().respond(to: id, choosing: choice) }
@@ -1141,6 +1152,30 @@ final class ChatSessionController {
         for (event, came) in pieces { take(event, run: run, came: came) }
     }
 
+    /// The browser's refs in a call by the names on the page, from the moment its input is there: the agent looked at the page
+    /// before it, so the browser knows them, and once a click has led elsewhere it does not any more.
+    private func name(_ event: ChatEvent) {
+        var event = event
+        if case .child(_, let inner) = event { event = inner }
+        let id: String
+        switch event {
+        case .toolStarted(let call, _, _, _), .toolInput(let call, _), .toolUpdated(let call, _): id = call
+        default: return
+        }
+        guard case .tool(let call)? = transcript.item(id)?.content, call.status == .pending || call.status == .running else { return }
+        let names = ChatMCPTool.refs(call).filter { call.names[$0] == nil }.reduce(into: [String: String]()) { $0[$1] = naming($1) }
+        if !names.isEmpty { transcript.name(id, names) }
+    }
+    /// A question about a step in the browser by the same names, wherever it is asked: on its card, in the sidebar, in a
+    /// notification. Only where it is asked in the app's own words for that step.
+    private func named(_ event: ChatEvent) -> ChatEvent {
+        guard case .approval(let id, var approval) = event, let tool = approval.tool, case .tool(let call)? = transcript.item(tool)?.content, !call.names.isEmpty,
+              approval.summary == ChatMCPTool.step(call.name, input: call.arguments),
+              let said = ChatMCPTool.step(call.name, input: call.arguments, names: call.names) else { return event }
+        approval.summary = said
+        return .approval(id: id, approval)
+    }
+
     private func take(_ event: ChatEvent, run: Int, came: Date = Date()) {
         guard run == runs else { return }
         var holds = false
@@ -1149,8 +1184,9 @@ final class ChatSessionController {
             shown = earlier
             earlier = []
         }
-        let event = answering(event, run: run)
+        let event = named(answering(event, run: run))
         transcript.apply(event)
+        if !replaying { name(event) }
         if !replaying { follow(event, run: run) }
         // Under the message whose files were copied in, once: which name each has there.
         if !replaying, case .user = event, let told = toldOf {

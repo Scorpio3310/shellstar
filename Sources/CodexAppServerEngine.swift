@@ -26,9 +26,12 @@ actor CodexAppServerEngine: ChatEngine {
         var stop: @Sendable () async -> Void
         /// Returns once the program holds its pipes: the person's shell files run first (see `ChatPipe.ready`).
         var ready: @Sendable () async throws -> Void = {}
+        /// Ends a command that Codex runs, by its processes. False while one of them still runs, or it can't be told.
+        var end: @Sendable (_ command: String) async -> Bool = { _ in false }
 
         static func pipe(_ pipe: ChatPipe) -> Connection {
-            Connection(output: pipe.output, send: { pipe.send($0) }, stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() })
+            Connection(output: pipe.output, send: { pipe.send($0) }, stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() },
+                       end: { await CodexCommands.end($0, below: pipe.pid) })
         }
     }
 
@@ -116,6 +119,14 @@ actor CodexAppServerEngine: ChatEngine {
     private var files: [String: [String]] = [:]
     /// The MCP tools that run, for the approvals, which do not say which call they are about.
     private var tools: [String: CodexAppServer.McpToolCall] = [:]
+    /// The commands that run, by their items, each with the thread it runs in.
+    private var running: [String: (thread: String, command: String)] = [:]
+    /// Those of them that the model waits for. Codex says the tokens of a request once all that the model called in it has
+    /// answered. A command that goes on has by then, after ten seconds unless the model said otherwise: a server that the
+    /// turn started is waited for no longer.
+    private var awaited: Set<String> = []
+    /// Those that the person's Stop is to end, until they have ended, and those of them that the chat has said still run.
+    private var halting: Set<String> = [], surviving: Set<String> = []
     /// How many turns the app has opened for a subagent that asked when none ran.
     private var asides = 0
     /// The last lines of standard error.
@@ -241,7 +252,7 @@ actor CodexAppServerEngine: ChatEngine {
             let output = connection.output
             reader = Task { for await piece in output { take(piece) } }
             let hello = try await request(.initialize(.init(clientInfo: .init(name: Self.client, title: appName, version: version),
-                                                            capabilities: .init(experimentalApi: false))), silence: .unread(.silent))
+                                                            capabilities: .init(experimentalApi: true))), silence: .unread(.silent))
             switch hello {
             case .initialize(let said) where said != .init(): break
             case .failed(let error): throw Self.lost(error)
@@ -355,10 +366,15 @@ actor CodexAppServerEngine: ChatEngine {
         guard connection != nil, !ended else { return }
         cancelApprovals()
         cancelQuestions()
-        if turn != nil { sendInterrupt() } else if !sending.isEmpty { interruptOnStart = true }
+        if turn != nil {
+            sendInterrupt()
+            if let thread { halt(in: [thread]) }
+        } else if !sending.isEmpty { interruptOnStart = true }
         // The turn is open for a subagent alone, whose own turn is stopped: nothing else would end this one.
         if lingering != nil {
-            for turn in Set(childItems.values.filter(\.shown).map { [$0.thread, $0.turn] }) {
+            let children = Set(childItems.values.filter(\.shown).map { [$0.thread, $0.turn] })
+            defer { halt(in: Set(children.map { $0[0] })) }
+            for turn in children {
                 if let (_, line) = try? correlator.send(.turnInterrupt(.init(threadId: turn[0], turnId: turn[1]))) { write(line) }
             }
             endLingering(as: .cancelled)
@@ -390,6 +406,7 @@ actor CodexAppServerEngine: ChatEngine {
         }
         guard write(line) else { throw ChatEngineError.notRunning }
         approvals[approval] = nil
+        if option != .deny, running[asked.tool] != nil { awaited.insert(asked.tool) }
         emit(.approvalResolved(id: approval, .chosen(option)))
         if option != .deny, !asked.tool.isEmpty { emit(.toolUpdated(id: asked.tool, ChatToolUpdate(status: .running))) }
         settleLingering()
@@ -656,6 +673,76 @@ actor CodexAppServerEngine: ChatEngine {
         }
     }
 
+    // MARK: Commands that outlive a stopped turn
+
+    /// Ends the commands that a stopped turn waited for. `turn/interrupt` ends the turn alone: a command that has started
+    /// runs on, as what Codex calls a background terminal. One that the model waited for no longer, such as a server the
+    /// chat started, is left alone.
+    private func halt(in threads: Set<String>) {
+        let ids = awaited.filter { id in running[id].map { threads.contains($0.thread) } ?? false }
+        awaited.subtract(ids)
+        halting.formUnion(ids)
+        for (thread, ids) in Dictionary(grouping: ids, by: { running[$0]?.thread ?? "" }) { Task { await end(Set(ids), in: thread) } }
+    }
+
+    private func end(_ ids: Set<String>, in thread: String) async {
+        let clock = ContinuousClock(), limit = clock.now + haltPatience
+        var asked: Set<String> = [], listed = true
+        while listed, !ended, !halting.isDisjoint(with: ids), clock.now < limit {
+            // An older Codex has no such list.
+            guard case .unknown(let said)? = try? await request(.call("thread/backgroundTerminals/list", .object(["threadId": .string(thread)]))) else { listed = false; break }
+            for one in said["data"]?.array ?? [] {
+                guard let id = one["itemId"]?.string, ids.contains(id), halting.contains(id), let process = one["processId"], asked.insert(id).inserted else { continue }
+                _ = try? await request(.call("thread/backgroundTerminals/terminate", .object(["threadId": .string(thread), "processId": process])))
+            }
+            if !halting.isDisjoint(with: ids) { try? await Task.sleep(for: .milliseconds(150)) }
+        }
+        // One that had not started ends with the turn, and Codex says so at once.
+        if !listed { await over(ids, within: haltPatience / 5) }
+        for id in ids where halting.contains(id) && !ended {
+            guard let command = running[id]?.command, await !endProcesses(of: id) else { continue }
+            surviving.insert(id)
+            emit(.notice(id: "runs:" + id, ChatNote(level: .warning, text: "Codex ended the turn, but this command still runs: \(Self.brief(command))", running: id)))
+        }
+    }
+    /// How long Codex has for ending a command before the app ends its processes.
+    private var haltPatience: Duration { min(patience, .seconds(6)) }
+
+    /// Waits until Codex has said of these commands that they are over.
+    private func over(_ ids: Set<String>, within patience: Duration) async {
+        let clock = ContinuousClock(), limit = clock.now + patience
+        while !ended, !halting.isDisjoint(with: ids), clock.now < limit { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+    private func endProcesses(of id: String) async -> Bool {
+        guard let connection, let command = running[id]?.command else { return true }
+        return await connection.end(Self.shown(command))
+    }
+
+    /// Stop on the note that says a command still runs.
+    func end(command id: String) async -> Bool {
+        guard let command = running[id]?.command else { return true }
+        halting.insert(id)
+        guard await endProcesses(of: id) else { return false }
+        surviving.remove(id)
+        emit(.notice(id: "runs:" + id, ChatNote(level: .info, text: "Stopped: \(Self.brief(command))")))
+        return true
+    }
+
+    /// A command is over: one that the person's Stop ended reads Stopped, whatever its status, and one that got to its end
+    /// all the same, as finished.
+    private func over(_ command: CodexAppServer.CommandExecution) {
+        running[command.id] = nil
+        awaited.remove(command.id)
+        let halted = halting.remove(command.id) != nil
+        if surviving.remove(command.id) != nil { emit(.notice(id: "runs:" + command.id, ChatNote(level: .info, text: "It has ended by now: \(Self.brief(command.command))"))) }
+        if halted, command.status != .completed || (command.exitCode ?? 0) != 0 { emit(.toolUpdated(id: command.id, ChatToolUpdate(status: .cancelled))) }
+    }
+    /// A command's first line, short enough for a line in the chat.
+    private static func brief(_ command: String) -> String {
+        let line = TerminalText.plain(String(shown(command).split(separator: "\n").first ?? ""), limit: 200)
+        return line.count > 80 ? line.prefix(79) + "…" : line
+    }
+
     /// A stopped turn that Codex has not ended in time: the program is ended, as Ctrl+C ends Claude Code's, and the
     /// next message goes on with the thread in a new one.
     private func overdue(_ stopped: String) async {
@@ -735,13 +822,22 @@ actor CodexAppServerEngine: ChatEngine {
             guard ours(event.threadId) else { return childEnded(turn: event.turn.id) }
             close(event.turn)
         case .itemStarted(let event):
+            if case .commandExecution(let command) = event.item, command.status == .inProgress {
+                running[command.id] = (event.threadId, command.command)
+                awaited.insert(command.id)
+            }
             guard ours(event.threadId) else { return childStarted(event.item, thread: event.threadId, turn: event.turnId) }
             join(event.turnId)
             started(event.item, turn: event.turnId)
         case .itemCompleted(let event):
-            guard ours(event.threadId) else { return childFinished(event.item) }
+            guard ours(event.threadId) else {
+                childFinished(event.item)
+                if case .commandExecution(let command) = event.item { nested(event.threadId) { over(command) } }
+                return
+            }
             join(event.turnId)
             finished(event.item, turn: event.turnId)
+            if case .commandExecution(let command) = event.item { over(command) }
         case .agentMessageDelta(let delta):
             guard ours(delta.threadId) else { return }
             join(delta.turnId)
@@ -784,6 +880,7 @@ actor CodexAppServerEngine: ChatEngine {
             join(event.turnId)
             emit(.turnDiff(DiffModel.parse(event.diff)))
         case .tokenUsageUpdated(let event):
+            awaited = awaited.filter { running[$0]?.thread != event.threadId }
             guard ours(event.threadId) else { return }
             join(event.turnId)
             emit(.usage(Self.usage(event.tokenUsage)))
@@ -810,6 +907,9 @@ actor CodexAppServerEngine: ChatEngine {
         case .unknown("thread/name/updated", let params):
             guard let id = params["threadId"]?.string, ours(id), let name = params["threadName"]?.string else { return }
             emit(.title(name))
+        // The model types into a command that goes on, or waits for it again.
+        case .unknown("item/commandExecution/terminalInteraction", let params):
+            if let id = params["itemId"]?.string, running[id] != nil { awaited.insert(id) }
         case .unknown("skills/changed", _):
             Task { await listSkills() }
         case .threadStarted, .threadStatusChanged, .reasoningSummaryPartAdded, .unknown: break
@@ -1181,7 +1281,11 @@ actor CodexAppServerEngine: ChatEngine {
     private func failed(_ event: CodexAppServer.ErrorEvent) {
         var text = event.error.message
         if let more = event.error.additionalDetails, !more.isEmpty { text += "\n" + more }
-        guard event.willRetry else { return emit(.notice(id: nil, ChatNote(level: .error, text: text))) }
+        guard event.willRetry else {
+            // The turn's end says it, with a card of its own.
+            if Self.cut(text) { return }
+            return emit(.notice(id: nil, ChatNote(level: .error, text: text)))
+        }
         retries += 1
         let said = Self.attempt(in: event.error.message)
         emit(.notice(id: nil, ChatNote(level: .warning, text: text,
@@ -1202,6 +1306,8 @@ actor CodexAppServerEngine: ChatEngine {
             let network = asked.networkApprovalContext.map { "It would reach \($0.host) over \($0.protocol)." }
             // The request has the command that runs, and not what would be typed into it.
             let input = asked.kind == "writeStdin" ? "The command runs already. Codex does not say here what the input is." : nil
+            // One that has not started yet ends with a stopped turn.
+            awaited.remove(asked.itemId)
             var approval = ChatApproval(tool: asked.itemId, kind: .execute, summary: summary, detail: Self.lines(asked.reason, network, input), options: options)
             approval.rules = amendment.map { [Self.rule($0)] } ?? []
             wait(id, .command(amendment: amendment), thread: asked.threadId, turn: asked.turnId, approval: asked.approvalId, approval,
@@ -1332,6 +1438,7 @@ actor CodexAppServerEngine: ChatEngine {
 
     private func finish(error: String?) {
         guard !ended else { return }
+        (running, awaited, halting, surviving) = ([:], [], [], [])
         ended = true
         reason = error
         _ = correlator.abandon()
@@ -1464,10 +1571,14 @@ extension CodexAppServerEngine {
     static func stop(_ turn: CodexAppServer.Turn) -> ChatTurn.Stop {
         switch turn.status {
         case .interrupted, .inProgress: .cancelled
-        case .failed: .error(turn.error?.message)
+        case .failed: cut(turn.error?.message) ? .maxTokens : .error(turn.error?.message)
         default: .endTurn
         }
     }
+    /// The reply stopped at the longest it may be. Codex 0.179.0 has no word for that and fails the turn with this sentence,
+    /// where the engine ends the stream with `response.incomplete`. One that ends it with `response.completed` tells Codex
+    /// nothing, and the turn is one that ended.
+    static func cut(_ words: String?) -> Bool { words?.contains("Incomplete response returned, reason: max_output_tokens") == true }
 
     /// A command as it was written: Codex 0.179.0 runs each in the person's shell and says it so, `/bin/zsh -lc '…'`.
     /// One that is not just that is left as it is.

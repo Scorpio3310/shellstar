@@ -24,6 +24,8 @@ struct ChatTranscript: Equatable, Sendable {
     private var places: [String: Place] = [:]
     /// The program said that it waits to try a request again, and nothing has come since.
     private var retrying = false
+    /// The person stopped the open turn, which has not ended yet.
+    private var stopping = false
     private var notes = 0
     private struct Place: Equatable, Sendable {
         var turn: Int
@@ -193,12 +195,17 @@ struct ChatTranscript: Equatable, Sendable {
             made.trimOutput()
             put(id, parent: parent, .tool(made)) { content in
                 content.changeTool { call in
-                    if let output { call.output = output; call.trimOutput() }
+                    if let output { call.take(output: output) }
                     if call.inputState == .streaming { call.settleInput() }
                     call.status = failed ? .failed : .done
                 }
             }
             if failed { refused(id) }
+            // Most harnesses give a call that the person's Stop ended back as one that failed: it was stopped. Hermes Agent
+            // may tell of the call itself only then.
+            if failed, stopping {
+                change(id) { $0.changeTool { if $0.status == .failed, !$0.denied { $0.status = .cancelled } } }
+            }
 
         case .plan(let id, let todos):
             put(id, parent: parent, .plan(todos)) { content in
@@ -269,10 +276,17 @@ struct ChatTranscript: Equatable, Sendable {
         places[id] = Place(turn: turn, item: turns[turn].items.count)
         turns[turn].items.append(ChatItem(id: id, content: fresh, parent: parent))
     }
+    /// What the refs in a browser call's input are called.
+    mutating func name(_ id: String, _ names: [String: String]) {
+        change(id) { $0.changeTool { $0.names.merge(names) { _, new in new } } }
+    }
     private mutating func change(_ id: String, _ change: (inout ChatItem.Content) -> Void) {
         guard let place = places[id] else { return }
         change(&turns[place.turn].items[place.item].content)
     }
+
+    /// The person stops the turn: what fails in it from now on is what that ended.
+    mutating func stop() { stopping = openTurn != nil }
 
     /// A call that failed after the person was asked about it: one they said no to was denied, and one whose question
     /// went unanswered because the turn was stopped was stopped. The harness gives both back as failures.
@@ -300,6 +314,7 @@ struct ChatTranscript: Equatable, Sendable {
         for item in turns[last].items { if case .approval(let approval) = item.content, let tool = approval.tool { refused(tool) } }
         turns[last].stop = stop
         retrying = false
+        stopping = false
     }
     private static func close(_ content: inout ChatItem.Content) {
         switch content {

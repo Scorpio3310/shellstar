@@ -615,6 +615,7 @@ extension Tests {
             """#.utf8).write(to: place.appendingPathComponent("2026-12-21T22-23-17-439Z_" + session + ".jsonl"))
         var places = AcpHistory.Places()
         places.omp = root
+        places.fence = root.appendingPathComponent("fence")
         func named(_ harness: String, _ session: String?, folder: String = "/p") throws -> [String: String] {
             try AcpHarness.environment(harness, existing: [:], folder: folder, session: session, places: places)
         }

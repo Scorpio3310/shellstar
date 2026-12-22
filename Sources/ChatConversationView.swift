@@ -115,8 +115,7 @@ struct ChatConversationView: View {
                         ChatBlockView(state: state, chat: chat, conversation: conversation, block: entry.block,
                                       shown: entry.turn == hovered || entry.turn == newest,
                                       live: folds.watched.contains(entry.turn), headed: entry.headed,
-                                      unfolded: entry.turn == found || folds.shows(ChatWork.id(entry.turn), standard: false),
-                                      letGo: { scroll.letGo() })
+                                      unfolded: entry.turn == found || folds.shows(ChatWork.id(entry.turn), standard: false))
                             .environment(\.chatFindMark, ChatFinding.mark(entry.id, query: looking, chosen: chosen))
                             .environment(\.chatEditing, edited)
                             .opacity(going.contains(entry.id) && entry.id != edited ? 0.4 : 1)
@@ -137,6 +136,7 @@ struct ChatConversationView: View {
                 if conversation.fromSearch, conversation.phase == .resting, !blocks.isEmpty, state.available(chat.folder) { ChatRestingLine(harness: chat.harness.name).padding(.top, 14) }
             }
             .chatColumn(rows.heights)
+            .environment(\.chatScroll, scroll)
             .background(ChatScrollWatch(scroll: scroll))
         }
         // A short conversation starts at the top; a long one opens at its end, and stays there as it grows, as a card
@@ -400,8 +400,6 @@ struct ChatBlockView: View {
     var headed = false
     /// The turn's work is open under its line.
     var unfolded = false
-    /// Has the column let go of its end.
-    var letGo: () -> Void = {}
 
     var body: some View {
         switch block {
@@ -438,7 +436,7 @@ struct ChatBlockView: View {
                     guard let step = line.step, let chat = state.terminals.chats.first(where: { $0.conversation === conversation }) else { return }
                     state.git.go(step, state.gitChat(chat))
                 })
-            } else { ChatNoteView(note: note) }
+            } else { ChatNoteView(note: note, stop: note.running.map { id in { Task { await conversation.end(command: id) } } }) }
         case .compaction(_, let compaction):
             ChatCompactionView(compaction: compaction)
         case .changes(let turn, let files):
@@ -457,7 +455,7 @@ struct ChatBlockView: View {
                             more: LooseChats.is(conversation.folder) ? nil : ChatKeepMenu(state: state, chat: chat, conversation: conversation, turn: turn))
                 .modifier(ChatUnreadMenu(state: state, chat: chat, unread: conversation.following.turns[turn]))
         case .work(let turn, let work):
-            ChatWorkLine(conversation: conversation, turn: turn, work: work, open: unfolded, letGo: letGo)
+            ChatWorkLine(conversation: conversation, turn: turn, work: work, open: unfolded)
         case .problem(let turn, let problem):
             ChatProblemCard(state: state, chat: chat, conversation: conversation, turn: turn, problem: problem)
         }
@@ -473,6 +471,7 @@ struct ChatUserBubble: View {
     var conversation: ChatSessionController? = nil
     @State private var hovering = false
     @State private var opened = false
+    @Environment(\.chatScroll) private var scroll
     @Environment(\.chatFindMark) private var mark
     @Environment(\.chatEditing) private var edited
     @Environment(\.chatType) private var type
@@ -516,7 +515,7 @@ struct ChatUserBubble: View {
                             .textSelection(.enabled)
                             .lineLimit(open ? nil : 10)
                         if long {
-                            Button(open ? "Show Less" : "Show More") { withAnimation(ChatMotion.snappy) { opened.toggle() } }
+                            Button(open ? "Show Less" : "Show More") { scroll.fold(opens: !open) { opened.toggle() } }
                                 .buttonStyle(.link).font(type.metaFont)
                         }
                     }
@@ -710,13 +709,14 @@ struct ChatThinkingView: View {
     let thinking: ChatThinking
     /// What keeps it open, where it is not its own line but in the step after it.
     var fold: String? = nil
+    @Environment(\.chatScroll) private var scroll
 
     var body: some View {
         let summary = thinking.summary.flatMap { $0.isEmpty ? nil : $0 }
         let open = conversation.folds.shows(fold ?? id, standard: ChatFolds.opensThinking(thinking))
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(ChatMotion.snappy) { conversation.folds.flip(fold ?? id) }
+                scroll.fold(opens: !open) { conversation.folds.flip(fold ?? id) }
             } label: {
                 ChatStepLine(symbol: summary == nil ? "brain" : "text.bubble", open: open) {
                     Text(summary == nil ? ChatProgress.thought(thinking, seconds: conversation.thought[id]) : "Reasoning summary").lineLimit(1)
@@ -807,11 +807,12 @@ struct ChatCallAsText: View {
     let text: String
     @State private var open = false
     @Environment(\.chatType) private var type
+    @Environment(\.chatScroll) private var scroll
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(ChatMotion.snappy) { open.toggle() }
+                scroll.fold(opens: !open) { open.toggle() }
             } label: {
                 ChatStepLine(symbol: "curlybraces", open: open) { Text("The model wrote a tool call as text") }
             }
@@ -892,6 +893,8 @@ struct ChatStepLine<Words: View>: View {
 /// Something the program or the app said about the chat.
 struct ChatNoteView: View {
     let note: ChatNote
+    /// Ends the command that the note is about.
+    var stop: (() -> Void)?
     @Environment(\.chatType) private var type
 
     var body: some View {
@@ -904,10 +907,11 @@ struct ChatNoteView: View {
                 .foregroundStyle(note.level == .error ? ChatInk.critical : note.level == .warning ? ChatInk.warning : ChatInk.secondary)
                 .frame(width: ChatStep.mark)
             Text(words).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            if let stop { Button("Stop", action: stop).buttonStyle(.plain).foregroundStyle(Color(nsColor: .linkColor)).fixedSize() }
         }
         .font(type.stepFont).foregroundStyle(ChatInk.secondary)
         .padding(.vertical, 5)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: stop == nil ? .combine : .contain)
     }
 
     private var words: String {

@@ -245,7 +245,15 @@ struct LaterResult: Equatable, Sendable, Codable {
     /// The last lines a failed check printed, as plain text.
     static func tail(_ output: String) -> String? {
         let lines = output.split(separator: "\n").map { TerminalText.plain(String($0), limit: 200) }.filter { !$0.allSatisfy(\.isWhitespace) }
-        return lines.isEmpty ? nil : lines.suffix(12).joined(separator: "\n")
+        return lines.isEmpty ? nil : lines.suffix(20).joined(separator: "\n")
+    }
+    /// The two of them that say most: a test runner's very last lines are often brackets. Without any such, the last two.
+    static func telling(_ tail: String) -> String {
+        let lines = tail.split(separator: "\n"), found = lines.filter { line in
+            let line = line.lowercased()
+            return ["fail", "error", "expected", "actual", "assert"].contains { line.contains($0) }
+        }
+        return (found.isEmpty ? lines : found).suffix(2).joined(separator: "\n")
     }
 
     var tone: Tone {
@@ -419,8 +427,11 @@ struct LaterList: Equatable, Sendable, Codable {
     /// What the window says of a run that ended with nobody there, in the notification's words, until the list has been
     /// looked at. Also after a quit or a crash.
     var news: String?
+    /// "Run Later is done: 3 of 5 passed their check", "Run Later stopped: Shellstar was closed", "Run Later did not start at …".
     static func news(_ title: String, _ text: String) -> String {
-        title + ": " + text.prefix(1).lowercased() + (text.hasSuffix(".") ? text.dropFirst().dropLast() : text.dropFirst())
+        let text = text.hasSuffix(".") ? String(text.dropLast()) : text
+        if text.hasPrefix("It ") { return title + text.dropFirst(2) }
+        return title + (text.hasPrefix("Stopped") ? " " : ": ") + text.prefix(1).lowercased() + text.dropFirst()
     }
 
     enum Word: Equatable, Sendable, Codable {

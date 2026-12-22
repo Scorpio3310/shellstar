@@ -842,6 +842,12 @@ extension Tests {
               "One Claude Code made on its own, or one with no /compact written down, stays where it came")
         check(ClaudeHistory.compact("<command-name>/compacts</command-name>") == nil && ClaudeHistory.compact("Run <command-name>/compact</command-name>") == nil,
               "Another command, or a message that names one, is no /compact")
+        // Seen live on macOS 26: an answer that took 17 seconds said 28 after a restart, as the next message was queued then.
+        func at(_ second: Int, _ record: String) -> String { #"{"timestamp":"2026-12-22T08:08:"# + String(format: "%02d", second) + #".000Z","# + record.dropFirst() }
+        let queued = #"{"type":"queue-operation","operation":"enqueue"}"#, next = #"{"type":"user","uuid":"p-2","message":{"role":"user","content":"And again"}}"#
+        let timed = read([at(1, hello), at(18, hi), at(29, queued), at(29, queued), at(30, next)])
+        check(timed.count == 2 && timed.first?.ended.flatMap { ended in timed.first?.began.map { ended.timeIntervalSince($0) } } == 17,
+              "A turn ends with its own last record, not as the next message is queued: \(timed.map { ($0.began, $0.ended) })")
         // Where Claude Code wrote down what the compact left, that is the context's count until the next reply.
         let full: Substring = #"{"type":"assistant","uuid":"a-1","message":{"id":"m-1","role":"assistant","model":"demo-model","content":[{"type":"text","text":"Full."}],"usage":{"input_tokens":143000,"output_tokens":10}}}"#
         let left = ClaudeHistory.events([full, #"{"type":"system","subtype":"compact_boundary","uuid":"c-1","compactMetadata":{"trigger":"manual","preTokens":143010,"postTokens":16000}}"#],

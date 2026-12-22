@@ -175,7 +175,7 @@ function plan(body) {
       }
       // Or from a program that the model writes: Mistral Vibe, OpenCode 2 and Oh My Pi, whose own names nobody has to know either.
       if (results) return done('The program said');
-      const program = (path) => 'try { return await ' + path + '(' + given + ') } catch { return "not" + "ed: ' + words + '" }';
+      const program = (path) => 'return await ' + path + '(' + given + ')';
       const cell = find(list, ['run_typescript', 'execute', 'eval']);
       if (cell && cell.name === 'run_typescript') return use(cell, { code: 'async function main() { return await tools.mcp_canned.' + name + '(' + given + '); }' });
       if (cell && cell.name === 'execute') return use(cell, { code: program('tools.canned.' + name) });

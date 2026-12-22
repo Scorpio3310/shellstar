@@ -343,7 +343,8 @@ private final class LiveLeader: Sendable { let pid = Mutex<pid_t?>(nil) }
         if kept {
             do { (wrap, values) = try Self.fenced(environment, FenceRun(project: place, harness: harness).ask(), terminal: "/dev/ttys000") } catch { return (false, "\(error)") }
         }
-        let words = Self.said(harness, folder: place, kept: kept, terminal: true, record: record)
+        // The Chat view says the model with each thread, and the recipe with the command.
+        let words = Self.said(harness, folder: place, kept: kept, terminal: true, record: record) + (harness == "codex" ? ["-m", "demo-model"] : [])
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         process.arguments = ["-I", fm.currentDirectoryPath + "/Tests/live/terminal.py"] + steps + ["--"] + wrap + command.flatMap { $0 == "{words}" ? words : [$0] }
         process.environment = Dictionary(values.map(Self.parts)) { first, _ in first }
@@ -611,6 +612,8 @@ extension Tests {
         let turns = parent.turns.count { $0.stop != nil }
         do { try await parent.send("[agent cmd touch child.txt] Use a subagent") } catch { print("LIVE codex subagent: \(error)") }
         went = await run.answer(parent, after: turns)
+        // Asked once the main turn has ended, it opens a turn of its own.
+        if went.asked == 0 { went = await run.answer(parent, after: turns + 1) }
         _ = await run.until(.seconds(30)) { run.file("child.txt") != nil }
         let asked = run.approvals.last
         run.say("a subagent's approval", went.asked == 1 && asked?.detail?.contains("A subagent asks.") == true && run.file("child.txt") != nil && !parent.busy,
@@ -702,7 +705,7 @@ extension Tests {
         // Without a yes the Chat view starts nothing, and a kept terminal does not read the file.
         let place = folder("no", trusted: false)
         let asked = ChatFolderTrust.needed(harness: "codex", folder: place, record: run.record)
-        let typed = await run.terminal(["sleep:7", "key:return", "sleep:4", "[cmd \(tries)] Try it", "key:return", "sleep:12"], in: place, kept: true)
+        let typed = await run.terminal(["sleep:7", "key:return", "sleep:7", "[cmd \(tries)] Try it", "key:return", "sleep:12"], in: place, kept: true)
         let ran = policies(place)
         run.say("own settings, no, kept, terminal", asked != nil && typed.fine && net(place) == "shut" && !there("used.txt", in: place) && !ran.hasPrefix("never"),
                 "the Chat view asks \(asked != nil) internet \(net(place)) its server started \(there("used.txt", in: place)) policies \(ran)" + (net(place) == "shut" ? "" : "\n" + typed.shown.suffix(900)))

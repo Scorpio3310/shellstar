@@ -2243,8 +2243,13 @@ extension Tests {
         // A chat from last time kept for its draft alone: Mistral Vibe keeps no conversation before the first message, and
         // refuses to go on with one ("Session not found"). The next message begins one. Where something was said, or it
         // can't be told, the chat goes on as before.
-        let begun = Shared<[String?]>([]), make = state.terminals.chatMode.engine
-        state.terminals.chatMode.engine = { chat, start in begun.set(begun.get() + [start.resume]); return FakeChatEngine(harness: chat.tool) }
+        let begun = Shared<[String?]>([]), make = state.terminals.chatMode.engine, answers = Shared<FakeChatEngine?>(nil)
+        state.terminals.chatMode.engine = { chat, start in
+            begun.set(begun.get() + [start.resume])
+            let engine = FakeChatEngine(harness: chat.tool)
+            answers.set(engine)
+            return engine
+        }
         func sent(_ harness: String, _ session: String, _ there: ViewChatPresence) async -> (chat: ChatSessionController?, held: String?) {
             state.stillThere = { _ in there }
             let left = ChatSessionController(harness: harness, folder: project.path, model: large, session: session) { _ in FakeChatEngine(harness: harness) }
@@ -2256,6 +2261,9 @@ extension Tests {
             let held = chat?.draft
             try? await chat?.enter()
             _ = await until { chat?.turns.isEmpty == false }
+            // Its turn ends: the next chat on the engine would wait for it otherwise (see ChatTurns.swift).
+            await answers.get()?.say(.turnEnded(.endTurn, usage: nil))
+            _ = await until { chat?.status == .idle }
             return (chat, held)
         }
         let first = await sent("vibe", "7e6f1860-f0fe-4d6e-91ea-1822725548e1", .gone), folderless = await sent("vibe", "7e6f1860-f0fe-4d6e-91ea-1822725548e2", .unknown)

@@ -239,7 +239,9 @@ struct ChatProblemCard: View {
     static let program = ChatProblem.program
 
     var body: some View {
-        if problem.words == nil, !acts {
+        if case .setup(let setup) = problem, let stop = setup.fence {
+            FenceNotice(state: state, chat: chat, problem: setup, stop: stop)
+        } else if problem.words == nil, !acts {
             // Nothing to do or to copy: a line, as a note is.
             Label(problem.title(chat.harness.name), systemImage: problem.symbol)
                 .font(.callout).foregroundStyle(ChatInk.secondary)

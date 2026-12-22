@@ -589,6 +589,20 @@ Both are only for chats in the window. While new chats open in Terminal and **Bl
 
 **A model elsewhere.** Block Internet keeps a chat to this Mac, so a chat whose model is not on it is not started with it, and a running one keeps going as it was, with the reason: with an engine on another computer (`NetEngine.outside`), and with a model that Ollama passes on to its cloud (`Model.remote`), since the engine is outside the sandbox. A harness that is told in its own terminal to go on with such a model cannot be stopped, and the Network tab then says where the model is.
 
+### Keep to This Folder
+
+`Fence.profile` makes the macOS sandbox profile a kept chat runs in (`Sources/Fence.swift`, whose head says the order of its rules: the last one that matches wins). With Block Internet it has that one's rules too, as sandboxes don't nest.
+
+**A start.** The window asks for a run (`PickerState.fenceRun`), and each start of it gets a nonce (`FenceRun.ask`). `ChatLaunch.make` puts the ask in `SHELLSTAR_FENCE`; a launch that says nothing of the fence in a project whose chats are kept starts nothing (`Fence.Word`). The launcher script hands the ask to the helper, `Launcher --fence <terminal>`, since only the person's shell knows the `PATH`. The helper answers with words that each end in a NUL byte: the `sandbox-exec` command, an empty word, the harness's variables, and `.` last. An answer without its end is none, and the script ends with status 78. The harness's stand-in (`stand_in`) then runs the harness, and it alone, under that command: `omlx-cli` and the helper write the harness's settings, and never see variables that lead into a folder a chat can write.
+
+**Two proofs.** The first act in the sandbox is a trial (`Fence.trial`): a write outside must fail, or the process ends with 78 and says so in its receipt. It then writes the nonce and its own process id to the receipt, and becomes the harness. The app takes a chat for kept when the receipt has the newest nonce, that process is below the chat's shell, and `sandbox_check` says of it that the home folder is closed and the project open (`Fence.keeps`). The lock shows for that alone, and `ChatFence` looks again as a turn begins and ends.
+
+**Don't Ask in This Folder** is the app's own mode (`ChatPermission.inFolder`). The harness is told Ask First. `ChatSessionController` answers an approval of the kinds execute, edit, read and search, with once and never with an answer that is remembered, after another `Fence.keeps`. The approval then comes into the transcript as answered, so nothing calls the person. An answer that does not reach the harness puts the card back.
+
+**The harnesses' needs** are data, `Fence.harnesses`: what each may read and write in the home folder, and the variables that lead the rest into the chat's own folder. Claude Code gets `"sandbox":{"enabled":false}` in the app's settings file, and Codex `externalSandbox` in the Chat view and `sandbox_mode="danger-full-access"` in its terminal, for that start alone: the words of a chat's next start don't have it, and a conversation whose records say it goes on with Codex's own sandbox when the chat is not kept (`CodexAppServerEngine.unkept`). Codex with Block Internet is always kept (`PickerState.alwaysKept`): its own sandbox can't start inside that one, and every command failed.
+
+**What was refused** comes from macOS's log: each deny rule carries the run's name, and one `log stream` for the app reads the kernel's lines (`FenceLog`), only while a kept chat runs in the Chat view.
+
 ### The views and the history
 
 The toolbar's button, the Network tab with its header (`NetworkHeader`) and Network History read the chat's connections from the network hub (`NetworkHub`). The pane beside the terminal opens when the browser is shown or the chat is in `NetworkHub.tabs`; the tab is in front while the chat is in `tabs`, with the browser kept behind it. The globe takes the chat out of `tabs` to bring the browser forward, so `PickerState.browserShown` means the browser is in front, and the Network button, or **View › Show Network**, closes the whole pane when its tab shows. Online leaves out the local model and other addresses on the Mac, which the footer and the history count apart. "Local" is the address and nothing else: loopback, one of the Mac's own addresses or its own name. A model on another computer is **Model · remote** with its host in the list, the header, the footer and the history, and counts as online. So does a cloud model of Ollama's: the harness connects to Ollama on this Mac, and the hub gives that connection the host its model runs at (`NetworkHub.modelPlace`), with "Through Ollama on this Mac" in its details.
@@ -823,6 +837,7 @@ Each such file has **Show in Finder** and **Open**. The app never writes to a ha
 
 - **Memory pressure**, `kern.memorystatus_vm_pressure_level`, as the watch reads it: normal passes, warning and critical are to look at.
 - **Block Internet.** How the sandbox's self-test came out the last time a chat with Block Internet started in this run of the app (`NetworkBlock.trial`): it held, or what it could not keep out. Before any such chat there is no row: Check Setup does not run the self-test itself.
+- **Keep to This Folder.** Its fence is tried for the check, in throwaway folders (`Fence.selfTest`): it held, or what got through.
 
 ### What it sends and keeps
 

@@ -755,7 +755,8 @@ extension ChatEffort {
     }
 }
 
-/// How far the harness may go without asking, in its own words.
+/// How far the harness may go without asking, in its own words, and whether the chat keeps to its folder. Not asking there
+/// is a mode like the others, so that the composer always says the truth of it.
 struct ChatModeMenu: View {
     let state: PickerState
     let conversation: ChatSessionController
@@ -764,12 +765,19 @@ struct ChatModeMenu: View {
     var short = false
 
     var body: some View {
+        let kept = conversation.keeping.on()
         Menu {
             ForEach(conversation.permissionModes) { mode in
+                let needs = mode.permission == .inFolder && !kept
                 Toggle(isOn: Binding(get: { mode.permission == current.permission }, set: { if $0 { choose(mode.permission) } })) {
                     Text(mode.title)
-                    if let note = mode.note { Text(note) }
+                    if let note = needs ? "Needs Keep to This Folder" : mode.note { Text(note) }
                 }
+                .disabled(needs)
+            }
+            if let chat = state.terminals.chats.first(where: { $0.conversation === conversation }) {
+                Divider()
+                FenceToggle(state: state, chat: chat, on: kept)
             }
         } label: {
             ChatMenuLabel(title: short ? nil : current.title, symbol: current.symbol, mark: current.mark)
@@ -778,14 +786,16 @@ struct ChatModeMenu: View {
         .fixedSize()
         .accessibilityLabel("Mode")
         .accessibilityValue(current.title)
-        .help("How far \(state.harness(conversation.harness).name) may go without asking")
+        .help(conversation.keeping.held() ? "Kept to \(URL(fileURLWithPath: conversation.folder).lastPathComponent)"
+              : "How far \(state.harness(conversation.harness).name) may go without asking")
     }
 
     private func choose(_ permission: ChatPermission) {
         Task {
             do {
                 // A harness with modes of its own is put in one by its id; the others take the app's permission.
-                if conversation.modes.isEmpty { try await conversation.setPermission(permission) } else { try await conversation.setMode(permission.rawValue) }
+                // The app's own mode is the app's to set.
+                if conversation.modes.isEmpty || permission == .inFolder { try await conversation.setPermission(permission) } else { try await conversation.setMode(permission.rawValue) }
             } catch {
                 state.notice = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             }

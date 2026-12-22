@@ -29,6 +29,7 @@ extension Tests {
         try fenceStore(root)                    // project-fence.json, and the fail-safe reading of a file it can't read
         try await fenceAnswer(root)             // what the launcher gets, and the trial's receipt
         try await fenceProofs(root)             // the two proofs: the trial, and the check on the running process
+        try await fenceWiring(root)             // the launcher, the window and the conversation (FenceWiringTests.swift)
     }
 
     // MARK: The store
@@ -606,8 +607,8 @@ extension Tests {
 
     /// A throwaway world: a home folder with keys, harness settings, programs and other projects; a git project in it, with
     /// repositories and dotfiles in it; an added folder; a cache; and a temporary folder that programs outside use too.
-    private struct FenceWorld { var base: URL; var home: URL; var project: URL; var cache: URL; var outside: URL; var also: URL; var temporary: URL; var chats: URL; var plan: FencePlan }
-    private static func fenceWorld(_ base: URL) async throws -> FenceWorld {
+    struct FenceWorld { var base: URL; var home: URL; var project: URL; var cache: URL; var outside: URL; var also: URL; var temporary: URL; var chats: URL; var plan: FencePlan }
+    static func fenceWorld(_ base: URL) async throws -> FenceWorld {
         let home = base.appendingPathComponent("home"), sites = home.appendingPathComponent("Sites"), project = sites.appendingPathComponent("proj")
         let cache = base.appendingPathComponent("cache"), outside = sites.appendingPathComponent("other"), also = sites.appendingPathComponent("also")
         let temporary = base.appendingPathComponent("T")

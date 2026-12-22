@@ -7,75 +7,84 @@ import AppKit
 /// the words differ, the picture wins.
 struct FenceSheet: View {
     let state: PickerState
-    var onSave: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
 
-    @State private var choice: Fence.Setting.Choice = .off
-    @State private var also: [String] = []
+    /// The project's folder.
+    private let path: String, tool: String
+    @State private var choice: Fence.Setting.Choice
+    @State private var also: [String]
     @State private var addError: String?
-    @State private var unfolded = false
-    @State private var loaded = false
+    @State private var unfolded: Bool
 
-    private var home: Bool { Fence.holdsHome(state.path) }
-    private var name: String { state.selected?.name ?? URL(fileURLWithPath: state.path).lastPathComponent }
+    /// The others are for the pictures: the sheet is the shown project's, in its harness, and its fold is shut.
+    init(state: PickerState, path: String? = nil, tool: String? = nil, unfolded: Bool = false) {
+        self.state = state
+        self.path = path ?? state.path
+        self.tool = tool ?? state.tool
+        let setting = state.fence(for: self.path)
+        _choice = State(initialValue: Fence.holdsHome(self.path) ? .off : setting.choice)
+        _also = State(initialValue: setting.also)
+        _unfolded = State(initialValue: unfolded)
+    }
+
+    private var home: Bool { Fence.holdsHome(path) }
+    private var name: String { home ? "Home Folder" : URL(fileURLWithPath: path).lastPathComponent }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(home ? "Home Folder" : "Keep to This Folder").font(.title2.bold())
-                Spacer()
-                Text(name).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-            }
-            .padding(.bottom, 14)
-
-            if home {
-                Label {
-                    Text("This folder holds your home folder, so there is nothing to keep the chat out of.")
-                        .fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Keep to This Folder").font(.title2.bold())
+                    Spacer()
+                    Text(name).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
                 .padding(.bottom, 14)
-            }
 
-            VStack(alignment: .leading, spacing: 12) {
-                choiceRow(.off, "Off", "Chats can read and change whatever you can.")
-                choiceRow(.keep, "Keep to this folder",
-                          "Chats change files only here and in temporary folders. They can't read your keys, your other projects or the rest of your home folder.")
-                choiceRow(.keepUnasked, "Keep to this folder, and don't ask",
-                          "Edits and commands run without asking, because they can't leave the folder. Plans, questions, web pages and MCP tools still ask. In the Chat view only.")
-            }
-
-            if !home {
-                if case .firstStart(let what) = Fence.availability(state.tool), choice != .off {
+                if home {
                     Label {
-                        Text(what).fixedSize(horizontal: false, vertical: true)
+                        Text("This folder holds your home folder, so there is nothing to keep the chat out of.")
+                            .fixedSize(horizontal: false, vertical: true)
                     } icon: {
-                        Image(systemName: "info.circle").foregroundStyle(.secondary)
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     }
-                    .font(.subheadline).padding(.top, 12)
+                    .padding(.bottom, 14)
                 }
-                alsoAllowed.padding(.top, 16)
-                worksDifferently.padding(.top, 8)
-            }
 
-            Divider().padding(.vertical, 14)
-            HStack {
+                VStack(alignment: .leading, spacing: 12) {
+                    choiceRow(.off, "Off", "Chats can read and change whatever you can.")
+                    choiceRow(.keep, "Keep to this folder",
+                              "Chats change files only here and in temporary folders. They can't read your keys, your other projects or the rest of your home folder.")
+                    choiceRow(.keepUnasked, "Keep to this folder, and don't ask",
+                              "Edits and commands run without asking, because they can't leave the folder. Plans, questions, web pages and MCP tools still ask. In the Chat view only.")
+                }
+
+                if !home {
+                    if case .firstStart(let what) = Fence.availability(tool), choice != .off {
+                        Label {
+                            Text(what).fixedSize(horizontal: false, vertical: true)
+                        } icon: {
+                            Image(systemName: "info.circle").foregroundStyle(.secondary)
+                        }
+                        .font(.subheadline).padding(.top, 12)
+                    }
+                    Text("Also Allowed").fontWeight(.semibold).padding(.top, 16).padding(.bottom, 7)
+                    alsoAllowed
+                    worksDifferently.padding(.top, 14)
+                }
+            }
+            .padding(18)
+
+            Divider()
+            HStack(spacing: 8) {
                 Text("Counts from a chat's next start.").font(.subheadline).foregroundStyle(.secondary)
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save") { save() }.keyboardShortcut(.defaultAction).disabled(home)
             }
+            .controlSize(.large)
+            .padding(.horizontal, 16).padding(.vertical, 15)
         }
-        .padding(20)
-        .frame(width: 460)
-        .task {
-            guard !loaded else { return }
-            let setting = state.store.fence(for: state.path)
-            choice = home ? .off : setting.choice
-            also = setting.also
-            loaded = true
-        }
+        .frame(width: 538)
     }
 
     private func choiceRow(_ value: Fence.Setting.Choice, _ title: String, _ detail: String) -> some View {
@@ -104,14 +113,16 @@ struct FenceSheet: View {
     private var alsoAllowed: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(also, id: \.self) { folder in
-                HStack(spacing: 8) {
+                HStack(spacing: 9) {
                     Image(systemName: "folder").foregroundStyle(.secondary).accessibilityHidden(true)
                     Text(shortened(folder)).font(.system(.callout, design: .monospaced)).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 8)
                     Button { also.removeAll { $0 == folder } } label: { Image(systemName: "minus.circle") }
                         .buttonStyle(.plain).foregroundStyle(.secondary)
                         .help("Stop allowing \(shortened(folder))")
+                        .accessibilityLabel("Stop Allowing \(shortened(folder))")
                 }
+                Divider()
             }
             HStack {
                 if let addError {
@@ -122,7 +133,7 @@ struct FenceSheet: View {
                 Button("Add Folder…") { add() }.controlSize(.small)
             }
         }
-        .padding(12)
+        .padding(.horizontal, 11).padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .quaternarySystemFill)))
         .disabled(choice == .off)
         .opacity(choice == .off ? 0.5 : 1)
@@ -136,19 +147,19 @@ struct FenceSheet: View {
                 row("Swift packages", "Build only with --disable-sandbox.")
                 row("Stays open", (closesInternet ? "Servers" : "The internet, unless Block Internet is on. Servers")
                     + " on this Mac, such as a database. And what the chat leaves in the folder: it runs with your rights when you run it.")
-                ForEach(Fence.differences(state.tool), id: \.head) { row($0.head, $0.body) }
+                ForEach(Fence.differences(tool), id: \.head) { row($0.head, $0.body) }
             }
             .padding(.top, 8)
         } label: {
-            Text("What Works Differently").font(.callout)
+            Text("What Works Differently").fontWeight(.semibold)
         }
     }
 
     /// The fence keeps this harness off the internet, as its own sandbox does.
-    private var closesInternet: Bool { Fence.harnesses[state.tool]?.offline == true }
+    private var closesInternet: Bool { Fence.harnesses[tool]?.offline == true }
     private func row(_ head: String, _ body: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            Text(head).font(.subheadline.weight(.medium)).frame(width: 110, alignment: .leading)
+            Text(head).font(.subheadline).frame(width: 104, alignment: .leading)
             Text(body).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -163,15 +174,14 @@ struct FenceSheet: View {
         guard panel.runModal() == .OK, let url = panel.url, let folder = projectFolder(url) else { return }
         // A folder that is or holds the home folder, or that holds the person's keys, cannot be opened to a chat.
         if Fence.holdsHome(folder) || Fence.holdsKeys(folder) {
-            addError = "\(URL(fileURLWithPath: folder).lastPathComponent) holds your keys, so it can't be opened to a chat."
+            addError = "\(URL(fileURLWithPath: folder).lastPathComponent) holds your \(Fence.holdsHome(folder) ? "home folder" : "keys"), so it can't be opened to a chat."
             return
         }
         if !also.contains(folder) { also.append(folder) }
     }
 
     private func save() {
-        try? state.store.setFence(state.path, Fence.Setting(choice, also: choice == .off ? [] : also))
-        onSave()
+        state.setFence(path, Fence.Setting(choice, also: choice == .off ? [] : also))
         dismiss()
     }
 }

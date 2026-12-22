@@ -117,6 +117,13 @@ extension Tests {
 
     private static func tablesOfTheChatView(_ walk: inout HarnessWalk, _ root: URL) throws {
         let chat = ChatSurface.harnesses, acp = AcpHarness.harnesses
+        // What each harness needs beside the project when a chat is kept to its folder, and why two can't be.
+        let gateways = ["openclaw": "its tools run in a gateway outside the chat", "hermes": "its tools run in a gateway outside the chat"]
+        walk.table("Keep to This Folder", "Sources/Fence.swift", none: gateways, names: Fence.harnesses.keys) { id in
+            guard let needs = Fence.harnesses[id] else { return false }
+            return !(needs.read + needs.write + needs.folders).isEmpty
+        }
+        walk.same("Keep to This Folder's gateways", "Sources/Fence.swift", Fence.gateway, Set(gateways.keys), "the harnesses without an entry")
         walk.table("Chat view", "Sources/ChatSurface.swift", none: ["openclaw": "no stream of events that the app could drive"], names: chat) {
             ChatSurface.offered($0)
         }

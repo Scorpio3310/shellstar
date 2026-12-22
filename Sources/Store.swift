@@ -171,7 +171,8 @@ enum ViewChatPresence: Sendable, Equatable {
     struct Places: Sendable {
         var claude = Sessions.root
         var codex = CodexStore.root
-        var pi = PiStore.pi.root
+        /// Nil: where Pi keeps them now, its one folder for all of them too (`PiStore.single`).
+        var pi: URL? = nil
         var acp = AcpHistory.Places()
     }
     static func of(_ record: ViewChat, places: Places) -> ViewChatPresence {
@@ -192,8 +193,10 @@ enum ViewChatPresence: Sendable, Equatable {
         case "codex":
             return file(CodexStore.rollout(of: session, in: places.codex) != nil, root: places.codex.appendingPathComponent("sessions"))
         case "pi":
-            return file(PiStore.pi.file(of: session, folder: record.folder, in: places.pi) != nil, root: places.pi)
+            return file(PiStore.pi.file(of: session, folder: record.folder, in: places.pi) != nil, root: places.pi ?? PiStore.pi.single ?? PiStore.pi.root)
         case "omp":
+            // One of a kept chat is where the fence keeps them (`Fence.chats`).
+            if Fence.began(session, harness: "omp", in: record.folder) == true { return .there }
             return file(PiStore.omp.file(of: session, folder: record.folder, in: places.acp.omp) != nil, root: places.acp.omp)
         case "copilot":
             return file(fm.fileExists(atPath: places.acp.copilot.appendingPathComponent(session).path), root: places.acp.copilot)
@@ -205,7 +208,7 @@ enum ViewChatPresence: Sendable, Equatable {
             let name = session + ".jsonl"
             let folders = (try? fm.contentsOfDirectory(atPath: projects.path)) ?? []
             return file(folders.contains { fm.fileExists(atPath: projects.appendingPathComponent("\($0)/chats/\(name)").path) }, root: projects)
-        case "opencode": return row(places.acp.opencode, "session")
+        case "opencode": return Fence.began(session, harness: "opencode", in: record.folder) == true ? .there : row(places.acp.opencode, "session")
         case "hermes": return row(places.acp.hermes, "sessions")
         case "goose": return row(places.acp.goose, "sessions")
         default: return .unknown
@@ -738,6 +741,11 @@ struct Store {
     /// in a folder of its own per project, which Copilot CLI reads as it is and the other harnesses are given.
     func personalFile(_ path: String) -> URL {
         dir.appendingPathComponent("instructions").appendingPathComponent(Recipe.digest(path)).appendingPathComponent("AGENTS.md")
+    }
+    /// The same with what a kept chat is told of its fence (`Fence.words`), written as such a chat starts, beside the
+    /// person's own. Nil when it can't be.
+    func keptInstructions(_ path: String, _ text: String) -> String? {
+        BrowserWiring.save(Data((text + "\n").utf8), as: "AGENTS.md", in: personalFile(path).deletingLastPathComponent().appendingPathComponent("kept").path)
     }
     func personalInstructions(_ path: String) -> String {
         (try? String(contentsOf: personalFile(path), encoding: .utf8)) ?? ""

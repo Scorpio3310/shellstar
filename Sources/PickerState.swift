@@ -206,6 +206,10 @@ final class PickerState {
     /// Block Internet or Quiet switched for a running chat, until the chat has started again with them. See
     /// PickerState+Network.swift.
     @ObservationIgnored var networkRestarts: [UUID: NetworkRestart] = [:]
+    /// Keep to This Folder of the projects the window has shown, as last read (see PickerState+Fence.swift).
+    var fences: [String: Fence.Setting] = [:]
+    /// What the kept chats in the Chat view were refused.
+    @ObservationIgnored var fenceLog = FenceLog()
     /// Where each engine's models run, by the engine's identity and the model's name, as its latest list said. Empty: on
     /// the engine itself. See `modelHost`.
     @ObservationIgnored var modelHosts: [String: [String: String]] = [:]
@@ -2556,6 +2560,8 @@ final class PickerState {
                     // Block Internet is a sandbox the window's chats start in. One that is to be kept off the internet
                     // does not start without it. Quiet protects nothing: the launcher says there that it is left out.
                     guard !self.switches(replacing: replacing).blocked else { notice = Self.unblocked; return }
+                    // So is Keep to This Folder.
+                    guard !store.fence(for: project.path).on else { notice = Self.unkept; return }
                     try await handoff(args)
                     started(in: project.path)
                     if let first = found.first { notice = first.line + ". " + first.effect(runs.name) }
@@ -2567,6 +2573,9 @@ final class PickerState {
     /// Why a chat that is to start with Block Internet is not handed to Terminal.
     static let unblocked = "Block Internet in New Chats is on, and it can’t hold for a chat in Terminal, where new chats open. "
         + "Choose This Window for chats, or turn it off in Settings › Chats."
+    /// Why a chat that is to be kept to its folder is not handed to Terminal.
+    static let unkept = "Keep to This Folder is on for this project, and it can’t hold for a chat in Terminal, where new chats open. "
+        + "Choose This Window for chats in Settings › Chats, or turn it off for the project."
     /// Reads the newest chat of a harness in a folder, then goes on with it by its id. With none there, nothing starts:
     /// Continue says so, as its button is not offered in a folder whose list has none.
     private func seek(_ harness: Harness, in folder: String, replacing: UUID?) {
@@ -2855,8 +2864,9 @@ final class PickerState {
     private func open(_ mode: ChatMode, in path: String, model: String, tool: String, session: String?, engine: any Engine,
                       words: [String] = [], replacing: OpenChat?, switches: NetSwitches = NetSwitches(),
                       switched: NetworkRestart? = nil) throws -> OpenChat {
+        let kept = try fenceRun(in: path, tool: tool, session: session, chat: replacing, switches: switches)
         let launch = try ChatLaunch.make(mode: mode, path: path, model: model, tool: tool, session: session, engine: engine,
-                                         switches: switches, words: words, setup: setup)
+                                         switches: switches, words: words, fence: kept.map { .kept($0.ask()) } ?? .off, setup: setup)
         notice = ""
         if let replacing, replacing.over || replacing.trouble != nil || switched != nil,
            terminals.chats.contains(where: { $0 === replacing }) {
@@ -2868,12 +2878,14 @@ final class PickerState {
             // The tabs stay, and the new run's agent starts on the one the pane shows.
             browsers.restarted(replacing.id)
             network.set(replacing.id, switches)
+            fenced(replacing, by: kept)
             if launch.network == nil { network.unwatched.insert(replacing.id) } else { network.unwatched.remove(replacing.id) }
             if let note = switched?.note, mode == .new { notice = note }
             return replacing
         } else {
             let chat = terminals.open(launch, mode: mode, model: model, tool: tool, session: session, engine: engine)
             network.set(chat.id, switches)
+            fenced(chat, by: kept)
             if launch.network == nil { network.unwatched.insert(chat.id) } else { network.unwatched.remove(chat.id) }
             return chat
         }

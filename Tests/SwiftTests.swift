@@ -8242,6 +8242,10 @@ extension Tests {
         state.fold("", false, every: true)
         state.select(state.projects.first { $0.path == at("coffee-store") }!)
         _ = try draw(state, nil, "Sidebar-Project", size)
+        state.show(cart)
+        state.columns = .detailOnly
+        _ = try draw(state, nil, "Sidebar-Hidden", CGSize(width: size.width, height: 560))
+        state.columns = .all
         // Long names, as narrow and as wide as the sidebar goes.
         let far = ["coffee-store-admin-dashboard-next", "Uporabniški priročnik 2026", "infra"]
         for name in far { try fm.createDirectory(at: sites.appendingPathComponent(name), withIntermediateDirectories: true) }
@@ -8603,6 +8607,20 @@ extension Tests {
         scrolled(to: low.minY + 5 - bottom())
         check(await until(.seconds(5)) { state.sidebarInView.map { $0.upperBound - 1 } == lowRow - 1 },
               "And with less than a line of it there, it is out of view below")
+
+        // The bell and New Chat stand over the sidebar, and while it is hidden at the start of the window's bar: one item, in view.
+        func tops() -> [NSToolbarItem] { framed.toolbar?.items.filter { $0.view.map { ToolbarMarker.marks($0, .sidebar) } ?? false } ?? [] }
+        func inBar() -> Bool {
+            framed.contentView?.superview?.layoutSubtreeIfNeeded()
+            let found = tops()
+            return found.count == 1 && found.allSatisfy { framed.toolbar?.visibleItems?.contains($0) == true && $0.view?.window === framed }
+        }
+        func edge() -> CGFloat { tops().first?.view.map { $0.convert($0.bounds, to: nil).maxX } ?? 0 }
+        check(await until(.seconds(5)) { inBar() } && edge() < SidebarRoom.sidebar.ideal && state.callers == 2, "The bell and New Chat are over the sidebar, in one item")
+        state.columns = .detailOnly
+        check(await until(.seconds(5)) { inBar() && edge() > 100 }, "With the sidebar hidden they are in the window's bar, and not in its menu: \(tops().count), \(edge())")
+        state.columns = .all
+        check(await until(.seconds(5)) { inBar() && edge() < SidebarRoom.sidebar.ideal }, "Shown again, they are back over it")
         for chat in terminals.chats { terminals.close(chat) }
 
         // Until the conversation has a title, a new chat's row says so, not the name its program gives its terminal.

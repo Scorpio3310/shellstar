@@ -86,6 +86,16 @@ struct SidebarTools: ToolbarContent {
     }
 }
 
+/// The same at the start of the window's bar while the sidebar is hidden, after the button that shows it again: what needs
+/// the person is said there too. Nothing while the sidebar is shown.
+struct SidebarCorner: ToolbarContent {
+    let state: PickerState
+
+    var body: some ToolbarContent {
+        if state.columns == .detailOnly { SidebarTools(state: state, placement: .navigation) }
+    }
+}
+
 /// How many chats need the person. It is there only while one does.
 struct SidebarBell: View {
     let state: PickerState

@@ -41,7 +41,7 @@ struct PickerView: View {
             sidebar
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarSeen = $0 }
                 // Over the list, beside the button that hides it.
-                .toolbar { SidebarTools(state: state, width: sidebarSeen) }
+                .toolbar { if state.columns != .detailOnly { SidebarTools(state: state, width: sidebarSeen) } }
                 // The last: a column takes its width from the outermost view alone.
                 .navigationSplitViewColumnWidth(min: sidebarWidth ?? SidebarRoom.sidebar.least, ideal: sidebarWidth ?? SidebarRoom.sidebar.ideal,
                                               max: sidebarWidth ?? SidebarRoom.sidebar.most)
@@ -63,12 +63,13 @@ struct PickerView: View {
                     sidebarGaveWay = step == .collapse
                 })
                 // The room left of the chat's tools in the toolbar, which the title, the tools and the engine's capsule change.
-                .background(ToolbarRoom(room: $headerRoom, key: "\(state.terminals.shownID?.uuidString ?? state.path) \(state.browserShown) \(engineCapsule)"))
+                .background(ToolbarRoom(room: $headerRoom, key: "\(state.terminals.shownID?.uuidString ?? state.path) \(state.browserShown) \(engineCapsule) \(corner)"))
                 // The window is named after what it shows. The app's name is already in the menu bar.
                 .navigationTitle(state.terminals.shown?.name ?? state.selected?.name ?? "Projects")
                 // Under the chat's name: its harness and where its folder is. The status bar says the engine and the model.
                 .navigationSubtitle(ChatHeader.subtitle(state))
                 .toolbar {
+                    SidebarCorner(state: state)
                     // In the middle while the engine is not ready: what is wrong, with Start or Reload. See `EngineCapsule`.
                     if engineCapsule {
                         ToolbarItem(placement: .status) { EngineCapsule(state: state) }
@@ -114,6 +115,9 @@ struct PickerView: View {
         guard let chat = state.terminals.shown else { return false }
         return NetworkTab.open(chat.id, network: networkHub ?? state.network, browsers: browserHub ?? state.browsers)
     }
+
+    /// What stands before the title while the sidebar is hidden: its width moves the title. See `SidebarCorner`.
+    private var corner: Int { state.columns == .detailOnly ? state.callers : -1 }
 
     /// Whether the toolbar has the engine's capsule. See `EngineCapsule.shown`.
     private var engineCapsule: Bool { EngineCapsule.shown(ChatHeader.Facts(state), starting: state.starting) }

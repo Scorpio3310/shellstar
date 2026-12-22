@@ -177,6 +177,14 @@ extension Tests {
               && stops.map { $0["command"] as? String } == ["theirs", #""$SHELLSTAR_HOOK_HELPER" qwen Stop"#] && stops.last?["timeout"] as? Int == 3
               && Recipe.qwenEvents.allSatisfy { (value(hookedSettings, "hooks", $0) as? [Any])?.isEmpty == false },
               "What the Mac's system settings say comes along and wins, and in a chat in the window the app's hooks follow theirs")
+        try Data(#"{"mcpServers":{"theirs":{"command":"/usr/bin/true"}}}"#.utf8).write(to: mac)
+        let given = #"{"shellstar-browser":{"command":"/A/shellstar-browser","args":["--mcp"],"trust":false}}"#
+        let browsing = try plan(["qwen", "--model", "qwen3-0.6b"], environment: qwenValues.merging([BrowserWiring.qwenVariable: given]) { $1 })
+        let servers = value(settings(browsing).object, "mcpServers") as? [String: [String: Any]] ?? [:]
+        check(Set(servers.keys) == ["theirs", "shellstar-browser"] && servers["shellstar-browser"]?["command"] as? String == "/A/shellstar-browser"
+              && browsing.removed == [BrowserWiring.qwenVariable] && !browsing.arguments.contains { $0.hasPrefix("--mcp-config") }
+              && value(settings(hookedQwen).object, "mcpServers") == nil && hookedQwen.removed.isEmpty,
+              "The chat's browser is a server of the run's settings beside the Mac's own, and no word: Qwen Code does not start with two --mcp-config")
         try Data("not json".utf8).write(to: mac)
         let unread = try plan(["qwen", "--model", "qwen3-0.6b"], environment: qwenValues)
         check(unread.environment[Recipe.qwenSettingsVariable] == nil && unread.environment[Recipe.qwenDefaultsVariable] == nil
@@ -233,6 +241,15 @@ extension Tests {
               && value(ompChatConfig, "startup", "checkUpdate") as? Bool == false && value(ompChatConfig, "update", "auto") as? Bool == false
               && Recipe.ompChat(["--mode=acp"]) && !Recipe.ompChat(["--mode", "rpc"]) && !Recipe.ompChat(["acp", "--mode"]),
               "In the Chat view Oh My Pi gets settings of its own over every settings file's: no tool policies and no bash patterns, so whatever writes or runs a command asks")
+        let ompBrowsing = try plan(["omp", "--model", "qwen3-0.6b", "--", "--mode", "acp", "--approval-mode", "always-ask"],
+                                   environment: values.merging([BrowserWire.helperVariable: "/A/shellstar-browser"]) { $1 })
+        let ompBrowserFile = folder.appendingPathComponent(Recipe.ompBrowserConfigFile)
+        let ompBrowserConfig = (FileManager.default.contents(atPath: ompBrowserFile.path)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        check(ompBrowsing.arguments.contains(ompBrowserFile.path) && value(ompBrowserConfig, "mcp", "shared") as? Bool == false
+              && value(ompBrowserConfig, "mcp", "startupTimeoutMs") as? Int == 5000 && value(ompBrowserConfig, "tools", "commands") as? Bool == false
+              && value(ompBrowserConfig, "tools", "approval") is NSNull && (value(ompBrowserConfig, "bash", "patterns") as? [Any])?.isEmpty == true
+              && value(ompChatConfig, "mcp") == nil && value(ompChatConfig, "tools", "commands") == nil,
+              "With the browser on, its server runs below the chat, and its tools are there from the first message, as tools")
         check(ompTerminal.arguments == ["-e", ompFile.path, "--config", ompConfigFile.path, "--model", "shellstar/qwen3-0.6b"]
               && Set(ompTerminalConfig.keys) == ["startup", "update", "marketplace"]
               && (try? String(contentsOf: ompChatFile, encoding: .utf8)) == ompChatText,
@@ -344,7 +361,7 @@ extension Tests {
         }
         let own = Set(try FileManager.default.contentsOfDirectory(atPath: folder.path))
         check(unchanged && Set(made) == Set(harnessFiles.keys)
-              && Set(own.filter { !$0.hasPrefix("qwen-settings-") }) == [Recipe.piFile, Recipe.ompFile, Recipe.ompConfigFile, Recipe.ompChatConfigFile, registryFile.lastPathComponent],
+              && Set(own.filter { !$0.hasPrefix("qwen-settings-") }) == [Recipe.piFile, Recipe.ompFile, Recipe.ompConfigFile, Recipe.ompChatConfigFile, Recipe.ompBrowserConfigFile, registryFile.lastPathComponent],
               "No recipe touches a file of the harnesses': what they need is in their environment and in the app's own folder")
 
         // MARK: The app's hooks, as a chat in the window gives them, reach the harness on every engine

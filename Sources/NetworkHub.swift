@@ -168,6 +168,12 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     /// The chats that run with Quiet: the harness was told, by its own settings, not to send telemetry or look for
     /// updates.
     var quiet: Set<UUID> = []
+    /// The chats whose switches the app has said, for `next`: of any other it is not known what it is to start with.
+    @ObservationIgnored var told: Set<UUID> = []
+    /// What each chat has of its own, which it keeps when it is opened again. See `OwnSwitches`.
+    @ObservationIgnored var own: [UUID: OwnSwitches] = [:]
+    /// The chats from the app's last run, and of conversations opened again, that have started nothing yet.
+    @ObservationIgnored var revived: Set<UUID> = []
     /// Why the app cannot watch, when it cannot. Nil while it can.
     var problem: String?
     /// What may be watched and kept, and how new chats start.
@@ -198,8 +204,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     func change(_ chat: UUID, blocked: Bool, quiet: Bool) {
         guard blocked != self.blocked.contains(chat) || quiet != self.quiet.contains(chat) else { return }
         if let restart { restart(chat, blocked, quiet); return }
-        if blocked { self.blocked.insert(chat) } else { self.blocked.remove(chat) }
-        if quiet { self.quiet.insert(chat) } else { self.quiet.remove(chat) }
+        choose(chat, NetSwitches(blocked: blocked, quiet: quiet))
+        set(chat, NetSwitches(blocked: blocked, quiet: quiet))
     }
     @ObservationIgnored private var index: [UUID: [Int64: Int]] = [:]
     static let limit = 2_000
@@ -262,6 +268,9 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         toolCalls[chat] = nil
         blocked.remove(chat)
         quiet.remove(chat)
+        told.remove(chat)
+        own[chat] = nil
+        revived.remove(chat)
         tabs.remove(chat)
         unwatched.remove(chat)
     }

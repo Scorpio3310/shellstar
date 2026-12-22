@@ -37,6 +37,10 @@ extension PickerState {
         host.unasked = { [weak self] chat in self.map { let setting = $0.fence(of: chat); return setting.on && setting.unasked } ?? false }
         // A folder the person has not trusted yet is asked about before the harness runs anything of it.
         host.trust = .standard
+        host.startRefusal = { [weak self] chat in
+            guard let self else { return nil }
+            return await self.startProblem(chat.tool, self.network.next(chat.id), chat.engine ?? self.engine, self.modelNames(chat), for: chat)
+        }
         host.lost = { [weak self] chat, loss in self?.lost(chat, loss) }
         host.unsaid = { [weak self] chat, session in await self?.unsaid(chat, session) ?? false }
         host.resume = { [weak self] chat, id, words in
@@ -177,7 +181,7 @@ extension PickerState {
     /// it knows a terminal's by its shell (see `ChatPipeRun`). The hooks then add only what a tool call was for, for the
     /// Network view: the engine's own events say the rest (see `OpenChat.hooked`).
     private func chatEngine(for chat: OpenChat, session: String?) throws -> any ChatEngine {
-        let runs = chat.engine ?? engine, switches = network.switches(of: chat.id), setup = self.setup
+        let runs = chat.engine ?? engine, switches = network.starting(chat.id), setup = self.setup
         // The app's folder of files for the harnesses, where Pi's Chat view extension is written.
         let files = setup.hooks()?.files ?? store.file("hooks").path
         guard ChatSurface.offered(chat.tool) else { throw ChatEngineError.unsupported("show \(chat.harness.name) in the Chat view") }
@@ -205,15 +209,17 @@ extension PickerState {
             return AcpEngine(harness: tool, aliases: { [weak self] in await self?.aliases(on: runs, for: tool) ?? [:] }, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: tool, engine: runs,
                                                  switches: switches, fence: fence(), setup: setup)
-                return .pipe(try run.start(launch, words: words, adding: try AcpHarness.environment(tool, existing: launch.values, folder: start.folder,
-                                                                                                     session: start.resume)))
+                let browser = BrowserWiring.session(tool, launch: launch, setup: setup.browser())
+                return .pipe(try run.start(browser.servers.isEmpty ? launch : launch.without(BrowserWire.wordsVariable), words: words,
+                                           adding: try AcpHarness.environment(tool, existing: launch.values, folder: start.folder,
+                                                                                          session: start.resume)), browser: browser)
             })
         case "pi":
             // Pi goes on with a conversation by its id on its command line, which the engine adds after the recipe's.
             return PiRpcEngine(files: files, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: "pi", engine: runs,
                                                  switches: switches, fence: fence(), setup: setup)
-                return .pipe(try run.start(launch, words: words))
+                return .pipe(try run.start(launch, words: words), unasked: setup.browser()?.unasked == true)
             })
         default:
             throw ChatEngineError.unsupported("show \(chat.harness.name) in the Chat view")

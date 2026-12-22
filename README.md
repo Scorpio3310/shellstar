@@ -127,7 +127,7 @@ A new chat opens as a conversation. Its steps fold into rows that say what each 
 
 ### Many chats at once
 
-Each chat stays in the sidebar under its project until you close it. One that asks, finishes, stops or [goes in circles](docs/guide.md#when-a-chat-may-be-stuck) while you are elsewhere gets a mark, a number on the Dock icon and a notification that takes you there. **Recent Chats** has the earlier conversations of every harness, each one click away. **Worktree…** (⌥⌘N) starts a chat on a branch of its own, so that two chats can change one project.
+Each chat stays in the sidebar under its project until you close it. One that asks, finishes, stops or [goes in circles](docs/guide.md#when-a-chat-may-be-stuck) while you are elsewhere gets a mark, a number on the Dock icon and a notification that takes you there. **Recent Chats** has the earlier conversations of every harness, each one click away. **Worktree…** (⌥⌘N) starts a chat on a branch of its own, so that two chats can change one project, and **Commit…**, **Merge Back…** and **Remove Worktree…** take its work home.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/plan-dark.png">
@@ -188,7 +188,7 @@ The [full guide](docs/guide.md) has the rest: every key, the Terminal menu, laun
 ## What stays on your Mac
 
 - **Your code and your conversations.** The model runs on your Mac, and the app itself sends neither anywhere. Ollama's cloud models are marked **Cloud** and never chosen for you. A server of yours on another computer gets nothing until you agree that chats go there, and its key stays in the Keychain.
-- **What the app reads.** The harnesses' records of conversations and oMLX's usage history, read-only. It takes what it shows, such as titles, sizes, models and token counts. For a project's branch and changes it runs `git status` with the repository's own hooks and filters switched off.
+- **What the app reads.** The harnesses' records of conversations and oMLX's usage history, read-only. It takes what it shows, such as titles, sizes, models and token counts. For a project's branch and changes it runs `git status` with the repository's own hooks and filters switched off. **Commit…**, **Merge Back…** and **Remove Worktree…** change a repository only when you choose them, and nothing is ever pushed.
 - **What it keeps.** Its state is in `~/.config/shellstar`, readable by you alone: your projects and their settings, the open chats with what each composer holds and their last turns that failed or were stopped, and the pictures you add to a chat, for 30 days. The network history and the benchmark's results stay on this Mac as well, until you export one.
 - **What it asks the internet by itself.** Two things a day, each with its switch in Settings: the npm registry for the newest version of the harness you are looking at, and GitHub for Shellstar's releases. The requests name the package, or the repository and Shellstar's version, and nothing else.
 - **What harnesses report to it.** That a chat works, waits, finished or failed, with one short line and token counts, and of a tool call its name, a command's first words, an edited file's name and a fingerprint. Never a prompt, a reply or a tool's output. It comes over a socket that only your user can open.

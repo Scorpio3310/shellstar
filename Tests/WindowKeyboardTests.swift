@@ -242,10 +242,10 @@ extension Tests {
         await state.settled()
         desk.window.makeFirstResponder(nil)
         state.chatWithoutProject()
-        _ = await desk.soon { state.loose.starting || !state.terminals.chats.isEmpty }
+        _ = await desk.soon { state.loose.starting || state.path == folder }
         desk.type("What is a monad?\n")
         sees(await desk.sent([["What is a monad?"]]) && state.terminals.chats.count == 1 && state.terminals.chats[0].folder == folder,
-              "A question typed before the chat without a project is there waits for it, and is not asked on the page that goes: \(await desk.sent()), \(state.terminals.chats.map(\.folder)), \(desk.focus)")
+              "A question typed before the page of the chats without a project is there waits for it, and begins one chat there: \(await desk.sent()), \(state.terminals.chats.map(\.folder)), \(desk.focus)")
         await desk.rest()
         await desk.click(mac.path("shop"))
         desk.type("Back in the shop\n")
@@ -253,16 +253,23 @@ extension Tests {
         await desk.rest()
         for chat in state.terminals.chats { state.terminals.close(chat) }
 
-        // ⌃⌘N on the page of the chats without a project, whose composer goes as the chat's comes.
+        // ⌃⌘N on the page of the chats without a project stays on it: no chat is made before something is said.
         await desk.click(folder)
         sees(await desk.soon { desk.writes && state.path == folder && state.terminals.shown == nil }, "The page of the chats without a project has the keyboard: \(desk.focus)")
         let count = state.terminals.chats.count
+        desk.type("Why")
+        _ = await desk.soon { state.draft?.conversation?.draft == "Why" }
         state.perform(.looseChat)
-        _ = await desk.soon { state.terminals.chats.count == count + 1 && state.terminals.shown != nil }
         _ = await desk.soon(.milliseconds(700)) { false }
-        sees(desk.writes, "A chat without a project, from their page, has it too: \(desk.focus)")
-        desk.type("Why?")
-        sees(await desk.soon { state.terminals.shown?.conversation?.draft == "Why?" }, "and it is written there: \(state.terminals.shown?.conversation?.draft ?? "-")")
+        sees(desk.writes && state.terminals.chats.count == count && state.terminals.shown == nil, "New Chat Without a Project on their page leaves the keyboard there and begins none: \(desk.focus), \(state.terminals.chats.count - count)")
+        desk.type("?")
+        sees(await desk.soon { state.draft?.conversation?.draft == "Why?" }, "and one writes on where one was: \(state.draft?.conversation?.draft ?? "-")")
+        // From a project's page, and at once: what is typed is the question, not the project's.
+        await desk.click(mac.path("shop"))
+        state.perform(.looseChat)
+        desk.type("And how?")
+        sees(await desk.soon { state.path == folder && state.draft?.conversation?.draft == "Why?And how?" } && state.terminals.chats.count == count,
+              "Typed at once after it, on a project's page, the words stand on the page that comes: \(state.draft?.conversation?.draft ?? "-")")
         for chat in state.terminals.chats { state.terminals.close(chat) }
 
         func pressed(_ letter: String, _ flags: NSEvent.ModifierFlags = []) -> Bool {

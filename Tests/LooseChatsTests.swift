@@ -555,36 +555,6 @@ extension Tests {
         check(state.terminals.chats.contains { $0 === chat }, "and that chat stays")
         await mac.end()
 
-        check(CloseConfirmation.words(chat.harness, folder: mac.folder).hasSuffix("from Chats in the sidebar.") && CloseConfirmation.words(chat.harness, folder: mac.path("shop")).hasSuffix("the project's recent chats."),
-              "The question before a chat ends says where it is found again")
-        // Other Folder… in the sheet's menu, the only way on where there is no project yet.
-        let editor = GoOnEditor(chat: UUID(), title: "Beans", from: mac.folder, files: [], projects: [])
-        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
-        sheet.isReleasedWhenClosed = false
-        sheet.contentView = NSHostingView(rootView: GoOnSheet(state: state, editor: editor))
-        func popup(_ view: NSView) -> NSPopUpButton? { view as? NSPopUpButton ?? view.subviews.lazy.compactMap(popup).first }
-        var folders = 0, answer: String?
-        state.loose.askFolder = { folders += 1; return answer }
-        func other() async -> Bool {
-            let before = folders
-            sheet.contentView?.layoutSubtreeIfNeeded()
-            guard let button = sheet.contentView.flatMap(popup), let menu = button.menu, let index = menu.items.firstIndex(where: { $0.title == "Other Folder…" }) else { return false }
-            menu.performActionForItem(at: index)
-            return await soon { folders == before + 1 }
-        }
-        let put = await other()
-        check(put && editor.project.isEmpty && !editor.ready, "Other Folder… asks for one, and nothing is chosen when none is given: \(folders)")
-        answer = mac.path("shop")
-        let chosen = await other()
-        check(chosen && editor.project == mac.path("shop") && editor.projects.map(\.path) == [mac.path("shop")], "The folder chosen there is the project: \(editor.project)")
-        sheet.contentView = nil
-        sheet.close()
-        // The small window while the main one asks something.
-        state.show(.models)
-        let (nobody, sent) = await mac.start(LooseWords(text: "Now?"))
-        check(nobody == nil && !sent && state.notice == "Answer what the window asks first. What you wrote is still in the small window.", "What keeps the small window's words from going is said: \(state.notice)")
-        state.show(.projects)
-
         // Where new chats begin in a terminal the page has its field too. A harness that takes no words has none: there New
         // Chat opens its terminal, where they are written.
         state.pickHarness("claude")

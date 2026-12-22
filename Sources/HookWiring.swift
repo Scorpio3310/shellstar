@@ -40,6 +40,9 @@ enum HookWiring {
     static let asking: Set<String> = ["vibe"]
     /// Harnesses whose state comes from the hooks. Claude Code's comes from the terminal.
     static func reportsState(_ tool: String) -> Bool { harnesses.contains(tool) && tool != Harness.standard }
+    /// Whether what a hook says a chat waits for tells more than what the program itself said through the terminal, which
+    /// otherwise counts. Most give no words there; OpenCode 2 gives "Permission needs input" for every question.
+    static func namesMore(_ tool: String, than said: String) -> Bool { said.isEmpty || tool == "opencode" }
 
     /// Claude Code's settings, and those of a kept chat (see `claude(key:kept:)`).
     static let claudeFile = "claude-settings.json", claudeKeptFile = "claude-kept-settings.json"

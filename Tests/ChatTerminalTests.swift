@@ -252,11 +252,16 @@ extension Tests {
             windows.append(window)
         }
         /// A running chat in its terminal that has no program, for what the window says of it.
+        /// A chat made by hand. The network is told of it, as by every start in the app: it would start blocked otherwise.
+        func add(_ chat: OpenChat) {
+            picker.network.set(chat.id, NetSwitches())
+            terminals.add(chat)
+        }
         func still(_ folder: URL, _ tool: String, _ phase: OpenChat.Phase = .running, activity: ChatActivity? = nil, session: String? = nil,
                    title: String = "") -> OpenChat {
             let chat = OpenChat.still(folder: folder.path, model: large, tool: tool, phase: phase, title: title, activity: activity)
             if let session { chat.note(session: session) }
-            terminals.add(chat)
+            add(chat)
             return chat
         }
         /// A chat in the Chat view, on `engine`, whose conversation can go on in the terminal.
@@ -266,7 +271,7 @@ extension Tests {
             terminals.chatMode.recorded = { _, _, _ in true }
             let chat = OpenChat.still(folder: url.path, model: large, tool: "claude", phase: .running, activity: .idle)
             chat.note(session: "4b3a2918-0f7e-4d6c-9b5a-" + String(format: "%012x", abs(name.hashValue) % 0xFFFF_FFFF_FFFF))
-            terminals.add(chat)
+            add(chat)
             // Choosing the project shows its page.
             picker.choose(url.path)
             picker.pickModel(large)
@@ -356,7 +361,7 @@ extension Tests {
         terminals.chatMode.recorded = { _, _, _ in false }
         let chat = OpenChat.still(folder: url.path, model: large, tool: "claude", phase: .running, activity: .idle)
         chat.note(session: id)
-        terminals.add(chat)
+        bench.add(chat)
         let moving = Task { await chat.switchToChat() }
         _ = await until { chat.conversation != nil }
         guard let conversation = chat.conversation else { check(false, "The chat goes to the Chat view"); return }
@@ -379,7 +384,7 @@ extension Tests {
         terminals.chatMode.retire = { _ in for await _ in second.stream { break } }
         let closed = OpenChat.still(folder: url.path, model: large, tool: "claude", phase: .running, activity: .idle)
         closed.note(session: id)
-        terminals.add(closed)
+        bench.add(closed)
         let leaving = Task { await closed.switchToChat() }
         _ = await until { closed.conversation != nil }
         let gone = closed.conversation, waiting = Task { try? await gone?.send("Too late") }
@@ -491,7 +496,15 @@ extension Tests {
 
         // The other way, and what each harness lets the app know.
         let place = try bench.project("asks-terminal", ""), id = "4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a71"
-        let waiting = bench.still(place, "claude", activity: .waiting(ChatCall(text: "Approve Bash")), session: id)
+        let unbegun = bench.still(place, "claude", activity: .waiting(ChatCall(text: "Trust this folder?")))
+        check(!unbegun.replying, "A chat that asks something before its first turn has no reply to lose")
+        terminals.close(unbegun)
+        // This one has worked on a turn, and then asks.
+        let waiting = bench.still(place, "claude", session: id)
+        waiting.view.feed(text: "\u{1B}]7501;state=working:app=claude-code\u{1B}\\")
+        check(await until { waiting.activity == .working && waiting.replying }, "One at work on a turn has")
+        waiting.view.feed(text: "\u{1B}]7501;state=blocked:app=claude-code:kind=permission\u{1B}\\")
+        check(await until { if case .waiting = waiting.activity { waiting.replying } else { false } }, "and still has as it asks: \(String(describing: waiting.activity))")
         picker.requestMove(waiting, to: .chat)
         check(picker.moveRequest?.asks == true && picker.moveRequest?.words.contains("waiting for your answer") == true && waiting.surface == .terminal,
               "A chat that waits for an answer is asked about too, on its way from the terminal")

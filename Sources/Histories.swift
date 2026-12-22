@@ -389,6 +389,23 @@ enum OpenCodeStore {
               Histories.columns(of: "session_message", in: database).isSuperset(of: ["id", "session_id", "type", "seq", "data"]) else { return false }
         return Histories.rows(database, "SELECT 1 FROM session_v2 WHERE id = ?1", [session]) { _ in true }?.isEmpty == false
     }
+    /// Whether the newest reply of a conversation stopped at its limit of tokens. Version 1's agent says only that its turn
+    /// ended; version 2 has the model go on by itself, and may stop there all the same.
+    static func cut(_ session: String, in folder: String) -> Bool {
+        (Fence.chats("opencode", in: folder) + [database]).lazy.compactMap { cut(session, at: $0) }.first ?? false
+    }
+    /// Nil where the database does not have the conversation.
+    static func cut(_ session: String, at url: URL) -> Bool? {
+        guard names(session) else { return nil }
+        return Usage.consult(url) { database -> Bool? in
+            let second = holds(session, in: database)
+            guard second || Histories.columns(of: "message", in: database).isSuperset(of: ["id", "session_id", "time_created", "data"]) else { return nil }
+            let query = second ? "SELECT data FROM session_message WHERE session_id = ?1 AND type = 'assistant' ORDER BY seq DESC LIMIT 1"
+                : "SELECT data FROM message WHERE session_id = ?1 ORDER BY time_created DESC, id DESC LIMIT 1"
+            guard let newest = Histories.rows(database, query, [session], { Histories.text($0, 0) })?.first else { return nil }
+            return AcpHistory.object(newest)?["finish"] as? String == "length"
+        }
+    }
     static func facts(of session: String) -> ChatFacts? {
         ([database] + Fence.chats("opencode")).lazy.compactMap { facts(of: session, at: $0) }.first
     }

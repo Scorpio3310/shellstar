@@ -66,6 +66,11 @@ Shellstar is a launcher. The engine runs the models and the harness you chose do
 
 A project is a folder you work in. Choose it in the sidebar, and its page begins with a question, "What should Claude Code do in shop?", and the field for the answer. Write your task and press Return: a chat opens with it.
 
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/page-dark.png">
+  <img src="images/page-light.png" alt="A project's page: What should Claude Code do in design-system?, and the field with a task in it, Claude Code, Qwen3.8-27B and oMLX by their names, Ask First, the branch and Send; under it that the model is loaded, the project's AGENTS.md and Project Settings…, and two things to begin with, Explain this project and Run the tests" width="840">
+</picture></p>
+
 - **The field** is the composer of [the Chat view](#the-chat-view). It takes files, pictures, `@` for the project's files and `/` for commands, and it keeps what you wrote while you look at another project or quit.
 - **Harness, model and engine** stand in it by their names, such as `Claude Code · Qwen4-35B · oMLX`. Click them, or press ⌥⌘K, to change any of the three: the engine is at the top, the harnesses on the left, the models on the right. What doesn't fit is grey and says why, such as a model too small for the harness. The folder remembers your choice.
 - **The mode** beside them says how far the harness may go without asking.
@@ -180,7 +185,7 @@ A bar over the chat's terminal, or a notice over the composer in the Chat view, 
 - **Interrupt and Ask Why**, which then waits until the harness takes input again and sends the model a fixed message: "You ran `npm run test:contrast` 5 times and it failed the same way each time. Stop, tell me what blocks you, and propose another approach before you go on." It is offered for Claude Code, Codex, OpenCode, Pi, Oh My Pi and Qwen Code, which say when the stopped turn is over, and not for a long reply, which has no step to ask about, nor in the Chat view, where you can ask yourself;
 - **Resume with Another Model…**, as for a chat that stopped.
 
-The chat's row gets orange arrows in a circle and a line such as "Same failing command 5×". While you look elsewhere it is told as a waiting chat is: the Dock's number and a notification, "Claude Code may be stuck". What it says goes when the turn ends, when you type in the chat, when the failing call or edit works after all, or with its close button, which hides that finding for the rest of the turn. A chat that waits for you or stopped shows that instead.
+The chat's row gets orange arrows in a circle and a line such as "Same error 5×". While you look elsewhere it is told as a waiting chat is: the Dock's number and a notification, "Claude Code may be stuck". What it says goes when the turn ends, when you type in the chat, when the failing call or edit works after all, or with its close button, which hides that finding for the rest of the turn. A chat that waits for you or stopped shows that instead.
 
 Only fingerprints of the tool calls are compared, never what they say ([The harnesses' hooks](how-it-works.md#the-harnesses-hooks)). Codex does not say whether a call failed, so its chats are told only of a call repeated 5 times and of long replies; Hermes Agent, Mistral Vibe and Goose have no hooks for tool calls and are told only of long replies, and OpenClaw, which does not say when it works, of nothing. Long replies are known only on oMLX. **Settings › Chats › Notice Stuck Chats** turns it off.
 
@@ -251,11 +256,16 @@ A chat is in its terminal or in the Chat view, a conversation in a reading colum
 
 A chat can be kept to its project: it changes files only there and in temporary folders, and can't read your keys, your other projects or the rest of your home folder. Because it can't leave, it can also stop asking. **Project Settings… › Keep to This Folder** has three choices: **Off**, **Keep to this folder**, and **Keep to this folder, and don't ask**. It counts from a chat's next start.
 
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/fence-dark.png">
+  <img src="images/fence-light.png" alt="Keep to This Folder for coffee-store: Off, Keep to this folder, and Keep to this folder, and don't ask, each with what it means, then Also Allowed and What Works Differently" width="840">
+</picture></p>
+
 - **How it holds.** The harness and everything it starts run in a macOS sandbox. Each start is tried first: the chat's own process must fail to write a file outside, or nothing starts and a card says so, with **Try Again** and **Start Without It** for this once. The lock beside the mode in the composer shows only while macOS itself says that this chat's process is held.
 - **Don't Ask in This Folder** is a mode in the composer's menu. The harness still asks, and Shellstar allows edits, commands, reads and searches one by one, each after another look at the lock. Plans, questions, web pages and MCP tools ask you. If the sandbox does not hold at that moment, the chat asks you too. It is for the Chat view; in its terminal a harness asks as it always does.
 - **For one chat.** **Keep to This Folder** at the end of the mode menu, or in the menu of a chat in its terminal in the sidebar, starts the chat again with it on or off, and the conversation stays. Where it can't be switched, it says why.
 - **Also Allowed** opens more folders to the project's chats, such as a package beside it. The home folder and a folder that holds your keys can't be added.
-- **What works differently.** `git push`, SSH, `gh`, `sudo` and Docker don't work, and Git's settings and hooks can't be changed. Programs download their packages again the first time, into folders of the chat's own. Swift packages build only with `--disable-sandbox`. A file that you add to a message from outside the project goes as a copy, which only that project's chats can read, and none can change: your own stays as it is, and so does the project. A folder from outside is not copied: allow it under **Keep to This Folder**, or add the files the chat needs.
+- **What works differently.** `git push`, SSH, `gh`, `sudo` and Docker don't work, and Git's settings and hooks can't be changed. Programs download their packages again the first time, into folders of the chat's own. Swift packages build only with `--disable-sandbox`. OpenCode 1 can't fetch the ripgrep it searches with; if your Mac has none, the chat says so as it starts, and `brew install ripgrep` helps. A file that you add to a message from outside the project goes as a copy, which only that project's chats can read, and none can change: your own stays as it is, and so does the project. A folder from outside is not copied: allow it under **Keep to This Folder**, or add the files the chat needs.
 - **At a turn's end**, "Kept out of 3 places" opens to what the chat was refused. macOS tells that only to an administrator's account.
 
 What each harness adds:
@@ -270,6 +280,7 @@ What it does not promise:
 
 - **The internet stays open**, unless Block Internet is on, and so do servers on this Mac, such as a database. What a chat can read in the project it can also send away.
 - **With the internet shut, by Block Internet or in Codex,** `curl` and macOS's Python don't trust a server on this Mac whose certificate only your keychain knows: they say "unable to get local issuer certificate". The macOS service that would tell them also fetches an address that a certificate names, so it stays shut there.
+- **A chat with OpenCode 2 that you open later** has a server on this Mac, and a program in the kept chat that looks for it could use it to work outside. The same goes for a chat with Block Internet.
 - **What the chat leaves in the folder runs with your rights when you run it.** A changed `package.json`, `Makefile` or script does what it says once you start it yourself, or your editor does.
 - **Files outside your home folder can be read**, as on any Mac: programs, `/Library`, `/opt`. Other disks and `/Users/Shared` are closed.
 - **Repositories inside the project** are guarded, their hooks and settings, as far as they are there when the chat starts, four folders deep and up to 50. One that the chat makes later, or more of them, is not: look at its hooks before you use Git there.
@@ -280,6 +291,11 @@ What it does not promise:
 ### Check After Each Turn
 
 "Done" is the model's word. A project can have a command of its own that says so too: its tests, a build, a linter. Shellstar runs it after each turn in the Chat view that changed files, and the turn's card ends with what came of it: "Checked `npm test` · 13 passed · 12 s". A failure is open, with the end of what it printed. **Project Settings… › Check After Each Turn** has it.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/checked-dark.png">
+  <img src="images/checked-light.png" alt="The end of a Qwen Code turn: a line for each file it read and edited, its reply, and the card with the file it changed, Undo, Review and Commit…, and under it Checked npm test, 9 passed" width="840">
+</picture></p>
 
 - **The command** is one line, which your login shell runs in the chat's folder. The field offers what the project's files name, such as the `test` script in `package.json`. **Try Now** runs it before you save. It is a program with your rights that nobody is asked about each time, so take one that you would run yourself.
 - **When it runs.** After a turn that changed files, also ones that only a command changed. Not after a turn that you stopped or that failed, one in plan mode, or while a message of yours waits; the next turn's end sees to it then. **Chat › Run Check**, and **Run Again** on the line, run it at any time in between.
@@ -391,7 +407,7 @@ oMLX runs the models unless you choose otherwise. Ollama on this Mac and a custo
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/engine-dark.png">
-  <img src="images/engine-light.png" alt="A project's page with the panel of harness, model and engine open from the names in its field: oMLX, Ollama and Custom Endpoint (No Address) at the top, the harnesses on the left, the models on the right" width="840">
+  <img src="images/engine-light.png" alt="A project's page with the panel of harness, model and engine open from the names in its field: oMLX, Ollama and Custom Endpoint at the top, the harnesses on the left, the models on the right" width="840">
 </picture></p>
 
 The Terminal menu runs each folder on the same engine as the window. An engine that cannot run yet says so by its name, there and in **Settings › Engine › Default Engine**: **Ollama (Not Installed)** while Ollama is neither installed nor answering, **Custom Endpoint (No Address)** until **Settings › Engine › Address** has one.
@@ -421,7 +437,7 @@ Claude Code is what a folder starts until you choose otherwise. The panel that o
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/harness-dark.png">
-  <img src="images/harness-light.png" alt="A Qwen Code chat in the Chat view: the edit to the checkout form it was allowed to make, the checkout tests it ran, which passed, and its reply with a code block; the sidebar with Qwen beside its chat" width="840">
+  <img src="images/harness-light.png" alt="A Qwen Code chat in the Chat view: a line for each file it read and each edit it was allowed to make, the checkout tests it ran, 9 passed, its reply with a code block, and the file it changed with Undo, Review and Commit…" width="840">
 </picture></p>
 
 - On oMLX, oMLX configures the harnesses it has an integration for (Claude Code to Copilot CLI) and starts them. The launcher only says which one, and passes on **Continue** or **Resume** in the harness's own words. Qwen Code, Oh My Pi and Goose are not among oMLX's, so the app sets them up itself on oMLX too, with oMLX's address, key and models. On Ollama and on a custom endpoint the app sets every harness up, for that chat alone, and writes no file of the harness's own. **Harness** is in the Terminal menu as well (T).
@@ -604,6 +620,7 @@ The harness takes Block Internet, Skip Statistics and Updates and a chat's first
 
 - **Switched on, it holds at once.** The chat's program ends first, and only then does the app look how the chat goes on. When it can't tell which conversation was the chat's, or the chat is to be blocked and its model is not on this Mac, the chat stays stopped, and the window says why.
 - **What ends with it.** The programs the chat started end too, also what the agent left in the background, such as a dev server behind `nohup`: they would keep their own way to the internet. A server that ends is named by its port. In the Chat view the harness is told with your next message, so that it can start it again; in a terminal you tell it. **Keep to This Folder**, switched on for a chat in its terminal, does the same. In the Chat view it doesn't end what was left in the background, which goes on outside the sandbox.
+- **What still runs without it.** A program from before that still runs outside the block stands on the page under the switches: its name, its port if it is a server, since when it runs and where it was seen to go. The headline then says that it can still reach the internet, instead of "Nothing leaves this Mac". **Stop** asks it to end; if it is still there after ten seconds, the row says so, and **Force Stop** ends it. **Stop All** leaves out what other chats use, what may be another chat's, and what may hold work of yours, such as an app or `tmux`. With nothing blocked, the page says when a program was left running that it doesn't count.
 - **While a reply is being written**, none is cut off without a word. **Block Internet** asks: **Block When the Reply Ends**, where the harness says when that is, and until then the page says that the chat is still open; or **Stop and Block**. Switched off, and with **Skip Statistics and Updates** either way, the reply is finished first, and the line under the switch says "From the next message on."; **Now** beside it doesn't wait. The first blocked site waits for the reply's end as well. Until then most programs can't reach it, but `ssh` and a few others still can.
 
 ### History and settings
@@ -697,7 +714,9 @@ With fewer than six tasks the result shows how each did, and names no best. A ta
 
 ### While it runs
 
-- Each harness first answers one short prompt on each model, its cold start.
+- Each model on this Mac is first asked for one tool call, as a harness can't work without them. A model that makes none, asked twice, is left out. An answer that is cut off or never comes, or an engine that refuses the question, leaves nobody out.
+- Each harness then answers one short prompt on each model, its cold start. One that the model's reply never reaches is left out on that model, after one more try unless it ran out of time.
+- The result says who was left out and why, and counts it neither for nor against them. When nothing could be run at all, the benchmark pauses and says so. **Resume** tries what was left out again.
 - Then every run works in a fresh copy of its task with every permission, inside a macOS sandbox. The sandbox lets it:
   - write only in that copy and in settings folders of its own, not yours;
   - open no other app;

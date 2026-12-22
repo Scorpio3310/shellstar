@@ -190,18 +190,55 @@ enum SidebarWords {
     /// The second line of a chat that waits or stopped. The harness is named on the right of the row already, so
     /// "Codex stopped (exit code 1)" says "Stopped (exit code 1)" there, and "Pi is waiting for you" "Waiting for you".
     @MainActor static func line(_ chat: OpenChat) -> String {
-        let words = words(chat), name = chat.harness.name + " "
-        guard words.hasPrefix(name) else { return words }
-        let rest = words.dropFirst(name.count)
+        named(words(chat), chat.harness.name)
+    }
+    private static func named(_ words: String, _ harness: String) -> String {
+        guard words.hasPrefix(harness + " ") else { return words }
+        let rest = words.dropFirst(harness.count + 1)
         return capitalized(String(rest.hasPrefix("is ") ? rest.dropFirst(3) : rest))
     }
     /// What a row says of a chat that needs the person. A permission is put as the question it is, "Run npm test?" for
     /// "approve Bash: npm test": the row is narrow, and its bell says already that the chat asks.
     @MainActor static func ask(_ chat: OpenChat) -> String {
         guard SidebarMood.of(chat) == .waiting, let call = (chat.attention ? chat.call : nil) ?? chat.waiting,
-              call.headline.hasSuffix(" asks for permission"), !call.text.isEmpty else { return line(chat) }
+              call.headline.hasSuffix(" asks for permission"), !call.text.isEmpty else { return stopped(chat) }
         return question(call.text, in: chat.folder)
     }
+    /// Why it stopped, or what else calls for the person, in the few words a row has room for.
+    @MainActor private static func stopped(_ chat: OpenChat) -> String {
+        if chat.over, let conversation = chat.conversation {
+            if let setup = conversation.setup { return refused(setup.title, chat.harness.name) }
+            if conversation.unfollowed != nil { return "Chat view can’t follow it" }
+        }
+        if let call = (chat.attention ? chat.call : nil) ?? chat.trouble ?? chat.stop, call.stopped, call.headline.hasSuffix(" needs you to sign in") {
+            return "Needs you to sign in"
+        }
+        return brief(line(chat))
+    }
+    /// Why its program was not started, from the title of the card that says it.
+    static func refused(_ title: String, _ harness: String) -> String { brief(named(title, harness)) }
+    /// The app's own sentences in fewer words that say the same, so that a row 242 points wide has them whole: its card, its
+    /// tooltip and its notification keep the sentence. Anything else is as its program said it, but for a limit, whose
+    /// sentence begins with the same words each time and has when it is over at its end.
+    static func brief(_ line: String) -> String {
+        if let short = sentences[line] { return short }
+        if let limit = line.wholeMatch(of: /You(?:['’]ve| have) (?:hit|reached) your (.*?limit)\b(.*)/) {
+            return capitalized(String(limit.1)) + limit.2.replacing(/\ \([A-Za-z_\/]+\)/, with: "").replacing(" · resets ", with: " until ").replacing(" at ", with: ", ")
+        }
+        // An update's row is called after its harness: "The Codex update stopped (exit code 1)".
+        var words = line
+        if let update = words.prefixMatch(of: /The .+ update (?=stopped|crashed|could not)/) { words = capitalized(String(words[update.range.upperBound...])) }
+        for (long, short) in phrases { words = words.replacing(long, with: short) }
+        return words
+    }
+    private static let sentences = [
+        TurnError.memoryAborted: "Short of memory", TurnError.memoryExceeded: "Too long for memory",
+        ChatProblem.cut.title(""): "Hit the length limit", ChatProblem.refused.title(""): "The model refused",
+        ChatProblem.tooLarge("").title(""): "Context is full"]
+    private static let phrases = [
+        ("ould not be started (code ", "ould not start ("), ("ould not be started", "ould not start"), ("(ended by a signal)", "by a signal"),
+        ("Custom Endpoint ", "Endpoint "), (" did not answer in time", " did not answer"), (" answered with an error", " had an error"),
+        (" had an error (", " error ("), (" refused the request (", " refused ("), ("Your shell didn’t start the chat", "Your shell didn’t start it")]
     static func question(_ text: String, in folder: String) -> String {
         var words = capitalized(text)
         let approve = "approve "
@@ -212,7 +249,17 @@ enum SidebarWords {
             var what = String(rest[colon.upperBound...])
             // A file in the project by its place there. The end of a path tells files apart, and the end is what is cut.
             let place = folder.hasSuffix("/") ? folder : folder + "/"
-            if verb != "Run", what.hasPrefix(place) { what = String(what.dropFirst(place.count)) }
+            switch verb {
+            case "Run":
+                // Claude Code goes to the project's folder first, where it is already.
+                for path in [folder, "'\(folder)'", "\"\(folder)\""] where what.hasPrefix("cd \(path) && ") { what = String(what.dropFirst(path.count + 7)) }
+            case "Fetch":
+                if what.hasPrefix("https://") { what = String(what.dropFirst(8)) }
+            default:
+                // Deep in the project a file's name says more than the way to it.
+                if what.hasPrefix(place) { what = String(what.dropFirst(place.count)) }
+                if what.count > 18, !what.hasPrefix("/"), !what.hasPrefix("~"), !what.hasPrefix(".."), let name = what.split(separator: "/").last { what = String(name) }
+            }
             guard !what.isEmpty else { return words }
             words = verb + " " + what
         }

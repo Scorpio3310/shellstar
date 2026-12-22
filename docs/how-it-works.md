@@ -253,7 +253,7 @@ Claude Code in auto mode, Codex, Copilot CLI and Mistral Vibe ask the person bef
 
 ### The tools
 
-The MCP server and the command are made from one table in `Sources/BrowserProtocol.swift`, `BrowserTool.all`, which also holds the descriptions the model reads. The descriptions are short and say each thing once: the loop (open, act by ref, read the reply) is in the server's instructions, and the schema gives a parameter's default and its minimum, so that a small model is not drawn into filling it in.
+The MCP server and the command are made from one table in `Sources/BrowserProtocol.swift`, `BrowserTool.all`, which also holds the descriptions the model reads. The descriptions are short and say each thing once: the loop (open, act by name or ref, read the reply) is in the server's instructions, and the schema gives a parameter's default and its minimum, so that a small model is not drawn into filling it in.
 
 | Tool | Command | What it does |
 | --- | --- | --- |
@@ -261,18 +261,18 @@ The MCP server and the command are made from one table in `Sources/BrowserProtoc
 | `browser_open` | `open <url>` | Opens a URL, and the reply lists the page. `localhost:5173` without a scheme gets `http://` |
 | `browser_back`, `browser_forward`, `browser_reload` | `back`, `forward`, `reload` | Moves through the tab's history, loads the page again |
 | `browser_snapshot` | `snapshot [scope] [--all] [--amount n]` | The page's interactive elements, each with a ref. `amount` is the command's alone: MCP's schema leaves it out |
-| `browser_find` | `find [role] [name] [--text words]` | Elements by role and name, or by visible text, label or placeholder |
-| `browser_click` | `click <ref> [--wait_for <text>] [--dialog <answer>]`, or `click --x <x> --y <y>` | Clicks an element, or a point of the viewport in CSS pixels. `wait_for` waits up to 10 seconds for the text afterwards, as `wait` does. `dialog` answers a page's dialog the agent has read (see [Dialogs, files and sign-ins](#dialogs-files-and-sign-ins)) |
-| `browser_fill` | `fill <ref> <text>` | Replaces a field's text, and says what the field holds afterwards |
+| `browser_find` | `find [role] [name] [--text words]` | Elements by role and name, or by visible text, label or placeholder. One in a table's row, a list's item or a card comes with the other controls there |
+| `browser_click` | `click <ref> [--wait_for <text>] [--dialog <answer>]`, or `click --x <x> --y <y>` | Clicks an element, by its ref or its name on the page (see [Names in place of refs](#names-in-place-of-refs)), or a point of the viewport in CSS pixels. `wait_for` waits up to 10 seconds for the text afterwards, as `wait` does. `dialog` answers a page's dialog the agent has read (see [Dialogs, files and sign-ins](#dialogs-files-and-sign-ins)) |
+| `browser_fill` | `fill <ref> <text>`, or `fill --fields <json>` | Replaces a field's text, chooses in a select, turns a checkbox on or off (`true`, `false`), and says what the field holds afterwards. `fields` fills a whole form: `{"Email": "a@b.c", "I agree": true}`. It never sends the form |
 | `browser_type` | `type <text> [--ref <ref>]` | Types where the focus is, or into the element after clicking it |
 | `browser_press` | `press <key> [--wait_for <text>] [--dialog <answer>]` | A key or combination: `Enter`, `Tab`, `Escape`, `ArrowDown`, `Meta+a`, `Shift+Tab` |
 | `browser_select` | `select <ref> <value> [--dialog <answer>]` | Chooses an option by its value, else by its label |
 | `browser_scroll` | `scroll [direction] [--amount n] [--ref <ref>]` | Scrolls by screens, or brings an element into view |
 | `browser_wait` | `wait [text] [--ref <ref>] [--url <part>] [--timeout s]` | Until the text, the element or the URL is there: every 200 ms, 10 seconds unless asked, 60 at most |
-| `browser_text` | `text [scope] [--amount n]` | The page's readable text, cut at `amount` characters with a note |
+| `browser_text` | `text [scope] [--find words] [--amount n]` | The page's readable text, cut at `amount` characters with a note. `find` gives the lines that have the words, each under its heading, and all that stands under a heading that has them |
 | `browser_console` | `console` | Up to 50 console lines and page errors since the last call, and how many older ones were left out |
-| `browser_network` | `network [url] [--failed] [--all]` | The page's requests since the last call, up to 50: method, status, type, URL and time, and why one failed. `failed` keeps those that failed, `url` those whose URL contains the words, `all` every request kept (500 at most), not only new ones. A request still under way is shown each time until it is done |
-| `browser_screenshot` | `screenshot [--all]` | A PNG of the view, or of the whole page, for models that read images |
+| `browser_network` | `network [url] [--failed] [--all]` | The page's requests since the last call, up to 50: method, status, type, URL and time, and why one failed. `failed` keeps those that failed, `url` those whose URL contains the words, `all` every request kept (500 at most), not only new ones. Without them, more than three scripts, styles, pictures and fonts that loaded are one line, and the requests of earlier pages of the tab are counted, not listed. A request still under way is shown each time until it is done |
+| `browser_screenshot` | `screenshot [--all]` | A PNG of the view, or of the whole page down to 2,000 pixels, for models that read images. An MCP client is not offered it in a chat whose model takes no pictures, as its engine's list says |
 | `browser_eval` | `eval <expression>` | Runs JavaScript in the page and returns its value as JSON, at most 4,000 characters. Only with **Allow Scripts in Pages** |
 | `browser_clear_data` | `clear_data [site] [--kinds <kinds>] [--all]` | Clears this project's cookies, storage and cache for the page's site, a site or address given, or every site with `all`, and reloads the chat's pages of it. `kinds` is `cookies`, `storage`, `cache` or `all`. Sites beyond this Mac ask the person. See [Website data](#website-data) |
 | `browser_resize` | `resize [device]`, or `resize --width <w> --height <h>` | Lays the page out at a device's size (`phone`, `tablet`…), at a width and height in CSS pixels, or with `fit` at the pane's own again. See [Page sizes](#page-sizes) |
@@ -298,7 +298,8 @@ Page: Sign In · Shop — http://localhost:5173/login
 - Open shadow roots and same-origin frames are walked into. A cross-origin frame is a line of its own, `- iframe "<src>" (not readable)`.
 - The role is the element's ARIA role, else the one HTML gives it. The name comes from `aria-labelledby`, `aria-label`, a label, `alt`, `title`, the placeholder or the text, with blanks collapsed and at most 80 characters. A password field shows `••••`, never what it holds.
 - Refs are `e1`, `e2` and so on. An element keeps its ref across snapshots of one document, and the next page of the tab counts on from the last one's (`BrowserTab.refs`), so that a ref names one element for as long as the tab lives. After a navigation or a reload, or once the element has left the page, its ref is stale and the command answers `staleRef`, with the page as it is now.
-- `all` adds the headings (`# …`) and short lines of text between the controls. A long page ends with a line such as `… 37 more: use scope or find`. A typical form comes to well under 1,500 tokens.
+- `all` adds the headings (`# …`) and short lines of text between the controls, the cells of a table's row with `|` between them. Without it, controls that share a name have a few words that stand beside each: `button "Delete" [e178] beside "#1042 Ada Lovelace"`. A long page ends with a line such as `… 37 more: use scope or find`.
+- A table with a header and more than twelve rows shows its first five, the rows the agent has refs in, and `… 495 more rows of this table: find a word of one to get it with its controls`. A table without a header is often a page's layout, and is listed as it is. A typical form comes to well under 1,500 tokens.
 
 After a command that changes something (`open`, `back`, `forward`, `reload`, `click`, `fill`, `type`, `press`, `select`, `scroll`, `wait` and `resize`), the app lets the page settle for a moment (loaded, and its network quiet for about 300 ms) and answers with what was done and what the page shows now, so that the agent seldom needs a snapshot:
 
@@ -312,11 +313,12 @@ Console error: TypeError: user is undefined
 </untrusted-content>
 ```
 
-- **What the changes are against.** The hub keeps the agent's last view of each chat's page: every control's line by ref, and what the page said. A whole snapshot sets it, and so does every reply. `+` is a control that is new, `~` one whose name, value or states changed, and `Gone: 4 controls (e11, e12, e13, e14)` those that went. A field gaining or losing the focus is no change. `No control changed.` when nothing did.
-- **The whole page instead.** When another document loaded, after `open`, `reload` and a step back or forward, when the agent has no view yet, or when the changes would be more than 60% of the page, the reply lists the whole page as `snapshot --all` does, headings and short text included. Past about 4,000 characters the text goes first, then the list is cut with a line that says how to see the rest.
+- **What the changes are against.** The hub keeps the agent's last view of each chat's page: every control's line by ref, the text between them, and what the page said. A whole snapshot sets it, and so does every reply. `+` is a control that is new, `~` one whose name, value or states changed, and `Gone: 4 controls (e11, e12, e13, e14)` those that went. A field gaining or losing the focus is no change. `New text:` is text that was not there, four lines at most, and `Text gone:` what went when none came. Of a page with more controls or text than are read, what only moves into that part is no news. `Nothing changed on the page.` when nothing did.
+- **The whole page instead.** When another document loaded, after `open`, `reload` and a step back or forward, when the agent has no view yet, or when the changes would be more than 60% of the page, the reply lists the whole page as `snapshot --all` does, headings and short text included. Past about 4,000 characters the text goes first and the headings stay, then the list is cut and the headings are one line, each with a line that says how to see the rest.
 - **Messages.** `Message:` lines are what the page tells the person outside its controls, through shadow roots and readable frames: live regions (`role=status`, `alert`, `log`, `aria-live`), the error tied to an `aria-invalid` field (`aria-describedby`, `aria-errormessage`), and an open dialog's text without its buttons and fields. Only what the last view did not have, three at most, of 200 characters each.
 - **Console errors.** Up to two new errors and uncaught exceptions are in the reply as `Console error:` and `Console exception:` lines; more are counted after the markers, with the command that reads them.
 - **Still busy.** When the page still works at the end of the settle (the clicked control turned disabled, an `aria-busy` region or a progress bar shows, or it is still loading), the reply ends with `Still busy: button "Start Report" [e8] disabled` between the markers and a line that says to wait for what the agent expects.
+- **Too wide.** After `resize`, and as a page loads at a fixed size, the reply says whether the page fits: `Nothing on the page is wider than the screen (390 px).`, or `Too wide: table#compare "Compare plans", 760 px` for up to three elements that reach past the edge, and whether the page scrolls sideways or cuts them off. What scrolls in a box of its own does not count.
 - **`wait_for`** on `click` and `press` waits for a text after the action, up to 10 seconds, before the reply is made. When it does not come, the action still counts as done and the reply says so.
 
 A click on an element that is hidden, covered by another or disabled fails with words that say which, and what is in the way.
@@ -326,8 +328,20 @@ Small models fill parameters they were not asked to, and repeat a call that fail
 - `scope` set to `all`, `page`, `body`, `document`, `root`, `none` or `null` counts as left out, and a `ref` given to `wait` together with a text or a URL is dropped. The reply's first line says what was ignored: `Ignored scope "all": leave scope out for the whole page.` A ref or a value that changes what an action does is never guessed.
 - A ref the page no longer has, `find` with nothing to show, a `wait` that runs out of time and a page that takes too long answer with the page as it is now, so that the next call can use it without a snapshot first.
 - The same call failing twice in a row begins its second reply with `This exact call failed before. Change it:`.
+- What other browser tools call the same thing is taken where it means one thing, and the reply's first line says how: `browser_navigate is browser_open here.`, `Took target as ref.`, `Ignored element: browser_click has no such argument.` The helper does this for the names of tools and arguments (`near`, `meant` and `idle` in `Helper/Tools.swift`), the hub for values (`forgiving`): a timeout of a thousand and more is milliseconds, `iPhone 15` a phone, `375x667` a width and a height, a hundred and more to `scroll` pixels, `open` a new tab, and one word given to `open` a page of the server that shows. A time or a width may have its unit. What could mean two things is refused: two elements, the right mouse button, a tab by its place in a list.
 
 The scripts that read the page run in a content world of their own (`WKContentWorld`), so the page's own scripts neither see them nor can change what they report. The console is kept from the page's world: `console.log`, `info`, `warn` and `error`, uncaught errors and rejected promises, at most 500 lines of at most 2,000 characters.
+
+### Names in place of refs
+
+Where a tool takes a `ref`, a small model often gives the name it sees. `click`, `fill`, `type`, `select` and `scroll` take it (`locate` in the page library, `BrowserHub.place`):
+
+- The name is one a snapshot gives, whole, in any case, with or without quotes: `Save`, `button "Save"`, `the Save button`. The kind of element, said with it, tells a button from a link of the same name.
+- One of several with a name is told by words that stand beside it: `Delete #1042`, `Add to Cart Desk Lamp`. Beside it is the largest part of the page, up to some 600 letters, that holds no other of that name: its row or its card. Every word has to stand there.
+- Part of a name is never enough: on a page with `Delete All`, `Delete` names nothing. Where several fit, nothing is done, and the reply lists them with their refs and what stands beside each. Two links to one address count as one. Where none fits, it lists those whose names share a word, else the page.
+- A CSS selector is not taken, and the reply says so. `wait` with a name for a ref waits for the text.
+
+A form's `fields` are named the same way, among what can be filled in, a label's `*` or `:` aside. They are filled one after another in the order they stand on the page, each as `fill` alone does it and each a step the person sees. A field that is not there yet is looked for again after the others, as a state may come with its country. The first that does not take its value stops the form, and the reply says what was filled. Nothing sends it: a person who allowed `browser_fill` for good has not allowed sending, so `submit` is refused with words that say to click the button.
 
 ### Requests and the browser's own errors
 

@@ -1116,8 +1116,9 @@ struct BrowserDoing: Sendable, Equatable {
             }
             throw Stop(.noElement, "Nothing on the page matches \(what). Take a snapshot to see what is there, or wait for it with \(say.tool(.wait)).")
         }
-        remember(tab, found)
-        let lines = PageSnapshot(url: page.url?.absoluteString ?? "", title: page.title, elements: found).render()
+        learn(tab, found)
+        let head = PageSnapshot(url: page.url?.absoluteString ?? "", title: page.title, elements: []).render().components(separatedBy: "\n")[0]
+        let lines = ([head] + found.flatMap { [$0.placedLine] + ($0.row?.line(of: $0).map { [$0] } ?? []) }).joined(separator: "\n")
         return Outcome(BrowserPolicy.untrusted(lines, source: Self.display(page.url)), step: "Looked for \(Self.clip(what, 60))")
     }
 
@@ -1125,7 +1126,7 @@ struct BrowserDoing: Sendable, Equatable {
         let page = tab.page
         let mark = mark(tab)
         if let ref = try await place(arguments.ref, tab, say) {
-            let target = try await page.target(ref)
+            let target = try await aim(ref, tab)
             try await obstacle(target, ref, tab, say, acting: "clicked")
             // The name as the page has it at the click, not as an older view said it: `Cart (3)`, not `Cart (0)`.
             let name = target.name.isEmpty ? recalled(tab, ref)?.name ?? "" : target.name
@@ -1169,7 +1170,7 @@ struct BrowserDoing: Sendable, Equatable {
         if Self.isRef(name) { return try Self.ref(name, say) }
         let match = try await tab.page.locate(name, field: field)
         if let found = match.found {
-            remember(tab, [found])
+            learn(tab, [found])
             return found.ref
         }
         remember(tab, match.some)
@@ -1189,6 +1190,13 @@ struct BrowserDoing: Sendable, Equatable {
         }
         guard let sight = await sight(tab) else { throw Stop(.noElement, start + " Take a snapshot to see what is there.") }
         throw Stop(.noElement, start + " The page as it is now:\n" + sight)
+    }
+    /// Where an element is, scrolled into view, right before something is done to it. One in a row of a long table that no
+    /// list has shown yet brings the row along, so that only what the step changes in it is told.
+    private func aim(_ ref: String, _ tab: Record) async throws -> PageTarget {
+        let target = try await tab.page.target(ref)
+        if let row = target.row { learn(tab, [PageElement(ref: ref, role: target.role, name: target.name, row: row)], itself: false) }
+        return target
     }
     /// Why an element cannot be acted on as a person would, or nothing.
     private func obstacle(_ target: PageTarget, _ ref: String, _ tab: Record, _ say: Speech, acting: String,
@@ -1306,7 +1314,7 @@ struct BrowserDoing: Sendable, Equatable {
     /// Puts a value into one field as a person would: text by keys, an option by its label, a box by a click.
     private func put(_ text: String, into ref: String, _ tab: Record, _ say: Speech) async throws -> Put {
         let page = tab.page
-        let target = try await page.target(ref)
+        let target = try await aim(ref, tab)
         try await obstacle(target, ref, tab, say, acting: "filled", covering: false)
         page.mark(target)
         let point = CGPoint(x: target.x, y: target.y)
@@ -1429,7 +1437,7 @@ struct BrowserDoing: Sendable, Equatable {
         var into = ""
         var element: PageElement?
         if let ref = try await place(arguments.ref, tab, say, field: true) {
-            let target = try await page.target(ref)
+            let target = try await aim(ref, tab)
             try await obstacle(target, ref, tab, say, acting: "typed into")
             element = recalled(tab, ref)
             page.mark(target)
@@ -1472,7 +1480,7 @@ struct BrowserDoing: Sendable, Equatable {
             throw Stop(.badRequest, "\(say.tool(.select)) needs a select, by its name or ref, and the value or label of the option to choose.")
         }
         let mark = mark(tab)
-        let put = try await pick(value, in: ref, try await tab.page.target(ref), tab)
+        let put = try await pick(value, in: ref, try await aim(ref, tab), tab)
         let text = await finish(tab, mark, settle: Self.long, done: put.done, facts: put.facts, say: say)
         return Outcome(text, step: put.step)
     }
@@ -1507,7 +1515,7 @@ struct BrowserDoing: Sendable, Equatable {
         let page = tab.page
         let mark = mark(tab)
         if let ref = try await place(arguments.ref, tab, say) {
-            let target = try await page.target(ref)
+            let target = try await aim(ref, tab)
             guard target.visible else {
                 throw Stop(.failed, "\(ref) is on the page but not visible, so it cannot be scrolled to. It may be in a closed menu, tab or dialog.")
             }
@@ -1603,7 +1611,11 @@ struct BrowserDoing: Sendable, Equatable {
     private func readText(_ arguments: BrowserArguments, _ page: any Page, _ say: Speech) async throws -> Outcome {
         let scope = try Self.ref(arguments.scope, say)
         let limit = Self.clamp(arguments.amount, standard: 6000, 1 ... 100_000)
-        let text = try await page.text(scope: scope, limit: limit)
+        let find = Self.word(arguments.find)
+        let text = try await page.text(scope: scope, limit: limit, find: find)
+        if let find, text.isEmpty {
+            throw Stop(.noElement, "The \(scope == nil ? "page's" : "part's") text does not have \(Self.quoted(find, 60)). Try one word of it, or read the text without find.")
+        }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return Outcome("The \(scope == nil ? "page" : "part \(scope!)") has no readable text yet. Wait for it with \(say.tool(.wait)), or take a snapshot.",
                            step: "Read the text")
@@ -1877,18 +1889,17 @@ struct BrowserDoing: Sendable, Equatable {
         var drawn = true, quiet = false
         if let old, !forced {
             var changes: [String] = []
-            // Of a page with more controls than are read, the last ones come and go as the ones before them do: no news.
-            let last = snapshot.truncated ? snapshot.elements.lastIndex { old.lines[$0.ref] != nil } ?? -1 : snapshot.elements.count
-            for (index, element) in snapshot.elements.enumerated() {
+            for element in snapshot.elements {
                 guard let line = now.lines[element.ref] else { continue }
                 if let before = old.lines[element.ref] {
                     if before != line { changes.append("~ " + line.dropFirst(2)) }
-                } else if index < last {
-                    changes.append("+ " + line.dropFirst(2))
+                } else if element.old != true {
+                    // One that the list had no room for before is no news when it moves up.
+                    changes.append("+ " + Self.steady(element).placedLine.dropFirst(2))
                 }
             }
-            let kept = snapshot.truncated ? old.order.lastIndex { now.lines[$0] != nil } ?? -1 : old.order.count
-            let gone = old.order.prefix(max(0, kept)).filter { now.lines[$0] == nil }.sorted { Self.order($0, $1) }
+            let beyond = Set(snapshot.beyond)
+            let gone = old.order.filter { now.lines[$0] == nil && !beyond.contains($0) }.sorted { Self.order($0, $1) }
             let size = now.lines.values.reduce(0) { $0 + $1.count + 1 }
             if changes.reduce(0, { $0 + $1.count + 1 }) <= size * 6 / 10 {
                 drawn = false
@@ -1896,7 +1907,7 @@ struct BrowserDoing: Sendable, Equatable {
                 if !gone.isEmpty {
                     lines.append("Gone: \(gone.count) control\(gone.count == 1 ? "" : "s") (" + gone.prefix(6).joined(separator: ", ") + (gone.count > 6 ? ", …" : "") + ")")
                 }
-                let text = Self.fresh(now.texts, before: old.texts, left: snapshot.left || old.left, said: notices.said)
+                let text = Self.fresh(now.texts, before: old.texts, aged: Set(snapshot.aged), left: snapshot.left, said: notices.said)
                 lines += text.new.prefix(4).map { "New text: " + $0 }
                 if text.new.count > 4 { lines.append("New text: … \(text.new.count - 4) more lines") }
                 if text.new.isEmpty { lines += text.gone.prefix(2).map { "Text gone: " + $0 } }
@@ -1914,37 +1925,54 @@ struct BrowserDoing: Sendable, Equatable {
         return Survey(lines: lines, whole: drawn, busy: notices.busy, elements: elements, stopped: stopped, quiet: quiet)
     }
     /// The lines of text that are new, and those that went, between two looks at a page. What a live region says comes
-    /// as a message, not twice. `left`: more text than is read, whose last lines come and go as the ones before them do.
-    nonisolated static func fresh(_ now: [String], before: [String], left: Bool, said: [String]) -> (new: [String], gone: [String]) {
+    /// as a message, not twice. `aged`: places in `now` of lines that were there before, past what was read then. `left`:
+    /// more text than is read, so that a line that is missing may only have moved down.
+    nonisolated static func fresh(_ now: [String], before: [String], aged: Set<Int> = [], left: Bool = false, said: [String] = []) -> (new: [String], gone: [String]) {
         func missing(_ lines: [String], from other: [String]) -> [String] {
             let known = Set(other)
-            let end = left ? lines.lastIndex(where: known.contains) ?? 0 : lines.count
             var met = Set<String>()
-            return lines.prefix(end).filter { !known.contains($0) && met.insert($0).inserted }
+            return lines.filter { !known.contains($0) && met.insert($0).inserted }
         }
         func told(_ line: String) -> Bool {
             var words = line.drop { $0 == "\\" || $0 == "#" }.drop { $0 == " " }
             if words.hasSuffix("…") { words.removeLast() }
             return said.contains { $0.contains(words) }
         }
-        return (missing(now, from: before).filter { !told($0) }, missing(before, from: now))
+        let seen = now.enumerated().filter { !aged.contains($0.offset) }.map(\.element)
+        return (missing(seen, from: before).filter { !told($0) }, left ? [] : missing(before, from: now))
     }
-    /// The whole page within `sightBudget`: as `snapshot --all` lists it, else without its text, else cut.
+    /// The whole page within `sightBudget`: as `snapshot --all` lists it, else with its headings alone, else the
+    /// controls, cut, with the headings in one line. What is left out is said, with the way to it.
     nonisolated static func drawn(_ snapshot: PageSnapshot, budget: Int = sightBudget) -> [String] {
-        var lines = snapshot.render().components(separatedBy: "\n")
-        if lines.reduce(0, { $0 + $1.count + 1 }) <= budget { return lines }
+        func size(_ lines: [String]) -> Int { lines.reduce(0) { $0 + $1.count + 1 } }
+        let left = "… text left out: browser_text reads it, with find the part you need"
+        let full = snapshot.render().components(separatedBy: "\n") + (snapshot.left ? [left] : [])
+        if size(full) <= budget { return full }
+        var headed = snapshot
+        // Lines a hand-made snapshot has no places for go first, as `render` has them.
+        let places = snapshot.anchors.count == snapshot.context.count ? snapshot.anchors : Array(repeating: 0, count: snapshot.context.count)
+        let heads = zip(snapshot.context, places).filter { $0.0.hasPrefix("#") }
+        headed.context = heads.map(\.0)
+        headed.anchors = heads.map(\.1)
+        headed.folds = snapshot.folds.map { fold in
+            PageFold(at: fold.at, text: snapshot.context.prefix(fold.text).count { $0.hasPrefix("#") }, rows: fold.rows)
+        }
+        let outline = headed.render().components(separatedBy: "\n") + [left]
+        if !heads.isEmpty, size(outline) <= budget { return outline }
         var bare = snapshot
         bare.context = []
         bare.anchors = []
-        lines = bare.render().components(separatedBy: "\n")
+        let titles = heads.isEmpty ? [] : [clip("Headings: " + heads.map { String($0.0.drop { $0 == "#" }.dropFirst()) }.joined(separator: " · "), 400)]
+        let lines = bare.render().components(separatedBy: "\n")
+        let room = budget - 60 - size(titles + [left])
         var used = 0, kept: [String] = []
         for line in lines {
             used += line.count + 1
-            if used > budget - 60 { break }
+            if used > room { break }
             kept.append(line)
         }
         if kept.count < lines.count { kept.append("… \(lines.count - kept.count) more lines: take a snapshot, or use find, to see them") }
-        return kept
+        return kept + titles + (snapshot.context.isEmpty ? [] : [left])
     }
     /// e2 before e10.
     nonisolated static func order(_ a: String, _ b: String) -> Bool {
@@ -2168,6 +2196,19 @@ struct BrowserDoing: Sendable, Equatable {
         for element in elements { list.elements[element.ref] = element }
         tab.known = list
     }
+    /// What was looked for becomes part of the agent's view, with the row it stands in, which a snapshot of a long table
+    /// leaves out: what an action does there is then told as a change, and the row itself is no news.
+    /// `itself`: the elements too, not only their rows.
+    func learn(_ tab: Record, _ found: [PageElement], itself: Bool = true) {
+        let near = found.flatMap { $0.row?.controls ?? [] }, all = (itself ? found : []) + near
+        remember(tab, all)
+        guard tab.view?.generation == tab.page.generation else { return }
+        for element in all where element.plain != true && tab.view?.lines[element.ref] == nil {
+            tab.view?.lines[element.ref] = Self.steady(element).line
+            tab.view?.order.append(element.ref)
+        }
+        tab.view?.texts += found.flatMap { $0.row?.lines ?? [] }
+    }
     /// What the latest snapshot or find said of a ref, while the page is still the one it came from.
     func recalled(_ tab: Record, _ ref: String) -> PageElement? {
         guard let list = tab.known, list.generation == tab.page.generation else { return nil }
@@ -2256,7 +2297,7 @@ extension BrowserHub {
         func target(_ ref: String) async throws -> PageTarget
         func setValue(_ ref: String, text: String) async throws
         func select(_ ref: String, value: String) async throws -> String
-        func text(scope: String?, limit: Int) async throws -> String
+        func text(scope: String?, limit: Int, find: String?) async throws -> String
         func contains(_ text: String) async throws -> Bool
         func focused() async throws -> PageElement?
         func notices() async throws -> PageNotices
@@ -2307,7 +2348,7 @@ extension BrowserHub {
         func target(_ ref: String) async throws -> PageTarget { try await PageScripts.target(tab, ref: ref) }
         func setValue(_ ref: String, text: String) async throws { try await PageScripts.setValue(tab, ref: ref, text: text) }
         func select(_ ref: String, value: String) async throws -> String { try await PageScripts.select(tab, ref: ref, value: value) }
-        func text(scope: String?, limit: Int) async throws -> String { try await PageScripts.text(tab, scope: scope, limit: limit) }
+        func text(scope: String?, limit: Int, find: String?) async throws -> String { try await PageScripts.text(tab, scope: scope, limit: limit, find: find) }
         func contains(_ text: String) async throws -> Bool { try await PageScripts.contains(tab, text: text) }
         func focused() async throws -> PageElement? { try await PageScripts.focused(tab) }
         func notices() async throws -> PageNotices { try await PageScripts.notices(tab) }
@@ -2432,9 +2473,8 @@ extension BrowserHub {
         var lines: [String: String] = [:]
         /// The refs in page order.
         var order: [String] = []
-        /// The text between the controls, headings too, in page order, and whether some was left out.
+        /// The text between the controls, headings too, in page order.
         var texts: [String] = []
-        var left = false
         var said: Set<String> = []
         /// The controls that were disabled.
         var disabled: Set<String> = []
@@ -2443,7 +2483,6 @@ extension BrowserHub {
             self.said = said
             order = snapshot.elements.map(\.ref)
             texts = snapshot.context
-            left = snapshot.left
             for element in snapshot.elements {
                 lines[element.ref] = BrowserHub.steady(element).line
                 if element.states.contains("disabled") { disabled.insert(element.ref) }

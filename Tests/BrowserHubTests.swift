@@ -179,7 +179,9 @@ import WebKit
         values[ref] = label
         return label
     }
-    func text(scope: String?, limit: Int) async throws -> String { String(shows.joined(separator: "\n").prefix(limit)) }
+    func text(scope: String?, limit: Int, find: String?) async throws -> String {
+        String(shows.filter { find == nil || $0.localizedCaseInsensitiveContains(find!) }.joined(separator: "\n").prefix(limit))
+    }
     func contains(_ text: String) async throws -> Bool { shows.contains { $0.localizedCaseInsensitiveContains(text) } }
     func focused() async throws -> PageElement? {
         guard let focus else { return nil }
@@ -987,9 +989,17 @@ extension Tests {
               "A whole page past the budget is cut, and says how to see the rest: \(size) characters")
         let snapshot = PageSnapshot(url: "http://s/", title: "S", elements: [PageElement(ref: "e1", role: "button", name: "Go")],
                                     context: ["# Heading", String(repeating: "word ", count: 30)], anchors: [0, 1])
+        let left = "… text left out: browser_text reads it, with find the part you need"
         check(BrowserHub.drawn(snapshot) == snapshot.render().components(separatedBy: "\n")
-              && BrowserHub.drawn(snapshot, budget: 120) == ["Page: S — http://s/", #"- button "Go" [e1]"#],
-              "The whole page has its headings and text while they fit, else the controls alone")
+              && BrowserHub.drawn(snapshot, budget: 170) == ["Page: S — http://s/", "# Heading", #"- button "Go" [e1]"#, left]
+              && BrowserHub.drawn(PageSnapshot(url: "http://s/", title: "S", elements: snapshot.elements), budget: 120) == ["Page: S — http://s/", #"- button "Go" [e1]"#],
+              "The whole page has its headings and text while they fit, else its headings, and says that text is left out")
+        var long = snapshot
+        long.elements = (1 ... 50).map { PageElement(ref: "e\($0)", role: "button", name: "Go \($0)") }
+        long.anchors = [0, 50]
+        let cut = BrowserHub.drawn(long, budget: 400)
+        check(cut.joined(separator: "\n").count <= 400 && cut.suffix(3).first?.hasPrefix("… ") == true && cut.suffix(2) == ["Headings: Heading", left],
+              "Too many controls are cut, and the headings are one line then: \(cut)")
         page.onClick = nil
         page.elements = links
         _ = await bench.send(.snapshot)

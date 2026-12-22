@@ -23,8 +23,38 @@ struct PageElement: Codable, Sendable, Equatable {
     var note: String? = nil
     /// Words that stand beside it, for one of several with its name: `#1042 Ada Lovelace`.
     var near: String? = nil
+    /// The row or card it stands in, for one that was looked for.
+    var row: PageRow? = nil
+    /// Text of the page that was found, no control: a snapshot does not list it.
+    var plain: Bool? = nil
+    /// It was on the page before, where a list of the page had no room for it.
+    var old: Bool? = nil
 
-    enum CodingKeys: String, CodingKey { case ref, role, name, value, states, x, y, width, height, note, near }
+    enum CodingKeys: String, CodingKey { case ref, role, name, value, states, x, y, width, height, note, near, row, plain, old }
+}
+
+/// A row of a table, an item of a list or a card, with the controls in it but the one that was looked for.
+struct PageRow: Codable, Sendable, Equatable {
+    var text: String
+    /// The text between its controls, as a snapshot with `all` has it.
+    var lines: [String] = []
+    var controls: [PageElement]
+    /// `  in the row "#1042 Ada Lovelace €336.00": button "Edit" [e177], button "Delete" [e178]`. Of the row itself, or a
+    /// cell of it, only the controls. Nil when there are too many to be one thing's.
+    func line(of element: PageElement) -> String? {
+        guard controls.count <= 8 else { return nil }
+        let list = controls.map { String($0.line.dropFirst(2)) }.joined(separator: ", ")
+        return element.role == "row" || text.isEmpty ? "  with " + list : "  in the row \"\(PageElement.quoted(text))\": " + list
+    }
+}
+
+/// Rows of a long table that a list of the page leaves out.
+struct PageFold: Codable, Sendable, Equatable {
+    /// How many elements, and how many lines of text, come before it.
+    var at: Int
+    var text: Int
+    var rows: Int
+    var line: String { "… \(rows) more rows of this table: find a word of one to get it with its controls" }
 }
 
 struct PageSnapshot: Codable, Sendable, Equatable {
@@ -41,19 +71,35 @@ struct PageSnapshot: Codable, Sendable, Equatable {
     var omitted = 0
     /// Text was left out of `context`, as the page has too much of it.
     var left = false
+    var folds: [PageFold] = []
+    /// Refs given before whose elements are on the page still, past what is listed here.
+    var beyond: [String] = []
+    /// The lines of `context`, by their place, that were on the page before, past what was listed then.
+    var aged: [Int] = []
 
-    enum CodingKeys: String, CodingKey { case url, title, elements, context, truncated, anchors, omitted, left }
+    enum CodingKeys: String, CodingKey { case url, title, elements, context, truncated, anchors, omitted, left, folds, beyond, aged }
 
     /// The lines the model reads: `- button "Save" [e3]`, `- textbox "Email" = "a@b.c" [e4] required`.
     func render() -> String {
         var lines = ["Page: \(title.isEmpty ? "(untitled)" : PageElement.shorten(title, to: 100)) — \(PageElement.shorten(url, to: 200))"]
         // Lines a hand-made snapshot has no places for go first.
         let places = anchors.count == context.count ? anchors : Array(repeating: 0, count: context.count)
-        var next = 0
-        for (index, element) in elements.enumerated() {
-            while next < context.count, places[next] <= index { lines.append(context[next]); next += 1 }
-            lines.append(element.line)
+        var next = 0, fold = 0
+        /// The rows left out before this element, after the text of their table.
+        func rows(before index: Int) {
+            while fold < folds.count, folds[fold].at <= index {
+                while next < context.count, next < folds[fold].text { lines.append(context[next]); next += 1 }
+                lines.append(folds[fold].line)
+                fold += 1
+            }
         }
+        for (index, element) in elements.enumerated() {
+            rows(before: index)
+            while next < context.count, places[next] <= index { lines.append(context[next]); next += 1 }
+            // Without the text around them, controls of one name are told apart by what stands beside them.
+            lines.append(context.isEmpty ? element.placedLine : element.line)
+        }
+        rows(before: elements.count)
         lines += context[next...]
         if elements.isEmpty, context.isEmpty { lines.append("(nothing to act on: try all, text or a screenshot)") }
         if truncated { lines.append(omitted > 0 ? "… \(omitted) more: use scope or find" : "… more: use scope or find") }
@@ -135,8 +181,10 @@ struct PageTarget: Codable, Sendable, Equatable {
     var height = 0.0
     /// The box's corner radius, as its style rounds it. Nil when the page library did not say.
     var radius: Double? = nil
+    /// The row of a long table it stands in, when no list has shown that row yet.
+    var row: PageRow? = nil
 
-    enum CodingKeys: String, CodingKey { case x, y, visible, enabled, editable, covered, tag, type, secret, role, name, cover, width, height, radius }
+    enum CodingKeys: String, CodingKey { case x, y, visible, enabled, editable, covered, tag, type, secret, role, name, cover, width, height, radius, row }
 }
 
 /// The page library: JavaScript installed in every frame of every page, in a world of its own that the
@@ -167,8 +215,9 @@ struct PageTarget: Codable, Sendable, Equatable {
         try await select(evaluator(tab), ref: ref, value: value)
     }
     /// The readable text of the page or of one part, at most `limit` characters.
-    static func text(_ tab: BrowserTab, scope: String? = nil, limit: Int = 6000) async throws -> String {
-        try await text(evaluator(tab), scope: scope, limit: limit)
+    /// With `find`, only the parts that have those words; empty when none has.
+    static func text(_ tab: BrowserTab, scope: String? = nil, limit: Int = 6000, find: String? = nil) async throws -> String {
+        try await text(evaluator(tab), scope: scope, limit: limit, find: find)
     }
     /// Whether the page shows this text now.
     static func contains(_ tab: BrowserTab, text: String) async throws -> Bool { try await contains(evaluator(tab), text: text) }
@@ -234,8 +283,8 @@ struct PageTarget: Codable, Sendable, Equatable {
     static func select(_ evaluate: Evaluate, ref: String, value: String) async throws -> String {
         try await call(evaluate, "select", Arguments(ref: ref, value: value), as: String.self)
     }
-    static func text(_ evaluate: Evaluate, scope: String? = nil, limit: Int = 6000) async throws -> String {
-        try await call(evaluate, "text", Arguments(scope: scope, text: nil, limit: limit), as: String.self)
+    static func text(_ evaluate: Evaluate, scope: String? = nil, limit: Int = 6000, find: String? = nil) async throws -> String {
+        try await call(evaluate, "text", Arguments(scope: scope, text: nil, limit: limit, find: find), as: String.self)
     }
     static func contains(_ evaluate: Evaluate, text: String) async throws -> Bool {
         try await call(evaluate, "contains", Arguments(text: text), as: Bool.self)
@@ -278,6 +327,8 @@ struct PageTarget: Codable, Sendable, Equatable {
         var keep: Bool? = nil
         /// `locate`: only what can be filled in.
         var field: Bool? = nil
+        /// `text`: only the parts with these words.
+        var find: String? = nil
     }
     private struct Request: Encodable {
         let method: String
@@ -361,6 +412,9 @@ extension PageElement {
         height = try c.decodeIfPresent(Double.self, forKey: .height) ?? 0
         note = try c.decodeIfPresent(String.self, forKey: .note)
         near = try c.decodeIfPresent(String.self, forKey: .near)
+        row = try c.decodeIfPresent(PageRow.self, forKey: .row)
+        plain = try c.decodeIfPresent(Bool.self, forKey: .plain)
+        old = try c.decodeIfPresent(Bool.self, forKey: .old)
     }
 }
 
@@ -375,6 +429,9 @@ extension PageSnapshot {
         anchors = try c.decodeIfPresent([Int].self, forKey: .anchors) ?? []
         omitted = try c.decodeIfPresent(Int.self, forKey: .omitted) ?? 0
         left = try c.decodeIfPresent(Bool.self, forKey: .left) ?? false
+        folds = try c.decodeIfPresent([PageFold].self, forKey: .folds) ?? []
+        beyond = try c.decodeIfPresent([String].self, forKey: .beyond) ?? []
+        aged = try c.decodeIfPresent([Int].self, forKey: .aged) ?? []
     }
 }
 
@@ -399,6 +456,7 @@ extension PageTarget {
         width = try c.decodeIfPresent(Double.self, forKey: .width) ?? 0
         height = try c.decodeIfPresent(Double.self, forKey: .height) ?? 0
         radius = try c.decodeIfPresent(Double.self, forKey: .radius)
+        row = try c.decodeIfPresent(PageRow.self, forKey: .row)
     }
 
     /// The element's box in the viewport, in the points the agent's pointer glides in. Nil without a size.

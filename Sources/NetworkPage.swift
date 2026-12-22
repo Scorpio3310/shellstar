@@ -34,7 +34,10 @@ struct NetworkAnswer: Equatable {
         func said(_ parts: String?...) -> String { parts.compactMap { $0 }.joined(separator: " ") }
         // The chat's own programs count wherever they run. One that others use too, or that may be another chat's, does not.
         let apart = outside.filter { !$0.counted }
-        let left = apart.count == 1 ? "\(apart[0].name) was left running and isn’t counted." : apart.count > 1 ? "\(apart.count) programs were left running and aren’t counted." : nil
+        let left = apart.count == 1 ? "\(apart[0].name) was left running and isn’t counted." : apart.count > 1 ? "\(apart.count) programs were left running and aren’t counted."
+            : !certain && !outside.isEmpty ? "Other programs that were left running may not be counted." : nil
+        // With none known, the doubt stands in the tooltip and in what the title promises, not as a line about programs that nobody saw.
+        let doubt = certain || left != nil ? "" : "A program that was left running may not be counted: macOS doesn’t say which ones are this chat’s."
         if let place = summary.modelHost ?? place {
             title = "Your prompts leave this Mac"
             line = "The model runs at \(place). What the chat reads and writes goes there"
@@ -71,12 +74,15 @@ struct NetworkAnswer: Equatable {
             looks = true
         } else if reached > 0 {
             title = sites(reached)
+            help = doubt
             line = said(bytes + ".", devices, left, held ?? (summary.modelLeft ? "Earlier prompts went to a model elsewhere." : "The model runs on this Mac."))
         } else if summary.near > 0 {
             title = "Only your network was reached"
+            help = doubt
             line = said(summary.near == 1 ? "1 device," : "\(summary.near) devices,", bytes + ".", held)
         } else {
-            title = left == nil ? "Nothing has left this Mac" : "Nothing is known to have left this Mac"
+            title = left == nil && certain ? "Nothing has left this Mac" : "Nothing is known to have left this Mac"
+            help = doubt
             line = left ?? held ?? (summary.modelSent + summary.modelReceived > 0 ? "Only the model on it was reached." : "Nothing has been reached yet.")
         }
     }

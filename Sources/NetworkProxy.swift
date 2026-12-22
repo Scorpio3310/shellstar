@@ -419,7 +419,7 @@ final class ChatNetwork: Sendable, Equatable {
             case through(Reach, addresses: [String]?, direct: Bool)
             case stop(NetStop, String)
         }
-        /// The reason in a few words that a header can have.
+        /// The reason in a few words that a header can have: fixed ones, never a name that a program asked for.
         static func phrase(_ rule: NetStop) -> String? {
             switch rule {
             case .internet: "Internet blocked for this chat in \(appName)"

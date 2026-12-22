@@ -20,7 +20,7 @@ struct KeepAwakeToggle: View {
 /// its conversation says how the program ended, with what to do (see ChatProblems.swift).
 struct ChatEndBar: View {
     /// Whether the chat shows the bar.
-    static func shown(_ chat: OpenChat) -> Bool { chat.over && chat.conversation == nil }
+    static func shown(_ chat: OpenChat) -> Bool { chat.over && chat.conversation == nil && chat.moving == nil }
 
     let state: PickerState
     let chat: OpenChat
@@ -59,7 +59,9 @@ struct ChatEndBar: View {
             let harness = state.harness(chat.tool).name
             Button(chat.dormant ? "Continue" : "Resume") { state.resume(in: chat) }
                 .buttonStyle(.borderedProminent)
-                .help(state.resumes(chat) ? "Go on with this conversation in \(harness), here" : "Continue the last \(harness) chat of \(chat.name), here")
+                .help(state.resumes(chat) ? "Go on with this conversation in \(harness), here"
+                      : state.newestIsOwn(chat) ? "Continue the last \(harness) chat of \(chat.name), here"
+                      : "Choose the conversation to go on with, here")
         }
     }
 }
@@ -115,7 +117,8 @@ struct ChatDetail: View {
                 ClaudeOverrideBar(state: state, chat: chat, item: first, more: found.count - 1)
                 Divider()
             }
-            if chat.running, let trouble = chat.trouble {
+            // In the Chat view the card at the end of the conversation says it, with the ways on (`ChatProblemCard`).
+            if chat.running, chat.conversation == nil, let trouble = chat.trouble {
                 ChatStopBar(state: state, chat: chat, trouble: trouble)
                 Divider()
             } else if let stuck = StuckBar.finding(chat) {
@@ -130,6 +133,8 @@ struct ChatDetail: View {
                 ChatConversationView(state: state, chat: chat, conversation: conversation)
                     .id(ObjectIdentifier(conversation))
                     .task(id: conversation.asleep) { if conversation.asleep { chat.wakeInChat() } }
+            } else if chat.moving == .terminal {
+                ChatMovingView(theme: terminals.theme)
             } else if let standIn { standIn } else {
                 TerminalHost(terminals: terminals, chat: chat, view: chat.view, theme: terminals.theme,
                              focusRequests: terminals.focusRequests, elsewhere: elsewhere)
@@ -143,6 +148,28 @@ struct ChatDetail: View {
                 .padding(.horizontal, 20).padding(.vertical, 12)
             }
             ChatStatusLine(state: state, chat: chat)
+        }
+    }
+}
+
+/// In the terminal's place while the chat goes there from the Chat view and its program is being ended. A move that
+/// takes no time says nothing.
+struct ChatMovingView: View {
+    let theme: TerminalTheme
+    @State private var late = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text("Moving to the terminal…").foregroundStyle(.secondary)
+        }
+        .opacity(late ? 1 : 0)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: TerminalTheme.color(theme.background)))
+        .accessibilityElement(children: .combine)
+        .task {
+            try? await Task.sleep(for: .milliseconds(250))
+            late = true
         }
     }
 }
@@ -206,7 +233,11 @@ struct ChatStopBar: View {
                     Spacer(minLength: 8)
                     dismiss
                 }
-                actions(cause, others: others)
+                // Beside an open pane the buttons can be wider than the chat: then in two rows.
+                ViewThatFits(in: .horizontal) {
+                    actions(cause, others: others)
+                    actions(cause, others: others, stacked: true)
+                }
             }
         }
         .font(.callout)
@@ -220,33 +251,47 @@ struct ChatStopBar: View {
         VStack(alignment: .leading, spacing: 1) {
             Text(trouble.line).lineLimit(2)
             Text(Self.advice(cause, engine: (chat.engine ?? state.engine).name, compacting: chat.compacts, freeing: freeing))
-                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                .font(.caption).foregroundStyle(ChatInk.secondary).lineLimit(2)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(trouble.headline + ": " + trouble.line)
     }
-    private func actions(_ cause: TurnError.Cause, others: [String]) -> some View {
+    private func actions(_ cause: TurnError.Cause, others: [String], stacked: Bool = false) -> some View {
         // A lost connection is the server's, not the conversation's or the model's: only the engine coming back helps.
         let helps = cause != .connection
-        return HStack(spacing: 8) {
-            if helps && chat.compacts {
-                Button("Compact") { state.compact(chat) }
-                    .help("Types \(chat.harness.compact) into the chat, which has \(chat.harness.name) summarize the conversation so far. Press Return to send it.")
-            }
-            if !others.isEmpty {
-                Button("Unload Other Models…") { state.requestUnloadOthers(chat) }
-                    .help("Unloads \(Phrase.list(others)) to free memory. This chat's model stays loaded.")
-            }
-            if helps && state.resumesElsewhere(chat) {
-                Button("Resume with Another Model…") { state.resumeElsewhere(chat) }
-                    .help("Choose a model, then go on with this conversation, here. \(chat.harness.name) stops and starts again.")
-            }
-            if Self.offersCheck(cause) {
-                Button(CheckSetupWindow.menuTitle) { state.openCheckSetup(chat.folder, chat.tool) }
-                    .help("Checks this project's engine, model and harness")
+        return Group {
+            if stacked {
+                VStack(alignment: .trailing, spacing: 6) {
+                    HStack(spacing: 8) { lighter(helps, others: others) }
+                    HStack(spacing: 8) { onward(helps, cause) }
+                }
+            } else {
+                HStack(spacing: 8) { lighter(helps, others: others); onward(helps, cause) }
             }
         }
         .fixedSize()
+    }
+    /// What makes room for the model: a shorter conversation, other models' memory.
+    @ViewBuilder private func lighter(_ helps: Bool, others: [String]) -> some View {
+        if helps && chat.compacts {
+            Button("Compact") { state.compact(chat) }
+                .help("Types \(chat.harness.compact) into the chat, which has \(chat.harness.name) summarize the conversation so far. Press Return to send it.")
+        }
+        if !others.isEmpty {
+            Button("Unload Other Models…") { state.requestUnloadOthers(chat) }
+                .help("Unloads \(Phrase.list(others)) to free memory. This chat's model stays loaded.")
+        }
+    }
+    /// Another model, or a look into the engine.
+    @ViewBuilder private func onward(_ helps: Bool, _ cause: TurnError.Cause) -> some View {
+        if helps && state.resumesElsewhere(chat) {
+            Button("Resume with Another Model…") { state.resumeElsewhere(chat) }
+                .help("Choose a model, then go on with this conversation, here. \(chat.harness.name) stops and starts again.")
+        }
+        if Self.offersCheck(cause) {
+            Button(CheckSetupWindow.menuTitle) { state.openCheckSetup(chat.folder, chat.tool) }
+                .help("Checks this project's engine, model and harness")
+        }
     }
     /// Whether the stop is the engine's, which Check Setup looks into: its server, its connection or its memory.
     static func offersCheck(_ cause: TurnError.Cause) -> Bool {
@@ -267,7 +312,7 @@ struct ChatStopBar: View {
         case .memory:
             return freeing ? "Unload other models to free memory, \(compact)or go on with a smaller model."
                 : (compact.isEmpty ? "Go on" : "Compact the conversation, or go on") + " with a model that needs less memory."
-        case .connection: return "\(engine) did not answer. Send the prompt again once it runs."
+        case .connection: return "Send the prompt again once it runs."
         case .server: return "Send the prompt again, \(compact)or go on with another model."
         }
     }
@@ -299,12 +344,12 @@ struct ChatStatusLine: View {
     var body: some View {
         let items = state.status(of: chat)
         // The engine's item leads the bar even with nothing after it, as for a chat without a model before the Mac's load is known.
-        if !items.isEmpty || (state.statusBar && !chat.over && chat.mode != .update) {
+        if state.statusBar(under: chat) {
             // The engine and the model lead the bar, as one pop-up (`EngineStatusMenu`): the model is not said again after it.
             let model = items.first { $0.kind == .model }
             VStack(spacing: 0) {
                 Divider()
-                ChatStatusBar(items: items.filter { $0.kind != .model }, lead: { AnyView(EngineStatusMenu(state: state, chat: chat, model: model, shortens: $0)) },
+                ChatStatusBar(items: items.filter { $0.kind != .model }, lead: { AnyView(EngineStatusMenu(state: state, chat: chat, model: model, says: chat.conversation == nil, shortens: $0)) },
                               chosen: state.statusItems, choose: state.setStatusItem,
                               hide: { state.setStatusBar(false) }, settings: { state.openSettings(pane: .statusBar) },
                               context: state.measures(chat) ? { state.contextPanel(chat) } : nil,
@@ -340,7 +385,7 @@ struct ChatStatusBar: View {
     struct Layout: Hashable {
         /// How many facts it keeps: the most telling (see `StatusItem.fitting`).
         var count: Int
-        /// A name, the model's, is shortened in its middle. A number never is.
+        /// A name, the model's, is shortened in its middle, and a figure stands without its word. A number is never cut.
         var tight = false
         /// A fact with a short form says it: the context as "8K", without the window it counts against.
         var short = false
@@ -357,20 +402,13 @@ struct ChatStatusBar: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             ForEach(Self.layouts(items.count, lead: lead != nil), id: \.self) { layout in
-                HStack(spacing: 14) {
+                let shown = StatusItem.fitting(items, count: layout.count)
+                HStack(spacing: 16) {
                     if let lead { lead(layout.tight) }
-                    ForEach(StatusItem.fitting(items, count: layout.count)) { item in
-                        if item.kind == .context {
-                            contextItem(item, short: layout.short)
-                        } else {
-                            Label(layout.short ? item.short ?? item.text : item.text, systemImage: item.symbol)
-                                .labelStyle(StatusLabel(shortens: layout.tight && item.kind == .model))
-                                .foregroundStyle(Self.style(item))
-                                .help(item.help)
-                                .accessibilityLabel(item.help + ": " + item.text)
-                        }
-                    }
+                    ForEach(shown.filter { !$0.kind.load }) { fact($0, layout) }
+                    // The Mac's own facts keep to the far end, the same under every chat, as the bar's menu parts them.
                     Spacer(minLength: 0)
+                    ForEach(shown.filter(\.kind.load)) { fact($0, layout) }
                 }
             }
         }
@@ -400,12 +438,24 @@ struct ChatStatusBar: View {
         .accessibilityElement(children: .contain).accessibilityLabel("Chat status")
     }
 
-    /// The context's figure: a button that opens the popover where there is one to open.
-    @ViewBuilder private func contextItem(_ item: StatusItem, short: Bool) -> some View {
-        let label = ContextStatusLabel(item: item, open: contextOpen || standIn != nil, short: short)
+    @ViewBuilder private func fact(_ item: StatusItem, _ layout: Layout) -> some View {
+        if item.kind == .context {
+            contextItem(item, layout)
+        } else {
+            Label(item.said(tight: layout.tight, short: layout.short), systemImage: item.symbol)
+                .labelStyle(StatusLabel(marked: item.marked, shortens: layout.tight && item.kind == .model))
+                .foregroundStyle(Self.style(item))
+                .help(item.help)
+                .accessibilityLabel(item.help + ": " + item.text)
+        }
+    }
+
+    /// The context's figure: a button that opens the popover, once there is a count to show in it.
+    @ViewBuilder private func contextItem(_ item: StatusItem, _ layout: Layout) -> some View {
+        let label = ContextStatusLabel(item: item, open: contextOpen || standIn != nil, tight: layout.tight, short: layout.short)
             .foregroundStyle(Self.style(item))
             .accessibilityLabel(item.help + ": " + item.text)
-        if context != nil {
+        if context != nil, item.counted {
             Button { contextOpen.toggle() } label: { label }
                 .buttonStyle(.plain)
                 .help(item.help + ". Click to see what fills it")
@@ -420,9 +470,9 @@ struct ChatStatusBar: View {
     /// macOS runs short of stands out more.
     static func style(_ item: StatusItem) -> AnyShapeStyle {
         switch item.pressure {
-        case .warning: AnyShapeStyle(Color.orange)
-        case .critical: AnyShapeStyle(Color.red)
-        case .normal: item.live ? AnyShapeStyle(HierarchicalShapeStyle.primary) : AnyShapeStyle(HierarchicalShapeStyle.secondary)
+        case .warning: AnyShapeStyle(ChatInk.warning)
+        case .critical: AnyShapeStyle(ChatInk.critical)
+        case .normal: item.live ? AnyShapeStyle(HierarchicalShapeStyle.primary) : AnyShapeStyle(ChatInk.secondary)
         }
     }
 }
@@ -457,12 +507,14 @@ struct StatusBarMenu: View {
 /// A small symbol close to its text, and text that never wraps or shrinks out of the row. The last
 /// thing the bar can do in a narrow window is to shorten the one fact left, in its middle.
 private struct StatusLabel: LabelStyle {
+    /// Whether the symbol is drawn (see `StatusItem.marked`).
+    var marked = true
     /// A name may be shortened in its middle. A number is not: the bar leaves it out instead.
     var shortens = false
 
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 4) {
-            configuration.icon.imageScale(.small).accessibilityHidden(true)
+            if marked { configuration.icon.imageScale(.small).accessibilityHidden(true) }
             if shortens {
                 configuration.title.truncationMode(.middle)
             } else {
@@ -492,6 +544,23 @@ struct CloseConfirmation: ViewModifier {
                  ? "\(harness.name) stops now. The conversation is saved, and you can resume it later from the project's recent chats."
                  : "\(harness.name) stops now. What it has saved of the conversation stays with it.")
         }
+    }
+}
+
+/// Asks before a chat moves to its terminal, or back, while a reply is being written.
+struct MoveConfirmation: ViewModifier {
+    let state: PickerState
+
+    func body(content: Content) -> some View {
+        content.alert(state.moveRequest?.title ?? "Move this chat?", isPresented: Binding(
+            get: { state.moveRequest != nil && state.screen == .projects },
+            set: { if !$0 { state.cancelMove() } }), presenting: state.moveRequest) { request in
+            if request.known {
+                Button("Move When the Reply Ends") { state.confirmMove(request, now: false) }.keyboardShortcut(.defaultAction)
+            }
+            Button("Stop and Move", role: .destructive) { state.confirmMove(request, now: true) }
+            Button("Cancel", role: .cancel) { state.cancelMove() }
+        } message: { Text($0.words) }
     }
 }
 

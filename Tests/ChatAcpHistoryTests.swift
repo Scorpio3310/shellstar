@@ -63,6 +63,13 @@ extension Tests {
                 check(history.flatMap(AcpHistory.title) == "Say hello", "acp history: \(label): what a list calls it")
             }
         }
+        // Qwen Code went on by itself once a task in the background was over: its word for it is a notice, and what it
+        // said then a turn of its own, as in the running chat.
+        let ran = AcpHistory.read(harness: "qwen", session: "288a0f60-effb-4984-ba33-a0aa2094b264", places: places)?.turns ?? []
+        let notices = ran.map { $0.items.compactMap { if case .notice(let note) = $0.content { note.text } else { nil } } }
+        let after = (ran.last?.items ?? []).compactMap { if case .assistant(let text) = $0.content { text.text } else { nil } }
+        check(ran.count == 2 && notices == [["Background shell \"A canned call\" completed."], []] && after == ["Hello from the canned model."],
+              "acp history: qwen: a task in the background that is over: \(notices) \(after)")
         // What is not there, or not a conversation of the harness's.
         check(AcpHistory.read(harness: "qwen", session: "2fb09b38-2046-4d6e-95a3-d452d8a0ab4b", folder: historyFolder, places: places) == nil,
               "acp history: a conversation that is not there")

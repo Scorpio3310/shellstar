@@ -166,13 +166,13 @@ extension Tests {
         check(toggle("Show Status Bar Under a Chat")?.value == "1" && facts.allSatisfy { toggle($0)?.value == "1" && toggle($0)?.enabled == true }
               && toggle("Mac Memory")?.help == StatusItem.Kind.memory.help,
               "Status Bar has the bar's switch and one for each of its nine facts, all on")
-        check(toggle("Prefill")?.press() == true, "A fact can be turned off")
+        check(toggle("Reading Speed")?.press() == true, "A fact can be turned off")
         await picker.settled()
         try await settle(window)
         found = elements(window)
         check(picker.statusItems == StatusItem.Kind.allCases.filter { $0 != .prefill } && store.statusItems == picker.statusItems
-              && toggle("Prefill")?.value == "0", "Turned off in Settings, it leaves the bar and the file")
-        check(toggle("Prefill")?.press() == true, "And on again")
+              && toggle("Reading Speed")?.value == "0", "Turned off in Settings, it leaves the bar and the file")
+        check(toggle("Reading Speed")?.press() == true, "And on again")
         await picker.settled()
         check(store.statusItems == StatusItem.Kind.allCases, "Turned on, it goes back to its place in the bar's order")
         check(toggle("Show Status Bar Under a Chat")?.press() == true, "The bar can be hidden")

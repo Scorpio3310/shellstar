@@ -247,6 +247,10 @@ enum ProcessTree {
         // The start time was read a moment ago, so the number still stands for the same process.
         for entry in entries where alive(entry) { kill(entry.pid, signal) }
     }
+    /// Tells everything of a chat's to go on, as a shell's `fg` does after Ctrl+Z.
+    @concurrent static func goOn(_ leader: ProcessEntry) async {
+        signal(collect(Targets(leaders: [leader])), SIGCONT)
+    }
     /// Asks everything to end as a closing terminal does, then asks again, and after `grace` no longer asks.
     /// Returns what is still running, which is nothing unless the kernel refuses.
     @concurrent @discardableResult

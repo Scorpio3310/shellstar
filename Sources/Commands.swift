@@ -11,6 +11,7 @@ enum Command: Int, CaseIterable {
     case updateHarness, launchOptions, worktreeChat
     case newTab, reopenTab, previousTab, nextTab
     case chatView, nextNeeding
+    case findNext, findPrevious
 
     var title: String {
         switch self {
@@ -26,6 +27,8 @@ enum Command: Int, CaseIterable {
         case .showInFinder: "Show in Finder"
         case .remove: "Remove from History"
         case .find: "Find"
+        case .findNext: "Find Next"
+        case .findPrevious: "Find Previous"
         case .sidebar: "Hide Sidebar"
         case .reload: "Reload"
         case .settings: "Settings…"
@@ -61,6 +64,8 @@ enum Command: Int, CaseIterable {
         case .load: ("l", .command)
         case .pin: ("d", .command)
         case .find: ("f", .command)
+        case .findNext: ("g", .command)
+        case .findPrevious: ("g", [.command, .shift])
         case .sidebar: ("s", [.command, .control])
         case .reload: ("r", .command)
         case .settings: (",", .command)
@@ -79,8 +84,9 @@ enum Command: Int, CaseIterable {
         case .reopenTab: ("t", [.command, .shift])
         case .previousTab: (String(UnicodeScalar(NSLeftArrowFunctionKey)!), [.command, .option])
         case .nextTab: (String(UnicodeScalar(NSRightArrowFunctionKey)!), [.command, .option])
-        // As VS Code and Cursor show and hide their terminal. Free in the menus, in the terminal, which leaves every key
-        // with Command to the menu, and in macOS's own shortcuts.
+        // As VS Code and Cursor show and hide their terminal. Free in the menus, in the terminal, where the menu has a key
+        // with Command first and only one it does not take goes on to a program that asked for such keys, and in macOS's
+        // own shortcuts.
         case .chatView: ("j", .command)
         // A as in attention. With Option, as the other moves between chats.
         case .nextNeeding: ("a", [.command, .option])
@@ -273,7 +279,7 @@ enum MainMenu {
         standard("Paste", #selector(NSText.paste(_:)), "v", to: edit)
         standard("Select All", #selector(NSText.selectAll(_:)), "a", to: edit)
         edit.addItem(.separator())
-        add(.find, to: edit)
+        add(.find, .findNext, .findPrevious, to: edit)
 
         let view = menu("View")
         // The chat shown in its terminal or in the Chat view, as Chat | Terminal in the toolbar moves it, which a narrow

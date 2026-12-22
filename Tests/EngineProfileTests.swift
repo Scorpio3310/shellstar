@@ -48,6 +48,18 @@ extension Tests {
               && guessed("gpt-oss-120b").efforts == ["low", "medium", "high"] && guessed("Qwen3-30B-A3B-Instruct-2507").thinking.value == ModelProfile.Thinking.none
               && guessed("mystery-model").vision == .unknown && guessed("mystery-model").thinking == .unknown,
               "A model's name says what its family can do, and an unknown name says nothing")
+        // Only a model known to see no pictures is called blind for its name: a newer one of its family says nothing.
+        let known = ["qwen3-coder-30b-a3b-instruct", "Qwen3-8B", "Qwen3-1.7B-4bit", "qwen/qwen3-next-80b-a3b", "Qwen2.5-Coder-7B", "gpt-oss-20b", "gpt-oss:120b",
+                     "QwQ-32B", "deepseek-r1-distill-qwen-7b", "DeepSeek-V3.2", "GLM-4.5-Air", "MiniMax-M2.5", "Kimi-K2-Instruct-0905", "devstral-small-2507",
+                     "NVIDIA-Nemotron-3-Nano-30B", "granite-4.0-h-tiny", "phi-4-mini", "codestral-22b-v0.1", "starcoder2-15b"]
+        let newer = ["Qwen3.8-27B-oQ4e-mtp", "Qwen3.5-9B", "Qwen3-5-9B", "Qwen4-35B-A3B", "Qwen4-Coder-30B", "Kimi-K2.5", "Kimi-K3", "Devstral-Small-2-24B", "gpt-oss-2-30b",
+                     "DeepSeek-V4", "GLM-5", "MiniMax-M3", "NemoChonk-Nano-95B", "granite-docling-258m", "phi-5", "mystery-coder"]
+        let missed = known.filter { guessed($0).vision != .init(value: false, source: .family) }, wronged = newer.filter { guessed($0).vision != .unknown }
+        check(missed.isEmpty, "A model known to see no pictures is known by its name: \(missed)")
+        check(wronged.isEmpty && newer.allSatisfy { !guessed($0).badges.contains { $0.kind == .blind } }, "A newer or an unknown one has no mark: \(wronged)")
+        let shared = ModelProfile(id: "Qwen4-9B", traits: ModelTraits(family: "qwen3_moe"))
+        check(shared.vision == .unknown && shared.reasons, "An architecture it shares with an older one does not call it blind")
+        check(ModelProfile(id: "Qwen4-9B", traits: ModelTraits(vision: false)).badges.first?.kind == .blind, "The engine's own word does")
         check(ModelProfile(id: "x", traits: ModelTraits(vision: false), context: nil).vision.source == .engine
               && ModelProfile(id: "qwen2.5-vl", traits: ModelTraits(vision: false)).vision.value == false,
               "What the engine says wins over the family")

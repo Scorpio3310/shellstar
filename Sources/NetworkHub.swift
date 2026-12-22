@@ -174,6 +174,9 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     @ObservationIgnored var own: [UUID: OwnSwitches] = [:]
     /// The chats from the app's last run, and of conversations opened again, that have started nothing yet.
     @ObservationIgnored var revived: Set<UUID> = []
+    /// The switches that wait for a running chat's reply to end (see `NetworkWait`). Its programs run on as `blocked` and
+    /// `quiet` say, which is what every view shows of it.
+    var waiting: [UUID: NetworkWait] = [:]
     /// Why the app cannot watch, when it cannot. Nil while it can.
     var problem: String?
     /// What may be watched and kept, and how new chats start.
@@ -200,9 +203,9 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     /// The history on disk, while Keep Network History is on. Set by the app's watch.
     @ObservationIgnored var history: NetworkHistory?
 
-    /// The person switched Block Internet or Quiet for a chat.
+    /// The person switched Block Internet or Quiet for a chat. Asked for what it is to have already, nothing happens.
     func change(_ chat: UUID, blocked: Bool, quiet: Bool) {
-        guard blocked != self.blocked.contains(chat) || quiet != self.quiet.contains(chat) else { return }
+        guard NetSwitches(blocked: blocked, quiet: quiet) != wanted(chat) else { return }
         if let restart { restart(chat, blocked, quiet); return }
         choose(chat, NetSwitches(blocked: blocked, quiet: quiet))
         set(chat, NetSwitches(blocked: blocked, quiet: quiet))
@@ -268,6 +271,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         toolCalls[chat] = nil
         blocked.remove(chat)
         quiet.remove(chat)
+        waiting[chat] = nil
         told.remove(chat)
         own[chat] = nil
         revived.remove(chat)

@@ -310,6 +310,7 @@ struct SettingsRow: View {
             }
         case "restore-chats":
             toggle(Binding(get: { state.restoresChats }, set: state.setRestoresChats))
+        case ShortcutRow.text.id: ShortcutRow(keeper: state.shortcut)
         default:
             toggle(Binding(get: { state.menuBar }, set: state.setMenuBar))
         }
@@ -358,6 +359,9 @@ struct SettingsRow: View {
             }
         case "stuck-chats":
             toggle(Binding(get: { state.noticesStuck }, set: state.setNoticesStuck))
+        case "undo-copies":
+            UndoCopiesLine(text: text, keeps: Binding(get: { state.undoKept }, set: state.setUndoKept), size: state.undoSize, delete: state.deleteUndoCopies)
+                .task { await state.measureUndo() }
         case "search-inside-chats":
             ChatSearchSetting(search: state.inside, text: text) { state.settingsSay($0) }
         case "network-watch":

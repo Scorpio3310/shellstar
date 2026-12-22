@@ -102,7 +102,7 @@ extension ChatSessionController {
         }
         editing = edit
         // The note of files taken back went with the message once; what it said is the harness's now.
-        draft = ChatRevert.parted(message.text).text
+        draft = ChatUndo.parted(message.text).text
         attachments = message.attachments
         guard rewinding.contains(.files) else { return }
         Task { [weak self] in

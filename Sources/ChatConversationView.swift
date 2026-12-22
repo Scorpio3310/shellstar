@@ -125,6 +125,8 @@ struct ChatConversationView: View {
                     ChatPhaseLine(state: state, chat: chat, conversation: conversation, thought: shown.thought)
                         .padding(.top, ChatRhythm.live(after: blocks.last)).id("progress")
                 }
+                // Where a chat without a project went on, at its end.
+                GoneOnLine(state: state, chat: chat).id("went")
                 if conversation.fromSearch, conversation.phase == .resting, !blocks.isEmpty { ChatRestingLine(harness: chat.harness.name).padding(.top, 14) }
             }
             .frame(maxWidth: ChatColumn.width, alignment: .leading)
@@ -250,8 +252,10 @@ struct ChatConversationView: View {
     }
     /// `plan`: the plan of steps that shows over the composer, which is not shown in the column too.
     private func shown(without plan: String?) -> Shown {
+        let undoable = Set(conversation.undo.turns.keys)
         func column(_ work: (String) -> ChatWork.Shown) -> [ChatBlock.Placed] {
-            let made = ChatBlock.placed(conversation.turns, folder: conversation.folder, reverted: conversation.reverted, kept: conversation.blocks, work: work)
+            let made = ChatBlock.placed(conversation.turns, folder: conversation.folder, reverted: conversation.reverted,
+                                         undoable: undoable, kept: conversation.blocks, work: work)
             var all = ChatBlock.ending(made.filter { $0.id != plan }, phase: conversation.phase, setup: conversation.setup,
                                         unfollowed: conversation.unfollowed)
             ChatRhythm.settle(&all)
@@ -419,7 +423,7 @@ struct ChatBlockView: View {
         case .compaction(_, let compaction):
             ChatCompactionView(compaction: compaction)
         case .changes(let turn, let files):
-            ChatChangesCard(state: state, conversation: conversation, id: "changes:" + turn, files: files)
+            ChatChangesCard(state: state, conversation: conversation, turn: turn, files: files, busy: conversation.busy)
         case .planned(let item, let text):
             ChatPlannedCard(state: state, conversation: conversation, id: item.id, text: text)
         case .proposal(let item, let plan, let call):
@@ -457,8 +461,10 @@ struct ChatUserBubble: View {
     }
 
     var body: some View {
-        // What the app said after the person's words, of files taken back in the Review sheet, shows apart and quietly.
-        let (said, note) = ChatRevert.parted(message.text)
+        // What the app told the harness after the person's words, of files taken back, undone or redone, shows apart and
+        // quietly.
+        let parted = ChatUndo.parted(message.text, harness: conversation.map { Harness.named($0.harness).name } ?? "The harness")
+        let said = parted.text
         let long = Self.long(said)
         // A match of find inside it opens it.
         let open = opened || !long || (mark.map { !ChatFinding.ranges(of: $0.query, in: said).isEmpty } ?? false)
@@ -502,11 +508,7 @@ struct ChatUserBubble: View {
                         }
                     }
                 }
-                if let note {
-                    Label(note, systemImage: "arrow.uturn.backward")
-                        .font(type.metaFont).foregroundStyle(ChatInk.secondary).lineLimit(2).multilineTextAlignment(.trailing)
-                        .help("The message told the harness of this, so that it reads those files again")
-                }
+                ChatUndoTold(notes: parted.notes)
                 if editing {
                     Label("Editing", systemImage: "pencil").font(type.metaFont).foregroundStyle(.tint)
                 }

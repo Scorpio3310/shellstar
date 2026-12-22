@@ -78,6 +78,8 @@ private func milliseconds(_ from: ContinuousClock.Instant, _ to: ContinuousClock
     func back(timeout: Duration) async throws { try await navigate { try await inner.back(timeout: timeout) } }
     func forward(timeout: Duration) async throws { try await navigate { try await inner.forward(timeout: timeout) } }
     func reload(timeout: Duration) async throws { try await navigate { try await inner.reload(timeout: timeout) } }
+    var restless: Bool { inner.restless }
+    var idle: Bool { inner.idle }
     func settle(timeout: Duration) async { await clock.time("quiet") { await inner.settle(timeout: timeout) } }
     func evaluate(_ body: String, arguments: [String: Any], in world: WKContentWorld) async throws -> Any? {
         try await clock.time("script") { try await inner.evaluate(body, arguments: arguments, in: world) }

@@ -5834,6 +5834,8 @@ extension Tests {
         """#)
         func open(_ folder: URL, _ model: String = large, _ mode: ChatMode = .new) throws -> OpenChat {
             let chat = terminals.open(try ChatLaunch.make(mode: mode, path: folder.path, model: model, setup: setup), mode: mode, model: model)
+            // As the window does with one it launches.
+            picker.network.set(chat.id, NetSwitches())
             chat.begin()
             return chat
         }

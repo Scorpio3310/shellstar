@@ -847,16 +847,26 @@ extension Tests {
             if times == nil {
                 chat.begin()
                 _ = await run.until { chat.running || !chat.active }
-                let went = await run.turn(chat, "Please greet \(word)")
-                // Ended outright, as by a crash or a Mac that loses its power, once the answer is there.
+                // Ended outright, as by a crash or a Mac that loses its power, the moment the answer is there.
+                var below: Set<pid_t> = [], killing: Task<Void, Never>?
                 if given["SHELLSTAR_LIVE_KILLED"] != nil {
-                    var below: Set<pid_t> = Set([launched.leader.withLock { $0 }].compactMap { $0 }), grew = !below.isEmpty
+                    below = Set([launched.leader.withLock { $0 }].compactMap { $0 }.filter { $0 > 1 })
                     let table = ProcessTree.table()
+                    var grew = !below.isEmpty
                     while grew { grew = table.reduce(false) { below.contains($1.parent) && below.insert($1.pid).inserted || $0 } }
-                    for pid in below where pid > 1 { kill(pid, SIGKILL) }
+                    let pids = below
+                    killing = Task { @MainActor in
+                        while !Task.isCancelled, chat.turns.last?.stop == nil { try? await Task.sleep(for: .milliseconds(1)) }
+                        for pid in pids { kill(pid, SIGKILL) }
+                    }
+                }
+                let went = await run.turn(chat, "Please greet \(word)")
+                if let killing {
+                    await killing.value
                     print("LIVE \(harness) history, \(kind): \(below.count) processes killed")
                 }
-                run.say("history, \(kind), Chat view, one turn", went.ended && run.told(word) && chat.session != nil, "\(chat.phase) \(run.last(chat))")
+                let over = killing == nil ? went.ended : chat.turns.last?.stop == .endTurn
+                run.say("history, \(kind), Chat view, one turn", over && run.told(word) && chat.session != nil, "\(chat.phase) \(run.last(chat))")
                 made.append(LiveChat(kind: mark + kind, view: "Chat view", word: word, session: chat.session, folder: project))
                 await run.end(chat)
                 if given["SHELLSTAR_LIVE_KILLED"] != nil { continue }

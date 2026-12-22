@@ -131,6 +131,8 @@ extension Tests {
         check(not.allSatisfy { kind($0) != .passed && !words(kind($0)).hasPrefix("Passed") }, "and never for a check that did not run, did not end or failed, or a turn that did not come to its end")
         check(words(kind(rest(.missing("npm")))) == "Done, not checked: npm was not found · 4 files · 22 min" && words(kind(rest(.unstarted(.unfenced("x"))))) == "Done, not checked: can't be kept to this folder · 4 files · 22 min",
               "What kept the check from running is said")
+        check(words(kind(rest(.unstarted(.blocked(["registry.npmjs.org"]))))) == "Done, not checked: couldn't reach registry.npmjs.org · 4 files · 22 min" && words(kind(rest(.unstarted(.blocked([]))))) == "Done, not checked: had no internet · 4 files · 22 min",
+              "And so is what is blocked for the task, which is no failure of its work")
         check(kind(rest(.passed), []) == .nothing && kind(rest(nil), []) == .nothing && kind(rest(nil), nil) == .unchecked(nil), "No change is no result, and not knowing is not the same as none")
         check(kind(rest(.failed(1), tries: 2, same: true)) == .failing(tries: 2, same: true) && words(kind(rest(.failed(1), tries: 2, same: true))) == "Still failing: the same failure twice · 4 files · 22 min"
               && words(kind(rest(.failed(1)))) == "Its check fails · 4 files · 22 min", "A failure is one, however it ended")

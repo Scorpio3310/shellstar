@@ -77,6 +77,11 @@ extension Tests {
 
         // What isn't the code's fault, Send Failure Back in one place, the question of trust, and a merge's own answer.
         try draw("new-not-the-code", page([alone(run(.unstarted(.lacking("node_modules")))), alone(run(.unstarted(.lacking(".venv")))), alone(run(.unstarted(.nested)))]))
+        let hosts = ["registry.npmjs.org", "github.com"], refused = "npm error code E403\nnpm error 403 403 Site blocked for this chat in Shellstar - GET http://registry.npmjs.org/zod"
+        let kept = CheckRun(check, state: .unstarted(.blocked(hosts)), took: 3, output: refused)
+        try draw("new-blocked", page([alone(kept), alone(run(.unstarted(.blocked([])))), AnyView(ChatCheckCard(run: kept, open: true)),
+                                      banner(ChatChecker.banner(.blocked, check: check, sent: 1, tests: false, blocked: hosts)), banner(ChatChecker.banner(.blocked, check: check, sent: 1, tests: false, blocked: []))]))
+        try draw("new-blocked-tried", width: nil, sheet(check) { $0.show(kept) })
         let many = (1 ... 27).map { " ✓ src/lib/cart.test.ts > case \($0)" }.joined(separator: "\n") + "\n Tests  1 failed | 27 passed (28)"
         try draw("new-once", page([card(files, ChatCheckLine(run: run(.failed(1), many), open: true, sends: false)), banner(ChatChecker.banner(.tries, check: check, sent: 3, tests: false))]))
         let asks = CheckEditor(path: "/", saved: check, port: .init(trusted: { false }, fence: { .open }, runner: CheckRunner(environment: [:]),

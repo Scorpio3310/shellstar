@@ -43,7 +43,7 @@ struct ChatCheckLine: View {
     }
 
     /// A run that passed or failed has something to show. The others say it all in the line.
-    private var opens: Bool { run.state == .passed || run.failed }
+    private var opens: Bool { run.state == .passed || run.failed || run.blocked != nil }
 
     private var line: some View {
         HStack(alignment: open ? .firstTextBaseline : .center, spacing: 8) {

@@ -17,6 +17,8 @@ enum BenchWhy {
         let cut = BenchStats.cutOff(run)
         if cut.is { return BenchStats.cutOff(cut.tokens) + (nothing ? ", before it changed anything." : ".") }
         if BenchStats.unread(run) { return "It wrote a tool call that nobody could read, and the engine broke it off." }
+        // "The engine broke off the model's reply: …", with the engine's own words.
+        if let error = run.error, error.hasPrefix("The engine broke off") { return BenchFormat.sentence(error) }
         if run.outcome == .crashed { return "The harness ended by itself." }
         if run.limit != nil { return "Used up its turns" + (nothing ? ", with nothing changed." : ".") }
         if run.verdict.tampered != nil { return "Its tests were tampered with, so none of them counted." }
@@ -25,6 +27,7 @@ enum BenchWhy {
             let read = run.steps.count { $0.kind == .read }
             return read > 0 ? "Read \(count(read, "file")) and changed nothing." : "Changed nothing."
         }
+        if run.verdict.timedOut { return "The hidden tests ran out of time on what it left." }
         let target = run.verdict.group("target"), broke = run.regression ?? 0
         guard let tests = run.verdict.tests, let total = run.verdict.total, total > 0 else {
             // One of the person's own tasks has their check, which says no score. Anything else says what is wrong with it.

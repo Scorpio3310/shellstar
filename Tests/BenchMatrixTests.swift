@@ -582,7 +582,7 @@ extension Tests {
         model.repeats = 1
         model.suiteChoice = .standard
         check(model.plan?.tier == .standard && model.plan?.suite.tasks.count == 8 && model.weak.isEmpty
-              && model.power == "With 8 tasks run once, only gaps in success of about 60 points can be told from chance. More tasks help more than more runs.",
+              && model.power == "With 8 tasks run once, only gaps in success of about 85 points or more can be told from chance. More tasks help more than more runs.",
               "Standard has eight tasks, enough to call a gap, and the window says how large a one: \(model.power)")
         model.repeats = 3
         check(model.power.hasPrefix("With 8 tasks run 3 times, only gaps in success of about 40 points"), "Three runs of each narrow it")
@@ -701,14 +701,14 @@ extension Tests {
         model.project = state.path
         model.selection = .result(matrix.id)
         try render(AnyView(BenchmarkView(model: model)), "Benchmark-Matrix-" + suffix, BenchWindow.size)
-        try render(AnyView(BenchResultView(result: matrix, useTitle: model.useTitle, tasks: model.tasks).frame(width: 900)), "BenchMatrix-Whole-" + suffix,
+        try render(AnyView(BenchResultView(result: matrix, useTitle: model.useTitle).frame(width: 900)), "BenchMatrix-Whole-" + suffix,
                    NSHostingView(rootView: BenchResultView(result: matrix).frame(width: 900, height: 1500)).fittingSize)
         let card = BenchAdviceCard(advice: BenchAdvisor.advise(matrix), models: matrix.models, useTitle: model.useTitle, all: true).padding(20).frame(width: 900)
         try render(AnyView(card), "BenchAdvice-All-" + suffix, NSHostingView(rootView: card).fittingSize)
 
         model.selection = .result(quick.id)
         try render(AnyView(BenchmarkView(model: model)), "Benchmark-Quick-" + suffix, BenchWindow.size)
-        try render(AnyView(BenchResultView(result: quick, useTitle: model.useTitle, tasks: model.tasks).frame(width: 900)), "BenchQuick-Whole-" + suffix,
+        try render(AnyView(BenchResultView(result: quick, useTitle: model.useTitle).frame(width: 900)), "BenchQuick-Whole-" + suffix,
                    NSHostingView(rootView: BenchResultView(result: quick).frame(width: 900, height: 1400)).fittingSize)
 
         model.selection = .result(old.id)

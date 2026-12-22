@@ -1510,8 +1510,8 @@ extension Tests {
               "pass^k is not shown where a task ran fewer times than the others, and the tooltip says why")
         // How small a gap a plan can tell: defaults, and from an earlier result.
         check(abs((BenchStats.smallestGap(tasks: 8, repeats: 3) ?? 0) - 2.8 * (0.16 / 8).squareRoot()) < 1e-12
-              && BenchStats.power(tasks: 8, repeats: 3) == "With 8 tasks run 3 times, only gaps in success of about 40 points can be told from chance. More tasks help more than more runs."
-              && BenchStats.power(tasks: 14, repeats: 5) == "With 14 tasks run 5 times, only gaps in success of about 25 points can be told from chance. More tasks help more than more runs.",
+              && BenchStats.power(tasks: 8, repeats: 3) == "With 8 tasks run 3 times, only gaps in success of about 55 points or more can be told from chance. More tasks help more than more runs."
+              && BenchStats.power(tasks: 14, repeats: 5) == "With 14 tasks run 5 times, only gaps in success of about 30 points or more can be told from chance. More tasks help more than more runs.",
               "The power line: δ ≈ 2.8·√((ω² + 2σ²/K)/n), with ω² = 0.06 and σ² = 0.15 before there are results")
         var earlier = benchSample()
         earlier.harnesses = Array(earlier.harnesses.prefix(2))
@@ -1618,7 +1618,7 @@ extension Tests {
         matrix.setup.models?[1].slowness = 2.7
         matrix.runs[0].effort = "high"
         matrix.harnesses[0].coldStart?.leftOut = true
-        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(BenchExport.text(matrix, as: .json).utf8))) == matrix,
+        check((try? BenchArchive.decoder.decode(BenchResult.self, from: Data(BenchExport.text(matrix, as: .json).utf8))) == BenchExport.placeless(matrix),
               "How Patience was chosen, each model's effort, tool check and time, a run's effort and a harness left out read back the same")
 
         let advice = BenchAdvisor.advise(result, installed: ["claude": "2.1.347", "pi": "1.10.0"])

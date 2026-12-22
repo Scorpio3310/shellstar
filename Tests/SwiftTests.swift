@@ -849,6 +849,11 @@ struct Tests {
                 try renderBenchMatrix(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            // SHELLSTAR_RENDER_ONLY=benchsee draws what one sees of a benchmark's tasks.
+            if only == "benchsee" {
+                try renderBenchSee(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "harnessupdates" {
                 try renderHarnessUpdates(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -988,6 +993,7 @@ struct Tests {
             try renderUpdates(state, suffix) { try render($0, $1, $2, appearance) }
             try renderBenchmark(state, suffix) { try render($0, $1, $2, appearance) }
             try renderBenchMatrix(state, suffix) { try render($0, $1, $2, appearance) }
+            try renderBenchSee(state, suffix) { try render($0, $1, $2, appearance) }
             try renderLooseChats(state, suffix) { try render($0, $1, $2, appearance) }
 
             try firstStart()

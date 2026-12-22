@@ -15,6 +15,9 @@ extension Tests {
         benchNameless()
         try benchWhy()
         try benchOldResults()
+        benchTable()
+        benchLayout()
+        benchBestLine()
     }
 
     private static func benchNoteLimits() {
@@ -303,5 +306,134 @@ extension Tests {
               && said["py-stockroom-group-by pi"] == "The engine ran out of memory." && said["py-stockroom-transfer-drift opencode"] == "Changed 2 files, and none of the 11 hidden tests for it pass."
               && said["ts-ledger-yen opencode"]?.hasSuffix("hanged nothing.") == true,
               "A real 4B's eight failed runs each say why: \(said.sorted { $0.key < $1.key }.map(\.value).joined(separator: " "))")
+    }
+
+    /// A result with one letter for each run, by model, task and harness: P solved, F failed, C the harness crashed.
+    static func benchLetters(_ table: [(model: String, runs: [String])], tasks: [String], harnesses: [String] = ["pi", "codex"], skipped: [String] = []) -> BenchResult {
+        var result = benchSample()
+        result.runs = []
+        result.suite = .init(id: "work", version: 2, title: "Work", tasks: tasks, tier: .standard)
+        result.setup.model = table[0].model
+        result.setup.models = table.count > 1 ? table.map { .init(id: $0.model, sizeBytes: 28_400_000_000) } : nil
+        result.harnesses = harnesses.map { BenchHarnessRecord(id: $0, name: Harness.named($0).name, version: "1", args: []) }
+        result.skipped = skipped.map { BenchSkip(task: $0, reason: "Needs Go 1.22 or later") }
+        for (model, rows) in table {
+            for (task, row) in zip(tasks, rows) {
+                for (harness, letters) in zip(harnesses, row.split(separator: " ")) {
+                    for (index, letter) in letters.enumerated() where letter != "." {
+                        var run = benchRun(task, harness, letter == "P" ? .passed : letter == "C" ? .crashed : .failed, wall: letter == "P" ? 100 : 200, repeat: index + 1)
+                        run.model = model
+                        run.diff = BenchDiff(files: 1, added: 1, removed: 0)
+                        run.tools = BenchTools(calls: 5)
+                        result.runs.append(run)
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    static func benchTable() {
+        let tasks = ["easy", "hard", "none", "middle", "away"]
+        let result = benchLetters([("Qwen3-4B-4bit", ["P P", "F F", "F F", "F P"]), ("Qwen4-35B-A3B-oQ6e-mtp", ["P P", "PFF F", "F C", "P P"])], tasks: tasks, skipped: ["away"])
+        let table = BenchTable(result, by: .models, order: .differ, words: BenchWords()), small = table.columns[0], large = table.columns[1]
+        check(table.groups.map(\.title) == ["Not solved by all, the hardest first", "Solved by none", "Solved by every model, every time", "Not run on this Mac"]
+              && table.groups.map(\.tasks) == [["hard", "middle"], ["none"], ["easy"], ["away"]] && table.groups.map(\.folded) == [false, false, true, true] && table.tasks == ["easy", "hard", "none", "middle"],
+              "What tells the models apart comes first, the hardest on top, and what all solve is a line that opens")
+        check(table.columns.map { "\($0.top) \($0.bottom) \($0.note)" } == ["Qwen3 4B 28 GB", "Qwen4 35B-A3B 28 GB"] && table.solved(small) == 1 && table.solved(large) == 2
+              && table.tile("hard", large).count == "1/4" && table.tile("hard", large).state == .sometimes && table.tile("none", large).state == .never && table.tile("away", large).words == "Not run: Needs Go 1.22 or later",
+              "A cell counts its runs, of every harness, and a task that this Mac can't run is not counted")
+        // Each task once, however often it ran: easy 100 s; hard (100+200+200+200)/4 = 175 s for a quarter; none 200 s for none; middle 100 s.
+        check(abs((table.perSolved(large) ?? 0) - (100 + 175 + 200 + 100) / 2.25) < 1e-9 && table.first?.task == "hard" && table.first?.column.id == large.id,
+              "The time for each task solved weighs the tasks alike, and the pane opens on the hardest that failed")
+        let one = benchLetters([("m-8B", ["F", "C"])], tasks: ["a", "b"], harnesses: ["pi"]), marks = BenchTable(one, by: .models, order: .suite, words: BenchWords())
+        check(marks.tile("a", marks.columns[0]).words == "Not solved in its one run" && marks.tile("b", marks.columns[0]).harnessOnly && !marks.tile("a", marks.columns[0]).harnessOnly
+              && BenchTable(one, by: .models, order: .differ, words: BenchWords()).groups.map(\.title) == ["Not solved"] && marks.groups.map(\.title) == ["In the order they run"],
+              "One run is said to be one, and a harness that crashed is told from a model that failed")
+        // Turned round, and one harness alone.
+        let turned = BenchTable(result, by: .harnesses, only: "Qwen4-35B-A3B-oQ6e-mtp", order: .differ, words: BenchWords()), pi = turned.columns[0]
+        let alone = BenchTable(result, by: .models, only: "codex", order: .differ, words: BenchWords())
+        check(turned.columns.map(\.bottom) == ["Pi", "Codex"] && turned.tile("hard", pi).count == "1/3" && turned.tile("hard", turned.columns[1]).count == "0/1" && alone.tile("hard", alone.columns[1]).count == "0/1" && alone.tile("middle", alone.columns[0]).count == "1/1",
+              "The same table by harness, for one model, and by model, for one harness")
+        // By ability, the tasks without one at the end.
+        let words = BenchWords(tasks: ["easy": .init(ability: .exact, ticket: "."), "hard": .init(ability: .cause, ticket: "."), "none": .init(ability: .cause, ticket: ".")])
+        check(BenchTable(result, by: .models, order: .ability, words: words).groups.map { "\($0.title): \($0.tasks.joined(separator: " "))" }
+              == ["Finds the cause: hard none", "Exact edits: easy", "Other tasks: middle", "Not run on this Mac: away"], "By ability, in the abilities' order")
+        // A run under way: what has not run yet is no failure, and nothing is called solved by all before it is.
+        let going = benchLetters([("a-4B", ["P P", "F F", "P P"]), ("b-8B", ["P P", ". .", ". ."])], tasks: ["one", "two", "three"])
+        let half = BenchTable(going, by: .models, order: .differ, words: BenchWords())
+        check(half.groups.map(\.title) == ["Solved by none", "Solved by every model that ran it, every time"] && half.tile("two", half.columns[1]).words == "Not run yet" && half.solved(half.columns[1]) == 1,
+              "A result that is not whole says what ran")
+        // All solved: the table is not one folded line.
+        let all = BenchTable(benchLetters([("a-4B", ["P P", "P P"]), ("b-8B", ["PP P", "P P"])], tasks: ["one", "two"]), by: .models, order: .differ, words: BenchWords())
+        check(all.groups == [.init(title: "Solved by every model, every time", tasks: ["one", "two"])] && all.first == nil, "Where every task was solved, they are shown, and no failure is sought")
+        for (id, family, size) in [("Qwen4-35B-A3B-oQ6e-mtp", "Qwen4", "35B-A3B"), ("mlx-community/gpt-oss-120b-4bit", "gpt-oss", "120b"), ("qwen3:8b-q4_K_M", "qwen3", "8b"), ("Muse-Glimmer-1.5-30B-MLX-4bit", "Muse-Glimmer-1.5", "30B"), ("mistral-small", "", "mistral-small"), ("30B", "", "30B")] {
+            let name = BenchModelName(id)
+            check(name.family == family && name.size == size, "A model's name in two lines: \(id)" + (name.family == family && name.size == size ? "" : ", not \(name)"))
+        }
+        let twins = BenchTable(benchLetters([("Qwen4-35B-A3B-oQ4e-mtp", ["P P"]), ("Qwen4-35B-A3B-oQ6e-mtp", ["P P"])], tasks: ["one"]), by: .models, order: .suite, words: BenchWords())
+        check(twins.columns.map(\.note) == ["oQ4e mtp", "oQ6e mtp"] && BenchModelName.shorts(["Qwen4-35B-A3B-oQ4e", "Qwen4-35B-A3B-oQ6e", "Qwen3-4B-4bit"])["Qwen4-35B-A3B-oQ6e"] == "Qwen4-35B-A3B oQ6e"
+              && BenchModelName.shorts(["Qwen3-4B-4bit"])["Qwen3-4B-4bit"] == "Qwen3-4B",
+              "Two files of one model are told apart by their quantization")
+    }
+
+    /// Nothing is cut off, from the window's smallest size on: the table and the pane have room at every width.
+    static func benchLayout() {
+        let least = BenchWindow.minimum.width - 320
+        for width in stride(from: least, through: 1700, by: 7) {
+            for columns in 1 ... 12 {
+                for paned in [false, true] {
+                    let layout = BenchTasksLayout.make(width: width, columns: columns, paned: paned)
+                    let table = layout.width(columns: columns) + BenchTasksLayout.margin * 2, whole = table + (layout.beside ? BenchTasksLayout.pane : 0)
+                    guard whole > width + 0.5 && !layout.scrolls || layout.name < 150 || layout.cell < BenchTasksLayout.marked || layout.counts && layout.cell < BenchTasksLayout.counted || layout.beside && !paned else { continue }
+                    check(false, "Nothing is cut off at \(width) points with \(columns) columns: \(layout)")
+                }
+            }
+        }
+        let narrow = BenchWindow.minimum.width - 230, eight = BenchTasksLayout.make(width: narrow, columns: 8, paned: true), wide = BenchTasksLayout.make(width: 950, columns: 5, paned: true)
+        check(!eight.beside && !eight.scrolls && eight.counts && wide.beside && wide.counts && BenchTasksLayout.make(width: least, columns: 8, paned: true).scrolls == false,
+              "Eight models fit the smallest window with their counts, the pane under them; five stand beside it at the usual size: \(eight)")
+        typealias Chosen = BenchTasksView.Chosen
+        let rows = ["a", "b"], columns = ["x", "y"]
+        func step(_ from: Chosen?, _ key: KeyEquivalent) -> Chosen? { BenchTasksView.step(from: from, key, rows: rows, columns: columns) }
+        check(step(nil, .downArrow) == Chosen(task: "a", column: "x") && step(Chosen(task: "a", column: "x"), .downArrow) == Chosen(task: "b", column: "x")
+              && step(Chosen(task: "a", column: "x"), .rightArrow) == Chosen(task: "a", column: "y") && step(Chosen(task: "b", column: "y"), .downArrow) == nil && step(Chosen(task: "a", column: "x"), .leftArrow) == nil
+              && step(Chosen(task: "folded", column: "x"), .downArrow) == Chosen(task: "a", column: "x"),
+              "The arrow keys go from mark to mark, and stop at the table's edge")
+        check(BenchTasksView.brief(42) == "42 s" && BenchTasksView.brief(400) == "7 min" && BenchTasksView.brief(5500) == "1.5 h" && BenchTasksView.brief(nil) == "–", "A duration for a narrow column")
+    }
+
+    /// The best line is true: nobody is the best whom the app's own test can't tell from the others, and ties are named.
+    static func benchBestLine() {
+        let tasks = (1 ... 11).map { "t\($0)" }
+        func rows(_ solved: Int) -> [String] { (0 ..< 11).map { $0 < solved ? "P" : "F" } }
+        func one(_ counts: [(String, Int)], tasks count: Int = 11) -> BenchBest? {
+            var result = benchLetters(counts.map { ($0.0, Array(rows($0.1).prefix(count))) }, tasks: Array(tasks.prefix(count)), harnesses: ["pi"])
+            if counts.count == 1 { result.setup.models = nil }
+            return BenchBest.of(result)
+        }
+        let first = " One run of each task is a first look."
+        let cases: [(BenchBest?, String, String)] = [
+            (one([("a-4B", 1), ("b-35B", 11)]), "b-35B solved the most: all 11 tasks.", "Clear: a gap this large comes by chance less than one time in twenty." + first),
+            (one([("a-4B", 7), ("b-35B", 11)]), "b-35B solved all 11 tasks, likely more than the others.", "Likely: a gap this large comes by chance up to one time in four." + first),
+            (one([("a-4B", 10), ("b-35B", 11)]), "No clear best. b-35B solved all 11 tasks.", "With 11 tasks, a-4B can't be told from it." + first),
+            (one([("a-4B", 10), ("c-8B", 9), ("b-35B", 11)]), "No clear best. b-35B solved all 11 tasks.", "With 11 tasks, 2 other models can't be told from it." + first),
+            (one([("a-4B", 11), ("b-35B", 11)]), "Both models solved all 11 tasks.", "What sets them apart is time." + first),
+            (one([("c-1B", 2), ("a-4B", 11), ("b-35B", 11)]), "a-4B and b-35B solved all 11 tasks.", "The others solved fewer." + first),
+            (one([("a-4B", 0), ("b-35B", 0)]), "None of the 11 tasks was solved.", "Each mark says why."),
+            (one([("a-4B", 0), ("b-35B", 4)], tasks: 4), "b-35B solved all 4 tasks.", "4 tasks are too few to say who is better, however often they run."),
+            (one([("b-35B", 10)]), "b-35B with Pi solved 10 of 11 tasks.", "One run of each: a first look, as chance can go either way."),
+        ]
+        for (best, line, note) in cases { check(best?.line == line && best?.note == note, "The best line: \(line) \(note)" + (best?.line == line && best?.note == note ? "" : " Not: \(best.map { $0.line + " " + $0.note } ?? "nothing")")) }
+        // Pairs, repeats, and one that is not through.
+        var pairs = benchLetters([("a-4B", tasks.map { _ in "PPP PPP" }), ("b-35B", tasks.map { $0 == "t1" ? "PPF PPP" : "PPP PPP" })], tasks: tasks)
+        let level = BenchBest.of(pairs)
+        pairs.runs.removeAll { $0.task == "t11" && $0.model == "b-35B" }
+        let partial = BenchBest.of(pairs)
+        var own = pairs
+        own.suite = .init(id: "own", version: 1, title: "My Tasks", tasks: tasks)
+        check(level?.line == "Three pairs of model and harness solved all 11 tasks." && level?.note == "a-4B with Pi, a-4B with Codex and b-35B with Codex. b-35B with Pi is too close to call."
+              && partial?.line == "Both pairs of model and harness solved all 11 tasks." && partial?.note == "a-4B with Pi and a-4B with Codex. What sets them apart is time. 2 others have not run every task, and are left out." && BenchBest.of(own) == nil,
+              "Ties are named by how many, one that is not through is left out and said to be, and the person's own tasks have no best: \(level.map { $0.line + " " + $0.note } ?? "") \(partial.map { $0.line + " " + $0.note } ?? "")")
     }
 }

@@ -18,6 +18,11 @@ struct BenchPreset: Equatable {
 @MainActor @Observable
 final class BenchWindowModel {
     enum Selection: Hashable { case new, result(String) }
+    /// What a result shows: which tasks were solved and why not, or every figure of it.
+    enum Page: String, CaseIterable {
+        case tasks, figures
+        var title: String { self == .tasks ? "Tasks" : "Figures" }
+    }
     /// The tasks a run takes: a tier of the suite of work, or another suite whole.
     enum SuiteChoice: String, CaseIterable, Identifiable {
         /// The tiers are nested: Standard holds Quick's tasks, Full holds Standard's.
@@ -68,6 +73,7 @@ final class BenchWindowModel {
     /// How many results in the folder can't be read, as after going back to an older version of the app.
     private(set) var unread = 0
     var selection = Selection.new
+    var page = Page.tasks
     /// The model, the first of a run on several.
     var model = ""
     /// The models a run adds after the first, to compare models as well as harnesses.
@@ -75,7 +81,8 @@ final class BenchWindowModel {
     var chosen: Set<String> = Set(BenchHarness.supported.map(\.id))
     var suiteChoice = SuiteChoice.core
     var repeats = 1
-    var patience = 1.0
+    /// The multiplier of the tasks' time limits. Nil for each model's by its speed on this Mac.
+    var patience: Double?
     var unloadOthers = true
     /// The project the window was opened for from its rows, if it was.
     var project: String?
@@ -294,11 +301,12 @@ final class BenchWindowModel {
         // The models after the first are unloaded too, to give the first its headroom. Each is loaded in its turn.
         let others = loadable ? models.filter { $0.loaded && $0.id != model.id }.map(\.id) : []
         var plan = BenchPlan(suite: suite, harnesses: harnesses, model: model.id, window: model.limit, sizeBytes: model.size,
-                             repeats: repeats, patience: patience, others: others, unloadOthers: unloadOthers,
+                             repeats: repeats, patience: patience ?? 1, others: others, unloadOthers: unloadOthers,
                              keeping: keeping)
         let lineup = self.lineup
         if lineup.count > 1 { plan.models = lineup.map { BenchSetup.Model(id: $0.id, window: $0.limit, sizeBytes: $0.size) } }
         if let tier = choice.tier, work?.tiers.contains(tier) == true { plan.tier = tier }
+        if patience == nil { plan.fit(speeds: speeds, history: history) }
         return plan
     }
     /// Why Start is not there to press, in a sentence. Empty when it is.
@@ -340,6 +348,7 @@ final class BenchWindowModel {
         let each = lineup.count > 1 ? " on each model" : ""
         parts.append("Runs \(BenchAdvisor.list(plan.harnesses.map(\.name))) on \(plan.suite.tasks.count - skipped.count) tasks"
             + (plan.repeats > 1 ? ", \(plan.repeats) times each" : "") + each + ": \(cells) runs, one at a time, after a warm-up of each" + each + ".")
+        if !plan.patienceText.isEmpty { parts.append(plan.patienceText) }
         let folder = (BenchSandbox.root.path as NSString).abbreviatingWithTildeInPath
         parts.append("Each agent works with every permission, but inside a copy in \(folder), with no network beyond \(engine).")
         parts.append("The Mac stays awake" + (lid ? ". If it sleeps with its lid closed, the benchmark waits until it wakes, and that time is not counted" : "")
@@ -374,6 +383,7 @@ final class BenchWindowModel {
         if let toolchains, let suite {
             for task in suite.tasks { if let reason = toolchains.reason(for: task) { found.append("\(task.title) is left out: \(reason).") } }
         }
+        if let narrow = plan?.narrow { found.append(narrow) }
         if !weak.isEmpty { found.append(weak) }
         return found
     }
@@ -423,7 +433,7 @@ final class BenchWindowModel {
         chosen = Set(result.harnesses.map(\.id))
         suiteChoice = choice(for: result)
         repeats = result.settings.repeats
-        patience = result.settings.patience
+        patience = result.bySpeed ? nil : result.settings.patience
         selection = .new
     }
     /// The choice of tasks a result ran: its tier, or the suite of before, whose Quick is offered only without a suite of tiers.
@@ -480,6 +490,15 @@ final class BenchWindowModel {
     }
     /// Whether a finished result can run each of its tasks once more: fewer than five runs of each so far.
     func repeatable(_ result: BenchResult) -> Bool { !coordinator.phase.busy && !away(result) && BenchPlan.everyTask(result, suites: all) != nil }
+    /// Whether something was left out of a result, after its warm-up failed or its model called no tool, that can still be run.
+    func leftOver(_ result: BenchResult) -> Bool { !coordinator.phase.busy && !away(result) && BenchPlan.anyway(result, suites: all) != nil }
+    /// Runs it all the same, into the same result.
+    func runAnyway(_ result: BenchResult) {
+        guard leftOver(result), let plan = BenchPlan.anyway(result, suites: all) else { return }
+        refresh()
+        coordinator.resume(result, plan: plan)
+        selection = .result(result.id)
+    }
     /// Runs every task of a finished result once more with every harness on every model, into the same result.
     func repeatEveryTask(_ result: BenchResult) {
         guard repeatable(result), let plan = BenchPlan.everyTask(result, suites: all) else { return }
@@ -543,6 +562,12 @@ final class BenchWindowModel {
         if coordinator.result?.id == id, let current = coordinator.result { return current }
         return history.first { $0.id == id }
     }
+    /// The run under way, where it is the result shown.
+    var now: BenchNow? {
+        guard let shown, running(shown) else { return nil }
+        return BenchNow(phase: coordinator.phase, current: coordinator.current, live: coordinator.live, pausing: coordinator.pausing,
+                        model: coordinator.model, left: coordinator.left(history: history, speeds: speeds))
+    }
     /// What each harness and the engine are now, for what changed since a result.
     var installed: [String: String] {
         var values = state?.installedVersions ?? [:]
@@ -558,7 +583,7 @@ final class BenchWindowModel {
 @MainActor
 enum BenchWindow {
     static let title = "Harness Benchmark"
-    static let size = CGSize(width: 1080, height: 720)
+    static let size = CGSize(width: 1180, height: 760)
     static let minimum = CGSize(width: 860, height: 560)
     static let autosave = "ShellstarBenchmark"
     static let shortcut = (key: "b", modifiers: NSEvent.ModifierFlags([.command, .shift]))
@@ -585,13 +610,13 @@ struct BenchmarkView: View {
         } detail: {
             Group {
                 if let result = model.shown {
-                    if model.running(result) {
-                        BenchLiveView(result: result, phase: model.coordinator.phase, current: model.coordinator.current,
-                                      live: model.coordinator.live, pausing: model.coordinator.pausing,
-                                      model: model.coordinator.model, select: { model.detail = $0 })
+                    let now = model.now
+                    if now != nil || model.page == .tasks {
+                        BenchTasksView(result: result, installed: model.installed, tasks: model.tasks, now: now, notes: model.notes, select: { model.detail = $0 },
+                                       useTitle: model.useTitle, use: model.use, origins: model.origins(of: result),
+                                       anyway: model.leftOver(result) ? { model.runAnyway(result) } : nil)
                     } else {
-                        BenchResultView(result: result, installed: model.installed, select: { model.detail = $0 },
-                                        useTitle: model.useTitle, use: model.use, tasks: model.tasks, origins: model.origins(of: result))
+                        BenchResultView(result: result, installed: model.installed, useTitle: model.useTitle, use: model.use, origins: model.origins(of: result))
                     }
                 } else {
                     BenchSetupView(model: model)
@@ -620,6 +645,15 @@ struct BenchmarkView: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         let coordinator = model.coordinator
+        if let result = model.shown, !model.running(result) {
+            ToolbarItem(placement: .principal) {
+                Picker("Page", selection: Binding(get: { model.page }, set: { model.page = $0 })) {
+                    ForEach(BenchWindowModel.Page.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                .help("Which tasks were solved and why not, or every figure of the result")
+            }
+        }
         if let result = model.shown, model.running(result) {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button(coordinator.pausing ? "Pausing…" : "Pause After This Run", systemImage: "pause.circle") { coordinator.pauseAfterThisRun() }
@@ -854,10 +888,10 @@ struct BenchSetupView: View {
                 .help("Each task runs this many times with each harness. Repeats narrow each task's rate; more tasks narrow a comparison more. "
                       + "Published comparisons use 5.")
                 Picker("Patience", selection: $model.patience) {
-                    ForEach(BenchPlan.patienceChoices, id: \.self) { Text(String(format: "%g×", $0)).tag($0) }
+                    Text("For This Mac's Speed").tag(Double?.none)
+                    ForEach(BenchPlan.patienceChoices, id: \.self) { Text(BenchPlan.times($0)).tag(Double?.some($0)) }
                 }
-                .pickerStyle(.segmented)
-                .help("Multiplies each task's time limit, for a slow model or Mac.")
+                .help("Multiplies each task's time limit. For This Mac's Speed gives a slow model longer, by how fast Shellstar has seen it work here.")
                 Picker("Keep Run Folders", selection: $model.keeping) {
                     ForEach(BenchSandbox.Keeping.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
@@ -936,29 +970,8 @@ struct BenchStartSheet: View {
 
 // MARK: While it runs
 
-/// Each cell of the run as a mark: not yet, under way, or how it ended. A run that failed but solved part of what was
-/// asked is half filled.
-struct BenchCellMark: View {
-    var outcome: BenchOutcome?
-    var running = false
-    var partial = false
-    /// More than the outcome, for the tooltip: "Failed · target 3/8, keep 10/10".
-    var detail: String?
-
-    var body: some View {
-        Group {
-            if running {
-                ProgressView().controlSize(.mini)
-            } else if let outcome {
-                Image(systemName: partial && outcome == .failed ? "circle.lefthalf.filled" : Self.symbol(outcome)).foregroundStyle(Self.colour(outcome))
-            } else {
-                Image(systemName: "circle").foregroundStyle(.tertiary)
-            }
-        }
-        .frame(width: 16, height: 16)
-        .accessibilityLabel(running ? "Running" : detail ?? outcome?.title ?? "Not yet")
-        .help(running ? "Running" : detail ?? outcome?.title ?? "Not yet")
-    }
+/// A run in a line, for a tooltip.
+enum BenchCellMark {
     /// A run's outcome with its tests' groups, or its score: "Failed · target 3/8, keep 10/10".
     static func detail(_ run: BenchRun) -> String {
         var text = BenchWhy.outcome(run)
@@ -973,181 +986,21 @@ struct BenchCellMark: View {
         if let broke = run.regression, broke > 0 { text += " · broke \(broke) \(broke == 1 ? "test" : "tests") that passed before" }
         return text
     }
-    static func symbol(_ outcome: BenchOutcome) -> String {
-        switch outcome {
-        case .passed: "checkmark.circle.fill"
-        case .failed: "xmark.circle.fill"
-        case .timeout: "clock.badge.exclamationmark.fill"
-        case .crashed: "exclamationmark.octagon.fill"
-        case .memory: "memorychip.fill"
-        case .infra: "wrench.and.screwdriver.fill"
-        case .unstarted: "power.circle.fill"
-        }
-    }
-    static func colour(_ outcome: BenchOutcome) -> Color {
-        switch outcome {
-        case .passed: .green
-        case .failed: .red
-        case .timeout: .orange
-        case .crashed, .unstarted: .purple
-        case .memory: .pink
-        case .infra: .gray
-        }
-    }
 }
 
-/// The tasks down, each harness's repeats across: what has run and how it ended. In a result of several models, one
-/// model's runs.
-struct BenchGrid: View {
-    let result: BenchResult
-    var current: BenchRunner.Cell?
-    /// The model whose runs it shows, in a result of several. Nil for every run, as in a result of one.
-    var model: String?
-    /// The tasks of the suites, for their kind and language. A task not among them shows its name alone.
-    var tasks: [String: BenchTask] = [:]
-    var select: (BenchRun) -> Void = { _ in }
-
-    /// "Bug · TypeScript", "Python": what a task is, under its name.
+/// What a task is called and what it is.
+enum BenchGrid {
     /// A task as a person knows it: by its title. One that no suite of this app has is known by its folder's name alone.
     static func name(_ task: String, _ tasks: [String: BenchTask]) -> String {
         tasks[task]?.title ?? (BenchOwn.valid(task) ? "A task that was deleted" : task)
     }
+    /// "Bug · TypeScript", "Python": what a task is.
     static func label(_ task: BenchTask) -> String {
         let language = ["python": "Python", "javascript": "JavaScript", "typescript": "TypeScript", "sh": "Shell", "go": "Go", "rust": "Rust",
                         "swift": "Swift"][task.language] ?? task.language.capitalized
         return (task.kind.map { $0.rawValue.capitalized + " · " } ?? "") + language
     }
 
-    /// A cell's run: the one that counts when a setup problem was tried again, else the last.
-    static func run(_ result: BenchResult, _ task: String, _ harness: String, _ number: Int, model: String? = nil) -> BenchRun? {
-        let runs = result.runs.filter { $0.task == task && $0.harness == harness && $0.repeat == number && (model == nil || result.model(of: $0) == model) }
-        return runs.last { $0.outcome != .infra } ?? runs.last
-    }
-
-    var body: some View {
-        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
-            GridRow {
-                Text("Task").foregroundStyle(.secondary)
-                ForEach(result.harnesses, id: \.id) { Text($0.name).foregroundStyle(.secondary).gridColumnAlignment(.center) }
-            }
-            .font(.subheadline)
-            Divider()
-            ForEach(result.suite.tasks, id: \.self) { task in
-                let skip = result.skipped.first { $0.task == task }, left = skip != nil
-                GridRow {
-                    HStack(spacing: 6) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(BenchGrid.name(task, tasks)).lineLimit(1)
-                            // A task this Mac could not run says why, where its kind would be.
-                            if let skip {
-                                Text("Not run · " + skip.reason).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                            } else if let info = tasks[task], !BenchOwn.valid(task) {
-                                Text(BenchGrid.label(info)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                        }
-                        if result.settings.closeCalls?.contains(task) == true {
-                            Image(systemName: "repeat").font(.caption).foregroundStyle(.secondary)
-                                .help("A close call: run \(result.repeats(of: task)) times").accessibilityLabel("Close call")
-                        }
-                    }
-                    ForEach(result.harnesses, id: \.id) { harness in
-                        HStack(spacing: 4) {
-                            ForEach(1 ... result.repeats(of: task), id: \.self) { number in
-                                let run = BenchGrid.run(result, task, harness.id, number, model: model)
-                                let running = current?.task.id == task && current?.harness.id == harness.id && current?.repeat == number
-                                    && (model == nil || current?.model == model)
-                                Button { if let run { select(run) } } label: {
-                                    BenchCellMark(outcome: left ? nil : run?.outcome, running: running,
-                                                  partial: run.map(BenchStats.partial) ?? false,
-                                                  detail: skip.map { "Not run: " + $0.reason } ?? run.map(BenchCellMark.detail))
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(run == nil)
-                            }
-                        }
-                    }
-                }
-                .opacity(left ? 0.45 : 1)
-            }
-        }
-    }
-}
-
-struct BenchLiveView: View {
-    let result: BenchResult
-    let phase: BenchCoordinator.Phase
-    let current: BenchRunner.Cell?
-    let live: BenchLive
-    var pausing = false
-    /// The model under way, in a run on several.
-    var model: String?
-    var select: (BenchRun) -> Void = { _ in }
-
-    /// The model whose cells the grid shows: the one under way, in a run on several.
-    private var shownModel: String? {
-        guard result.matrix else { return nil }
-        return current?.model ?? model ?? result.models.first
-    }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(headline).font(.title3.weight(.semibold))
-                    ProgressView(value: Double(result.done), total: Double(max(result.runnable, 1)))
-                    Text("\(result.done) of \(result.runnable) runs" + (result.matrix ? " on \(result.models.count) models" : "")
-                         + (pausing ? " · pauses after this run" : ""))
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-                HStack(alignment: .top, spacing: 28) {
-                    GroupBox(shownModel.map { "Progress on \($0)" } ?? "Progress") {
-                        BenchGrid(result: result, current: current, model: shownModel, select: select).padding(6)
-                    }
-                    GroupBox(current.map { "\($0.task.title) · \($0.harness.name)" } ?? "Steps") {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack(spacing: 22) {
-                                figure("Time", BenchFormat.duration(live.elapsed))
-                                figure("Model Calls", live.calls.map(String.init) ?? "–")
-                                figure("Harness Memory", BenchFormat.memory(live.harnessMemory))
-                            }
-                            Divider()
-                            if live.steps.isEmpty {
-                                Text(phase != .running ? "No steps yet."
-                                     : current?.harness.summarizes == true ? "\(current?.harness.name ?? "It") says what it did only as it ends."
-                                     : "Waiting for the first step…").foregroundStyle(.secondary)
-                            }
-                            ForEach(Array(live.steps.enumerated()), id: \.offset) { _, step in BenchStepRow(step: step) }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(6)
-                    }
-                    .frame(minWidth: 320)
-                }
-                Text("\(result.setup.engine) is reserved for the benchmark while it runs. The window can be closed: the run goes on.")
-                    .font(.subheadline).foregroundStyle(.secondary)
-            }
-            .padding(24)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-    private var headline: String {
-        let on = shownModel.map { " on \($0)" } ?? ""
-        return switch phase {
-        case .checking: "Checking the Mac and the sandbox"
-        case .loading: "Loading \(model ?? result.setup.model)"
-        case .warming(let name): "Warming up \(name)" + on
-        case .waiting: "Waiting for \(result.setup.engine) to finish other requests"
-        case .running: current.map { "Running \($0.task.title) with \($0.harness.name)" + on } ?? "Running"
-        case .stopping: "Stopping"
-        default: "Benchmark"
-        }
-    }
-    private func figure(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.body.monospacedDigit())
-        }
-    }
 }
 
 struct BenchStepRow: View {
@@ -1156,12 +1009,19 @@ struct BenchStepRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: symbol).foregroundStyle(step.failed ? Color.red : Color.secondary).frame(width: 16)
-            Text(BenchWhy.step(step)).lineLimit(1).truncationMode(.tail)
+            words.lineLimit(1).truncationMode(.tail)
             if !step.result.isEmpty {
                 Text("· " + step.result).foregroundStyle(step.failed ? ChatInk.critical : Color.secondary).lineLimit(1)
             }
         }
         .font(.callout)
+        .accessibilityElement(children: .combine)
+    }
+    /// "Ran" and the command as code, as the Chat view shows one.
+    private var words: Text {
+        let text = BenchWhy.step(step)
+        guard text.hasPrefix("Ran `"), text.hasSuffix("`"), text.count > 6 else { return Text(text) }
+        return Text("Ran \(Text(text.dropFirst(5).dropLast()).font(.system(.callout, design: .monospaced)))")
     }
     private var symbol: String {
         switch step.kind {
@@ -1180,16 +1040,13 @@ struct BenchStepRow: View {
 struct BenchResultView: View {
     let result: BenchResult
     var installed: [String: String] = [:]
-    var select: (BenchRun) -> Void = { _ in }
     /// "Use <harness> for <project>": the button's title where the harness can be the project's, and what it does.
     var useTitle: (String) -> String? = { _ in nil }
     var use: (String) -> Void = { _ in }
-    /// The tasks of the suites, for their kind and language beside each in the grid.
-    var tasks: [String: BenchTask] = [:]
     /// Which chats the person's own tasks came from, under their result.
     var origins: String?
     @State private var order = [KeyPathComparator(\BenchRow.passedKey, order: .reverse)]
-    /// The model whose summary and tasks are shown, in a result of several.
+    /// The model whose summary is shown, in a result of several.
     @State private var picked: String?
 
     private var model: String? {
@@ -1208,7 +1065,9 @@ struct BenchResultView: View {
                 if result.matrix {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Harnesses and Models").font(.headline)
-                        BenchMatrixView(result: result)
+                        // With many models it is wider than the window, and scrolls for itself: the page stays as wide as it is.
+                        ScrollView(.horizontal, showsIndicators: result.models.count > 3) { BenchMatrixView(result: result) }
+                            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                         Text("Each cell: the share solved, the mean over tasks of each task's runs solved, with the 95% interval, and the time per task "
                              + "solved, counting the runs that failed."
                              + (compares ? " Bold is the most solved on a model, over the tasks every harness ran there; tinted are the pairs that no other beats at both." : ""))
@@ -1223,8 +1082,8 @@ struct BenchResultView: View {
                             Picker("Model", selection: Binding(get: { model ?? "" }, set: { picked = $0 })) {
                                 ForEach(result.models, id: \.self) { Text($0).tag($0) }
                             }
-                            .pickerStyle(.segmented).labelsHidden().fixedSize()
-                            .help("The model whose figures and tasks are shown")
+                            .pickerStyle(.menu).labelsHidden().fixedSize()
+                            .help("The model whose figures are shown")
                         }
                     }
                     BenchSummaryTable(rows: rows, best: compares ? BenchRow.best(rows) : [:], order: $order)
@@ -1252,12 +1111,6 @@ struct BenchResultView: View {
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(model.map { "Tasks on \($0)" } ?? "Tasks").font(.headline)
-                    BenchGrid(result: result, model: model, tasks: tasks, select: select)
-                    Text("Click a mark for the run's steps, its tests' output and its folder. A half-filled mark failed but solved part of what was asked.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
             }
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1269,36 +1122,9 @@ struct BenchResultView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(result.matrix ? BenchAdvisor.list(result.models) : result.setup.model).font(.title2.weight(.semibold))
-                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(facts).foregroundStyle(.secondary)
-                if let standing = BenchProvenance.standing(result, installed: installed) { BenchStandingMark(standing: standing) }
-            }
-            if result.suite.isPreview(installed: installed) {
-                Label("Preview: how hard these tasks are is still being checked against real models. Read this as a first look.",
-                      systemImage: "flask")
-                    .foregroundStyle(.secondary)
-            }
-            if let problem = result.problem, result.state != .finished {
-                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
-            }
+                .fixedSize(horizontal: false, vertical: true)
+            BenchFacts(result: result, installed: installed)
         }
-    }
-    private var facts: String {
-        // Tasks this Mac could not run are not in the figures: say how many did.
-        let ran = result.suite.tasks.count - Set(result.skipped.map(\.task)).intersection(result.suite.tasks).count
-        let tasks = ran < result.suite.tasks.count ? "\(ran) of \(result.suite.tasks.count) tasks" : "\(result.suite.tasks.count) tasks"
-        var parts = ["\(result.suite.label) · \(tasks)" + (result.suite.own ? "" : " · v\(result.suite.version)")
-                        + (result.suite.isPreview(installed: installed) ? " · Preview" : ""),
-                     "\(result.settings.repeats) \(result.settings.repeats == 1 ? "repeat" : "repeats")"
-                        + (result.settings.closeCalls.map { " (close calls \(result.settings.repeats + BenchPlan.closeCallRepeats), \($0.count) tasks)" } ?? ""),
-                     result.started.formatted(date: .abbreviated, time: .shortened),
-                     "\(result.mac.chip), \(result.mac.memoryGB) GB"]
-        if result.state == .paused { parts.append("Paused") }
-        if result.state == .stopped { parts.append("Stopped") }
-        if result.state == .running { parts.append("Interrupted") }
-        if result.hot { parts.append("The Mac ran hot") }
-        return parts.joined(separator: " · ")
     }
     private var note: String {
         let rows = BenchSummary.make(result, model: model).filter { $0.total > 0 }
@@ -1470,7 +1296,7 @@ struct BenchRow: Identifiable {
     var passedKey: Double { summary.rate ?? -1 }
     var timeKey: Double { summary.medianPassed ?? .infinity }
     var perSolvedKey: Double { summary.perSolved ?? .infinity }
-    var tokensKey: Double { summary.tokensPerSolved ?? .infinity }
+    var tokensKey: Double { summary.workedPerSolved ?? .infinity }
     var promptKey: Double { summary.prompt ?? .infinity }
     var requestsKey: Double { summary.requests ?? .infinity }
     /// The share of runs that broke a test that passed before.
@@ -1581,10 +1407,13 @@ struct BenchSummaryTable: View {
             }
             .width(min: 64, ideal: 72)
             TableColumn("Tokens", value: \.tokensKey) { row in
-                cell(BenchFormat.tokens(row.summary.tokensPerSolved), "tokens", row)
-                    .help(tokensHelp(row.summary))
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    cell(BenchFormat.tokens(row.summary.workedPerSolved), "tokens", row)
+                    if let cached = row.summary.cachedPerSolved, cached >= 1 { Text("+ \(BenchFormat.tokens(cached)) cached").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+                }
+                .help(tokensHelp(row.summary))
             }
-            .width(min: 46, ideal: 52)
+            .width(min: 46, ideal: 112)
             TableColumn("Broke", value: \.brokeKey) { row in
                 cell(BenchFormat.broke(row.summary), "broke", row)
                     .help(row.summary.measured == 0 ? "These tasks' tests do not say what a run broke"
@@ -1647,7 +1476,7 @@ struct BenchSummaryTable: View {
     }
     private func tokensHelp(_ summary: BenchSummary) -> String {
         guard summary.prompt != nil else { return "Tokens per task solved: the engine's count is missing for some runs" }
-        return "Tokens read and written over every run, per task solved. Per task: \(BenchFormat.tokens(summary.prompt)) read, "
+        return "Tokens the model worked on, read anew or written, over every run, per task solved. Beside them those that came from the engine's cache, which take next to no time. Per task: \(BenchFormat.tokens(summary.prompt)) read, "
             + "\(BenchFormat.tokens(summary.completion)) written, \(summary.requests.map { String(format: "%.0f", $0) } ?? "–") requests"
     }
     private func mark(_ key: String, _ row: BenchRow) -> Font.Weight { best[key] == row.id ? .bold : .regular }
@@ -1694,6 +1523,7 @@ struct BenchAdviceCard: View {
         let groups = BenchAdvisor.groups(advice, models: models, all: all)
         let offers = Self.offers(groups)
         GroupBox {
+            let sure = Set(groups.flatMap(\.items).filter { $0.kind == .best }.compactMap(\.confidence))
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
                     if models.count > 1 {
@@ -1706,6 +1536,11 @@ struct BenchAdviceCard: View {
                 if BenchAdvisor.lead(advice).count < advice.count {
                     Button(all ? "Show Fewer" : "Show All (\(advice.count))") { withAnimation(.snappy) { all.toggle() } }
                         .buttonStyle(.link).padding(.leading, 28).padding(.top, 2)
+                }
+                // What the words beside a winner mean, those that are there.
+                if !sure.isEmpty {
+                    Text([(BenchStats.Confidence.clear, "Clear"), (.likely, "Likely"), (.tie, "Tie")].filter { sure.contains($0.0) }.map { "\($0.1): " + BenchFormat.chance($0.0) }.joined(separator: " "))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.leading, 28).padding(.top, 2)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

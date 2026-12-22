@@ -1248,6 +1248,66 @@ struct ChatPermissionMode: Equatable, Sendable, Identifiable {
 
 /// A reasoning effort in words, as the harnesses spell them: "XHigh" for "xhigh", "Max" for "max".
 enum ChatEffort {
+    /// What a harness says of its effort.
+    struct Standing: Equatable, Sendable {
+        /// The level the next message goes with. Nil where the harness doesn't say.
+        var now: String?
+        /// The harness's own level, which it goes by until another is chosen. Nil where that isn't known.
+        var own: String?
+        /// The harness can be told to go by its own level again, also where it doesn't say which that is.
+        var returns = false
+    }
+
+    /// A line of the model menu's Effort.
+    struct Choice: Equatable, Identifiable {
+        /// The level. Nil is the harness's own, which it doesn't name.
+        var id: String?
+        var title: String
+        /// The next message goes with it.
+        var on: Bool
+    }
+
+    /// The levels, least first, with a mark on exactly one: what the next message goes with, as the harness says it, else as
+    /// it was chosen. The harness's own is named as the default. While it goes by one that it doesn't say, or where its own
+    /// isn't known, there is a Default instead, marked while nothing was chosen, and there to go back to.
+    static func choices(_ efforts: [String], chosen: String?, standing: Standing) -> [Choice] {
+        guard !efforts.isEmpty else { return [] }
+        // Some harnesses list their own as a level of its own, at the end.
+        let mark = standing.now ?? chosen ?? (efforts.contains(own) ? own : nil)
+        var levels = efforts.filter { $0 == own } + efforts.filter { $0 != own }
+        // A level from the harness's settings, or from its terminal, may be none of those it is asked for here.
+        for level in [mark, standing.own].compactMap({ $0 }) where !levels.contains(level) { levels.append(level) }
+        let unnamed = mark == nil || standing.own == nil && standing.returns && !levels.contains(own)
+        return (unnamed ? [Choice(id: nil, title: title(own), on: mark == nil)] : [])
+            + levels.map { Choice(id: $0, title: title($0) + ($0 == standing.own && !levels.contains(own) && !unnamed ? " · default" : ""), on: $0 == mark) }
+    }
+    private static let own = "default"
+
+    /// The effort's name where it is not the harness's own, for the composer's button: "Low". Nil while the harness goes by its
+    /// own, whichever that is.
+    static func named(_ choices: [Choice], standing: Standing) -> String? {
+        guard let id = choices.first(where: \.on)?.id, id != own, id != standing.own else { return nil }
+        return title(id)
+    }
+
+    /// What each harness last said its own effort is, for each model. Claude Code's records, Pi's and an agent's have the level
+    /// of each reply and not whether it was chosen, and none of them says its own in a chat that goes on at a level: without
+    /// this every chat from last time would read as one where an effort was chosen. The app keeps it; the checks don't.
+    @MainActor final class Owns {
+        static let shared = Owns()
+        static let key = "ChatOwnEfforts"
+        /// Nil: for as long as the app runs.
+        var defaults: UserDefaults? { didSet { said = defaults?.dictionary(forKey: Self.key) as? [String: String] ?? [:] } }
+        private var said: [String: String] = [:]
+
+        func own(_ harness: String, _ model: String) -> String? { said[harness + " " + model] }
+        func keep(_ level: String?, _ harness: String, _ model: String) {
+            guard !model.isEmpty, own(harness, model) != level else { return }
+            said[harness + " " + model] = level
+            defaults?.set(said, forKey: Self.key)
+        }
+    }
+
     static func title(_ effort: String) -> String {
         switch effort.lowercased() {
         case "xhigh": "XHigh"

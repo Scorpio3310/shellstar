@@ -430,6 +430,25 @@ extension Tests {
         check(replay.mismatches.isEmpty && replay.done, "The engine changes the effort as the app did in the recording: \(replay.mismatches.prefix(2))")
         check(replay.engine.efforts == ["low", "medium", "high", "xhigh", "max"],
               "The efforts are the levels initialize says the model takes: \(replay.engine.efforts)")
+        check(replay.engine.effortStanding == .init(now: "max", own: nil, returns: true),
+              "Begun with a level, Claude Code says the one it is at and not its own: \(replay.engine.effortStanding)")
+        let plain = try await replayed("session")
+        check(plain.mismatches.isEmpty && plain.engine.effortStanding == .init(now: "high", own: "high", returns: true),
+              "Begun without one, the level it says is its own: \(plain.engine.effortStanding) \(plain.mismatches.prefix(1))")
+        // And on from the recording's end: back to its own, another, and another model.
+        let further = try await replayed("effort", effort: "low", stopping: false).engine
+        func stands(_ wanted: ChatEffort.Standing) async -> Bool {
+            let clock = ContinuousClock(), end = clock.now + .seconds(5)
+            while further.effortStanding != wanted, clock.now < end { try? await Task.sleep(for: .milliseconds(5)) }
+            return further.effortStanding == wanted
+        }
+        try await further.setEffort(nil)
+        check(await stands(.init(now: "high", own: "high", returns: true)), "Back at its own, Claude Code says which that is: \(further.effortStanding)")
+        try await further.setEffort("medium")
+        check(await stands(.init(now: "medium", own: "high", returns: true)), "Its own is known from then on: \(further.effortStanding)")
+        try await further.setModel("demo-two")
+        check(await stands(.init(now: "medium", own: nil, returns: true)), "Another model keeps the effort asked for, and has one of its own that isn't known: \(further.effortStanding)")
+        await further.stop()
         do {
             try await replay.engine.setEffort("turbo")
             check(false, "A level the model does not take is refused, which Claude Code would answer success to and pass over")

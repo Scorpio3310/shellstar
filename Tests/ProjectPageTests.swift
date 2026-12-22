@@ -110,7 +110,9 @@ extension Tests {
 
         catalog.models[0].traits.vision = false
         let blind = ProjectRuns(harnesses: known, chosen: "claude", used: [], model: catalog.models[0], catalog: catalog, engine: "oMLX")
-        check(blind.models[0].blind && blind.models[0].about.contains("Can't see pictures") && !claude.models[0].blind, "A model that can't see pictures has the sign for it")
+        check(blind.models[0].blind && blind.models[0].about.contains("Can't see pictures") && !claude.models[0].blind, "A model that can't see pictures is known as one")
+        check(blind.models[0].line == "no pictures · 1M" && claude.models[0].line == "1M" && blind.models[1].line == blind.models[1].note,
+              "And the list says so in words before its window, but not where it says why a model can't be had: \(blind.models.map(\.line))")
         catalog.models[1].blocked = false
         let pi = ProjectRuns(harnesses: known, chosen: "pi", used: [], model: catalog.models[1], catalog: catalog, engine: "oMLX")
         let rows = pi.harnesses.flatMap(\.rows)

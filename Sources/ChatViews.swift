@@ -349,6 +349,10 @@ struct ChatStatusLine: View {
     let state: PickerState
     let chat: OpenChat
 
+    /// What the bar says after its lead, which has the model. In the Chat view the composer names the effort, on the button that
+    /// chooses it (`ChatSessionController.effortNamed`).
+    static func said(_ items: [StatusItem], composer: Bool) -> [StatusItem] { items.filter { $0.kind != .model && !(composer && $0.kind == .effort) } }
+
     var body: some View {
         let items = state.status(of: chat)
         // The engine's item leads the bar even with nothing after it, as for a chat without a model before the Mac's load is known.
@@ -357,7 +361,7 @@ struct ChatStatusLine: View {
             let model = items.first { $0.kind == .model }
             VStack(spacing: 0) {
                 Divider()
-                ChatStatusBar(items: items.filter { $0.kind != .model }, lead: { AnyView(EngineStatusMenu(state: state, chat: chat, model: model, says: chat.conversation == nil, shortens: $0)) },
+                ChatStatusBar(items: Self.said(items, composer: chat.conversation != nil), lead: { AnyView(EngineStatusMenu(state: state, chat: chat, model: model, says: chat.conversation == nil, shortens: $0)) },
                               chosen: state.statusItems, choose: state.setStatusItem,
                               hide: { state.setStatusBar(false) }, settings: { state.openSettings(pane: .statusBar) },
                               context: state.measures(chat) ? { state.contextPanel(chat) } : nil,

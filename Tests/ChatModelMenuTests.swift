@@ -1,0 +1,151 @@
+import AppKit
+import SwiftUI
+
+extension Tests {
+    /// The model's menu in the composer: each model's name alone with all that is known of it in words under it, in a line
+    /// that macOS draws, and one effort marked, the one the next message goes with. Part of SHELLSTAR_TEST_ONLY=chatcommands.
+    @MainActor static func chatModelItems() async throws {
+        effortChoices()
+
+        let sees = "Qwen4-35B-A3B-oQ6e-mtp", blind = "someone-coder-30b", unknown = "mystery"
+        func model(_ id: String, _ size: Int?, loaded: Bool = false, _ traits: ModelTraits = ModelTraits()) -> Model {
+            var model = Model(id: id, alias: "", loaded: loaded, loading: false, favorite: false, limit: size, reason: "", blocked: false, estimated: false)
+            model.traits = traits
+            return model
+        }
+        let catalog = Catalog(state: .ready, models: [model(sees, 512 * 1024, loaded: true, ModelTraits(vision: true, tools: true, thinking: true)),
+                                                      model(blind, 128 * 1024, ModelTraits(vision: false, tools: true, thinking: false)), model(unknown, nil)])
+        let folder = "/Users/someone/Sites/coffee-store", fake = FakeEngine(kind: .omlx, answer: { _ in catalog })
+        let state = PickerState(store: Store(fm.temporaryDirectory.appendingPathComponent("shellstar-model-menu-" + UUID().uuidString)), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in catalog }, services: inert, engines: { _, _ in fake })
+        state.catalog = catalog
+        let chat = OpenChat.still(folder: folder, model: sees, tool: "claude", phase: .running)
+
+        /// The menu's items as AppKit has them: the title, the line under it, and whether it is marked.
+        func items(_ conversation: ChatSessionController) -> [(title: String, line: String?, on: Bool, drawn: Bool)] {
+            let menu = NSHostingMenu(rootView: ChatModelItems(state: state, chat: chat, conversation: conversation))
+            menu.update()
+            return menu.items.filter { !$0.isSeparatorItem && !$0.title.isEmpty }.map { item in
+                let words = item.title.split(separator: "\n", maxSplits: 1).map(String.init)
+                // macOS leaves the subtitle out of an item whose title has a style of its own.
+                return (words[0], words.count > 1 ? words[1] : item.subtitle, item.state == .on, item.subtitle == nil || item.attributedTitle == nil)
+            }
+        }
+        func efforts(_ conversation: ChatSessionController) -> [(title: String, line: String?, on: Bool, drawn: Bool)] {
+            let all = items(conversation)
+            return all.firstIndex { $0.title == "Effort" }.map { Array(all[($0 + 1)...]) } ?? []
+        }
+        func said(_ conversation: ChatSessionController) -> [String] { efforts(conversation).map { ($0.on ? "✓ " : "") + $0.title } }
+        let owns = ChatEffort.Owns()
+        func running(_ engine: FakeChatEngine, _ owns: ChatEffort.Owns = ChatEffort.Owns()) async throws -> ChatSessionController {
+            let conversation = ChatSessionController(harness: "claude", folder: folder, model: sees, owns: owns) { _ in engine }
+            conversation.begin()
+            _ = await chatModelSoon { conversation.running }
+            return conversation
+        }
+
+        let levels = ["low", "medium", "high", "xhigh", "max"]
+        let engine = FakeChatEngine(efforts: levels, standing: .init(now: "high", own: "high", returns: true)), conversation = try await running(engine, owns)
+        let first = items(conversation), models = first.filter { [sees, blind, unknown].contains($0.title) }
+        check(models.map(\.title) == [sees, blind, unknown] && models.map(\.on) == [true, false, false] && first.allSatisfy(\.drawn),
+              "Each model has its name alone for a title, which leaves the line under it in: \(first.map(\.title))")
+        check(models.map(\.line) == ["512K · loaded · sees pictures, thinks, calls tools", "128K · calls tools, can’t see pictures", nil],
+              "And under it, in words, all that is known of it: \(models.map { $0.line ?? "nothing" })")
+
+        check(said(conversation) == ["Low", "Medium", "✓ High · default", "XHigh", "Max"], "Before one is chosen the harness's own effort is marked, and named as the default: \(said(conversation))")
+        try await conversation.setEffort("low")
+        check(said(conversation) == ["✓ Low", "Medium", "High · default", "XHigh", "Max"] && conversation.effort == "low", "The one chosen is marked then: \(said(conversation))")
+        check(conversation.effortNamed == "Low", "The composer's button names it")
+        try await conversation.setEffort("high")
+        let asked = await engine.asked.filter { $0.hasPrefix("effort") }
+        check(said(conversation) == ["Low", "Medium", "✓ High · default", "XHigh", "Max"] && conversation.effort == nil && asked == ["effort low", "effort of its own"],
+              "Its own chosen again is its own: the chat asks for none any more: \(asked)")
+        check(owns.own("claude", sees) == "high", "What it said its own is, is kept")
+        await engine.stand(.init(now: "max", own: "max", returns: true))
+        check(await chatModelSoon { said(conversation) == ["Low", "Medium", "High", "XHigh", "✓ Max · default"] }, "A harness that is at another by itself has that one marked: \(said(conversation))")
+        await conversation.end()
+
+        // Codex with a model it doesn't know says no level of its own.
+        let silent = FakeChatEngine(efforts: ["low", "medium", "high"], standing: .init(returns: true)), codex = try await running(silent)
+        check(said(codex) == ["✓ Default", "Low", "Medium", "High"], "Where the harness doesn't say its own, a Default is marked: \(said(codex))")
+        try await codex.setEffort("medium")
+        await silent.stand(.init(now: "medium", returns: true))
+        check(await chatModelSoon { said(codex) == ["Default", "Low", "✓ Medium", "High"] }, "It stays there to go back to: \(said(codex))")
+        try await codex.setEffort(nil)
+        await silent.stand(.init(returns: true))
+        check(await chatModelSoon { said(codex) == ["✓ Default", "Low", "Medium", "High"] } && codex.effort == nil, "And going back marks it again: \(said(codex))")
+        check(codex.effortNamed == nil, "The button names no Default")
+        try await codex.setEffort("medium")
+        check(codex.effortNamed == "Medium", "And the effort chosen, as long as it is on")
+        await codex.end()
+
+        // After a quit nothing runs, and which efforts there are isn't known: the one of the records stands alone.
+        let resting = ChatSessionController(harness: "claude", folder: folder, model: sees, owns: ChatEffort.Owns()) { _ in FakeChatEngine(efforts: levels) }
+        check(said(resting).isEmpty, "Before a new chat's program has said its efforts, there are none")
+        resting.load(ChatHistory(turns: [], effort: "low"))
+        check(said(resting) == ["✓ Low"] && efforts(resting)[0].line?.hasSuffix("once Claude Code runs") == true, "A chat from last time says the one it goes on with: \(said(resting))")
+        check(resting.effortNamed == "Low", "And so does the composer's button")
+
+        // Its own, as the last chat heard it: the records of a chat at that level don't say whether it was chosen.
+        owns.keep("high", "claude", sees)
+        for (level, returns) in [("high", true), ("high", false), ("low", true), ("low", false)] {
+            let late = FakeChatEngine(efforts: levels, standing: .init(now: level, own: nil, returns: returns))
+            let back = ChatSessionController(harness: "claude", folder: folder, model: sees, owns: owns) { _ in late }
+            back.load(ChatHistory(turns: [], effort: level))
+            check(said(back) == [level == "high" ? "✓ High · default" : "✓ Low"] && back.effortNamed == (level == "high" ? nil : "Low"),
+                  "After a quit the button names an effort only where it isn't the harness's own: \(said(back)) \(back.effortNamed ?? "-")")
+            back.begin()
+            check(await chatModelSoon { back.running && said(back) == (level == "high" ? ["Low", "Medium", "✓ High · default", "XHigh", "Max"] : ["✓ Low", "Medium", "High · default", "XHigh", "Max"]) },
+                  "And once it runs the menu knows its own too: \(said(back))")
+            try await back.setEffort("high")
+            let last = await late.asked.last { $0.hasPrefix("effort") }
+            check(last == (returns ? "effort of its own" : "effort high") && back.effort == nil && back.effortNamed == nil,
+                  "Its own is asked for as such, or by its name where the harness has no other way back: \(last ?? "-")")
+            check(owns.own("claude", sees) == (returns ? nil : "high"), "What was kept goes once the harness is at its own and says it anew")
+            owns.keep("high", "claude", sees)
+            await back.end()
+        }
+
+        // What another effort costs is under the one that is on, once there is something to read again.
+        check(ChatEffort.again(turns: 0, local: true) == nil && ChatEffort.again(turns: 3, local: false) == nil && ChatEffort.again(turns: 1, local: true) != nil,
+              "Another effort costs a reading once there is a conversation and the model runs on this Mac")
+        let long = FakeChatEngine(efforts: levels, standing: .init(now: "high", own: "high", returns: true)), talk = try await running(long)
+        try await talk.send("Hello")
+        _ = await chatModelSoon { !talk.turns.isEmpty }
+        let costs = efforts(talk).filter { $0.line != nil }
+        check(costs.count == 1 && costs[0].on && costs[0].line == ChatEffort.again(turns: 1, local: true) && efforts(talk).allSatisfy(\.drawn),
+              "The menu says so under the effort that is on: \(costs.map { "\($0.title): \($0.line ?? "")" })")
+        await talk.end()
+    }
+
+    private static func chatModelSoon(_ limit: Duration = .seconds(10), _ done: () -> Bool) async -> Bool {
+        let clock = ContinuousClock(), end = clock.now + limit
+        while !done() {
+            if clock.now >= end { return false }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return true
+    }
+
+    /// Whatever the harness says and the person chose, one effort is marked, and never two.
+    private static func effortChoices() {
+        let lists: [[String]] = [["low", "medium", "high"], ["off", "minimal", "low"], ["low", "high", "default"]], levels: [String?] = [nil, "low", "high", "off", "xhigh", "default"]
+        var wrong: [String] = []
+        for efforts in lists {
+            // Only a harness that lists its own as a level says that it is at that one.
+            let levels = levels.filter { $0 != "default" || efforts.contains("default") }
+            for chosen in levels { for now in levels { for own in levels { for returns in [false, true] {
+                let lines = ChatEffort.choices(efforts, chosen: chosen, standing: .init(now: now, own: own, returns: returns)), on = lines.filter(\.on)
+                let ids = lines.map { $0.id ?? "" }
+                if on.count != 1 || on[0].id != (now ?? chosen ?? (efforts.contains("default") ? "default" : nil)) || Set(ids).count != ids.count || !efforts.allSatisfy(ids.contains) || lines.filter({ $0.title.lowercased().hasSuffix("default") }).count > 1 {
+                    wrong.append("\(efforts) \(chosen ?? "-") \(now ?? "-") \(own ?? "-") \(returns): \(lines.map(\.title))")
+                }
+            } } } }
+        }
+        check(wrong.isEmpty && ChatEffort.choices([], chosen: "low", standing: .init(now: "low")).isEmpty, "One effort is marked, the one the next message goes with, and none where none is taken: \(wrong.prefix(3))")
+        check(ChatEffort.choices(["low", "high", "default"], chosen: nil, standing: .init(now: "default", own: "default")).map(\.title) == ["Default", "Low", "High"],
+              "A harness that lists its own as a level has it once, first")
+        check(ChatEffort.choices(["low", "medium", "high"], chosen: nil, standing: .init(now: "xhigh", own: "xhigh", returns: true)).map(\.title) == ["Low", "Medium", "High", "XHigh · default"],
+              "A level of the harness's settings that isn't among those it is asked for is there too")
+    }
+}

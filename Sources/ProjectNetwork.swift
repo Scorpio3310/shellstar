@@ -165,6 +165,19 @@ struct HeldChat: Equatable, Sendable {
                 sure[owner] = made
                 copy[owner] = made.isEmpty ? nil : made
             }
+            mendCopy()
+        }
+    }
+    /// The file is for whoever can't ask the vault. One that says something else, as another program has written it, is put right.
+    /// What it has of projects that the vault has nothing of stays, for the person to say whether it is theirs.
+    private func mendCopy() {
+        let right = copy.filter { sure[$0.key] == nil }.merging(sure.filter { !$0.value.isEmpty }) { _, mine in mine }
+        guard copy != right else { return }
+        copy = right
+        let store = store, before = writing
+        writing = Task { [queue] in
+            await before?.value
+            _ = await Self.away(queue) { try? store.keep(networkSites: right.isEmpty ? nil : Self.encode(right)) }
         }
     }
 
@@ -198,10 +211,11 @@ struct HeldChat: Equatable, Sendable {
         return nil
     }
 
-    /// Whether a folder's project closes anything, as the copy says: for the Terminal menu, which leaves the vault alone.
-    nonisolated static func closes(_ folder: String, store: Store) -> Bool {
-        let copy = read(store.file(file))
-        guard !copy.isEmpty, let found = copy[folder] ?? copy[ProjectInstructions.owner(folder)] else { return false }
+    /// Whether a folder's project closes anything for its new chats, as the copy says. For the Terminal menu, which asks the vault
+    /// too (`holdsNew`).
+    nonisolated static func closes(_ folder: String, store: Store) -> Bool { closes(folder, in: read(store.file(file))) }
+    private nonisolated static func closes(_ folder: String, in projects: [String: ProjectNetwork]) -> Bool {
+        guard !projects.isEmpty, let found = projects[folder] ?? projects[ProjectInstructions.owner(folder)] else { return false }
         return found.blocked == true || !found.off.isEmpty
     }
 
@@ -244,6 +258,13 @@ struct HeldChat: Equatable, Sendable {
     /// Whether a conversation of a harness in a folder is blocked, or may be.
     func blocks(_ tool: String, in folder: String) -> Bool {
         reading != .read || chats.contains { $0.key.hasPrefix(ChatSwitches.key(tool, "")) && $0.value.folder == folder && $0.value.network.blocked == true }
+    }
+    /// All that it has of conversations.
+    var conversations: [(tool: String, session: String, held: HeldChat)] {
+        chats.compactMap { key, held in
+            let parts = key.split(separator: "\u{0}", omittingEmptySubsequences: false).map(String.init)
+            return parts.count == 2 ? (parts[0], parts[1], held) : nil
+        }
     }
     /// What the person switched for conversations, or what they ran with. An empty one is none.
     func hold(_ said: [(tool: String, session: String, held: HeldChat)]) {
@@ -336,7 +357,15 @@ struct HeldChat: Equatable, Sendable {
         case .refused, nil: return nil
         }
     }
-    /// The same of new chats.
+    /// The same of a new chat in a folder, for which its project may close something.
+    @concurrent nonisolated static func holdsNew(in folder: String, vault: any NetworkVault = NetworkKeychain(), within limit: Duration = .seconds(3)) async -> Bool? {
+        switch await answer(vault, within: limit) {
+        case .empty: false
+        case .holds(let data): decode(data).map { closes(folder, in: $0.projects) }
+        case .refused, nil: nil
+        }
+    }
+    /// And whether new chats are to begin blocked, wherever they are.
     @concurrent nonisolated static func holdsNewChats(vault: any NetworkVault = NetworkKeychain(), within limit: Duration = .seconds(3)) async -> Bool? {
         switch await answer(vault, within: limit) {
         case .empty: false

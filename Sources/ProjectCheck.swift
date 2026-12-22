@@ -308,6 +308,9 @@ struct CheckRun: Equatable, Sendable {
         case lacking(String)
         /// It starts a sandbox of its own, and macOS starts none inside the one the chat's programs are in.
         case nested
+        /// It failed where the network is blocked for the chat, and what is blocked stopped it: the hosts that the chat's proxy
+        /// refused it, none where it had no way out at all. A failure like this says nothing of the code.
+        case blocked([String])
     }
     /// Who ended a run.
     enum Stop: Equatable, Sendable {
@@ -343,6 +346,8 @@ struct CheckRun: Equatable, Sendable {
 
     var running: Bool { state == .running }
     var failed: Bool { if case .failed = state { true } else { false } }
+    /// The hosts that a run which failed was kept from (see `Reason.blocked`). Nil for every other run.
+    var blocked: [String]? { if case .unstarted(.blocked(let hosts)) = state { hosts } else { nil } }
     /// Whether the check may be called passed without a word beside it: it passed, the chat changed no test on the way,
     /// and its own output does not say that something failed (`npm test; true` ends with 0 whatever happens).
     var clean: Bool { state == .passed && tests.isEmpty && !contradicted }
@@ -367,6 +372,7 @@ struct CheckRun: Equatable, Sendable {
         case .unstarted(.broken): "Could not start"
         case .unstarted(.nested): "Its own sandbox can't start here"
         case .unstarted(.lacking(let folder)): "\(folder) isn't here"
+        case .unstarted(.blocked(let hosts)): Self.unreached(hosts)
         case .stopped(.message): "Stopped: you sent a message"
         case .stopped: "Stopped"
         }
@@ -378,9 +384,16 @@ struct CheckRun: Equatable, Sendable {
         case .unstarted(.unfenced(let why)), .unstarted(.broken(let why)): why
         case .unstarted(.nested): "The command starts a sandbox of its own, and macOS starts none inside the one this chat’s programs run in. For a Swift package, add --disable-sandbox."
         case .unstarted(.lacking(let folder)): "Not checked: git leaves \(folder) out, so this worktree has none."
+        case .unstarted(.blocked(let hosts)): (hosts.isEmpty ? "The internet is" : hosts.count == 1 ? "It is" : "They are") + " blocked here, so this failure says nothing of the code."
         case .passed where contradicted: "The command ended well, but it printed “\(failures ?? "")”."
         default: nil
         }
+    }
+
+    /// "Couldn't reach registry.npmjs.org and 2 more", "Had no internet".
+    static func unreached(_ hosts: [String]) -> String {
+        guard let first = hosts.first else { return "Had no internet" }
+        return "Couldn't reach " + TerminalText.plain(first, limit: 40) + (hosts.count > 1 ? " and \(hosts.count - 1) more" : "")
     }
 
     /// What the test runner counted, where it says. Vitest and Jest count files, tests and snapshots on lines of their
@@ -520,6 +533,8 @@ struct CheckLoop: Equatable, Sendable {
         case late
         /// The check could not run: no program, no fence, no trust.
         case unstarted
+        /// The check failed because of what is blocked for the chat.
+        case blocked
         /// The message with the failure could not be sent.
         case unsent
         /// The check was switched off or taken away, or the chat closed.
@@ -552,6 +567,7 @@ struct CheckLoop: Equatable, Sendable {
         case .running: return .rest
         case .passed: return over(run.clean ? .passed : .doubtful)
         case .late: return over(.late)
+        case .unstarted(.blocked): return over(.blocked)
         case .missing, .unstarted: return over(.unstarted)
         case .stopped(.message): return over(.message)
         case .stopped(.person): return over(.stopped)
@@ -608,19 +624,30 @@ final class CheckStop: Sendable {
     var asked: CheckRun.Stop? { why.withLock { $0 } }
 }
 
+/// What a check has of the network.
+enum CheckNet: Equatable, Sendable {
+    /// All of it: nothing is blocked for the chat.
+    case open
+    /// What the chat has: its own proxy, which knows what is blocked for it.
+    case proxy(ChatNetwork)
+    /// This Mac alone: something is blocked, and there is no proxy of a chat's to ask.
+    case shut
+}
+
 /// What a check runs inside, as the chat it belongs to does.
 enum CheckFence: Equatable, Sendable {
     /// Nothing holds the chat, so nothing holds its check.
     case open
     /// The command that holds what comes after it (`Fence.command`, or Block Internet's), and the variables that go with
     /// it. The first word is the whole path of `sandbox-exec`, which runs nothing at all when it can't hold it.
-    case inside([String], environment: [String: String] = [:])
+    /// `net`: what it has of the network. `loose`: the sandbox keeps nothing from the disk (Block Internet's alone).
+    case inside([String], environment: [String: String] = [:], net: CheckNet = .open, loose: Bool = false)
     /// The chat is held and the app can't prove that its check would be. Why, in a sentence. The check does not run.
     case unproved(String)
 
     /// Keep to This Folder's own fence, which has a cache of its own among its variables. Block Internet's sandbox alone
     /// has none, and keeps no program from writing anywhere.
-    var keeps: Bool { if case .inside(_, let more) = self { !more.isEmpty } else { false } }
+    var keeps: Bool { if case .inside(_, let more, _, let loose) = self { !more.isEmpty && !loose } else { false } }
 }
 
 /// The folders in which a check runs now. Two checks in one folder would get in each other's way, so the second waits.
@@ -652,17 +679,18 @@ struct CheckRunner: Sendable {
         var run = CheckRun(check)
         guard check.sound else { return CheckRun(check, state: .unstarted(.broken("The command can't be used as it is."))) }
         guard folder(path) else { return CheckRun(check, state: .unstarted(.broken(LauncherError.missing.rawValue))) }
-        var held: [String] = [], variables = environment
+        var held: [String] = [], variables = environment, net = CheckNet.open
         switch fence {
         case .open: break
         case .unproved(let why): return CheckRun(check, state: .unstarted(.unfenced(why)))
-        case .inside(let command, let more):
+        case .inside(let command, let more, let given, _):
             // Nothing in front of the command means that nothing would hold it.
             guard command.first?.hasPrefix("/") == true else {
                 return CheckRun(check, state: .unstarted(.unfenced("The app has no fence for this chat.")))
             }
             held = command
             variables.merge(more) { $1 }
+            net = given
         }
         variables["CI"] = "1"
 
@@ -679,26 +707,42 @@ struct CheckRunner: Sendable {
         guard let output = CheckOutput(keeps: keeps, floods: floods) else {
             return CheckRun(check, state: .unstarted(.broken("There is no room for its output.")))
         }
+        // The chat may have ended while this one waited for its place. Its proxy takes nobody after that.
+        if case .proxy(let network) = net, network.stopped { net = .shut }
+        var way: [String: String?] = [:]
+        switch net {
+        case .open: break
+        case .proxy(let network): way = network.harnessEnvironment()
+        // A proxy of the person's own on this Mac would be a way out.
+        case .shut: for name in ChatNetwork.variables + ChatNetwork.bypassVariables + [ChatNetwork.nodeVariable] { way.updateValue(nil, forKey: name) }
+        }
+        for (name, value) in way { variables[name] = value }
         let mark = UUID().uuidString, clock = ContinuousClock(), start = clock.now
         let command = fence.keeps ? ProjectCheck.boxed(check.command) : check.command
         if command != check.command { run.ran = command }
         run.began = Date()
         let started: BenchProcess.Started
+        var guest: UUID?
         do {
-            started = try BenchProcess.spawn(FileMask.handing(held + [shell.path] + Self.arguments(command, mark: mark, shell: shell)),
-                                             environment: variables, directory: path, output: output.descriptor, errors: output.descriptor)
+            started = try BenchProcess.spawn(FileMask.handing(held + [shell.path] + Self.arguments(command, mark: mark, shell: shell, way: way)),
+                                             environment: variables, directory: path, output: output.descriptor, errors: output.descriptor, ready: { started in
+                guard case .proxy(let network) = net, let entry = started.entry else { return }
+                guest = network.admit(entry, as: NetChain.words(check.command.split(separator: " ").map(String.init), name: "check"))
+            })
         } catch {
             return CheckRun(check, state: .unstarted(.broken((error as? LocalizedError)?.errorDescription ?? "The shell could not start.")))
         }
         await began(run.began ?? Date())
         let ending = await BenchProcess.wait(started, limit: limit(check), stop: { stop.asked != nil },
                                              tick: { output.tidy(mark) })
+        // Whatever it left behind is nobody's from here on.
+        let seen: ChatNetwork.Guest? = if case .proxy(let network) = net, let guest { network.dismiss(guest) } else { nil }
         run.took = (clock.now - start) / .seconds(1)
         let (reached, text) = output.end(mark)
         run.state = Self.state(ending, reached: reached, output: text, stop: stop.asked, held: !held.isEmpty)
         // What the start-up files said, when nothing else did, is no output of the command's.
         if reached { run.output = text }
-        if let folder = Self.lacks(run, in: path) { run.state = .unstarted(.lacking(folder)) }
+        if let folder = Self.lacks(run, in: path) { run.state = .unstarted(.lacking(folder)) } else if let hosts = Self.blocked(run, net, seen) { run.state = .unstarted(.blocked(hosts)) }
         return run
     }
 
@@ -716,12 +760,42 @@ struct CheckRunner: Sendable {
         return (ProjectNeeds.names + ProjectNeeds.placed).first { ProjectNeeds.kind(project + "/" + $0) == .folder && ProjectNeeds.kind(folder + "/" + $0) == .nothing }
     }
 
+    /// What a run that failed was kept from by what is blocked for its chat: the hosts that the chat's proxy refused it, or none
+    /// where its own words say that it found no way out. Whether it would have failed without that too nobody can tell, so
+    /// nothing is said of the code. Nil for every other run.
+    /// `guest`: what the proxy saw of it.
+    static func blocked(_ run: CheckRun, _ net: CheckNet, _ guest: ChatNetwork.Guest? = nil) -> [String]? {
+        guard run.failed, net != .open else { return nil }
+        // What macOS has not allowed the app is no block of the person's.
+        var hosts: [String] = []
+        for one in guest?.refused ?? [] where one.rule != .macos && !hosts.contains(one.host) { hosts.append(one.host) }
+        if !hosts.isEmpty { return hosts }
+        if run.output.firstMatch(of: offline) != nil { return [] }
+        // The chat ended or started again meanwhile, and what went through its proxy was cut off.
+        if case .proxy(let network) = net, network.stopped, guest?.used == true || run.output.contains(String(network.port)) { return [] }
+        return nil
+    }
+    /// How programs say that a name was not looked up or a connection was not let out, those among them that ask no proxy.
+    /// Not a refused connection: that is a server on this Mac that isn't running.
+    private static var offline: Regex<Substring> { /(?i)(?:could(?:n't| not)|cannot|can't|failed to|unable to) (?:resolve|look ?up) (?:the )?host|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|nodename nor servname|name resolution|name or service not known|no such host|network is (?:unreachable|down)|no route to host|hostname could not be found|connection appears to be offline|failed to lookup address|NSURLErrorDomain Code=-10(?:03|06|09)|connect[^\n]{0,80}(?:EPERM|operation not permitted)|(?:EPERM|operation not permitted)[^\n]{0,40}connect/ }
+
     /// The shell's arguments. The command is handed over as a parameter, so that nothing around it can change what it
     /// means. Before it, the shell prints `mark` on a line of its own: that is the proof that the command was reached at
     /// all, and where its output begins. A start-up file that ends the shell with `exit 0`, or puts another program in its
-    /// place, would look like a check that passed.
-    static func arguments(_ command: String, mark: String, shell: ChatShell) -> [String] {
-        shell.name == "fish"
+    /// place, would look like a check that passed. `way`: variables that hold whatever those files say, as a proxy of the
+    /// person's own may be in them. Nil takes one out.
+    static func arguments(_ command: String, mark: String, shell: ChatShell, way: [String: String?] = [:]) -> [String] {
+        let fish = shell.name == "fish"
+        if !way.isEmpty {
+            // Values of the app's own: an address, hosts, a number.
+            let words = way.sorted { $0.key < $1.key }.map { name, value in
+                value.map { fish ? "set -gx \(name) '\($0)'" : "export \(name)='\($0)'" } ?? (fish ? "set -e \(name)" : "unset \(name)")
+            }.joined(separator: "\n")
+            return fish
+                ? shell.flags + ["-c", "printf '\\n%s\\n' $argv[1]; and begin; eval $argv[3]; eval $argv[2]; end", "--", mark, command, words]
+                : shell.flags + ["-c", "printf '\\n%s\\n' \"$1\" && { eval \"$3\"; eval \"set --\n$2\"; }", shell.name, mark, command, words]
+        }
+        return fish
             ? shell.flags + ["-c", "printf '\\n%s\\n' $argv[1]; and eval $argv[2]", "--", mark, command]
             : shell.flags + ["-c", "printf '\\n%s\\n' \"$1\" && eval \"set --\n$2\"", shell.name, mark, command]
     }

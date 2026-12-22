@@ -143,6 +143,19 @@ extension Tests {
         let late = await open(server.url("/slow").absoluteString, 1), waited = try await said("did not open within 1 second")
         check(!late.ok && waited, "One that does not answer in the agent's time: \(shown() ?? "nothing")")
 
+        // A device on the local network that macOS keeps the app from: WebKit only says that it is not there, and the pane has
+        // the reason that is known a moment later.
+        let device = "http://[::ffff:7f00:1]:\(port)/"
+        hub.held = { _, _ in true }
+        _ = await open(device)
+        let kept = try await said(LocalNetworkAsk.words)
+        check(kept, "The agent's open of a device that macOS keeps away: \(shown() ?? "nothing")")
+        hub.tabProblems[id] = nil
+        type(device)
+        let mine = try await said(LocalNetworkAsk.words)
+        check(mine && field.stringValue.contains("7f00:1"), "And typed: \(shown() ?? "nothing"), \(field.stringValue)")
+        hub.held = { _, _ in false }
+
         // The others in macOS's own words, as its errors have them.
         guard let tab = hub.frontTab(id) else { return }
         hub.takeOver(id)

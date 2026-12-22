@@ -229,6 +229,25 @@ extension Tests {
         later.key(53, "\u{1B}")
         _ = await later.soon(.milliseconds(300)) { false }
         sees(!later.writes && state.drafts.passing == state.path, "Escape in the field gives the keyboard to the list: \(later.focus)")
+        // Faster than SwiftUI hears that the field has the keyboard: a letter brings it there from the list, and Escape follows
+        // in the same turn. Pressed any later, it is as above.
+        for round in 1 ... 5 {
+            state.drafts.passing = nil
+            later.window.makeFirstResponder(later.list)
+            _ = await later.soon(.milliseconds(150)) { false }
+            later.window.makeFirstResponder(later.list)
+            later.key(0, "x")
+            let had = later.writes
+            later.key(53, "\u{1B}")
+            _ = await later.soon(.milliseconds(300)) { false }
+            sees(had && !later.writes && state.drafts.passing == state.path, "So does an Escape at once after the field has it, \(round): \(later.focus)")
+        }
+        sees(state.draft?.conversation?.draft == "xxxxx", "and the letters are in the field: \(state.draft?.conversation?.draft ?? "-")")
+        // It lets go that once, and not when somebody comes back to it.
+        later.key(36, "\r")
+        sees(await later.soon { later.writes }, "Return goes back into it: \(later.focus)")
+        _ = await later.soon(.milliseconds(700)) { false }
+        sees(later.writes, "where the keyboard stays: \(later.focus)")
         await later.rest()
         for chat in state.terminals.chats { state.terminals.close(chat) }
     }

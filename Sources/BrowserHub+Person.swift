@@ -17,7 +17,7 @@ extension BrowserHub {
         group.unreached = nil
         guard let url = BrowserPane.address(typed) else {
             let line = "Type an address, such as localhost:3000 or example.com. The browser does not search the web."
-            tabProblems[chat.id] = line
+            say(unopened: line, chat.id)
             group.unreached = .init(tab: record.name, typed: typed, line: line)
             return false
         }
@@ -61,7 +61,6 @@ extension BrowserHub {
         guard isOpen(record) else { return }
         unopened(record, url, why)
         guard let line = tabProblems[record.chat] else { return }
-        record.failing = (record.tab.generation, line)
         let left = typed ?? (record.tab.generation == 0 && record.acting == 0 ? url.absoluteString : nil)
         groups[record.chat]?.unreached = left.map { .init(tab: record.name, typed: $0, line: line) }
     }

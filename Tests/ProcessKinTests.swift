@@ -11,6 +11,7 @@ extension Tests {
         kinKinds()
         try await kinFollows(root)
         try await kinNet(root)
+        try await kinEngines(root)
         try await kinSwitch(root)
         try await kinBuild(root)
         try await networkStrays(root)
@@ -92,6 +93,10 @@ extension Tests {
         check(ProcessKin.engine("/Applications/Ollama.app/Contents/Resources/ollama", ["ollama", "serve"]) && ProcessKin.engine("/opt/homebrew/bin/ollama", ["ollama", "runner"])
               && ProcessKin.engine("/Applications/oMLX.app/Contents/Resources/Python/bin/python3", ["python3", "-m", "omlx.cli", "serve"]) && !ProcessKin.engine("/usr/bin/python3", ["python3", "ollama_test.py"]),
               "oMLX and Ollama are known by their programs")
+        for (path, words) in [("/opt/homebrew/bin/llama-server", ["llama-server", "-m", "model.gguf"]), ("/opt/homebrew/bin/python3.12", ["python3.12", "-m", "mlx_lm.server"]), ("/opt/homebrew/bin/python3.12", ["python3.12", "/opt/homebrew/bin/mlx_lm.server"])] {
+            check(ProcessKin.kind(path, words) == .person && !ProcessKin.serves(path, words), "A server for models may be the chats' own endpoint: it is named, and never ended by itself: \(words.joined(separator: " "))")
+        }
+        check(ProcessKin.kind("/opt/homebrew/bin/python3.12", ["python3.12", "-m", "mlx_lm.generate"]) == nil, "but not a program that only runs one")
         check(ProcessKin.kind("/opt/homebrew/bin/ollama", ["ollama", "serve"]) == .person && ProcessKin.kind("/usr/local/bin/omlx-cli", ["omlx-cli", "launch", "codex"]) == .person,
               "One that a chat was seen to start is named and not ended: the person's model may run in it")
         check(ProcessKin.serves("/opt/homebrew/bin/ollama", ["ollama", "serve"]) && ProcessKin.serves("/Applications/oMLX.app/Contents/Resources/Python/bin/python3", ["python3", "-m", "omlx.cli", "serve"])
@@ -186,22 +191,30 @@ extension Tests {
         close(reserved)
         let engine = Process()
         engine.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
-        engine.arguments = ["-MSocket", "-MPOSIX", "-e", "exit if fork; setsid(); exit if fork; socket(S,PF_INET,SOCK_STREAM,0); setsockopt(S,SOL_SOCKET,SO_REUSEADDR,1); bind(S,sockaddr_in(\(port),INADDR_LOOPBACK)); listen(S,1); open(F,'>',\"$ENV{KIN}/engine\"); print F \"$$\\n\"; close F; sleep 120"]
+        engine.arguments = ["-MSocket", "-MPOSIX", "-e", "exit if fork; setsid(); if (fork) { select(undef,undef,undef,0.3); exit } socket(S,PF_INET,SOCK_STREAM,0); setsockopt(S,SOL_SOCKET,SO_REUSEADDR,1); bind(S,sockaddr_in(\(port),INADDR_LOOPBACK)); listen(S,1); open(F,'>',\"$ENV{KIN}/engine\"); print F \"$$\\n\"; close F; sleep 120"]
         engine.environment = ["PATH": "/usr/bin:/bin", "KIN": folder.path]
         try engine.run()
         engine.waitUntilExit()
         guard let serving = await number("engine", in: folder).flatMap(ProcessTree.entry) else { return check(false, "The engine runs") }
         defer { end(serving) }
+        // The one in the middle ends a moment after the engine has written its number, on a busy Mac up to 140 ms. Until then
+        // the engine has a parent, and nobody would take it for one that lost it.
+        check(await wait { ProcessTree.entry(serving.pid)?.parent == 1 }, "It has lost its parent")
         let theirs = ProcessKin(responsible: { ours.contains($0) || $0 == serving.pid ? app : $0 })
         theirs.start()
         defer { theirs.stop() }
         theirs.follow(leader, chat: id, folder: folder.path)
-        let mistaken = theirs.strays(of: id).contains { $0.entry == serving }
-        theirs.serve([port])
-        let page = await NetStray.outside([id], kin: theirs, fenced: { _ in false })[id] ?? []
+        let first = theirs.strays(of: id).first { $0.entry == serving }?.kind
+        check(first == .unclear, "An engine that the app started, and that nobody saw start, is not clear until its port is known: \(String(describing: first))")
         await OpenChats.sweep(id, kin: theirs)
-        check(mistaken && !theirs.strays(of: id).contains { $0.entry == serving } && !page.contains { $0.id == NetStray.id(serving) } && ProcessTree.alive(serving),
-              "An engine that the app started is no chat's, is not named and is never ended, by the port it serves at")
+        check(ProcessTree.alive(serving), "and not ended for that")
+        theirs.serve([port])
+        check(NetSockets.listening(serving.pid) == [port], "It serves at its port: \(String(describing: NetSockets.listening(serving.pid)))")
+        check(!theirs.strays(of: id).contains { $0.entry == serving }, "By that port it is no chat's")
+        let page = await NetStray.outside([id], kin: theirs, fenced: { _ in false })[id] ?? []
+        check(!page.contains { $0.id == NetStray.id(serving) }, "and not named: \(page.map(\.name))")
+        await OpenChats.sweep(id, kin: theirs)
+        check(ProcessTree.alive(serving), "and never ended")
 
         // Programs that only have an engine's name: one of the project's, and oMLX's tool as it starts a harness. Copies of this
         // program, which only wait.
@@ -256,6 +269,105 @@ extension Tests {
         try store.record(leftRunning: [])
         check(store.leftRunning().isEmpty && !fm.fileExists(atPath: store.file(Store.leftRunning).path), "With nothing left the record goes")
     }
+    // MARK: Engines
+
+    /// An engine is nobody's to end from its first moment, also when it serves at no port yet: Ollama as it is started, and a
+    /// server that loads its model for minutes.
+    private static func kinEngines(_ root: URL) async throws {
+        let folder = root.appendingPathComponent("engines"), me = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        // Copies of this program. `models` stands for an Ollama whose file has another name.
+        for name in ["ollama", "models", "llama-server"] { try fm.copyItem(at: me, to: folder.appendingPathComponent(name)) }
+        /// The helper's `--run ollama start`, which waits for the answer, and the engine with a process that has the model.
+        func starts(_ file: String, as name: String, waits: Int) -> [String: String] {
+            ["SHELLSTAR_TEST_STANDIN": "engine", "SHELLSTAR_TEST_ENGINE": folder.appendingPathComponent(file).path, "SHELLSTAR_TEST_WAIT": String(waits), "NAME": name,
+             "SHELLSTAR_TEST_THEN": "echo $$ > \"$KIN/$NAME-model\"; " + loop, "ME": me.path]
+        }
+        func both(_ name: String) async -> [ProcessEntry] {
+            let one = await number(name, in: folder).flatMap(ProcessTree.entry), two = await number(name + "-model", in: folder).flatMap(ProcessTree.entry)
+            return [one, two].compactMap { $0 }
+        }
+
+        // The launcher in a chat starts Ollama, and the chat ends before that has answered.
+        for file in ["ollama", "models"] {
+            let name = "starting-" + file, kin = ProcessKin(), id = UUID()
+            kin.start()
+            defer { kin.stop() }
+            let pipe = try chat("\"$ME\" --run ollama start; sleep 60", folder, starts(file, as: name, waits: 60))
+            guard let leader = pipe.leader else { return check(false, "The launcher runs") }
+            kin.follow(leader, chat: id, folder: folder.path)
+            let engine = await both(name)
+            defer { engine.forEach { end($0) } }
+            check(engine.count == 2 && ProcessTree.members(of: leader.pid, in: ProcessTree.table()).contains(engine[0]), "\(file): it is below the chat while the launcher waits for it")
+            await ProcessTree.end(ProcessTree.targets(for: leader), grace: .milliseconds(400))
+            await over(pipe)
+            check(!ProcessTree.alive(leader) && engine.allSatisfy(ProcessTree.alive), "\(file): The chat's end, and a switch, leave the engine that its launcher has just started, with its model")
+            await OpenChats.sweep(id, kin: kin)
+            let kinds = Dictionary(kin.strays(of: id).map { ($0.entry, $0.kind) }) { one, _ in one }
+            check(engine.allSatisfy(ProcessTree.alive) && engine.allSatisfy { kinds[$0] == .person }, "\(file): and so does what looks for what the chat left: \(engine.map { String(describing: kinds[$0]) })")
+            let named = await NetStray.outside([id], kin: kin, fenced: { _ in false })[id] ?? []
+            check(named.map(\.id) == engine.prefix(1).map(NetStray.id) && named.allSatisfy { !$0.alone }, "\(file): It is named while it serves at no engine's port, and Stop All leaves it")
+            await ProcessTree.end(ProcessTree.Targets(leftovers: Array(engine.prefix(1))), grace: .milliseconds(400), engines: true)
+            check(!engine.contains(where: ProcessTree.alive), "\(file): Only the person's own Stop ends it")
+        }
+
+        // It has answered, and the chat goes on and ends by itself: the process with its model is not the chat's either.
+        let after = ProcessKin(), one = UUID()
+        after.start()
+        defer { after.stop() }
+        let pipe = try chat("\"$ME\" --run ollama start; sleep 1", folder, starts("ollama", as: "answered", waits: 2))
+        if let leader = pipe.leader { after.follow(leader, chat: one, folder: folder.path) }
+        let engine = await both("answered")
+        defer { engine.forEach { end($0) } }
+        await over(pipe)
+        await OpenChats.sweep(one, kin: after)
+        check(engine.count == 2 && engine.allSatisfy(ProcessTree.alive), "The switch leaves the process that Ollama has its model in")
+
+        // A server for models that an agent put into the background, before it listens; and one whose port can't be read.
+        let blind = Shared(false), servers = ProcessKin(ports: { blind.get() ? nil : NetSockets.listening($0) }), two = UUID()
+        servers.start()
+        defer { servers.stop() }
+        servers.serve([1])
+        let started = try chat("SHELLSTAR_TEST_STANDIN=wait nohup \"$KIN/llama-server\" -m model.gguf >/dev/null 2>&1 & echo $! > \"$KIN/loading\"; NAME=server nohup /bin/sh -c \"$BODY\" >/dev/null 2>&1 & sleep 2", folder)
+        if let leader = started.leader { servers.follow(leader, chat: two, folder: folder.path) }
+        let loading = await number("loading", in: folder).flatMap(ProcessTree.entry), server = await number("server", in: folder).flatMap(ProcessTree.entry)
+        defer { end(loading); end(server) }
+        await over(started)
+        blind.set(true)
+        await OpenChats.sweep(two, kin: servers)
+        let unread = Set((await NetStray.outside([two], kin: servers, fenced: { _ in false })[two] ?? []).map(\.id))
+        check(server.map { ProcessTree.alive($0) && unread.contains(NetStray.id($0)) } == true, "While macOS doesn't say where a server listens, it may be an engine: it is named, and not ended")
+        blind.set(false)
+        await OpenChats.sweep(two, kin: servers)
+        check(server.map(ProcessTree.alive) == false, "Once it does, the chat's own server ends as before")
+        check(loading.map(ProcessTree.alive) == true && servers.strays(of: two).contains { $0.entry == loading && $0.kind == .person }, "A llama-server that still loads its model is named and left")
+
+        // Started from the window: it is no chat's while the helper waits, nor after it, nor when nobody saw it start.
+        let own = ProcessKin(), three = UUID(), helper = Process()
+        own.start()
+        defer { own.stop() }
+        helper.executableURL = me
+        helper.arguments = ["--run", "ollama", "start"]
+        helper.environment = ["PATH": "/usr/bin:/bin", "KIN": folder.path].merging(starts("ollama", as: "window", waits: 3)) { $1 }
+        let idle = try chat("sleep 30", folder)
+        if let leader = idle.leader { own.follow(leader, chat: three, folder: folder.path) }
+        try helper.run()
+        let window = await both("window")
+        defer { window.forEach { end($0) } }
+        let waiting = own.strays(of: three)
+        await OpenChats.sweep(three, kin: own)
+        helper.waitUntilExit()
+        await OpenChats.sweep(three, kin: own)
+        check(window.count == 2 && waiting.isEmpty && own.strays(of: three).isEmpty && window.allSatisfy(ProcessTree.alive), "Ollama started from the window is no chat's from its first moment: it is neither named nor ended")
+        let app = getpid(), numbers = Set(window.map(\.pid) + [app]), late = ProcessKin(responsible: { numbers.contains($0) ? app : $0 })
+        late.start()
+        defer { late.stop() }
+        if let leader = idle.leader { late.follow(leader, chat: three, folder: folder.path) }
+        await OpenChats.sweep(three, kin: late)
+        check(!late.strays(of: three).contains { window.contains($0.entry) } && window.allSatisfy(ProcessTree.alive), "nor when nobody saw it start, before it has a port")
+        await idle.stop(grace: .milliseconds(200))
+    }
+
     private static func umask0() -> Bool {
         let mask = umask(0o077)
         umask(mask)

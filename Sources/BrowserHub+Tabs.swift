@@ -86,8 +86,6 @@ extension BrowserHub {
         var personal = 0 { didSet { if personal > oldValue { stepped = .now } } }
         /// Pages on their way that a server printed or an offer opens, which are waited for as the person's own are.
         var awaited = 0
-        /// What the pane says of a page that a link in this one did not open, until another page is there.
-        var failing: (generation: Int, words: String)?
         /// When the person last went somewhere in the tab: with their clicks and keys in the page, what a file needs to be theirs.
         var stepped: ContinuousClock.Instant?
         /// When they last said no to a file, and whether they are being asked about one.
@@ -283,13 +281,9 @@ extension BrowserHub {
         tab.userScrolled = { [weak self] in self?.holdsScroll(chat) ?? false }
         tab.proceeds = { await Turn.pass() }
         // An offer goes once its server's page is open in a tab anyway.
-        tab.changed = { [weak self, weak record] in
-            guard let self else { return }
-            self.revision += 1
-            self.withdraw(chat)
-            guard let record, let failing = record.failing, record.tab.generation != failing.generation else { return }
-            record.failing = nil
-            if self.tabProblems[chat] == failing.words { self.tabProblems[chat] = nil }
+        tab.changed = { [weak self] in
+            self?.revision += 1
+            self?.withdraw(chat)
         }
         tab.failed = { [weak self, weak record] url, why, asked in
             // Where a click of the agent's led is in its reply. A page it asked for itself the person reads of, too.
@@ -341,6 +335,11 @@ extension BrowserHub {
         tab.landed = { [weak self, weak record] _ in
             guard let self, let record, self.groups[record.chat]?.frontRecord === record else { return }
             self.landed(record.chat)
+        }
+        tab.held = { [weak self] url in
+            guard let host = url.host(percentEncoded: false), let ask = self?.held else { return false }
+            let port = url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)
+            return await Task.detached { ask(host, port) }.value
         }
         tab.persons = { [weak record] in record?.isPersonal == true }
         if let wall = wall(of: chat) { tab.setWall(wall) }

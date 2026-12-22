@@ -85,7 +85,7 @@ enum HeaderFact: Equatable, CaseIterable, Identifiable {
 
 /// How the bar's room is shared. Kept Awake becomes its sign first, then Internet Blocked, then Prompts Leave This Mac.
 /// Chat | Terminal stays in words, and then the name is cut. Only where not even a short name would be left, with the
-/// engine's capsule in the narrowest window, Chat | Terminal goes to its signs, and then the capsule's words are shortened.
+/// engine's capsule in the narrowest window, Chat | Terminal goes to its signs, and then the capsule says only what is wrong.
 struct HeaderPlan: Equatable {
     /// The most the name and its line may take.
     var title: CGFloat
@@ -93,7 +93,7 @@ struct HeaderPlan: Equatable {
     var said: Int
     /// Chat | Terminal is drawn in signs.
     var compact = false
-    /// The most the engine's capsule may take.
+    /// What the engine's capsule may take: all it wants, or what its short words take.
     var capsule: CGFloat = 0
 
     /// The gap macOS leaves before the facts and after them, and before what follows the name, and the one between two items
@@ -121,7 +121,7 @@ struct HeaderPlan: Equatable {
         let asks = min(wanted, enough)
         let said = (0 ... facts.count).last { left($0, false) >= asks } ?? 0
         let compact = offered && left(said, false) < least
-        let free = left(said, compact), given = max(min(capsule.whole, capsule.whole - (least - free)), capsule.least)
+        let free = left(said, compact), given = free < least ? capsule.least : capsule.whole
         return HeaderPlan(title: max(min(free + capsule.whole - given, wanted), 40), said: said, compact: compact, capsule: given)
     }
 }

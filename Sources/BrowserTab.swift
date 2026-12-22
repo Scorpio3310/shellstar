@@ -422,6 +422,8 @@ private enum Keys {
     /// The navigation was cancelled. Another one that starts next is followed in its place.
     var superseded = false
     var failure: BrowserError?
+    /// Where the load that failed on the way went.
+    var unreached: URL?
     /// Why a main-frame navigation was refused while this one waited.
     var refusal: String?
     var download: String?
@@ -531,6 +533,8 @@ private struct Unchecked: @unchecked Sendable {
     var keptOut: ((URL) -> Void)?
     /// A page is there, in place of the one before.
     var landed: ((URL) -> Void)?
+    /// Whether macOS is what keeps the app from a device (`LocalNetworkAsk`).
+    var held: ((URL) async -> Bool)?
     /// The tab a page opened this one from. Such a tab may close itself.
     private(set) var openedByPage = false
     /// The history and scroll position, kept by `close` for Reopen Closed Tab.
@@ -1601,6 +1605,7 @@ private struct Unchecked: @unchecked Sendable {
         leaves = nil
         keptOut = nil
         landed = nil
+        held = nil
         persons = nil
         patient = nil
         failed = nil
@@ -1728,7 +1733,14 @@ private struct Unchecked: @unchecked Sendable {
             if deciding > 0 { deadline += now - last }
             last = now
             if watch.finished { break }
-            if let failure = watch.failure { throw failure }
+            if let failure = watch.failure {
+                // Of a device that macOS keeps the app from, WebKit says that it is not there.
+                guard let url = watch.unreached else { throw failure }
+                let known = BrowserWall.device(url) ? await held?(url) == true : false
+                let told = known ? BrowserError.navigation(LocalNetworkAsk.words) : failure
+                failed?(url, Self.words(of: told), true)
+                throw told
+            }
             // Nothing in progress any more: a refusal before the load began, or a move within the same document.
             let idle = current == nil && deciding == 0 && now - watch.begun > .milliseconds(100)
             if idle, let words = watch.download ?? watch.refusal { throw BrowserError.navigation(words) }
@@ -2115,12 +2127,14 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
                 watch.started = current != nil
             } else {
                 watch.failure = .navigation(Self.words(of: error))
+                watch.unreached = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL
             }
         }
         let failing = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL
-        if !calledOff {
-            if !followed { record("error", "Could not open \(Self.short(failing)): \(Self.words(of: error))") }
-            if let failing { failed?(failing, Self.words(of: error), followed) }
+        // One that was asked for says it itself, once it is known what kept it (`follow`).
+        if !followed, !calledOff {
+            record("error", "Could not open \(Self.short(failing)): \(Self.words(of: error))")
+            if let failing { failed?(failing, Self.words(of: error), false) }
         }
         activity()
         refresh()

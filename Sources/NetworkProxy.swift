@@ -259,6 +259,37 @@ final class ChatNetwork: Sendable, Equatable {
         core.stop()
         if first { setup.ended(self) }
     }
+    /// A program that the app itself runs for the chat, such as its project's check, by its first process.
+    struct Guest: Sendable {
+        let id: UUID
+        let entry: ProcessEntry
+        /// What it is called in the chat's list, as a command of the chat's is: its first words.
+        let name: String
+        /// Whether it asked the proxy for anything, and what the rules stopped of that.
+        fileprivate(set) var used = false
+        fileprivate(set) var refused: [Refusal] = []
+    }
+    /// Where one of its connections was to go, and which rule stopped it.
+    struct Refusal: Sendable, Equatable {
+        var host: String
+        var rule: NetStop
+    }
+    /// Lets such a program use the proxy, as the chat's own programs do and with the same rules. Only the app can say it, and
+    /// says it before the program runs its first line. Nil once the chat has ended.
+    func admit(_ entry: ProcessEntry, as name: String) -> UUID? {
+        core.state.withLock { state in
+            guard !state.ended, !state.stopped, state.chat != nil else { return nil }
+            let guest = Guest(id: UUID(), entry: entry, name: name)
+            state.guests.append(guest)
+            return guest.id
+        }
+    }
+    /// It is over: nothing of it is let in any more. What the proxy saw of it.
+    @discardableResult func dismiss(_ id: UUID) -> Guest? {
+        core.state.withLock { state in
+            state.guests.firstIndex { $0.id == id }.map { state.guests.remove(at: $0) }
+        }
+    }
     /// The person took back a site that the chat was let through to, or blocked one: connections to it that are open end.
     func cut() { core.cut() }
     var chat: UUID? { core.state.withLock { $0.chat } }
@@ -297,6 +328,7 @@ final class ChatNetwork: Sendable, Equatable {
         struct State {
             var chat: UUID?
             var leader: ProcessEntry?
+            var guests: [Guest] = []
             var stopped = false
             var ended = false
             var connections = 0
@@ -421,6 +453,8 @@ final class ChatNetwork: Sendable, Equatable {
             /// `addresses`: the only ones to connect to. `direct`: not through the person's own proxy.
             case through(Reach, addresses: [String]?, direct: Bool)
             case stop(NetStop, String)
+            /// A name in `.local` that no device answers to.
+            case missing(String)
         }
         /// The reason in a few words that a header can have: fixed ones, never a name that a program asked for.
         static func phrase(_ rule: NetStop) -> String? {
@@ -454,8 +488,13 @@ final class ChatNetwork: Sendable, Equatable {
             // Named for who can switch it: a program, or its model, else looks for the fault at the device.
             let lan = rules.lan ?? !blocked, closed = "Local Network is off for this chat in \(appName), so \(target.host) was not reached. The person can switch it on, on the chat's Network page."
             if blocked {
-                if lan, let near = near(host) { return .through(Reach(host: host, near: true), addresses: near, direct: true) }
-                if !lan, NetSite.device(host) { return .stop(.lan, closed) }
+                if NetSite.device(host) {
+                    guard lan else { return .stop(.lan, closed) }
+                    let found = near(host)
+                    // Nothing found: macOS may have refused to look, which is no block of the chat's.
+                    if found.isEmpty { return setup.held(target.host, target.port) ? .stop(.macos, LocalNetworkAsk.told(target.host)) : .missing(LocalNetworkAsk.missing(target.host)) }
+                    if found.allSatisfy(NetAddress.near) { return .through(Reach(host: host, near: true), addresses: found, direct: true) }
+                }
                 guard let pass = self.offer(target, origin, upstream, chat: chat) else { return .stop(.internet, Self.offline(lan)) }
                 offer(pass)
                 guard setup.allowed(chat, pass) else { return .stop(.internet, Self.offline(lan)) }
@@ -475,6 +514,7 @@ final class ChatNetwork: Sendable, Equatable {
                 return rules.sites.isEmpty ? .through(Reach(host: host), addresses: nil, direct: false)
                     : .stop(.unnamed, "This chat has sites blocked in \(appName): the rest is reached by name, not by number.")
             case .name(let name):
+                if !lan, NetSite.device(host) { return .stop(.lan, closed) }
                 let far = upstream.map { !$0.bypasses(name) } ?? false
                 // The person's own proxy looks the name up itself, and what it finds nobody here sees. Here it is asked for
                 // too, for a name that leads to the local network by any of its addresses.
@@ -484,17 +524,16 @@ final class ChatNetwork: Sendable, Equatable {
                 return .through(Reach(host: host, near: inside), addresses: far ? nil : found, direct: false)
             }
         }
-        /// Where a host on the local network is, for a chat that reaches nothing else beyond this Mac: by its number, or by a
-        /// name of one word in `.local`, which the devices of the network answer for themselves.
-        private func near(_ host: NetSite.Host) -> [String]? {
-            switch host {
-            case .address(let number): return NetAddress.near(number) ? [number] : nil
-            case .name(let name) where name.hasSuffix(".local") && name.split(separator: ".").count == 2:
-                let found = setup.resolve(name)
-                return !found.isEmpty && found.allSatisfy(NetAddress.near) ? found : nil
-            default: return nil
+        /// Where a device on the local network is (`NetSite.device`): by its number, or by a name of one word in `.local`, which the
+        /// devices of the network answer for themselves. One may say an address elsewhere.
+        private func near(_ device: NetSite.Host) -> [String] {
+            switch device {
+            case .address(let number): [number]
+            case .name(let name): setup.resolve(name)
+            case .odd: []
             }
         }
+        private static let unlet = "macOS did not let it through"
 
         /// Whether what a program says first in a tunnel is for the site it asked for. A site let through takes TLS alone,
         /// with its own name; with sites blocked, whatever names another site than the one asked for is refused.
@@ -517,7 +556,7 @@ final class ChatNetwork: Sendable, Equatable {
         }
         /// Holds back what the program sends until it has said whom it is for, and hands it on when that fits. What the far
         /// end says meanwhile goes on: some speak first. Nil when both have to end, else what was sent.
-        private func greet(_ client: Int32, _ remote: Int32, _ early: [UInt8], _ reach: Reach, _ flow: inout NetFlow) -> Bool {
+        private func greet(_ client: Int32, _ remote: Int32, _ early: [UInt8], _ reach: Reach, _ flow: inout NetFlow, other: () -> Void) -> Bool {
             var held = early
             while true {
                 let hello = NetHello.read(held)
@@ -525,6 +564,7 @@ final class ChatNetwork: Sendable, Equatable {
                     guard Self.fits(hello, reach) else {
                         flow.outcome = .blocked
                         flow.stopped = .other
+                        other()
                         // TLS's own word for it, access denied, for what waits for an answer in TLS.
                         if held.first == 0x16 { _ = Wire.send(client, [0x15, 3, 3, 0, 2, 2, 49], within: 2) }
                         return false
@@ -661,13 +701,18 @@ final class ChatNetwork: Sendable, Equatable {
         func serve(_ client: Int32) {
             let started = Date()
             keepAlive(client)
-            guard let (chat, leader) = state.withLock({ state in state.chat.flatMap { chat in state.leader.map { (chat, $0) } } }) else {
+            guard let (chat, leader, guests) = state.withLock({ state in state.chat.flatMap { chat in state.leader.map { (chat, $0, state.guests) } } }) else {
                 return refuse(client, 403, "This proxy serves one \(appName) chat, which has not started.", unheard: true)
             }
             guard let peer = Core.peerPort(client),
-                  let origin = NetChain.client(port: peer, proxyPort: port, leader: leader, mark: "HTTPS_PROXY=http://127.0.0.1:\(port)",
+                  let origin = NetChain.client(port: peer, proxyPort: port, leader: leader, guests: guests, mark: "HTTPS_PROXY=http://127.0.0.1:\(port)",
                                                tool: setup.tool) else {
                 return refuse(client, 403, "This proxy serves one \(appName) chat, and this program is not part of it.", unheard: true)
+            }
+            if let guest = origin.guest {
+                state.withLock { state in
+                    if let index = state.guests.firstIndex(where: { $0.id == guest }) { state.guests[index].used = true }
+                }
             }
             var buffer: [UInt8] = []
             guard case .found(let end) = Wire.head(client, &buffer, limit: 64 << 10, patience: 60) else { return }
@@ -686,7 +731,16 @@ final class ChatNetwork: Sendable, Equatable {
                                address: ChatNetwork.joined(target.host, target.port), port: target.port, seenBy: .proxy, chain: origin.chain,
                                cause: NetCauses.cause(tool: setup.tool, host: target.host, port: target.port, origin: origin, engine: setup.engine))
             if origin.shared { flow.detail = NetworkGateway.shared(setup.tool) }
+            // Before the program hears of it: it may end at that word, and what it came to is judged by this.
+            func note(_ rule: NetStop?) {
+                guard let guest = origin.guest, let rule else { return }
+                state.withLock { state in
+                    guard let index = state.guests.firstIndex(where: { $0.id == guest }), state.guests[index].refused.count < 40 else { return }
+                    state.guests[index].refused.append(Refusal(host: target.host, rule: rule))
+                }
+            }
             func stop(_ status: Int, _ why: String, _ outcome: NetOutcome, _ rule: NetStop? = nil) {
+                note(rule)
                 refuse(client, status, why, rule: rule)
                 flow.outcome = outcome
                 flow.stopped = rule
@@ -695,7 +749,9 @@ final class ChatNetwork: Sendable, Equatable {
             }
             let reach: Reach, addresses: [String]?, direct: Bool
             switch gate(target, origin, upstream, chat: chat, offer: { flow.allowance = $0 }) {
+            case .stop(.macos, let why): return stop(502, why, .failed(Self.unlet), .macos)
             case .stop(let rule, let why): return stop(403, why, .blocked, rule)
+            case .missing(let why): return stop(502, why, .refused)
             case .through(let made, let known, let straight): (reach, addresses, direct) = (made, known, straight)
             }
 
@@ -744,7 +800,7 @@ final class ChatNetwork: Sendable, Equatable {
                     if !leftover.isEmpty, Wire.send(client, leftover, within: 300) { flow.received += Int64(leftover.count) }
                     leftover = []
                     setup.report(flow)
-                    guard greet(client, remote, early, reach, &flow) else {
+                    guard greet(client, remote, early, reach, &flow, other: { note(.other) }) else {
                         if flow.outcome == .open { flow.outcome = .closed }
                         flow.ended = Date()
                         return setup.report(flow)
@@ -804,6 +860,9 @@ final class ChatNetwork: Sendable, Equatable {
             // This Mac's own names go to its loopback address, whatever a look-up would say.
             let addresses = known ?? (ChatNetwork.numeric(host) ? [host] : ChatNetwork.loopback(host) ? ["127.0.0.1", "::1"] : setup.resolve(host))
             guard !addresses.isEmpty else {
+                if through == nil, NetSite.device(NetSite.host(host)) {
+                    return setup.held(host, port) ? .failed(.failed(Self.unlet), LocalNetworkAsk.told(host), .macos) : .failed(.refused, LocalNetworkAsk.missing(host))
+                }
                 return .failed(.refused, through == nil ? "No such host: \(host)." : "The proxy this Mac uses (\(host)) could not be found.")
             }
             if through == nil { remember(addresses, for: target.host) }
@@ -811,7 +870,7 @@ final class ChatNetwork: Sendable, Equatable {
                 if let fd = setup.connect(address, port) { return .connected(fd, ChatNetwork.joined(address, port)) }
             }
             if through == nil, let near = addresses.first(where: NetFlow.near), setup.held(near, port) {
-                return .failed(.failed("macOS did not let it through"), LocalNetworkAsk.told(host), .macos)
+                return .failed(.failed(Self.unlet), LocalNetworkAsk.told(host), .macos)
             }
             return .failed(.refused, "\(host) refused the connection, or did not answer.")
         }

@@ -24,8 +24,8 @@ struct ChatTranscript: Equatable, Sendable {
     private var places: [String: Place] = [:]
     /// The program said that it waits to try a request again, and nothing has come since.
     private var retrying = false
-    /// The calls that were at work when the person stopped the turn.
-    private var stopped: Set<String> = []
+    /// The person stopped the open turn, which has not ended yet.
+    private var stopping = false
     private var notes = 0
     private struct Place: Equatable, Sendable {
         var turn: Int
@@ -201,8 +201,9 @@ struct ChatTranscript: Equatable, Sendable {
                 }
             }
             if failed { refused(id) }
-            // Most harnesses give a call that the person's Stop ended back as one that failed: it was stopped.
-            if failed, stopped.contains(id) {
+            // Most harnesses give a call that the person's Stop ended back as one that failed: it was stopped. Hermes Agent
+            // may tell of the call itself only then.
+            if failed, stopping {
                 change(id) { $0.changeTool { if $0.status == .failed, !$0.denied { $0.status = .cancelled } } }
             }
 
@@ -280,14 +281,8 @@ struct ChatTranscript: Equatable, Sendable {
         change(&turns[place.turn].items[place.item].content)
     }
 
-    /// The person stops the turn: what is at work now is what that ends.
-    mutating func stop() {
-        guard openTurn != nil, let items = turns.last?.items else { return }
-        stopped = Set(items.compactMap { item in
-            guard case .tool(let call) = item.content, call.status == .pending || call.status == .running else { return nil }
-            return item.id
-        })
-    }
+    /// The person stops the turn: what fails in it from now on is what that ended.
+    mutating func stop() { stopping = openTurn != nil }
 
     /// A call that failed after the person was asked about it: one they said no to was denied, and one whose question
     /// went unanswered because the turn was stopped was stopped. The harness gives both back as failures.
@@ -315,7 +310,7 @@ struct ChatTranscript: Equatable, Sendable {
         for item in turns[last].items { if case .approval(let approval) = item.content, let tool = approval.tool { refused(tool) } }
         turns[last].stop = stop
         retrying = false
-        stopped = []
+        stopping = false
     }
     private static func close(_ content: inout ChatItem.Content) {
         switch content {

@@ -78,9 +78,11 @@ enum AcpHistory {
         return text.firstMatch(of: /(?i)\b(user (has )?(rejected|declined|denied)|(rejected|declined|denied) by (the )?(user|approval))\b/) != nil
     }
 
-    /// Whether a failed call's few words say it was cancelled or interrupted, rather than that it went wrong.
+    /// Whether a failed call's few words say it was cancelled or interrupted, rather than that it went wrong. Qwen Code
+    /// says more, after a mark of its own, and Oh My Pi puts one behind what a command had printed.
     static func stopped(_ output: String) -> Bool {
         let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("[Operation Cancelled]") || text.hasSuffix("[aborted]") { return true }
         guard !text.isEmpty, text.count <= 200 else { return false }
         return text.firstMatch(of: /(?i)\b(cancell?ed|interrupted)\b/) != nil
     }

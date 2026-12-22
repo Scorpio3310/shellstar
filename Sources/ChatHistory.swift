@@ -676,9 +676,11 @@ enum CodexHistory {
                 let action = payload["action"] ?? .object([:])
                 call(payload["call_id"]?.string ?? payload["id"]?.string, name: "local_shell", input: action)
             case "function_call_output", "custom_tool_call_output":
-                guard let id = payload["call_id"]?.string, calls[id] != nil, !described.contains(id) else { return }
+                guard let id = payload["call_id"]?.string, calls[id] != nil else { return }
                 let (output, failed) = Self.output(payload["output"])
-                events.append(.toolFinished(id: id, output: output, failed: failed))
+                if !described.contains(id) { events.append(.toolFinished(id: id, output: output, failed: failed)) }
+                // A command that the person stopped: Codex says that it failed, and only here why.
+                if output?.hasSuffix("\naborted by user") == true { events.append(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled))) }
             case "web_search_call":
                 let id = payload["id"]?.string ?? next("search")
                 let query = payload["action"]?["query"]?.string ?? ""

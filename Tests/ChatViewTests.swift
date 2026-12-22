@@ -529,6 +529,19 @@ extension Tests {
         check(call("bash-6b", chat)?.status == .failed, "and in the next turn one that fails has failed")
         check(AcpHistory.aborted("(no output)\n\n<shell_metadata>\nUser aborted the command\n</shell_metadata>") && !AcpHistory.aborted("echo User aborted the command"),
               "OpenCode 1's words for a stopped command are known")
+        // The same in what the harnesses keep, as Tests/live/run.sh recorded it: Codex and Pi say that it failed.
+        let rollout = ((try? String(contentsOfFile: "Tests/Fixtures/codex-rollout/stopped.jsonl", encoding: .utf8)) ?? "").split(separator: "\n")
+        let pi = [#"{"type":"message","id":"a","message":{"role":"user","content":[{"type":"text","text":"Run it"}]}}"#,
+                  #"{"type":"message","id":"b","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_fake0022","name":"bash","arguments":{"command":"sleep 8"}}],"stopReason":"toolUse"}}"#,
+                  #"{"type":"message","id":"c","message":{"role":"toolResult","toolCallId":"call_fake0022","toolName":"bash","content":[{"type":"text","text":"Command aborted"}],"details":{},"isError":true}}"#,
+                  #"{"type":"message","id":"d","message":{"role":"assistant","content":[],"stopReason":"aborted","errorMessage":"This operation was aborted"}}"#].map { Substring($0) }
+        for (name, events) in [("codex", CodexHistory.events(rollout)), ("pi", PiHistory.events(pi, folder: "/p").events)] {
+            let turns = ChatHistory.of(events, harness: name, folder: "/p").turns
+            let calls = turns.flatMap(\.items).compactMap { if case .tool(let call) = $0.content { call } else { nil } }
+            check(turns.map(\.stop) == [.cancelled] && calls.map(\.status) == [.cancelled] && calls.allSatisfy { !$0.denied }, "\(name): a stopped command reads Stopped from the records too: \(calls.map(\.status)) \(turns.map(\.stop))")
+        }
+        check(AcpHistory.stopped("[Operation Cancelled] Reason: User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.\n\nCommand was cancelled by user before it could complete. There was no output before it was cancelled.")
+              && AcpHistory.stopped("begun\n[aborted]") && !AcpHistory.stopped(String(repeating: "The order was cancelled. ", count: 20)), "Qwen Code's and Oh My Pi's words for it are known")
 
         // What Claude Code gives back for a refused call, live or in its transcript.
         check(ClaudeStreamTools.refused("Permission to use Bash has been denied.") == ChatToolUpdate(denied: true)

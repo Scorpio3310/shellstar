@@ -745,6 +745,8 @@ extension Tests {
             var word = "quince\(kind)chat"
             // Hermes Agent is set up only by its own settings file, which the app's launcher leaves alone and this run has made.
             let own = NetworkGateway.harnesses.contains(harness), chat = own ? run.chat() : run.chat(trusted: true, launched: launch())
+            chat.begin()
+            _ = await run.until { chat.running || !chat.active }
             let went = await run.turn(chat, "Please greet \(word)")
             run.say("history, \(kind), Chat view, one turn", went.ended && run.told(word) && chat.session != nil, "\(chat.phase) \(run.last(chat))")
             made.append(LiveChat(kind: kind, view: "Chat view", word: word, session: chat.session))
@@ -752,7 +754,7 @@ extension Tests {
 
             word = "quince\(kind)terminal"
             if own {
-                let shown = await run.terminal(["sleep:8", "still:", "Please greet \(word)", "key:return", "sleep:8", "still:", "sleep:3"])
+                let shown = await run.terminal(["sleep:8", "still:", "Please greet \(word)", "key:return", "sleep:8", "still:", "sleep:3"]).shown
                 run.say("history, \(kind), terminal, one turn", run.told(word), run.told(word) ? "" : "the model was never asked\n\(shown.suffix(1100))")
                 made.append(LiveChat(kind: kind, view: "terminal", word: word, session: nil))
                 continue
@@ -844,6 +846,9 @@ extension Tests {
             }
             let one = chat(kind)
             await search(run, one, kind)
+            // Its commands too may need a program that it unpacks into its cache first, as OpenCode 2's do.
+            let ran = await run.turn(one, "[\(harness == "claude" ? "bash" : "cmd") echo ran > ran-\(kind).txt] Run it")
+            run.say("search, \(kind), a command", ran.ended && run.file("ran-\(kind).txt") != nil, "asked \(ran.asked) ran \(run.file("ran-\(kind).txt") != nil) \(run.last(one)) \(run.output(one).suffix(200).debugDescription)")
             await run.end(one)
             // The same is said in the terminal, above the harness, before anything is typed.
             guard harness == "opencode", kind != "open", let made = try? LiveLaunch(kind, harness: harness, project: project, app: app, environment: values).launch(folder: project, terminal: true) else { continue }

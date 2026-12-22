@@ -430,8 +430,9 @@ final class ChatTurnMeter {
                               output: most(said?.output, total.output))
         // A first token in no time is one whose wait the meter did not see, as words said all at once.
         var result = ChatTurnFigures(firstToken: firstToken.flatMap { $0 >= 0.1 ? $0 : nil })
-        let known = usage.output.flatMap { $0 > 0 ? $0 : nil } ?? tokens
         let own = scales[writer.harness, writer.model].tokens(written, of: written)
+        // A turn that was stopped may have only a part of its tokens told, or the few that its last request began with.
+        let known = usage.output.flatMap { $0 > 0 && Double($0) >= own / 2 ? $0 : nil } ?? tokens
         let output = known ?? (own > 0 ? max(1, Int(own.rounded())) : nil)
         result.output = output
         result.about = known == nil && output != nil

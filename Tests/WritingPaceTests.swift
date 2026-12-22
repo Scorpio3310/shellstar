@@ -397,6 +397,13 @@ extension Tests {
             check(abs((figures?.generation ?? 0) / 20 - 1) <= 0.1 && figures?.about == !speaker.tells,
                   "\(speaker.rawValue): the turn's own speed leaves out the call that came whole, which took no time that was seen: \(figures?.speed ?? "-")")
         }
+        // A tool that is quick and a prompt that the cache holds: their second and a half is no writing either.
+        for speaker in [Speaker.claude, .codex] {
+            let player = made(speaker.rawValue), quick = (0 ..< 4).map { _ in Request(text: Written(Array(requests[0].thinking.pieces.prefix(100))), call: speaker == .claude ? input.prefix(60) : input.prefix(4), unseen: 14) }
+            player.play(try await speaker.events(quick), quick, streamsCalls: speaker.streamsCalls, rate: 20, reads: 1, runs: 0.5)
+            let shares = player.looks.compactMap { look in look.counted.flatMap { $0.now ? $0.speed.generation / 20 : nil } }
+            check(shares.count > 8 && shares.within(0.12), "\(speaker.rawValue): a quick tool and a short prompt don't make the figure lower: \(shares.words)")
+        }
         // A turn that only calls tools: nothing where the call comes whole, and its input where that streams.
         for speaker in Speaker.allCases {
             let player = made(speaker.rawValue), calls = Array(requests[1 ... 1])
@@ -490,6 +497,11 @@ extension Tests {
             player.pass(3)
             check(player.meter.counted == nil, "And nothing says that it still writes")
         }
+        // Stopped, Claude Code tells the token its request began with, and nothing of the two hundred after it.
+        let begunWith = begun(200)
+        begunWith.take(.turnEnded(.cancelled, usage: ChatUsage(input: 4000, output: 1)))
+        check(begunWith.meter.figures["t"]?.speed == "≈ 20 tok/s" && begunWith.meter.figures["t"]?.output == 200,
+              "A stopped turn whose tokens were not all told has the app's count: \(begunWith.meter.figures["t"]?.detail ?? "-")")
         let short = begun(12)
         short.take(.turnEnded(.endTurn, usage: ChatUsage(input: 4000, output: 13)))
         check(short.looks.allSatisfy { $0.counted == nil } && short.meter.newest == nil, "A reply of a few words has no speed")
@@ -499,6 +511,15 @@ extension Tests {
         check(paused.meter.counted?.now == true, "A second without a word is a second without a word")
         paused.pass(3)
         check(paused.meter.counted?.now == false && paused.meter.counted?.speed.text == "≈ 20 tok/s", "After more than two seconds of nothing it doesn't write now")
+        // A server that holds a call's input back until it is whole: the piece counts as what is in it.
+        let whole = begun(100), input = Written(Array(text.pieces.dropFirst(100).prefix(40)))
+        for part in [input.pieces.prefix(20), input.pieces.dropFirst(20)] {
+            whole.pass(1, writing: true)
+            whole.take(.toolInputDelta(id: "c", part.map(\.text).joined()))
+        }
+        whole.pass(1, writing: true)
+        check(whole.looks.suffix(2).allSatisfy { $0.counted.map { $0.now && abs($0.speed.generation / 20 - 1) <= 0.1 } == true },
+              "A call's input that comes in two parts has its tokens counted, not its parts: \(whole.looks.suffix(2).map { $0.counted?.speed.text ?? "-" })")
         // The person is asked, and the answer comes a minute later.
         let asked = begun(200)
         asked.pass(60)
@@ -550,6 +571,17 @@ extension Tests {
         check(kept.pieces.count == 5 && abs(kept.tokens(single, of: single) - 349) < 1, "And one that was off doesn't stand against the others")
         for _ in 0 ..< 20 { kept.learn(349, from: single) }
         check(kept.texts.count == 5 && kept.pieces.count == 5, "The last five are kept")
+
+        // A request with a call has tokens around it that nobody sees, and teaches nothing either.
+        for called in [false, true] {
+            let scales = TokenScales(), player = made(scales: scales)
+            player.take(.turnStarted(id: "t"))
+            for piece in text.pieces { player.pass(0.1, writing: true); player.take(.textDelta(id: "m", piece.text)) }
+            if called { player.take(.toolStarted(id: "c", name: "Bash", kind: .execute, title: "make")) }
+            player.take(.usage(ChatUsage(input: 4000, output: text.tokens + 60)))
+            player.take(.turnEnded(.endTurn, usage: nil))
+            check((scales["claude", "x"] == TokenScale()) == called, "A reply \(called ? "with a call teaches nothing" : "without a call teaches"): \(scales["claude", "x"].texts)")
+        }
 
         // By harness and model: what one model's replies taught says nothing of another's.
         let scales = TokenScales()

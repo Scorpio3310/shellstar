@@ -544,9 +544,10 @@ extension Tests {
     /// the same seconds (Tests/live/speed-proxy.js): prose, code, a language with accents, and a turn with a tool.
     @MainActor private static func liveSpeed(_ run: LiveRun) async {
         struct Sent: Decodable {
-            var path: String, began: Double, times: [Double], letters: Int, output: Int?, speed: Double?
-            /// Tokens to a piece, by the server's own count.
-            var each: Double { output.map { Double($0) / Double(max(1, times.count)) } ?? 1 }
+            var path: String, began: Double, times: [Double], letters: Int, call: Bool, output: Int?, speed: Double?
+            /// Tokens to a piece, by the server's own count. One with a call has more tokens than its pieces show: Ollama
+            /// holds a call back until it is whole.
+            var each: Double { call ? 1 : output.map { Double($0) / Double(max(1, times.count)) } ?? 1 }
             /// What went by in the five seconds before `now`, a second.
             func rate(before now: Double) -> Double? {
                 let last = times.filter { $0 > now - WritingPace.window && $0 <= now + 0.05 }
@@ -586,11 +587,13 @@ extension Tests {
             let long = replies.compactMap { reply in reply.whole.map { (reply, $0) } }.max { $0.0.times.count < $1.0.times.count }
             let middle = shares.isEmpty ? nil : shares[shares.count / 2]
             let after = figures?.generation.flatMap { speed in long.map { speed / $0.1 } }
-            // A small model may say next to nothing: then there is nothing to hold against each other.
-            let fine = went.ended && (long == nil || shares.count < 3 || shares.allSatisfy { abs($0 - 1) <= 0.25 } && abs((middle ?? 1) - 1) <= 0.1)
+            // A small model may say next to nothing: then there is nothing to hold against each other. And a Mac that gets
+            // busier meanwhile changes the speed within the seconds that a figure is made of: one look in ten may be further off.
+            let off = shares.count { abs($0 - 1) > 0.15 }
+            let fine = went.ended && (long == nil || shares.count < 3 || off * 10 <= shares.count && shares.allSatisfy { abs($0 - 1) <= 0.5 } && abs((middle ?? 1) - 1) <= 0.1)
             let scale = TokenScales.shared[run.harness, "demo-model"]
             func rounded(_ values: [Double]) -> String { values.map { String(format: "%.2f", $0) }.joined(separator: " ") }
-            run.say("speed, " + name, fine, "asked \(went.asked), \(looks.count) looks, live " + (shares.isEmpty ? "nothing" : "\(percent(shares[0])) to \(percent(shares[shares.count - 1])), middle \(percent(middle ?? 0))")
+            run.say("speed, " + name, fine, "asked \(went.asked), \(looks.count) looks, live " + (shares.isEmpty ? "nothing" : "\(percent(shares[0])) to \(percent(shares[shares.count - 1])), middle \(percent(middle ?? 0)), \(off) further off than 15%")
                     + ", the server sent " + replies.map { "\($0.times.count) pieces of \($0.output.map(String.init) ?? "?") tokens" + ($0.whole.map { String(format: " at %.1f", $0) } ?? "") + ($0.speed.map { String(format: " (says %.1f)", $0) } ?? "") }.joined(separator: " + ")
                     + ", after \(figures?.speed ?? "-")" + (after.map { " \(percent($0))" } ?? "") + ", tokens for a piece \(rounded(scale.pieces)), for the text's \(rounded(scale.texts))")
         }

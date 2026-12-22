@@ -6,13 +6,14 @@
 const http = require('http'), fs = require('fs');
 const [port, out, target] = process.argv.slice(2), base = new URL(target);
 
-/** What a stream's event holds: how many letters of a reply, and what it says of the tokens. */
+/** What a stream's event holds: how many letters of a reply, whether they are a call's, and what it says of the tokens. */
 function read(event) {
-  const found = { letters: 0, output: null, speed: null };
+  const found = { letters: 0, call: false, output: null, speed: null };
   const delta = event.choices?.[0]?.delta;
   for (const text of [delta?.content, delta?.reasoning_content, delta?.reasoning, ...(delta?.tool_calls ?? []).map((call) => call.function?.arguments ?? '')]) found.letters += text?.length ?? 0;
   if (event.type === 'content_block_delta') found.letters += (event.delta.text ?? event.delta.thinking ?? event.delta.partial_json ?? '').length;
   if (typeof event.delta === 'string' && event.type?.startsWith('response.')) found.letters += event.delta.length;
+  found.call = Boolean(delta?.tool_calls) || event.delta?.partial_json != null || (event.type ?? '').startsWith('response.function_call');
   found.output = event.usage?.completion_tokens ?? (event.type === 'message_delta' ? event.usage?.output_tokens : null) ?? event.response?.usage?.output_tokens ?? null;
   found.speed = event.timings?.predicted_per_second ?? null;
   return found;
@@ -27,7 +28,7 @@ http.createServer((request, answer) => {
     const up = http.request({ host: base.hostname, port: base.port, path: request.url, method: request.method, headers }, (reply) => {
       answer.writeHead(reply.statusCode, reply.headers);
       const stream = (reply.headers['content-type'] ?? '').includes('event-stream');
-      const record = { path: request.url, began, times: [], letters: 0, output: null, speed: null };
+      const record = { path: request.url, began, times: [], letters: 0, call: false, output: null, speed: null };
       let held = '';
       reply.on('data', (data) => {
         answer.write(data);
@@ -41,6 +42,7 @@ http.createServer((request, answer) => {
           let found;
           try { found = read(JSON.parse(line.slice(5))); } catch { continue; }
           if (found.letters) { record.times.push(now); record.letters += found.letters; }
+          record.call ||= found.call;
           record.output = found.output ?? record.output;
           record.speed = found.speed ?? record.speed;
         }

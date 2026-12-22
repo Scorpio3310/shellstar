@@ -136,8 +136,8 @@ extension Tests {
         chat.trustFolder()
         check(chat.refusal == nil, "Once the folder is trusted, that is said no longer")
         check(await soon { ChatOpening.begins(chat) }, "Once the folder is trusted, it does")
-        check(chat.hint("Claude Code") == "Ask Claude Code, / for commands, @ for files", "A new chat's field says what a message can hold")
-        check(chat.hint("Claude Code") { $0.count < 40 } == "Ask Claude Code…", "in fewer words where they would take a second line")
+        check(chat.hint("Claude Code") == "Write a task, / for commands, @ for files", "A new chat's field says what a message can hold")
+        check(chat.hint("Claude Code") { $0.count < 40 } == "Write a task…", "in fewer words where they would take a second line")
         _ = await soon { chat.phase == .running }
         chat.draft = ""
         chat.refuse("No")
@@ -215,7 +215,7 @@ extension Tests {
         for typed in ["", "Then check it on a phone-sized window too."] {
             conversation.draft = typed
             for width in [312, 392, 672] as [CGFloat] {
-                let host = NSHostingController(rootView: ChatDock(state: state, chat: chat, conversation: conversation, empty: false))
+                let host = NSHostingController(rootView: ChatDock(state: state, chat: chat, conversation: conversation, opens: false))
                 let size = host.sizeThatFits(in: CGSize(width: width, height: 600))
                 check(size.width <= width + 0.5, "The composer keeps to a column of \(Int(width)) points\(typed.isEmpty ? "" : " with words in it"): \(size.width)")
             }

@@ -230,6 +230,8 @@ extension NetworkHub {
     func set(_ chat: UUID, _ switches: NetSwitches) {
         if switches.blocked { blocked.insert(chat) } else { blocked.remove(chat) }
         if switches.quiet { quiet.insert(chat) } else { quiet.remove(chat) }
+        // A site let through is so while the rest is blocked. Blocked again, the chat begins with none.
+        if !switches.blocked { allowed[chat] = nil }
         // Whatever started the chat's programs, it took what waited (`next`).
         waiting[chat] = nil
         told.insert(chat)

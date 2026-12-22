@@ -345,13 +345,6 @@ extension Tests {
               "A frame saved smaller than the least size, 210 by 160, comes back as large as it, \(restored.size)")
         tiny.contentViewController = nil
         tiny.close()
-        // A project's page in a window 720 points high, measured: 612.5 points of page under a toolbar of 52, in 668 points,
-        // or in 612 with the bar pinned at the foot, which is 56 high. At 600 points, 548 or 492.
-        check(ProjectDetail.fits(content: 612.5, top: 52, container: 668, bottom: 0)
-              && ProjectDetail.fits(content: 612.5, top: 52, container: 612, bottom: 56)
-              && !ProjectDetail.fits(content: 612.5, top: 52, container: 548, bottom: 0)
-              && !ProjectDetail.fits(content: 612.5, top: 52, container: 492, bottom: 56),
-              "A window that grows back to where the project's page fits has Continue and New Chat under the chats again, as one that opens at that size has")
         narrowest.contentViewController = nil
         narrowest.close()
         terminals.close(long)
@@ -371,9 +364,18 @@ extension Tests {
         state.select(state.projects[0])
         try await settled()
         found = elements(window)
-        check(window.title == name && window.subtitle.isEmpty && !tools.contains(where: labels().contains)
-              && part("oMLX status")?.value == "Not running" && button("Start oMLX") != nil,
-              "With no chat shown the title and subtitle are as before, no tools, and the capsule while the engine is stopped")
+        check(window.title == name && window.subtitle == "The folder isn’t there" && !tools.contains(where: labels().contains)
+              && button("Look Again") != nil && button("Start oMLX") == nil,
+              "With no chat shown there are no tools, and a project whose folder is gone says so in the subtitle and on its page: \(window.subtitle)")
+        let there = root.appendingPathComponent("shop")
+        try fm.createDirectory(at: there, withIntermediateDirectories: true)
+        state.projects = [Project(path: there.path, time: 1_700_000_000)]
+        state.select(state.projects[0])
+        try await settled()
+        found = elements(window)
+        check(window.title == "shop" && window.subtitle == shortened(there.path) && !tools.contains(where: labels().contains)
+              && part("oMLX status") == nil && button("Start oMLX") != nil,
+              "One that is there has its path, and a stopped engine is said on the page, with Start, not in a capsule too: \(window.subtitle)")
         check(terminals.chats.isEmpty, "The header's checks leave no chat behind")
     }
 

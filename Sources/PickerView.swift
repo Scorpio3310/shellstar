@@ -25,7 +25,12 @@ struct PickerView: View {
             }
             // A search finds a project by its chats too, so the project is looked up among all of them.
             guard let item = state.projects.first(where: { $0.path == tag }) else { return }
+            // The list moves its own selection with the arrow keys while it has the keyboard, and they go on through it. A
+            // click on a project is to write there.
+            let click = [.leftMouseDown, .leftMouseUp].contains(NSApp.currentEvent?.type)
+            state.drafts.passing = click ? nil : item.path
             state.select(item)
+            if click { state.drafts.focus = item.path }
         })
     }
 
@@ -102,6 +107,7 @@ struct PickerView: View {
         .sheet(item: Binding(get: { state.loose.going }, set: { state.loose.going = $0 })) { GoOnSheet(state: state, editor: $0) }
         .modifier(CloseConfirmation(state: state))
         .modifier(MoveConfirmation(state: state))
+        .modifier(BlockConfirmation(state: state))
         .modifier(UnloadOthersConfirmation(state: state))
         .modifier(InstallNote(state: state))
         .modifier(UpdateConfirmation(state: state))
@@ -121,7 +127,10 @@ struct PickerView: View {
     private var corner: Int { state.columns == .detailOnly ? state.callers : -1 }
 
     /// Whether the toolbar has the engine's capsule. See `EngineCapsule.shown`.
-    private var engineCapsule: Bool { EngineCapsule.shown(ChatHeader.Facts(state), starting: state.starting) }
+    /// A project's page says it under its field, beside what else its next chat waits for.
+    private var engineCapsule: Bool {
+        (state.terminals.shown != nil || state.selected == nil) && EngineCapsule.shown(ChatHeader.Facts(state), starting: state.starting)
+    }
 
     /// One list of the projects with their chats under them. See `SidebarList`.
     private var sidebar: some View { SidebarList(state: state, selection: selection) }

@@ -33,6 +33,9 @@ struct NetFlow: Sendable, Equatable, Identifiable, Codable {
     /// What the cause was in words, when the app knows it: the tool call's command or URL, as the hooks or the
     /// harness's transcript say it. Shown in the row's details.
     var detail: String? = nil
+    /// What the person can let through of a connection that Block Internet stopped, or let through of one that passed
+    /// although it is on. Nil for every other. See `NetAllowance`.
+    var allowance: NetAllowance? = nil
 
     /// The program that opened it.
     var process: String { chain.last ?? "" }
@@ -42,6 +45,24 @@ struct NetFlow: Sendable, Equatable, Identifiable, Codable {
     var online: Bool { !NetFlow.local(host ?? address) }
     /// To the chat's model, on another computer.
     var modelElsewhere: Bool { cause == .model && online }
+    /// To a device on this Mac's own network, by its number or its `.local` name. A site whose name leads there is not told
+    /// from others here: only what was asked for is looked at.
+    var near: Bool {
+        guard online, !modelElsewhere, let asked = (host ?? NetworkHistory.hostOnly(address)).lowercased() as String? else { return false }
+        return asked.hasSuffix(".local") || NetFlow.near(asked)
+    }
+    /// Whether an address by its number is of a network like the one at home or at work, or of one cable or radio.
+    static func near(_ address: String) -> Bool {
+        let bare = NetEngine.bare(address)
+        var four = in_addr(), six = in6_addr()
+        if inet_pton(AF_INET, bare, &four) == 1 {
+            let number = UInt32(bigEndian: four.s_addr)
+            return number >> 24 == 10 || number >> 20 == 0xAC1 || number >> 16 == 0xC0A8 || number >> 16 == 0xA9FE
+        }
+        guard inet_pton(AF_INET6, bare, &six) == 1 else { return false }
+        let first = withUnsafeBytes(of: &six) { UInt16($0[0]) << 8 | UInt16($0[1]) }
+        return first >> 9 == 0xFC >> 1 || first >> 6 == 0xFE80 >> 6
+    }
     /// It ends at the engine on this Mac, which passes it on (see `NetworkHub.modelPlace`).
     var passedOn: Bool { modelElsewhere && NetFlow.local(address) }
     /// It went around the chat's proxy. One to the engine on this Mac was never to go through it.
@@ -95,15 +116,25 @@ enum NetCause: Sendable, Equatable, Hashable, Codable {
     var label: String {
         switch self {
         case .model: "Model"
-        case .harness(let what): what.map { "Harness · \($0)" } ?? "Harness"
+        case .harness(let what): what.map { "Harness · " + NetCause.said($0).lowercased() } ?? "Harness"
         case .tool(let name): "Tool · \(name)"
         case .command(let words): "Command · \(words)"
-        case .mcp(let name): "MCP · \(name)"
-        case .unknown: "Unknown"
+        case .mcp(let name): "MCP server · \(name)"
+        case .unknown: "Reason not known"
         }
     }
     /// The chip's words for a model on another computer.
-    static let modelElsewhere = "Model · remote"
+    static let modelElsewhere = "Model · elsewhere"
+    /// What a harness did by itself, in the words the window has for it. The word itself is the history's.
+    static func said(_ what: String) -> String {
+        switch what {
+        case "telemetry": "Usage statistics"
+        case "update": "Looks for updates"
+        case "model list": "Its list of models"
+        case "plugins", "plugin marketplace": "Its plugins"
+        default: what.prefix(1).uppercased() + what.dropFirst()
+        }
+    }
 }
 
 enum NetOutcome: Sendable, Equatable, Codable {
@@ -120,6 +151,8 @@ enum NetOutcome: Sendable, Equatable, Codable {
 struct NetSummary: Sendable, Equatable {
     /// Hosts reached that are not on this Mac.
     var hosts = 0
+    /// Of those, the devices on this Mac's own network.
+    var near = 0
     var sent: Int64 = 0
     var received: Int64 = 0
     /// Attempts Block Internet stopped.
@@ -177,6 +210,15 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     /// The switches that wait for a running chat's reply to end (see `NetworkWait`). Its programs run on as `blocked` and
     /// `quiet` say, which is what every view shows of it.
     var waiting: [UUID: NetworkWait] = [:]
+    /// The sites that the person lets a chat with Block Internet reach (see `NetAllowance`). Only `allow` adds one. They go
+    /// with the chat, and with Block Internet.
+    var allowed: [UUID: Set<NetAllowance>] = [:] {
+        didSet { if allowed != oldValue { allowances?(allowed) } }
+    }
+    /// Told of them at once, for the chats' proxies: what is taken back ends there. Set by the watch.
+    @ObservationIgnored var allowances: (@MainActor ([UUID: Set<NetAllowance>]) -> Void)?
+    /// Whether a site is one that no chat may be let through to: where a cloud model runs. Set by the window.
+    @ObservationIgnored var refuses: (@MainActor (String) -> Bool)?
     /// Why the app cannot watch, when it cannot. Nil while it can.
     var problem: String?
     /// What may be watched and kept, and how new chats start.
@@ -240,7 +282,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
 
     func summary(_ chat: UUID) -> NetSummary {
         var result = NetSummary()
-        var hosts = Set<String>()
+        var hosts = Set<String>(), near = Set<String>()
         lazy var still = modelPlace.map { $0(chat) != nil } ?? true
         for flow in flows[chat] ?? [] {
             if flow.outcome == .blocked { result.blocked += 1; continue }
@@ -254,12 +296,13 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
                 }
             }
             guard flow.online else { continue }
-            hosts.insert(flow.name)
+            if hosts.insert(flow.name).inserted, flow.near { near.insert(flow.name) }
             result.sent += flow.sent
             result.received += flow.received
             if flow.direct { result.direct += 1 }
         }
         result.hosts = hosts.count
+        result.near = near.count
         return result
     }
 
@@ -272,6 +315,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         blocked.remove(chat)
         quiet.remove(chat)
         waiting[chat] = nil
+        allowed[chat] = nil
         told.remove(chat)
         own[chat] = nil
         revived.remove(chat)

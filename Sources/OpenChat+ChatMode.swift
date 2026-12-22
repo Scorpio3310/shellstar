@@ -21,7 +21,8 @@ extension OpenChat {
         guard !over else { return false }
         // A first message that waits for the engine has begun no reply (see ChatTurns.swift).
         if let conversation { return conversation.busy || conversation.opening && conversation.held == nil }
-        return running && ContextPanel.busy(activity)
+        // One that has not worked on a turn in this run writes none: it may ask whether the folder is trusted.
+        return running && ContextPanel.busy(activity) && worked
     }
     /// Whether one may be, as far as anyone can tell: the person has written to a harness that says nothing of its turns
     /// in its terminal.

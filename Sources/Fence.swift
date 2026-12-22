@@ -803,8 +803,8 @@ enum Fence {
     }
     /// A harness's names with the project's in them (`FenceHarness`): `{slug}` as Claude Code and Qwen Code name the folder
     /// of its chats, `{pi}` as Pi does. By another name what a harness writes is refused, or not found again. There are two
-    /// for `{slug}` where an accent stands on the disk as a sign of its own: Claude Code 2.1.353 composes it first, and of
-    /// Qwen Code it isn't known. Claude Code's is the first.
+    /// for `{slug}` where an accent stands on the disk as a sign of its own: Claude Code 2.1.353 composes it first, and Qwen
+    /// Code 0.30.3 doesn't (tried in the VM). Claude Code's is the first.
     private static func naming(_ plan: FencePlan) -> (String) -> [String] {
         let project = real(plan.project), pi = piFolder(project, plan)
         let slugs = [project.precomposedStringWithCanonicalMapping, project].map(Sessions.folderName).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }

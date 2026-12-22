@@ -14,8 +14,8 @@ extension Tests {
     }
 
     /// Claude Code and Qwen Code: every UTF-16 unit but an ASCII letter or digit is a hyphen, so an emoji is two. Claude Code
-    /// 2.1.353 composes the name first, cuts it at 200 and adds a hash: a path of 201 signs ended in "-cdzvp". Tried in the
-    /// VM, on 22 December 2026.
+    /// 2.1.353 composes the name first, cuts it at 200 and adds a hash: a path of 201 signs ended in "-cdzvp". Qwen Code
+    /// 0.30.3 takes the name as it stands on the disk. Tried in the VM, on 22 December 2026.
     private static func hyphens(_ path: String) -> String {
         path.utf16.map { unit in
             switch unit { case 48 ... 57, 65 ... 90, 97 ... 122: String(UnicodeScalar(UInt8(unit))); default: "-" }
@@ -48,14 +48,14 @@ extension Tests {
         let base = URL(fileURLWithPath: Fence.real(temp.path)).appendingPathComponent("names-" + UUID().uuidString.prefix(8)), home = base.appendingPathComponent("home")
         let sites = home.path + "/Sites", caches = base.appendingPathComponent("fences"), temporary = base.appendingPathComponent("T")
         for folder in [sites, caches.path, temporary.path] { try fm.createDirectory(atPath: folder, withIntermediateDirectories: true) }
-        func long(_ count: Int) -> String {
-            var path = sites
-            while path.count + 40 < count { path += "/A folder with a name of its own" }
-            return path + "/" + String(repeating: "x", count: count - path.count - 1)
+        /// Two that are longer than Claude Code's names, with the same 200 signs before the cut.
+        func long(_ count: Int, _ sign: String) -> String {
+            let common = sites + "/A folder " + String(repeating: "x", count: max(1, 205 - sites.count - 10))
+            return common + "/" + String(repeating: sign, count: count - common.count - 1)
         }
         var folders = [("a plain name", sites + "/a"), ("a space", sites + "/b shop"), ("a dot", sites + "/c.shop"), ("an underscore", sites + "/d_shop"),
                        ("an umlaut", sites + "/e M\u{FC}ller"), ("an umlaut of two signs", sites + "/f Mu\u{308}ller"), ("an umlaut that the app writes in two signs", sites + "/i Mu\u{308}ller"), ("an apostrophe", sites + "/g Anna's"),
-                       ("an emoji", sites + "/h \u{1F6D2}"), ("a long path", long(230)), ("a longer path", long(330))].map { NamedFolder(what: $0, path: $1) }
+                       ("an emoji", sites + "/h \u{1F6D2}"), ("a long path", long(230, "l")), ("a longer path", long(330, "m"))].map { NamedFolder(what: $0, path: $1) }
         check(sites.count < 190 && folders[9].path.count == 230 && folders[10].path.count == 330 && Set(folders.map(\.path)).count == folders.count, "names: the folders are as long as they should be: \(sites.count)")
         for (index, folder) in folders.enumerated() {
             // Made with these very bytes, which FileManager would write in its own way.

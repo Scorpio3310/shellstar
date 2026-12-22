@@ -81,10 +81,10 @@ struct BrowserChromeButtonStyle: ButtonStyle {
 // MARK: The toolbar
 
 /// The row above the tabs: Back and Forward, the address with whoever has the browser in it, Point at Element and
-/// Page Size, and Open in Default Browser with New Tab and Expand Browser, each group in a capsule of glass. In a narrow pane Take Over or Hand
-/// Back is its symbol alone; narrower still Point at Element, the sizes and Open in Default Browser fold into one menu, ⋯, and the buttons
-/// close up a little; and at the narrowest New Tab and Expand Browser join them there, so that the address keeps
-/// its room.
+/// Page Size, and Open in Default Browser with New Tab and Expand Browser, each group in a capsule of glass. In a
+/// narrow pane Take Over or Hand Back is its symbol alone and the buttons close up a little; narrower still Point at
+/// Element, the sizes and Open in Default Browser fold into one menu, ⋯; and at the narrowest New Tab and Expand
+/// Browser join them there, so that the address keeps its room.
 struct BrowserToolbar: View {
     enum Step { case back, forward, reload, stop }
     let state: PickerState
@@ -110,21 +110,24 @@ struct BrowserToolbar: View {
 
     /// How the toolbar fits its width.
     struct Fit: Equatable {
-        /// Take Over or Hand Back as its symbol alone.
+        /// Take Over or Hand Back as its symbol alone, and the buttons a little narrower, closer together.
         var compact = false
-        /// Point at Element, Page Size and Open in Default Browser in one menu, ⋯, and Back, Forward and ⋯ a little narrower, closer together.
+        /// Point at Element, Page Size and Open in Default Browser in one menu, ⋯.
         var folded = false
         /// New Tab and Expand Browser in ⋯ too.
         var least = false
-        /// Back's and Forward's width, and ⋯'s.
-        var step: CGFloat { folded ? 30 : BrowserToolbar.button.width }
+        // The buttons close up with Take Over's words gone, so that the address keeps its room beside all of them.
+        /// The width of Back and Forward, of Point at Element and Page Size, and of ⋯.
+        var step: CGFloat { compact ? 30 : BrowserToolbar.button.width }
+        /// The width of Open in Default Browser, New Tab and Expand Browser.
+        var small: CGFloat { compact ? 28 : BrowserToolbar.button.height }
         /// The room between the capsules.
-        var gap: CGFloat { folded ? 6 : BrowserToolbar.spacing }
+        var gap: CGFloat { compact ? 6 : BrowserToolbar.spacing }
     }
     /// Take Over and Hand Back say their words from this width of the toolbar on, a pane of 600 points.
     nonisolated static let wordsFrom: CGFloat = 580
-    /// Point at Element, the sizes and Open in Default Browser fold into ⋯ under this width of the toolbar, a pane of 530 points.
-    nonisolated static let foldUnder: CGFloat = 510
+    /// Point at Element, the sizes and Open in Default Browser fold into ⋯ under this width of the toolbar, a pane of 500 points.
+    nonisolated static let foldUnder: CGFloat = 480
     /// New Tab and Expand Browser join them under this width, a pane of 400 points.
     nonisolated static let leastUnder: CGFloat = 380
     nonisolated static func fit(_ width: CGFloat) -> Fit {
@@ -154,16 +157,16 @@ struct BrowserToolbar: View {
                         .browserGlass(Capsule())
                 } else {
                     HStack(spacing: 0) {
-                        BrowserPickButton(state: state, chat: chat)
-                        BrowserViewportMenu(state: state, chat: chat)
+                        BrowserPickButton(state: state, chat: chat, width: fit.step)
+                        BrowserViewportMenu(state: state, chat: chat, width: fit.step)
                     }
                     .browserGlass(Capsule())
                 }
                 if !fit.least {
                     HStack(spacing: 0) {
-                        if !fit.folded { BrowserOutsideButton(state: state, chat: chat) }
-                        BrowserNewTabButton(state: state, chat: chat)
-                        BrowserExpandButton(state: state, chat: chat)
+                        if !fit.folded { BrowserOutsideButton(state: state, chat: chat, width: fit.small) }
+                        BrowserNewTabButton(state: state, chat: chat, width: fit.small)
+                        BrowserExpandButton(state: state, chat: chat, width: fit.small)
                     }
                     .browserGlass(Capsule())
                 }
@@ -322,6 +325,7 @@ struct BrowserLoadingBar: View {
 struct BrowserNewTabButton: View {
     let state: PickerState
     let chat: OpenChat
+    var width = BrowserToolbar.button.height
     @Environment(\.browserHub) private var standIn
 
     var body: some View {
@@ -329,7 +333,7 @@ struct BrowserNewTabButton: View {
         let room = hub.roomForTab(chat.id)
         Button { hub.newTab(chat) } label: {
             Label("New Tab", systemImage: "plus").labelStyle(.iconOnly)
-                .frame(width: BrowserToolbar.button.height, height: BrowserToolbar.button.height)
+                .frame(width: width, height: BrowserToolbar.button.height)
         }
         .buttonStyle(BrowserChromeButtonStyle())
         .disabled(!room)
@@ -342,6 +346,7 @@ struct BrowserNewTabButton: View {
 struct BrowserExpandButton: View {
     let state: PickerState
     let chat: OpenChat
+    var width = BrowserToolbar.button.height
     @Environment(\.browserHub) private var standIn
 
     static func title(_ on: Bool) -> String { on ? "Show Chat Beside Browser" : "Expand Browser" }
@@ -362,7 +367,7 @@ struct BrowserExpandButton: View {
             Label(Self.title(on), systemImage: Self.symbol(on))
                 .labelStyle(.iconOnly)
                 .font(.system(size: 12.5, weight: .medium))
-                .frame(width: BrowserToolbar.button.height, height: BrowserToolbar.button.height)
+                .frame(width: width, height: BrowserToolbar.button.height)
         }
         .buttonStyle(BrowserChromeButtonStyle())
         .help(Self.help(on))

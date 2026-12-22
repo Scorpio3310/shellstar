@@ -48,6 +48,7 @@ struct BrowserOutsideButton: View {
     let state: PickerState
     let chat: OpenChat
     @Environment(\.browserHub) private var standIn
+    var width = BrowserToolbar.button.height
     @State private var help = BrowserOutside.help(nil)
 
     var body: some View {
@@ -57,7 +58,7 @@ struct BrowserOutsideButton: View {
         Button { hub.openOutside(chat.id) } label: {
             Label(BrowserOutside.title, systemImage: BrowserOutside.symbol).labelStyle(.iconOnly)
                 .font(.system(size: 13, weight: .medium))
-                .frame(width: BrowserToolbar.button.height, height: BrowserToolbar.button.height)
+                .frame(width: width, height: BrowserToolbar.button.height)
         }
         .buttonStyle(BrowserChromeButtonStyle())
         .disabled(BrowserOutside.page(hub, chat.id) == nil)

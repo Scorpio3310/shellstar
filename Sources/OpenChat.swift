@@ -75,6 +75,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     }
     /// Why the newest turn stopped, as a harness's hooks said it. Claude Code's comes from its transcript instead.
     @ObservationIgnored private(set) var turnReason: String?
+    /// What the project's check came to, while the end of its turn is told.
+    @ObservationIgnored private(set) var verdict: ChatCall?
     /// When the hook that last said what the chat does was started (mach absolute time). A harness may start its
     /// hooks for two events at once, and their reports then race: one started earlier says something older.
     @ObservationIgnored private var hookStarted: UInt64 = 0
@@ -645,6 +647,13 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             guard running else { return }
             turnReason = reason
             move(to: next)
+            announceServers()
+        case .checked(let next, let reason, let call):
+            guard running else { return }
+            turnReason = reason
+            verdict = call
+            move(to: next)
+            verdict = nil
             announceServers()
         case .report(let report, let window):
             if let window { limit = window }

@@ -331,7 +331,7 @@ final class OpenChats {
         guard chat.tool == Harness.standard, chat.conversation == nil else {
             // A harness's hooks say why, where they do, and in Chat mode the harness's own events. They may say that a
             // turn failed when the program says only that it is done.
-            chat.conclude(ChatCall.turn(failed: failed || chat.turnReason != nil, reason: chat.turnReason), after: count)
+            chat.conclude(chat.verdict ?? ChatCall.turn(failed: failed || chat.turnReason != nil, reason: chat.turnReason), after: count)
             return
         }
         let read = turnEnd, wait = settling, leader = chat.process, folder = chat.folder, session = chat.session
@@ -380,6 +380,7 @@ final class OpenChats {
     @discardableResult
     private func end(_ retired: OpenChat.Retired) -> Task<Void, Never>? {
         guard !retired.targets.isEmpty || retired.conversation != nil else { return nil }
+        retired.conversation?.checker?.close()
         let task = Task {
             await retired.conversation?.end()
             if !retired.targets.isEmpty { _ = await ProcessTree.end(retired.targets) }

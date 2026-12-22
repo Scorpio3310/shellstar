@@ -92,40 +92,21 @@ extension Tests {
     }
 }
 
-/// The card of a turn's changes as it stands in the column, with the check's line as its last one. The column's own card
-/// needs a conversation (`ChatChangesCard`); this has its look and made-up files.
-private struct CheckTurnPicture: View {
+/// The card of a turn's changes with the check's line as its last one, with made-up files that can be undone.
+@MainActor private struct CheckTurnPicture: View {
     let files: [(path: String, added: Int, removed: Int)]
     let line: ChatCheckLine
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Image(systemName: "plusminus").foregroundStyle(ChatInk.secondary)
-                    Text(files.count == 1 ? "1 file changed" : "\(files.count) files changed").fontWeight(.semibold)
-                    ChatCounts(added: files.reduce(0) { $0 + $1.added }, removed: files.reduce(0) { $0 + $1.removed })
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                    Spacer()
-                    Button("Review") {}.controlSize(.small)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(files, id: \.path) { file in
-                        HStack {
-                            Text(file.path).font(.system(.callout, design: .monospaced)).foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.middle)
-                            Spacer(minLength: 8)
-                            ChatCounts(added: file.added, removed: file.removed)
-                        }
-                    }
-                }
-                .padding(.leading, 24)
-            }
-            .padding(12)
-            Divider().padding(.leading, 12)
-            line
+    private static let folder = "/Users/someone/Sites/coffee-store"
+    private var changes: ChatTurnChanges {
+        let edits = files.map { file in
+            let lines = (0 ..< file.removed).map { "-  const old\($0) = readCart();\n" } + (0 ..< file.added).map { "+  const line\($0) = applyCode(cart);\n" }
+            return DiffModel.parse("--- a/\(file.path)\n+++ b/\(file.path)\n@@ -10,\(file.removed + 2) +10,\(file.added + 2) @@\n export function total() {\n\(lines.joined())   return cart;\n", path: Self.folder + "/" + file.path)[0]
         }
-        .font(.callout)
-        .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
+        return ChatTurnChanges(edits, Tests.undoTurn(files.map { Tests.undoFile($0.path, $0.added, $0.removed) }), folder: Self.folder)
+    }
+
+    var body: some View {
+        ChatTurnCard(changes: changes, folder: Self.folder, toggle: {}, undo: {}, redo: {}, review: {}, extra: {}, check: { ChatCheckFoot(line: line) })
     }
 }

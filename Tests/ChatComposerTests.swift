@@ -61,10 +61,10 @@ extension Tests {
 
     private static func composerNotices() {
         func first(_ moment: ChatDockNotice.Moment, _ says: ChatDockNotice...) -> ChatDockNotice? { .first(at: moment) { says.contains($0) } }
-        check(ChatDockNotice.allCases == [.folder, .edit, .hooks, .stuck, .context, .note, .undo]
+        check(ChatDockNotice.allCases == [.folder, .edit, .hooks, .stuck, .check, .context, .note, .undo]
               && first(.resting, .note, .context, .hooks, .folder) == .folder && first(.running, .note, .stuck, .hooks) == .hooks
-              && first(.running, .context, .note, .stuck) == .stuck && first(.resting, .note, .context) == .context && first(.resting) == nil,
-              "One notice at a time stands over the composer: trust, then a stuck chat, then the context, then the rest")
+              && first(.running, .context, .note, .check, .stuck) == .stuck && first(.running, .context, .note, .check) == .check && first(.resting, .note, .context) == .context && first(.resting) == nil,
+              "One notice at a time stands over the composer: trust, then a stuck chat, then the check, then the context, then the rest")
         check(first(.running, .context) == nil && first(.running, .context, .note) == .note && first(.resting, .context) == .context,
               "A context that fills waits for the turn's end")
         for moment in [ChatDockNotice.Moment.asking, .failed] {

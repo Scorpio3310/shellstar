@@ -4,8 +4,8 @@ import Foundation
 /// and sends failures back while the loop says so (`CheckLoop`). One for each conversation in the Chat view.
 ///
 /// It knows of the conversation only what its `Port` says, so that the checks drive it without a harness. The
-/// conversation tells it three things: that a turn ended (`turnEnded`), that the person sent something (`personSent`),
-/// and that it closed (`close`).
+/// conversation tells it that a turn ended (`turnEnded`), that the person sent something (`personSent`), that a message of
+/// the app's was taken back before it went (`withdrawn`), that a turn was undone (`undone`), and that it closed (`close`).
 @MainActor @Observable
 final class ChatChecker {
     /// What the conversation says and does for its check. Nothing has a value of its own where forgetting it would run
@@ -35,8 +35,8 @@ final class ChatChecker {
     struct Turn {
         var id: String
         var stop: ChatTurn.Stop
-        /// The files it changed, by their paths. Empty when it changed none.
-        var changed: [String]
+        /// The files it changed, by their paths. Empty when it changed none, and while they are not known yet.
+        var changed: [String] = []
         /// It only planned.
         var plan = false
         /// A message of the person's waits and goes now.
@@ -83,22 +83,58 @@ final class ChatChecker {
 
     // MARK: What the conversation says
 
+    /// A turn ended, and what it changed is known only a moment later: `changed` waits for it. The answer is as for a turn
+    /// whose files are known, and stands until they are: a turn that changed nothing is told as any other then.
+    @discardableResult
+    func turnEnded(_ turn: Turn, changed: @escaping @MainActor () async -> [String]) -> Bool {
+        guard !closed else { return false }
+        guard let check = port.check(), check.sound, check.on else { return over(.gone) }
+        let story = story
+        /// What is known of its files counts also where no check follows: the one after the next turn sees to them.
+        func note(_ files: [String]) { self.note(files, check) }
+        if let why = Self.reason(turn) {
+            Task { note(await changed()) }
+            return over(why)
+        }
+        holding = (loop.going ? loop.tries : check.tries) > 0 && loop.end == nil
+        Task { [weak self] in
+            let files = await changed()
+            guard let self, !closed else { return }
+            // The person wrote meanwhile, or the harness went on by itself: this turn is not the last any more.
+            guard story == self.story, !port.busy() else { return note(files) }
+            let held = holding
+            var turn = turn
+            turn.changed = files
+            if !turnEnded(turn), held { port.settled(nil) }
+        }
+        return holding
+    }
+    private func note(_ files: [String], _ check: ProjectCheck) {
+        if !files.isEmpty { owed = true }
+        for path in CheckTests.among(files, folder: port.folder(), command: check.command) where !tests.contains(path) { tests.append(path) }
+    }
+    /// Why nothing runs after a turn, whatever it changed.
+    private static func reason(_ turn: Turn) -> CheckLoop.End? {
+        if turn.waits { return .queued }
+        switch turn.stop {
+        case .endTurn: break
+        case .cancelled: return .stopped
+        case .maxTokens, .refusal, .error: return .turnFailed
+        }
+        return turn.plan ? .unchanged : turn.background ? .background : nil
+    }
+
     /// A turn ended. Runs the check when it is due. True: the end of the turn is not to be told yet, neither as a mark
     /// nor as a notification, because a failure would go back by itself. `Port.settled` says when.
     @discardableResult
     func turnEnded(_ turn: Turn) -> Bool {
         guard !closed else { return false }
-        if !turn.changed.isEmpty { owed = true }
-        guard let check = port.check(), check.sound, check.on else { return over(.gone) }
-        for path in CheckTests.among(turn.changed, folder: port.folder(), command: check.command) where !tests.contains(path) { tests.append(path) }
-        if turn.waits { return over(.queued) }
-        switch turn.stop {
-        case .endTurn: break
-        case .cancelled: return over(.stopped)
-        case .maxTokens, .refusal, .error: return over(.turnFailed)
+        guard let check = port.check(), check.sound, check.on else {
+            if !turn.changed.isEmpty { owed = true }
+            return over(.gone)
         }
-        if turn.plan { return over(.unchanged) }
-        if turn.background { return over(.background) }
+        note(turn.changed, check)
+        if let why = Self.reason(turn) { return over(why) }
         guard owed else { return over(.unchanged) }
         // Its check runs all the same, but nothing follows from it by itself.
         if turn.stuck { over(.stuck) }
@@ -122,6 +158,24 @@ final class ChatChecker {
         holding = false
     }
 
+    /// A failure that was to go back stood in the queue, as another chat had the engine, and was taken out of it.
+    func withdrawn() {
+        guard loop.going else { return }
+        if loop.finish(.stopped) { ended = .stopped }
+        settle(.stopped)
+    }
+    /// The program has gone, with a turn or between two. Nothing goes back by itself to one that is not there.
+    func lost() { over(.turnFailed) }
+    /// The files of a turn are as they were before it: what its check said is not about them any more.
+    func undone(_ turn: String) {
+        guard turn == newest else { return }
+        story += 1
+        stop?.set(.person)
+        loop.finish(.stopped)
+        ended = nil
+        settle(nil)
+    }
+
     /// The chat closed, or the app quits. Nothing begins again by itself.
     func close() {
         closed = true
@@ -133,10 +187,12 @@ final class ChatChecker {
     // MARK: What the person does
 
     var running: Bool { stop != nil }
-    /// Run Check in the Chat menu, and Run Again: the check on the folder as it is now, in the line of `turn`. What
+    /// Whether there is something to run now.
+    var ready: Bool { !closed && !running && !port.busy() && port.check().map { $0.sound && $0.on } == true }
+    /// Run Check in the menu, and Run Again: the check on the folder as it is now, in the line of `turn`. What
     /// comes of it goes nowhere by itself, as the person is looking at it.
     func run(on turn: String) {
-        guard !closed, !running, !port.busy(), let check = port.check(), check.sound else { return }
+        guard ready, let check = port.check() else { return }
         start(check, on: turn, byPerson: true)
     }
     /// Stop in the check's line.
@@ -167,7 +223,7 @@ final class ChatChecker {
     /// "try 2 of 3" beside a message that the app sent. Nil for one it did not send in this run of the app, and for one
     /// that the person sent on without a loop.
     func tries(of message: String) -> (number: Int, of: Int)? {
-        sent[ChatRevert.parted(message).text].flatMap { $0.of > 0 ? $0 : nil }
+        sent[ChatUndo.parted(message).text].flatMap { $0.of > 0 ? $0 : nil }
     }
 
     /// What stands over the composer.

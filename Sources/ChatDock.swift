@@ -6,9 +6,9 @@ enum ChatDockNotice: Equatable, Sendable, CaseIterable {
     // In the order they come. The first two always show: with a folder that waits for the person's trust nothing starts,
     // and the edit of an earlier message is what the composer itself holds, begun by the person.
     case folder, edit
-    /// Hooks that wait for trust; a chat that goes in circles; a context that is nearly full; a line to know of; and that
-    /// turns can't be undone in this folder.
-    case hooks, stuck, context, note, undo
+    /// Hooks that wait for trust; a chat that goes in circles; failures of the project's check that go back by themselves,
+    /// and how that ended; a context that is nearly full; a line to know of; and that turns can't be undone in this folder.
+    case hooks, stuck, check, context, note, undo
 
     /// What the conversation is at, as far as its notices go.
     enum Moment: Equatable, Sendable {
@@ -24,7 +24,7 @@ enum ChatDockNotice: Equatable, Sendable, CaseIterable {
     func shows(at moment: Moment) -> Bool {
         switch self {
         case .folder, .edit: true
-        case .hooks, .stuck, .note, .undo: moment == .resting || moment == .running
+        case .hooks, .stuck, .check, .note, .undo: moment == .resting || moment == .running
         case .context: moment == .resting
         }
     }
@@ -104,6 +104,7 @@ struct ChatDock: View {
             case .edit: conversation.editing != nil
             case .hooks: conversation.hookTrust != nil
             case .stuck: chat.stuck != nil
+            case .check: conversation.checker?.banner != nil
             case .context: ChatContextStrip.shown(state.contextPanel(chat), putAway: putAway)
             case .note: conversation.notice != nil
             case .undo: conversation.undo.off != nil && !conversation.undo.hidden
@@ -117,6 +118,10 @@ struct ChatDock: View {
         case .edit: if let edit = conversation.editing { ChatEditBanner(chat: chat, conversation: conversation, edit: edit) }
         case .hooks: ChatHookTrustCard(conversation: conversation)
         case .stuck: if let stuck = chat.stuck { StuckStrip(state: state, chat: chat, finding: stuck) }
+        case .check:
+            if let checker = conversation.checker, let banner = checker.banner {
+                ChatCheckBanner(banner: banner, stop: { checker.stopLoop() }, sendBack: { checker.sendBack() }, close: { checker.putAway() })
+            }
         case .context: ChatContextStrip(state: state, chat: chat, conversation: conversation) { putAway = $0 }
         case .note: ChatBanner(symbol: "info.circle", text: conversation.notice, close: { conversation.note(nil) })
         case .undo: if let reason = conversation.undo.off { ChatUndoOff(reason: reason) { conversation.undo.hidden = true } }

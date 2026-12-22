@@ -148,7 +148,7 @@ struct CheckSheet: View {
             Divider()
             HStack(spacing: 8) {
                 if editor.saved != nil || !editor.empty {
-                    Button("Remove", action: remove).disabled(editor.saved == nil).help("The project has no check from then on")
+                    Button("Remove", action: remove).disabled(editor.saved?.on != true).help("The project has no check from then on")
                 }
                 Spacer()
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)

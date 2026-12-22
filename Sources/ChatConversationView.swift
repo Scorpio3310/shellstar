@@ -252,10 +252,10 @@ struct ChatConversationView: View {
     }
     /// `plan`: the plan of steps that shows over the composer, which is not shown in the column too.
     private func shown(without plan: String?) -> Shown {
-        let undoable = Set(conversation.undo.turns.keys)
+        let undoable = Set(conversation.undo.turns.keys), checked = conversation.checker.map { Set($0.runs.keys) } ?? []
         func column(_ work: (String) -> ChatWork.Shown) -> [ChatBlock.Placed] {
             let made = ChatBlock.placed(conversation.turns, folder: conversation.folder, reverted: conversation.reverted,
-                                         undoable: undoable, kept: conversation.blocks, work: work)
+                                         undoable: undoable, checked: checked, kept: conversation.blocks, work: work)
             var all = ChatBlock.ending(made.filter { $0.id != plan }, phase: conversation.phase, setup: conversation.setup,
                                         unfollowed: conversation.unfollowed)
             ChatRhythm.settle(&all)
@@ -396,7 +396,11 @@ struct ChatBlockView: View {
     var body: some View {
         switch block {
         case .user(let item, let message):
-            ChatUserBubble(message: message, folder: conversation.folder, id: item.id, conversation: conversation)
+            if CheckMessage.isOne(message.text) {
+                ChatSentBackLine(tries: conversation.checker?.tries(of: message.text))
+            } else {
+                ChatUserBubble(message: message, folder: conversation.folder, id: item.id, conversation: conversation)
+            }
         case .text(_, let text):
             if !text.streaming, ChatCheck.toolAsText(text.text) {
                 ChatCallAsText(text: text.text)
@@ -424,6 +428,10 @@ struct ChatBlockView: View {
             ChatCompactionView(compaction: compaction)
         case .changes(let turn, let files):
             ChatChangesCard(state: state, conversation: conversation, turn: turn, files: files, busy: conversation.busy)
+        case .check(let turn):
+            if let checker = conversation.checker, let run = checker.runs[turn] {
+                ChatCheckCard(run: run, open: conversation.checkOpen(turn), acts: checker.acts(turn), actions: conversation.checkActions(turn, state))
+            }
         case .planned(let item, let text):
             ChatPlannedCard(state: state, conversation: conversation, id: item.id, text: text)
         case .proposal(let item, let plan, let call):

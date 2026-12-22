@@ -1267,7 +1267,12 @@ struct ChatChangesCard: View {
                      undo: { Task { await undo.undo(turn, edits: conversation.turns.first { $0.id == turn }.map(ChatUndo.edits) ?? []) } },
                      redo: { Task { await undo.redo(turn) } },
                      review: reviews ? { reviewing = true } : nil,
-                     extra: {}, check: {})
+                     extra: {}, check: {
+                         if let checker = conversation.checker, let run = checker.runs[turn] {
+                             ChatCheckFoot(line: ChatCheckLine(run: run, open: conversation.checkOpen(turn), acts: checker.acts(turn),
+                                                               actions: conversation.checkActions(turn, state)))
+                         }
+                     })
             .task(id: open) {
                 for path in open ? changes.rows.compactMap(\.kept) : [] where read[path] == nil { read[path] = await undo.difference(path, in: turn) }
             }
@@ -1282,5 +1287,16 @@ struct ChatChangesCard: View {
                 // In a chat without a project, where a project's card has Commit….
                 GoOnButton(state: state, conversation: conversation)
             }
+    }
+}
+
+extension ChatSessionController {
+    /// Whether the check's line of a turn is open: a failure is, until the person closes it.
+    func checkOpen(_ turn: String) -> Bool { checker.map { folds.shows($0.fold(turn), standard: $0.opens(turn)) } ?? false }
+    func checkActions(_ turn: String, _ state: PickerState) -> ChatCheckActions {
+        guard let checker else { return ChatCheckActions() }
+        return ChatCheckActions(flip: { [weak self] in self?.folds.flip(checker.fold(turn)) },
+                                stop: { checker.stopRun() }, runAgain: { checker.run(on: turn) }, sendBack: { checker.sendBack() },
+                                edit: { [weak self] in if let self { state.showCheck(self.folder) } })
     }
 }

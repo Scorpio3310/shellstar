@@ -172,6 +172,19 @@ extension Tests {
             let line = hub.tabProblems[id] ?? "nothing"
             check(line.hasPrefix("shop.example did not open. ") && line.localizedCaseInsensitiveContains(words), "Said in words: \(line)")
         }
+        // Plain http, which macOS keeps from every site by its name: typed, a link's, or where a page sends on to. The line names the
+        // address that was refused.
+        for (address, words) in [("http://example.org/", "example.org did not open. Sites on the internet open only over a secure connection here. Try https://example.org/ instead."),
+                                 ("http://example.org:80/a?b=1", "Try https://example.org/a?b=1 instead."), ("http://me:secret@example.org/a", "Try https://example.org/a instead."),
+                                 ("http://example.org/" + String(repeating: "long/", count: 30), "Try https://example.org/ instead."), ("http://example.org:8080/", "only over a secure connection here."),
+                                 ("http://shop.test/cart", "It opens only over a secure connection here. Try https://shop.test/cart instead.")] {
+            hub.tabProblems[id] = nil
+            tab.webView(tab.webView, didFailProvisionalNavigation: nil,
+                        withError: NSError(domain: NSURLErrorDomain, code: NSURLErrorAppTransportSecurityRequiresSecureConnection,
+                                           userInfo: [NSURLErrorFailingURLErrorKey: URL(string: address)!, NSLocalizedDescriptionKey: "App Transport Security policy requires the use of a secure connection."]))
+            let line = hub.tabProblems[id] ?? "nothing"
+            check(line.hasSuffix(words) && !line.contains("Transport") && !line.dropFirst(20).contains("secret"), "Plain http says what to try: \(line)")
+        }
         // A device by its name, in a load that nobody waits for, such as a link's: macOS refuses to look it up, or no device has it.
         // WebKit says "DNS lookup error." of both.
         for (no, words) in [(true, LocalNetworkAsk.words), (false, "No device on your network has that name.")] {

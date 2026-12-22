@@ -2365,7 +2365,7 @@ struct BrowserDoing: Sendable, Equatable {
     private static func opening(_ error: Error, _ url: URL, seconds: Double, _ say: Speech, sight: String? = nil) -> Error {
         switch error as? BrowserError {
         // Not the server's doing.
-        case .navigation(let words)? where words.contains("only the person can"):
+        case .navigation(let words)? where words.contains("only the person can") || words.contains("over a secure connection here") || words == LocalNetworkAsk.words:
             return Stop(.failed, "Could not open \(display(url))\(aside(words)).")
         case .navigation(let words)?:
             return Stop(.failed, "Could not open \(display(url))\(aside(words)). If it is the project's dev server, check that it runs (start it in the terminal) and that the port is right.")

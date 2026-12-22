@@ -43,7 +43,7 @@ GROUPS = {
     "header": "header", "settingsWindow": "settings",
     "benchmark": "bench", "benchMatrix": "bench", "benchTrust": "benchtrust", "benchSee": "benchsee", "benchFit": "benchfit", "browser": "browser", "hooks": "hooks",
     "chatClaude": "chatclaude", "network": "network",
-    "checkSetup": "checksetup", "contextReports": "context", "chatModel": "chatmodel", "chatCodex": "chatcodex",
+    "checkSetup": "checksetup", "contextReports": "context", "chatModel": "chatmodel", "chatDiffs": "diffs", "chatCodex": "chatcodex",
     "chatCommands": "chatcommands", "acp": "acp", "chatPi": "pi", "chatAttachments": "attach", "chatSyntax": "syntax",
     "chatOnce": "chatonce", "harnessUpdates": "harnessupdates", "harnessLosses": "harnessupdates",
     "instructions": "instructions", "security": "security", "harnessTables": "tables", "fence": "fence",

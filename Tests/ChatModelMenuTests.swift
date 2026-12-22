@@ -116,6 +116,57 @@ extension Tests {
         check(costs.count == 1 && costs[0].on && costs[0].line == ChatEffort.again(turns: 1, local: true) && efforts(talk).allSatisfy(\.drawn),
               "The menu says so under the effort that is on: \(costs.map { "\($0.title): \($0.line ?? "")" })")
         await talk.end()
+
+        // Ultracode: a switch of its own under the efforts, only where the harness has it.
+        /// The menu's items after the efforts, the divider first.
+        func last(_ conversation: ChatSessionController) -> [String] {
+            let menu = NSHostingMenu(rootView: ChatModelItems(state: state, chat: chat, conversation: conversation))
+            menu.update()
+            // SwiftUI ends a section with a divider, which AppKit leaves out at the menu's end.
+            return Array(menu.items.reversed().drop(while: \.isSeparatorItem).prefix(2).reversed()).map { item in
+                item.isSeparatorItem ? "—" : (item.state == .on ? "✓ " : "") + item.title.replacing("\n", with: " / ") + (item.subtitle.map { " / " + $0 } ?? "")
+            }
+        }
+        let words = "Ultracode / Splits big tasks among agents. Slow on this Mac"
+        // A program of its own for each start.
+        let programs = (0 ..< 2).map { _ in FakeChatEngine(efforts: levels, standing: .init(now: "high", own: "high", returns: true)) }, splitting = programs[0]
+        var next = programs[...]
+        let task = ChatSessionController(harness: "claude", folder: folder, model: sees, owns: ChatEffort.Owns()) { _ in next.popFirst() ?? programs[1] }
+        task.begin()
+        _ = await chatModelSoon { task.running }
+        check(last(task).last?.contains("Max") == true && task.ultracode == nil && ChatModelMenu.after(task) == nil, "A harness without it has no switch for it: \(last(task))")
+        await splitting.splits(false)
+        check(await chatModelSoon { task.ultracode == false } && last(task) == ["—", words], "One that has it has the switch after a divider, off at first, with what it does and costs: \(last(task))")
+        try await task.setUltracode(true)
+        check(last(task) == ["—", "✓ " + words] && ChatModelMenu.after(task) == "Ultracode" && task.effortNamed == nil && said(task).filter { $0.hasPrefix("✓") } == ["✓ High · default", "✓ Ultracode"],
+              "On, it is marked beside the effort, which stays: \(last(task)) \(said(task))")
+        try await task.setEffort("low")
+        check(task.ultracode == true && ChatModelMenu.after(task) == "Low · Ultracode" && ChatModelMenu.after(task, least: true) == "Low"
+              && ChatModelMenu.after(effort: nil, ultracode: true, least: true) == "Ultra" && ChatModelMenu.after(effort: "Low", ultracode: false, least: false) == "Low",
+              "The button says both, and in the narrowest column one word")
+        check(ChatEffort.splits(here: false) == "Splits big tasks among agents", "Only a model on this Mac makes it slow")
+        // Each start of the program begins with it: a conversation gone on with has it off otherwise.
+        await task.end()
+        check(last(task).last == "✓ " + words, "With nothing running it still says so")
+        task.begin()
+        _ = await chatModelSoon { task.running }
+        let begun = await programs[0].starts + programs[1].starts
+        check(begun.map(\.ultracode) == [nil, true] && begun.map(\.effort) == [nil, "low"], "A program that starts again starts with it: \(begun.map { $0.ultracode.map(String.init) ?? "-" })")
+        await programs[1].splits(true)
+        await programs[1].splits(false)
+        check(await chatModelSoon { task.ultracode == false } && task.ultracodeChosen == false, "Turned off by a command in the chat, it stays off")
+        await task.end()
+        // And so does a chat after a quit, whose harness's records say nothing of it.
+        let kept = KeptChat(folder: folder, harness: "claude", model: sees, session: "11111111-1111-4111-8111-111111111111", surface: .chat, ultracode: true)
+        let read = try JSONDecoder().decode(KeptChat.self, from: JSONEncoder().encode(kept)), row = OpenChat.kept(read, font: .monospacedSystemFont(ofSize: 12, weight: .regular), theme: .dark)
+        let after = ChatSessionController(harness: "claude", folder: folder, model: sees, owns: ChatEffort.Owns()) { _ in FakeChatEngine(efforts: levels) }
+        if let left = row.leftChatView { after.keep(left) }
+        check(read == kept && after.ultracode == true && last(after).last == "✓ " + words, "After a quit the chat still says it, before its program runs: \(last(after))")
+        try await after.setUltracode(false)
+        check(after.ultracode == nil && after.ultracodeChosen == false, "And it can be turned off there")
+        check(ChatSurface.terminalWords("claude", permission: .ask, effort: "low", ultracode: true) == ["--permission-mode", "default", "--effort", "ultracode"]
+              && ChatSurface.terminalWords("codex", permission: .ask, effort: nil, ultracode: true) == ChatSurface.terminalWords("codex", permission: .ask, effort: nil),
+              "In its terminal Claude Code starts with its own word for it")
     }
 
     private static func chatModelSoon(_ limit: Duration = .seconds(10), _ done: () -> Bool) async -> Bool {

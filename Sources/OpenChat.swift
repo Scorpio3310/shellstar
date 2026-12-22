@@ -220,9 +220,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         // What it was called, and the mode it was in in the Chat view, which only some harnesses' records say.
         if let title = item.title { chat.name(topic: title) }
         // And what its column showed that the harness's records may not keep (`KeptTurn`).
-        if let session = item.session, item.mode != nil || !(item.turns ?? []).isEmpty {
+        if let session = item.session, item.mode != nil || item.ultracode != nil || !(item.turns ?? []).isEmpty {
             chat.leftChatView = ChatLeft(session: session, permission: item.mode.map(ChatPermission.init(rawValue:)),
-                                         marks: KeptTurn.turns(item.turns ?? []))
+                                         marks: KeptTurn.turns(item.turns ?? []), ultracode: item.ultracode)
         }
         // The terminal would be blank otherwise, and a blank terminal looks like a fault.
         chat.view.feed(text: "\r\n  \u{1B}[2mThis chat was open when \(appName) last quit.\r\n"
@@ -836,7 +836,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// What the engine says of the replies the chat's model is writing (see `StuckWatch.sample`).
     func heard(replies: [EngineReply]?, at time: Date = Date()) {
         guard running else { return }
-        watch.sample(replies, model: model, at: time)
+        // Several agents write by turns, and the engine says of none how long it has: together they would read as one long reply.
+        let long = conversation?.transcript.crew == nil ? replies : replies?.filter { $0.seconds != nil }
+        watch.sample(long, model: model, at: time)
         refreshStuck()
     }
     /// The person put the bar away.
@@ -1086,4 +1088,5 @@ struct ChatLeft {
     var took: [String: TimeInterval] = [:]
     var thought: [String: TimeInterval] = [:]
     var figures: [String: ChatTurnFigures] = [:]
+    var ultracode: Bool? = nil
 }

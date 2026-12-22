@@ -975,9 +975,11 @@ enum Fence {
 
     /// With "Don't Ask Inside the Folder" on and the fence proven to hold, the app answers an approval by itself when it
     /// cannot leave the folder: an edit or a command with no plan, and a read or a search. Plans, questions, web pages
-    /// (`.fetch`) and MCP tools (`.other`) still ask. The answer is always `.once`, never `.session` or `.always`.
+    /// (`.fetch`) and MCP tools (`.other`) still ask, but not what only sets agents to work, inside the same fence. The
+    /// answer is always `.once`, never `.session` or `.always`.
     static func answersWithoutAsking(_ approval: ChatApproval) -> Bool {
         guard approval.plan == nil else { return false }
+        if approval.starts { return true }
         switch approval.kind {
         case .execute, .edit, .read, .search: return true
         case .fetch, .other: return false

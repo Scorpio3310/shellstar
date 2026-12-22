@@ -35,8 +35,10 @@ enum ClaudeStreamControl: Sendable, Equatable {
     /// the default. Claude Code answers success to a level it does not have as well, and keeps the one before. A level alone
     /// turns ultracode off, so `ultracode` says it again where it is on (2.1.353).
     case effort(String?, ultracode: Bool = false)
+    /// Ultracode on or off from the next message on. The effort stays (since 2.1.284).
+    case ultracode(Bool)
     /// What Claude Code runs with now, from every place its settings come from. `applied` says the model and the effort of
-    /// the next request, `effort` null for a model that takes none. Nothing else of the answer is read: it holds the
+    /// the next request, `effort` null for a model that takes none, and of ultracode whether it is on and can be. Nothing else of the answer is read: it holds the
     /// person's settings.
     case settings
     /// Puts the files back as they were at the person's message with this id, from the copies Claude Code keeps with
@@ -144,6 +146,7 @@ enum ClaudeStreamInput: Sendable, Equatable {
             case .effort(let level, let ultracode):
                 ["subtype": .string("apply_flag_settings"), "settings": .object(["effortLevel": level.map { .string($0) } ?? .null]
                     .merging(ultracode ? ["ultracode": .bool(true)] : [:]) { own, _ in own })]
+            case .ultracode(let on): ["subtype": .string("apply_flag_settings"), "settings": .object(["ultracode": .bool(on)])]
             case .settings: ["subtype": .string("get_settings")]
             case .rewindFiles(let message, let dryRun): ["subtype": .string("rewind_files"), "user_message_id": .string(message), "dry_run": .bool(dryRun)]
             case .rewindConversation(let message): ["subtype": .string("rewind_conversation"), "target_message_uuid": .string(message)]

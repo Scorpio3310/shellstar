@@ -377,6 +377,34 @@ struct UndoPlan: Equatable, Identifiable, Sendable {
     }
 }
 
+/// What a turn changed in one of its files, as git writes a change down, or the words for why no lines can be shown.
+enum UndoLines: Equatable, Sendable {
+    case text(String)
+    case words(String)
+
+    /// A file larger than this, one with more changed lines, and all of a turn's files together: nobody reads on.
+    static let large = 1_000_000, rows = 5_000, most = 8_000_000
+    static let binary = "Not text, so there are no lines to show."
+    static let long = "Too long to show here."
+    static let many = "This turn changed too much to show all of it here."
+    static let link = "A link to another file."
+    static let perms = "Only its permissions changed."
+    static let name = "Only its name changed."
+    static let empty = "An empty file."
+    static let unread = "Its lines could not be read."
+}
+/// A file that Review takes back, by its place in the pictures, and the turns that changed it, oldest first.
+struct UndoBack: Equatable, Sendable {
+    var path: UndoPath
+    var turns: [UUID]
+}
+/// How that went: what is back as it was, what stayed as it is not as the chat left it, and what could not be put back.
+struct UndoTaken: Sendable {
+    var done: [UndoPath] = []
+    var stayed: [UndoPath] = []
+    var failed: [(path: UndoPath, words: String)] = []
+}
+
 /// How an undo or a redo went.
 struct UndoOutcome: Equatable, Sendable {
     struct Failure: Equatable, Sendable {
@@ -433,6 +461,8 @@ actor TurnUndo {
         var used: Date
     }
     private var book: Book?
+    /// The file it was read from, or written to last. Another one there is of another copy of the app.
+    private var written: (number: UInt64, moment: UndoMoment)?
     private var tool: String?
     /// What turns under way begin at, by the message.
     private struct Start {
@@ -797,6 +827,100 @@ actor TurnUndo {
         } catch { return .failure(error) }
     }
 
+    /// What the turn changed in each of its files, line by line, for Review. A file whose lines can't be shown has the words
+    /// for it. Of all of them only so much is read as somebody reads through.
+    func lines(of id: UUID) -> Result<[UndoPath: UndoLines], UndoReason> {
+        do throws(UndoReason) {
+            return .success(try held { () throws(UndoReason) in
+                guard var turn = try opened().turns.first(where: { $0.id == id }) else { throw .gone }
+                let before = try scene(turn.before), after = try scene(turn.after)
+                try sum(&turn, before, after, most: .max)
+                let blobs = turn.files.flatMap { [before.files[$0.path], after.files[$0.path]].compactMap(\.self) }, sizes = try sizes(of: blobs.map(\.blob))
+                var lines: [UndoPath: UndoLines] = [:], open: [UndoPath] = [], left = UndoLines.most
+                for file in turn.files {
+                    let old = before.files[file.path], new = after.files[file.path]
+                    let size = [old, new].compactMap { $0.flatMap { sizes[$0.blob] } }.reduce(0, +), rows = (file.added ?? 0) + (file.removed ?? 0)
+                    if old?.kind == .link || new?.kind == .link { lines[file.path] = .words(UndoLines.link) } else if let old, let new, old.blob == new.blob {
+                        lines[file.path] = .words(old.kind != new.kind || old.perms != new.perms ? UndoLines.perms : UndoLines.name)
+                    } else if file.added == nil { lines[file.path] = .words(UndoLines.binary) } else if rows == 0 { lines[file.path] = .words(UndoLines.empty) } else if size > UndoLines.large || rows > UndoLines.rows {
+                        lines[file.path] = .words(UndoLines.long)
+                    } else if left < size { lines[file.path] = .words(UndoLines.many) } else {
+                        left -= size
+                        open.append(file.path)
+                    }
+                }
+                // git says them in the order of their bytes, which is how a name with odd letters is known again.
+                open.sort()
+                for start in stride(from: 0, to: open.count, by: 200) {
+                    let batch = Array(open[start ..< min(start + 200, open.count)])
+                    let said = try git(["diff-tree", "-p", "-r", "--no-commit-id", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", turn.before + ":files", turn.after + ":files", "--"] + batch.map(\.text),
+                                       until: .now + limits.later)
+                    let parts = Self.parts(said)
+                    for (index, path) in batch.enumerated() { lines[path] = parts.count == batch.count ? .text(parts[index]) : .words(UndoLines.unread) }
+                }
+                return lines
+            })
+        } catch { return .failure(error) }
+    }
+    /// A patch of many files, taken apart by file. A line of a file never begins as a header does.
+    private static func parts(_ patch: [UInt8]) -> [String] {
+        let header = Array("diff --git ".utf8)
+        var starts: [Int] = [], at = 0
+        while at < patch.count {
+            if patch[at...].starts(with: header) { starts.append(at) }
+            guard let end = patch[at...].firstIndex(of: 0x0A) else { break }
+            at = end + 1
+        }
+        return starts.indices.map { String(decoding: patch[starts[$0] ..< ($0 + 1 < starts.count ? starts[$0 + 1] : patch.count)], as: UTF8.self) }
+    }
+
+    /// Puts files back as they were before the first of the turns that changed them, through all of these, the last first:
+    /// what Review takes back. The turns can still be undone, for the rest of their files. A file that somebody changed in
+    /// between or since stays as it is, and so does one that can only go back together with another that was not chosen.
+    func takeBack(_ files: [UndoBack]) -> Result<UndoTaken, UndoReason> {
+        do throws(UndoReason) {
+            return .success(try held { () throws(UndoReason) in
+                var taken = UndoTaken(), scenes: [String: UndoScene] = [:], open: [UndoBack] = []
+                func picture(_ id: String) throws(UndoReason) -> UndoScene {
+                    if let known = scenes[id] { return known }
+                    let read = try scene(id)
+                    scenes[id] = read
+                    return read
+                }
+                let turns = Dictionary(try opened().turns.map { ($0.id, $0) }) { first, _ in first }
+                for file in files {
+                    let steps = file.turns.compactMap { turns[$0] }.filter { $0.missing == nil && $0.undone == nil && !$0.switched }
+                    // What one turn left has to be what the next one found.
+                    var whole = steps.count == file.turns.count && !steps.isEmpty
+                    for (one, next) in zip(steps, steps.dropFirst()) where whole { whole = try picture(one.after).files[file.path] == picture(next.before).files[file.path] }
+                    if whole { open.append(file) } else { taken.stayed.append(file.path) }
+                }
+                let order = Set(open.flatMap(\.turns)).compactMap { turns[$0] }.sorted { $0.ended > $1.ended }
+                for turn in order {
+                    let chosen = Set(open.filter { $0.turns.contains(turn.id) }.map(\.path))
+                    guard !chosen.isEmpty else { continue }
+                    var stopped = chosen
+                    switch undo(turn.id, only: chosen) {
+                    case .failure(let reason): taken.failed += chosen.sorted().map { ($0, reason.words) }
+                    case .success(let outcome):
+                        // An undo names files as the project does. What was as it was before already has gone back too.
+                        let names = Dictionary(chosen.map { (turn.shown($0), $0) }) { first, _ in first }
+                        let failed = outcome.failed.compactMap { one in names[one.shown].map { ($0, "\(one.shown) could not be put back: \(one.reason).") } }
+                        taken.failed += failed
+                        let stayed = outcome.stayed.compactMap { names[$0] }
+                        taken.stayed += stayed
+                        stopped = Set(failed.map(\.0) + stayed)
+                        // The card's own Undo is another matter: it is there for what is left.
+                        if let index = book?.turns.firstIndex(where: { $0.id == turn.id }) { update { $0.turns[index].undone = nil } }
+                    }
+                    open.removeAll { stopped.contains($0.path) }
+                }
+                taken.done = open.map(\.path)
+                return taken
+            })
+        } catch { return .failure(error) }
+    }
+
     /// The files at `paths`, which the harness said it edited in the turn, as text before it and after it (`UndoEdits`).
     func texts(_ id: UUID, _ paths: [String]) -> Result<UndoTexts, UndoReason> {
         do throws(UndoReason) {
@@ -1031,17 +1155,19 @@ actor TurnUndo {
         guard here(turn.headAfter) else { throw .elsewhere }
         let moves = try judge(found.moves, from: after, to: before, now: now)
         // What the harness said it edited, by the names the disk has for them.
-        let edited = Set(said.flatMap(local).map { folds ? $0.folded : $0 })
-        func own(_ path: UndoPath) -> Bool { edited.contains(folds ? path.folded : path) }
+        let edited = Dictionary(said.flatMap(local).enumerated().map { (folds ? $1.folded : $1, $0) }) { first, _ in first }
+        func place(_ path: UndoPath) -> Int? { edited[folds ? path.folded : path] }
+        func own(_ path: UndoPath) -> Bool { place(path) != nil }
         let counts = (try? counts(turn.before, turn.after)) ?? [:]
         var ties: [Int: [UndoPath]] = [:]
         for move in moves { ties[move.tie, default: []].append(move.path) }
-        let files = moves.map { move in
+        // As the turn's card has them: what the harness said first, in its order, then the others by name.
+        let files = moves.map { move in (move, move.names.compactMap(place).min() ?? .max) }.sorted { ($0.1, $0.0.path) < ($1.1, $1.0.path) }.map { move, _ in
             var file = Self.file(move, turn, counts)
             file.group = move.since ? .since : move.names.contains(where: own) ? .said : .unsaid
             file.tied = ties[move.tie]!.filter { $0 != move.path }
             return file
-        }.sorted { $0.path < $1.path }
+        }
         // What the harness said it edited and nobody copied has to be named, whatever the reason.
         var aside = turn.aside
         for path in found.held where own(path) && !aside.contains(where: { $0.shown == turn.shown(path) }) {
@@ -1971,6 +2097,7 @@ actor TurnUndo {
         if let data = try? Data(contentsOf: file) {
             if let read = try? JSONDecoder().decode(Book.self, from: data), read.version == 1, fm.fileExists(atPath: store.appendingPathComponent("HEAD").path) {
                 book = read
+                written = paper()
                 // The next picture says them anew.
                 lastNotes = nil
                 return read
@@ -2039,11 +2166,17 @@ actor TurnUndo {
             usleep(20_000)
         }
         lock = file
+        // What another copy of the app wrote since counts: its picture may be a newer one than the last that is known here.
+        if book != nil, let now = paper(), let written, now != written { (book, lastNotes) = (nil, nil) }
         // Whatever holds the store is this, so a lock git left behind is nobody's.
         for name in ["index.lock", "HEAD.lock", "config.lock", "packed-refs.lock", "gc.pid"] { unlink(store.appendingPathComponent(name).path) }
         return try work()
     }
 
+    private func paper() -> (number: UInt64, moment: UndoMoment)? {
+        var info = stat()
+        return lstat(place.appendingPathComponent("turns.json").path, &info) == 0 ? (UInt64(info.st_ino), UndoMoment(info.st_mtimespec)) : nil
+    }
     /// Changes what is written down. True once it is on the disk.
     @discardableResult private func save(_ change: (inout Book) -> Void) -> Bool {
         guard var next = book else { return false }
@@ -2052,6 +2185,7 @@ actor TurnUndo {
         coder.outputFormatting = [.withoutEscapingSlashes]
         guard let data = try? coder.encode(next), write(Array(data), to: place.appendingPathComponent("turns.json")) else { return false }
         book = next
+        written = paper()
         return true
     }
     private func update(_ change: (inout Book) -> Void) { if !save(change), book != nil { change(&book!) } }

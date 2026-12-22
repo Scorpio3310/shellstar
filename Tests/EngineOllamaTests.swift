@@ -154,16 +154,23 @@ extension Tests {
               && environment["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "16384" && environment["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "65536" && environment["API_TIMEOUT_MS"] == "3000000"
               && environment["OLLAMA_HOST"] == "127.0.0.1:\(stub.port)" && environment["HOME"] == dir.path,
               "Claude Code starts through Ollama's own launcher, with its context window and a reply limit for it, and never with --yes")
+        // A workflow's agents all ask the one engine: how many at once goes by the Mac's memory and what the engine says it answers.
+        let gigabyte: UInt64 = 1 << 30
+        check([16, 32, 48, 64, 96].map { EngineRun.agents(memory: $0 * gigabyte) } == [1, 1, 2, 2, 4] && EngineRun.agents(memory: 96 * gigabyte, places: 1) == 1
+              && EngineRun.agents(memory: 96 * gigabyte, places: 2) == 2 && EngineRun.agents(memory: 16 * gigabyte, places: 8) == 1 && EngineRun.agents(memory: 96 * gigabyte, places: 0) == 1
+              && environment[EngineRun.agentsVariable] == String(EngineRun.agents()),
+              "Claude Code is told how many of a workflow's agents work at once: \(environment[EngineRun.agentsVariable] ?? "nothing")")
         // What the person's shell files say: a cloud provider for work, which would win over Ollama, and a reply limit.
         var theirs = values
         for name in ClaudeSettings.providers { theirs[name] = "1" }
         theirs["AWS_BEARER_TOKEN_BEDROCK"] = "for their own programs"
         theirs["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = "5000"
+        theirs[EngineRun.agentsVariable] = "9"
         if case .become(_, _, let environment) = await EngineRun.step(["launch", "claude", "--model", "gemma4:31b"], engine: engine,
                                                                       store: Store(dir), environment: theirs) {
             check(ClaudeSettings.providers.allSatisfy { environment[$0] == nil } && environment["AWS_BEARER_TOKEN_BEDROCK"] != nil
-                  && environment["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "5000",
-                  "On Ollama no cloud provider wins over the chat's model, and the person's own reply limit stays")
+                  && environment["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "5000" && environment[EngineRun.agentsVariable] == "9",
+                  "On Ollama no cloud provider wins over the chat's model, and the person's own limits stay")
         } else { check(false, "A launch with the person's own variables becomes a program") }
         // A model for each tier, from the folder's launch options, which Ollama's launcher has no word for.
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: bin.appendingPathComponent("claude"))

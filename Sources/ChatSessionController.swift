@@ -143,7 +143,11 @@ final class ChatSessionController {
     /// show nowhere. The column has it at its end (`said`).
     private(set) var underway: ChatUserMessage?
     /// The parts of the chat's changes the person took back, by `ChatRevert.key`: they are left out of its changes.
-    var reverted: Set<String> = []
+    /// The ones of files that the pictures have are `ChatTaken`'s.
+    var reverted: Set<String> = [] { didSet { taken = ChatTaken(reverted) } }
+    @ObservationIgnored private(set) var taken = ChatTaken()
+    /// The list of the chat's changes as it was last made (`standing`).
+    @ObservationIgnored var changeList: ChatListed?
     /// The files the person took changes back from since the last message, by their paths in the project: the next
     /// message tells the harness, which would otherwise go on from the files as it left them (see `ChatRevert.told`).
     var untold: [String] = []
@@ -179,6 +183,13 @@ final class ChatSessionController {
     var effortNamed: String? { capabilities.effort ? ChatEffort.named(effortChoices, standing: effortStanding) : nil }
     /// What the harnesses said their own efforts are.
     private let owns: ChatEffort.Owns
+    /// Ultracode as the harness says it now (`ChatEngine.ultracode`).
+    private var ultracodeSaid: Bool?
+    /// As it was turned on or off in this chat, in the menu or by a command. Each start of the program begins so. Nil: never.
+    private(set) var ultracodeChosen: Bool?
+    /// Whether it is on, for the menu and the button. Nil where it is not to be had, and until the program has said that it is;
+    /// a chat that will begin with it says so before, as after a quit.
+    var ultracode: Bool? { ultracodeSaid ?? (engine == nil && ultracodeChosen == true ? true : nil) }
     /// The modes the harness offers in its own words, and its models on the chat's engine, as the engine said them last
     /// (see ChatOptions.swift). No modes for a harness the app has its own words for.
     private(set) var modes: [ChatModeOption] = []
@@ -471,6 +482,7 @@ final class ChatSessionController {
         took.merge(left.took) { mine, _ in mine }
         thought.merge(left.thought) { mine, _ in mine }
         meter.figures.merge(left.figures) { mine, _ in mine }
+        ultracodeChosen = left.ultracode
     }
 
     /// The turns `said` again with what the column had `before` (see `carried`), and the times of the turns before for
@@ -684,7 +696,8 @@ final class ChatSessionController {
         // A message the last run had has the conversation written down.
         if !recorded, transcript.turns.contains(where: Self.prompted) { recorded = true }
         let run = runs, start = ChatStart(folder: folder, model: model, permission: permission.told, resume: recorded ? session : nil,
-                                          effort: effort, named: recorded ? nil : session, trusted: gate != nil)
+                                          effort: effort, named: recorded ? nil : session, trusted: gate != nil,
+                                          ultracode: ultracodeChosen)
         // An ended run's turns stay, before the next run's.
         if !transcript.turns.isEmpty { earlier = Self.joined(earlier, transcript.turns) }
         if let usage = transcript.usage { before = usage }
@@ -821,7 +834,7 @@ final class ChatSessionController {
     /// the person's goes now.
     private func check(after turn: ChatTurn, _ stop: ChatTurn.Stop, waits: Bool) -> Bool {
         guard let checker else { return false }
-        return checker.turnEnded(.init(id: turn.id, stop: stop, plan: permission == .plan, waits: waits, background: Self.leavesWork(turn))) { [weak self] in
+        return checker.turnEnded(.init(id: turn.id, stop: stop, plan: permission == .plan, waits: waits, background: awaited != turn.id && Self.leavesWork(turn))) { [weak self] in
             await self?.changed(in: turn) ?? []
         }
     }
@@ -836,6 +849,8 @@ final class ChatSessionController {
         case .failure: return ChatChanges.of(turn, in: folder).map(\.path)
         }
     }
+    /// The turn that stayed open for its agents (`ChatEvent.crew`): with it, they are done.
+    @ObservationIgnored private var awaited: String?
     /// An agent that the turn set to work in the background still changes files. The harness goes on by itself once it is
     /// done, and the check follows that turn. A command in the background is most often a server, and is no reason to wait.
     static func leavesWork(_ turn: ChatTurn) -> Bool {
@@ -1002,6 +1017,15 @@ final class ChatSessionController {
         if chosen == nil, said.own == nil, said.returns { owns.keep(nil, harness, model) }
         effort = chosen
         offered(by: engine)
+    }
+    /// Ultracode on or off, for the program that runs and for each one after it.
+    func setUltracode(_ on: Bool) async throws {
+        if let engine {
+            try await engine.setUltracode(on)
+            ultracodeChosen = on
+            offered(by: engine)
+        } else if ultracodeSaid != nil { ultracodeSaid = on }
+        ultracodeChosen = on
     }
     /// How far the harness may go without asking, for the program that runs and for the next one.
     func setPermission(_ next: ChatPermission) async throws {
@@ -1183,6 +1207,9 @@ final class ChatSessionController {
         if let own = standing.own { owns.keep(own, harness, model) } else if (standing.now ?? effort) != nil { standing.own = owns.own(harness, model) }
         effortStanding = standing
         if said, let effort, !efforts.contains(effort) { self.effort = nil }
+        ultracodeSaid = engine.ultracode
+        // Turned on or off by a command, or on by the person's settings: the chat stays so.
+        if let on = ultracodeSaid, on != (ultracodeChosen ?? false) { ultracodeChosen = on }
         if !engine.modes.isEmpty { modes = engine.modes }
         models = engine.models
         capabilities = engine.capabilities
@@ -1298,6 +1325,8 @@ final class ChatSessionController {
             started(run)
         case .usage(let usage):
             report(usage, request: true)
+        case .crew:
+            awaited = transcript.openTurn?.id
         case .turnStarted where !replaying:
             undo.began()
             // The lock is looked at again with each turn.
@@ -1685,21 +1714,25 @@ struct ChatChanges: Equatable, Sendable {
                 files.append(diff)
                 continue
             }
-            var file = files[index]
-            file.hunks += diff.hunks
-            file.numbered = file.numbered && diff.numbered
-            file.binary = file.binary || diff.binary
-            // Written over whole once, what it held before that is not known.
-            file.overwritten = file.overwritten || diff.overwritten
-            file.deleted = diff.deleted
-            if diff.path != file.path {
-                file.oldPath = file.oldPath ?? file.path
-                file.path = diff.path
-                places[diff.path] = index
-            }
-            files[index] = file
+            if diff.path != files[index].path { places[diff.path] = index }
+            files[index] = join(files[index], diff)
         }
         return files
+    }
+    /// A file's change with the next one after it.
+    static func join(_ file: DiffModel, _ diff: DiffModel) -> DiffModel {
+        var file = file
+        file.hunks += diff.hunks
+        file.numbered = file.numbered && diff.numbered
+        file.binary = file.binary || diff.binary
+        // Written over whole once, what it held before that is not known.
+        file.overwritten = file.overwritten || diff.overwritten
+        file.deleted = diff.deleted
+        if diff.path != file.path {
+            file.oldPath = file.oldPath ?? file.path
+            file.path = diff.path
+        }
+        return file
     }
 }
 

@@ -91,7 +91,7 @@ extension OpenChat {
         leftChatView = ChatLeft(session: id, permission: controller.permission, marks: controller.marks,
                                 reverted: controller.reverted, untold: controller.untold,
                                 turns: controller.turns, seen: controller.seen, took: controller.took, thought: controller.thought,
-                                figures: controller.meter.figures)
+                                figures: controller.meter.figures, ultracode: controller.ultracodeChosen)
         let written = await recorded(id)
         guard phase == .starting else { return .refused("The chat was closed before it could move.") }
         leftChat()
@@ -99,7 +99,8 @@ extension OpenChat {
         if let program, await !ProcessTree.end(ProcessTree.targets(for: program), grace: .zero).isEmpty {
             return .refused("\(harness.name) has not ended, so the chat was not opened in the terminal. Resume goes on with it there.")
         }
-        await chatMode.resume(self, written ? id : nil, ChatSurface.terminalWords(tool, permission: controller.permission, effort: controller.effort))
+        await chatMode.resume(self, written ? id : nil, ChatSurface.terminalWords(tool, permission: controller.permission, effort: controller.effort,
+                                                                                    ultracode: controller.ultracodeChosen == true))
         return .switched(note: written ? ChatSurface.prefill(harness) : nil)
     }
 

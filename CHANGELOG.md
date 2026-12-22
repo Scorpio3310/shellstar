@@ -6,7 +6,8 @@
 - **Allow single sites with Block Internet on.** Click **Allow…** at a site the chat was kept from, or use **Add Site…**: for this chat, or always in its project. It counts at once. The app tries the site first and tells you when its provider would let other sites through with it.
 - **Your own local names just work.** With Block Internet on, a chat reaches `shop.test` and the like: the names in your `/etc/hosts`, and those of Laravel Valet, Herd or your own `dnsmasq`.
 - **The Network page says more:** that Claude Code renews its sign-in, and which plugin an MCP server comes from.
-- **Ultracode stays on when you change the effort.** Turned on in a Claude Code chat with `/effort ultracode`, it went off without a word as soon as you chose another effort in the model's menu.
+- **Ultracode for Claude Code.** A switch in the model's menu has it split a big task among several agents by itself. It stays on for the chat, also when you change the effort, which turned it off before. On a Mac with one engine for all of them a workflow runs one to four agents at a time, by its memory.
+- **A chat is at work until its agents are.** Claude Code's subagents and workflows go on in the background after its reply, and the chat looked finished meanwhile. Now it says how many agents work and how many are done, other chats wait their turn, Stop ends them all, and Undo takes back what they changed.
 
 ## 1.0.0
 

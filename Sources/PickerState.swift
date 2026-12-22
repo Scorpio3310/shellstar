@@ -3264,6 +3264,7 @@ final class PickerState {
     /// begins anew, as the folder's newest conversation is an older one, and the person's next words would go there. The
     /// one conversation that came since is its own; of several the person chooses. Where nothing tells, as `otherwise` says.
     private func goOn(_ chat: OpenChat, otherwise: @escaping @MainActor () -> Void) {
+        guard silent(chat) else { return otherwise() }
         guard seeking == nil else { return unswitch(chat.id) }
         let asked = touched, folder = path, run = chat.began
         seeking = Task { [weak self] in
@@ -3284,6 +3285,9 @@ final class PickerState {
             if !self.launchPending { self.unswitch(chat.id) }
         }
     }
+    /// Whether nothing the app heard of a chat shows that something was said in it. Called by what was said, or at work on
+    /// a turn, it was, whether a record says so or not: Copilot CLI and Oh My Pi write one as they end.
+    private func silent(_ chat: OpenChat) -> Bool { SidebarWords.own(chat) == nil && !chat.worked }
     /// What the harness's records say of the conversation of a chat that nobody knows it of.
     enum Whose {
         /// Nothing was said yet.
@@ -3294,18 +3298,15 @@ final class PickerState {
         /// They say nothing: the app can't read them, or the chat did not begin a new conversation in this run.
         case untold
     }
-    /// By the conversations of its harness in the folder since its run began, but those of the other chats here. A harness
-    /// that writes a conversation down late, or never after a crash, has none by then.
+    /// By the conversations of its harness in the folder since its run began, but those of the other chats here.
     func whose(_ chat: OpenChat) async -> Whose {
-        guard chat.unknown else { return .untold }
-        // Called by what was said in it, or at work on a turn: something was said, whether a record says so or not.
-        let silent = SidebarWords.own(chat) == nil && !chat.worked
-        guard Histories.readable.contains(chat.tool) else { return chat.wrote || !silent ? .untold : .nobody }
+        guard chat.unknown, silent(chat) else { return .untold }
+        guard Histories.readable.contains(chat.tool) else { return chat.wrote ? .untold : .nobody }
         guard let began = chat.began else { return .untold }
         let read = chatSource(for: chat.tool), folder = chat.folder, others = Set(terminals.beside(chat).compactMap(\.conversationID))
         guard let found = await Histories.reading({ read(folder) }) else { return .untold }
         let since = found.filter { max($0.time, $0.written ?? $0.time) > began.addingTimeInterval(-1) && !others.contains($0.id) }
-        guard let first = since.first else { return silent ? .nobody : .untold }
+        guard let first = since.first else { return .nobody }
         let named = harness(chat.tool).arguments(.resume, session: first.id) != nil
         return since.count == 1 && chat.wrote && newestIsOwn(chat) && named ? .own(first) : .several
     }

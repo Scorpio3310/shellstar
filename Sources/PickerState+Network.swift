@@ -123,7 +123,7 @@ extension PickerState {
             return
         }
         // The person stays where they are when the chat is not the one that is shown.
-        let place = path
+        let place = path, run = chat.began
         chat.aside = terminals.shownID != chat.id
         defer { chat.aside = false }
         notice = ""
@@ -133,12 +133,12 @@ extension PickerState {
             networkRestarts[chat.id] = again(chat, note: "\(name) can't go on with the same conversation, so this is a new chat in the same project.")
             launch("new", tool: chat.tool, replacing: chat)
         }
-        if !launchPending {
+        // Only then: what starts is the shown project's.
+        while launchPending, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+        if chat.over, chat.began == run, screen == .projects {
             networkRestarts[chat.id] = nil
             notice = stopped + notice
         }
-        // Only then: what starts is the shown project's.
-        while launchPending, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
         if chat.aside { goBack(to: place) }
     }
     private func again(_ chat: OpenChat, note: String? = nil) -> NetworkRestart { NetworkRestart(switches: network.next(chat.id), note: note) }

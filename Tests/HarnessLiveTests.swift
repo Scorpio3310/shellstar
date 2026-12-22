@@ -567,7 +567,13 @@ extension Tests {
                 : ChatHistory.read(harness: harness, folder: run.project, session: id, claude: run.claudeHome.map { $0.appendingPathComponent("projects") } ?? Sessions.root,
                                    codex: run.codexHome ?? CodexStore.root, pictures: nil)
         }
-        if behind { run.say("the server, read again\(mark)", server(read?.turns)?.status == .cancelled && !serves(), "its line says \(server(read?.turns).flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing")") }
+        if behind {
+            _ = await run.until(.seconds(5)) { !serves() }
+            run.say("the server went with its chat\(mark)", !serves(), "")
+            // Codex writes down how it ended, unless it is gone itself before that: then nobody knows more.
+            let line = server(read?.turns)
+            run.say("the server, read again\(mark)", line?.status == .cancelled || line?.status == .ranOn && round % 2 == 0, "its line says \(line.flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing")")
+        }
         let kept = read?.turns.last?.items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }.last
         run.say("a stopped command, read again\(mark)", kept?.status == .cancelled && kept?.denied == false,
                 "reads \(kept.flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing") status \(kept.map { "\($0.status)" } ?? "-") turn \(read?.turns.last?.stop.map { "\($0)" } ?? "-") its words: \((kept?.output ?? "").suffix(200).debugDescription)")

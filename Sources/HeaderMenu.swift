@@ -32,7 +32,7 @@ struct HeaderMenu: View {
         Section {
             let git = state.gitChat(chat)
             if let conversation = chat.conversation {
-                Button("Review Changes…", action: review).disabled(conversation.standing.isEmpty)
+                Button("Review Changes…", action: review).disabled(conversation.standing.isEmpty || !state.available(chat.folder))
                 if state.git.offer(git) == nil { Divider() }
             }
             GitMenuItems(desk: state.git, chat: git).labelStyle(.titleOnly)

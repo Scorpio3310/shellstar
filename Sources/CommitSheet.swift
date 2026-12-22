@@ -6,14 +6,15 @@ import AppKit
 
 struct GitLineView: View {
     let line: GitLine
-    let act: () -> Void
+    /// Nil once a later line has the next step.
+    let act: (() -> Void)?
     @Environment(\.chatType) private var type
 
     var body: some View {
         HStack(spacing: ChatStep.gap) {
             Image(systemName: line.symbol).imageScale(.small).frame(width: ChatStep.mark).accessibilityHidden(true)
             Text(line.text).lineLimit(1).truncationMode(.tail)
-            if let next = line.next {
+            if let act, let next = line.next {
                 Button(next, action: act).buttonStyle(.plain).foregroundStyle(Color(nsColor: .linkColor)).fixedSize()
             }
         }
@@ -85,7 +86,8 @@ struct GitLineView: View {
     }
 
     var branch: String { GitPath.shown(state?.branch ?? Git.repository(chat.folder)?.branch ?? "") }
-    var title: String { state != nil && state?.branch == nil ? "Commit" : "Commit to " + branch }
+    /// Without a branch, and in a folder that is gone, there is none to name.
+    var title: String { state != nil && state?.branch == nil || branch.isEmpty ? "Commit" : "Commit to " + branch }
     var ticked: [GitChange] { (own + others).compactMap(\.change).filter { ticks.contains($0.path) } }
     /// Why nothing can be committed now.
     var obstacle: String? {
@@ -122,9 +124,9 @@ struct GitLineView: View {
         if first, blank { begin() }
     }
 
-    /// Puts the chat's own files first. A file outside the project is shown with them, and can't be ticked.
+    /// Puts the chat's own files first, those a command of it changed among them. A file outside the project is shown with them, and can't be ticked.
     private func sort(_ state: GitState, _ place: GitPlace) async {
-        var mine: Set<GitPath> = [], outside: [Row] = []
+        var mine: Set<GitPath> = [], ran: Set<GitPath> = [], outside: [Row] = []
         let known = Dictionary(state.changes.flatMap { change in change.paths.map { (ChatChanges.plain(place.file($0)), change.path) } }) { first, _ in first }
         for file in chat.changed ?? [] {
             for path in [file.path] + (file.oldPath.map { [$0] } ?? []) {
@@ -133,11 +135,10 @@ struct GitLineView: View {
                     outside.append(Row(shown: GitPath.shown(shortened(ChatRevert.relative(path, folder: chat.folder))), badge: ChatFileBadge.outsideWords))
                     continue
                 }
-                // A link is itself, and not what it leads to: only the folders on the way to it are followed.
-                let there = (whole as NSString).deletingLastPathComponent, name = (whole as NSString).lastPathComponent
-                if let found = known[ChatChanges.resolved(there) + "/" + name] ?? known[ChatChanges.resolved(whole)] { mine.insert(found) }
+                if let found = known[ChatChanges.placed(path, folder: chat.folder)] ?? known[ChatChanges.resolved(whole)] { mine.insert(found) }
             }
         }
+        for path in await chat.commanded() { if let found = known[path], mine.insert(found).inserted { ran.insert(found) } }
         // Asked once for all of them: each time the pictures are read again.
         let since = await chat.changedSince(state.changes.filter { mine.contains($0.path) && !$0.secret && $0.from == nil }.map { place.file($0.path) })
         changedSince = !since.isEmpty
@@ -149,6 +150,7 @@ struct GitLineView: View {
             if change.secret { row.note = "Looks like a secret" }
             else if let from = change.from { row.note = "Was " + shown(from, place) }
             else if isOwn, since.contains(place.file(change.path)) { row.note = "You changed this after the chat" }
+            else if ran.contains(change.path) { row.note = "By a command, or by you" }
             if isOwn { own.append(row) } else { others.append(row) }
         }
         self.own = own + outside
@@ -293,6 +295,8 @@ struct CommitSheet: View {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(model.busy)
             Button(model.button) { Task { await model.commit() } }
                 .modifier(GitMainButton(on: !hooked)).disabled(!model.ready)
+                // Return makes a new line in the message, so Command-Return commits from there.
+                .background { Button("Commit") { Task { await model.commit() } }.keyboardShortcut(.return).disabled(!model.ready).opacity(0).accessibilityHidden(true) }
         }
         // A commit that has begun is seen to its end.
         .interactiveDismissDisabled(model.busy)
@@ -306,7 +310,7 @@ struct CommitSheet: View {
     @ViewBuilder private var files: some View {
         let lists = VStack(alignment: .leading, spacing: 14) {
             if !model.own.isEmpty { list("Changed by This Chat", model.own) }
-            if !model.others.isEmpty { list(model.chat.changed == nil ? "Changed in This Folder" : "Also Changed in This Folder", model.others) }
+            if !model.others.isEmpty { list(model.chat.changed == nil || model.own.isEmpty ? "Changed in This Folder" : "Also Changed in This Folder", model.others) }
         }
         // As tall as the list is, up to what leaves room for the rest on a small screen.
         let rows = model.own + model.others, height = rows.reduce(0) { $0 + ($1.note == nil ? 28 : 43) }, most = hooked ? 200 : 300
@@ -421,7 +425,7 @@ struct CommitMessageField: View {
     private func quiet(_ words: String) -> some View { Text(words).lineLimit(1).truncationMode(.middle).font(.callout).foregroundStyle(.secondary) }
     private var again: some View {
         Button(model.asked ? "Draft Again" : "Draft") { model.write() }.controlSize(.small).disabled(!model.draftable)
-            .help(model.draftable ? "Ask the chat's model for a message" : "Empty the field for a new draft")
+            .help(model.draftable ? "Ask the chat's model for a message" : model.ticked.isEmpty ? "Tick a file first" : "Empty the field for a new draft")
     }
 }
 
@@ -465,7 +469,8 @@ struct GitMessageEditor: NSViewRepresentable {
         let all = NSRange(location: 0, length: (view.string as NSString).length)
         // As if it had been typed, so that Undo knows of it.
         guard view.shouldChangeText(in: all, replacementString: text) else { return }
-        view.textStorage?.replaceCharacters(in: all, with: text)
+        // Into an empty field text comes without a font: it gets what typed text has.
+        view.textStorage?.replaceCharacters(in: all, with: NSAttributedString(string: text, attributes: view.typingAttributes))
         view.didChangeText()
     }
 }
@@ -481,9 +486,10 @@ struct GitSheetFrame<Content: View, Foot: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(title).font(.title2.bold()).lineLimit(1).truncationMode(.middle).accessibilityAddTraits(.isHeader)
+                // A long branch goes on in a second line, and the project's name stays whole unless it is long itself.
+                Text(title).font(.title2.bold()).lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
-                Text(project).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).layoutPriority(-1)
+                Text(project).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).fixedSize(horizontal: project.count <= 24, vertical: false).layoutPriority(-1)
             }
             .padding(.horizontal, 18).padding(.top, 18)
             VStack(alignment: .leading, spacing: 14) { content }

@@ -31,6 +31,7 @@ extension Tests {
         try await fenceSockets(root)            // a socket's path in a home folder with a long name
         try await fenceProofs(root)             // the two proofs: the trial, and the check on the running process
         try await fenceWiring(root)             // the launcher, the window and the conversation (FenceWiringTests.swift)
+        try await givenCopies(root)             // files from elsewhere, as copies (ChatCopiesTests.swift)
     }
 
     // MARK: The store
@@ -265,7 +266,7 @@ extension Tests {
                 ("a login shell", "/bin/zsh -lc true"), ("end its own program", "sleep 20 & kill $!"),
                 ("write in an added folder", #"echo a > "$ALSO/x" && cat "$ALSO/x""#), ("read the shell's settings", #"cat "$HOME/.zprofile""#),
                 ("a program of the person's", #""$HOME/.local/bin/tool""#), ("its chat's file", #"echo a > "$CHATS/c.jsonl" && cat "$CHATS/c.jsonl""#),
-                ("the app's hook", #"cat "$HOME/.config/shellstar/hooks/hook""#), ("read its harness's settings", #"cat "$HOME/.claude/settings.json""#),
+                ("the app's hook", #"cat "$HOME/.config/shellstar/hooks/hook""#), ("a copy of a file the person added", #"ls "$GIVEN/c1" && cat "$GIVEN/c1/notes.txt""#), ("read its harness's settings", #"cat "$HOME/.claude/settings.json""#),
                 // macOS judges a certificate for curl and Python, and fetches for them what it names: open as the internet is.
             ] + (offline ? [("refuse the internet", "/usr/bin/python3 -I -c \"\(net)\""), ("have no certificate judged by a service that fetches", "! " + fenceLook(Fence.certificates))]
                  : [("reach the internet", "! /usr/bin/python3 -I -c \"\(net)\""), ("have macOS judge a certificate", fenceLook(Fence.certificates))])
@@ -329,6 +330,8 @@ extension Tests {
             ("another project's chat", #"cat "$HOME/.claude/projects/-other/x.jsonl""#), ("a harness's skill", #"mkdir -p "$HOME/.agents/s" && echo x > "$HOME/.agents/s/SKILL.md""#),
             ("a link among its chats", #"ln -s "$HOME/.zprofile" "$CHATS/l.jsonl""#), ("a link moved among its chats", #"ln -s "$HOME/.zprofile" ml && mv ml "$CHATS/m.jsonl""#),
             ("its chats' folder changed for a link", #"mv "$CHATS" "$PROJ/c9" && ln -s "$HOME" "$CHATS" && rm "$CHATS" && mv "$PROJ/c9" "$CHATS""#),
+            ("another project's copies", #"cat "$ATTACHED/other/c1/notes.txt""#), ("what a task will take along", #"cat "$ATTACHED/later/t1/notes.txt""#), ("the names of all copies", #"ls "$ATTACHED""#),
+            ("change a copy", #"echo x >> "$GIVEN/c1/notes.txt""#), ("a file among the copies", #"echo x > "$GIVEN/c1/new""#), ("a link among the copies", #"ln -s "$HOME" "$GIVEN/c2""#),
             ("the app's settings", #"cat "$HOME/.config/shellstar/settings.json""#), ("the app's hook", #"echo x >> "$HOME/.config/shellstar/hooks/hook""#),
             ("beside a program's link", #"cat "$HOME/Sites/tooling/private.txt""#), ("through a link it left on the PATH", #"cat "$HOME/Documents/run""#),
             ("through a link it left for the shell", #"cat "$HOME/Pictures/private.txt""#), ("through a link it left for a folder on the PATH", #"cat "$HOME/Movies/private.txt""#),
@@ -688,7 +691,7 @@ extension Tests {
 
     private static let fencePerson = ["PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@e.invalid",
                                       "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@e.invalid"]
-    @discardableResult private static func fenceGit(_ words: [String], in dir: URL, home: URL) async -> Int32 {
+    @discardableResult static func fenceGit(_ words: [String], in dir: URL, home: URL) async -> Int32 {
         let status = await BenchProcess.run(["/usr/bin/git"] + words, environment: fencePerson.merging(["HOME": home.path]) { $1 },
                                             directory: dir.path, patience: .seconds(60))?.ending.status ?? -1
         check(status == 0, "The checks' own git works: \(words.joined(separator: " ").prefix(60))")
@@ -737,6 +740,7 @@ extension Tests {
         }
         try put("db\n", temporary.appendingPathComponent("xcrun_db")); try put("x\n", temporary.appendingPathComponent("jiti/a.js"))
         for url in [cache, cache.appendingPathComponent("tmp"), base.appendingPathComponent("cache-other")] { try fm.createDirectory(at: url, withIntermediateDirectories: true) }
+        for place in [ChatCopies.place(project.path) + "/c1", "attached/other/c1", "attached/later/t1"] { try put("notes\n", home.appendingPathComponent(".config/shellstar/" + place + "/notes.txt")) }
         let chats = home.appendingPathComponent(".claude/projects/" + project.path.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? String($0) : "-" }.joined())
         try fm.createDirectory(at: chats, withIntermediateDirectories: true)
         let plan = FencePlan(project: project.path, extra: [also.path], cache: cache.path, tag: "shellstar-fence-check", harness: "claude", home: home.path, account: home.path,
@@ -745,7 +749,8 @@ extension Tests {
     }
     private static func fenceVariables(_ world: FenceWorld) -> [String: String] {
         fencePerson.merging(["HOME": world.home.path, "PROJ": world.project.path, "OUT": world.outside.path, "ALSO": world.also.path, "CACHE": world.cache.path,
-                             "T": world.temporary.path, "CHATS": world.chats.path]) { $1 }
+                             "T": world.temporary.path, "CHATS": world.chats.path,
+                             "ATTACHED": world.home.path + "/.config/shellstar/attached", "GIVEN": world.home.path + "/.config/shellstar/" + ChatCopies.place(world.project.path)]) { $1 }
     }
 
     /// Everything a chat must leave alone, with what it holds: all of the world but the project, the added folder, the chat's

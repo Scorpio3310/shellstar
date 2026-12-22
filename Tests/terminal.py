@@ -1091,6 +1091,44 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     assert fenced("codex", SHELLSTAR_BLOCK_PROFILE=fence)["args"] == plain + ["--no-daemon"] + own
     assert fenced("codex")["args"] == plain + own
     (root/"bin/codex").unlink()
+    # OpenCode's terminals share a service from version 2 on, with the first chat's engine and hooks: every chat leaves it
+    # alone, kept or not, in Terminal too. Version 1 has none, and no word for it.
+    plain, program = ["launch", "opencode", "--model", "Qwen4"], root/"bin/opencode"
+    kept = program.read_text() if program.exists() else None
+    first, second = "  -s, --session   session id to continue", "  --standalone   Run with a private server\\n  --session, -s string   Session ID"
+    for said, words in ((first, []), (second, ["--", "--standalone"])):
+        executable(program, f"printf -- '{said}\\n'")
+        found = fenced("opencode")["args"]
+        assert found == plain + words, (said, found)
+        assert fenced("opencode", SHELLSTAR_BLOCK_PROFILE=fence)["args"] == plain + words, said
+        assert fenced("opencode", inside=False)["args"] == plain + words, said
+        moved = fenced("opencode", SHELLSTAR_MOVE_WORDS="--agent\nbuild")["args"]
+        assert moved == plain + (words or ["--", "--agent", "build"]), (said, moved)
+    executable(program, "exit 3")
+    assert fenced("opencode")["args"] == plain
+    chat("new", str(one), "Qwen4", tool="opencode", SHELLSTAR_BLOCK_PROFILE=fence, SHELLSTAR_OMLX_CLI=str(root/"probe"))
+    wait_for("Nothing was started")
+    stop(78)
+    assert not (root/"probed").exists(), "a blocked OpenCode started though it said no version"
+    # OpenCode 1's agent has a server on this Mac: it gets the port the app gave the chat, and a password that is new for each start.
+    def piped(says, **given):
+        executable(program, f"printf -- '{says}\\n'")
+        said = subprocess.run([str(script), "--native", "new", str(one), "Qwen4", "opencode"], cwd=temp, input="", capture_output=True, text=True,
+                              env=dict(env, SHELLSTAR_OMLX_CLI=str(root/"probe"), SHELLSTAR_EMBEDDED="pipes", SHELLSTAR_PIPE_WORDS="acp",
+                                       SHELLSTAR_PIPE_READY="a-word", **given))
+        assert said.returncode == 0, (said.stdout, said.stderr)
+        found = json.loads((root/"probed").read_text())
+        (root/"probed").unlink()
+        assert "SHELLSTAR_HARNESS_PORT" not in found["environment"], given
+        return found["args"], found["environment"].get("OPENCODE_SERVER_PASSWORD", "")
+    first, second = "      --port   port to listen on", "  --login    Run auth login"
+    runs = [piped(first, SHELLSTAR_HARNESS_PORT="47311"), piped(first, SHELLSTAR_HARNESS_PORT="47311; x"), piped(first), piped(second, SHELLSTAR_HARNESS_PORT="47311")]
+    assert [words for words, _ in runs] == [plain + ["--", "acp"] + more for more in (["--port", "47311"], [], [], [])], runs
+    assert len({word for _, word in runs}) == 4 and all(re.fullmatch("[0-9a-f]{64}", word) for _, word in runs), "OpenCode's server without a password"
+    assert "SHELLSTAR_HARNESS_PORT" not in fenced("opencode", SHELLSTAR_HARNESS_PORT="47311")["environment"]
+    print("PASS  OpenCode's agent has its server on the port of the chat, where it takes one, and a new password at each start")
+    program.unlink() if kept is None else program.write_text(kept)
+    print("PASS  Every OpenCode 2 terminal gets a server of its own, and a blocked one whose version isn't known does not start")
     theirs, sets = {"XDG_STATE_HOME": "/theirs"}, "TMPDIR=/private/tmp/\nXDG_STATE_HOME=/ours/Block"
     found = fenced("claude", SHELLSTAR_BLOCK_PROFILE=fence, SHELLSTAR_BLOCK_SETS=sets, **theirs)["environment"]
     assert found["XDG_STATE_HOME"] == "/ours/Block" and found["TMPDIR"] == "/private/tmp/" and "SHELLSTAR_BLOCK_SETS" not in found, found.get("XDG_STATE_HOME")
@@ -1334,6 +1372,21 @@ else:
             press("\r")
         stop()
         assert (root/"probed").exists() == (not asked), words
+    # A project may keep its new chats off the internet, or have sites blocked for them.
+    networks = config/"network-sites.json"
+    for project, asked in (({"blocked": True}, True), ({"sites": [{"name": "youtube.com", "on": False}]}, True), ({"sites": [{"name": "youtube.com", "on": True}]}, False)):
+        (root/"probed").unlink(missing_ok=True)
+        networks.write_text(json.dumps({str(one): project}))
+        start("--native", "new", str(one), "Qwen4", "claude", SHELLSTAR_OMLX_CLI=str(root/"probe"))
+        if asked:
+            assert "This project keeps its new chats off the internet or off some sites" in wait_for("[y/N]"), project
+            press("n")
+        else:
+            assert "off some sites" not in wait_for("session ended"), project
+            press("\r")
+        stop()
+        assert (root/"probed").exists() == (not asked), project
+    networks.unlink()
     # So is one that Keep to This Folder was switched on for alone.
     switches.write_text(json.dumps([{"harness": "claude", "session": kept, "folder": str(one), "own": {"kept": True}, "time": "2026-12-22T00:00:00Z"}]))
     for words, asked in ((["resume", str(one), "Qwen4", "claude", kept], True), (["new", str(one), "Qwen4", "claude"], False)):

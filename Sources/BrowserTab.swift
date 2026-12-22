@@ -854,6 +854,8 @@ private struct Unchecked: @unchecked Sendable {
         guard !closed, wall !== self.wall else { return }
         self.wall = wall
         sealed = BrowserWall.seal(webView.configuration.preferences, wall != nil)
+        // Sites on the internet open here, and macOS warns of the harmful ones.
+        if wall?.sites != nil { webView.configuration.preferences.isFraudulentWebsiteWarningEnabled = true }
         surface.walled = wall != nil
         // A hard press on a link shows its page in a view of the system's.
         surface.allowsLinkPreview = wall == nil
@@ -881,8 +883,8 @@ private struct Unchecked: @unchecked Sendable {
     /// again, one from elsewhere does not, and its address comes back. The way back stays, but not the earlier pages
     /// that WebKit keeps whole for it, which still have what is off now.
     func enclose() -> URL? {
-        guard wall != nil, !closed, let there = webView.url ?? url else { return nil }
-        let stays = BrowserWall.allows(there), state = webView.interactionState
+        guard let wall, !closed, let there = webView.url ?? url else { return nil }
+        let stays = wall.allows(there), state = webView.interactionState
         webView.stopLoading()
         let ended = endProcess()
         Task { [weak self] in
@@ -906,9 +908,9 @@ private struct Unchecked: @unchecked Sendable {
     }
     /// WebKit kept a load of the page's back: the console says so, in place of the element's own word.
     private func withheld(_ address: URL) {
-        guard !closed, wall != nil else { return }
+        guard !closed, let wall else { return }
         policyRefused(address.absoluteString, level: "error",
-                      text: "Not loaded, as Block Internet is on for this chat: \(BrowserNetwork.shown(address.absoluteString))")
+                      text: "Not loaded, as \(wall.sites == nil ? "Block Internet is on" : "its site is blocked") for this chat: \(BrowserNetwork.shown(address.absoluteString))")
         keptOut?(address)
     }
 
@@ -1895,7 +1897,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
     /// WebKit's word that a rule kept a load back. Private, so where WebKit no longer says it, the console does not.
     @objc(_webView:contentRuleListWithIdentifier:performedAction:forURL:)
     func webView(_ webView: WKWebView, ruledBy identifier: String, _ action: NSObject, _ url: URL) {
-        guard identifier == BrowserWall.identifier, action.responds(to: NSSelectorFromString("blockedLoad")),
+        guard identifier == wall?.identifier, action.responds(to: NSSelectorFromString("blockedLoad")),
               action.value(forKey: "blockedLoad") as? Bool == true else { return }
         withheld(url)
     }
@@ -1903,12 +1905,13 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard !closed, let url = action.request.url else { return .cancel }
         if let wall, url.scheme?.lowercased() != "about", await !stands(wall) {
-            for watch in watches { watch.refusal = "Block Internet is on for this chat, and WebKit does not take the rules that keep its browser on this Mac." }
+            for watch in watches { watch.refusal = wall.sites == nil ? "Block Internet is on for this chat, and WebKit does not take the rules that keep its browser on this Mac."
+                : "Sites are blocked for this chat, and WebKit does not take the rules that keep its browser off them." }
             return .cancel
         }
         if action.shouldPerformDownload {
             let main = action.targetFrame?.isMainFrame ?? true
-            if wall != nil, !BrowserWall.allows(url) {
+            if wall?.allows(url) == false {
                 withheld(url)
                 return .cancel
             }
@@ -1933,13 +1936,13 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
             return .cancel
         }
         guard action.targetFrame?.isMainFrame == true, scheme != "javascript" else { return .allow }
-        let outside = wall != nil && !BrowserWall.allows(url)
+        let outside = wall?.allows(url) == false
         guard let admit else { return outside ? .cancel : .allow }
         deciding += 1
         let allowed = await admit(url) && !outside
         deciding -= 1
         guard !closed else { return .cancel }
-        if !allowed { for watch in watches { watch.refusal = outside ? BrowserWall.reason : "Not allowed to open \(Self.short(url))." } }
+        if !allowed { for watch in watches { watch.refusal = outside ? wall?.sites == nil ? BrowserWall.reason : "\(Self.short(url)) is blocked for this chat." : "Not allowed to open \(Self.short(url))." } }
         return allowed ? .allow : .cancel
     }
 
@@ -2143,7 +2146,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
                  windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard !closed else { return nil }
         // No tab for a page that will not open in it.
-        if wall != nil, let url = action.request.url, !url.absoluteString.isEmpty, !BrowserWall.allows(url) {
+        if let wall, let url = action.request.url, !url.absoluteString.isEmpty, !wall.allows(url) {
             Task { _ = await admit?(url) }
             return nil
         }

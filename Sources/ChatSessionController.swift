@@ -102,6 +102,8 @@ final class ChatSessionController {
     /// A line for the person over the conversation, such as what a move from the terminal costs. It goes once the next
     /// reply begins, or the turn after it has ended.
     private(set) var notice: String?
+    /// The id of the last line that a commit or a merge left: that one has the next step.
+    private(set) var gitLine: String?
     /// Why the chat did not do what the person last asked of it, for the line under the chat. It goes with its reason: once
     /// the chat does what is asked next, its harness starts, as when the folder is trusted, or the turn it was in the way
     /// of is over.
@@ -557,7 +559,9 @@ final class ChatSessionController {
     func refuse(_ words: String) { refusal = words }
     /// The person committed or merged what the chat did: a quiet line after its last turn, with the next step.
     func note(_ line: GitLine) {
-        transcript.apply(.notice(id: "git-" + UUID().uuidString, ChatNote(level: .info, text: line.text, git: line)))
+        let id = "git-" + UUID().uuidString
+        gitLine = id
+        transcript.apply(.notice(id: id, ChatNote(level: .info, text: line.text, git: line)))
     }
     /// Says `text` over the conversation until the next turn has ended.
     func note(_ text: String?) { notice = text }
@@ -1509,6 +1513,11 @@ struct ChatChanges: Equatable, Sendable {
     static func absolute(_ path: String, folder: String) -> String {
         let expanded = path == "~" || path.hasPrefix("~/") ? home + path.dropFirst() : (path as NSString).expandingTildeInPath
         return expanded.hasPrefix("/") ? expanded : folder + "/" + expanded
+    }
+    /// A file's own place: the links on the way to it are followed, and not one that it is itself.
+    static func placed(_ path: String, folder: String) -> String {
+        let whole = absolute(path, folder: folder) as NSString
+        return resolved(whole.deletingLastPathComponent) + "/" + whole.lastPathComponent
     }
     /// A path as the disk has it: the links of the part of it that is there followed, as `realpath` does, and the rest,
     /// a file not made yet or one deleted, added with its "." and ".." taken out; without the "/private" that /tmp and

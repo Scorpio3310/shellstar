@@ -452,12 +452,19 @@ extension Tests {
               && AcpHarness.engineModel("custom:demo-model", name: "", harness: "hermes") == "demo-model"
               && AcpHarness.engineModel("shellstar-0123", name: "demo-model", harness: "vibe") == "demo-model"
               && AcpHarness.engineModel("mistral-large-4-0", name: "Mistral Large", harness: "vibe") == nil, "acp: each harness's names")
+        check(AcpHarness.engineModel("omlx/demo-model", name: "", harness: "opencode", listed: ["omlx/demo-model", "shellstar/demo-model"]) == nil
+              && AcpHarness.engineModel("shellstar/demo-model", name: "", harness: "opencode", listed: ["omlx/demo-model", "shellstar/demo-model"]) == "demo-model"
+              && AcpHarness.engineModel("omlx/demo-model", name: "", harness: "opencode", listed: ["omlx/demo-model", "opencode/x"]) == "demo-model",
+              "acp: a provider of the person's by oMLX's name, beside the app's own, is not the chat's engine")
         check(AcpHarness.engineModel("demo-model", name: "", harness: "goose", current: "demo-model") == "demo-model"
               && AcpHarness.engineModel("gpt-6.2-sol", name: "", harness: "goose", current: "demo-model") == nil,
               "acp: Goose's own list of its provider's models is no engine's")
-        check(AcpHarness.nearest("yolo") == .bypass && AcpHarness.nearest("auto-edit") == .acceptEdits && AcpHarness.nearest("plan") == .plan
-              && AcpHarness.nearest("smart_approve") == .auto && AcpHarness.nearest("build") == .ask && AcpHarness.nearest("x") == nil,
-              "acp: the app's mode nearest to an agent's")
+        check(["yolo", "auto", "default", "plan"].allSatisfy { AcpHarness.mode($0, name: $0, description: nil, harness: "opencode-next").nearest == nil }
+              && AcpHarness.mode("yolo", name: "YOLO", description: nil, harness: "qwen").nearest == .bypass
+              && AcpHarness.mode("yolo", name: "YOLO", description: nil, harness: "goose").nearest == nil
+              && AcpHarness.mode("auto", name: "Auto", description: nil, harness: "goose").nearest == .bypass
+              && AcpHarness.mode("auto", name: "Auto", description: nil, harness: "qwen").nearest == .auto,
+              "acp: what a mode does is known for the harness it was recorded with, and never guessed from its name")
         let mode = AcpHarness.mode("dont_ask", name: "Don't Ask", description: nil, harness: "hermes")
         check(mode.description?.contains("Runs commands without asking") == true, "acp: Hermes's modes say that it runs commands")
         check(AcpHarness.mode("turbo", name: "turbo", description: "", harness: "copilot").description == nil, "acp: an unknown mode")
@@ -957,10 +964,12 @@ extension Tests {
     /// asks: the chat goes on in the agent's mode only where that asks as much, with a note; else it does not start, with
     /// a setup card, and its program is ended.
     static func acpModeRefused() async throws {
-        check(AcpHarness.reaches.map { AcpHarness.reach($0, in: []) } == [0, 1, 2, 3, 4]
-              && AcpHarness.reach(ChatPermission(rawValue: "auto"), in: AcpHarness.modes("goose")) == 4
-              && AcpHarness.reach(ChatPermission(rawValue: "dont_ask"), in: AcpHarness.modes("hermes")) == 3
-              && AcpHarness.reach(ChatPermission(rawValue: "chat"), in: []) == nil, "acp: how far each mode goes without asking")
+        func reach(_ id: String, _ harness: String, in modes: [ChatModeOption]? = nil) -> Int? {
+            AcpHarness.reach(ChatPermission(rawValue: id), in: modes ?? AcpHarness.modes(harness), harness: harness)
+        }
+        check(AcpHarness.reaches.map { AcpHarness.reach($0, in: [], harness: "x") } == [0, 1, 2, 3, 4] && reach("auto", "goose") == 4 && reach("auto", "goose", in: []) == 4
+              && reach("dont_ask", "hermes") == 3 && reach("chat", "goose") == nil && reach("autopilot-next", "copilot") == nil && reach("yolo", "goose") == nil,
+              "acp: how far each mode goes without asking, and one that the app does not know as far as any")
         let hello = #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}"#
         let refusal = #"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Internal error","data":{"details":"Mode change is not allowed here."}}}"#
         /// The answer that opens the session, which `run` puts the agent's model in.
@@ -1025,6 +1034,35 @@ extension Tests {
               && omp.watch.chat.acpNotices.map(\.text) == ["Oh My Pi has no mode like Accept Edits, so it stays in Ask First, which asks as much or more."]
               && omp.watch.chat.acpNotices.first?.level == .info,
               "acp: a mode the agent has nothing near goes as its stricter own: \(omp.watch.chat.acpNotices.map(\.text)) \(omp.script.log)")
+
+        // A version whose modes have other names: the chat goes on in the strictest that fits of those the app knows, and says
+        // so. With none, or one that can't be set, it does not start. What a name promises counts for nothing.
+        func renamed(_ ids: [String], refuses: Bool = false) async -> (failure: ChatEngineError?, asked: [String], notes: [String], mode: String?) {
+            let asked = Mutex<[String]>([])
+            let modes = ids.map { #"{"id":"\#($0)","name":"\#($0.capitalized)"}"# }.joined(separator: ",")
+            let program = MadeProgram.acp(#""modes":{"currentModeId":"\#(ids[0])","availableModes":[\#(modes)]},"# + AcpScript.running("demo-model", "qwen")) { program, method, said in
+                guard method == "session/set_mode" else { return false }
+                asked.withLock { $0.append(said["params"]?["modeId"]?.string ?? "-") }
+                if refuses { program.refuse(said, "No") } else { program.reply(said, "{}") }
+                return true
+            }
+            let engine = AcpEngine(harness: "qwen") { _, _ in program.agent }, watch = AcpWatch(engine)
+            var failure: ChatEngineError?
+            do { try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask)) } catch { failure = error as? ChatEngineError }
+            await watch.quiet()
+            if failure == nil { program.update(#"{"sessionUpdate":"current_mode_update","currentModeId":"\#(ids[0])"}"#); await watch.quiet() }
+            let result = (failure, asked.withLock { $0 }, watch.chat.acpNotices.map(\.text), watch.chat.session.permission.rawValue)
+            await engine.stop()
+            return result
+        }
+        let newer = await renamed(["ask-always", "plan", "yolo"]), none = await renamed(["ask-always", "yolo"]), stuck = await renamed(["ask-always", "plan"], refuses: true)
+        check(newer.failure == nil && newer.asked == ["plan"] && newer.notes == ["This version of Qwen Code has a mode that Shellstar doesn’t know (Ask-Always), so the chat "
+                + "is in Plan, which asks as much or more than the one you chose.", "Qwen Code changed to Ask-Always, a mode that Shellstar doesn’t know. It may ask less than the one you chose."],
+              "acp: an agent whose modes have other names goes on in the strictest one the app knows, and says so: \(newer)")
+        for (name, run) in [("none", none), ("one that can't be set", stuck)] {
+            if case .setup(let problem)? = run.failure { check(problem.title == "Qwen Code can’t start in Ask First", "acp: with \(name) it does not start: \(problem)") }
+            else { check(false, "acp: with \(name) that the app knows it does not start: \(run)") }
+        }
 
         // An agent that says no mode at all is not taken to ask: only Never Ask starts it.
         let silent = await run("qwen", .ask, opened(nil, []), set: nil)
@@ -1137,33 +1175,6 @@ private extension ChatTurn {
     var acpText: String { items.compactMap { if case .assistant(let text) = $0.content { text.text } else { nil } }.joined() }
 }
 
-extension Tests {
-    /// OpenCode's agents ask before they edit or run a command in the Chat view, whichever version runs and whatever its tools
-    /// are called: Build and General always, Plan before a command while it still refuses edits, and every other agent,
-    /// the project's and the person's own among them. So does a tool the app does not know. The person's stricter rules
-    /// stay: a refusal, at the top level or an agent's, and in their files or the launch's configuration, which may be JSONC.
-    /// One the app cannot read stops the chat. Checked by each version's own way of reading rules (`OpenCodeReader`).
-    static func acpOpenCodeAsks() throws {
-        let variable = BrowserWiring.opencodeVariable
-        check(OpenCodeRules.matches("bash", OpenCodeRules.key("bash")) && !OpenCodeRules.matches("basher", OpenCodeRules.key("bash"))
-              && OpenCodeRules.matches("docs_read", OpenCodeRules.key("docs_*")) && !OpenCodeRules.matches("doc", OpenCodeRules.key("docs_*"))
-              && OpenCodeRules.matches("anything", OpenCodeRules.every) && OpenCodeRules.matches("git", "git *") && OpenCodeRules.matches("git status", "git *")
-              && !OpenCodeRules.matches("gitk", "git *") && OpenCodeRules.matches("../../x/opencode/plans/p.md", "*/opencode/plans/*.md"),
-              "acp: OpenCode's wildcards, with the app's keys matching their tool alone")
-        let jsonc = OpenCodeRules.parse("{\"a\": \"http://x//y\", /* note */ \"b\": [1, 2,], \"c\": \"\\\" // not a comment\", // end\n}")
-        check(jsonc == OrderedJSON.parse(#"{"a":"http://x//y","b":[1,2],"c":"\" // not a comment"}"#),
-              "acp: OpenCode's JSONC, with comments and trailing commas, and the same marks inside strings kept: \(jsonc?.text ?? "-")")
-
-        // What OpenCode decides for an agent's tool and pattern, as it reads the rules: its defaults, the agent's
-        // built-in rules, the top level of every file and of the inline configuration, then the agent's own.
-        func decides(_ files: [OrderedJSON], _ inline: String?, _ agent: String, _ tool: String, _ pattern: String) -> String {
-            let sources = files + [inline.flatMap(OrderedJSON.parse) ?? .object([])]
-            let first = OpenCodeReader.first(sources, agent, tool, pattern), second = OpenCodeReader.second(sources, agent, tool, pattern)
-            return first == second ? first : "1: \(first), 2: \(second)"
-        }
-        func made(_ existing: String?, folder: String = "/nowhere", home: String = "/nowhere") throws -> String? {
-            var given = ["HOME": home]
-            if let existing { given[variable] = existing }
 /// How each version of OpenCode reads its rules, for the checks: read from the programs (1.19.6, 2.6.6), and the same as what
 /// they did in the VM with the app's configuration.
 enum OpenCodeReader {
@@ -1235,6 +1246,32 @@ enum OpenCodeReader {
     }
 }
 
+extension Tests {
+    /// OpenCode's agents ask before they edit or run a command in the Chat view, whichever version runs and whatever its tools
+    /// are called: Build and General always, Plan before a command while it still refuses edits, and every other agent,
+    /// the project's and the person's own among them. So does a tool the app does not know. The person's stricter rules
+    /// stay: a refusal, at the top level or an agent's, and in their files or the launch's configuration, which may be JSONC.
+    /// One the app cannot read stops the chat. Checked by each version's own way of reading rules (`OpenCodeReader`).
+    static func acpOpenCodeAsks() throws {
+        let variable = BrowserWiring.opencodeVariable
+        check(OpenCodeRules.matches("bash", OpenCodeRules.key("bash")) && !OpenCodeRules.matches("basher", OpenCodeRules.key("bash"))
+              && OpenCodeRules.matches("docs_read", OpenCodeRules.key("docs_*")) && !OpenCodeRules.matches("doc", OpenCodeRules.key("docs_*"))
+              && OpenCodeRules.matches("anything", OpenCodeRules.every) && OpenCodeRules.matches("git", "git *") && OpenCodeRules.matches("git status", "git *")
+              && !OpenCodeRules.matches("gitk", "git *") && OpenCodeRules.matches("../../x/opencode/plans/p.md", "*/opencode/plans/*.md"),
+              "acp: OpenCode's wildcards, with the app's keys matching their tool alone")
+        let jsonc = OpenCodeRules.parse("{\"a\": \"http://x//y\", /* note */ \"b\": [1, 2,], \"c\": \"\\\" // not a comment\", // end\n}")
+        check(jsonc == OrderedJSON.parse(#"{"a":"http://x//y","b":[1,2],"c":"\" // not a comment"}"#),
+              "acp: OpenCode's JSONC, with comments and trailing commas, and the same marks inside strings kept: \(jsonc?.text ?? "-")")
+
+        // What both versions decide for an agent's tool and pattern; what they differ in is said as both.
+        func decides(_ files: [OrderedJSON], _ inline: String?, _ agent: String, _ tool: String, _ pattern: String) -> String {
+            let sources = files + [inline.flatMap(OrderedJSON.parse) ?? .object([])]
+            let first = OpenCodeReader.first(sources, agent, tool, pattern), second = OpenCodeReader.second(sources, agent, tool, pattern)
+            return first == second ? first : "1: \(first), 2: \(second)"
+        }
+        func made(_ existing: String?, folder: String = "/nowhere", home: String = "/nowhere") throws -> String? {
+            var given = ["HOME": home]
+            if let existing { given[variable] = existing }
             return try AcpHarness.environment("opencode", existing: given, folder: folder)[variable]
         }
 
@@ -1246,6 +1283,17 @@ enum OpenCodeReader {
             ("plan", "edit", "src/a.swift", "deny"), ("plan", "edit", ".opencode/plans/p.md", "allow"),
             ("plan", "edit", "../../.local/share/opencode/plans/p.md", "allow"), ("plan", "bash", "ls", "ask"),
             ("explore", "edit", "a.txt", "deny"), ("explore", "bash", "ls", "ask"), ("docs-writer", "bash", "ls", "ask"), ("docs-writer", "edit", "a.md", "ask"),
+            // Version 2's name for a command, the model's own code there, and tools that nobody has heard of.
+            ("build", "shell", "ls", "ask"), ("general", "shell", "ls", "ask"), ("plan", "shell", "ls", "ask"), ("explore", "shell", "ls", "ask"),
+            ("docs-writer", "shell", "ls", "ask"), ("build", "execute", "*", "ask"), ("build", "terminal_run", "ls", "ask"),
+            ("general", "terminal_run", "ls", "ask"), ("plan", "terminal_run", "ls", "ask"), ("explore", "terminal_run", "ls", "deny"),
+            ("docs-writer", "terminal_run", "ls", "ask"), ("build", "generate_image", "*", "ask"), ("build", "my-server_delete", "*", "ask"),
+            // What reads goes on without asking, but for a file of secrets and what is outside the project.
+            ("build", "read", "src/a.swift", "allow"), ("build", "read", ".env", "ask"), ("docs-writer", "read", "web/.env.local", "ask"),
+            ("build", "grep", "x", "allow"), ("build", "webfetch", "https://example.com", "allow"), ("build", "task", "general", "allow"),
+            ("build", "todowrite", "*", "allow"), ("explore", "grep", "x", "allow"), ("explore", "task", "general", "deny"),
+            ("build", "external_directory", "/etc/*", "ask"), ("general", "external_directory", "/etc/*", "ask"),
+            ("build", "external_directory", "/nowhere/.claude/skills/brew/*", "allow"), ("title", "bash", "ls", "deny"), ("title", "grep", "x", "deny"),
         ]
         let wrong = fresh.filter { decides([], plain, $0.0, $0.1, $0.2) != $0.3 }
         check(plain != nil && wrong.isEmpty, "acp: OpenCode's agents ask, and Plan and Explore still refuse edits: \(wrong) \(plain ?? "-")")
@@ -1283,17 +1331,6 @@ enum OpenCodeReader {
         try Data(#"{ // the person's\#n "permission": {"bash": {"git push *": "deny",}}, }"#.utf8)
             .write(to: home.appendingPathComponent(".config/opencode/opencode.jsonc"))
         try Data(#"{"permission":{"edit":"deny"},"agent":{"general":{"permission":{"bash":"allow"}},"docs":{"mode":"subagent","permission":{"bash":"allow"}}}}"#.utf8)
-            // Version 2's name for a command, the model's own code there, and tools that nobody has heard of.
-            ("build", "shell", "ls", "ask"), ("general", "shell", "ls", "ask"), ("plan", "shell", "ls", "ask"), ("explore", "shell", "ls", "ask"),
-            ("docs-writer", "shell", "ls", "ask"), ("build", "execute", "*", "ask"), ("build", "terminal_run", "ls", "ask"),
-            ("general", "terminal_run", "ls", "ask"), ("plan", "terminal_run", "ls", "ask"), ("explore", "terminal_run", "ls", "deny"),
-            ("docs-writer", "terminal_run", "ls", "ask"), ("build", "generate_image", "*", "ask"), ("build", "my-server_delete", "*", "ask"),
-            // What reads goes on without asking, but for a file of secrets and what is outside the project.
-            ("build", "read", "src/a.swift", "allow"), ("build", "read", ".env", "ask"), ("docs-writer", "read", "web/.env.local", "ask"),
-            ("build", "grep", "x", "allow"), ("build", "webfetch", "https://example.com", "allow"), ("build", "task", "general", "allow"),
-            ("build", "todowrite", "*", "allow"), ("explore", "grep", "x", "allow"), ("explore", "task", "general", "deny"),
-            ("build", "external_directory", "/etc/*", "ask"), ("general", "external_directory", "/etc/*", "ask"),
-            ("build", "external_directory", "/nowhere/.claude/skills/brew/*", "allow"), ("title", "bash", "ls", "deny"), ("title", "grep", "x", "deny"),
             .write(to: project.appendingPathComponent("opencode.json"))
         // Above the repository's top: not the project's.
         try Data(#"{"permission":"deny"}"#.utf8).write(to: temp.appendingPathComponent("opencode.json"))
@@ -1371,8 +1408,8 @@ enum OpenCodeReader {
         let other = actions.filter { decides([short[$0.0]], shorts[$0.0], $0.1, $0.2, "x") != $0.3 }
         check(other.isEmpty, "acp: a file's one action for every tool: \(other)")
 
-        // A file's legacy mode for Build, which OpenCode merges into the agent after everything else: the app's rules
-        // come after its own there too, under keys that the agent does not have. A mode without rules gets none.
+        // A file's legacy mode for Build, which OpenCode 1 merges into the agent after everything else: the app's rules
+        // for Build stand there, after its own. A mode without rules gets none.
         let moded = [#"{"mode":{"build":{"permission":{"bash":{"*":"allow","git status":"allow"},"edit":"allow"}},"plan":{"model":"x"}}}"#,
                      #"{"mode":{"build":{"permission":{"bash":{"rm *":"deny"}}}}}"#].compactMap(OrderedJSON.parse)
         let withMode = OpenCodeRules.config(existing: nil, files: moded).flatMap(OpenCodeRules.parse)

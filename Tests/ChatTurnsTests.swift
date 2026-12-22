@@ -557,8 +557,8 @@ extension Tests {
         try await back.submit()
         check(await soon { back.status == .working }, "The next message starts the chat")
         await engine.say(.turnEnded(.endTurn, usage: nil))
-        check(await soon { await engine.asked.filter { $0.hasPrefix("send") } == ["send Then this", "send And that"] },
-              "What had waited goes first, then the new one: \(await engine.asked)")
+        check(await engine.asked.filter { $0.hasPrefix("send") } == ["send Then this\n\nAnd that"],
+              "What had waited goes before the new one, in one message with it, as a queue goes: \(await engine.asked)")
         await back.end()
 
         // To the terminal and back.

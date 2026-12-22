@@ -193,6 +193,10 @@ final class ChatSessionController {
     var editing: ChatEdit?
     /// The find bar over the conversation, and what it looks for.
     var find = ChatFind()
+    /// Where a search inside the chats found the words: the column goes there once the turns are read, and forgets it.
+    var sought: ChatSpot?
+    /// The conversation was opened from such a search, to be read.
+    var fromSearch = false
     /// What the person wrote beside an answer, by the approval's id: what to change in a plan.
     var feedback: [String: String] = [:]
     /// What the last engine could take back of the conversation, and before any ran, what the harness can.
@@ -1131,11 +1135,23 @@ final class ChatSessionController {
         turnBegan = nil
         hookTrust = nil
         phase = .ended(error: error)
+        // A message sent with Send Now, whose turn was still being stopped, comes back with the queue. It went with a
+        // later turn otherwise, by itself.
+        if let message = jumping { queued.insert(message, at: 0) }
+        jumping = nil
+        // Also after an end without an error, as long as the app did not ask for it: the message had no answer.
+        let lost = error != nil || unfollowed != nil || !stopping
         line?.leave()
         // What waits for the engine waits on while the program only starts again.
-        if held == nil || restarting == nil { unqueue() }
-        // Also after an end without an error, as long as the app did not ask for it: the message had no answer.
-        if error != nil || unfollowed != nil || !stopping { giveBack() } else { unanswered = nil }
+        if held == nil || restarting == nil {
+            // The message that had no answer comes back before the queue, where the composer holds nothing.
+            if lost, !queued.isEmpty, draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, attachments.isEmpty, let message = unanswered {
+                queued.insert(ChatQueuedMessage(text: message.text, attachments: message.attachments), at: 0)
+                unanswered = nil
+            }
+            unqueue()
+        }
+        if lost { giveBack() } else { unanswered = nil }
         settleLoss()
         heard(.ended(error: error))
     }

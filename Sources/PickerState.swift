@@ -209,6 +209,9 @@ final class PickerState {
     let browsers = BrowserHub()
     /// What the chats send and get over the network. See `NetworkHub`.
     let network = NetworkHub()
+    /// Search Inside Chats: what the sidebar's search finds in what was said. See ChatSearchWindow.swift. The checks give
+    /// one with folders of their own.
+    @ObservationIgnored var inside = ChatSearch.standard()
     /// Block Internet or Quiet switched for a running chat, until the chat has started again with them. See
     /// PickerState+Network.swift.
     @ObservationIgnored var networkRestarts: [UUID: NetworkRestart] = [:]
@@ -250,12 +253,13 @@ final class PickerState {
         // A page on this Mac that a chat's program prints or links to goes to the chat's browser.
         terminals.devServer = { [browsers] chat, url, source in browsers.devServer(chat, url: url, source: source) }
         // A file named in a chat's terminal opens as one in the Chat view does, at its line. SwiftTerm refuses what could
-        // run code: an editor only shows it, and without one the refusal stands.
-        terminals.opensFile = { [weak self] _, url, line, refused in
-            guard let self, self.editor != nil || !refused else { return false }
-            ChatFiles.open(url, line: line, editor: self.editor)
+        // run code. `ChatFiles.open` never runs any: it shows it as text, or in Finder.
+        terminals.opensFile = { [weak self] _, url, line in
+            guard let self else { return false }
+            self.opensFile(url, line, self.editor)
             return true
         }
+        terminals.over = { [weak self] in self?.learn($0) }
         // Writing to the agent in the chat gives it back the browser it waits for.
         terminals.submitted = { [browsers] chat in browsers.wrote(in: chat.id) }
         terminals.turnEnd = services.turnEnd
@@ -264,6 +268,7 @@ final class PickerState {
         // A turn that ended in the project on show may have changed its files and saved its conversation. Any chat's
         // context is read again then, and once more a moment later: a harness may write the turn down after it says so.
         terminals.turned = { [weak self] chat in
+            self?.turnSaid(in: chat)
             // After a turn, in either mode, the count carried across a move is out of date (see `terminalCount`).
             if self?.carriedContext[chat.id] != nil { self?.carriedContext[chat.id] = nil }
             self?.measureContext(chat)
@@ -337,6 +342,8 @@ final class PickerState {
     var chats: [Chat] = []
     /// The chat the sheet has highlighted, by its `Chat.key`.
     var highlightedChat = ""
+    /// Opens a file that was clicked in a chat's terminal. The checks hand in their own, and open none.
+    @ObservationIgnored var opensFile: @MainActor (URL, Int?, String?) -> Void = { ChatFiles.open($0, line: $1, editor: $2) }
     var chatSearch = "" {
         didSet { if chatSearch != oldValue && screen == .chats { filterChanged() } }
     }
@@ -421,8 +428,13 @@ final class PickerState {
     var notice = ""
     /// Shown in the Settings window, which has no part in what the main window reports.
     private(set) var settingsNotice = ""
+    func settingsSay(_ words: String) { settingsNotice = words }
     var search = "" {
-        didSet { if search != oldValue && screen == .projects { filterChanged() } }
+        didSet {
+            guard search != oldValue else { return }
+            inside.type(search)
+            if screen == .projects { filterChanged() }
+        }
     }
     var searching = false
     var modelSearch = "" {
@@ -789,6 +801,7 @@ final class PickerState {
         began = true
         reload()
         restoreChats()
+        beginSearch()
         Task {
             await survey()
             await checkVersion()
@@ -1061,10 +1074,36 @@ final class PickerState {
             if self.chats != found { self.chats = found }
             if self.chatsRead != target { self.chatsRead = target }
             if self.screen == .chats && !self.chatOptions.contains(where: { $0.key == self.highlightedChat }) {
-                self.highlightedChat = self.chatOptions.first?.key ?? ""
+                self.highlightedChat = self.offered
             }
+            await self.nameRows(found, in: target)
         }
     }
+    /// Gives the rows that only say "New chat" or "Resumed chat" the title their conversation has in the project's list:
+    /// some harnesses never name their terminal, and others late.
+    private func nameRows(_ listed: [Chat], in folder: String) async {
+        for chat in terminals.chats where chat.folder == folder && chat.conversation == nil && SidebarWords.own(chat) == nil {
+            await identify(chat)
+            guard SidebarWords.own(chat) == nil, let session = chat.session,
+                  let known = listed.first(where: { $0.harness == chat.tool && $0.id == session }) else { continue }
+            chat.name(topic: known.title)
+        }
+    }
+    /// Which conversation a chat was, from what its harness says as it quits. The words of a terminal prove nothing, so
+    /// only one that the harness has among the folder's own is taken.
+    private func learn(_ chat: OpenChat) {
+        guard chat.conversation == nil, chat.session == nil, chat.mode != .update, ChatFarewell.harnesses.contains(chat.tool),
+              let id = ChatFarewell.session(String(decoding: chat.view.getBufferAsData(), as: UTF8.self), harness: chat.tool) else { return }
+        let folder = chat.folder, read = chatSource(for: chat.tool)
+        Task { [weak chat] in
+            guard await Histories.reading({ read(folder) })?.contains(where: { $0.id == id }) == true else { return }
+            chat?.learned(session: id)
+        }
+    }
+    /// The open chat that runs an earlier conversation at this moment, which can't be opened a second time.
+    func runs(_ chat: Chat) -> OpenChat? { terminals.runs(chat.id, tool: chat.harness) }
+    /// The chat the list has chosen as it opens: the newest one that does not run already.
+    private var offered: String { (chatOptions.first { runs($0) == nil } ?? chatOptions.first)?.key ?? "" }
     /// A list's times as a row can say them: none later than a second before now. Copilot CLI and Oh My Pi write their
     /// files as a chat ends, just before the list is read again, and a time a moment ahead of the clock a row is drawn
     /// by read "in 0s" (QA round 5, R10). Applied to a sorted list, it keeps its order.
@@ -1361,7 +1400,7 @@ final class PickerState {
             worktreeDraft = Git.suggestion()
             planWorktree()
         }
-        if next == .chats { highlightedChat = chats.first?.key ?? "" }
+        if next == .chats { highlightedChat = offered }
         if next == .models {
             if let chosen, !chosen.blocked { highlightedModel = chosen.id }
             else { highlightedModel = options.first(where: { !$0.blocked })?.id ?? "" }
@@ -1553,6 +1592,7 @@ final class PickerState {
         policy.anySite = standard.anySite
         if policy != browsers.policy { browsers.update(policy) }
         setNetworkPolicy(NetworkPolicy())
+        endSearch()
     }
     /// Settings › Chats, its Network section: what is watched and kept, and how new chats start.
     func setNetworkPolicy(_ next: NetworkPolicy) {
@@ -2069,14 +2109,17 @@ final class PickerState {
                      composer: $0.surface == .chat ? $0.session != nil ? KeptComposer($0.conversation) : nil : $0.heldComposer,
                      title: SidebarWords.own($0).map { TerminalText.plain($0, limit: 300) },
                      mode: $0.surface == .chat ? $0.conversation?.permission.rawValue : nil,
-                     turns: $0.surface == .chat && $0.session != nil ? Self.lasting($0) : nil,
+                     turns: Self.lasting($0),
                      blocked: own(of: $0).blocked, quiet: own(of: $0).quiet, kept: own(of: $0).kept).mended
         }.filter(\.sound)
     }
     /// What a quit keeps of a chat's turns in the Chat view (`KeptTurn`): from its conversation, else from what it was
-    /// left with, as a chat from last time that has not been opened. Nil for none.
+    /// left with, as a chat from last time that has not been opened, or one in its terminal now, which has them again
+    /// back in the Chat view while it is still on that conversation. Nil for none.
     static func lasting(_ chat: OpenChat) -> [KeptTurn]? {
-        let kept = chat.conversation?.lasting ?? chat.leftChatView.map { left in
+        guard let session = chat.session else { return nil }
+        let left = chat.leftChatView.flatMap { $0.session == session ? $0 : nil }
+        let kept = chat.conversation?.lasting ?? left.map { left in
             KeptTurn.of(left.turns.isEmpty ? left.marks : left.turns, seen: left.seen, took: left.took)
         } ?? []
         return kept.isEmpty ? nil : kept
@@ -3497,7 +3540,7 @@ final class PickerState {
 
     private func filterChanged() {
         if screen == .models { highlightedModel = options.first(where: { !$0.blocked })?.id ?? "" }
-        else if screen == .chats { highlightedChat = chatOptions.first?.key ?? "" }
+        else if screen == .chats { highlightedChat = offered }
         else if screen == .projects {
             // The chat that is shown stays while the search finds it. One that the search leaves out gives way to the
             // projects it finds.
@@ -3521,6 +3564,7 @@ final class PickerState {
         // The rows of the sidebar as it shows them: the projects, each with its chats under it. As in a list, the
         // arrows stop at its ends.
         case .projects:
+            if stepInside(step, above: { go(to: $0.id) }) { return }
             ids = sidebarRows.filter(\.selectable).map(\.id)
             current = sidebarSelection ?? ""
         case .options, .worktree, .instructions: return
@@ -3532,11 +3576,14 @@ final class PickerState {
         switch screen {
         case .models: highlightedModel = ids[i]
         case .chats: highlightedChat = ids[i]
-        case .projects:
-            if let chat = terminals.chats.first(where: { SidebarRow.tag($0.id) == ids[i] }) { show(chat) }
-            else { terminals.show(nil); path = ids[i]; pendingPath = nil; touched &+= 1 }
+        case .projects: go(to: ids[i])
         case .options, .worktree, .instructions: break
         }
+    }
+    /// Shows the chat or the project of a row of the sidebar.
+    private func go(to row: String) {
+        if let chat = terminals.chats.first(where: { SidebarRow.tag($0.id) == row }) { show(chat) }
+        else { terminals.show(nil); path = row; pendingPath = nil; touched &+= 1 }
     }
     /// The window's bare letters. Each stands for a menu command and is allowed exactly when that command is.
     private static let letters: [String: Command] = [
@@ -3585,9 +3632,10 @@ final class PickerState {
         if event.keyCode == 53 {
             // git cannot be called back, so the sheet that waits for it stays.
             if held || (screen == .worktree && worktreeBusy) { return true }
-            if screen == .models && (inSearch || !modelSearch.isEmpty) {
+            // In a sheet, an empty search field has nothing to give up: Escape closes the sheet.
+            if screen == .models && !modelSearch.isEmpty {
                 modelSearching = false; modelSearch = ""
-            } else if screen == .chats && (inSearch || !chatSearch.isEmpty) {
+            } else if screen == .chats && !chatSearch.isEmpty {
                 chatSearching = false; chatSearch = ""
             } else if screen == .projects && (inSearch || !search.isEmpty) {
                 searching = false; search = ""
@@ -3628,7 +3676,8 @@ final class PickerState {
                 if let item = options.first(where: { $0.id == highlightedModel }) { assign(item) }
             } else if screen == .chats {
                 if let chat = chatOptions.first(where: { $0.key == highlightedChat }) { resume(chat) }
-            } else if !matches.isEmpty || search.isEmpty { launch("new") }
+            } else if let hit = inside.hit { open(found: hit) }
+            else if !matches.isEmpty || search.isEmpty { launch("new") }
             return true
         default: break
         }

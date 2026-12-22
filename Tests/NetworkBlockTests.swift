@@ -443,6 +443,9 @@ extension Tests {
               "A tool without a name that can be one tells nothing; one with neither address nor command tells only its name")
         check(!HookReport(tool: HookTool(phase: .pre, name: "Bash")).empty, "A report of a tool alone is sent")
         let wired = HookWiring.claude().flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let blockedToo = HookWiring.claude(blocked: true).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        check(wired?["skipWebFetchPreflight"] == nil && blockedToo?["skipWebFetchPreflight"] as? Bool == true && Set([false, true].flatMap { kept in [false, true].map { HookWiring.claudeName(kept: kept, blocked: $0) } }).count == 4,
+              "A blocked chat's WebFetch asks for the site alone, in settings of its own")
         let hooks = wired?["hooks"] as? [String: Any]
         let pre = ((hooks?["PreToolUse"] as? [[String: Any]])?.first)
         let command = ((pre?["hooks"] as? [[String: Any]])?.first)?["command"] as? String

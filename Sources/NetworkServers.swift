@@ -9,25 +9,38 @@ struct NetToolServer: Sendable, Equatable {
     var host: String
     /// Set by the project's own file, which may have come with the project, and not by the person.
     var ofProject = false
+    /// The plugin that brought it.
+    var plugin: String? = nil
 
     /// Where the server is set, as a row's details say it.
     static let project = "From this project’s settings", person = "Added by you"
-    var place: String { ofProject ? Self.project : Self.person }
+    var place: String { ofProject ? Self.project : plugin.map { "From your plugin \($0)" } ?? Self.person }
 
     /// The servers a harness is set up with in a folder, as its own files say it now, for the harnesses whose files the app
     /// knows (`ContextFiles.mcp`). One that is a program on this Mac is left out: its connections are told by the program.
-    static func read(_ tool: String, folder: String, claude: URL = ContextFiles.claudeFile, codex: URL = CodexStore.root) -> [NetToolServer] {
+    static func read(_ tool: String, folder: String, claude: URL = ContextFiles.claudeFile, codex: URL = CodexStore.root, plugins: URL = ClaudeSettings.user.deletingLastPathComponent()) -> [NetToolServer] {
         switch tool {
         case "claude":
             let mine = object(claude), projects = mine["projects"] as? [String: Any]
             let own = json((projects?[folder] as? [String: Any])?["mcpServers"]) + json(mine["mcpServers"])
             return own + json(object(URL(fileURLWithPath: folder).appendingPathComponent(".mcp.json"))["mcpServers"]).map {
                 NetToolServer(name: $0.name, host: $0.host, ofProject: true)
-            }
+            } + Self.plugins(of: plugins)
         case "codex":
             return toml(codex.appendingPathComponent("config.toml"))
                 + toml(URL(fileURLWithPath: folder).appendingPathComponent(".codex/config.toml")).map { NetToolServer(name: $0.name, host: $0.host, ofProject: true) }
         default: return []
+        }
+    }
+
+    /// The servers of the plugins that are switched on in Claude Code: each has them in its own folder.
+    private static func plugins(of home: URL) -> [NetToolServer] {
+        let on = object(home.appendingPathComponent("settings.json"))["enabledPlugins"] as? [String: Any] ?? [:]
+        let there = object(home.appendingPathComponent("plugins/installed_plugins.json"))["plugins"] as? [String: Any] ?? [:]
+        return there.sorted { $0.key < $1.key }.filter { on[$0.key] as? Bool == true }.flatMap { key, places -> [NetToolServer] in
+            guard let path = ((places as? [[String: Any]])?.last?["installPath"] as? String), path.hasPrefix("/") else { return [] }
+            let file = object(URL(fileURLWithPath: path).appendingPathComponent(".mcp.json")), name = String(key.prefix { $0 != "@" })
+            return json(file["mcpServers"] ?? file).map { NetToolServer(name: $0.name, host: $0.host, plugin: name) }
         }
     }
 

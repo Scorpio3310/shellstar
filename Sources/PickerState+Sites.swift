@@ -61,4 +61,62 @@ extension PickerState {
     }
     /// Whether the next site that is blocked in a chat starts it again (see `NetSwitches.enclosed`).
     func startsAgain(_ chat: OpenChat, on hub: NetworkHub? = nil) -> Bool { !chat.over && !(hub ?? network).enclosed.contains(chat.id) }
+
+    // MARK: What is let through beside Block Internet
+
+    /// Your Sites of a chat, and of a project.
+    func stands(_ chat: OpenChat, on hub: NetworkHub? = nil) -> [SiteStand] {
+        if NetworkGateway.harnesses.contains(chat.tool) { return [] }
+        let list = (hub ?? network).list(chat.id)
+        return list.all.map { site in
+            let always = list.given.contains(site.name)
+            return SiteStand(site, always: always, keeping: always ? networks.keeping(site.name, in: chat.folder) : networks.keepingChats)
+        }
+    }
+    func stands(project path: String) -> [SiteStand] {
+        networks.of(path).network.list.map { SiteStand($0, always: true, keeping: networks.keeping($0.name, in: path)) }
+    }
+    /// The person let a site through. It counts at once: the chat's proxy decides it anew for each connection. `shares`: they know
+    /// that the provider can't be held to this one site.
+    func allow(_ asked: Set<NetAllowance>, in chat: OpenChat, always: Bool, shares: Bool, on hub: NetworkHub? = nil) {
+        // Only with the internet closed to all but what is let through does it say anything.
+        guard allowRefused(chat, on: hub) == nil else { return }
+        if always { allow(asked, project: chat.folder, shares: shares) }
+        (hub ?? network).allow(chat.id, asked, shares: shares, given: always)
+        noteSwitches()
+    }
+    func allow(_ asked: Set<NetAllowance>, project path: String, shares: Bool) {
+        for (site, passes) in Dictionary(grouping: asked, by: \.site) {
+            guard let name = NetSite.listed(site), network.refuses?(name) != true, !networks.of(path).network.off.contains(where: { name.hasSuffix("." + $0) }) else { continue }
+            networks.save(path) { $0.allow(name, SitePass(Set(passes), shares: shares)) }
+        }
+    }
+    /// A row goes on with another conversation, or anew: what is let through is that one's.
+    func takePasses(_ id: UUID, _ tool: String, _ session: String?) {
+        var list = network.list(id)
+        list.passes = [:]
+        if let session, case .said(let mine) = networks.word(tool, session) { for (name, pass) in mine.passes where !list.off.contains(name) { list.allow(name, pass) } }
+        network.listed[id] = list.on.isEmpty && list.given.isEmpty ? nil : ChatSites(on: list.on, given: list.given, passes: list.passes)
+    }
+    /// The person's word on a site goes, whatever it was: for this chat alone, or for the project's new ones.
+    func takeBack(_ name: String, in chat: OpenChat, on hub: NetworkHub? = nil) {
+        (hub ?? network).takeBack(chat.id, name)
+        noteSwitches()
+    }
+    func takeBack(_ name: String, project path: String) { networks.save(path) { $0.remove(name) } }
+    /// Tries a site that the person wants to let through, before it is. Only then: until they ask for it, its name is a program's
+    /// word, and looking it up would send it out.
+    func tryOut(_ host: String) async -> NetTry { await Self.trying(host) }
+    #if TESTING
+    /// A stand-in: no check reaches a site.
+    static var trying: @MainActor (String) async -> NetTry = { _ in .fine }
+    #else
+    static let trying: @MainActor (String) async -> NetTry = { await NetworkTry.look($0) }
+    #endif
+    /// Why no site can be let through in a chat, in a sentence for its page. Nil when one can.
+    func allowRefused(_ chat: OpenChat, on hub: NetworkHub? = nil) -> String? {
+        if NetworkGateway.harnesses.contains(chat.tool) { return NetworkWords.gateway(chat.harness.name) }
+        if (hub ?? network).unwatched.contains(chat.id) { return "Single sites can’t be allowed in a chat that isn’t watched." }
+        return nil
+    }
 }

@@ -177,7 +177,9 @@ enum NetCauses {
     /// What each harness is known to reach for itself, by host: `*.` matches every name under a domain. From the
     /// measurements in docs of the Network research (harnesses.md §2.2).
     static let hosts: [String: [String: NetCause]] = [
-        "claude": ["api.anthropic.com": .harness("telemetry"), "downloads.claude.ai": .harness("update"),
+        // The second: a sign-in to a Claude account that has run out. Claude Code tries to renew it with every message, also on a
+        // model of one's own, and no switch of its own stops that (2.1.353, tried with a stand-in). It waits for nothing.
+        "claude": ["api.anthropic.com": .harness("telemetry"), "platform.claude.com": .harness("sign-in"), "downloads.claude.ai": .harness("update"),
                    "registry.npmjs.org": .harness("update"), "raw.githubusercontent.com": .harness("update")],
         "codex": ["ab.chatgpt.com": .harness("telemetry"), "github.com": .harness("plugins"), "api.github.com": .harness("update"),
                   "registry.npmjs.org": .harness("update"), "raw.githubusercontent.com": .harness("update")],
@@ -198,6 +200,12 @@ enum NetCauses {
                    "search.parallel.ai": .tool("web_search")],
     ]
 
+    /// What a harness does by itself that no chat needs. It is not offered to be let through.
+    static let aside: Set<String> = ["telemetry", "update"]
+    static func aside(tool: String, host: String) -> Bool {
+        if case .harness(let what?) = known(tool: tool, host: host) { return aside.contains(what) }
+        return false
+    }
     /// What a harness is known to reach a host for. Nil for a host it is not known to use.
     static func known(tool: String, host: String) -> NetCause? {
         guard let table = hosts[tool] else { return nil }

@@ -5,7 +5,7 @@
 #   FOLDER/run.sh HARNESS…                                in the virtual machine: a table for each (all of them without a name)
 #   FOLDER/run.sh --down                                  stops what it started there, and takes its folder away
 #
-# LIVE_VIEWS=chat or terminal, LIVE_ONLY=killed,blocked (rows; ports, with LIVE_WATCH=true, for what is shut on this Mac), LIVE_LIMIT=170 (seconds for one harness), LIVE_BODIES=1 (keeps
+# LIVE_VIEWS=chat or terminal, LIVE_ONLY=killed,blocked (rows; with LIVE_WATCH=true also ports, for what is shut on this Mac, and sites, for its own names and a site let through, with LIVE_NAME=a name of /etc/hosts), LIVE_LIMIT=170 (seconds for one harness), LIVE_BODIES=1 (keeps
 # every request), LIVE_WIRE=1 (no window, a made-up page: all harnesses in a minute), LIVE_SHELL='export …' (a line
 # more in the person's shell file, such as a proxy), LIVE_WATCH=true (the chats go through the app's own proxy, as at first), LIVE_TAP=1 (what the app and an ACP
 # agent say to each other, with the times, in tap/logs, and what the agent's program does when it falls silent), LIVE_RECORD=1 (with LIVE_WIRE, an ACP agent's
@@ -70,7 +70,7 @@ P
   { echo '#!/bin/bash'; printf '%q ' /usr/bin/env -i HOME=$H CFFIXED_USER_HOME=$H USER=$USER LOGNAME=$USER TMPDIR=$TMPDIR SHELL=/bin/zsh LANG=en_US.UTF-8 PATH=$PROGRAMS SHELLSTAR_CONFIG_DIR=$C SHELLSTAR_CHATS_DIR=$R/chats SHELLSTAR_TEST_ONLY=$([ -n "${LIVE_WIRE:-}" ] && echo browser-wire || echo browser-live) \
       SHELLSTAR_HELPER=$R/Shellstar.app/Contents/MacOS/Launcher SHELLSTAR_LIVE_HARNESS=$h SHELLSTAR_LIVE_PROJECT=$R/project SHELLSTAR_LIVE_APP=$R/Shellstar.app SHELLSTAR_LIVE_LOG=$R/run/canned.log \
       SHELLSTAR_LIVE_PORT=$PORT ${LIVE_VIEWS:+SHELLSTAR_LIVE_VIEWS=$LIVE_VIEWS} ${LIVE_ONLY:+SHELLSTAR_LIVE_ONLY=$LIVE_ONLY} ${LIVE_LIMIT:+SHELLSTAR_LIVE_LIMIT=$LIVE_LIMIT} \
-      ${LIVE_WATCH:+SHELLSTAR_LIVE_WATCH=$LIVE_WATCH} ${LIVE_RECORD:+SHELLSTAR_LIVE_RECORD=$R/logs/$h.wire.jsonl} ${LIVE_PATIENCE:+SHELLSTAR_LIVE_PATIENCE=$LIVE_PATIENCE} $R/SwiftTests; echo "< /dev/null > $R/logs/$h.log 2>&1"; echo "echo \$? > $R/run/rc"; } > $R/run/live.sh
+      ${LIVE_WATCH:+SHELLSTAR_LIVE_WATCH=$LIVE_WATCH} ${LIVE_NAME:+SHELLSTAR_LIVE_NAME=$LIVE_NAME} ${LIVE_RECORD:+SHELLSTAR_LIVE_RECORD=$R/logs/$h.wire.jsonl} ${LIVE_PATIENCE:+SHELLSTAR_LIVE_PATIENCE=$LIVE_PATIENCE} $R/SwiftTests; echo "< /dev/null > $R/logs/$h.log 2>&1"; echo "echo \$? > $R/run/rc"; } > $R/run/live.sh
   job $L-run /bin/bash $R/run/live.sh
   shown=0; for ((i = 0; i < 2 * ${LIVE_LIMIT:-170} + 40; i++)); do
     lines=$(grep -ac '^LIVE' $R/logs/$h.log); ((lines > shown)) && grep -a '^LIVE' $R/logs/$h.log | sed -n "$((shown + 1)),${lines}p" | cut -c1-${W:-520}; shown=$lines

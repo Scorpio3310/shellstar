@@ -1,16 +1,17 @@
 import Foundation
 
-// MARK: Allow for This Chat
+// MARK: What is let through beside Block Internet
 
-/// One site that the person lets a chat with Block Internet reach, although the rest stays blocked: by its exact name, for
-/// this chat alone, until it is closed. It is kept in memory only and never becomes a rule.
+/// One site that the person lets a chat with Block Internet reach, although the rest stays blocked: by its name, with or without
+/// "www." before it, and no other name under it. It stands in the chat's list, or in its project's (`OwnSite.pass`), and is kept in
+/// the Keychain alone (`NetworkBook`): what opens is never believed from a file. While Block Internet is off it rests.
 ///
 /// The chat's proxy alone decides it, for each connection (`ChatNetwork`): the sandbox's profile stays as it is, so what
 /// does not go through the proxy stays blocked. Only a connection to port 443 through a tunnel is let through, and only
 /// to an address on the internet (`NetAddress.global`), which is looked up once, here, and is the one connected to.
 ///
-/// What it can't keep out: whatever the chat's programs can read they can send to that site. And on a server that many
-/// sites share, the name asked for does not prove which of them answers. The question to the person says the first.
+/// What it can't keep out: whatever the chat's programs can read they can send to that site. And with some providers another
+/// of their sites can be reached through it, which is tried first (`NetworkTry`). The question to the person says both.
 struct NetAllowance: Sendable, Hashable, Codable {
     /// In small letters, without a dot at its end; one with other letters as its `xn--` name, as the program asked for it.
     let host: String
@@ -81,26 +82,83 @@ enum NetAddress {
     }
 }
 
+extension NetAllowance {
+    /// Both for a site: the commands that the agent runs, and the harness itself. None for what can't be let through.
+    static func both(_ host: String) -> Set<NetAllowance> { Set([true, false].compactMap { NetAllowance(host: host, commands: $0) }) }
+    /// The site it is of, as the person's list has it: without the "www." that most sites have beside their own name.
+    var site: String {
+        guard host.hasPrefix("www."), let bare = NetSite.listed(String(host.dropFirst(4))) else { return host }
+        return bare
+    }
+}
+
+/// Why a connection that was stopped can't be let through, for its row.
+extension NetworkWords {
+    static let onlySecure = "Only a secure connection to a site can be allowed."
+    static let onlyNamed = "Only a site with a name can be allowed, not a number."
+    static let ownProxy = "It would go through a proxy of your own, where nobody here sees which site it reaches."
+    static let statistics = "The harness’s own statistics or updates. No chat needs them."
+    static func gateway(_ harness: String) -> String {
+        "Single sites can’t be allowed for \(harness): one program runs the tools of all its chats, and the app can’t tell them apart. Block Internet works, for all of them."
+    }
+}
+
 extension NetworkHub {
-    /// Whether Allow for This Chat is offered at all. Not yet: a tunnel to one site could still open another on the same
-    /// servers, as the name inside it is not looked at. The checks switch it on for themselves.
-    static var lets = false
     /// What the person could let through of a connection that Block Internet stopped. Nil when it isn't offered: the proxy
-    /// can't tell enough of it (`ChatNetwork`), or it was the harness's own doing, such as its telemetry, or nobody knows whose.
+    /// can't tell enough of it (`ChatNetwork`), or the harness's statistics are meant. `unoffered` says why.
     func offer(_ flow: NetFlow) -> NetAllowance? {
-        guard Self.lets, flow.outcome == .blocked, let allowance = flow.allowance, blocked.contains(flow.chat), refuses?(allowance.host) != true else { return nil }
-        return allowance.commands || [.tool, .mcp].contains(flow.cause.kind) ? allowance : nil
+        guard flow.outcome == .blocked, let allowance = flow.allowance, blocked.contains(flow.chat), refuses?(allowance.host) != true,
+              NetSite.listed(allowance.site) != nil, list(flow.chat).above(allowance.site) == nil, !lets(flow.chat, allowance) else { return nil }
+        return allowance
     }
-    /// The person let a site through for a chat, on the question that names it.
-    func allow(_ chat: UUID, _ allowance: NetAllowance) {
-        guard blocked.contains(chat), refuses?(allowance.host) != true else { return }
-        allowed[chat, default: []].insert(allowance)
+    /// Why not, in a sentence. Nil when it is offered, and for one that nothing of this stopped.
+    func unoffered(_ flow: NetFlow) -> String? {
+        guard flow.outcome == .blocked, flow.service == nil, blocked.contains(flow.chat), offer(flow) == nil else { return nil }
+        let host = flow.host ?? "", site = NetAllowance(host: host, commands: true)?.site
+        if flow.allowance.map({ lets(flow.chat, $0) }) == true { return nil }
+        if let why = allowsNone?(flow.chat) { return why }
+        if let site, let above = list(flow.chat).above(site) { return "You blocked \(above), with everything under it." }
+        if case .address = NetSite.host(host) { return NetworkWords.onlyNamed }
+        guard site != nil, flow.port == 443 else { return NetworkWords.onlySecure }
+        if refuses?(host) == true { return "A cloud model runs there. Choose it for the chat with Block Internet off." }
+        if case .harness(let what) = flow.cause, what.map(NetCauses.aside.contains) == true { return NetworkWords.statistics }
+        return flow.allowance == nil ? NetworkWords.ownProxy : nil
     }
-    /// The person took it back: open connections to the site end.
-    func disallow(_ chat: UUID, _ allowance: NetAllowance) {
-        guard var kept = allowed[chat], kept.remove(allowance) != nil else { return }
-        allowed[chat] = kept.isEmpty ? nil : kept
+    /// Whether the person lets it through, by the site's own name or with "www." before it.
+    func lets(_ chat: UUID, _ asked: NetAllowance) -> Bool { list(chat).passes[asked.site]?.covers(asked) == true }
+    /// The person let a site through for a chat, on the question that names it. Not one with a blocked name above it.
+    func allow(_ chat: UUID, _ asked: Set<NetAllowance>, shares: Bool = false, given: Bool = false) {
+        for (site, passes) in Dictionary(grouping: asked, by: \.site) {
+            guard let name = NetSite.listed(site), refuses?(name) != true, list(chat).above(name) == nil else { continue }
+            arrange(chat, allowing: true) { $0.allow(name, SitePass(Set(passes), shares: shares), given: given) }
+        }
     }
+    func allow(_ chat: UUID, _ asked: NetAllowance) { allow(chat, [asked]) }
+    func disallow(_ chat: UUID, _ asked: NetAllowance) { takeBack(chat, asked.site) }
+    /// The person took back what they said of a site: open connections to it end.
+    func takeBack(_ chat: UUID, _ name: String) { arrange(chat, allowing: true) { $0.remove(name) } }
     /// The sites let through for a chat, by name.
-    func allowedHosts(_ chat: UUID) -> [String] { Set((allowed[chat] ?? []).map(\.host)).sorted() }
+    func allowedHosts(_ chat: UUID) -> [String] { list(chat).passes.keys.sorted() }
+}
+
+/// A row of Your Sites: what the person said of a site, and what it is.
+struct SiteStand: Equatable, Identifiable, Sendable {
+    enum Word: Equatable, Sendable { case allowed(Set<NetAllowance>), blocked, unsaid }
+    var name: String
+    var word: Word
+    /// The project's word, and not only this chat's.
+    var always = false
+    var keeping = NetworkBook.Keeping.kept
+    /// A name of this Mac, which is reached in any case.
+    var here = false
+    /// The provider would open other sites through it too, or nobody could tell.
+    var shares = false
+    var id: String { name }
+
+    init(_ site: OwnSite, always: Bool, keeping: NetworkBook.Keeping) {
+        (name, self.always, self.keeping) = (site.name, always, keeping)
+        word = site.pass.map { .allowed($0.passes(site.name)) } ?? (site.on ? .unsaid : .blocked)
+        // One that the person blocked is blocked, wherever it leads.
+        (here, shares) = (word != .blocked && LocalNames.here(site.name), site.pass?.shares == true)
+    }
 }

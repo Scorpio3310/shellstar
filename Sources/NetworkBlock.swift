@@ -279,8 +279,6 @@ extension NetworkHub {
         if switches.quiet { quiet.insert(chat) } else { quiet.remove(chat) }
         if switches.enclosed { enclosed.insert(chat) } else { enclosed.remove(chat) }
         if rules[chat] ?? NetRules() != switches.rules { rules[chat] = switches.rules.isEmpty ? nil : switches.rules }
-        // A site let through is so while the rest is blocked. Blocked again, the chat begins with none.
-        if !switches.blocked { allowed[chat] = nil }
         // Whatever started the chat's programs, it took what waited (`next`).
         if waiting[chat] != nil { said.insert(chat) }
         waiting[chat] = nil

@@ -7,7 +7,34 @@ import Foundation
 struct OwnSite: Codable, Hashable, Sendable, Identifiable {
     var name: String
     var on = false
+    /// One that is on and is reached with Block Internet too, as the person said. It is in the Keychain alone (`NetworkBook`).
+    var pass: SitePass? = nil
     var id: String { name }
+}
+
+/// What the person lets through to a site while the rest of the internet is blocked: for whom, and what was found of its provider.
+struct SitePass: Codable, Hashable, Sendable {
+    /// For the commands that the agent runs.
+    var commands = false
+    /// For the harness's own program, with its web tools and its MCP servers.
+    var harness = false
+    /// The provider would open other sites through it too, or nobody could tell (`NetTry`).
+    var shares = false
+    var isEmpty: Bool { !commands && !harness }
+
+    init(commands: Bool = false, harness: Bool = false, shares: Bool = false) { (self.commands, self.harness, self.shares) = (commands, harness, shares) }
+    init(_ passes: Set<NetAllowance>, shares: Bool) {
+        self.init(commands: passes.contains { $0.commands }, harness: passes.contains { !$0.commands }, shares: shares)
+    }
+    func joined(_ other: SitePass?) -> SitePass {
+        guard let other else { return self }
+        return SitePass(commands: commands || other.commands, harness: harness || other.harness, shares: shares || other.shares)
+    }
+    func covers(_ asked: NetAllowance) -> Bool { asked.commands ? commands : harness }
+    /// As the page has them: one for each that may.
+    func passes(_ name: String) -> Set<NetAllowance> {
+        Set([commands ? NetAllowance(host: name, commands: true) : nil, harness ? NetAllowance(host: name, commands: false) : nil].compactMap { $0 })
+    }
 }
 
 /// A chat's list: what its project gave it as it began, and what the person changed in it since. What is off holds the
@@ -17,18 +44,25 @@ struct ChatSites: Equatable, Sendable {
     var on: Set<String> = []
     /// Of these, the ones that stand as the project has them.
     var given: Set<String> = []
+    /// Of those that are on, the ones that are reached with Block Internet too.
+    var passes: [String: SitePass] = [:]
 
     /// By name, so that no row moves when it is switched.
-    var all: [OwnSite] { (off.map { OwnSite(name: $0) } + on.map { OwnSite(name: $0, on: true) }).sorted { $0.name < $1.name } }
+    var all: [OwnSite] { (off.map { OwnSite(name: $0) } + on.map { OwnSite(name: $0, on: true, pass: passes[$0]) }).sorted { $0.name < $1.name } }
     var isEmpty: Bool { off.isEmpty && on.isEmpty }
     mutating func set(_ name: String, on isOn: Bool, given isGiven: Bool = false) {
-        if isOn { off.remove(name); on.insert(name) } else { on.remove(name); off.insert(name) }
+        if isOn { off.remove(name); on.insert(name) } else { on.remove(name); off.insert(name); passes[name] = nil }
         if isGiven { given.insert(name) } else { given.remove(name) }
+    }
+    mutating func allow(_ name: String, _ pass: SitePass, given isGiven: Bool = false) {
+        set(name, on: true, given: isGiven)
+        passes[name] = pass.joined(passes[name])
     }
     mutating func remove(_ name: String) {
         off.remove(name)
         on.remove(name)
         given.remove(name)
+        passes[name] = nil
     }
     /// The site that is off and has this one under it.
     func above(_ name: String) -> String? { off.filter { name.hasSuffix("." + $0) }.max { $0.count < $1.count } }
@@ -107,24 +141,30 @@ extension NetworkHub {
         list.off = rules[chat]?.sites ?? []
         list.on.subtract(list.off)
         list.given.formIntersection(list.off.union(list.on))
+        list.passes = list.passes.filter { list.on.contains($0.key) }
         return list
     }
     /// The one place where the person's sites get to a chat's rules. What is no site of a list is left out, whoever says it.
-    func arrange(_ chat: UUID, _ change: (inout ChatSites) -> Void) {
-        guard ruleable(chat) else { return }
+    /// `allowing`: it only lets a site through beside Block Internet, which a chat can have whose single sites can't be blocked.
+    func arrange(_ chat: UUID, allowing: Bool = false, _ change: (inout ChatSites) -> Void) {
+        guard allowing || ruleable(chat) else { return }
         let before = list(chat)
         var made = before
         change(&made)
         made.off = Set(made.off.compactMap(NetSite.listed))
         made.on = Set(made.on.compactMap(NetSite.listed)).subtracting(made.off)
+        made.passes = made.passes.filter { made.on.contains($0.key) && NetAllowance.name($0.key) != nil && !$0.value.isEmpty }
         guard made != before else { return }
-        listed[chat] = made.on.isEmpty && made.given.isEmpty ? nil : ChatSites(on: made.on, given: made.given)
+        listed[chat] = made.on.isEmpty && made.given.isEmpty ? nil : ChatSites(on: made.on, given: made.given, passes: made.passes)
+        // On their own they are the person's word too, to be kept with the conversation.
+        if made.passes != before.passes { said.insert(chat) }
         if made.off == before.off { ruled?(chat) } else { rule(chat) { $0.sites = made.off } }
     }
     /// What a new chat has from its project's list, beside the rules it started with.
     func give(_ chat: UUID, _ sites: [OwnSite]) {
         let off = rules[chat]?.sites ?? [], on = Set(sites.filter(\.on).map(\.name)).subtracting(off)
-        let made = ChatSites(on: on, given: Set(sites.map(\.name)).intersection(off.union(on)))
+        let passes = Dictionary(sites.compactMap { site in on.contains(site.name) ? site.pass.map { (site.name, $0) } : nil }) { first, _ in first }
+        let made = ChatSites(on: on, given: Set(sites.map(\.name)).intersection(off.union(on)), passes: passes)
         listed[chat] = made.on.isEmpty && made.given.isEmpty ? nil : made
     }
 }

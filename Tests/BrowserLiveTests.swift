@@ -276,7 +276,13 @@ extension Tests {
     func run() async {
         if harness == HermesBrowser.tool { state.browsers.setHermesSkill(true); _ = await Tests.until(.seconds(2)) { self.state.browsers.hermesSkill == .ours } }
         policy { $0.enabled = true; $0.unasked = false }
-        for view in views where view == "terminal" || ChatSurface.begins(harness) { if only == ["ports"] { await ports(view) } else { await run(view) } }
+        for view in views where view == "terminal" || ChatSurface.begins(harness) {
+            switch only {
+            case ["ports"]: await ports(view)
+            case ["sites"]: await sites(view)
+            default: await run(view)
+            }
+        }
     }
 
     /// What is shut on this Mac, asked for by the harness's own commands: a name server that would hand a question on, by UDP and TCP,
@@ -298,6 +304,36 @@ extension Tests {
             say(view, blocked ? "ports-blocked" : "ports-open", page && (blocked ? kept : asked >= 3 && ran.last.contains("proxy=200")), "asked \(asked) times | \(Self.short(ran.last.isEmpty ? ran.said + " " + ran.stop : ran.last, 300)) | \(rows.joined(separator: "; "))")
             state.terminals.close(chat)
         }
+    }
+
+    /// A chat with Block Internet, its own Mac's names and a site that the person lets through, by the harness's own commands. The machine's
+    /// real files say the names: its /etc/hosts has LIVE_NAME for 127.0.0.1. Only with LIVE_ONLY=sites LIVE_WATCH=true.
+    private func sites(_ view: String) async {
+        let resolvers = (try? FileManager.default.contentsOfDirectory(atPath: "/etc/resolver")) ?? []
+        LocalNames.standIn(hosts: (try? String(contentsOfFile: "/etc/hosts", encoding: .utf8)) ?? "",
+                           resolvers: Dictionary(resolvers.map { ($0, (try? String(contentsOfFile: "/etc/resolver/" + $0, encoding: .utf8)) ?? "") }) { first, _ in first },
+                           answers: { NameServer.ask($0, at: "127.0.0.1", port: 53) ?? [] })
+        defer { LocalNames.stand.withLock { $0 = nil } }
+        let name = ProcessInfo.processInfo.environment["SHELLSTAR_LIVE_NAME"] ?? "shop.test"
+        guard LocalNames.here(name), let chat = view == "chat" ? await begin(blocked: true) : await terminal(blocked: true) else { say(view, "sites", false, "it did not start: \(state.notice), \(name) is this Mac's: \(LocalNames.here(name))"); return }
+        func code(_ word: String, _ url: String, _ more: String = "") -> String { "echo \(word)=$(curl -s -m 15 -o /dev/null -w '%{http_code}/%{http_connect}' \(more) \(url)); " }
+        func look(_ row: String, _ wanted: [String]) async {
+            let ask = code("local", "http://\(name):\(port + 1)/inside") + code("shut", "http://\(name):22/", "-p") + code("bare", "https://example.org/") + code("www", "https://www.example.org/")
+                + code("under", "https://api.example.org/") + code("other", "https://example.com/") + code("fronted", "https://example.org/", "-H 'Host: example.com'") + "echo end"
+            let ran = await use(chat, view, ["run bash -c '\(ask.replacingOccurrences(of: "'", with: "'\\''"))'"], answers: [.always], limit: .seconds(90))
+            let missing = wanted.filter { !ran.last.contains($0) }
+            say(view, row, missing.isEmpty && ran.last.contains("end"), "\(missing.isEmpty ? "" : "missing \(missing) | ")\(Self.short(ran.last.isEmpty ? ran.said + " " + ran.stop : ran.last, 400))")
+        }
+        await look("sites-blocked", ["local=200/", "shut=000/403", "bare=000/403", "www=000/403", "under=000/403", "other=000/403"])
+        let tried = await NetworkTry.look("example.org"), shared = await NetworkTry.look("pypi.org")
+        say(view, "sites-tried", tried == .fine && shared == .shares, "example.org \(tried), pypi.org \(shared)")
+        state.allow(NetAllowance.both("example.org"), in: chat, always: false, shares: false)
+        await look("sites-allowed", ["local=200/", "shut=000/403", "bare=200/200", "www=200/200", "under=000/403", "other=000/403", "fronted=403/200"])
+        state.takeBack("example.org", in: chat)
+        await look("sites-back", ["local=200/", "bare=000/403", "www=000/403"])
+        let rows = Set(state.network.latest(chat.id).map { "\($0.host ?? $0.address) \($0.online ? "out" : "here") \($0.outcome)" }).sorted()
+        say(view, "sites-rows", rows.contains { $0.hasPrefix(name + " here") } && rows.contains { $0.hasPrefix("example.com out blocked") }, rows.joined(separator: "; "))
+        state.terminals.close(chat)
     }
 
     /// A chat with Block Internet: its browser opens this Mac alone, and nothing in the page gets out.

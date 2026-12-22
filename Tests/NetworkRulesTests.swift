@@ -82,12 +82,12 @@ extension Tests {
     }
 
     /// A TLS hello as a program sends it, with other fields around the name.
-    nonisolated static func hello(_ names: [String], record: Int = 16_000, lists: Bool = false) -> [UInt8] {
+    nonisolated static func hello(_ names: [String], record: Int = 16_000, lists: Bool = false, hidden: Bool = false) -> [UInt8] {
         func sized(_ bytes: [UInt8], _ size: Int) -> [UInt8] { (0 ..< size).reversed().map { UInt8(truncatingIfNeeded: bytes.count >> (8 * $0)) } + bytes }
         func field(_ kind: Int, _ body: [UInt8]) -> [UInt8] { [UInt8(kind >> 8), UInt8(kind & 255)] + sized(body, 2) }
         let said = names.map { [UInt8(0)] + sized(Array($0.utf8), 2) }
         let sites = lists ? field(0, sized(said.flatMap { $0 }, 2)) : said.flatMap { field(0, sized($0, 2)) }
-        let fields = field(10, [0, 2, 0, 29]) + sites + field(43, [2, 3, 4]) + field(51, [UInt8](repeating: 7, count: 1_200))
+        let fields = field(10, [0, 2, 0, 29]) + sites + field(43, [2, 3, 4]) + field(51, [UInt8](repeating: 7, count: 1_200)) + (hidden ? field(0xFE0D, [UInt8](repeating: 5, count: 180)) : [])
         let body = [3, 3] + [UInt8](repeating: 9, count: 32) + sized([UInt8](repeating: 1, count: 32), 1) + sized([0x13, 1, 0x13, 2], 2) + sized([0], 1) + sized(fields, 2)
         let message = [1] + sized(body, 3)
         return stride(from: 0, to: message.count, by: record).flatMap { [0x16, 3, 1] + sized(Array(message[$0 ..< min($0 + record, message.count)]), 2) }
@@ -99,6 +99,7 @@ extension Tests {
               "The site is read from the TLS hello")
         check((0 ..< whole.count).allSatisfy { NetHello.read(Array(whole[..<$0])) == .more } && NetHello.read(hello(["shop.example"], record: 3)) == .tls("shop.example"),
               "also when it comes in pieces, and in many records")
+        check(NetHello.read(hello(["shop.example"], hidden: true)) == .hidden("shop.example"), "A second one hidden in it is seen, and not what it says")
         check([hello(["a.example", "b.example"]), hello(["a.example", "b.example"], lists: true), hello(["ａ.example"]), hello(["a.example\0.b"]), [0x16, 3, 1, 0, 0],
                [0x16, 3, 1, 0, 1, 2, 0x16, 3, 1, 0, 4, 0, 0, 1, 0], Array(whole[..<100]) + [0x15] + whole, [0x16, 9, 9, 9, 9, 9]].allSatisfy { NetHello.read($0) == .broken },
               "One that names two sites, or can't be read, is none")

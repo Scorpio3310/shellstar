@@ -167,11 +167,11 @@ enum Checks {
     static func model(_ id: String, in catalog: Catalog, harness: String, engine: String, loads: Bool) -> CheckRow {
         let row = CheckRow(id: "model", verdict: .attention, title: "", detail: "")
         guard !id.isEmpty else {
-            return CheckRow(id: row.id, verdict: .attention, title: "No model is chosen", detail: "Choose one in the project's Model row.")
+            return CheckRow(id: row.id, verdict: .attention, title: "No model is chosen", detail: "Choose one on the project's page.")
         }
         guard let model = catalog.model(id) else {
             return CheckRow(id: row.id, verdict: .attention, title: "\(id) is not on \(engine)",
-                            detail: "\(engine) has no model of that name. Choose another in the project's Model row.")
+                            detail: "\(engine) has no model of that name. Choose another on the project's page.")
         }
         let memory = catalog.memory(model)
         if model.blocked {

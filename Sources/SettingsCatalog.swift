@@ -118,9 +118,9 @@ enum SettingsCatalog {
 
     /// A line at the foot of a pane, for what is chosen elsewhere.
     static let hints: [SettingsPane: String] = [
-        .engine: "For one project: the Engine row in its details, the first row, above the harness.",
+        .engine: "For one project: the names in the field on its page.",
         .chats: "To keep the Mac awake for one chat: File › Keep Mac Awake.",
-        .harnesses: "For one project: its Harness row, and Project › Launch Options…",
+        .harnesses: "For one project: the names in the field on its page, and Project › Launch Options…",
     ]
 
     /// Every row, in the order of its pane.
@@ -143,7 +143,7 @@ enum SettingsCatalog {
 
         SettingText(id: Store.engine, pane: .engine, section: "Engine", title: "Default Engine",
                     detail: "What runs the models of a new project. A project can choose its own.",
-                    help: "oMLX, Ollama, or a server at an address of your choice. A project runs on this engine until you choose another in its Engine row. The Terminal menu uses the same choice.",
+                    help: "oMLX, Ollama, or a server at an address of your choice. A project runs on this engine until you choose another on its page. The Terminal menu uses the same choice.",
                     keywords: ["oMLX", "Ollama", "llama-server", "LM Studio", "server", "backend", "inference", "provider"]),
         SettingText(id: Store.turns, pane: .engine, section: "Engine", title: "Chats Take Turns",
                     detail: "Chats on this engine answer one after another: two at once are slower.",
@@ -211,7 +211,7 @@ enum SettingsCatalog {
 
         SettingText(id: "harness", pane: .harnesses, section: "New Projects", title: "Default Harness",
                     detail: "What a new project starts with. A project can choose its own.",
-                    help: "What a project starts with until you choose a harness for it. A project's own choice is in its Harness row.",
+                    help: "What a project starts with until you choose a harness for it. A project's own choice is on its page.",
                     keywords: ["Claude Code", "Codex", "OpenCode", "tool", "agent"]),
         SettingText(id: "harness-updates", pane: .harnesses, section: "Updates", title: "Check for Harness Updates",
                     detail: "Once a day, asks npm if your harness has a newer version.",

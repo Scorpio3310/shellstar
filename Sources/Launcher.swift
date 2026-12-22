@@ -521,6 +521,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             guard let self, let main = self.window, let source = event.window else { return event }
             if source === main, main.attachedSheet == nil,
                self.state.terminals.intercept(event, responder: main.firstResponder) { return nil }
+            // Once something in the panel of a project's page was clicked, its popover has the keyboard.
+            if source.parent === main, self.state.runsKey(event.keyCode) { return nil }
             // Settings and panels keep their own keys. A sheet takes them while it is up.
             if self.state.screen == .projects {
                 guard source === main, main.attachedSheet == nil else { return event }
@@ -544,6 +546,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             MainActor.assumeIsolated { self?.noteOcclusion() }
         }
         state.begin()
+        giveKeyboard()
+        NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.giveKeyboard() }
+        }
         let menuBar = MenuBarItem(state: state, place: menuBarPlace)
         menuBar.actions = MenuBarItem.Actions(
             show: { [weak self] in self?.summon($0) },
@@ -658,6 +664,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         front(window, false)
     }
     /// Window › Check Setup…: the selected project, checked.
+    /// After the launch the field of the project's page has the keyboard, as nothing else in the window does. SwiftUI gives
+    /// a field none before the window is the key one, so this waits for that, and ends for good once somebody has it.
+    private func giveKeyboard() {
+        guard !keyboardGiven else { return }
+        Task { [weak self] in
+            for _ in 0 ..< 30 {
+                guard let self, !keyboardGiven, let window, window.isKeyWindow else { return }
+                guard window.firstResponder === window, state.screen == .projects, state.terminals.shown == nil else { keyboardGiven = true; return }
+                if state.draft != nil, state.takesWords { state.drafts.focus = state.path }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
+    private var keyboardGiven = false
+
     @objc func showCheckSetup(_ sender: Any?) { showCheckSetup(path: nil, tool: nil) }
     /// The Check Setup window, made the first time: for a project and harness, from a chat that stopped, or for the
     /// selected project.

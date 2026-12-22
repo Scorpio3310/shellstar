@@ -3798,6 +3798,9 @@ final class PickerState {
     /// The window's own keys. A project's page is there to write on, so a letter is never a command of the window's: each
     /// command is in the menu bar. The menu bar handles everything with Command, and returns false here.
     func key(_ event: NSEvent, focus: KeyFocus = .window, voiceOver: Bool = false) -> Bool {
+        // The page's panel is open over its field, which may still have the keyboard.
+        if drafts.choosing, screen == .projects, focus != .composing, event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+           runsKey(event.keyCode) { return true }
         // Until an input method commits its text, Return, Escape and the arrows belong to it.
         // The question before an unload answers to Return and Escape itself.
         // In the terminal every key belongs to the program that runs there.

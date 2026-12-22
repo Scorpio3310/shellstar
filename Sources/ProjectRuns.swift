@@ -122,7 +122,7 @@ struct ProjectRunsPanel: View {
     let state: PickerState
     /// Before something else opens over the window: a sheet can't hang on a popover that closes.
     let close: () -> Void
-    @State private var spot: ProjectRuns.Spot?
+    private var spot: ProjectRuns.Spot? { state.drafts.spot }
     static let width: CGFloat = 520, row: CGFloat = 26
 
     var body: some View {
@@ -134,7 +134,7 @@ struct ProjectRunsPanel: View {
                 column {
                     ForEach(runs.harnesses) { group in
                         heading(group.title).padding(.top, group.id == runs.harnesses.first?.id ? 0 : 6)
-                        ForEach(group.rows) { row in self.row(row, column: 0) { pick(harness: row) } }
+                        ForEach(group.rows) { row in self.row(row, column: 0) { state.pick(harness: row) } }
                     }
                 }
                 .frame(width: 204)
@@ -154,35 +154,8 @@ struct ProjectRunsPanel: View {
         }
         .font(.system(size: 13))
         .frame(width: Self.width)
-        .background(ProjectRunsKeys { press($0, runs) })
     }
 
-    /// The arrows go through the lists. Return chooses, and closes the panel on what is chosen already; Escape closes it.
-    private func press(_ code: UInt16, _ runs: ProjectRuns) -> Bool {
-        switch code {
-        case 125: spot = runs.moved(spot, down: 1)
-        case 126: spot = runs.moved(spot, down: -1)
-        case 123: spot = runs.moved(spot, across: -1)
-        case 124: spot = runs.moved(spot, across: 1)
-        case 36, 76, 49:
-            let rows = switch spot?.column { case 0: runs.harnesses.flatMap(\.rows); case 1: runs.models; default: runs.engines }
-            guard let spot, let row = rows.first(where: { $0.id == spot.id }), !row.chosen else { close(); break }
-            switch spot.column {
-            case 0: pick(harness: row)
-            case 1: state.pickModel(row.id)
-            default: if let kind = EngineKind(rawValue: row.id) { state.pickEngine(kind) }
-            }
-        case 53: close()
-        default: return false
-        }
-        return true
-    }
-
-    private func pick(harness row: ProjectRuns.Row) {
-        // How it is installed is said over the window.
-        if row.installs { close() }
-        state.pickHarness(row.id)
-    }
 
     private var engines: some View {
         let facts = ChatHeader.Facts(state)
@@ -258,35 +231,42 @@ struct ProjectRunsPanel: View {
     }
     private func row(_ row: ProjectRuns.Row, column: Int, pick: @escaping () -> Void) -> some View {
         ProjectRunsRow(row: row, kind: column == 0 ? "harness" : "model", marked: spot == .init(column: column, id: row.id)) {
-            spot = .init(column: column, id: row.id)
+            state.drafts.spot = .init(column: column, id: row.id)
             pick()
         }
         .id("\(column) \(row.id)")
     }
 }
 
-/// The panel's keys. A popover's window takes none until something in it has them, and SwiftUI's own focus doesn't stay
-/// there: the arrows went to the projects behind it.
-private struct ProjectRunsKeys: NSViewRepresentable {
-    /// A key by its code. False for one that is not the panel's.
-    let press: (UInt16) -> Bool
-
-    func makeNSView(context: Context) -> Taker { Taker() }
-    func updateNSView(_ view: Taker, context: Context) { view.press = press }
-
-    final class Taker: NSView {
-        var press: (UInt16) -> Bool = { _ in false }
-        override var acceptsFirstResponder: Bool { true }
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            // Once the popover is up: its window can be the key one then.
-            Task { [weak self] in
-                guard let self, let window, window is NSPanel || window.parent != nil else { return }
-                window.makeKey()
-                window.makeFirstResponder(self)
+extension PickerState {
+    /// A key while the panel is open, wherever the keyboard is: its popover is not the window that has it. The arrows go
+    /// through the lists. Return chooses, and closes the panel on what is chosen already; Escape closes it. False for a key
+    /// that is not the panel's.
+    func runsKey(_ code: UInt16) -> Bool {
+        guard drafts.choosing else { return false }
+        let runs = ProjectRuns(self), spot = drafts.spot
+        switch code {
+        case 125: drafts.spot = runs.moved(spot, down: 1)
+        case 126: drafts.spot = runs.moved(spot, down: -1)
+        case 123: drafts.spot = runs.moved(spot, across: -1)
+        case 124: drafts.spot = runs.moved(spot, across: 1)
+        case 36, 76:
+            let rows = switch spot?.column { case 0: runs.harnesses.flatMap(\.rows); case 1: runs.models; default: runs.engines }
+            guard let spot, let row = rows.first(where: { $0.id == spot.id }), !row.chosen else { drafts.choosing = false; break }
+            switch spot.column {
+            case 0: pick(harness: row)
+            case 1: pickModel(row.id)
+            default: if let kind = EngineKind(rawValue: row.id) { pickEngine(kind) }
             }
+        case 53: drafts.choosing = false
+        default: return false
         }
-        override func keyDown(with event: NSEvent) { if !press(event.keyCode) { super.keyDown(with: event) } }
+        return true
+    }
+    func pick(harness row: ProjectRuns.Row) {
+        // How it is installed is said over the window.
+        if row.installs { drafts.choosing = false }
+        pickHarness(row.id)
     }
 }
 

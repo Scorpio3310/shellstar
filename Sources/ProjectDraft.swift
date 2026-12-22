@@ -14,7 +14,9 @@ import Foundation
     /// leaves them there. Every other way to a page is to write on it.
     @ObservationIgnored var passing: String?
     /// The panel of harness, model and engine is open on the page.
-    var choosing = false
+    var choosing = false { didSet { if choosing != oldValue { spot = nil } } }
+    /// Where the arrow keys are in it.
+    var spot: ProjectRuns.Spot?
     /// What the composers held when the app quit, until their projects' pages show.
     @ObservationIgnored fileprivate var before: [String: KeptComposer] = [:]
     /// What the settings folder has.

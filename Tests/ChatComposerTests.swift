@@ -13,6 +13,7 @@ extension Tests {
         try composerStarters(temp)
         try await composerInChat(temp)
         try await composerInWindow(temp)
+        try await typedStays(temp)              // AsTypedTests.swift
     }
 
     private static func soon(_ done: () async -> Bool) async -> Bool {

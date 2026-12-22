@@ -398,6 +398,7 @@ extension Tests {
         try acpOpenCodePackage()
         try await acpOpenCodePrograms()
         try await acpQwenTool()
+        try await acpOpenCodeCut()
         try await acpOpenCodeShell()
         try await acpQwenRetries()
         try await acpProposedEdits()
@@ -1565,16 +1566,40 @@ extension Tests {
             let chat = await watch.wait { $0.pendingApproval != nil }, call = chat.acpCalls.last
             guard let approval = chat.pendingApproval?.approval else { check(false, "acp: OpenCode 2 asks: \(want.0)"); continue }
             let shown = ChatToolWords.command(call, harness: "opencode").map { ChatToolWords.shown($0, of: call) }
-            check(approval.kind == .execute && approval.summary == want.0 && ChatApprovalWords.headline(approval) == want.1 && shown == want.2 && call?.title == want.3,
+            // What a program asks for may be a page or an MCP server's tool: "Don't Ask in This Folder" does not answer it.
+            let inner = want.0 == ChatApprovalWords.program
+            check(Fence.answersWithoutAsking(approval) == !inner, "acp: only OpenCode 2's command is one that a kept chat may run unasked: \(want.0) \(approval.kind)")
+            check(approval.kind == (inner ? .other : .execute) && approval.summary == want.0 && ChatApprovalWords.headline(approval) == want.1 && shown == want.2 && call?.title == want.3,
                   "acp: what OpenCode 2 asks about is on the card: \(approval.summary) | \(shown ?? "-") | \(call?.title ?? "-")")
             // A program goes on after a no and ends as done: its row says that it was denied all the same.
-            if let id = chat.pendingApproval?.id, want.0 == ChatApprovalWords.program, let call = lines.last?.firstMatch(of: /call_fake[0-9]+/) {
+            if let id = chat.pendingApproval?.id, inner, let call = lines.last?.firstMatch(of: /call_fake[0-9]+/) {
                 try await engine.respond(to: id, with: .deny)
                 program.say(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"tool_call_update","#
                             + #""toolCallId":"\#(call.0)","status":"completed","locations":[],"content":[{"type":"content","content":{"type":"text","text":"noted: hello"}}]}}}"#)
                 let last = await watch.wait { $0.acpCalls.last?.status == .failed }.acpCalls.last
                 check(last?.denied == true, "acp: a program the person refused reads Denied: \(last.map { "\($0.status) \($0.denied)" } ?? "-")")
             }
+            await engine.stop()
+        }
+    }
+
+    /// OpenCode 1's agent answers `end_turn` for a reply that stopped at its limit. Its records say so, and the chat then does.
+    static func acpOpenCodeCut() async throws {
+        for cut in [true, false] {
+            let asked = Mutex<[String]>([])
+            let engine = AcpEngine(harness: "opencode", cut: { session, folder in asked.withLock { $0.append(session + " " + folder) }; return cut }) { _, _ in
+                MadeProgram.acp(AcpScript.asking("opencode")) { program, method, said in
+                    guard method == "session/prompt" else { return false }
+                    program.reply(said, #"{"stopReason":"end_turn"}"#)
+                    return true
+                }.agent
+            }
+            let watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: "/Users/someone/project", model: "demo-model", permission: .ask))
+            try await engine.send(ChatUserMessage(text: "Go"))
+            let stop = await watch.wait { $0.turns.last?.stop != nil }.turns.last?.stop
+            check(stop == (cut ? .maxTokens : .endTurn) && asked.withLock { $0 } == ["ses_1 /Users/someone/project"],
+                  "acp: OpenCode's reply that was cut says so, and another ends as it did: \(String(describing: stop)) \(asked.withLock { $0 })")
             await engine.stop()
         }
     }

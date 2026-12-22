@@ -9,6 +9,7 @@ extension Tests {
         let root = temp.appendingPathComponent("block")
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         try await blockProfile(root)
+        try await blockServices(root)
         await blockSelfTest()
         try quietSwitches(root)
         toolReports()
@@ -77,6 +78,104 @@ extension Tests {
         BenchSandbox.Helpers.checks([:]).map(\.name)
             .filter { $0 != "connect to an SMB folder" || FileManager.default.fileExists(atPath: "/dev/nsmb0") }.map { "could " + $0 }
     }
+    /// A launch of a blocked chat, as the app makes it.
+    enum ChatLaunchPorts {
+        @MainActor static func launch(_ root: URL, tool: String) throws -> (values: [String: String], profile: String) {
+            var setup = ChatSetup()
+            setup.script = { "/usr/bin/true" }
+            setup.shell = ChatShell(path: "/bin/sh", flags: [])
+            setup.release = "1.0.0"
+            setup.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin", "TERM": "dumb", "TMPDIR": root.path + "/"]
+            setup.browser = { nil }
+            setup.hooks = { nil }
+            setup.network = { nil }
+            let launch = try ChatLaunch.make(mode: .new, path: root.path, model: "m", tool: tool, switches: NetSwitches(blocked: true), fence: .off, setup: setup)
+            let values = Dictionary(launch.environment.compactMap { line in line.firstIndex(of: "=").map { (String(line[..<$0]), String(line[line.index(after: $0)...])) } }) { $1 }
+            return (values, values[NetworkBlock.profileVariable] ?? "")
+        }
+    }
+    /// The person's services on this Mac that would run a command for a blocked chat, outside its sandbox.
+    static func blockServices(_ root: URL) async throws {
+        let home = root.appendingPathComponent("services"), server = try StubServer(), other = try StubServer()
+        defer { server.stop(); other.stop() }
+        for one in [server, other] { one.answers.withLock { $0["GET /v1/models"] = (200, "{}") } }
+        let files = [".openclaw/openclaw.json": "{gateway: {port: \(server.port), auth: {token: 'x'}}}", ".hermes/.env": "API_SERVER_KEY=x", ".claude/ide/4711.lock": "{}",
+                     "Library/Jupyter/runtime/kernel-1.json": "{}", ".claude/settings.json": "{}", "Library/LaunchAgents/mine.plist": "<plist/>", ".hermes/config.yaml": "a: 1"]
+        for (path, text) in files {
+            let file = home.appendingPathComponent(path)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: file, atomically: true, encoding: .utf8)
+        }
+        /// What a program of a blocked chat of a harness gets: which files it reads, which it can write, and which ports it reaches.
+        func seen(_ tool: String) async throws -> (read: Set<String>, written: Set<String>, ports: Set<Int>) {
+            let made = try NetworkBlock.environment(tool: tool, switches: NetSwitches(blocked: true), sockets: [], home: home.path, temporary: home.path)
+            let script = "for f in " + files.keys.sorted().joined(separator: " ") + "; do cat \"$HOME/$f\" > /dev/null 2>&1 && echo \"read $f\"; done; "
+                + "for f in Library/LaunchAgents/new.plist Library/new.txt; do echo x 2> /dev/null > \"$HOME/$f\" && echo \"wrote $f\"; done; "
+                + "for p in \(server.port) \(other.port); do /usr/bin/curl -s -m 5 -o /dev/null http://127.0.0.1:$p/v1/models && echo \"port $p\"; done; true"
+            let result = await BenchProcess.run([NetworkBlock.sandbox, "-p", made[NetworkBlock.profileVariable] ?? "", "/bin/sh", "-c", script], environment: ["PATH": "/usr/bin:/bin", "HOME": home.path], patience: .seconds(60))
+            let lines = (result?.output ?? "").split(separator: "\n").map(String.init)
+            func said(_ word: String) -> Set<String> { Set(lines.filter { $0.hasPrefix(word + " ") }.map { String($0.dropFirst(word.count + 1)) }) }
+            return (said("read"), said("wrote"), Set(said("port").compactMap(Int.init)))
+        }
+        let open: Set<String> = [".claude/settings.json", "Library/LaunchAgents/mine.plist", ".hermes/config.yaml"]
+        let claude = try await seen("claude"), claw = try await seen("openclaw"), hermes = try await seen("hermes")
+        check(claude.read == open && claude.ports == [other.port], "A blocked chat reads no key of a service that would run its commands, and does not reach OpenClaw's gateway: \(claude.read.sorted()), \(claude.ports)")
+        check(claw.read == open.union([".openclaw/openclaw.json"]) && claw.ports == [server.port, other.port] && hermes.read == open.union([".hermes/.env"]) && hermes.ports == [other.port],
+              "The harness whose own it is has it: \(claw.read.sorted()), \(claw.ports), \(hermes.read.sorted())")
+        check(claude.written == ["Library/new.txt"], "Nothing is left for launchd to start at the next sign-in: \(claude.written)")
+        let profile = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(blocked: true), sockets: [], home: home.path, temporary: home.path)[NetworkBlock.profileVariable] ?? ""
+        check(profile.contains(#"(deny network-outbound (remote tcp "localhost:22"))"#) && profile.contains(#"(deny network-outbound (remote tcp "localhost:2375"))"#), "Nor is SSH to this Mac, or Docker's port")
+        // Another chat's harness that listens for commands: from the pool, or as last looked. The chat's own server, and a dev
+        // server that a chat's command started, are reached.
+        let mine = HarnessPort.take() ?? 0, theirs = HarnessPort.take() ?? 0
+        HarnessPort.others.withLock { $0 = [other.port] }
+        defer { HarnessPort.others.withLock { $0 = [] } }
+        let shut = LocalServices.shut(tool: "opencode", home: home.path, own: mine), beside = LocalServices.shut(tool: "claude", home: home.path)
+        check(mine != theirs && HarnessPort.pool.contains(mine) && shut[mine] == nil && shut[theirs] == .harness && shut[other.port] == .harness && shut[4096] == .harness && beside[mine] == .harness && beside[4096] == .harness && shut[22] == .ssh,
+              "Every held chat has the ports of the app's harnesses shut, but for its own")
+        let now = try await seen("claude")
+        check(now.ports.isEmpty, "The server of another chat's harness is not reached: \(now.ports)")
+        let made = try ChatLaunchPorts.launch(root, tool: "opencode"), given = Int(made.values[HarnessPort.variable] ?? "") ?? 0
+        check(HarnessPort.pool.contains(given) && made.profile.contains("(remote tcp \"localhost:\(theirs)\")") && made.profile.contains(".harness\") (remote tcp") && !made.profile.contains("(remote tcp \"localhost:\(given)\")"),
+              "OpenCode is told its port, and only that one of them is open to it: \(given)")
+
+        // Who is refused learns why: the rule puts its word into macOS's log, and the page lists the service with the reason.
+        let run = UUID(), log = FenceLog(read: { _ in {} })
+        var told: [String] = []
+        log.listen(services: run.uuidString) { told.append($0.rawValue + " " + $1) }
+        func line(_ text: String) -> Data { (try? JSONSerialization.data(withJSONObject: ["eventMessage": text])) ?? Data() }
+        log.take(line("Sandbox: docker(4711) deny(1) network-outbound /private/var/run/docker.sock\nshellstar-chat-\(run.uuidString).docker"))
+        log.take(line("Sandbox: ssh(4712) deny(1) network-outbound remote:*:22\nshellstar-chat-\(run.uuidString).ssh"))
+        log.take(line("Sandbox: ssh(4713) deny(1) network-outbound remote:*:22\nshellstar-chat-\(UUID().uuidString).ssh"))
+        log.take(line("Sandbox: cat(4714) deny(1) file-read-data /x\nshellstar-chat-\(run.uuidString).unheard"))
+        log.leave(services: run.uuidString)
+        log.take(line("Sandbox: ssh(4715) deny(1) network-outbound remote:*:22\nshellstar-chat-\(run.uuidString).ssh"))
+        check(told == ["docker docker", "ssh ssh"] && LocalServices.Kind.docker.words(.internet) == "Docker is shut while the internet is blocked: a container would reach it."
+              && LocalServices.Kind.ssh.words(.sites) == "SSH to this Mac is shut while sites are blocked: what runs there would reach them."
+              && LocalServices.Kind.docker.words(.folder) == "Docker is shut while the chat is kept to its folder: a container would not be.", "A refused service is told by the run, with the program that asked: \(told)")
+        let tagged = try NetworkBlock.environment(tool: "claude", switches: NetSwitches(blocked: true), sockets: [], home: home.path, temporary: home.path, tag: run.uuidString)[NetworkBlock.profileVariable] ?? ""
+        let asked = await BenchProcess.run([NetworkBlock.sandbox, "-p", tagged, "/bin/cat", home.path + "/.openclaw/openclaw.json"], environment: ["PATH": "/usr/bin:/bin"], patience: .seconds(30))
+        check(["docker", "ssh", "jupyter", "editor", "openclaw", "hermes", "harness", "login"].allSatisfy { tagged.contains(run.uuidString + "." + $0 + "\")") } && asked?.ending.status == 1, "macOS takes each rule with its word, and it still holds")
+
+        let hub = NetworkHub(), chat = UUID(), why = LocalServices.Kind.docker.words(.internet), when = Date()
+        for id: Int64 in 1 ... 2 {
+            hub.record(NetFlow(id: id, chat: chat, run: run, started: when, ended: when, host: "Docker", address: "Docker", port: 0, seenBy: .proxy, chain: ["claude", "docker"],
+                               cause: .command("docker"), outcome: .blocked, detail: why, service: .docker))
+        }
+        let rows = NetPlace.list(hub.latest(chat).reversed(), harness: "Claude Code")
+        check(rows.count == 1 && rows.first?.who == .here && rows.first?.name == "Docker" && rows.first?.line == why + " · 2 times" && rows.first?.amount == "Stopped"
+              && hub.summary(chat).blocked == 0 && hub.latest(chat).compactMap(hub.canBlock).isEmpty,
+              "The page lists it under This Mac with the reason, and counts no attempt to go online: \(rows.map { [$0.name, $0.line, $0.amount] })")
+        // A chat kept to its folder has them shut too, by the same word, and only on this Mac: another computer's port 22 is git's.
+        let fence = try Fence.profile(FencePlan(project: root.path + "/kept", cache: root.path + "/kept-cache", tag: Fence.tag("x"), harness: "claude", shut: [22: .ssh], run: run.uuidString))
+        check(fence.contains("(with message \"shellstar-chat-\(run.uuidString).ssh\") (remote tcp \"localhost:22\")") && fence.contains(run.uuidString + ".editor\")") && !fence.contains("\"*:22\""),
+              "Keep to This Folder shuts them by the same words")
+
+        let held = try NetworkBlock.program(in: root.path, home: home.path, temporary: home.path)
+        check(held.command.prefix(2) == [NetworkBlock.sandbox, "-p"] && held.command.last?.contains("localhost:22") == true && held.environment["TMPDIR"]?.hasSuffix("/shellstar-block/") == true
+              && held.environment["JUPYTER_RUNTIME_DIR"]?.hasSuffix("/shellstar-block/jupyter") == true, "A project's check runs under the same, with a temporary folder of its own")
+    }
+
     static func blockSelfTest() async {
         let clock = ContinuousClock(), began = clock.now
         let test = await answered { await NetworkBlock.selfTest() }

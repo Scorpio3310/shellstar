@@ -365,6 +365,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.openSettings = { [weak self] in self?.showSettings() }
         state.openBenchmark = { [weak self] in self?.showBenchmark(nil) }
         state.openBenchmarkPreset = { [weak self] in self?.showBenchmark(preset: $0) }
+        // From the start, also when nobody has looked at the benchmark's window yet.
+        state.ownDesk = OwnDesk(model: { [weak self] in self?.benchmark() }, show: { [weak self] in self?.showBenchmark(nil) })
         state.openNetworkHistory = { [weak self] in self?.showNetworkHistory(chat: $0) }
         state.openCheckSetup = { [weak self] in self?.showCheckSetup(path: $0, tool: $1, chat: $2) }
         state.quit = { [weak self] in self?.dismiss() }
@@ -508,6 +510,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.setActivationPolicy(.regular)
         // One window is all there is, so the tab commands have nothing to do.
         NSWindow.allowsAutomaticWindowTabbing = false
+        AsTyped.begin()
         let menus = MainMenu.make(target: self, action: #selector(run(_:)), recent: { [weak self] in self?.state })
         NSApp.mainMenu = menus.bar
         NSApp.servicesMenu = menus.services
@@ -730,12 +733,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return await OwnPlaces.find(tasks, store: own.root, projects: state.projects.map(\.path), app: app)
         }
         let model = BenchWindowModel(coordinator: coordinator, archive: coordinator.archive, suites: BenchSuite.available(), state: state, own: own)
-        // A turn kept from a chat is tried here, where a benchmark would check it.
-        state.ownDesk = OwnDesk(keep: { [weak model] in await model?.keep($0, stop: $1, say: $2) ?? .stopped }, count: { [weak model] in model?.listing.tasks.count ?? 0 },
-                                open: { [weak self, weak model] in
-                                    if let model, !model.coordinator.phase.busy { model.suiteChoice = .own }
-                                    self?.showBenchmark(nil)
-                                })
         var line = state.engine.line
         // The engine is read again at each start: the project shown, its port or its tool may have changed since.
         model.refresh = { [weak state, weak coordinator] in

@@ -185,8 +185,8 @@ struct NetChoices: Equatable {
 @MainActor @Observable final class NetStill {
     struct Kept: Equatable {
         var places: [NetPlace]
-        /// The person's sites, by name.
-        var sites: [String]
+        /// The person's sites, which stand over the rows.
+        var sites: [SiteStand]
     }
     private(set) var kept: Kept?
     @ObservationIgnored private var going: Task<Void, Never>?
@@ -196,8 +196,10 @@ struct NetChoices: Equatable {
         going = nil
         if kept == nil { kept = now }
     }
-    /// The pointer left. Not at once: the question over a row takes it away for a moment, and gives it back.
-    func release(after pause: Duration = .milliseconds(600)) {
+    /// The pointer left. Not at once: it may only have crossed the edge. `asked`: the question over a row has closed, and macOS
+    /// says that the pointer is back among them only once it moves.
+    func release(asked: Bool = false) { release(after: asked ? .seconds(3) : .milliseconds(600)) }
+    func release(after pause: Duration) {
         guard kept != nil else { return }
         going?.cancel()
         going = Task { [weak self] in
@@ -222,5 +224,16 @@ struct NetChoices: Equatable {
         }
         return (rows, now.count - stood.count { known[$0.id] != nil })
     }
-    func sites(_ all: [SiteStand]) -> [SiteStand] { kept.map { kept in all.filter { kept.sites.contains($0.name) } } ?? all }
+    /// The person's sites, none more and none fewer: one taken back at a row stays until then, as blocked as everything else.
+    func sites(_ all: [SiteStand]) -> [SiteStand] {
+        guard let kept else { return all }
+        return kept.sites.map { old in
+            if let now = all.first(where: { $0.name == old.name }) { return now }
+            var gone = old
+            (gone.word, gone.always, gone.shares) = (.unsaid, false, false)
+            return gone
+        }
+    }
+    /// The person took a site off the list itself, where it goes at once.
+    func drop(_ site: String) { kept?.sites.removeAll { $0.name == site } }
 }

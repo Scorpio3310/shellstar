@@ -260,12 +260,16 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         let more = rows([("a.example", .blocked), ("b.example", .blocked), ("c.example", .closed), ("new.example", .blocked), ("a.example", .blocked), ("d.example", .closed)])
         let stands = [stand("a.example", .blocked), stand("z.example", .unsaid)]
         check(still.rows(more, of: .stopped).rows.map(\.name) == ["new.example", "b.example", "a.example"] && still.rows(more, of: .stopped).new == 0, "With the pointer elsewhere a new row comes in at the top")
-        still.hold(.init(places: first, sites: ["a.example"]))
-        still.hold(.init(places: more, sites: ["a.example", "z.example"]))
+        still.hold(.init(places: first, sites: [stands[0]]))
+        still.hold(.init(places: more, sites: stands))
         let held = still.rows(more, of: .stopped)
         check(held.rows.map(\.name) == ["b.example", "a.example"] && held.new == 1 && held.rows[1].times == "2 times" && held.rows[1].latest.count == 1 && still.rows(more, of: .out).rows.map(\.name) == ["c.example"],
               "With it among them the rows stay, count on, and say how many wait: \(held.rows.map(\.line)), \(held.new) new")
         check(still.rows(Array(more.dropLast(2)), of: .stopped).rows.map(\.name) == ["b.example", "a.example"] && still.sites(stands).map(\.name) == ["a.example"], "One that goes leaves no gap, and a site just allowed doesn't push them down")
+        let gone = still.sites([])
+        check(gone.map(\.name) == ["a.example"] && gone.first?.word == .unsaid && gone.first?.reached(blocked: true, above: nil) == false, "nor does one taken back at its row pull them up: it stays, as blocked as the rest")
+        still.drop("a.example")
+        check(still.sites([]).isEmpty, "Taken off the list itself it goes at once")
         still.renew(.init(places: more, sites: []))
         check(still.rows(more, of: .stopped).rows.count == 3 && still.rows(more, of: .stopped).new == 0, "Asked for, the new ones are shown at once")
         still.release(after: .zero)

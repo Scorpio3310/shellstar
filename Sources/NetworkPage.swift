@@ -189,7 +189,7 @@ struct NetworkPage: View {
                                    outside: outside, looked: hub.outside[id] != nil || hub.stopOutside == nil, certain: hub.outsideCertain, untraced: hub.untraced.contains(id))
         let rules = NetChoices(passes: blocked ? hub.allowed[id] ?? [] : [], shut: shut)
         let places = NetPlace.list(hub.flows[id] ?? [], harness: chat.harness.name)
-        let now = NetStill.Kept(places: places, sites: stands.map(\.name))
+        let now = NetStill.Kept(places: places, sites: stands)
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -220,7 +220,8 @@ struct NetworkPage: View {
             .padding(.top, 10).padding(.bottom, 14)
             .onHover { inside = $0 }
         }
-        .onChange(of: inside || asking != nil) { _, on in if on { still.hold(now) } else { still.release() } }
+        .onChange(of: inside) { _, on in if on { still.hold(now) } else if asking == nil { still.release() } }
+        .onChange(of: asking) { was, asks in if asks != nil { still.hold(now) } else if was != nil, !inside { still.release(asked: true) } }
         .scrollBounceBehavior(.basedOnSize)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityElement(children: .contain)
@@ -307,7 +308,7 @@ struct NetworkPage: View {
                     question(stand.name, NetAllowance.both(stand.name), hub, close: close)
                 } choices: { stand in
                     let always = project.flatMap { stand.always || stand.word == .unsaid || stand.here ? nil : YourSites.Choice(title: "Always in \($0)") { self.always(stand, hub) } }
-                    return [always, .init(title: "Remove from This Chat", destructive: true) { state.takeBack(stand.name, in: chat, on: hub) }].compactMap { $0 }
+                    return [always, .init(title: "Remove from This Chat", destructive: true) { still.drop(stand.name); state.takeBack(stand.name, in: chat, on: hub) }].compactMap { $0 }
                 } sheet: {
                     AddSite(project: project, costs: !blocked && state.startsAgain(chat, on: hub) ? NetworkWords.costs(chat.harness.name) : nil, blocked: list.off, allows: blocked ? allows : nil,
                             allow: { site, always, shares in state.allow(NetAllowance.both(site), in: chat, always: always, shares: shares, on: hub) },
@@ -570,8 +571,11 @@ struct NetPlaceRow: View {
 
     /// What the row leaves out or cuts, and why nothing can be done about it here.
     private var hint: String {
-        let why = place.plain ? place.why + (place.part == .stopped ? " wanted to reach it." : " reached it.") + " What for isn’t known." : [allowed, place.reason].compactMap { $0 }.joined(separator: ". ")
-        return ([why] + (step == nil ? notes : [])).joined(separator: "\n")
+        let why: String? = if place.plain { place.why + (place.part == .stopped ? " wanted to reach it." : " reached it.") + " What for isn’t known." }
+            // A stopped row has it whole.
+            else if place.part == .stopped { nil }
+            else { allowed.map { $0 + ": " + place.reason } ?? (place.reason.count > 20 ? place.reason : nil) }
+        return ([why].compactMap { $0 } + (step == nil ? notes : [])).joined(separator: "\n")
     }
     @ViewBuilder private var words: some View {
         let name = Text(ChatMarks.shown(place.name)).lineLimit(1).truncationMode(.middle)

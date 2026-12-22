@@ -309,6 +309,24 @@ extension Tests {
             await real.end()
         }
 
+        // A command that runs as the person stops the turn: Qwen Code says that it failed, OpenCode 1 that it is completed.
+        for harness in ["qwen", "opencode"] {
+            let steps = try AcpScript.programs(harness + "-stopped")[0], script = AcpScript(steps)
+            let prompt = steps.lazy.compactMap { if case .app(let line) = $0, let value = AcpJSON.parse(line), value["method"]?.string == "session/prompt" { Acp.text(value["params"]?["prompt"]) } else { nil } }.first ?? ""
+            let real = ChatSessionController(harness: harness, folder: "/Users/someone/project", model: "demo-model", permission: .ask) { _ in
+                AcpEngine(harness: harness, messages: "message", grace: .seconds(30)) { _, _ in script.connection }
+            }
+            func call() -> ChatToolCall? { real.turns.last?.items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }.last }
+            try await real.send(prompt)
+            check(await until { real.pendingApproval != nil }, "\(harness): the command is asked about")
+            if let asked = real.pendingApproval { try await real.approve(asked.id) }
+            _ = await until { call()?.status == .running }
+            await real.stop()
+            check(await until { real.turns.last?.stop == .cancelled } && call()?.status == .cancelled && call()?.denied == false && call().flatMap(ChatToolSummary.of)?.text == "Stopped",
+                  "\(harness): a command that was stopped while it ran reads Stopped: \(call().map { "\($0.status) \($0.output.suffix(60))" } ?? "none") \(script.mismatches.prefix(1))")
+            await real.end()
+        }
+
         // The run that the fence kept from starting.
         let stop = Fence.problem(.open, harness: "claude", folder: "/x/shop")
         var stopping = keeping

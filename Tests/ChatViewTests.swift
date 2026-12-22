@@ -510,6 +510,26 @@ extension Tests {
         chat.apply(.toolFinished(id: "bash-4", output: "exit 1", failed: true))
         check(call("bash-4", chat).flatMap(ChatToolSummary.of) == ChatToolSummary(text: "Failed", tone: .bad), "A call that failed still says so in red")
 
+        // One that fails once the person has stopped the turn was stopped; one that failed before that, and one that the
+        // person had said no to, stay what they were.
+        chat.apply(.turnEnded(.endTurn, usage: nil))
+        chat.apply(.turnStarted(id: "turn-4"))
+        for id in ["bash-5", "bash-6", "bash-7"] { chat.apply(.toolStarted(id: id, name: "Bash", kind: .execute, title: "sleep 9")) }
+        chat.apply(.approval(id: "ask-7", ChatApproval(tool: "bash-7", kind: .execute, summary: "sleep 9")))
+        chat.apply(.approvalResolved(id: "ask-7", .chosen(.deny)))
+        chat.apply(.toolFinished(id: "bash-5", output: "exit 1", failed: true))
+        chat.stop()
+        for id in ["bash-6", "bash-7"] { chat.apply(.toolFinished(id: id, output: "Command aborted", failed: true)) }
+        check(call("bash-5", chat)?.status == .failed && call("bash-6", chat)?.status == .cancelled && call("bash-7", chat).map { $0.status == .failed && $0.denied } == true,
+              "A call that the person's Stop ended reads Stopped, whatever the harness says of it")
+        chat.apply(.turnEnded(.cancelled, usage: nil))
+        chat.apply(.turnStarted(id: "turn-5"))
+        chat.apply(.toolStarted(id: "bash-6b", name: "Bash", kind: .execute, title: "false"))
+        chat.apply(.toolFinished(id: "bash-6b", output: "exit 1", failed: true))
+        check(call("bash-6b", chat)?.status == .failed, "and in the next turn one that fails has failed")
+        check(AcpHistory.aborted("(no output)\n\n<shell_metadata>\nUser aborted the command\n</shell_metadata>") && !AcpHistory.aborted("echo User aborted the command"),
+              "OpenCode 1's words for a stopped command are known")
+
         // What Claude Code gives back for a refused call, live or in its transcript.
         check(ClaudeStreamTools.refused("Permission to use Bash has been denied.") == ChatToolUpdate(denied: true)
               && ClaudeStreamTools.refused("Error: Permission to use Write has been denied.") == ChatToolUpdate(denied: true)

@@ -79,6 +79,9 @@ enum AcpHistory {
         return text.firstMatch(of: /(?i)\b(cancell?ed|interrupted)\b/) != nil
     }
 
+    /// What OpenCode 1 puts at the end of a stopped command's output, whose call it says is completed.
+    static func aborted(_ output: String) -> Bool { output.hasSuffix("<shell_metadata>\nUser aborted the command\n</shell_metadata>") }
+
     /// A conversation's events in the order its records say them. A prompt begins a turn, and what comes before the
     /// first one, the end of a piece that was cut, is left out. A turn ends as the next begins, cancelled when the
     /// records say it was stopped; a call that never got its result ends with it.
@@ -139,8 +142,10 @@ enum AcpHistory {
             events.append(.toolFinished(id: "\(tag)-tool-\(id)", output: output, failed: failed))
             // A call the person refused, or stopped, which the records keep as one that failed (Goose's "Tool call
             // cancelled"): it reads Denied, or Stopped, as it did live.
-            guard failed, let output else { return }
-            if AcpHistory.refused(output) {
+            guard let output else { return }
+            if !failed {
+                if tag == "history-opencode", AcpHistory.aborted(output) { events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(status: .cancelled))) }
+            } else if AcpHistory.refused(output) {
                 events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(denied: true)))
             } else if AcpHistory.stopped(output) {
                 events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(status: .cancelled)))

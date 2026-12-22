@@ -508,7 +508,13 @@ extension Tests {
         let call = long.turns.last?.items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }.last
         run.say("stop a command", run.file("begun.txt") != nil && run.file("ended.txt") == nil && long.turns.last?.stop == .cancelled && call?.status == .cancelled && call?.denied == false,
                 "began \(run.file("begun.txt") != nil) went on \(run.file("ended.txt") != nil) reads \(call.flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing") status \(call.map { "\($0.status)" } ?? "-") denied \(call?.denied == true) \(run.last(long))")
+        let stopped = long.session
         await run.end(long)
+        // The same as the app shows it once it was started again.
+        let read = stopped.flatMap { ChatHistory.read(harness: harness, folder: run.project, session: $0, pictures: nil) }
+        let kept = read?.turns.last?.items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }.last
+        run.say("a stopped command, read again", kept?.status == .cancelled && kept?.denied == false,
+                "reads \(kept.flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing") status \(kept.map { "\($0.status)" } ?? "-") turn \(read?.turns.last?.stop.map { "\($0)" } ?? "-") its words: \((kept?.output ?? "").suffix(200).debugDescription)")
         await liveFence(run, command)
     }
 

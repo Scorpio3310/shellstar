@@ -872,6 +872,7 @@ final class ChatSessionController {
     /// composer.
     func stop() async {
         if held != nil { return unqueue() }
+        if engine != nil { transcript.stop() }
         await engine?.interrupt()
     }
     func approve(_ id: String, _ option: ChatApproval.Option = .once) async throws { try await live().respond(to: id, with: option) }

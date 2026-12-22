@@ -390,7 +390,11 @@ extension Tests {
             var world = try await fenceWorld(root.appendingPathComponent("sockets-" + harness))
             world.plan.harness = harness
             world.plan.sockets = ["/private/tmp/hooks.sock"]
-            let open = try Fence.profile(world.plan).components(separatedBy: "(remote unix-socket ").dropFirst().map { $0.prefix { $0 != ")" } }
+            // The one line that shuts one, Docker's, is no opening. macOS goes by the last rule that fits: it stands after every opening.
+            let lines = try Fence.profile(world.plan).components(separatedBy: "\n"), shut = LocalServices.docker(tag: world.plan.run)
+            let last = lines.lastIndex { $0.hasPrefix("(allow network-outbound") && $0.contains("unix-socket") } ?? .max
+            check(shut.hasPrefix("(deny network-outbound ") && (lines.firstIndex(of: shut) ?? -1) > last, "\(harness): Docker's socket is shut last, whatever is open before")
+            let open = lines.filter { $0 != shut }.joined(separator: "\n").components(separatedBy: "(remote unix-socket ").dropFirst().map { $0.prefix { $0 != ")" } }
             let known = [world.project.path, world.cache.path, "/private/tmp/hooks.sock", "/private/var/run/mDNSResponder"]
             let judged = try Fence.profile(world.plan).contains("(global-name \"\(Fence.certificates)\")")
             check(judged == (Fence.harnesses[harness]?.offline != true), "\(harness): macOS judges certificates for a kept chat unless its internet is shut, as Codex's always is")

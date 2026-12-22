@@ -24,7 +24,7 @@ extension Tests {
               && SettingsPane.allCases.map(\.title) == ["General", "Engine", "Chats", "Terminal", "Harnesses", "Status Bar", "Browser for Agents", "About"],
               "Eight panes in the sidebar's order, none of them empty, and no two rows with one name")
         check(rows.allSatisfy { row in SettingsCatalog.sections(in: row.pane).contains { $0.title == row.section } }
-              && SettingsCatalog.sections.allSatisfy { !$0.rows.isEmpty != !$0.note.isEmpty }
+              && SettingsCatalog.sections.allSatisfy { !$0.rows.isEmpty != !$0.notes.isEmpty }
               && Set(SettingsCatalog.sections.map(\.id)).count == SettingsCatalog.sections.count,
               "Every row is in a section of its pane, and every section has rows or explains instead")
         let long = rows.filter { $0.title.count > 32 || $0.detail.count > 70 || $0.detail.isEmpty || !$0.detail.hasSuffix(".")
@@ -166,6 +166,10 @@ extension Tests {
                 check(!scrolls.isEmpty && fits, "\(pane.title) shows all of its rows without scrolling at the size Settings opens at")
             }
         }
+
+        let context = SettingsCatalog.sections(in: .harnesses).first { $0.title == "Context Window" }
+        check(EngineKind.allCases.allSatisfy { kind in context?.note(on: kind).isEmpty == false && EngineKind.allCases.allSatisfy { $0 == kind || $0 == .endpoint || context?.note(on: kind).contains($0.name) == false } },
+              "What is said of the context window is of the engine that is chosen, and names no other")
 
         // Status Bar: the bar's switch, and a switch for each fact, which can be used while the bar shows.
         navigation.show(.statusBar)

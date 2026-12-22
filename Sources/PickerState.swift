@@ -567,7 +567,7 @@ final class PickerState {
     /// The server was looked at without the key that is waited for, and wanted one.
     @ObservationIgnored private var keyWanted = false
     /// What the last look at the endpoint found, for Settings. Empty until there has been one.
-    private(set) var endpointFinding = ""
+    var endpointFinding = ""
     /// The harnesses that can start on the endpoint, by name, as last found.
     private(set) var endpointHarnesses: [String] = []
     private(set) var examining = false

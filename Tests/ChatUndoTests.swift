@@ -29,9 +29,9 @@ extension Tests {
             return window
         }
         func all(_ window: NSWindow) -> Element? { elements(window).first { $0.role == "AXCheckBox" && $0.text.hasPrefix("All ") } }
-        func until(_ window: NSWindow, _ value: String) async -> Bool {
+        func until(_ window: NSWindow, _ values: String...) async -> Bool {
             let end = ContinuousClock.now + .seconds(20)
-            while all(window)?.value != value {
+            while !values.contains(all(window)?.value ?? "") {
                 if ContinuousClock.now >= end { return false }
                 window.contentView?.layoutSubtreeIfNeeded()
                 try? await Task.sleep(for: .milliseconds(20))
@@ -56,7 +56,8 @@ extension Tests {
         let some = sheet(12) { asked = $0 }
         _ = await until(some, "0")
         check(elements(some).first { $0.role == "AXCheckBox" && $0.text.hasPrefix("many/3.txt") }?.press() == true, "One file is ticked by itself")
-        check(await until(some, "2"), "Then the box is neither on nor off: \(all(some)?.value ?? "none")")
+        // macOS 27 says 2 of a box in between, and macOS 26 -1.
+        check(await until(some, "2", "-1"), "Then the box is neither on nor off: \(all(some)?.value ?? "none")")
         _ = all(some)?.press()
         check(await until(some, "1"), "And ticks the rest")
         some.close()

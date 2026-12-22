@@ -67,7 +67,9 @@ struct SettingsSection: Identifiable, Equatable, Sendable {
     let pane: SettingsPane
     let title: String
     var footer = ""
-    var note = ""
+    /// What stands over the rows, by the engine that new projects run on.
+    var notes: [EngineKind: String] = [:]
+    func note(on engine: EngineKind) -> String { notes[engine] ?? "" }
     var id: String { pane.rawValue + "/" + title }
     var rows: [SettingText] { SettingsCatalog.rows.filter { $0.pane == pane && $0.section == title } }
     /// Whether the pane shows the heading. One that only says again the pane's name, or the title of the one row
@@ -105,7 +107,9 @@ enum SettingsCatalog {
                         footer: "Nothing is installed until you choose Update."),
         SettingsSection(pane: .harnesses, title: "Harness Benchmark"),
         SettingsSection(pane: .harnesses, title: "Context Window",
-                        note: "oMLX manages context automatically. Claude Code uses the smallest limit across the selected models. An estimate can change after loading."),
+                        notes: [.omlx: "oMLX manages context automatically. Claude Code uses the smallest limit across the selected models. An estimate can change after loading.",
+                                .ollama: "Ollama cuts a prompt that is longer than its context window without saying so. Start Ollama gives it 64K, unless you set it yourself. An Ollama that you started keeps its own.",
+                                .endpoint: "Your server sets each model's context window, and a harness is told the one that the server names. Where it names none, check it in the server."]),
         SettingsSection(pane: .statusBar, title: "Status Bar"),
         SettingsSection(pane: .statusBar, title: "Items",
                         footer: "Right-click the bar for the same choices. A narrow window leaves out the least telling first."),
@@ -118,9 +122,9 @@ enum SettingsCatalog {
 
     /// A line at the foot of a pane, for what is chosen elsewhere.
     static let hints: [SettingsPane: String] = [
-        .engine: "For one project: the names in the field on its page.",
+        .engine: "To choose for one project, open its page and click the names of the harness, the model and the engine in the field.",
         .chats: "To keep the Mac awake for one chat: File › Keep Mac Awake.",
-        .harnesses: "For one project: the names in the field on its page, and Project › Launch Options…",
+        .harnesses: "To choose for one project, open its page and click the names of the harness, the model and the engine in the field. Its launch options: Project › Launch Options…",
     ]
 
     /// Every row, in the order of its pane.

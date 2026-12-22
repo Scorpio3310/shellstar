@@ -453,6 +453,8 @@ extension Tests {
         fronted.count = { _ in BenchUsage(requests: 0) }
         var runner = BenchRunner(engine: fronted, shell: ChatShell(path: "/bin/zsh", flags: []), root: base, hidden: [task.hidden], keeping: .week,
                                  settle: .milliseconds(100), grace: 1)
+        // No harness of this Mac is asked for its options.
+        runner.options = { _, _, _ in [] }
         runner.environment = env.merging(["STUB_BODY": secretBody]) { $1 }
         var cell = BenchRunner.Cell(run: "budget", task: task, harness: BenchHarness.named("pi")!, model: "m", window: 32768, nonce: "abc123")
         cell.patience = 60.0 / Double(task.timeout)

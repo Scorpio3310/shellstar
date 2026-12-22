@@ -27,6 +27,7 @@ extension Tests {
         try await benchRunner(root, suite: suite)
         try await benchMeasures(root, suites: suites)
         try await benchCodex(root)
+        try await benchOpenCode2(root, suite: suite)
         benchStatistics()
         benchEvidence()
         try benchDeadTools(root)
@@ -480,6 +481,7 @@ extension Tests {
               && BenchHarness.named("copilot")!.environment(window: nil)
                 == ["COPILOT_OFFLINE": "true", "COPILOT_AUTO_UPDATE": "false", "COPILOT_DISABLE_LOGIN_SHELL_ENV": "1"]
               && BenchHarness.named("copilot")!.unpacked(home: URL(fileURLWithPath: "/r/home")).map(\.path) == ["/r/home/cache/copilot/pkg"]
+              && BenchHarness.named("opencode")!.unpacked(home: URL(fileURLWithPath: "/r/home")).map(\.path) == ["/r/home/cache/opencode/bin"]
               && BenchHarness.named("vibe")!.unpacked(home: URL(fileURLWithPath: "/r/home")).isEmpty
               && BenchHarness.supported.filter(\.takesTurns).map(\.id) == ["claude", "qwen", "goose", "vibe"]
               && BenchHarness.named("omp")!.folders(home: URL(fileURLWithPath: "/Users/a/Library/S/run/home"), user: "/Users/a")
@@ -1049,6 +1051,8 @@ extension Tests {
         let answer = try benchAnswers(suite, in: root).appendingPathComponent("\(task.id)/solution")
         var runner = BenchRunner(engine: engine, shell: ChatShell(path: "/bin/zsh", flags: []), root: base,
                                  hidden: [task.hidden], keeping: .week, settle: .milliseconds(300))
+        // No harness of this Mac is asked for its options.
+        runner.options = { _, _, _ in [] }
         runner.environment = env.merging(["STUB_MODE": "solve", "STUB_FIXTURE": FileManager.default.currentDirectoryPath + "/Tests/BenchFixtures/pi-task.jsonl",
                                           "STUB_SOLUTION": answer.path, "STUB_HIDDEN": task.hidden.path]) { $1 }
         let cell = BenchRunner.Cell(run: "run1", task: task, harness: BenchHarness.named("pi")!, model: "m", window: 32768, nonce: "abc123")
@@ -1831,6 +1835,8 @@ extension Tests {
             usage: { _ in BenchUsage(requests: 1) }, version: { "stub 2" })
         var runner = BenchRunner(engine: engine, shell: ChatShell(path: "/bin/zsh", flags: []), root: base,
                                  hidden: suite.tasks.map(\.hidden), keeping: .week, settle: .milliseconds(200))
+        // No harness of this Mac is asked for its options.
+        runner.options = { _, _, _ in [] }
         runner.environment = env.merging(["STUB_FIXTURES": FileManager.default.currentDirectoryPath + "/Tests/BenchFixtures",
                                           "STUB_SUITE": try benchAnswers(suite, in: root).path, "STUB_PORT": String(server.port), "STUB_MODE": "run"]) { $1 }
         let archive = BenchArchive(folder: base.appendingPathComponent("results"))

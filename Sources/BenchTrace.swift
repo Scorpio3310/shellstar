@@ -386,7 +386,7 @@ struct BenchParser: Sendable {
         if text.contains("permission") && (text.contains("denied") || text.contains("not granted") || text.contains("requires approval"))
             && !text.contains("operation not permitted") { return .denied }
         let invalid = ["validation failed", "invalid input", "invalid argument", "invalidarguments", "invalid_arguments", "schema",
-                       "unknown tool", "no such tool", "unavailable tool", "is not a valid", "missing required", "required parameter",
+                       "unknown tool", "no such tool", "no tool named", "unavailable tool", "is not a valid", "missing required", "required parameter",
                        "unexpected parameter", "failed to parse", "could not parse", "malformed", "invalid json", "invalid tool", "invalid call"]
         if invalid.contains(where: text.contains) { return .invalid }
         let edits = ["edit", "multiedit", "write", "patch", "apply_patch", "str_replace", "notebookedit", "file_change", "search_replace",
@@ -397,7 +397,8 @@ struct BenchParser: Sendable {
         if edits.contains(tool) && missed.contains(where: text.contains) { return .edit }
         if edits.contains(tool) && text.contains("<tool_use_error>") { return .edit }
         if text.contains("<tool_use_error>") { return .invalid }
-        if exit != nil || ["bash", "shell", "exec", "exec_command", "command_execution", "run", "run_shell_command", "developer__shell"].contains(tool) || text.hasPrefix("exit code") { return .command }
+        if exit != nil || ["bash", "shell", "exec", "exec_command", "command_execution", "run", "run_shell_command", "developer__shell",
+                          "execute"].contains(tool) || text.hasPrefix("exit code") { return .command }
         return .other
     }
 
@@ -466,6 +467,8 @@ struct BenchParser: Sendable {
         case "grep", "glob", "find", "ls", "list", "search", "grep_search", "search_file_content", "list_directory", "tree":
             let what = (input["pattern"] as? String) ?? (input["path"] as? String) ?? ""
             return (.searched, "Searched" + (what.isEmpty ? "" : " " + line(plain(what, in: folder), 60)))
+        case "execute" where input["code"] is String:
+            return (.tool, "Ran a program")
         default:
             return (.tool, "Used " + name)
         }
@@ -559,22 +562,52 @@ struct BenchParser: Sendable {
             if trace.cutOff, !opencodeSaid { trace.words = nil; trace.thinking = nil }
         case "tool_use":
             let name = part["tool"] as? String ?? "tool", state = part["state"] as? [String: Any] ?? [:]
-            let id = part["callID"] as? String, input = state["input"] as? [String: Any] ?? [:]
+            // Version 2 names the call by `id`, and keeps what the tool says of itself one level deeper.
+            let id = (part["callID"] ?? part["id"]) as? String, input = state["input"] as? [String: Any] ?? [:]
+            let outer = state["metadata"] as? [String: Any], metadata = outer?["metadata"] as? [String: Any] ?? outer
             let (kind, text) = Self.describe(name, input, in: folder)
             step(kind, text, at: seconds, id: id, name: name, input: input, command: kind == .ran ? Self.command(input) : nil)
-            let metadata = state["metadata"] as? [String: Any]
             let exit = Self.int(metadata?["exit"]) ?? Self.int(metadata?["exitCode"])
-            let failed = state["status"] as? String == "error"
-            result(of: id, error: failed ? (Self.text(state["error"]) ?? "error") : nil, exit: exit)
+            var error = state["status"] as? String == "error" ? Self.text(state["error"]) ?? "error" : nil
+            // A program that failed is a call that went well, with the error in its words.
+            if error == nil, metadata?["error"] as? Bool == true { error = Self.text(state["output"]) ?? "error" }
+            result(of: id, error: error, exit: exit)
+            if name == "execute" { inside(metadata?["toolCalls"] as? [[String: Any]] ?? [], output: state["output"] as? String, at: seconds) }
         case "error":
             opencodeError = true
             trace.failed = true
+            // Version 1 has the message in the error's `data`, version 2 in the error itself.
             let error = object["error"] as? [String: Any], data = error?["data"] as? [String: Any]
-            trace.error = (data?["message"] as? String) ?? (error?["name"] as? String) ?? "error"
-            trace.errorStatus = Self.int(data?["statusCode"])
+            trace.error = [data?["message"], error?["message"], error?["name"], error?["type"]].lazy.compactMap { $0 as? String }.first ?? "error"
+            trace.errorStatus = Self.int(data?["statusCode"]) ?? Self.int(error?["status"])
         case "retry":
             trace.retries += 1
         default: break
+        }
+    }
+    /// What a program did that the model wrote for OpenCode 2's `execute`: its steps, after the program's own. The model
+    /// made one call, so they count as no calls of its. How a command ended isn't said, but where the program was one
+    /// command and gives back what the tool gave it, `{"exitCode": 1, …}`.
+    private mutating func inside(_ calls: [[String: Any]], output: String?, at seconds: Double) {
+        let commands = calls.filter { $0["tool"] as? String == "shell" }.count
+        let given = commands == 1 ? output.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } : nil
+        for call in calls {
+            let input = call["input"] as? [String: Any] ?? [:]
+            let (kind, text) = Self.describe(call["tool"] as? String ?? "tool", input, in: folder)
+            var step = BenchStep(kind: kind, text: Self.line(text), at: seconds)
+            if kind == .ran, let command = Self.command(input), Self.runsTests(command, patterns: tests) {
+                step.test = true
+                trace.testRuns += 1
+            }
+            if call["status"] as? String == "error" {
+                step.result = "failed"
+                step.failed = true
+            } else if kind == .ran, let exit = Self.int(given?["exitCode"]) {
+                step.result = "exit \(exit)"
+                step.failed = exit != 0
+                if exit != 0 { trace.tools.commandFailed += 1 }
+            }
+            trace.steps.append(step)
         }
     }
 

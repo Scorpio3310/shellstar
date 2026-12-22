@@ -9,6 +9,10 @@ import AppKit
 enum FenceWords {
     /// In the bar's words, the mode's and the menu's: "2 programs from before are not kept".
     static func loose(_ count: Int) -> String { count == 1 ? "1 program from before is not kept" : "\(count) programs from before are not kept" }
+    /// Why Don't Ask in This Folder asks (`PickerState.whyLoose`), where no program from before is the reason.
+    static let unproved = "macOS does not say that this chat is kept", without = "this chat is not kept to its folder"
+    /// At the mode, while it asks although it is Don't Ask in This Folder.
+    static func asks(_ why: String) -> String { "Asks first for now: " + why }
     /// Under Keep to This Folder on the Network page.
     static func page(places: Int, loose: Int) -> String {
         (loose > 0 ? "On, but \(Self.loose(loose))." : "On.") + (places == 0 ? "" : " Kept out of \(places) place\(places == 1 ? "" : "s").")
@@ -16,9 +20,14 @@ enum FenceWords {
     static func title(_ strays: [NetStray], folder: String) -> String {
         strays.count == 1 ? "\(ChatMarks.shown(strays[0].name)) is not kept to \(folder)" : "\(strays.count) programs are not kept to \(folder)"
     }
-    static func text(_ strays: [NetStray]) -> String {
+    /// `terminal`: the harness, over its terminal, where it asks and not the app.
+    static func text(_ strays: [NetStray], terminal: String? = nil) -> String {
         (strays.count == 1 ? "It has run" : "They have run") + " since before this chat was kept, and can still read and change whatever you can."
+            + (terminal.map { silent.contains($0) ? " In this terminal \(Harness.named($0).name) runs commands without asking." : "" } ?? "")
     }
+    /// The harnesses whose terminal asks nothing before a command of a kept chat. Pi's has no questions at all; Codex's takes no
+    /// policy that asks before each, and its own sandbox, for which it would ask, can't run in the fence.
+    static let silent: Set<String> = ["codex", "pi"]
 }
 
 /// Over the composer, and over a chat's terminal: the programs from before that Keep to This Folder does not hold, each with
@@ -35,7 +44,7 @@ struct UnkeptNotice: View {
 
     var body: some View {
         let hub = network ?? state.network
-        ChatBanner(symbol: "lock.open", title: FenceWords.title(strays, folder: chat.name), text: FenceWords.text(strays), tone: .warning,
+        ChatBanner(symbol: "lock.open", title: FenceWords.title(strays, folder: chat.name), text: FenceWords.text(strays, terminal: chat.conversation == nil ? chat.tool : nil), tone: .warning,
                    close: { chat.fence?.putAway.formUnion(strays.map(\.id)) }, closeHelp: "Hide this. The lock stays off while one of them runs") {
             EmptyView()
         } detail: {

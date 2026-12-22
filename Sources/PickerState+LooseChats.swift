@@ -243,14 +243,21 @@ extension PickerState {
         return nil
     }
 
-    /// Go On in a Project…: the sheet, with the project a chat was last started in and the files this chat changed.
+    /// The files of a chat without a project that can go along: what it changed, and what the person gave it.
+    func goOnFiles(_ conversation: ChatSessionController, in folder: String) -> [GoOnFile] {
+        let changed = LooseChats.files(conversation.standing, in: folder)
+        let given = LooseChats.given(conversation.turns, sent: Set(conversation.transcript.turns.map(\.id)), in: folder, kept: ChatAttachments.folder.path)
+        return changed + given.filter { one in !changed.contains { $0.name == one.name } }
+    }
+
+    /// Go On in a Project…: the sheet, with the project a chat was last started in and the files of this chat.
     func askGoOn(_ chat: OpenChat) {
         guard LooseChats.is(chat.folder), loose.going == nil else { return }
         if let refusal = goOnRefusal(chat) { notice = refusal; return }
         guard let conversation = chat.conversation else { return }
         let projects = recentFolders.filter { !LooseChats.is($0.path) && available($0.path) }
         loose.going = GoOnEditor(chat: chat.id, title: SidebarWords.own(chat) ?? "", from: chat.folder,
-                                 files: LooseChats.files(conversation.standing, in: chat.folder), projects: projects)
+                                 files: goOnFiles(conversation, in: chat.folder), projects: projects)
     }
 
     /// Go On There: a new chat in the project, on its engine and with its harness and model, begins in the Chat view with
@@ -284,16 +291,16 @@ extension PickerState {
         let switches = newSwitches(in: project).closed(with: network.next(chat.id))
         if switches.blocked, let refusal = model.offlineRefusal { return back(refusal) }
         if let problem = await startProblem(runs.id, switches, engine, [model.id]) { return back(problem) }
-        let names = files.map(\.name), from = chat.folder
+        let names = files.map(\.name), from = chat.folder, given = GoOnFile.sources(files)
         let copied: LooseCopy.Outcome
-        do { copied = try await Task.detached { try LooseCopy.copy(names, from: from, to: project) }.value }
+        do { copied = try await Task.detached { try LooseCopy.copy(names, from: from, to: project, given: given) }.value }
         catch { return back("Nothing was copied. " + chatWords(error)) }
         let next = openInChat(in: project, model: model.id, tool: runs.id, engine: engine, switches: switches)
         next.limit = model.limit
         network.give(next.id, networks.of(project).network.list)
         next.conversation?.draft = LooseChats.summary(turns: conversation.turns, plan: conversation.plan, title: SidebarWords.own(chat) ?? "",
                                                       harness: chat.harness.name, copied: copied.copied,
-                                                      left: LooseChats.files(conversation.standing, in: from).map(\.name).filter { !copied.copied.contains($0) })
+                                                      left: goOnFiles(conversation, in: from).map(\.name).filter { !copied.copied.contains($0) })
         if runs.id == Harness.standard, !claudeOverrides.isEmpty { startWarnings[next.id] = claudeOverrides }
         started(in: project)
         loose.went(chat.id, to: LooseDesk.Went(folder: project, chat: next.id))

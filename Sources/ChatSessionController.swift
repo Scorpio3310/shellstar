@@ -136,6 +136,10 @@ final class ChatSessionController {
     /// The message sent last, until the model has answered it or its turn has ended. A program that goes before then
     /// gives it back to the composer (see `giveBack`).
     @ObservationIgnored var unanswered: ChatUserMessage?
+    /// The message that has left the composer or the queue and that the harness's side has not said yet. Undo's picture and
+    /// the files' copies come first, and Codex says a message only once its server has named the turn: in between it would
+    /// show nowhere. The column has it at its end (`said`).
+    private(set) var underway: ChatUserMessage?
     /// The parts of the chat's changes the person took back, by `ChatRevert.key`: they are left out of its changes.
     var reverted: Set<String> = []
     /// The files the person took changes back from since the last message, by their paths in the project: the next
@@ -329,6 +333,11 @@ final class ChatSessionController {
 
     /// Every turn of the conversation, the ones from before first. Each has an id of its own in the chat.
     var turns: [ChatTurn] { Self.joined(earlier, transcript.turns) }
+    /// The same with the message that is on its way to the harness, as a turn of its own, where it will stand.
+    var said: [ChatTurn] {
+        turns + (underway.map { [ChatTurn(id: Self.underway, items: [ChatItem(id: Self.underway, content: .user($0))])] } ?? [])
+    }
+    private static let underway = "underway"
     var items: [ChatItem] { turns.flatMap(\.items) }
     /// A new conversation: nothing was said in it, here or in its records.
     var fresh: Bool { !recorded && earlier.isEmpty && transcript.turns.isEmpty }
@@ -693,8 +702,16 @@ final class ChatSessionController {
     /// Sends the person's message. A chat with nothing running starts its harness first. While another chat has the engine
     /// the message goes into the queue instead, and by itself once it is the chat's turn (see `mayGo`).
     func send(_ text: String, attachments: [ChatAttachment] = []) async throws {
+        underway = ChatUserMessage(text: text, attachments: attachments)
+        do { try await go(text, attachments: attachments) } catch {
+            underway = nil
+            throw error
+        }
+    }
+    private func go(_ text: String, attachments: [ChatAttachment]) async throws {
         let engine = try await ready()
-        guard mayGo(text, attachments) else { return }
+        // It waits in the queue, which shows it.
+        guard mayGo(text, attachments) else { underway = nil; return }
         wrote(text)
         let files = untold, servers = endedServers
         do {
@@ -960,8 +977,8 @@ final class ChatSessionController {
     // MARK: Don't Ask in This Folder
 
     /// The app allows what the harness asks, once: an edit, a command, a read or a search, in a chat that is kept to its
-    /// folder and in the mode for it. Only when macOS says at this very moment that the harness's own process is kept.
-    /// Else the card asks the person, as it would without the mode.
+    /// folder and in the mode for it. Only when macOS says at this very moment that the harness's own process is kept, and
+    /// nothing of the chat runs outside (`PickerState.holds`). Else the card asks the person, as it would without the mode.
     private func allows(_ approval: ChatApproval) -> Bool {
         permission == .inFolder && !replaying && approval.pending && approval.options.contains(.once)
             && Fence.answersWithoutAsking(approval) && keeping.proves()
@@ -1046,9 +1063,11 @@ final class ChatSessionController {
     /// The mode the chat is in, for the menu's label.
     var permissionMode: ChatPermissionMode {
         let held = keeping.held()
-        // Without the fence it asks, and says so.
-        if permission == .inFolder, keeping.on() { return .inFolder(held: held) }
+        // Where the fence doesn't hold it asks, and says why. Before the harness has spoken nothing is known of it.
+        let asks = permission == .inFolder && (running || keeping.loose() > 0) ? keeping.why() : nil
+        if permission == .inFolder, keeping.on() { return .inFolder(held: held, asks: asks) }
         var mode = Self.mode(permission.told, in: modes, harness: harness)
+        mode.asks = asks
         if held { mode.mark = Fence.lockMark }
         return mode
     }
@@ -1204,6 +1223,7 @@ final class ChatSessionController {
             for (id, note) in checks.notes(after: event, in: transcript) { transcript.apply(.notice(id: id, note)) }
         }
         if unanswered != nil, !replaying, Self.replies(event) || Self.ends(event) { unanswered = nil }
+        if underway != nil, !replaying, Self.ends(event) || { if case .user = event { true } else { false } }() { underway = nil }
         // The line over the conversation is about the wait for the next reply: it goes once the reply begins.
         if notice != nil, !replaying, transcript.openTurn != nil, Self.replies(event) { notice = nil }
         switch event {
@@ -1349,6 +1369,7 @@ final class ChatSessionController {
         undo.over(turns)
         checker?.lost()
         heldBack = nil
+        underway = nil
         // A message sent with Send Now, whose turn was still being stopped, comes back with the queue. It went with a
         // later turn otherwise, by itself.
         if let message = jumping { queued.insert(message, at: 0) }

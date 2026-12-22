@@ -107,6 +107,22 @@ extension PickerState {
     /// Whether the lock shows: macOS says that the harness is kept, and the app has looked and found nothing of the chat
     /// outside. Before the first look (nil) it would say more than is known.
     func locked(_ chat: OpenChat) -> Bool { chat.fence?.held == true && network.unkept[chat.id]?.isEmpty == true }
+    /// The same, looked at now: before each answer that Don't Ask in This Folder gives by itself. What was so at the start of
+    /// the chat, or two seconds ago, is not enough: a program from before does outside what a kept command tells it to.
+    func holds(_ chat: OpenChat) -> Bool {
+        guard chat.fence?.proves() == true else { return false }
+        let found = NetStray.look([chat.id], fenced: { NetworkBlock.sandboxed($0) })
+        let strays = known(found, network.unkept)[chat.id] ?? []
+        if network.unkept[chat.id] != strays { network.unkept[chat.id] = strays }
+        return strays.isEmpty
+    }
+    /// Why it does not hold, for the line at the mode.
+    func whyLoose(_ chat: OpenChat) -> String? {
+        let loose = unkept(chat).count
+        if loose > 0 { return FenceWords.loose(loose) }
+        guard let fence = chat.fence, !fence.over else { return nil }
+        return fence.on ? fence.held ? nil : FenceWords.unproved : FenceWords.without
+    }
     /// The programs a notice names now: not those that the person has put away. A new one brings it back.
     func unkeptNotice(_ chat: OpenChat) -> [NetStray] {
         let all = unkept(chat), away = chat.fence?.putAway ?? []
@@ -121,7 +137,8 @@ extension PickerState {
             return self.fence(of: chat).on
         }, held: { [weak self, weak chat] in chat.map { self?.locked($0) == true } ?? false },
            loose: { [weak self, weak chat] in chat.map { self?.unkept($0).count ?? 0 } ?? 0 },
-           look: { [weak chat] in chat?.fence?.proves() == true },
+           look: { [weak self, weak chat] in chat.map { self?.holds($0) == true } ?? false },
+           why: { [weak self, weak chat] in chat.flatMap { self?.whyLoose($0) } },
            refused: { [weak self, weak chat] in
             guard let self, let run = chat?.fence?.run else { return [] }
             return self.fenceLog.refused(run)

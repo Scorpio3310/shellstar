@@ -368,6 +368,7 @@ struct Tests {
         /// =projectcheck draws only those of a project's own check after a turn.
         /// =gitwork draws only those of that group.
         /// =loosechats draws only those of that group.
+        /// =benchown draws only those of that group.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         if only == "network" { try renderNetwork(Store(store.dir.appendingPathComponent("network-pictures"))); return }
         if only == "browser" { try renderBrowser(Store(store.dir.appendingPathComponent("browser-pictures"))); return }
@@ -830,6 +831,10 @@ struct Tests {
                 try renderGitWork(suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "benchown" {
+                try renderBenchOwn(suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "instructions" {
                 try renderInstructions(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -1040,6 +1045,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "gitsheets" { try await gitSheets(temp); return }
         // SHELLSTAR_TEST_ONLY=undo runs the checks of Undo a Turn alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "undo" { try await turnUndo(temp); return }
+        // SHELLSTAR_TEST_ONLY=benchown runs the checks of the benchmark of the person's own tasks alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchown" { try await benchOwn(temp); return }
         // SHELLSTAR_TEST_ONLY=chatcodex runs the checks of the Chat view's wire to Codex alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcodex" { try await chatCodex(); return }
         // SHELLSTAR_TEST_ONLY=acp runs the checks of the Chat view's ACP engine alone.
@@ -1896,6 +1903,7 @@ struct Tests {
         try await gitSheets(temp)
         try await looseChats(temp)
         try await turnUndo(temp)
+        try await benchOwn(temp)
     }
 
     // MARK: Which version a harness is, and its update

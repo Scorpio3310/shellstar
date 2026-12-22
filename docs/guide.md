@@ -610,7 +610,7 @@ When a result names a best harness, as Likely or Clear, **Use *harness* for *pro
   - **Quick**, the default, has four tasks.
   - **Standard** has eleven: Quick's and seven more.
   - **Full** has twenty: Standard's and nine more, for a night. Its Go and Rust tasks need Go 1.22 or later and Rust's `cargo`.
-  - **Hard** is a suite of its own: six tasks that a local model often fails, to tell harnesses apart by what they solve.
+  - **Hard** is a suite of its own: six tasks meant to be harder, to tell harnesses apart by what they solve. How hard they are is not yet measured.
   - **Classic** is the eight tasks of before, for comparing with older results. It stays for one release.
 
   A task this Mac lacks a program for, or has it only in an older version than the task needs, is left out, and the window says so before the start: "Needs Node.js 22.18 or later (this Mac has 20.11.1)". Quick, Standard and Full are tiers of the Work suite. Its tasks are mostly tickets, a symptom and what was expected without a file's name, in repositories too large to read whole: four codebases of our own, in TypeScript, Python, Go and Rust, and four tasks from Classic. [The tasks](how-it-works.md#the-tasks) lists them.
@@ -802,7 +802,7 @@ A reviewer who did not write the tasks then checked each test against its ticket
 #### How much can I trust it?
 
 - The Work suite is marked **Preview** in the window and in its results: its tasks are new, and how hard they are is still being checked against real models. Until that is done, read its results as a first look.
-- **Hard**, in preview too, has six tasks that a local model often fails. Choose it to see which harness solves more: on Work, most runs pass, and harnesses differ mostly in time.
+- **Hard**, in preview too, has six tasks meant to be harder than Work's. How hard they are is not yet measured on a model. Choose it to see which harness solves more: on Work, most runs pass, and harnesses differ mostly in time.
 - **Quick**, with four tasks, says a lot about time, tokens, broken tests and how a harness's tools suit the model. It says little about who solves more: every gap in success is a tie, however often it runs.
 - For a real decision, run **Standard** or **Full** with 3 repeats overnight. With 11 tasks run 3 times, a gap of about 35 points can be told from chance; with 20, about 25. The window says this for your choice before the start.
 - More tasks help more than more runs. Repeats tell most where the harnesses disagreed: **Repeat the Close Calls** runs only those, in a fraction of the time of full repeats.

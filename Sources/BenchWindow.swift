@@ -22,7 +22,7 @@ final class BenchWindowModel {
     enum SuiteChoice: String, CaseIterable, Identifiable {
         /// The tiers are nested: Standard holds Quick's tasks, Full holds Standard's.
         case quick, standard, full
-        /// The suite of tasks that a local model often fails, to tell harnesses apart by what they solve.
+        /// The suite of tasks meant to be harder, to tell harnesses apart by what they solve.
         case hard
         /// The suite of before, kept for one release as Classic. Without a suite of tiers, Quick is three of its tasks.
         case core
@@ -835,7 +835,7 @@ struct BenchSetupView: View {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
-                .help("The tiers are nested: Standard has Quick's tasks and more, Full has Standard's. Hard is a suite of its own, of tasks a local model often fails. Classic is the suite of before, for comparing with its results.")
+                .help("The tiers are nested: Standard has Quick's tasks and more, Full has Standard's. Hard is a suite of its own, of tasks meant to be harder. Classic is the suite of before, for comparing with its results.")
                 if model.own != nil { OwnTasksRows(model: model) }
                 if !model.preview.isEmpty {
                     Label(model.preview, systemImage: "flask")

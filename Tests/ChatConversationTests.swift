@@ -10,6 +10,7 @@ extension Tests {
         chatConversationForget()
         chatConversationBlocks()
         chatConversationMCP()
+        chatBrowserSteps()
         chatConversationCopy()
         chatConversationFind()
         chatConversationProse()
@@ -161,12 +162,12 @@ extension Tests {
               && ChatMCPTool.summary(browser + "fill", input: form) == "Fill Email, Password in the browser", "A form that is filled is named by its fields, without their values")
         check(row(browser + "open", #"{"url":"http://127.0.0.1:5173/products"}"#) == "Opened | 127.0.0.1:5173/products"
               && row(browser + "open", #"{"url":"http://127.0.0.1:5173/products"}"#, "", .running) == "Opening | 127.0.0.1:5173/products"
-              && row(browser + "click", #"{"ref":"@e12"}"#, "", .running) == "Clicking | e12"
-              && row(browser + "click", #"{"ref":"@e12"}"#, "", .pending) == "Click | e12"
-              && row(browser + "click", #"{"ref":"@e12"}"#, "No such element", .failed) == "Click | e12",
+              && row(browser + "click", #"{"ref":"@e12"}"#, "", .running) == "Clicking | an element"
+              && row(browser + "click", #"{"ref":"@e12"}"#, "", .pending) == "Click | an element"
+              && row(browser + "click", #"{"ref":"@e12"}"#, "No such element", .failed) == "Click | an element",
               "A step that runs, waits or failed is not said as done")
         let typed = row(browser + "type", #"{"ref":"e3","text":"hunter2"}"#), filled = row(browser + "fill", #"{"ref":"e3","text":"hunter2"}"#)
-        check(typed == "Typed | 7 characters into e3" && filled == "Filled | e3", "What is typed is not in the row: it may be a password: \(typed), \(filled)")
+        check(typed == "Typed | 7 characters into a field" && filled == "Filled | a field", "What is typed is not in the row: it may be a password: \(typed), \(filled)")
 
         check(row("mcp__github__create_issue", #"{"title":"Broken cart","body":"…"}"#) == "create_issue | github · Broken cart"
               && row("mcp__github__list") == "list | github" && row("mcp__a__b__c") == "b__c | a",
@@ -191,10 +192,10 @@ extension Tests {
         for (command, said) in [
             (#""$SHELLSTAR_BROWSER_HELPER" open 'http://127.0.0.1:5173/products?a=1&b=2'"#, "Opened | 127.0.0.1:5173/products?a=1&b=2"),
             (#"$SHELLSTAR_BROWSER_HELPER open http://localhost:5173/login"#, "Opened | localhost:5173/login"),
-            (#""${SHELLSTAR_BROWSER_HELPER}" fill e2 "ada@example.test""#, "Filled | e2"), ("shellstar-browser click e4 --wait_for \"Signed in\"", "Clicked | e4"),
+            (#""${SHELLSTAR_BROWSER_HELPER}" fill e2 "ada@example.test""#, "Filled | a field"), ("shellstar-browser click e4 --wait_for \"Signed in\"", "Clicked | an element"),
             ("mcp__shellstar_browser_browser_open http://127.0.0.1:5173/", "Opened | 127.0.0.1:5173"), ("mcp__shellstar_browser_browser_snapshot", "Read | the page’s controls"),
-            ("mcp__shellstar_browser_browser_fill --ref e1 --text=Ada", "Filled | e1"), ("shellstar-browser tabs new http://localhost:5173/stats", "Opened | a new tab at localhost:5173/stats"),
-            (#""$SHELLSTAR_BROWSER_HELPER" click e4 --dialog accept"#, "Clicked | e4"), (#""$SHELLSTAR_BROWSER_HELPER" network --failed"#, "Read | the requests"),
+            ("mcp__shellstar_browser_browser_fill --ref e1 --text=Ada", "Filled | a field"), ("shellstar-browser tabs new http://localhost:5173/stats", "Opened | a new tab at localhost:5173/stats"),
+            (#""$SHELLSTAR_BROWSER_HELPER" click e4 --dialog accept"#, "Clicked | an element"), (#""$SHELLSTAR_BROWSER_HELPER" network --failed"#, "Read | the page’s requests"),
         ] { check(row(command) == said, "\(command) reads as the step: \(row(command))") }
         let form = #""$SHELLSTAR_BROWSER_HELPER" fill --fields '{"Email": "ada@example.test", "Password": "test-password"}'"#
         check(row(form) == (ChatMCPTool.words("mcp__shellstar-browser__browser_fill", input: ["fields": ["Email": "ada@example.test", "Password": "test-password"]]).map { $0.verb + " | " + $0.title } ?? "-")

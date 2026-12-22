@@ -684,7 +684,7 @@ extension Tests {
     /// same with Use Browser Tools Without Asking.
     static func acpBrowser() async throws {
         let steps = ["Opened | 127.0.0.1:18591/one", "Read | the page’s controls", "Filled | e1", "Clicked | Save", "Took | a screenshot"]
-        let asked = ["Open 127.0.0.1:18591/one in the browser", "Read the page’s controls in the browser", "Fill e1 in the browser", "Click e2 in the browser",
+        let asked = ["Open 127.0.0.1:18591/one in the browser", "Read the page’s controls in the browser", "Fill a field in the browser", "Click an element in the browser",
                      "Take a screenshot in the browser"]
         for harness in ["hermes", "qwen", "goose", "omp"] where fm.fileExists(atPath: "Tests/Fixtures/acp/\(harness)-browser.jsonl") {
             for unasked in [false, true] {

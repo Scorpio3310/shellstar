@@ -38,6 +38,7 @@ extension PickerState {
         // A folder the person has not trusted yet is asked about before the harness runs anything of it.
         host.trust = .standard
         host.checker = { [weak self] chat, conversation in self?.checker(for: chat, conversation) }
+        host.naming = { [browsers] chat, ref in browsers.name(ref, in: chat.id) }
         host.keptTo = { [weak self] chat in
             // As the run that goes on was started, not only as it is set: the switch in the mode menu counts, and so does a
             // chat that was started without it.

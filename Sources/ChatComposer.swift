@@ -307,13 +307,19 @@ struct ChatComposer: View {
     /// Moves the chat to its terminal and types a command there, for the person to send: one only the terminal has.
     /// The terminal's program takes a moment to start, and the line waits for it.
     static func typeInTerminal(_ line: String, state: PickerState, chat: OpenChat) async {
+        // The move would stop the reply that is being written. The command waits in the field.
+        if chat.replying, let conversation = chat.conversation {
+            conversation.draft = [line, conversation.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            state.notice = "This command works only in \(chat.harness.name)'s terminal, and moving there would stop the reply. Send it once the reply has ended."
+            return
+        }
         await state.move(chat, to: .terminal)
         let clock = ContinuousClock(), end = clock.now + .seconds(20)
-        while clock.now < end {
-            guard let shown = state.terminals.shown, shown.folder == chat.folder else { return }
-            if shown.surface == .terminal, shown.running {
+        // The chat keeps its row as it moves. The line is for this one, whichever the person looks at by then.
+        while clock.now < end, state.terminals.chats.contains(where: { $0 === chat }) {
+            if chat.surface == .terminal, chat.running {
                 try? await Task.sleep(for: .seconds(1.5))
-                if shown.insert(line) { state.terminals.focus() }
+                if chat.insert(line), state.terminals.shownID == chat.id { state.terminals.focus() }
                 return
             }
             try? await Task.sleep(for: .milliseconds(200))
@@ -650,15 +656,15 @@ enum ChatComposerKeys {
     }
 }
 
-/// The model for the next message: the engine's models, each with its context and whether it is loaded. A harness
-/// that names its own models (an ACP agent's `ChatEngine.models`) has those of them that run on the engine.
+/// The model for the next message: the engine's models, each with its context and whether it is loaded, also one that
+/// the harness doesn't list: most are started with the chat's model alone, and start again on another (`setModel`).
 struct ChatModelMenu: View {
     let state: PickerState
     let chat: OpenChat
     let conversation: ChatSessionController
 
     var body: some View {
-        let current = conversation.model, models = Self.models(state, chat, conversation)
+        let current = conversation.model, models = Self.models(state, chat)
         let badges: [ModelProfile.Badge] = current.isEmpty ? [] : state.profile(of: chat, model: current).badges
         let said: String = ([current] + badges.map(\.text)).joined(separator: ", ")
         let telling = Self.telling(badges, counted: state.statusBar(under: chat, says: .context),
@@ -726,15 +732,12 @@ struct ChatModelMenu: View {
         return facts.engine == .trouble ? facts.words : "Asking \(name) for its models…"
     }
 
-    /// The models of the chat's engine that it can have: all of them, or those the harness offers when it names its own.
-    /// Never another engine's, also not while the chat's has not answered yet (`PickerState.catalog(of:)`). With Block
-    /// Internet on, only this Mac's: the engine, which no block of the chat's holds back, would send a cloud model's
-    /// prompts out, and a change here needs no new start that could refuse it.
-    static func models(_ state: PickerState, _ chat: OpenChat, _ conversation: ChatSessionController) -> [Model] {
-        let offered = ChatModelOption.local(conversation.models), fenced = state.network.switches(of: chat.id).blocked
-        return state.catalog(of: chat).models.filter { model in
-            !model.blocked && !(model.cloud && fenced) && (offered.isEmpty || offered.contains { $0.engineModel == model.id })
-        }
+    /// The models of the chat's engine that it can have, and never another engine's, also not while the chat's has not
+    /// answered yet (`PickerState.catalog(of:)`). With Block Internet on, only this Mac's: the engine, which no block of the
+    /// chat's holds back, would send a cloud model's prompts out, and a change here needs no new start that could refuse it.
+    static func models(_ state: PickerState, _ chat: OpenChat) -> [Model] {
+        let fenced = state.network.switches(of: chat.id).blocked
+        return state.catalog(of: chat).models.filter { !$0.blocked && !($0.cloud && fenced) }
     }
 
     /// "128K · loaded", or "128K · in the cloud", as the status bar says it, and the harness's own name for the model where

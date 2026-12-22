@@ -322,8 +322,8 @@ extension Tests {
                 while held.get() { try? await Task.sleep(for: .milliseconds(2)) }
                 return silent.get() ? Catalog(state: .offline, engine: engine.name) : await engine.catalog(for: tool)
             })
-            func listed() -> [String] { ChatModelMenu.models(state, chat, talk).map(\.id) }
-            func unlisted() -> String { ChatModelMenu.unlisted(state, chat, ChatModelMenu.models(state, chat, talk)) ?? "-" }
+            func listed() -> [String] { ChatModelMenu.models(state, chat).map(\.id) }
+            func unlisted() -> String { ChatModelMenu.unlisted(state, chat, ChatModelMenu.models(state, chat)) ?? "-" }
             func sees() -> Bool? { state.profile(of: chat).vision.value }
 
             // The composer's menu asks for the list as it shows. The panel of /model says the same.

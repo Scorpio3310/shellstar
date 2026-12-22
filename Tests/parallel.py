@@ -38,7 +38,7 @@ GROUPS = {
     "models": "models", "server": "server", "repositories": "repositories", "usage": "usage", "late": "late",
     "harnesses": "chats", "updates": "updates", "additions": "additions", "histories": "chats",
     "otherHistories": "chats", "application": "application", "stops": "stops", "claudeSettings": "claudesettings",
-    "watching": "watching", "updater": "updater", "engines": "engines", "terminal": "terminal",
+    "watching": "watching", "updater": "updater", "engines": "engines", "terminal": "terminal", "terminalUse": "terminaluse",
     "sidebarList": "sidebar", "statusBarChecks": "statusbar", "composerChecks": "composer",
     "header": "header", "settingsWindow": "settings",
     "benchmark": "bench", "benchMatrix": "bench", "benchTrust": "benchtrust", "browser": "browser", "hooks": "hooks",
@@ -47,7 +47,7 @@ GROUPS = {
     "chatCommands": "chatcommands", "acp": "acp", "chatPi": "pi", "chatAttachments": "attach", "chatSyntax": "syntax",
     "chatOnce": "chatonce", "harnessUpdates": "harnessupdates", "harnessLosses": "harnessupdates",
     "instructions": "instructions", "security": "security", "harnessTables": "tables", "fence": "fence",
-    "projectCheck": "projectcheck",
+    "projectCheck": "projectcheck", "gitWork": "gitwork", "gitSheets": "gitsheets",
 }
 # The groups that run the helpers that the app's build compiles, or the app itself: they wait for it too.
 NEEDS_APP = {"browser", "hooks", "updater"}

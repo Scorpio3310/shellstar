@@ -354,8 +354,12 @@ extension Tests {
         conversation.edit("user-2")
         _ = await waitFor { conversation.editing?.preview != nil }
         check(conversation.attachments.isEmpty, "The composer holds only the message that is written again")
+        // A quit now: the message is in the conversation, what the composer held before is not.
+        let held = KeptComposer(conversation)?.draft
+        check(held?.text == "kept words" && held?.files.map(\.path) == [note.path], "A quit while a message is written again keeps what the composer held before")
         conversation.editing?.files = true
         conversation.draft = "Second, better"
+        check(KeptComposer(conversation)?.draft.text == "kept words\n\nSecond, better", "and the new words after it")
         try await conversation.submit()
         let resent = await waitFor { await engine.asked.last == "send Second, better" }
         let rewound = await engine.asked.contains("rewind user-2 turn-2 files")

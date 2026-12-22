@@ -591,7 +591,7 @@ struct ChatModelPanel: View {
     let close: () -> Void
 
     var body: some View {
-        let models = ChatModelMenu.models(state, chat, conversation)
+        let models = ChatModelMenu.models(state, chat)
         ChatPanelCard(symbol: "cube", title: "Model") {
             Text((chat.engine ?? state.engine).name)
         } content: {

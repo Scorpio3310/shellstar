@@ -352,19 +352,21 @@ extension Tests {
         check(await until { screen(third).contains("RAN:new:claude:-:blocked:quiet") } && hub.blocked.contains(third.id) && hub.quiet.contains(third.id),
               "New chats take Block Internet and Quiet from the settings for new chats")
         hub.policy = NetworkPolicy()
+        // Which conversation it is, as Claude Code says it: with a second chat in the folder nothing is guessed.
+        third.note(session: "4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a75")
         third.view.send(txt: "\n")
         check(await until { third.over }, "The chat ends")
         picker.resume(in: third)
         await picker.settled()
-        check(await until { screen(third).contains("RAN:continue:claude:-:blocked:quiet") }, "An ended chat that goes on runs as it ran")
+        check(await until { screen(third).contains("RAN:resume:claude:4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a75:blocked:quiet") }, "An ended chat that goes on runs as it ran: \(screen(third).suffix(300))")
         third.view.send(txt: "\n")
         check(await until { third.over }, "It ends again")
         hub.change(third.id, blocked: false, quiet: false)
-        check(!hub.blocked.contains(third.id) && !hub.quiet.contains(third.id) && !screen(third).contains("RAN:continue:claude:-:open:loud"),
+        check(!hub.blocked.contains(third.id) && !hub.quiet.contains(third.id) && !screen(third).contains(":open:loud"),
               "Switched while it runs nothing, a chat starts nothing")
         picker.resume(in: third)
         await picker.settled()
-        check(await until { screen(third).contains("RAN:continue:claude:-:open:loud") }, "and takes the switches when it goes on")
+        check(await until { screen(third).contains("RAN:resume:claude:4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a75:open:loud") }, "and takes the switches when it goes on")
         picker.terminals.endAll()
         _ = await until { !picker.terminals.busy }
     }

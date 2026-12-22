@@ -6,7 +6,9 @@ Shellstar includes the software below. Each built app carries the same text in
 ## SwiftTerm
 
 The terminal that chats run in. Version 1.99.6, https://github.com/migueldeicaza/SwiftTerm,
-linked into the app without changes. `TerminalKit/Package.resolved` names the exact revision.
+linked into the app with two fixes of its contributors that are not in a release yet, pull requests
+840 (by RyuX51) and 911 (by noahjohnson0), under the same licence: `TerminalKit/resize.patch` has them
+in full. `TerminalKit/Package.resolved` names the exact revision they are applied to.
 
 ```
 Copyright (c) 2019-2026 Miguel de Icaza (https://github.com/migueldeicaza)

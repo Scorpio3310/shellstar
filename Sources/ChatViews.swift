@@ -20,7 +20,7 @@ struct KeepAwakeToggle: View {
 /// its conversation says how the program ended, with what to do (see ChatProblems.swift).
 struct ChatEndBar: View {
     /// Whether the chat shows the bar.
-    static func shown(_ chat: OpenChat) -> Bool { chat.over && chat.conversation == nil }
+    static func shown(_ chat: OpenChat) -> Bool { chat.over && chat.conversation == nil && chat.moving == nil }
 
     let state: PickerState
     let chat: OpenChat
@@ -59,7 +59,9 @@ struct ChatEndBar: View {
             let harness = state.harness(chat.tool).name
             Button(chat.dormant ? "Continue" : "Resume") { state.resume(in: chat) }
                 .buttonStyle(.borderedProminent)
-                .help(state.resumes(chat) ? "Go on with this conversation in \(harness), here" : "Continue the last \(harness) chat of \(chat.name), here")
+                .help(state.resumes(chat) ? "Go on with this conversation in \(harness), here"
+                      : state.newestIsOwn(chat) ? "Continue the last \(harness) chat of \(chat.name), here"
+                      : "Choose the conversation to go on with, here")
         }
     }
 }
@@ -131,6 +133,8 @@ struct ChatDetail: View {
                 ChatConversationView(state: state, chat: chat, conversation: conversation)
                     .id(ObjectIdentifier(conversation))
                     .task(id: conversation.asleep) { if conversation.asleep { chat.wakeInChat() } }
+            } else if chat.moving == .terminal {
+                ChatMovingView(theme: terminals.theme)
             } else if let standIn { standIn } else {
                 TerminalHost(terminals: terminals, chat: chat, view: chat.view, theme: terminals.theme,
                              focusRequests: terminals.focusRequests, elsewhere: elsewhere)
@@ -144,6 +148,28 @@ struct ChatDetail: View {
                 .padding(.horizontal, 20).padding(.vertical, 12)
             }
             ChatStatusLine(state: state, chat: chat)
+        }
+    }
+}
+
+/// In the terminal's place while the chat goes there from the Chat view and its program is being ended. A move that
+/// takes no time says nothing.
+struct ChatMovingView: View {
+    let theme: TerminalTheme
+    @State private var late = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text("Moving to the terminal…").foregroundStyle(.secondary)
+        }
+        .opacity(late ? 1 : 0)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: TerminalTheme.color(theme.background)))
+        .accessibilityElement(children: .combine)
+        .task {
+            try? await Task.sleep(for: .milliseconds(250))
+            late = true
         }
     }
 }
@@ -517,6 +543,23 @@ struct CloseConfirmation: ViewModifier {
                  ? "\(harness.name) stops now. The conversation is saved, and you can resume it later from the project's recent chats."
                  : "\(harness.name) stops now. What it has saved of the conversation stays with it.")
         }
+    }
+}
+
+/// Asks before a chat moves to its terminal, or back, while a reply is being written.
+struct MoveConfirmation: ViewModifier {
+    let state: PickerState
+
+    func body(content: Content) -> some View {
+        content.alert(state.moveRequest?.title ?? "Move this chat?", isPresented: Binding(
+            get: { state.moveRequest != nil && state.screen == .projects },
+            set: { if !$0 { state.cancelMove() } }), presenting: state.moveRequest) { request in
+            if request.known {
+                Button("Move When the Reply Ends") { state.confirmMove(request, now: false) }.keyboardShortcut(.defaultAction)
+            }
+            Button("Stop and Move", role: .destructive) { state.confirmMove(request, now: true) }
+            Button("Cancel", role: .cancel) { state.cancelMove() }
+        } message: { Text($0.words) }
     }
 }
 

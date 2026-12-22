@@ -548,8 +548,11 @@ extension Tests {
             /// Tokens to a piece, by the server's own count. One with a call has more tokens than its pieces show: Ollama
             /// holds a call back until it is whole.
             var each: Double { call ? 1 : output.map { Double($0) / Double(max(1, times.count)) } ?? 1 }
-            /// What went by in the five seconds before `now`, a second.
+            /// What went by in the five seconds before `now`, a second. None where the server stood still within the last ten,
+            /// as a busy Mac has it do: a figure made of seconds like those depends on which ones are taken.
             func rate(before now: Double) -> Double? {
+                let lately = times.filter { $0 > now - 2 * WritingPace.window && $0 <= now + 0.05 }
+                guard !zip(lately, lately.dropFirst()).contains(where: { $1 - $0 > 0.75 }) else { return nil }
                 let last = times.filter { $0 > now - WritingPace.window && $0 <= now + 0.05 }
                 guard last.count > 5, let first = last.first, let end = last.last, end - first >= 1 else { return nil }
                 return Double(last.count - 1) * each / (end - first)
@@ -587,8 +590,8 @@ extension Tests {
             let long = replies.compactMap { reply in reply.whole.map { (reply, $0) } }.max { $0.0.times.count < $1.0.times.count }
             let middle = shares.isEmpty ? nil : shares[shares.count / 2]
             let after = figures?.generation.flatMap { speed in long.map { speed / $0.1 } }
-            // A small model may say next to nothing: then there is nothing to hold against each other. And a Mac that gets
-            // busier meanwhile changes the speed within the seconds that a figure is made of: one look in ten may be further off.
+            // A small model may say next to nothing: then there is nothing to hold against each other. And the speed may change
+            // within the seconds that a figure is made of: one look in ten may be further off.
             let off = shares.count { abs($0 - 1) > 0.15 }
             let fine = went.ended && (long == nil || shares.count < 3 || off * 10 <= shares.count && shares.allSatisfy { abs($0 - 1) <= 0.5 } && abs((middle ?? 1) - 1) <= 0.1)
             let scale = TokenScales.shared[run.harness, "demo-model"]

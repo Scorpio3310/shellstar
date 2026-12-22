@@ -147,7 +147,7 @@ A chat in a worktree (⌥⌘N) works on a branch of its own, beside the others. 
 
 ### Just a question
 
-A chat needs no project. **Just Chat**, or **File › New Chat Without a Project** (⌃⌘N), opens one at once, and a shortcut you record brings up a small window for it [over any app](docs/guide.md#chats-without-a-project). When it turns into work, **Go On in a Project…** opens a chat there with a summary and the files it made.
+A chat needs no project. **Just Chat**, or **File › New Chat Without a Project** (⌃⌘N), brings a page to write your question on, and a shortcut you record brings up a small window for it [over any app](docs/guide.md#chats-without-a-project). When it turns into work, **Go On in a Project…** opens a chat there with a summary and the files it made.
 
 ### Engines, harnesses and instructions
 
@@ -177,7 +177,7 @@ A chat can have a browser beside it (⌥⌘B). The agent opens your dev server t
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/browser-dark.png">
-  <img src="docs/images/browser-light.png" alt="A Claude Code chat in the Chat view beside its browser: the browser steps it took, folded into rows, and its pointer on Add to Cart in a shop on this Mac, with the capsule Clicking Add Notebook to Cart" width="840">
+  <img src="docs/images/browser-light.png" alt="A Claude Code chat in the Chat view beside its browser: a line for each step, Opened, Clicked Products and Clicked Add Mug to Cart with what came of it, and its pointer on Add to Cart in a shop on this Mac, with the capsule Clicking Add Notebook to Cart" width="840">
 </picture></p>
 
 ### Network
@@ -197,7 +197,7 @@ The Network page says whether anything leaves your Mac, which sites a chat has r
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/benchmark-dark.png">
-  <img src="docs/images/benchmark-light.png" alt="A Harness Benchmark result with example figures for five made-up models: Largest-120B solved all 11 tasks, the table of tasks and models, and beside it why one run failed: 6 of 11 hidden tests pass, its last steps and what it changed" width="840">
+  <img src="docs/images/benchmark-light.png" alt="A Harness Benchmark result with example figures for five made-up models: Largest-120B solved all 11 tasks, the table of tasks and models, and beside it why one run failed: 6 of 11 hidden tests pass, its last steps and the beginning of its change to transfers.py" width="840">
 </picture></p>
 
 <p align="center"><sub>Example figures, for models that don't exist.</sub></p>

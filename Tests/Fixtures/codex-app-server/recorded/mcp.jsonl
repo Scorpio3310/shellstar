@@ -1,6 +1,6 @@
 # Recorded from codex-cli 0.179.0 by Tests/live/run.sh codex installed more: a tool of an MCP server (Tests/live/mcp.js)
 # allowed once, denied, allowed for the chat, and not asked about after that. hooks/list and its answer are left out.
-> {"id":1,"method":"initialize","params":{"capabilities":{"experimentalApi":false},"clientInfo":{"name":"shellstar","title":"Shellstar","version":"1.0"}}}
+> {"id":1,"method":"initialize","params":{"capabilities":{"experimentalApi":true},"clientInfo":{"name":"shellstar","title":"Shellstar","version":"1.0"}}}
 < {"id":1,"result":{"userAgent":"shellstar/0.179.0 (Mac OS 27.3.0; arm64) unknown (shellstar; 1.0)","codexHome":"/Users/someone/.codex","platformFamily":"unix","platformOs":"macos"}}
 < {"method":"remoteControl/status/changed","params":{"status":"disabled","serverName":"Someones-Mac.local","installationId":"65d6a8b8-03da-4807-9316-e6f201876e49","environmentId":null},"emittedAtMs":1797898159301}
 > {"method":"initialized"}

@@ -3,7 +3,7 @@
 # A line that starts with "> " is what the app writes to the server's stdin, "< " what the server writes to its stdout.
 # The handshake, a new thread, one turn with a reasoning summary, reasoning text and an answer in deltas,
 # token usage with the model's context window, the model list, and a notification the app does not read.
-> {"id":1,"method":"initialize","params":{"clientInfo":{"name":"shellstar","title":"Shellstar","version":"1.0"},"capabilities":{"experimentalApi":false}}}
+> {"id":1,"method":"initialize","params":{"clientInfo":{"name":"shellstar","title":"Shellstar","version":"1.0"},"capabilities":{"experimentalApi":true}}}
 < {"id":1,"result":{"userAgent":"shellstar/0.179.0 (Mac OS 26.4.0; arm64) unknown (shellstar; 1.0)","codexHome":"/Users/person/.codex","platformFamily":"unix","platformOs":"macos"}}
 > {"method":"initialized"}
 > {"id":2,"method":"thread/start","params":{"model":"Qwen4-35B-A3B","modelProvider":"shellstar","cwd":"/Users/person/project","approvalPolicy":"on-request","sandbox":"workspace-write"}}

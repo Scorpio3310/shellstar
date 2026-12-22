@@ -530,6 +530,17 @@ extension Tests {
         check(signalled.mismatches.isEmpty && signalled.done, "With no answer to its interrupt the engine sends Ctrl+C: \(signalled.mismatches.prefix(2))")
         check(ended.turns.map(\.stop) == [.cancelled] && ended.session.status == .ended(error: nil),
               "Ctrl+C stops the turn and ends Claude Code, which is not an error: \(ended.turns.map(\.stop)) \(ended.session.status)")
+
+        // A command that ran when the turn was stopped: Claude Code calls it refused first, on the stream and in its transcript.
+        let stopped = try await replayed("stopped")
+        let said = try String(contentsOfFile: "Tests/Fixtures/claude-stream/recorded/stopped.transcript.jsonl", encoding: .utf8).split(separator: "\n")
+        let kept = ChatHistory.of(ClaudeHistory.events(said, folder: recordedProject), harness: "claude", folder: recordedProject)
+        for (turns, place) in [(stopped.chat.turns, "in the chat"), (kept.turns, "read from the transcript")] {
+            let calls = turns.flatMap(\.items).compactMap { if case .tool(let call) = $0.content { call } else { nil } }
+            check(calls.map(\.status) == [.cancelled] && calls.allSatisfy { !$0.denied && ChatToolSummary.of($0)?.text == "Stopped" && ($0.output ?? "").hasPrefix("The user doesn't want to proceed") },
+                  "A command that was allowed and stopped while it ran reads Stopped, not Denied, \(place): \(calls.map { "\($0.status) \($0.denied)" })")
+        }
+        check(stopped.mismatches.isEmpty && stopped.chat.turns.map(\.stop) == [.cancelled], "Its turn ends as stopped: \(stopped.mismatches.prefix(2))")
     }
 
     /// A chat resumed by its id goes on in the same session, the chat's own and one a terminal began.

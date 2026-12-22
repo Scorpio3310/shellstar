@@ -1,7 +1,7 @@
 import AppKit
 
 // How a chat without a project starts, and how one goes on in a project. Both go the way of a project: its folder is
-// selected, its engine says what it has, and the chat starts there.
+// selected, its page asks what one wants to ask, and the chat begins there with what is written.
 
 /// What was written in the small window, for the chat that starts.
 struct LooseWords: Equatable, Sendable {
@@ -23,19 +23,24 @@ struct LooseWords: Equatable, Sendable {
         var chat: OpenChat.ID
         var name: String { Project(path: folder).name }
     }
-    /// A chat is on its way. Another one asked for meanwhile waits for the person to ask again.
+    /// The page, or a chat of the small window, is on its way. Another one asked for meanwhile waits for the person to ask
+    /// again.
     @ObservationIgnored fileprivate(set) var starting = false
+    /// The folder's first harness and model are being chosen on its page.
+    @ObservationIgnored fileprivate var settling = false
     /// How long the first chat waits for the engine to say which harnesses it finds. Without an answer it starts with the
     /// harness of new projects.
     @ObservationIgnored var patience = Duration.seconds(6)
-    /// Asks for a folder that isn't in the list. The checks answer for the person.
-    @ObservationIgnored var askFolder: @MainActor () -> String? = {
+    /// Asks for a folder that isn't in the list, on the sheet that asks for it: a panel for the whole app did not come over
+    /// that sheet on macOS 26. The checks answer for the person.
+    @ObservationIgnored var askFolder: @MainActor () async -> String? = {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "Choose Project"
-        return panel.runModal() == .OK ? panel.url?.path : nil
+        guard let sheet = NSApp.keyWindow else { return panel.runModal() == .OK ? panel.url?.path : nil }
+        return await panel.beginSheetModal(for: sheet) == .OK ? panel.url?.path : nil
     }
 
     fileprivate func went(_ chat: OpenChat.ID, to place: Went) { went[chat] = place }
@@ -44,41 +49,69 @@ struct LooseWords: Equatable, Sendable {
 extension PickerState {
     // MARK: Starting
 
-    /// File › New Chat Without a Project, New Chat in the menu bar, and Just Chat.
-    func chatWithoutProject() { Task { await startLoose() } }
+    /// File › New Chat Without a Project, Just Chat, and New Chat in the menu bar's item and among these chats.
+    func chatWithoutProject() { Task { await openLoose() } }
+
+    /// Shows the page of the chats without a project, with the keyboard in its field. The chat begins there with what is
+    /// written, as on a project's page: before something is said there is none.
+    func openLoose() async {
+        let desk = loose
+        guard !desk.starting, desk.going == nil, !launchPending, closeRequest == nil, screen == .projects else { return }
+        desk.starting = true
+        defer { desk.starting = false }
+        guard let folder = await loosePlace() else { return }
+        let asked = touched
+        await foresee(folder)
+        // The person went elsewhere while the choices were being saved.
+        guard touched == asked else { return }
+        choose(folder)
+        guard path == folder else { return }
+        visit(Project(path: folder), click: true)
+        desk.starting = false
+        await settleLoose()
+    }
+    /// The folder, made when it isn't there. Nil when it can't be, or something is missing on a first start: the window
+    /// says it.
+    private func loosePlace() async -> String? {
+        loose.refusal = nil
+        // On a first start the welcome screen says what is missing, and stays until nothing is.
+        if projects.isEmpty {
+            guard await known(path, patience: loose.patience), LooseChats.ready(requirements) else { return nil }
+        }
+        do { return try LooseChats.prepare() } catch {
+            loose.refusal = error
+            return nil
+        }
+    }
 
     /// What came of asking for a chat without a project.
     enum LooseStart {
         /// It started. `took`: it has the words of the small window, in its composer or on their way to the harness.
         case started(OpenChat, took: Bool)
-        /// Nothing started, and the window says why.
+        /// Nothing started, and the window says why. The small window keeps its words.
         case refused
     }
 
-    /// Starts a chat without a project, as New Chat starts one in a project. The folder is made first. Its first chat
-    /// chooses its harness and its model by itself (`LooseChats.harness`, `.model`), and keeps them for the folder; later
-    /// chats go by its rows. `words`: what the small window holds, sent as the first message, in the Chat view.
+    /// Starts a chat without a project with what the small window holds, sent as the first message, in the Chat view. The
+    /// folder is made first. Its first chat chooses its harness and its model by itself (`LooseChats.harness`, `.model`),
+    /// and keeps them for the folder; later chats go by what its page says.
     @discardableResult
-    func startLoose(_ words: LooseWords? = nil) async -> LooseStart {
+    func startLoose(_ words: LooseWords) async -> LooseStart {
         let desk = loose
         // A sheet or a question in the window is answered first: what is written in one would go with it.
-        guard !desk.starting, desk.going == nil, !launchPending, closeRequest == nil, screen == .projects else { return .refused }
+        guard desk.going == nil, closeRequest == nil, screen == .projects else {
+            notice = "Answer what the window asks first. What you wrote is still in the small window."
+            return .refused
+        }
+        guard !desk.starting, !launchPending else { return .refused }
         desk.starting = true
         defer { desk.starting = false }
         desk.refusal = nil
-        if words != nil, chatPlace == .terminal {
+        if chatPlace == .terminal {
             notice = "New chats open in Terminal, so this one can't start from the small window. Choose This Window for chats first."
             return .refused
         }
-        // On a first start the welcome screen says what is missing, and stays until nothing is.
-        if projects.isEmpty {
-            guard await known(path, patience: desk.patience), LooseChats.ready(requirements) else { return .refused }
-        }
-        let folder: String
-        do { folder = try LooseChats.prepare() } catch {
-            desk.refusal = error
-            return .refused
-        }
+        guard let folder = await loosePlace() else { return .refused }
         choose(folder)
         guard path == folder, await known(folder, patience: desk.patience) else { return .refused }
         if catalog.state == .ready { await settle(folder) }
@@ -86,11 +119,10 @@ extension PickerState {
         guard path == folder, terminals.shownID == nil else { return .refused }
         let before = Set(terminals.chats.map(\.id)), held = optionHeld
         // What was written in the small window needs the Chat view, wherever new chats begin.
-        if words != nil { optionHeld = { [newChats] in newChats == .terminal } }
+        optionHeld = { [newChats] in newChats == .terminal }
         launch("new")
         optionHeld = held
         guard let chat = await started(in: folder, besides: before) else { return .refused }
-        guard let words else { return .started(chat, took: false) }
         guard hand(words, to: chat) else {
             notice = "\(chat.harness.name) has no Chat view. What you wrote is still in the small window."
             return .started(chat, took: false)
@@ -111,13 +143,47 @@ extension PickerState {
         return false
     }
 
-    /// The harness and the model of the folder's first chat, kept as its rows keep a choice. Nothing changes where there
+    /// The folders the person works in, the newest first: what their chats use is taken here too.
+    var looseUsed: [String] { recentFolders.filter { !LooseChats.is($0.path) && $0.time > 0 }.map(\.path) }
+    func looseHarness(of listed: [Harness]) -> String? {
+        LooseChats.harness(of: listed, last: looseUsed.map { uses[$0] ?? fallbackTool } + [fallbackTool], limit: catalog.models.compactMap(\.limit).max())
+    }
+
+    /// The first harness and model of the folder, chosen before its page shows, so that the page names them from the
+    /// start. Only where the engine on show is the folder's as well and has answered: else they are chosen on the page.
+    private func foresee(_ folder: String) async {
+        guard uses[folder] == nil, catalog.state == .ready, listed != nil, engine(for: folder).identity == engine.identity else { return }
+        // As the small window names them. The model of new projects needs no keeping: a folder without its own has it.
+        let (harness, model) = loosePlan(), kind = engine.kind
+        let keeps = saved[folder] == nil && !model.isEmpty && model != fallback
+        do {
+            try await save { store in
+                try store.assign(folder, harness: harness)
+                if keeps { try store.assign(folder, model: model, engine: kind) }
+            }
+            uses[folder] = harness
+            if keeps, engine.kind == kind { saved[folder] = model }
+        } catch {}
+    }
+
+    /// Whether the page of these chats waits for its first harness or model, and the engine has said what there is.
+    var looseUnsettled: Bool {
+        LooseChats.is(path) && terminals.shownID == nil && catalog.state == .ready && listed != nil
+            && (uses[path] == nil || saved[path] == nil && chosen?.blocked != false)
+    }
+    /// Chooses them on the page, where it came before the engine's answer.
+    func settleLoose() async {
+        let folder = path
+        guard LooseChats.is(folder), !loose.settling else { return }
+        loose.settling = true
+        defer { loose.settling = false }
+        if await known(folder, patience: loose.patience), catalog.state == .ready { await settle(folder) }
+    }
+
+    /// The harness and the model of the folder's first chat, kept as its page keeps a choice. Nothing changes where there
     /// is a choice already.
     private func settle(_ folder: String) async {
-        let others = recentFolders.filter { !LooseChats.is($0.path) && $0.time > 0 }.map(\.path)
-        if uses[folder] == nil, let listed,
-           let harness = LooseChats.harness(of: listed, last: others.map { uses[$0] ?? fallbackTool } + [fallbackTool],
-                                            limit: catalog.models.compactMap(\.limit).max()) {
+        if uses[folder] == nil, let listed, let harness = looseHarness(of: listed) {
             if harness == tool {
                 // Also when it is the one of new projects: the folder keeps its own when that one changes.
                 try? await save { try $0.assign(folder, harness: harness) }
@@ -128,7 +194,7 @@ extension PickerState {
             }
         }
         guard path == folder, saved[folder] == nil, chosen?.blocked != false,
-              let model = LooseChats.model(in: catalog, last: others.compactMap { saved[$0] }) else { return }
+              let model = LooseChats.model(in: catalog, last: looseUsed.compactMap { saved[$0] }) else { return }
         pickModel(model.id)
         _ = await finished(within: .seconds(5))
     }

@@ -133,14 +133,22 @@ struct GoOnSheet: View {
     }
 
     private var projects: some View {
-        Picker("Project", selection: Binding(get: { editor.project }, set: { editor.pick($0) })) {
+        Picker("Project", selection: Binding(get: { editor.project }, set: { choose($0) })) {
             if editor.project.isEmpty { Text("Choose…").tag("") }
             ForEach(editor.projects) { Text(editor.title($0)).tag($0.path) }
             Divider()
-            Button("Other Folder…") { if let path = state.loose.askFolder() { editor.pick(path) } }
+            // A choice like the others: what it asks waits until the menu has closed.
+            Text("Other Folder…").tag(Self.other)
         }
         .labelsHidden().fixedSize().disabled(editor.going)
         .help(editor.project.isEmpty ? "The project the chat goes on in" : shortened(editor.project))
+    }
+
+    /// No folder's path: each begins with a slash.
+    static let other = "other"
+    func choose(_ path: String) {
+        guard path == Self.other else { return editor.pick(path) }
+        Task { if let path = await state.loose.askFolder() { editor.pick(path) } }
     }
 
     @ViewBuilder private var files: some View {
@@ -248,7 +256,7 @@ struct JustChatButton: View {
     var body: some View {
         Button("Just Chat") { state.chatWithoutProject() }
             .disabled(!LooseChats.ready(state.requirements))
-            .help(LooseChats.need(state.requirements) ?? "Starts a chat without a project (⌃⌘N)")
+            .help(LooseChats.need(state.requirements) ?? "Ask something without choosing a folder (⌃⌘N)")
     }
 }
 

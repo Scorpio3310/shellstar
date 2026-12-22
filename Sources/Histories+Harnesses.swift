@@ -156,15 +156,9 @@ enum PiStore: Sendable {
     /// The conversations that were begun in this folder, newest first.
     func list(for path: String, in root: URL? = nil, home: String = home) -> [Chat] {
         let spellings = Histories.spellings(path)
-        let places: [URL]
-        if root == nil, let single { places = [single] } else {
-            let base = root ?? self.root
-            places = spellings.map { folderName($0, home: home) }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-                .map { base.appendingPathComponent($0, isDirectory: true) }
-        }
         // Only the files beside each other are conversations. A helper's are in a folder named after the file of the
-        // conversation it helped, and Oh My Pi's put-away ones are compressed.
-        let files = places.flatMap { Histories.entries(in: $0) { $0.hasSuffix(".jsonl") } }.sorted { $0.time > $1.time }
+        // conversation it helped, and Oh My Pi's put-away ones are compressed. Whose a file is, its own record says below.
+        let files = places(path, in: root, home: home).flatMap { Histories.entries(in: $0.url) { $0.hasSuffix(".jsonl") } }.sorted { $0.time > $1.time }
         var chats: [Chat] = [], seen = Set<String>()
         for file in files.prefix(Histories.scanned) where chats.count < Sessions.limit {
             let found = PiStore.cache.value(file.url.path, time: file.time, size: file.size) { summary(file.url, time: file.time) }
@@ -380,10 +374,17 @@ enum CopilotStore {
                     index += 1
                 }
                 value = block.joined(separator: " ")
-            } else if value.count >= 2, let quote = value.first, quote == "\"" || quote == "'", value.last == quote {
-                value = String(value.dropFirst().dropLast())
-                value = quote == "'" ? value.replacingOccurrences(of: "''", with: "'")
-                    : value.replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
+            } else if !value.isEmpty, value != "null", value != "~" {
+                // A long value goes on in the lines under it, broken where it had a space.
+                while index < lines.count, lines[index].first == " " {
+                    value += " " + lines[index].trimmingCharacters(in: .whitespaces)
+                    index += 1
+                }
+                if value.count >= 2, let quote = value.first, quote == "\"" || quote == "'", value.last == quote {
+                    value = String(value.dropFirst().dropLast())
+                    value = quote == "'" ? value.replacingOccurrences(of: "''", with: "'")
+                        : value.replacingOccurrences(of: "\\\"", with: "\"").replacingOccurrences(of: "\\\\", with: "\\")
+                }
             }
             if !key.isEmpty, fields[key] == nil, value != "null", value != "~" { fields[key] = value }
         }

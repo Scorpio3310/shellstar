@@ -510,10 +510,70 @@ extension Tests {
         chat.apply(.toolFinished(id: "bash-4", output: "exit 1", failed: true))
         check(call("bash-4", chat).flatMap(ChatToolSummary.of) == ChatToolSummary(text: "Failed", tone: .bad), "A call that failed still says so in red")
 
+        // One that fails once the person has stopped the turn was stopped; one that failed before that, and one that the
+        // person had said no to, stay what they were.
+        chat.apply(.turnEnded(.endTurn, usage: nil))
+        chat.apply(.turnStarted(id: "turn-4"))
+        for id in ["bash-5", "bash-6", "bash-7"] { chat.apply(.toolStarted(id: id, name: "Bash", kind: .execute, title: "sleep 9")) }
+        chat.apply(.approval(id: "ask-7", ChatApproval(tool: "bash-7", kind: .execute, summary: "sleep 9")))
+        chat.apply(.approvalResolved(id: "ask-7", .chosen(.deny)))
+        chat.apply(.toolFinished(id: "bash-5", output: "exit 1", failed: true))
+        chat.stop()
+        for id in ["bash-6", "bash-7"] { chat.apply(.toolFinished(id: id, output: "Command aborted", failed: true)) }
+        check(call("bash-5", chat)?.status == .failed && call("bash-6", chat)?.status == .cancelled && call("bash-7", chat).map { $0.status == .failed && $0.denied } == true,
+              "A call that the person's Stop ended reads Stopped, whatever the harness says of it")
+        chat.apply(.turnEnded(.cancelled, usage: nil))
+        chat.apply(.turnStarted(id: "turn-5"))
+        chat.apply(.toolStarted(id: "bash-6b", name: "Bash", kind: .execute, title: "false"))
+        chat.apply(.toolFinished(id: "bash-6b", output: "exit 1", failed: true))
+        check(call("bash-6b", chat)?.status == .failed, "and in the next turn one that fails has failed")
+        check(AcpHistory.aborted("(no output)\n\n<shell_metadata>\nUser aborted the command\n</shell_metadata>") && !AcpHistory.aborted("echo User aborted the command"),
+              "OpenCode 1's words for a stopped command are known")
+        // The same in what the harnesses keep, as Tests/live/run.sh recorded it: Codex and Pi say that it failed.
+        let rollout = ((try? String(contentsOfFile: "Tests/Fixtures/codex-rollout/stopped.jsonl", encoding: .utf8)) ?? "").split(separator: "\n")
+        let pi = [#"{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"Run it"}]}}"#,
+                  #"{"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_fake0022","name":"bash","arguments":{"command":"sleep 8"}}],"stopReason":"toolUse"}}"#,
+                  #"{"type":"message","id":"c","parentId":"b","message":{"role":"toolResult","toolCallId":"call_fake0022","toolName":"bash","content":[{"type":"text","text":"Command aborted"}],"details":{},"isError":true}}"#,
+                  #"{"type":"message","id":"d","parentId":"c","message":{"role":"assistant","content":[],"stopReason":"aborted","errorMessage":"This operation was aborted"}}"#].map { Substring($0) }
+        // Codex writes the failed command and what went back to the model in either order.
+        let turned = rollout.count == 6 ? Array(rollout[..<3]) + [rollout[4], rollout[3], rollout[5]] : []
+        for (name, events) in [("codex", CodexHistory.events(rollout)), ("codex, the other way round", CodexHistory.events(turned)), ("pi", PiHistory.events(pi, folder: "/p").events)] {
+            let turns = ChatHistory.of(events, harness: name == "pi" ? "pi" : "codex", folder: "/p").turns
+            let calls = turns.flatMap(\.items).compactMap { if case .tool(let call) = $0.content { call } else { nil } }
+            check(turns.map(\.stop) == [.cancelled] && calls.map(\.status) == [.cancelled] && calls.allSatisfy { !$0.denied }, "\(name): a stopped command reads Stopped from the records too: \(calls.map(\.status)) \(turns.map(\.stop))")
+        }
+        // A server that ran on after its turn, and what came of it: ended with the chat, as it was recorded, by itself, by a
+        // fault of its own, or nobody knows.
+        let outlived = ((try? String(contentsOfFile: "Tests/Fixtures/codex-rollout/outlived.jsonl", encoding: .utf8)) ?? "").split(separator: "\n")
+        let last = String(outlived.last ?? ""), whole = last.contains(#""exit_code":-1"#) && last.contains(#""status":"failed""#)
+        for (ending, status, words) in [(last, ChatToolCall.Status.cancelled, "Stopped"),
+                                        (last.replacing(#""exit_code":-1"#, with: #""exit_code":0"#).replacing(#""status":"failed""#, with: #""status":"completed""#), .done, nil),
+                                        (last.replacing(#""exit_code":-1"#, with: #""exit_code":1"#), .failed, "Failed"), ("", .ranOn, "Was still running")] as [(String, ChatToolCall.Status, String?)] {
+            let turns = ChatHistory.of(CodexHistory.events(outlived.dropLast() + (ending.isEmpty ? [] : [Substring(ending)])), harness: "codex", folder: "/p").turns
+            let server = turns.first?.items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }.last
+            check(whole && turns.map(\.stop) == [.endTurn, .cancelled] && server?.status == status && server.flatMap(ChatToolSummary.of)?.text == words,
+                  "codex: a command that outlived its turn says what came of it: \(server.map { "\($0.status)" } ?? "none") for \(status), \(turns.map(\.stop))")
+        }
+        var going = ChatTranscript(session: ChatSession(harness: "codex", folder: "/p", model: "m", permission: .ask))
+        for event in [.turnStarted(id: "t"), .toolStarted(id: "s", name: "commandExecution", kind: .execute, title: "npm run dev"), .toolUpdated(id: "s", ChatToolUpdate(status: .runsOn)),
+                      .turnEnded(.endTurn, usage: nil)] as [ChatEvent] { going.apply(event) }
+        let line = call("s", going)
+        check(line.map(ChatToolWords.verb) == "Ran" && line.flatMap(ChatToolSummary.of)?.text == "Still running" && ChatProgress.step(going.turns.last) == nil && going.session.status == .idle,
+              "A command that runs on says so on its line, and the chat is idle")
+        for (error, status) in [(nil, ChatToolCall.Status.cancelled), ("It crashed", .ranOn)] as [(String?, ChatToolCall.Status)] {
+            var gone = going
+            gone.apply(.ended(error: error))
+            check(call("s", gone)?.status == status, "and goes with its program, or nobody knows: \(status)")
+        }
+        check(AcpHistory.stopped("[Operation Cancelled] Reason: User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.\n\nCommand was cancelled by user before it could complete. There was no output before it was cancelled.")
+              && AcpHistory.stopped("begun\n[aborted]") && !AcpHistory.stopped(String(repeating: "The order was cancelled. ", count: 20)), "Qwen Code's and Oh My Pi's words for it are known")
+
         // What Claude Code gives back for a refused call, live or in its transcript.
         check(ClaudeStreamTools.refused("Permission to use Bash has been denied.") == ChatToolUpdate(denied: true)
               && ClaudeStreamTools.refused("Error: Permission to use Write has been denied.") == ChatToolUpdate(denied: true)
               && ClaudeStreamTools.refused("The user doesn't want to proceed with this tool use. The tool use was rejected.") == ChatToolUpdate(denied: true)
+              && ClaudeStreamTools.refused("The user doesn't want to proceed with this tool use. The tool use was rejected.", live: true) == ChatToolUpdate(status: .cancelled)
+              && ClaudeStreamTools.refused("Permission to use Bash has been denied.", live: true) == ChatToolUpdate(denied: true)
               && ClaudeStreamTools.refused(ClaudeStreamTools.stopped) == ChatToolUpdate(status: .cancelled)
               && ClaudeStreamTools.refused("[Request interrupted by user for tool use]") == ChatToolUpdate(status: .cancelled)
               && ClaudeStreamTools.refused("npm ERR! missing script: test") == nil,

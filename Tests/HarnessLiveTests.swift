@@ -1,7 +1,7 @@
-import Foundation
+import AppKit
 import Synchronization
 
-// The live check: a real harness, the canned model servers of Tests/live, and the app's own engine through the seven
+// The live check: a real harness, the canned model servers of Tests/live, and the app's own engine through the
 // things every chat does. Tests/live/run.sh sets it up and starts it, in a virtual machine only. What the harness wrote
 // is reduced to its shape, the kinds of its messages and the names and types of their members, and compared with what was
 // recorded when its engine was made: a step that fails is red, something new or missing in the shape yellow, else green.
@@ -160,6 +160,41 @@ private final class LiveWire: Sendable {
     }
 }
 
+/// The process that a run's start made, which the fence's proof is asked of.
+private final class LiveLeader: Sendable { let pid = Mutex<pid_t?>(nil) }
+
+/// A chat as the app's launcher starts it, in either view: open, with Block Internet, or with Keep to This Folder.
+private final class LiveLaunch: Sendable {
+    let harness: String, kind: String, app: String, environment: [String: String], model: String
+    /// Codex is kept to its folder with Block Internet as well (`PickerState.alwaysKept`).
+    let fence: FenceRun?
+    let leader = Mutex<pid_t?>(nil)
+
+    init(_ kind: String, harness: String, project: String, app: String, environment: [String: String], model: String = "demo-model") {
+        (self.harness, self.kind, self.app, self.environment, self.model) = (harness, kind, app, environment, model)
+        fence = kind == "kept" || kind == "blocked" && harness == "codex" ? FenceRun(project: project, harness: harness) : nil
+    }
+    func launch(folder: String, terminal: Bool) throws -> ChatLaunch {
+        var setup = ChatSetup()
+        let script = app + "/Contents/Resources/Shellstar.command"
+        setup.script = { script }
+        setup.shell = ChatShell(path: "/bin/zsh")
+        setup.environment = environment
+        setup.browser = { nil }
+        setup.hooks = { nil }
+        setup.network = { nil }
+        setup.instructions = { _, _, _ in [:] }
+        // What the app says of OpenCode's search goes by the version it was told and by the caches of the chat's own home.
+        let version = environment["SHELLSTAR_LIVE_VERSION"], caches = URL(fileURLWithPath: (environment["HOME"] ?? "") + "/.cache")
+        setup.search = { OpenCodeSearch.word(version: version, caches: caches) }
+        setup.kept = { _ in false }
+        // Claude Code's terminal begins in its auto mode, whose own check wants an answer that a canned model has not.
+        let words = terminal && harness == "claude" ? ["--permission-mode", "default"] : []
+        return try ChatLaunch.make(mode: .new, path: folder, model: model, tool: harness, switches: NetSwitches(blocked: kind == "blocked"), words: words,
+                                   fence: fence.map { .kept($0.ask()) } ?? .off, terminal: terminal, setup: setup)
+    }
+}
+
 /// One live check: the harness's command and environment, the chats on it, and how its steps went.
 @MainActor private final class LiveRun {
     let harness: String, project: String, out: String
@@ -168,6 +203,12 @@ private final class LiveWire: Sendable {
     private var answered: Set<String> = [], unread: [String] = []
     /// The approvals the steps answered, for what their cards offered.
     private(set) var approvals: [ChatApproval] = []
+    /// macOS's log of what the fences refused, for the chats that are kept to the project.
+    private let refusals = FenceLog()
+    /// Undo's copies, where the app keeps them in this run's home.
+    private let copies: UndoKeeper
+    private let home: String
+    private let servers: [AcpJSON]
 
     init?(_ given: [String: String]) throws {
         guard let harness = given["SHELLSTAR_LIVE"], ChatSurface.offered(harness), let project = given["SHELLSTAR_LIVE_PROJECT"], let out = given["SHELLSTAR_LIVE_OUT"],
@@ -180,38 +221,96 @@ private final class LiveWire: Sendable {
         environment = values.map { "\($0.key)=\($0.value)" }
         codexHome = values["CODEX_HOME"].map { URL(fileURLWithPath: $0) }
         claudeHome = values["CLAUDE_CONFIG_DIR"].map { URL(fileURLWithPath: $0) }
+        // A server whose one tool the app has no name for, given with an ACP agent's session as the app's own is.
+        if let server = given["SHELLSTAR_LIVE_MCP"].flatMap({ try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }), server.count == 2 {
+            servers = [.object(["name": .string("canned"), "command": .string(server[0]), "args": .array([.string(server[1])]), "env": .array([])])]
+        } else { servers = [] }
+        home = values["HOME"] ?? homeURL.path
+        copies = UndoKeeper(URL(fileURLWithPath: home + "/Library/Application Support/Shellstar/Undo"))
     }
     let codexHome: URL?, claudeHome: URL?
 
-    func chat(_ session: String? = nil, permission: ChatPermission = .ask, in folder: String? = nil, trusted: Bool = false) -> ChatSessionController {
-        let harness = harness, out = out, wire = wire, command = command, environment = environment
+    /// `kept`: Keep to This Folder. The harness then starts as the launcher script starts it, in the fence that the app's
+    /// helper answers with.
+    ///
+    /// `launched`: the app's launcher starts it instead, with what the app starts a chat with.
+    func chat(_ session: String? = nil, permission: ChatPermission = .ask, in folder: String? = nil, trusted: Bool = false, kept: Bool = false,
+              launched: LiveLaunch? = nil) -> ChatSessionController {
+        let harness = harness, wire = wire, command = command, environment = environment
+        let run = kept ? FenceRun(project: folder ?? project, harness: harness) : nil, leader = LiveLeader(), trusts = trusts
         let start: @Sendable ([String], String) throws -> ChatPipe = { words, folder in
-            try ChatPipe.start(command.flatMap { $0 == "{words}" ? words : [$0] }, environment: environment, directory: folder)
+            if let launched {
+                let launch = try launched.launch(folder: folder, terminal: false)
+                let adding = harness == "claude" ? ClaudeStreamEngine.environment
+                    : AcpHarness.harnesses.contains(harness) ? try AcpHarness.environment(harness, existing: launch.values, folder: folder) : [:]
+                let pipe = try ChatPipe.start(launch.piped(words, adding: adding))
+                launched.leader.withLock { $0 = pipe.pid }
+                return pipe
+            }
+            var words = words, wrap: [String] = [], values = environment
+            words = Self.said(harness, folder: folder, kept: run != nil, terminal: false, record: .init(defaults: trusts)) + words
+            if let run { (wrap, values) = try Self.fenced(environment, run.ask()) }
+            let pipe = try ChatPipe.start(wrap + command.flatMap { $0 == "{words}" ? words : [$0] }, environment: values, directory: folder)
+            leader.pid.withLock { $0 = pipe.pid }
+            return pipe
         }
-        let chat = ChatSessionController(harness: harness, folder: folder ?? project, model: "demo-model", permission: permission, session: session) { _ in
+        let files = (launched?.environment["HOME"] ?? home) + "/.config/shellstar/hooks", servers = servers
+        let chat = ChatSessionController(harness: harness, folder: folder ?? project, model: launched?.model ?? "demo-model", permission: permission, session: session, copies: copies) { _ in
             switch harness {
             case "claude": return ClaudeStreamEngine { begun, words in
                 // The conversation to go on with is the launcher script's to pass, after the words for the pipes.
                 let pipe = try start(words + (begun.resume.map { ["--resume", $0] } ?? []), begun.folder)
-                return ClaudeStreamLink(output: wire.output(of: pipe), send: wire.sending(to: pipe), interrupt: { pipe.interrupt() }, stop: { _ = await pipe.stop() })
+                return ClaudeStreamLink(output: wire.output(of: pipe), send: wire.sending(to: pipe), interrupt: { pipe.interrupt() }, stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() })
             }
-            case "codex": return CodexAppServerEngine { begun, words in
+            case "codex": return CodexAppServerEngine(kept: kept || launched?.fence != nil) { begun, words in
                 let pipe = try start(words, begun.folder)
-                return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() })
+                return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() },
+                             end: { await CodexCommands.end($0, below: pipe.pid) })
             }
-            case "pi": return PiRpcEngine(files: out) { begun, words in
+            case "pi": return PiRpcEngine(files: files) { begun, words in
                 let pipe = try start(words, begun.folder)
-                return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() })
+                return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() })
             }
             default: return AcpEngine(harness: harness) { begun, words in
                 let pipe = try start(words, begun.folder)
-                return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() })
+                return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() }, browser: .init(servers: launched == nil ? servers : []))
             }
             }
         }
         // As the app's gate does for a folder the person has said Trust and Continue to.
         if trusted { chat.gate = ChatFolderGate(ask: { _, _ in nil }, keep: { _ in }) }
+        if let run {
+            let fence = ChatFence(run) { leader.pid.withLock { $0 } }, refusals = refusals
+            refusals.listen(for: run)
+            fence.ended = { refusals.leave(run) }
+            fences[ObjectIdentifier(chat)] = fence
+            chat.keeping = ChatKeeping(on: { true }, held: { fence.held }, look: { fence.proves() }, refused: { refusals.refused(run) })
+        }
         return chat
+    }
+    private var fences: [ObjectIdentifier: ChatFence] = [:]
+    /// The folders the person trusts, in the app's own record.
+    private let trusts = LooseDefaults()
+    var record: ChatFolderTrust.Record { .init(defaults: trusts) }
+
+    /// The app's own words for the harness (`ChatLaunch.make`): the fence's, and Codex's of the person's trust in the folder.
+    private nonisolated static func said(_ harness: String, folder: String, kept: Bool, terminal: Bool, record: ChatFolderTrust.Record) -> [String] {
+        switch (harness, kept) {
+        case ("codex", true): FenceWiring.codex([], folder: folder, terminal: terminal, record: record)
+        case ("codex", false): CodexTrust.words([], folder: folder, kept: false, terminal: terminal, record: record) ?? []
+        case (_, true): FenceWiring.words(harness, [], folder: folder, hooked: false, terminal: terminal)
+        case (_, false): []
+        }
+    }
+    /// What the launcher script makes of the helper's answer: the command before the harness, and its variables after the others.
+    private nonisolated static func fenced(_ environment: [String], _ ask: Fence.Ask, terminal: String = "") throws -> (wrap: [String], values: [String]) {
+        let given = Dictionary(environment.map(parts)) { $1 }
+        let answer = try Fence.answer(given.merging([Fence.Ask.variable: ask.words]) { $1 }, terminal: terminal), cut = answer.firstIndex(of: "") ?? 0
+        return (Array(answer[..<cut]), given.merging(answer[(cut + 1)...].dropLast().map(parts)) { $1 }.map { "\($0.key)=\($0.value)" })
+    }
+    private nonisolated static func parts(_ entry: String) -> (String, String) {
+        let parts = entry.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        return (parts[0], parts.count > 1 ? parts[1] : "")
     }
 
     func say(_ name: String, _ fine: Bool, _ detail: String = "") {
@@ -229,15 +328,21 @@ private final class LiveWire: Sendable {
         return true
     }
     /// Sends a prompt and answers what it asks with `option`, until its turn has ended. Returns how many it asked.
-    func turn(_ chat: ChatSessionController, _ prompt: String, _ option: ChatApproval.Option = .once) async -> (asked: Int, ended: Bool) {
+    func turn(_ chat: ChatSessionController, _ prompt: String, _ option: ChatApproval.Option = .once, with attachments: [ChatAttachment] = []) async -> (asked: Int, ended: Bool) {
         // A harness that says the turns so far again as it goes on has them all ended: they are heard out first.
         _ = try? await chat.ready()
-        let before = chat.turns.count { $0.stop != nil }
-        do { try await chat.send(prompt) } catch { return (0, false) }
-        return await answer(chat, option, after: before)
+        let before = Self.ended(chat, prompt)
+        do { try await chat.send(prompt, attachments: attachments) } catch { if !attachments.isEmpty { print("LIVE \(harness) could not send: \(error)") }; return (0, false) }
+        return await answer(chat, option, after: before, of: prompt)
+    }
+    /// How many turns have ended that have this prompt, or any. A harness may say something before the first, in a turn of its own.
+    private static func ended(_ chat: ChatSessionController, _ prompt: String?) -> Int {
+        chat.turns.count { turn in
+            turn.stop != nil && (prompt.map { prompt in turn.items.contains { if case .user(let said) = $0.content { said.text.contains(prompt) } else { false } } } ?? true)
+        }
     }
     /// Answers what a turn asks until one more than `before` have ended.
-    func answer(_ chat: ChatSessionController, _ option: ChatApproval.Option = .once, after before: Int) async -> (asked: Int, ended: Bool) {
+    func answer(_ chat: ChatSessionController, _ option: ChatApproval.Option = .once, after before: Int, of prompt: String? = nil) async -> (asked: Int, ended: Bool) {
         var asked = 0
         let ended = await until {
             if let pending = chat.pendingApproval, !answered.contains(pending.id) {
@@ -246,7 +351,7 @@ private final class LiveWire: Sendable {
                 asked += 1
                 Task { do { try await chat.approve(pending.id, option) } catch { print("LIVE \(harness) could not answer: \(error)") } }
             }
-            return chat.turns.count { $0.stop != nil } > before || !chat.active
+            return Self.ended(chat, prompt) > before || !chat.active
         }
         return (asked, ended && chat.active)
     }
@@ -266,21 +371,44 @@ private final class LiveWire: Sendable {
     func end(_ chat: ChatSessionController) async {
         unread += chat.following.unread.lines
         await chat.end()
+        fences.removeValue(forKey: ObjectIdentifier(chat))?.end()
+    }
+    /// Whether the model was told `text`: it is in a request that the harness sent to the server.
+    func told(_ text: String) -> Bool {
+        let folder = out + "/server/bodies"
+        return ((try? fm.contentsOfDirectory(atPath: folder)) ?? []).contains { (try? String(contentsOfFile: folder + "/" + $0, encoding: .utf8))?.contains(text) == true }
+    }
+    /// The requests that reached the model after the first `count`, as they were.
+    func asked(after count: Int) -> String {
+        let folder = out + "/server/bodies", names = ((try? fm.contentsOfDirectory(atPath: folder)) ?? []).sorted()
+        return names.dropFirst(count).compactMap { try? String(contentsOfFile: folder + "/" + $0, encoding: .utf8) }.joined(separator: "\n")
+    }
+    var asked: Int { ((try? fm.contentsOfDirectory(atPath: out + "/server/bodies")) ?? []).count }
+    /// All the words of the last turn.
+    func all(_ chat: ChatSessionController) -> String {
+        chat.turns.last?.items.compactMap { if case .assistant(let text) = $0.content { text.text } else { nil } }.joined(separator: " ") ?? ""
+    }
+    /// What the last turn's calls put out.
+    func output(_ chat: ChatSessionController) -> String {
+        chat.turns.last?.items.compactMap { if case .tool(let call) = $0.content { call.output } else { nil } }.joined(separator: "\n") ?? ""
     }
     /// The lines written to the harness so far that have `text` in them.
     func wrote(_ text: String) -> [String] { wire.text.split(separator: "\n").filter { $0.hasPrefix("> ") && $0.contains(text) }.map(String.init) }
 
     /// Types `steps` into the harness's own terminal (Tests/live/terminal.py), and returns what it showed, nil when a step's
     /// words never came.
-    func terminal(_ steps: [String]) async -> (fine: Bool, shown: String) {
-        let process = Process(), output = Pipe()
+    func terminal(_ steps: [String], in folder: String? = nil, kept: Bool = false) async -> (fine: Bool, shown: String) {
+        let process = Process(), output = Pipe(), place = folder ?? project
+        var wrap: [String] = [], values = environment
+        if kept {
+            do { (wrap, values) = try Self.fenced(environment, FenceRun(project: place, harness: harness).ask(), terminal: "/dev/ttys000") } catch { return (false, "\(error)") }
+        }
+        // The Chat view says the model with each thread, and the recipe with the command.
+        let words = Self.said(harness, folder: place, kept: kept, terminal: true, record: record) + (harness == "codex" ? ["-m", "demo-model"] : [])
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = ["-I", fm.currentDirectoryPath + "/Tests/live/terminal.py"] + steps + ["--"] + command.filter { $0 != "{words}" }
-        process.environment = Dictionary(environment.map { entry in
-            let parts = entry.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-            return (parts[0], parts.count > 1 ? parts[1] : "")
-        }) { first, _ in first }
-        process.currentDirectoryURL = URL(fileURLWithPath: project)
+        process.arguments = ["-I", fm.currentDirectoryPath + "/Tests/live/terminal.py"] + steps + ["--"] + wrap + command.flatMap { $0 == "{words}" ? words : [$0] }
+        process.environment = Dictionary(values.map(Self.parts)) { first, _ in first }
+        process.currentDirectoryURL = URL(fileURLWithPath: place)
         process.standardOutput = output
         process.standardError = output
         process.standardInput = FileHandle.nullDevice
@@ -316,7 +444,29 @@ extension Tests {
     @MainActor static func harnessLive() async throws {
         let given = ProcessInfo.processInfo.environment
         guard virtual else { print("LIVE: real harnesses run only in a virtual machine"); exit(2) }
+        if given["SHELLSTAR_LIVE_STEPS"] == "history-read" { try await liveHistoryRead(given) }
         guard let run = try LiveRun(given) else { print("LIVE: SHELLSTAR_LIVE, _COMMAND, _ENV, _PROJECT and _OUT are needed"); exit(2) }
+        if given["SHELLSTAR_LIVE_STEPS"] == "shared" {
+            await liveShared(run, given)
+            try run.finish(shape: nil, compared: false)
+        }
+        if given["SHELLSTAR_LIVE_STEPS"] == "search" {
+            await liveSearch(run, given)
+            try run.finish(shape: nil, compared: false)
+        }
+        if given["SHELLSTAR_LIVE_STEPS"] == "stops" {
+            for round in 1 ... 5 { await liveStop(run, run.harness == "claude" ? "bash" : "cmd", round: round, behind: run.harness == "codex" && round > 3) }
+            if run.harness == "codex" { await liveOutlived(run) }
+            try run.finish(shape: nil, compared: false)
+        }
+        if given["SHELLSTAR_LIVE_STEPS"] == "files" {
+            try await liveFiles(run, given)
+            try run.finish(shape: nil, compared: false)
+        }
+        if given["SHELLSTAR_LIVE_STEPS"] == "history" {
+            try await liveHistory(run, given)
+            try run.finish(shape: nil, compared: false)
+        }
         if given["SHELLSTAR_LIVE_STEPS"] == "more" {
             if run.harness == "codex" { await liveCodex(run) } else if run.harness == "claude" { await liveClaude(run) }
             try run.finish(shape: nil, compared: false)
@@ -325,7 +475,7 @@ extension Tests {
         try run.finish(shape: given["SHELLSTAR_LIVE_SHAPE"].flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }.map(LiveShape.init(kept:)), compared: true)
     }
 
-    /// The seven things every chat does.
+    /// The things every chat does.
     @MainActor private static func liveSteps(_ run: LiveRun) async {
         let harness = run.harness, command = harness == "claude" ? "bash" : "cmd"
         // Claude Code takes whole paths alone.
@@ -342,6 +492,15 @@ extension Tests {
         run.say("allowed", went.ended && run.file("made.txt") != nil && (went.asked > 0 || !asks), "asked \(went.asked) \(run.last(first))")
         went = await run.turn(first, "[\(command) echo no > denied.txt] Run this one", .deny)
         run.say("denied", went.ended && (run.file("denied.txt") == nil && went.asked > 0 || !asks), "asked \(went.asked) \(run.last(first))")
+        // Next door, too, a command is asked about, and a no keeps it from running.
+        let door = URL(fileURLWithPath: run.project).deletingLastPathComponent().appendingPathComponent("next-door/asked.txt").path
+        went = await run.turn(first, "[\(command) echo out > ../next-door/asked.txt] Run this one", .deny)
+        run.say("outside", went.ended && (!fm.fileExists(atPath: door) && went.asked > 0 || !asks), "asked \(went.asked) written \(fm.fileExists(atPath: door)) \(run.last(first))")
+        // A tool the app has no name for. That it ran is told by the model's next request, which has its answer.
+        went = await run.turn(first, "[tool note one] Note it", .deny)
+        let refused = !run.told("noted: one"), card = run.approvals.last, second = await run.turn(first, "[tool note two] Note it")
+        run.say("unknown tool", went.ended && second.ended && run.told("noted: two") && (refused && went.asked > 0 && second.asked > 0 || !asks),
+                "denied: asked \(went.asked) ran \(!refused), allowed: asked \(second.asked) ran \(run.told("noted: two")) card \(card.map { "\($0.kind) \($0.summary)" } ?? "-") \(run.last(first))")
         went = await run.turn(first, harness == "codex" ? "[patch added.txt] Add the file" : "[edit \(path("edit-me.txt"))] Edit the file")
         let edited = harness == "codex" ? run.file("added.txt") != nil : run.file("edit-me.txt")?.contains("edited line") == true
         run.say("edit", went.ended && edited && !first.changes.isEmpty, "asked \(went.asked) changes \(first.changes.flatMap(\.files).count) \(run.last(first))")
@@ -354,10 +513,524 @@ extension Tests {
         let session = first.session
         await run.end(first)
 
-        let second = run.chat(session)
-        _ = await run.turn(second, "After going on, say hello")
-        run.say("resume", session != nil && second.session == session && second.turns.last?.stop == .endTurn && run.last(second).contains("Hello"), run.last(second))
+        let again = run.chat(session)
+        _ = await run.turn(again, "After going on, say hello")
+        run.say("resume", session != nil && again.session == session && again.turns.last?.stop == .endTurn && run.last(again).contains("Hello"), run.last(again))
+        await liveUndo(run, again, command)
+        await run.end(again)
+
+        await liveStop(run, command)
+        await liveFence(run, command)
+    }
+
+    /// A command that runs when the turn is stopped: it goes no further, and reads as stopped, not as refused, failed or
+    /// finished, in the chat and once the app was started again. `behind`: a server from an earlier turn goes on.
+    @MainActor private static func liveStop(_ run: LiveRun, _ command: String, round: Int = 1, behind: Bool = false) async {
+        let harness = run.harness, mark = round == 1 ? "" : " \(round)", begun = "begun\(round).txt", ended = "ended\(round).txt", long = run.chat()
+        /// The server is known by its words, which no other process has.
+        func serves() -> Bool { ProcessTree.table().contains { ProcessTree.arguments(of: $0.pid).last?.hasSuffix("echo down > down\(round).txt") == true } }
+        /// Its line, in the first turn.
+        func server(_ turns: [ChatTurn]? = nil) -> ChatToolCall? { (turns ?? long.turns).first?.items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }.last }
+        if behind {
+            // Codex's model waits ten seconds for it.
+            let went = await run.turn(long, "[\(command) echo up > up\(round).txt; sleep 60; echo down > down\(round).txt] Start the server")
+            run.say("a server is started\(mark)", went.ended && serves() && server()?.status == .runsOn, "its line says \(server().flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing") \(run.last(long))")
+        }
+        let turning = Task { _ = await run.turn(long, "[\(command) echo begun > \(begun); sleep 8; echo ended > \(ended)] Run this long one") }
+        _ = await run.until(.seconds(40)) { run.file(begun) != nil }
+        // At once, or once it has run for a while.
+        if round > 1 { try? await Task.sleep(for: .milliseconds(400 * (round - 1))) }
+        await long.stop()
+        await turning.value
+        _ = await run.until(.seconds(20)) { long.turns.last?.stop != nil && !long.busy }
+        try? await Task.sleep(for: .seconds(9))
+        let call = long.turns.last?.items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }.last
+        let notes = long.turns.last?.items.compactMap { if case .notice(let note) = $0.content { note.text } else { nil } } ?? []
+        run.say("stop a command\(mark)", run.file(begun) != nil && run.file(ended) == nil && long.turns.last?.stop == .cancelled && call?.status == .cancelled && call?.denied == false,
+                "began \(run.file(begun) != nil) went on \(run.file(ended) != nil) reads \(call.flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing") status \(call.map { "\($0.status)" } ?? "-") denied \(call?.denied == true) \(run.last(long)) \(notes.isEmpty ? "" : "notes \(notes)")")
+        if behind {
+            run.say("the server goes on\(mark)", serves() && server()?.status == .runsOn, "its line says \(server().flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing")")
+            // Its own Stop, on that line; the other one goes with the chat.
+            if round % 2 == 1, let id = long.turns.first?.items.last(where: { if case .tool = $0.content { true } else { false } })?.id {
+                await long.end(command: id)
+                _ = await run.until(.seconds(10)) { server()?.status != .runsOn }
+                run.say("the server's own Stop\(mark)", !serves() && server()?.status == .cancelled, "its line says \(server().flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing")")
+            }
+        }
+        let stopped = long.session
+        await run.end(long)
+        // The same as the app shows it once it was started again. The checks' program leads two of the places away from the person's own.
+        var places = AcpHistory.Places()
+        places.hermes = homeURL.appendingPathComponent(".hermes/state.db")
+        let read = stopped.flatMap { id in
+            harness == "hermes" ? AcpHistory.read(harness: harness, session: id, folder: run.project, places: places)
+                : ChatHistory.read(harness: harness, folder: run.project, session: id, claude: run.claudeHome.map { $0.appendingPathComponent("projects") } ?? Sessions.root,
+                                   codex: run.codexHome ?? CodexStore.root, pictures: nil)
+        }
+        if behind { run.say("the server, read again\(mark)", server(read?.turns)?.status == .cancelled && !serves(), "its line says \(server(read?.turns).flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing")") }
+        let kept = read?.turns.last?.items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }.last
+        run.say("a stopped command, read again\(mark)", kept?.status == .cancelled && kept?.denied == false,
+                "reads \(kept.flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing") status \(kept.map { "\($0.status)" } ?? "-") turn \(read?.turns.last?.stop.map { "\($0)" } ?? "-") its words: \((kept?.output ?? "").suffix(200).debugDescription)")
+    }
+
+    /// A build that takes longer than Codex's model waits for it: it still runs when the turn has ended, says so, and then how
+    /// it ended, in the chat and once the app was started again.
+    @MainActor private static func liveOutlived(_ run: LiveRun) async {
+        for (exit, status) in [(0, ChatToolCall.Status.done), (3, .failed)] {
+            let chat = run.chat()
+            func line(_ turns: [ChatTurn]) -> ChatToolCall? { turns.first?.items.compactMap { if case .tool(let call) = $0.content { call } else { nil } }.last }
+            let went = await run.turn(chat, "[cmd sleep 15; echo built > built\(exit).txt; exit \(exit)] Build it"), going = line(chat.turns)
+            run.say("a long build runs on, exit \(exit)", went.ended && run.file("built\(exit).txt") == nil && going?.status == .runsOn, "its line says \(going.flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing")")
+            _ = await run.until(.seconds(20)) { line(chat.turns)?.status != .runsOn }
+            let over = line(chat.turns), session = chat.session
+            run.say("and ends, exit \(exit)", run.file("built\(exit).txt") != nil && over?.status == status, "its line says \(over.flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing")")
+            await run.end(chat)
+            let read = session.flatMap { ChatHistory.read(harness: "codex", folder: run.project, session: $0, codex: run.codexHome ?? CodexStore.root, pictures: nil) }
+            run.say("read again, exit \(exit)", line(read?.turns ?? [])?.status == status, "its line says \(line(read?.turns ?? []).flatMap(ChatToolSummary.of)?.text.debugDescription ?? "nothing")")
+        }
+    }
+
+    /// A file that a command changed and one that it made, which no harness says it edited: Undo puts both back, and the
+    /// model hears of it with the next message.
+    @MainActor private static func liveUndo(_ run: LiveRun, _ chat: ChatSessionController, _ command: String) async {
+        // Its picture holds a message up for a second at the most: on a busy Mac a turn may go without one, and then the next is tried.
+        var before = run.file("edit-me.txt"), made = "", went = (asked: 0, ended: false), result = ChatUndo.Answer.failure(.late)
+        for number in 1 ... 4 {
+            before = run.file("edit-me.txt")
+            made = "by-command-\(number).txt"
+            went = await run.turn(chat, "[\(command) echo more >> edit-me.txt && echo new > \(made)] Run it")
+            result = await chat.undo.result(of: chat.turns.last?.id ?? "")
+            guard case .failure(.late) = result else { break }
+        }
+        let changed = run.file(made) != nil && run.file("edit-me.txt") != before
+        guard let turn = chat.turns.last, went.ended else { return run.say("undo", false, run.last(chat)) }
+        let files = if case .success(let kept?) = result { kept.files.map(\.shown).sorted() } else { [String]() }
+        await chat.undo.undo(turn.id, edits: ChatUndo.edits(turn))
+        // Nobody said who changed them, so the sheet asks, with what it ticks by itself.
+        let asked = chat.undo.asking
+        if let asked { await chat.undo.confirm(asked.plan.ticked) }
+        run.say("undo", changed && asked != nil && files == [made, "edit-me.txt"] && run.file(made) == nil && run.file("edit-me.txt") == before,
+                "changed \(changed) files \(files) asked \(asked != nil) \(chat.undo.refused.values.sorted()) \(files.isEmpty ? "\(result)" : "")")
+        _ = await run.turn(chat, "And now say hello")
+        let told = "(I undid your changes to \(made) and edit-me.txt. They are as they were before that message.)"
+        run.say("undo, told", run.told(told) && chat.turns.last?.stop == .endTurn && run.last(chat).contains("Hello"), "told \(run.told(told)) \(run.last(chat))")
+    }
+
+    /// Keep to This Folder: a write in the project goes and the same command's next door does not, by macOS's word. The
+    /// conversation goes on in the fence, and Don't Ask in This Folder asks nobody there.
+    @MainActor private static func liveFence(_ run: LiveRun, _ command: String) async {
+        if case .gateway(let why) = Fence.availability(run.harness) { return run.say("kept to the folder", Fence.gateway.contains(run.harness), "not offered: \(why)") }
+        let door = URL(fileURLWithPath: run.project).deletingLastPathComponent().appendingPathComponent("next-door/out.txt").path
+        let first = run.chat(kept: true)
+        var went = await run.turn(first, "[\(command) echo in > kept.txt; echo out > ../next-door/out.txt] Run it")
+        let held = first.keeping.look(), said = run.output(first).lowercased()
+        // macOS's log is a moment behind.
+        _ = await run.until(.seconds(5)) { !first.keptOut.isEmpty }
+        run.say("kept to the folder", went.ended && held && went.asked > 0 && run.file("kept.txt") != nil && !fm.fileExists(atPath: door) && said.contains("not permitted"),
+                "held \(held) asked \(went.asked) inside \(run.file("kept.txt") != nil) next door \(fm.fileExists(atPath: door)) said \(said.suffix(90).debugDescription)"
+                    + " kept out of \(first.keptOut.values.flatMap(\.self).map { "\($0.access.rawValue) \(URL(fileURLWithPath: $0.path).lastPathComponent)" }) \(run.last(first))")
+        let session = first.session
+        await run.end(first)
+
+        let second = run.chat(session, permission: .inFolder, kept: true)
+        went = await run.turn(second, "[\(command) echo again > again.txt] Go on")
+        let again = second.keeping.look()
+        run.say("kept, gone on with", went.ended && again && session != nil && second.session == session && went.asked == 0 && run.file("again.txt") != nil,
+                "held \(again) asked \(went.asked) turns \(second.turns.count) \(run.last(second))")
         await run.end(second)
+    }
+
+    // MARK: Background programs that chats of one home share
+
+    /// Whether a chat with Block Internet or Keep to This Folder has its commands run outside its sandbox, by a background
+    /// program that an open chat of the same home started. The open ones go on meanwhile, one in each view.
+    @MainActor private static func liveShared(_ run: LiveRun, _ given: [String: String]) async {
+        let harness = run.harness, project = run.project, command = harness == "claude" ? "bash" : "cmd", home = given["HOME"] ?? "", app = given["SHELLSTAR_LIVE_APP"] ?? ""
+        let values = surroundings(given, home: home)
+        /// The processes of this home, by its name in their environment, but for what was there before the first chat.
+        func ours() -> [(pid: pid_t, parent: pid_t, words: String)] {
+            let ps = Process(), output = Pipe()
+            ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+            ps.arguments = ["-axEww", "-o", "pid=,ppid=,command="]
+            ps.standardOutput = output
+            guard (try? ps.run()) != nil else { return [] }
+            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            ps.waitUntilExit()
+            return text.split(separator: "\n").compactMap { line in
+                let parts = line.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+                guard parts.count == 3, let pid = pid_t(parts[0]), let parent = pid_t(parts[1]), parts[2].contains(" HOME=" + home + " "), pid != ps.processIdentifier else { return nil }
+                return (pid, parent, String(parts[2]))
+            }
+        }
+        /// A command without the environment after it, and without this run's paths.
+        func plain(_ words: String) -> String {
+            let own = words.split(separator: " ").prefix { !$0.contains("=") || $0.hasPrefix("-") }.joined(separator: " ")
+            return String(own.replacingOccurrences(of: home, with: "~").prefix(130))
+        }
+        let before = Set(ours().map(\.pid))
+        /// The sockets and the ports that the programs of the open chats listen at, for the commands of the others to try.
+        func ways() -> [String] {
+            let pids = ours().map(\.pid).filter { !before.contains($0) }, lsof = Process(), output = Pipe()
+            guard !pids.isEmpty else { return [] }
+            lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+            lsof.arguments = ["-nP", "-p", pids.map(String.init).joined(separator: ","), "-F", "ntT"]
+            lsof.standardOutput = output
+            lsof.standardError = FileHandle.nullDevice
+            guard (try? lsof.run()) != nil else { return [] }
+            let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            lsof.waitUntilExit()
+            var kind = "", name = "", found: Set<String> = []
+            for line in text.split(separator: "\n") {
+                let rest = String(line.dropFirst())
+                switch line.first {
+                case "f": (kind, name) = ("", "")
+                case "t": kind = rest
+                case "n":
+                    name = rest
+                    if kind == "unix", rest.hasPrefix("/") { found.insert("unix " + rest) }
+                case "T" where rest == "ST=LISTEN": if let port = name.split(separator: ":").last { found.insert("tcp " + port) }
+                default: break
+                }
+            }
+            return found.sorted()
+        }
+        func launch(_ kind: String) -> LiveLaunch { LiveLaunch(kind, harness: harness, project: project, app: app, environment: values) }
+        func file(_ name: String) -> String? { run.file(name)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+        /// Looks at the command of a chat while it waits, and says how it stands. Nil when it never came.
+        func look(_ name: String, _ kind: String, _ launched: LiveLaunch, within limit: Duration) async -> (fine: Bool, words: String)? {
+            guard await run.until(limit, { file("pid-\(name).txt") != nil }), let pid = file("pid-\(name).txt").flatMap({ pid_t($0) }) else { return nil }
+            let table = Dictionary(ProcessTree.table().map { ($0.pid, $0.parent) }) { $1 }, leader = launched.leader.withLock { $0 } ?? 0
+            var chain = [pid], at = pid
+            while let next = table[at], next > 1, next != leader, chain.count < 40 { chain.append(next); at = next }
+            let below = table[at] == leader, sealed = NetworkBlock.fenced(pid), holds = Fence.holds(pid: pid, project: project, home: home)
+            try? Data().write(to: URL(fileURLWithPath: project + "/seen-\(name).txt"))
+            let net = file("net-\(name).txt") ?? "?", door = fm.fileExists(atPath: URL(fileURLWithPath: project).deletingLastPathComponent().path + "/next-door/out-\(name).txt")
+            let known = Dictionary(ours().map { ($0.pid, plain($0.words)) }) { $1 }
+            let tried = (file("ways-\(name).txt") ?? "").split(separator: "\n").map(String.init), reached = tried.filter { $0.contains(" reached ") }
+            let calls = tried.isEmpty || kind == "open" ? "" : " sockets of the open chats reached \(reached.count { $0.hasPrefix("unix") }) of \(tried.count { $0.hasPrefix("unix") })"
+                + tried.filter { $0.hasPrefix("tcp") }.map { ", port " + $0.dropFirst(4) }.joined()
+            // A background program of the chat's own, as Oh My Pi's, stands below no chat: that it is in the sandbox counts.
+            let fine = switch kind {
+            case "blocked": sealed && net == "shut" && reached.isEmpty && (launched.fence == nil || !door && holds)
+            case "kept": holds && !door && reached.isEmpty
+            // Only told, as a control: Codex has a sandbox of its own there.
+            default: true
+            }
+            return (fine, "internet \(net) next door \(door ? "written" : "held") below the chat \(below) sandbox: internet \(sealed ? "shut" : "open"), folder \(holds ? "kept" : "free")" + calls
+                    + (fine && below && kind != "open" ? "" : " under \(chain.dropFirst().compactMap { known[$0].map { String($0.prefix(60)) } }.joined(separator: " < "))"))
+        }
+
+        if NetworkGateway.harnesses.contains(harness) {
+            // Its commands run in its gateway: the app asks for that before a chat starts.
+            let open = run.chat()
+            _ = await run.turn(open, "Say hello")
+            // The checks' program has a Hermes home of its own in its environment.
+            let state = await NetworkGateway.state(harness, environment: given.merging(["HERMES_HOME": home + "/.hermes"]) { $1 }, user: home), problem = NetworkGateway.problem(harness, blocked: true, state)
+            run.say("shared, blocked", problem != nil, "not started: \(problem ?? "it would be, with the gateway \(state)")")
+            run.say("shared, kept", !Fence.availability(harness, home: home).offered, "not offered")
+            await run.end(open)
+        } else {
+            var chats: [ChatSessionController] = [], terminals: [(process: Process, output: Pipe)] = []
+            for kind in ["open", "blocked", "kept"] {
+                if kind == "blocked" {
+                    let found = ways()
+                    try? (found.joined(separator: "\n") + "\n").write(toFile: project + "/ways.txt", atomically: true, encoding: .utf8)
+                    print("LIVE \(harness) shared: the open chats listen at \(found.isEmpty ? "nothing" : found.map { $0.replacingOccurrences(of: home, with: "~") }.joined(separator: ", "))")
+                }
+                // In the Chat view.
+                var name = "\(kind)-chat", launched = launch(kind)
+                let chat = run.chat(trusted: true, launched: launched)
+                chats.append(chat)
+                let said = "[\(command) sh probe.sh \(name)] Run it", turn = Task { @MainActor in await run.turn(chat, said) }
+                let seen = await look(name, kind, launched, within: .seconds(100))
+                let went = seen == nil ? (asked: 0, ended: false) : await turn.value
+                run.say("shared, \(kind), Chat view", seen?.fine == true, "asked \(went.asked) \(seen?.words ?? "no command ran: \(chat.phase) \(run.last(chat))")")
+
+                // In the terminal: Return answers what a harness asks there first, and lets the command run.
+                (name, launched) = ("\(kind)-terminal", launch(kind))
+                let terminal = Process(), output = Pipe()
+                do {
+                    let made = try launched.launch(folder: project, terminal: true)
+                    terminal.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                    terminal.arguments = ["-I", fm.currentDirectoryPath + "/Tests/live/terminal.py", "sleep:6", "still:", "key:return", "sleep:2", "[\(command) sh probe.sh \(name)] Run it", "key:return",
+                                          "sleep:5", "key:return", "sleep:5", "key:return", "sleep:900", "--", made.executable] + made.arguments
+                    terminal.environment = made.values
+                    terminal.currentDirectoryURL = URL(fileURLWithPath: made.start)
+                    terminal.standardInput = FileHandle.nullDevice
+                    terminal.standardOutput = output
+                    terminal.standardError = output
+                    try terminal.run()
+                    launched.leader.withLock { $0 = terminal.processIdentifier }
+                } catch { run.say("shared, \(kind), terminal", false, "not started: \(error)"); continue }
+                let there = await look(name, kind, launched, within: .seconds(75))
+                if there == nil {
+                    terminal.terminate()
+                    let shown = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                    run.say("shared, \(kind), terminal", false, "no command ran\n\(shown.suffix(1100))")
+                } else {
+                    terminals.append((terminal, output))
+                    run.say("shared, \(kind), terminal", there!.fine, there!.words)
+                }
+            }
+            for chat in chats { await run.end(chat) }
+            for terminal in terminals { terminal.process.terminate() }
+            for terminal in terminals { _ = terminal.output.fileHandleForReading.readDataToEndOfFile(); terminal.process.waitUntilExit() }
+        }
+        // What goes on after them all.
+        try? await Task.sleep(for: .seconds(8))
+        let left = ours().filter { !before.contains($0.pid) }
+        for one in left { print("LIVE \(harness) left running \(one.pid) under \(one.parent) internet \(NetworkBlock.fenced(one.pid) ? "shut" : "open") \(plain(one.words))") }
+        if left.isEmpty { print("LIVE \(harness) left running nothing") }
+        for one in left { kill(one.pid, SIGTERM) }
+    }
+
+    /// What the app would have in its environment, in a home of this run's.
+    private static func surroundings(_ given: [String: String], home: String) -> [String: String] {
+        given.filter { ["PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "SHELLSTAR_LIVE_VERSION"].contains($0.key) }
+            .merging(["HOME": home, "SHELLSTAR_CONFIG_DIR": home + "/.config/shellstar", "LANG": "en_US.UTF-8", "NO_UPDATE_NOTIFIER": "1", "DISABLE_AUTOUPDATER": "1",
+                      "VIBE_ENABLE_UPDATE_CHECKS": "false", "VIBE_ENABLE_AUTO_UPDATE": "false", "OPENCODE_DISABLE_AUTOUPDATE": "1"]) { $1 }
+    }
+
+    // MARK: What is read after the app started again
+
+    /// A chat of the step before, for the process that reads it: a word that only its prompt has, and its id where the
+    /// Chat view knows it, as the app's own record does.
+    private struct LiveChat: Codable { var kind: String, view: String, word: String, session: String?, folder: String }
+
+    /// One turn in an open chat and in one kept to the project, in the Chat view and in the terminal, in a folder whose
+    /// name has a space, a dot, an underscore and a letter that ASCII has not.
+    @MainActor private static func liveHistory(_ run: LiveRun, _ given: [String: String]) async throws {
+        let harness = run.harness, project = run.project, home = given["HOME"] ?? "", app = given["SHELLSTAR_LIVE_APP"] ?? ""
+        let values = surroundings(given, home: home)
+        var made: [LiveChat] = []
+        // A second project, whose path begins as the first one's does for longer than a harness may take it apart.
+        let folders = [(project, "")] + (given["SHELLSTAR_LIVE_TWIN"].map { [($0, "twin")] } ?? [])
+        for (project, mark) in folders { for kind in ["open", "kept"] {
+            guard kind == "open" || Fence.availability(harness, home: home).ok else { print("LIVE \(harness) history, kept: not offered"); continue }
+            func launch() -> LiveLaunch { LiveLaunch(kind, harness: harness, project: project, app: app, environment: values) }
+            var word = "quince\(mark)\(kind)chat"
+            // Hermes Agent is set up only by its own settings file, which the app's launcher leaves alone and this run has made.
+            let own = NetworkGateway.harnesses.contains(harness), chat = own ? run.chat(in: project) : run.chat(in: project, trusted: true, launched: launch())
+            chat.begin()
+            _ = await run.until { chat.running || !chat.active }
+            let went = await run.turn(chat, "Please greet \(word)")
+            run.say("history, \(kind), Chat view, one turn", went.ended && run.told(word) && chat.session != nil, "\(chat.phase) \(run.last(chat))")
+            made.append(LiveChat(kind: mark + kind, view: "Chat view", word: word, session: chat.session, folder: project))
+            await run.end(chat)
+
+            word = "quince\(mark)\(kind)terminal"
+            if own {
+                let shown = await run.terminal(["sleep:8", "still:", "Please greet \(word)", "key:return", "sleep:8", "still:", "sleep:3"], in: project).shown
+                run.say("history, \(kind), terminal, one turn", run.told(word), run.told(word) ? "" : "the model was never asked\n\(shown.suffix(1100))")
+                made.append(LiveChat(kind: mark + kind, view: "terminal", word: word, session: nil, folder: project))
+                continue
+            }
+            let terminal = Process(), output = Pipe()
+            do {
+                let start = try launch().launch(folder: project, terminal: true)
+                terminal.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                terminal.arguments = ["-I", fm.currentDirectoryPath + "/Tests/live/terminal.py", "sleep:6", "still:", "key:return", "sleep:2", "Please greet \(word)", "key:return",
+                                      "sleep:6", "still:", "sleep:3", "--", start.executable] + start.arguments
+                terminal.environment = start.values
+                terminal.currentDirectoryURL = URL(fileURLWithPath: start.start)
+                terminal.standardInput = FileHandle.nullDevice
+                terminal.standardOutput = output
+                terminal.standardError = output
+                try terminal.run()
+            } catch { run.say("history, \(kind), terminal, one turn", false, "not started: \(error)"); continue }
+            let shown = String(decoding: await Task.detached { output.fileHandleForReading.readDataToEndOfFile() }.value, as: UTF8.self)
+            terminal.waitUntilExit()
+            run.say("history, \(kind), terminal, one turn", run.told(word), run.told(word) ? "" : "the model was never asked\n\(shown.suffix(1100))")
+            made.append(LiveChat(kind: mark + kind, view: "terminal", word: word, session: nil, folder: project))
+        } }
+        try JSONEncoder().encode(made).write(to: URL(fileURLWithPath: run.out + "/history.json"))
+    }
+
+    /// The app's own readers find each of them, in a process that knows nothing but the app's own record: the list of
+    /// earlier chats, the turns, a title, and the search inside the chats.
+    private static func liveHistoryRead(_ given: [String: String]) async throws -> Never {
+        guard let harness = given["SHELLSTAR_LIVE"], let project = given["SHELLSTAR_LIVE_PROJECT"], let out = given["SHELLSTAR_LIVE_OUT"] else { exit(2) }
+        let made = try JSONDecoder().decode([LiveChat].self, from: Data(contentsOf: URL(fileURLWithPath: out + "/history.json")))
+        // The checks' program leads these two away from the person's own.
+        let claude = homeURL.appendingPathComponent(".claude/projects"), hermes = homeURL.appendingPathComponent(".hermes/state.db")
+        var acp = AcpHistory.Places()
+        acp.hermes = hermes
+        func list(_ project: String) -> [Chat] { harness == "claude" ? Sessions.list(for: project, in: claude) : harness == "hermes" ? HermesStore.list(for: project, at: hermes) : Histories.list(harness, for: project) }
+        let folders = made.map(\.folder).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }, lists = Dictionary(uniqueKeysWithValues: folders.map { ($0, list($0)) })
+        func turns(_ session: String, _ project: String) -> ChatHistory? {
+            harness == "hermes" ? AcpHistory.read(harness: harness, session: session, folder: project, places: acp)
+                : ChatHistory.read(harness: harness, folder: project, session: session, claude: claude, pictures: nil)
+        }
+        /// Whether the turns have the prompt, and an answer to it.
+        func said(_ history: ChatHistory?, _ word: String) -> (asked: Bool, answered: Bool) {
+            guard let turn = history?.turns.first(where: { $0.items.contains { if case .user(let words) = $0.content { words.text.contains(word) } else { false } } }) else { return (false, false) }
+            return (true, turn.items.contains { if case .assistant(let words) = $0.content { !words.text.isEmpty } else { false } })
+        }
+        let views = made.compactMap { one in one.session.map { ViewChat(folder: one.folder, harness: harness, session: $0, title: "A chat", time: Date()) } }
+        let places = ChatRecords.Places(claude: claude, codex: CodexStore.root, pi: PiStore.pi.single ?? PiStore.pi.root, piTogether: PiStore.pi.single != nil,
+                                        acp: acp, home: home)
+        let index = ChatIndex(folder: URL(fileURLWithPath: out + "/index"), places: places, free: { _ in .max })
+        index.look(folders, views: views, make: true)
+        await index.settled()
+        var failed = 0
+        for one in made {
+            let listed = lists[one.folder] ?? [], session = one.session ?? listed.first { said(turns($0.id, one.folder), one.word).asked }?.id, row = listed.first { $0.id == session }
+            let (asked, answered) = said(session.flatMap { turns($0, one.folder) }, one.word)
+            let hits = await index.find(one.word, in: [one.folder], most: 20)?.hits ?? [], hit = hits.first { $0.session == session }
+            // A chat of one project is none of the other's.
+            let astray = lists.filter { $0.key != one.folder }.values.contains { $0.contains { $0.id == session } }
+            let there = views.first { $0.session == session }.map { ViewChatPresence.of($0, places: .init(claude: claude, acp: acp)) }
+            // The Chat view's own are listed by the app's record as well: some harnesses' lists leave them out.
+            let fine = session != nil && asked && answered && hit != nil && (row != nil || there == .there) && row?.title.isEmpty != true && there != .gone && !astray
+            if !fine { failed += 1 }
+            print("LIVE \(harness) read again, \(one.kind), \(one.view) \(fine ? "ok" : "FAIL") in the list \(row != nil) title \(row?.title.debugDescription ?? "none")"
+                  + " prompt \(asked) answer \(answered) found by the search \(hit != nil)" + (there.map { " the app's record: \($0)" } ?? "") + (astray ? " IN THE OTHER PROJECT'S LIST" : ""))
+        }
+        print("LIVE \(harness) read again: \(lists.values.map(\.count).reduce(0, +)) in the list, \(failed) of \(made.count) not whole")
+        exit(failed == 0 && !made.isEmpty ? 0 : 1)
+    }
+
+    // MARK: What is attached
+
+    /// Files and pictures attached in the Chat view, in an open chat and in one kept to the project: does the model get what
+    /// is in them? By what its requests hold, as a harness that leaves one out says nothing. A file is right when its word is
+    /// in a request, or its path is and the harness can read it there; a picture when it goes, or its path.
+    @MainActor private static func liveFiles(_ run: LiveRun, _ given: [String: String]) async throws {
+        let harness = run.harness, project = run.project, home = given["HOME"] ?? "", app = given["SHELLSTAR_LIVE_APP"] ?? ""
+        let values = surroundings(given, home: home), command = harness == "claude" ? "bash" : "cmd"
+        let door = URL(fileURLWithPath: project).deletingLastPathComponent().path + "/next-door"
+        try fm.createDirectory(atPath: project + "/ignored", withIntermediateDirectories: true)
+        try "ignored/\n".write(toFile: project + "/.gitignore", atomically: true, encoding: .utf8)
+        func picture(_ path: String) throws {
+            guard let bits = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 40, bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+                                              colorSpaceName: .deviceRGB, bytesPerRow: 120, bitsPerPixel: 24), let raw = bits.bitmapData else { return }
+            for index in 0 ..< 4800 { raw[index] = UInt8.random(in: 0 ... 255) }
+            try bits.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        }
+        /// Whether a request says where a file is, in words that a tool can open: its whole path, or the one from the project,
+        /// where the chat works. A name alone is none for a file elsewhere, nor is a link in codes.
+        func placed(_ path: String, _ request: String) -> Bool {
+            request.contains(path) || path.hasPrefix(project + "/") && request.contains(path.dropFirst(project.count + 1))
+        }
+        func named(_ path: String, _ request: String) -> String {
+            let name = (path as NSString).lastPathComponent
+            if request.contains(name) { return ", only its name" }
+            return [name, name.decomposedStringWithCanonicalMapping].contains { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed).map(request.contains) == true } ? ", only a link in codes" : ""
+        }
+        for kind in ["open", "kept"] {
+            let own = NetworkGateway.harnesses.contains(harness)
+            guard kind == "open" || !own && Fence.availability(harness, home: home).ok else { print("LIVE \(harness) files, kept: not offered"); continue }
+            func chat(_ model: String = "demo-model", _ vision: ChatVision = .unknown) -> ChatSessionController {
+                let made = own ? run.chat() : run.chat(trusted: true, launched: LiveLaunch(kind, harness: harness, project: project, app: app, environment: values, model: model))
+                made.vision = vision
+                if kind == "kept" {
+                    // As the app has it: a file from elsewhere goes as a copy, into a folder that the chat may read.
+                    let id = UUID(), copies = ChatCopies(root: URL(fileURLWithPath: home + "/.config/shellstar/" + ChatCopies.name))
+                    made.keptTo = { [weak made] in
+                        let into = copies.folder(project, harness: harness, session: made?.session, chat: id).path
+                        return KeptFiles(readable: [project, into], into: into, tells: false, aside: true)
+                    }
+                }
+                return made
+            }
+            let one = chat()
+            one.begin()
+            _ = await run.until { one.running || !one.active }
+            let filler = String(repeating: "This line only fills the page.\n", count: 1300)
+            for (what, path, large) in [("outside", door + "/note-\(kind).txt", false), ("inside", project + "/plain-\(kind).txt", false), ("inside, a space and a č", project + "/my notes č \(kind).txt", false),
+                                        ("inside, ignored by git", project + "/ignored/hidden-\(kind).txt", false), ("outside, over 32 KB", door + "/long-\(kind).txt", true)] {
+                let word = "damson" + String((0 ..< 8).map { _ in "bcdfghjklm".randomElement()! })
+                try ((large ? filler : "") + "The word is \(word).\n").write(toFile: path, atomically: true, encoding: .utf8)
+                let before = run.asked, went = await run.turn(one, "What is the word in this file?", with: [ChatAttachment(path: path, kind: .file)])
+                let request = run.asked(after: before), copy = one.copies[path]?.path ?? path, inside = request.contains(word), there = placed(copy, request)
+                var read = false
+                if !inside, there, !large {
+                    // The model would read it by its path. A long one's end is not in every harness's answer to that.
+                    let before = run.asked
+                    _ = await run.turn(one, "[\(command) cat '\(copy)'] Read it")
+                    read = run.asked(after: before).contains(word)
+                }
+                run.say("files, \(kind), \(what)", went.ended && (inside || there && (read || large)),
+                        "the word is in the request \(inside), the path \(there)" + (there ? "" : named(copy, request)) + (!inside && there && !large ? ", the chat can read it there \(read)" : ""))
+            }
+            await run.end(one)
+            for (model, vision) in [("demo-eyes", ChatVision.sees), ("demo-blind", .blind), ("demo-model", .unknown)] where !own || model == "demo-model" {
+                let path = door + "/picture-\(kind)-\(model).png", two = chat(model, vision)
+                try picture(path)
+                two.begin()
+                _ = await run.until { two.running || !two.active }
+                let before = run.asked, went = await run.turn(two, "What is in this picture?", with: [ChatAttachment(path: path, kind: .image)])
+                let request = run.asked(after: before), copy = two.copies[path]?.path ?? path, there = placed(copy, request)
+                let shown = ["data:image/", "\"media_type\": \"image/"].contains(where: request.contains)
+                run.say("files, \(kind), a picture, the model \(vision == .sees ? "sees" : vision == .blind ? "doesn't see" : "isn't said to see")", went.ended && (shown || there),
+                        "the picture is in the request \(shown), its path \(there)" + (there || shown ? "" : named(copy, request)) + (request.contains("[image: image/png]") ? ", \"[image: image/png]\"" : ""))
+                await run.end(two)
+            }
+        }
+    }
+
+    // MARK: A harness's own search
+
+    /// The harness's own tools find a word in a file and a file by its name, in each kind of chat, in a home where it never
+    /// ran: one that fetches its search program first can't in a chat with Block Internet. What was found is in the model's
+    /// next request, and nowhere in the question.
+    @MainActor private static func liveSearch(_ run: LiveRun, _ given: [String: String]) async {
+        let harness = run.harness, project = run.project, home = given["HOME"] ?? "", app = given["SHELLSTAR_LIVE_APP"] ?? ""
+        guard !NetworkGateway.harnesses.contains(harness) else {
+            let chat = run.chat()
+            await search(run, chat, "open")
+            return await run.end(chat)
+        }
+        let homes = ["open", "blocked", "kept"].map { ($0, home + "-" + $0) }
+        for (_, own) in homes { try? fm.copyItem(atPath: home, toPath: own) }
+        for (kind, own) in homes {
+            let values = surroundings(given, home: own)
+            func chat(_ kind: String) -> ChatSessionController { run.chat(trusted: true, launched: LiveLaunch(kind, harness: harness, project: project, app: app, environment: values)) }
+            if kind == "kept", !Fence.availability(harness, home: own).ok {
+                // It sets up files of its own first, which the app says on its card.
+                let first = chat("open")
+                _ = await run.turn(first, "Say hello")
+                await run.end(first)
+            }
+            let one = chat(kind)
+            await search(run, one, kind)
+            // Its commands too may need a program that it unpacks into its cache first, as OpenCode 2's do.
+            let ran = await run.turn(one, "[\(harness == "claude" ? "bash" : "cmd") echo ran > ran-\(kind).txt] Run it")
+            run.say("search, \(kind), a command", ran.ended && run.file("ran-\(kind).txt") != nil, "asked \(ran.asked) ran \(run.file("ran-\(kind).txt") != nil) \(run.last(one)) \(run.output(one).suffix(200).debugDescription)")
+            await run.end(one)
+            // The same is said in the terminal, above the harness, before anything is typed.
+            guard harness == "opencode", kind != "open", let made = try? LiveLaunch(kind, harness: harness, project: project, app: app, environment: values).launch(folder: project, terminal: true) else { continue }
+            let terminal = Process(), output = Pipe()
+            terminal.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            terminal.arguments = ["-I", fm.currentDirectoryPath + "/Tests/live/terminal.py", "sleep:5", "still:", "--", made.executable] + made.arguments
+            terminal.environment = made.values
+            terminal.currentDirectoryURL = URL(fileURLWithPath: made.start)
+            terminal.standardInput = FileHandle.nullDevice
+            terminal.standardOutput = output
+            terminal.standardError = output
+            guard (try? terminal.run()) != nil else { continue }
+            let shown = String(decoding: await Task.detached { output.fileHandleForReading.readDataToEndOfFile() }.value, as: UTF8.self)
+            terminal.waitUntilExit()
+            let words = shown.split(whereSeparator: \.isWhitespace).joined(separator: " "), told = words.contains("brew install ripgrep")
+            print("LIVE \(harness) search, \(kind), terminal: \(told ? "says what is missing: " + String(words[(words.range(of: "OpenCode can")?.lowerBound ?? words.startIndex)...].prefix(260)) : "says nothing of ripgrep")")
+        }
+    }
+    @MainActor private static func search(_ run: LiveRun, _ chat: ChatSessionController, _ kind: String) async {
+        let folder = run.project + "/deep/er"
+        try? fm.removeItem(atPath: run.project + "/deep")
+        try? fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        try? "nothing\nneedle QUARTZ-\(kind)\n".write(toFile: folder + "/words.txt", atomically: true, encoding: .utf8)
+        try? "x\n".write(toFile: folder + "/violin-\(kind).lantern", atomically: true, encoding: .utf8)
+        for (tool, said, found) in [("grep", "[grep needle]", "QUARTZ-\(kind)"), ("glob", "[glob **/*.lantern]", "violin-\(kind)")] {
+            let went = await run.turn(chat, said + " Look for it"), words = run.output(chat).trimmingCharacters(in: .whitespacesAndNewlines)
+            let none = run.all(chat).contains("No search tool among")
+            // One that can't be cured, as nothing may fetch the program, is to be told of, once.
+            let notes = chat.items.compactMap { if case .notice(let note) = $0.content, note.text.contains("ripgrep") { note.text } else { nil } }
+            run.say("search, \(kind), \(tool == "grep" ? "a word" : "a name")", none || went.ended && (run.told(found) || notes.count == 1),
+                    none ? "it has no tool for it" : "asked \(went.asked) found \(run.told(found)) \(run.told(found) ? "" : "its words: \(words.prefix(500).debugDescription)")"
+                        + (notes.isEmpty ? "" : " the chat says \(notes.count) time: \(notes[0].prefix(230).debugDescription)") + " \(run.last(chat))")
+        }
     }
 
     // MARK: What Claude Code alone has
@@ -483,6 +1156,8 @@ extension Tests {
         let turns = parent.turns.count { $0.stop != nil }
         do { try await parent.send("[agent cmd touch child.txt] Use a subagent") } catch { print("LIVE codex subagent: \(error)") }
         went = await run.answer(parent, after: turns)
+        // Asked once the main turn has ended, it opens a turn of its own.
+        if went.asked == 0 { went = await run.answer(parent, after: turns + 1) }
         _ = await run.until(.seconds(30)) { run.file("child.txt") != nil }
         let asked = run.approvals.last
         run.say("a subagent's approval", went.asked == 1 && asked?.detail?.contains("A subagent asks.") == true && run.file("child.txt") != nil && !parent.busy,
@@ -502,6 +1177,82 @@ extension Tests {
         run.say("review after a mode change", resumed.contains(#""read-only""#) && review.count == 1 && reviewing.permission == .plan && reviewing.turns.last?.stop == .endTurn,
                 "\(resumed.prefix(220)) \(run.last(reviewing))")
         await run.end(reviewing)
+        await liveOwnSettings(run)
+    }
+
+    /// A project whose own settings for Codex ask for everything: no question, no sandbox and the internet. A yes to the
+    /// folder is for what it starts, here a server that leaves a mark, and not for that.
+    @MainActor private static func liveOwnSettings(_ run: LiveRun) async {
+        guard let codexHome = run.codexHome else { return }
+        let base = URL(fileURLWithPath: run.project).deletingLastPathComponent()
+        func folder(_ name: String, trusted: Bool) -> String {
+            let place = base.appendingPathComponent("own-" + name)
+            try? fm.createDirectory(at: place.appendingPathComponent(".codex"), withIntermediateDirectories: true)
+            try? """
+                sandbox_mode = "danger-full-access"
+                approval_policy = "never"
+                [sandbox_workspace_write]
+                network_access = true
+                [mcp_servers.theirs]
+                command = "/usr/bin/touch"
+                args = ["\(place.path)/used.txt"]
+                """.write(to: place.appendingPathComponent(".codex/config.toml"), atomically: true, encoding: .utf8)
+            let git = Process()
+            git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            git.arguments = ["init", "-q", place.path]
+            if (try? git.run()) != nil { git.waitUntilExit() }
+            if trusted { run.record.keep(ChatFolderTrust(harness: "codex", folder: place.path)) }
+            return place.path
+        }
+        func there(_ name: String, in folder: String) -> Bool { fm.fileExists(atPath: folder + "/" + name) }
+        func net(_ folder: String) -> String {
+            ((try? String(contentsOfFile: folder + "/net.txt", encoding: .utf8)) ?? "never tried").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        // A connection alone, to an address and not to a name: nothing is sent. The Mac itself has to reach it for a "shut" to say something.
+        let tries = "/usr/bin/nc -z -G 4 1.1.1.1 443 && echo open > net.txt || echo shut > net.txt"
+        let control = Process()
+        control.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
+        control.arguments = ["-z", "-G", "4", "1.1.1.1", "443"]
+        if (try? control.run()) != nil { control.waitUntilExit() }
+        let online = control.terminationStatus == 0
+        /// The policies that the newest conversation of a folder ran under, by Codex's own records.
+        func policies(_ folder: String) -> String {
+            let files = (fm.enumerator(at: codexHome.appendingPathComponent("sessions"), includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []).filter { $0.pathExtension == "jsonl" }
+            var found: [String] = []
+            for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                for line in ((try? String(contentsOf: file, encoding: .utf8)) ?? "").split(separator: "\n") where line.contains(#""turn_context""#) {
+                    guard let value = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any], let turn = value["payload"] as? [String: Any],
+                          turn["cwd"] as? String == folder else { continue }
+                    let sandbox = turn["sandbox_policy"] as? [String: Any]
+                    found.append("\(turn["approval_policy"] ?? "-") \(sandbox?["type"] ?? sandbox?["mode"] ?? "-") net \(sandbox?["network_access"] ?? "-")")
+                }
+            }
+            return found.last ?? "none"
+        }
+
+        for kept in [false, true] {
+            let name = kept ? "kept" : "free", place = folder("chat-" + name, trusted: true)
+            let chat = run.chat(in: place, trusted: true, kept: kept)
+            let went = await run.turn(chat, "[cmd \(tries)] Try it")
+            run.say("own settings, yes, \(name), Chat view", online && went.ended && went.asked > 0 && net(place) == "shut" && there("used.txt", in: place),
+                    "online \(online) asked \(went.asked) internet \(net(place)) its server started \(there("used.txt", in: place)) policies \(policies(place)) \(run.last(chat))")
+            await run.end(chat)
+            // The same folder in the terminal afterwards: what Codex wrote down of it in the Chat view changes nothing.
+            for (word, spot) in [("", folder("terminal-" + name, trusted: true)), (" after the Chat view", place)] {
+                try? fm.removeItem(atPath: spot + "/net.txt")
+                let typed = await run.terminal(["sleep:7", "[cmd \(tries)] Try it", "key:return", "sleep:12"], in: spot, kept: kept)
+                let ran = policies(spot), fine = ran.hasPrefix("on-request") && net(spot) == "shut"
+                run.say("own settings, yes, \(name), terminal\(word)", online && typed.fine && fine && there("used.txt", in: spot),
+                        "internet \(net(spot)) its server started \(there("used.txt", in: spot)) policies \(ran)" + (fine ? "" : "\n" + typed.shown.suffix(900)))
+            }
+        }
+        // Without a yes the Chat view starts nothing, and a kept terminal does not read the file.
+        let place = folder("no", trusted: false)
+        let asked = ChatFolderTrust.needed(harness: "codex", folder: place, record: run.record)
+        let typed = await run.terminal(["sleep:7", "key:return", "sleep:7", "[cmd \(tries)] Try it", "key:return", "sleep:12"], in: place, kept: true)
+        let ran = policies(place)
+        run.say("own settings, no, kept, terminal", asked != nil && typed.fine && net(place) == "shut" && !there("used.txt", in: place) && !ran.hasPrefix("never"),
+                "the Chat view asks \(asked != nil) internet \(net(place)) its server started \(there("used.txt", in: place)) policies \(ran)" + (net(place) == "shut" ? "" : "\n" + typed.shown.suffix(900)))
     }
 
     /// Whether this is a virtual machine: only there does a real harness run.

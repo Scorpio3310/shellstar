@@ -11,6 +11,8 @@ instructions, are replaced by placeholders that keep the shape ("A model 1.", "A
   turn/interrupt) and of patches (accept, decline, acceptForSession), and model/list.
 - always: a new thread after it, in which the command allowed always is not asked about and the one allowed for that
   session is.
+- stopped: turn/interrupt while a command runs, with experimentalApi. The app has said `experimentalApi: true` since then,
+  and so does its line in the older recordings, which were made without it.
 - interrupt: turn/interrupt during a reply. auto: on-request with workspace-write, where nothing is asked.
 - words-after: the provider's -c words after `app-server`, which work as well as before it.
 - resume, resume-back, resume-terminal: thread/resume of session.jsonl's thread, again after `codex exec resume` went on

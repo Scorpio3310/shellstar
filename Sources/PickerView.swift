@@ -117,6 +117,8 @@ struct PickerView: View {
             })
         }
         .sheet(item: Binding(get: { state.loose.going }, set: { state.loose.going = $0 })) { GoOnSheet(state: state, editor: $0) }
+        // The page of the chats without a project came before the engine's answer: the first harness and model come with it.
+        .onChange(of: state.looseUnsettled, initial: true) { _, waits in if waits { Task { await state.settleLoose() } } }
         .sheet(isPresented: presented(.later)) { RunLaterSheet(later: state.later, room: detail.height > 0 ? detail.height : .infinity, actions: state.laterActions(), fixes: PickerState.laterFixes) }
         // Asked for by a task that needs it. The list comes back after it.
         .sheet(isPresented: $state.fencing, onDismiss: { state.show(.later) }) { FenceSheet(state: state) }

@@ -361,6 +361,13 @@ final class BenchProxy: Sendable {
         return (fd, Int(UInt16(bigEndian: address.sin_port)))
     }
 
+    /// A port of this Mac's loopback address that nothing listens on now, for a server that a run starts itself.
+    static func freePort() throws -> Int {
+        let (fd, port) = try listen()
+        close(fd)
+        return port
+    }
+
     /// The proxy's work, apart from its handle, so that the listening thread does not keep the handle alive: the
     /// proxy stops when the last benchmark engine that holds it goes.
     private final class Core: Sendable {

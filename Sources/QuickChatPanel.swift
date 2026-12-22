@@ -564,15 +564,12 @@ extension PickerState {
     /// The harness and the model that a chat without a project would start with now, as far as the window knows without
     /// asking: the folder's own, else what its first chat would choose. An empty model is not known.
     func loosePlan() -> (tool: String, model: String) {
-        let folder = LooseChats.folder, others = recentFolders.filter { !LooseChats.is($0.path) && $0.time > 0 }.map(\.path)
-        let tool = uses[folder] ?? listed.flatMap {
-            LooseChats.harness(of: $0, last: others.map { uses[$0] ?? fallbackTool } + [fallbackTool], limit: catalog.models.compactMap(\.limit).max())
-        } ?? fallbackTool
+        let folder = LooseChats.folder, tool = uses[folder] ?? listed.flatMap(looseHarness) ?? fallbackTool
         let kind = store.engine(for: folder)
         if let own = store.assignments(kind)[folder] { return (tool, own) }
         guard kind == engine.kind else { return (tool, "") }
         let models = catalog.adapted(to: tool)
-        return (tool, (models.model(fallback).flatMap { $0.blocked ? nil : $0 } ?? LooseChats.model(in: models, last: others.compactMap { saved[$0] }))?.id ?? "")
+        return (tool, (models.model(fallback).flatMap { $0.blocked ? nil : $0 } ?? LooseChats.model(in: models, last: looseUsed.compactMap { saved[$0] }))?.id ?? "")
     }
 }
 

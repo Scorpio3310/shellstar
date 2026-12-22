@@ -112,7 +112,7 @@ extension Tests {
         var correlator = CodexAppServer.Correlator()
         let written = [
             try correlator.send(.initialize(.init(clientInfo: .init(name: "shellstar", title: "Shellstar", version: "1.0"),
-                                                  capabilities: .init(experimentalApi: false)))).line,
+                                                  capabilities: .init(experimentalApi: true)))).line,
             try CodexAppServer.line(.initialized),
             try correlator.send(.threadStart(.init(model: "Qwen4-35B-A3B", modelProvider: Recipe.provider, cwd: "/Users/person/project",
                                                    approvalPolicy: .onRequest, sandbox: .workspaceWrite))).line,
@@ -327,6 +327,7 @@ extension Tests {
         let written = [
             try CodexAppServer.line(.turnStart(.init(threadId: thread, input: [.text("Start the dev server")])), id: .int(7)),
             try CodexAppServer.line(.turnInterrupt(.init(threadId: thread, turnId: turn)), id: .int(8)),
+            try CodexAppServer.line(.call("thread/backgroundTerminals/list", .object(["threadId": .string(thread)])), id: .int(9)),
         ]
         check(written.map(value) == session.app.map(value), "Codex: turn/interrupt names the thread and the turn")
         var correlator = CodexAppServer.Correlator()
@@ -361,7 +362,7 @@ extension Tests {
         var correlator = CodexAppServer.Correlator()
         let written = [
             try correlator.send(.initialize(.init(clientInfo: .init(name: "shellstar", title: "Shellstar", version: "1.0"),
-                                                  capabilities: .init(experimentalApi: false)))).line,
+                                                  capabilities: .init(experimentalApi: true)))).line,
             try CodexAppServer.line(.initialized),
             try correlator.send(.threadResume(.init(threadId: thread))).line,
             try correlator.send(.threadResume(.init(threadId: "019a1111-2222-7333-8444-555566667777"))).line,

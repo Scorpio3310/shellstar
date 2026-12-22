@@ -160,8 +160,10 @@ struct Launcher {
             // The harness, and the engine whose models are asked for: without one, that of new projects.
             case "--snapshot" where args.count == 2 || args.count == 3:
                 guard let kind = args.count == 3 ? EngineKind(rawValue: args[2]) : store.engine else { throw LauncherError.invalid }
-                let engine = Engines.make(kind, store: store)
                 Task.detached {
+                    // The menu waits for this, and not for a person whom macOS asks about the Keychain.
+                    if kind == .endpoint { _ = await EndpointKeys.answer(EndpointSettings.read(store)?.account ?? "", within: .seconds(3)) }
+                    let engine = Engines.make(kind, store: store)
                     for line in TerminalApp.snapshot(await engine.catalog(for: args[1]), store, engine: kind, here: NetEngine.own(engine)) { print(line) }
                     exit(0)
                 }
@@ -431,6 +433,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // The copies kept for Undo, and those of files that went with messages: at the start and once a day, what is too old
         // or too much goes.
         state.undoKeeper = .shared
+        Task { await UndoKeeper.shared.resume() }
         Task(priority: .background) { [state] in
             while !Task.isCancelled {
                 await UndoKeeper.shared.tidy()
@@ -804,6 +807,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             state.settingsNavigation.searching = true
             return
         }
+        // Its page is there to be written on: the window comes with it when it is closed, or behind another of the app's.
+        if command == .looseChat, state.enabled(command), let window, keyWindow() !== window { showWindow(forward: true) }
         state.perform(command)
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -869,6 +874,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         _ = await state.finished(within: grace)
         // A launch that was on its way when the app was asked to go has opened its chat meanwhile.
         await state.terminals.closeAll()
+        // A turn that was at work has ended with its chat, and can be undone at the next start.
+        await UndoKeeper.shared.settled()
         // What a chat had put into the background may run on: the app's next run names it.
         await Task.detached { ProcessKin.shared.report(all: true) }.value
     }
@@ -882,7 +889,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if waited { return .terminateNow }
         guard agreed(), benchmarkAgreed() else { return .terminateCancel }
         state.freeze()
-        guard state.busy || !state.terminals.chats.isEmpty || state.terminals.busy else { return .terminateNow }
+        guard state.busy || !state.terminals.chats.isEmpty || state.terminals.busy || UndoKeeper.shared.isEnding else { return .terminateNow }
         Task {
             await settle()
             sender.reply(toApplicationShouldTerminate: true)
@@ -901,7 +908,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     /// Edit > Undo then names and restores a project that was removed from the list.
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { state.undoManager }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !lingers }
+    /// AppKit asks this too when the small window closes while this one is hidden or in the Dock, as it counts only windows
+    /// that are in sight. This one is there all the same: only once it goes, with `leave`, does the app.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !lingers && (window == nil || leaving) }
     /// The chats are gone with the app, and so is what was said about them.
     func applicationWillTerminate(_ notification: Notification) {
         // After Install and Relaunch the worker takes over from here: it waits for this process to end.

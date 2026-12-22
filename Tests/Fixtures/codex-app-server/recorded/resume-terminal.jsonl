@@ -1,7 +1,7 @@
 # Recorded from codex-cli 0.179.0 (`codex app-server`) against fake-openai.js, with the provider in -c words before
 # app-server: thread/resume of a thread `codex exec` began in a terminal.
 # Started as: codex -c model_provider="shellstar" -c model_providers.shellstar.name="Canned" -c model_providers.shellstar.base_url="http://127.0.0.1:18433/v1" -c model_providers.shellstar.wire_api="responses" -c model_providers.shellstar.env_key="SHELLSTAR_KEY" -c model_context_window=32768 -m demo-model app-server
-> {"id":1,"method":"initialize","params":{"clientInfo":{"name":"shellstar","title":"Shellstar","version":"1.0"},"capabilities":{"experimentalApi":false}}}
+> {"id":1,"method":"initialize","params":{"clientInfo":{"name":"shellstar","title":"Shellstar","version":"1.0"},"capabilities":{"experimentalApi":true}}}
 < {"id":1,"result":{"userAgent":"shellstar/0.179.0 (Mac OS 27.3.0; arm64) unknown (shellstar; 1.0)","codexHome":"/Users/someone/.codex","platformFamily":"unix","platformOs":"macos"}}
 > {"method":"initialized"}
 > {"id":2,"method":"thread/resume","params":{"threadId":"01a2938f-82bb-7963-bb64-4d8b32a565e6","approvalPolicy":"untrusted","sandbox":"workspace-write"}}

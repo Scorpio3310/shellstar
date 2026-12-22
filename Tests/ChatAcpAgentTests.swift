@@ -534,6 +534,24 @@ extension Tests {
             await engine.stop()
         }
         check(AcpHarness.earlierRefused("goose", "Session not found") == nil, "acp: another error keeps its words")
+        // As 1.19.6 said it, kept to its folder with no port of the app's, in the macOS 27 VM.
+        let lost = "Internal error: OpenCode service failure"
+        check(AcpHarness.serverLost("opencode", version: "1.19.6", lost)?.words.hasPrefix("OpenCode 1.19.6 started, ") == true
+              && AcpHarness.serverLost("opencode", version: "2.6.6", lost) == nil && AcpHarness.serverLost("opencode", version: "1.19.6", "Internal error") == nil
+              && AcpHarness.serverLost("goose", version: "1.63.0", lost) == nil,
+              "acp: OpenCode 1 that started where another version had answered says so")
+        let program = MadeProgram { program, line in
+            guard let said = AcpJSON.parse(line) else { return }
+            switch said["method"]?.string {
+            case "initialize"?: program.reply(said, #"{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"agentInfo":{"name":"OpenCode","version":"1.19.6"}}"#)
+            default: program.say(#"{"jsonrpc":"2.0","id":\#(said["id"]?.text ?? "0"),"error":{"code":-32603,"message":"\#(lost)","data":{"service":"directory"}}}"#)
+            }
+        }
+        let engine = AcpEngine(harness: "opencode") { _, _ in program.agent }
+        let failure = await madeFailure { try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask)) }
+        let problem: ChatSetupProblem? = if case .setup(let problem)? = failure { problem } else { nil }
+        check(problem?.advice.contains("which -a opencode") == true, "acp: and its chat's card has it: \(failure.map { "\($0)" } ?? "-")")
+        await engine.stop()
     }
 
     /// The model changes before the first message also where the agent keeps no session until something is said in it, as
@@ -615,6 +633,7 @@ extension Tests {
             """#.utf8).write(to: place.appendingPathComponent("2026-12-21T22-23-17-439Z_" + session + ".jsonl"))
         var places = AcpHistory.Places()
         places.omp = root
+        places.fence = root.appendingPathComponent("fence")
         func named(_ harness: String, _ session: String?, folder: String = "/p") throws -> [String: String] {
             try AcpHarness.environment(harness, existing: [:], folder: folder, session: session, places: places)
         }

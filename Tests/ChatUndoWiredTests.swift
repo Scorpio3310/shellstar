@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Undo a Turn in a whole conversation, with an engine that runs no program: the picture goes before the message, the
 /// turn that ends has its card, and the next message says what was undone. Part of SHELLSTAR_TEST_ONLY=undo.
@@ -101,6 +102,119 @@ extension Tests {
         again.load(ChatHistory(turns: chat.turns))
         check(await until { again.undo.turns.count == 5 } && Set(again.undo.turns.keys) == [first, next, stopped, waited, cut], "After the app's next start the turns can still be undone: \(again.undo.turns.keys.sorted())")
         check(again.undo.untold.undone == ["a.txt"], "And what was undone last is still to be told")
+        try await undoQuit(root)
+        try await undoReasons(root)
+    }
+
+    /// Never silence: what a turn that ran a command says when its picture takes long, and when there is none.
+    @MainActor private static func undoReasons(_ root: URL) async throws {
+        let base = root.appendingPathComponent("reasons"), project = base.appendingPathComponent("project").path
+        try fm.createDirectory(atPath: project, withIntermediateDirectories: true)
+        try "1\n".write(toFile: project + "/a.txt", atomically: false, encoding: .utf8)
+        let slow = Mutex(false), full = Mutex(false)
+        var limits = UndoLimits(), tools = UndoFuzz.tools(base)
+        limits.message = .seconds(120)
+        tools.free = { _ in
+            if slow.withLock({ $0 }) { usleep(2_500_000) }
+            return full.withLock { $0 } ? 0 : .max
+        }
+        let keeper = UndoKeeper(base.appendingPathComponent("Undo"), limits: limits, tools: tools), fake = FakeChatEngine()
+        let chat = ChatSessionController(harness: "claude", folder: project, model: "m", session: nil, copies: keeper) { _ in fake }, undo = chat.undo
+        func until(_ done: () -> Bool) async -> Bool {
+            let end = ContinuousClock.now + .seconds(120)
+            while !done() {
+                if ContinuousClock.now >= end { return false }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return true
+        }
+        func turn(_ text: String, kind: ChatToolCall.Kind = .execute, _ body: () throws -> Void) async throws -> String {
+            let before = chat.turns.count
+            try await chat.send(text)
+            _ = await until { chat.turns.count > before && chat.busy }
+            await fake.say(.toolStarted(id: text, name: "Bash", kind: kind, title: "make"), .toolFinished(id: text, output: "", failed: false))
+            try body()
+            await fake.say(.turnEnded(.endTurn, usage: nil))
+            _ = await until { !chat.busy }
+            return chat.turns.last?.id ?? ""
+        }
+        func write(_ text: String) throws { try text.write(toFile: project + "/a.txt", atomically: false, encoding: .utf8) }
+
+        let first = try await turn("One") { slow.withLock { $0 = true }; try write("2\n") }
+        check(await until { undo.preparing == [first] }, "A picture that takes longer than a second is said")
+        check(undo.card(first, files: [.writing("2\n", path: project + "/a.txt")], busy: false).undo == .preparing, "On the card of the turn")
+        slow.withLock { $0 = false }
+        _ = await undo.result(of: first)
+        check(undo.preparing.isEmpty && undo.card(first, files: [], busy: false).undo == .can && undo.carded == [first], "And then Undo is there")
+
+        let second = try await turn("Two") { full.withLock { $0 = true }; try write("3\n") }
+        let answer = await undo.result(of: second), card = undo.card(second, files: [], busy: false)
+        check(answer == .failure(.space) && card.heading == "Files may have changed" && card.foot == "Can’t be undone: there is too little space left on this Mac to keep copies.", "With no room for copies the turn says so: \(card.foot ?? "nothing")")
+        check(undo.carded == [first, second] && undo.turns[second] == nil && undo.kept.count == 1, "It has a card, and nothing counts with it as a turn that can be undone")
+        check(ChatBlock.placed(chat.turns, folder: project, undoable: undo.carded).contains { if case .changes(second, _) = $0.block { true } else { false } }, "In the column too")
+        let third = try await turn("Three", kind: .read) {}
+        _ = await undo.result(of: third)
+        check(!undo.carded.contains(third), "A turn that only read has nothing to say")
+        full.withLock { $0 = false }
+
+        // The message goes before the picture is there, and the harness is quicker still.
+        var short = UndoLimits()
+        short.message = .milliseconds(200)
+        let quick = UndoKeeper(base.appendingPathComponent("Quick"), limits: short, tools: tools), hasty = FakeChatEngine()
+        let other = ChatSessionController(harness: "claude", folder: project, model: "m", session: nil, copies: quick) { _ in hasty }
+        await quick.store(project).warm()
+        slow.withLock { $0 = true }
+        try await other.send("Four")
+        _ = await until { other.busy }
+        await hasty.say(.toolStarted(id: "4", name: "Bash", kind: .execute, title: "make"), .toolFinished(id: "4", output: "", failed: false))
+        try write("4\n")
+        slow.withLock { $0 = false }
+        await hasty.say(.turnEnded(.endTurn, usage: nil))
+        _ = await until { !other.busy }
+        let fourth = other.turns.last?.id ?? "", late = await other.undo.result(of: fourth), shown = other.undo.card(fourth, files: [], busy: false)
+        check(late == .failure(.late) && shown.heading == "1 file changed" && shown.undo == .none && shown.foot == "Can’t be undone: its files changed before they could be copied. By a command it ran, or by you meanwhile.",
+              "A turn that was quicker than its picture says so: \(shown.heading), \(shown.foot ?? "nothing")")
+        let opened = await other.undo.difference(UndoPath("a.txt"), in: fourth)
+        check(opened?.added == 1 && opened?.removed == 1, "And its card opens to what changed")
+
+        let again = ChatSessionController(harness: "claude", folder: project, model: "m", session: chat.session, copies: UndoKeeper(keeper.base, limits: limits, tools: UndoFuzz.tools(base))) { _ in FakeChatEngine() }
+        again.load(ChatHistory(turns: chat.turns))
+        check(await until { again.undo.carded == [first, second] } && again.undo.without[second]?.missing == .space, "The next start says the same")
+    }
+
+    /// The app quits while a turn is at work, and the picture after it takes a moment.
+    @MainActor private static func undoQuit(_ root: URL) async throws {
+        let base = root.appendingPathComponent("quit"), project = base.appendingPathComponent("project").path
+        try fm.createDirectory(atPath: project, withIntermediateDirectories: true)
+        func write(_ name: String, _ text: String) throws { try text.write(toFile: project + "/" + name, atomically: false, encoding: .utf8) }
+        try write("a.txt", "1\n")
+        let slow = Mutex(false)
+        var limits = UndoLimits(), tools = UndoFuzz.tools(base)
+        limits.message = .seconds(120); limits.later = .seconds(120)
+        tools.free = { _ in
+            if slow.withLock({ $0 }) { usleep(400_000) }
+            return .max
+        }
+        let keeper = UndoKeeper(base.appendingPathComponent("Undo"), limits: limits, tools: tools), fake = FakeChatEngine()
+        let chat = ChatSessionController(harness: "claude", folder: project, model: "m", session: nil, copies: keeper) { _ in fake }
+        try await chat.send("Add a line")
+        let end = ContinuousClock.now + .seconds(120)
+        while !chat.busy, ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(5)) }
+        try write("a.txt", "1\n2\n")
+        try write("new.txt", "new\n")
+        check(!keeper.isEnding, "While the turn runs there is nothing to wait for")
+        slow.withLock { $0 = true }
+        await chat.end()
+        check(keeper.isEnding, "The chat has ended, and the picture after its turn is still being taken")
+        await keeper.settled(within: .milliseconds(1))
+        check(keeper.isEnding, "The wait has an end of its own")
+        await keeper.settled()
+        check(!keeper.isEnding, "And is over once the picture is taken")
+        let next = UndoKeeper(keeper.base, limits: limits, tools: UndoFuzz.tools(base)).store(project)
+        let turns = await next.turns(harness: "claude", session: chat.session)
+        check(turns.map { $0.files.map(\.shown) } == [["a.txt", "new.txt"]], "The next start has the turn that the quit cut short: \(turns.map { $0.files.map(\.shown) })")
+        guard let turn = turns.first else { return }
+        check(try await next.undo(turn.id).get().done == ["a.txt", "new.txt"] && (try? String(contentsOfFile: project + "/a.txt", encoding: .utf8)) == "1\n", "And can undo it")
     }
 }
 /// The chats of a line, as a check sets them.

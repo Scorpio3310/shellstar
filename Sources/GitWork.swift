@@ -127,6 +127,19 @@ struct GitPlace: Equatable, Sendable {
     }
 }
 
+/// One commit or one merge while git is at it: the person's word that it is to stop, and what it is at. Only git itself is
+/// stopped by it, with all it started. What looks at the folder after that, and puts it back, comes to its end.
+final class GitRun: Sendable, Equatable {
+    private let told = OSAllocatedUnfairLock(initialState: (stopped: false, trace: String?.none))
+    var stopped: Bool { told.withLock { $0.stopped } }
+    func stop() { told.withLock { $0.stopped = true } }
+    /// Where git writes down what it does.
+    func follow(_ trace: String) { told.withLock { $0.trace = trace } }
+    /// The hook of the repository's that runs at this moment.
+    @concurrent func hook() async -> String? { told.withLock { $0.trace }.flatMap(GitTrace.running) }
+    static func == (a: GitRun, b: GitRun) -> Bool { a === b }
+}
+
 /// What came of asking git for something.
 struct GitAnswer: Sendable {
     enum End: Equatable, Sendable {
@@ -142,6 +155,8 @@ struct GitAnswer: Sendable {
         case unfenced
     }
     var end: End
+    /// It was stopped because the person said so, and not for the time it took. Then it ends `late` too.
+    var halted = false
     /// What it printed, and what it said of itself. Hooks speak through the second.
     var output = Data()
     var said = Data()
@@ -161,6 +176,9 @@ struct GitAnswer: Sendable {
     static let unstarted = "Could not start git."
     static let late = "git did not finish in time."
     static let unfenced = "git was not started: Keep to This Folder could not be put around it."
+    static let halted = "Stopped."
+    /// Why git was stopped, for one that ended `late`. `hook`: the one of the repository's that it was at.
+    func unfinished(_ hook: String?) -> String { halted ? Self.halted : hook.map { "The repository's \($0) hook did not finish in time." } ?? Self.late }
     /// Why it did not work, in words: git's own line for it, which starts with "fatal:" or "error:", else `otherwise`.
     func fault(_ otherwise: String) -> String {
         switch end {
@@ -226,6 +244,8 @@ struct GitWork: Sendable {
     var shell = ChatShell.account
     var environment = env
     var patience: Duration = .seconds(180)
+    /// What stops the one git that a commit or a merge is, when the person says so. The questions around it have none.
+    var going: GitRun?
     /// The limit for the merge itself where it is another than `patience`: the checks stop it early.
     var mergePatience: Duration?
     /// How long it waits, in seconds, before it asks or tries once more to put a repository back. A Mac that has run out of
@@ -236,6 +256,7 @@ struct GitWork: Sendable {
     var patient: GitWork {
         var work = self
         work.patience = max(patience, .seconds(600))
+        work.going = nil
         return work
     }
     var fence: Fence = { command, _ in command }
@@ -295,7 +316,7 @@ struct GitWork: Sendable {
         let values = values
         let home = values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/"
         var answer = await Self.launch(shell.path, shell.arguments(["/bin/sh", "-c", script, "sh", mark, "/usr/bin/env"] + outer + command),
-                                       environment: values, directory: home, input: input, patience: patience)
+                                       environment: values, directory: home, input: input, patience: patience, going: going)
         guard let output = Self.after(mark, answer.output), let said = Self.after(mark, answer.said) else {
             // The shell ended or was stopped before it came to git.
             return GitAnswer(end: answer.end == .late ? .late : .unstarted, said: answer.said)
@@ -382,7 +403,7 @@ struct GitWork: Sendable {
     }
 
     @concurrent private static func launch(_ path: String, _ arguments: [String], environment: [String: String], directory: String,
-                                           input: Data?, patience: Duration) async -> GitAnswer {
+                                           input: Data?, patience: Duration, going: GitRun? = nil) async -> GitAnswer {
         guard let scratch = scratch() else { return GitAnswer(end: .unstarted) }
         defer { try? fm.removeItem(at: scratch) }
         let out = scratch.appendingPathComponent("out"), err = scratch.appendingPathComponent("err"), feed = scratch.appendingPathComponent("in")
@@ -420,9 +441,9 @@ struct GitWork: Sendable {
             let watch = Task.detached {
                 // A Mac that sleeps does not use up the time.
                 let clock = SuspendingClock(), deadline = clock.now + patience
-                while clock.now < deadline {
+                while clock.now < deadline, going?.stopped != true {
                     if ended.withLock({ $0 }) { return }
-                    try? await Task.sleep(for: min(.milliseconds(500), deadline - clock.now))
+                    try? await Task.sleep(for: min(.milliseconds(going == nil ? 500 : 100), deadline - clock.now))
                 }
                 guard !ended.withLock({ $0 }), let entry = ProcessTree.entry(pid) else { return }
                 late.withLock { $0 = true }
@@ -435,6 +456,7 @@ struct GitWork: Sendable {
         var answer = GitAnswer(end: process.terminationReason == .exit ? .exit(process.terminationStatus) : .stopped)
         if late.withLock({ $0 }) {
             answer.end = .late
+            answer.halted = going?.stopped == true
             // The shell may be gone before the git it started. Whoever reads this answer goes on in the same repository, so
             // nothing of it may run any more.
             await guarding.withLock { $0 }?.value
@@ -447,8 +469,9 @@ struct GitWork: Sendable {
 
     /// Stops git as Control-C in a terminal does: git takes its locks away, and a hook puts back what it had moved out of
     /// its way. What does not end for that is ended as a chat is.
-    private static func stop(_ leader: ProcessEntry) async {
-        var family: [ProcessEntry] = []
+    /// `others`: what of it is known already, for a leader that is no shell of the app's.
+    static func stop(_ leader: ProcessEntry, with others: [ProcessEntry] = []) async {
+        var family = others
         /// What runs of it now, in one look: what still carries the shell's number, and what those that were found before have
         /// started. The shell may have started git at the very moment it was told to stop, and be gone since.
         func running() -> [ProcessEntry] {

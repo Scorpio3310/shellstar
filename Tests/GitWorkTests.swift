@@ -85,6 +85,32 @@ struct GitLab: Sendable {
     func hook(_ name: String, _ text: String, in path: String) { program(text, path + "/.git/hooks/" + name) }
     /// Waits for something that is sure to come, however busy the Mac is.
     nonisolated(nonsending) func until(_ holds: () -> Bool) async { while !holds() { try? await Task.sleep(for: .milliseconds(20)) } }
+    /// Waits for a hook that writes its number in `hook`, stops the step, and says which hook it was and whether that ended
+    /// within a minute.
+    nonisolated(nonsending) func stopsSoon(_ going: GitRun) async -> (hook: String?, soon: Bool) {
+        let file = root.path + "/hook"
+        await until { read(file).hasSuffix("\n") }
+        let pid = pid_t(read(file).dropLast()) ?? 0
+        func there() -> Bool { ProcessTree.entry(pid).map { !$0.zombie } ?? false }
+        // git writes the hook down as it starts it, and the hook may be quicker.
+        var hook = await going.hook()
+        for _ in 0 ..< 500 where hook == nil {
+            try? await Task.sleep(for: .milliseconds(20))
+            hook = await going.hook()
+        }
+        guard there() else { return (hook, false) }
+        going.stop()
+        return (hook, await within(.seconds(60)) { !there() })
+    }
+    /// Whether it comes to hold at all, for what a fault would let wait for ever.
+    nonisolated(nonsending) func within(_ limit: Duration = .seconds(120), _ holds: () -> Bool) async -> Bool {
+        let clock = ContinuousClock(), end = clock.now + limit
+        while !holds() {
+            if clock.now > end { return false }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return true
+    }
 
     /// All there is in a folder: every file with its mode and its bytes. Of git's own, without the objects and the log,
     /// which only ever grow: those are asked for by name.
@@ -495,7 +521,7 @@ extension Tests {
         repeat {
             work.patience = .seconds(patience)
             patience *= 2
-            try await fails("A hook that never ends", failed("git did not finish in time. Nothing was committed."))
+            try await fails("A hook that never ends") { $0 == .failed("The repository's pre-commit hook did not finish in time. Nothing was committed.") || $0 == .failed("git did not finish in time. Nothing was committed.") }
         } while !fm.fileExists(atPath: lab.root.path + "/began")
         // And one that can't be stopped but by force, so that git leaves its things behind.
         lab.program("trap '' INT HUP TERM\nexec \"$@\"", lab.bin + "/deaf")
@@ -505,8 +531,26 @@ extension Tests {
         repeat {
             work.patience = .seconds(patience)
             patience *= 2
-            try await fails("A git that has to be killed", failed("git did not finish in time. Nothing was committed."))
+            try await fails("A git that has to be killed") { if case .failed(let text) = $0 { text.hasSuffix(" did not finish in time. Nothing was committed.") } else { false } }
         } while !fm.fileExists(atPath: lab.root.path + "/began")
+        work = lab.work
+        // The person stops it: before git has begun, and in the hook, which goes too.
+        lab.hook("pre-commit", "echo $$ > \"\(lab.root.path)/hook\"; while :; do sleep 0.05; done", in: path)
+        work.patience = .seconds(180)
+        for early in [true, false] {
+            let going = GitRun(), before = lab.whole(path)
+            try? fm.removeItem(atPath: lab.root.path + "/hook")
+            if early { going.stop() }
+            let stopping = Task {
+                guard !early else { return (String?.none, true) }
+                return await lab.stopsSoon(going)
+            }
+            let end = await work.commit(["a.txt", "b.txt", "new.txt"].map { state.file($0)! }, message: "Text", as: state, in: place, going: going), (hook, soon) = await stopping.value
+            check(soon, "Stop ends git and the hook, long before their time is over")
+            check(end == .failed("Stopped. Nothing was committed."), "A commit that the person stops \(early ? "at once" : "while a hook hangs"): \(end)")
+            check(hook == (early ? nil : "pre-commit"), "The hook it was at is known: \(hook ?? "none")")
+            same(before, lab.whole(path), "And all is as it was")
+        }
         work = lab.work
         try fm.removeItem(atPath: path + "/.git/hooks/pre-commit")
 
@@ -751,6 +795,21 @@ extension Tests {
         }
         work = lab.work
         lab.git("config", "--remove-section", "filter.slow", in: shop); try fm.removeItem(atPath: shop + "/.git/info/attributes")
+
+        // The person stops a merge while a hook hangs.
+        lab.hook("pre-merge-commit", "echo $$ > \"\(lab.root.path)/hook\"; while :; do sleep 0.05; done", in: shop)
+        try? fm.removeItem(atPath: lab.root.path + "/hook")
+        work.mergePatience = .seconds(180)
+        let going = GitRun(), stood = lab.git("ls-files", "--stage", "-v", in: shop) + lab.git("status", "--porcelain=v2", in: shop) + lab.git("for-each-ref", in: shop)
+        let stopping = Task {
+            return await lab.stopsSoon(going)
+        }
+        let halted = await work.merge(try await work.tryMerge(place), going: going), (at, soon) = await stopping.value
+        check(soon, "Stop ends git and the hook of a merge, long before their time is over")
+        check(halted == .failed("Stopped. Nothing was merged.") && at == "pre-merge-commit", "A merge that the person stops while a hook hangs: \(halted), \(at ?? "no hook")")
+        check(stood == lab.git("ls-files", "--stage", "-v", in: shop) + lab.git("status", "--porcelain=v2", in: shop) + lab.git("for-each-ref", in: shop) && !fm.fileExists(atPath: shop + "/.git/MERGE_HEAD"), "And all is as it was")
+        work = lab.work
+        try fm.removeItem(atPath: shop + "/.git/hooks/pre-merge-commit"); lab.git("update-ref", "ORIG_HEAD", "HEAD~", in: shop)
 
         // So is what they write in a file of the merge's while git is still at it, before there is a merge that could be ended.
         lab.git("config", "filter.slow.smudge", "slow", in: shop); lab.write("*.slow filter=slow\n", shop + "/.git/info/attributes")

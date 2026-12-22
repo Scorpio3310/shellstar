@@ -195,6 +195,13 @@ extension Tests {
         var awake: [Bool] = [], notices: [ChatNotice] = []
         picker.laterHold = { if awake.last != $0 { awake.append($0) } }
         picker.laterMac = { _ in LaterMac() }
+        // Two minutes without an answer pass at once.
+        var ahead: TimeInterval = 0
+        picker.laterMoment = {
+            var now = LaterMoment.now()
+            now.date += ahead; now.awake += ahead; now.clock += ahead
+            return now
+        }
         picker.laterGround = LaterGround(tool: tool, shell: ChatShell(path: "/bin/sh", flags: []), environment: values)
         terminals.effects.notify = { notices.append($0) }
         let shop = try bench.project("shop", "one")
@@ -331,6 +338,55 @@ extension Tests {
         picker.later.start()
         check(await until(.seconds(30)) { !picker.later.running } && picker.later.list[next.id]?.result?.words().hasPrefix("Not started: needs Keep to This Folder") == true && started.count == 3,
               "Without the project's word no harness starts: \(picker.later.list[next.id]?.result?.words() ?? "-")")
+        // A program outside the fence, as the person's shell files start one: Don't Ask in This Folder answers nothing by
+        // itself then, and nobody is there. The next task begins all the same. What a task leaves running ends with it.
+        holds = true
+        try bench.store.setFence(shop.path, Fence.Setting(.keepUnasked))
+        try bench.store.assign(shop.path, check: nil)
+        ProcessKin.shared.start()
+        defer { ProcessKin.shared.stop() }
+        let notes = root.appendingPathComponent("left")
+        try fm.createDirectory(at: notes, withIntermediateDirectories: true)
+        /// A program of the chat's that has left its tree. It ends by itself after two minutes, whatever becomes of the check.
+        func leave(_ name: String, _ chat: OpenChat, sandbox: String = "") async throws -> ProcessEntry? {
+            let script = "sleep 0.3\n\(sandbox) nohup /bin/sh -c 'echo $$ > \"$PIDS/\(name)\"; i=0; while [ $i -lt 400 ]; do sleep 0.3; i=$((i+1)); done' >/dev/null 2>&1 &\nsleep 1"
+            let pipe = try ChatPipe.start(["/bin/sh", "-c", script], environment: ChatEnvironment.list(["PATH": "/usr/bin:/bin", "PIDS": notes.path]), directory: chat.folder)
+            if let leader = pipe.leader { ProcessKin.shared.follow(leader, chat: chat.id, folder: chat.folder) }
+            for await output in pipe.output { if case .ended = output { break } }
+            let file = notes.appendingPathComponent(name)
+            _ = await until(.seconds(20)) { (try? String(contentsOf: file, encoding: .utf8))?.hasSuffix("\n") == true }
+            return (try? String(contentsOf: file, encoding: .utf8)).flatMap { pid_t($0.dropLast()) }.flatMap { ProcessTree.entry($0) }
+        }
+        engine = LaterEngine()
+        let asker = LaterTask(folder: shop.path, message: "Ask first", harness: "pi", model: large, engine: picker.engine.identity, engineName: picker.engine.name)
+        let after = LaterTask(folder: shop.path, message: "Go on", harness: "pi", model: large, engine: picker.engine.identity, engineName: picker.engine.name)
+        for task in [asker, after] { _ = picker.later.add(task) }
+        _ = await until { [asker, after].allSatisfy { picker.later.ready[$0.id]?.starts == true } }
+        picker.later.start()
+        _ = await until(.seconds(40)) { picker.later.list[asker.id]?.work?.used == true && picker.later.live?.doing != nil }
+        guard let one = picker.later.list[asker.id]?.work.flatMap(picker.laterChat(of:)), let outside = try await leave("outside", one) else { return check(false, "A program runs outside the first task's fence") }
+        defer { if ProcessTree.alive(outside) { kill(outside.pid, SIGKILL) } }
+        await engine.say(.turnStarted(id: "t1"))
+        await engine.say(.toolStarted(id: "c1", name: "Bash", kind: .execute, title: "npm test"))
+        await engine.say(.approval(id: "a1", ChatApproval(tool: "c1", kind: .execute, summary: "Run npm test", options: [.once, .deny])))
+        check(await until(.seconds(40)) { picker.later.live?.doing == .asking }, "With a program outside its fence a task has to ask: \(String(describing: picker.later.live?.doing))")
+        engine = LaterEngine()
+        ahead += 130
+        check(await until(.seconds(60)) { picker.later.list[after.id]?.work?.used == true && picker.later.live?.id == after.id && picker.later.live?.doing != nil }, "Nobody answers for two minutes: the next task begins")
+        let asked = picker.later.list[asker.id]?.result
+        check(asked?.kind == .asks && asked?.note == "Run npm test" && asked?.because?.hasSuffix(" runs outside its folder, so it had to ask.") == true && one.conversation?.pendingApproval != nil && !one.unattended,
+              "The first says what it asks and why, and keeps its card: \(asked?.words() ?? "-"), \(asked?.note ?? "-"), \(asked?.because ?? "-")")
+        guard let two = picker.later.list[after.id]?.work.flatMap(picker.laterChat(of:)), let own = try await leave("own", two, sandbox: "\(Fence.sandbox) -p '(version 1)(allow default)'"),
+              let shell = try await leave("shell", two) else { return check(false, "Two programs outlive the second task's") }
+        defer { for left in [own, shell] where ProcessTree.alive(left) { kill(left.pid, SIGKILL) } }
+        check(ProcessTree.alive(own) && ProcessTree.alive(shell), "Both run while the task does")
+        place = picker.later.list[after.id]?.work?.folder ?? root.path
+        try await turn("t1", "on\n")
+        check(await until(.seconds(60)) { !picker.later.running }, "The list comes to its end")
+        check(!ProcessTree.alive(own) && ProcessTree.alive(shell), "What the task left running in its fence ends with it; a program that began outside, as the person's shell files start one, stays")
+        check(picker.later.list[after.id]?.result?.kind == .unchecked(nil) && picker.later.list.news == "Run Later is done: 0 of 2 passed their check", "and the second is done: \(picker.later.list[after.id]?.result?.words() ?? "-"), \(picker.later.list.news ?? "-")")
+        let kept = picker.later.list.recovered()[asker.id]?.result
+        check(kept?.kind == .unanswered && kept?.because == asked?.because && kept?.note == "Run npm test", "After a restart the question and its reason can still be read")
         await terminals.closeAll()
     }
 

@@ -203,11 +203,13 @@ extension GitWork {
     // MARK: The merge
 
     /// Merges what was tried. Only a try that came out clean goes, and only while everything is as it was then.
-    func merge(_ tried: GitMergeTry, working: @Sendable (String) async -> Bool = { _ in false }) async -> GitMergeEnd {
-        await GitQueue.shared.alone(tried.into) { await mergeAlone(tried, working: working) }
+    ///
+    /// `going`: stops it, also while a hook hangs. The folder is put back then as after any other merge that did not end.
+    func merge(_ tried: GitMergeTry, going: GitRun? = nil, working: @Sendable (String) async -> Bool = { _ in false }) async -> GitMergeEnd {
+        await GitQueue.shared.alone(tried.into) { await mergeAlone(tried, going, working: working) }
     }
 
-    private func mergeAlone(_ tried: GitMergeTry, working: @Sendable (String) async -> Bool) async -> GitMergeEnd {
+    private func mergeAlone(_ tried: GitMergeTry, _ going: GitRun?, working: @Sendable (String) async -> Bool) async -> GitMergeEnd {
         let into = tried.into
         let now: GitMergeTry
         do { now = try await tryMerge(tried.from, working: working) } catch { return .failed(error.text) }
@@ -231,6 +233,8 @@ extension GitWork {
             now.finding = .working
             return .moved(now)
         }
+        guard going?.stopped != true else { return .failed(GitAnswer.halted + " Nothing was merged.") }
+        going?.follow(trace)
         // For the next start of the app, if it is stopped before this is over. See GitRecover.swift.
         guard let held = GitRecord(tried, before, kept).write(in: scratch) else { return .failed("git's folder can't be written to.") }
         record = held
@@ -241,6 +245,7 @@ extension GitWork {
         let options = ["GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "branch.\(tried.target).mergeOptions", "GIT_CONFIG_VALUE_0": ""]
         var merging = self
         merging.patience = mergePatience ?? patience
+        merging.going = going
         let made = await merging.run(["-C", into.top] + settings
                                 + ["merge", "--no-edit", "--no-autostash", "--no-squash", "--commit", "--no-stat", "--no-overwrite-ignore", "-s", "ort",
                                    "-m", "Merge branch '\(tried.branch)'", tried.tip],
@@ -270,7 +275,7 @@ extension GitWork {
         guard let done else { return (.half(Self.unsure(into), command: nil), true) }
         if done { return (.done(before: await short(tried.base, into)), false) }
         // Whose hook it was, and which files, is only there until it is taken back.
-        let hook = made.end == .late ? nil : GitTrace.refused(trace)
+        let hook = made.end == .late ? GitTrace.running(trace) : GitTrace.refused(trace)
         let unmerged = await ask(["diff", "--name-only", "--diff-filter=U", "-z", "--no-ext-diff"], into).fields
         fm.createFile(atPath: scratch.appendingPathComponent(GitRecord.taking).path, contents: nil)
         let half = await takeBack(tried, to: before, kept)
@@ -286,7 +291,7 @@ extension GitWork {
     private func failed(_ made: GitAnswer, hook: String?, unmerged: [GitPath], _ into: GitPlace) -> GitMergeEnd {
         // Only a git that had to be killed leaves its lock. Whether another has it by now can't be told, so it stays.
         let lock = fm.fileExists(atPath: into.data + "/index.lock") ? " It left its lock behind: \(shortened(into.data))/index.lock. Delete it when no git is at work." : ""
-        if made.end == .late { return .failed(GitAnswer.late + " Nothing was merged." + lock) }
+        if made.end == .late { return .failed(made.unfinished(hook) + " Nothing was merged." + lock) }
         if !unmerged.isEmpty { return .conflicts(Array(Set(unmerged)).sorted()) }
         // git adds how to finish a merge that is no longer there.
         if let hook { return .refused(hook: hook, output: GitAnswer.lines(made.said).filter { !$0.hasPrefix("Not committing merge;") }) }
@@ -400,7 +405,7 @@ extension GitWork {
         return true
     }
     /// A word for a shell, in quotes only where it needs them.
-    private static func quoted(_ word: String) -> String {
+    static func quoted(_ word: String) -> String {
         word.unicodeScalars.allSatisfy { $0.properties.isAlphabetic || "0123456789_@%+=:,./-".unicodeScalars.contains($0) } ? word : "'" + word.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
     }
     /// What the person is told when it could not be put back, and what they can do about it.

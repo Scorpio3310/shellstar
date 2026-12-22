@@ -59,6 +59,7 @@ extension Tests {
         try await crashedWithCutFiles(temp)
         try await crashedAndGitWentOn(temp)
         try await crashedInAHook(temp)
+        try await crashedInAHookThatHangs(temp)
         try await crashedElsewhere(temp)
     }
 
@@ -198,6 +199,51 @@ extension Tests {
                 same(before, whole(lab, shop, tree), "A merge that a hook refused is taken back")
                 check(told == [GitRecovery(shop: "shop", branch: "fix", target: "main")], "And said: \(told)")
             }
+        }
+    }
+
+    /// The app is ended by force because a hook hangs, and git and the hook are there still when it is opened again.
+    @MainActor private static func crashedInAHookThatHangs(_ temp: URL) async throws {
+        for how in ["stopped", "in time"] {
+            let (lab, shop, tree) = try shop(temp, "hangs, " + how), work = lab.work, root = lab.root.path
+            lab.hook("commit-msg", "echo $$ > \"\(root)/began\"; while :; do sleep 0.05; done", in: shop)
+            let before = whole(lab, shop, tree)
+            try await crash(lab, tree, at: "began")
+            await lab.until { number(root + "/began") > 1 }
+            func gone() -> Bool { ProcessTree.entry(number(root + "/began")).map(\.zombie) ?? true }
+            check(!gone(), "The hook hangs on when the app has gone")
+            if how == "in time" {
+                let done = Shared(false), waiting = Task { let told = await work.recover(tree, given: 0, grace: 2); done.set(true); return told }
+                check(await lab.within { done.get() }, "The wait for a git from before has an end")
+                let told = await waiting.value
+                check(told == [GitRecovery(shop: "shop", branch: "fix", target: "main")] && gone(), "A git from before that hangs is stopped when its time is over: \(told)")
+                same(before, whole(lab, shop, tree), "And its merge is taken back")
+                continue
+            }
+            let desk = GitDesk(work: work), chat = GitTalk().chat(tree), other = GitTalk().chat(shop)
+            let recovering = Task { await desk.recover([(shop, nil), (tree, nil)]) }
+            _ = await lab.within { desk.pending(in: tree)?.hook != nil }
+            let merge = desk.pending(in: shop)
+            check(merge?.words.hasPrefix("git is still merging fix into main in shop, from before Shellstar was closed. The repository's commit-msg hook is running. If it is not done by ") == true && merge?.run != nil,
+                  "It is said at once, in the project and in its worktree: \(merge?.words ?? "nothing")")
+            check(desk.offer(chat) == GitOffer(linked: true, commit: GitPending.reason, merge: GitPending.reason, remove: GitPending.reason) && desk.offer(other)?.commit == GitPending.reason,
+                  "Until it is settled none of the three is there: \(String(describing: desk.offer(chat)))")
+            desk.go(.merge, chat)
+            check(desk.sheet == nil && desk.refused == merge, "Also not from a line in the conversation, which says why")
+            desk.understood()
+            // git's lock stays behind, as of a git that had to be killed.
+            lab.write("", shop + "/.git/index.lock")
+            merge?.run?.stop()
+            check(await lab.within { gone() }, "Stop ends git and its hook")
+            await recovering.value
+            let stuck = desk.pending(in: tree)
+            check(stuck?.run == nil && stuck?.command == "rm '\(shop)/.git/index.lock'" && desk.offer(chat)?.merge == GitPending.reason && desk.told.count == 1, "What is in the way is told, with the command for it: \(stuck?.words ?? "nothing") \(stuck?.command ?? "")")
+            desk.read()
+            lab.run(["/bin/sh", "-c", stuck?.command ?? "false"], in: root)
+            desk.lookAgain(tree)
+            _ = await lab.within { !desk.told.isEmpty }
+            check(desk.told == [GitRecovery(shop: "shop", branch: "fix", target: "main")] && desk.pending.isEmpty && desk.offer(chat)?.merge == nil, "Looked at again after that, it is taken back, and all three are there: \(desk.told)")
+            same(before, whole(lab, shop, tree), "And all is as it was")
         }
     }
 

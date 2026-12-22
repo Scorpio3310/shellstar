@@ -157,6 +157,15 @@ extension Tests {
         let asked = await BenchProcess.run([NetworkBlock.sandbox, "-p", tagged, "/bin/cat", home.path + "/.openclaw/openclaw.json"], environment: ["PATH": "/usr/bin:/bin"], patience: .seconds(30))
         check(["docker", "ssh", "jupyter", "editor", "openclaw", "hermes", "harness", "login"].allSatisfy { tagged.contains(run.uuidString + "." + $0 + "\")") } && asked?.ending.status == 1, "macOS takes each rule with its word, and it still holds")
 
+        let hub = NetworkHub(), chat = UUID(), why = LocalServices.Kind.docker.words(.internet), when = Date()
+        for id in 1 ... 2 {
+            hub.record(NetFlow(id: id, chat: chat, run: run, started: when, ended: when, host: "Docker", address: "Docker", port: 0, seenBy: .proxy, chain: ["claude", "docker"],
+                               cause: .command("docker"), outcome: .blocked, detail: why, service: .docker))
+        }
+        let rows = NetPlace.list(hub.latest(chat).reversed(), harness: "Claude Code")
+        check(rows.count == 1 && rows.first?.who == .here && rows.first?.name == "Docker" && rows.first?.line == why + " · 2 times" && rows.first?.amount == "Stopped"
+              && hub.summary(chat).blocked == 0 && hub.latest(chat).compactMap(hub.canBlock).isEmpty,
+              "The page lists it under This Mac with the reason, and counts no attempt to go online: \(rows.map { [$0.name, $0.line, $0.amount] })")
         // A chat kept to its folder has them shut too, by the same word, and only on this Mac: another computer's port 22 is git's.
         let fence = try Fence.profile(FencePlan(project: root.path + "/kept", cache: root.path + "/kept-cache", tag: Fence.tag("x"), harness: "claude", shut: [22: .ssh], run: run.uuidString))
         check(fence.contains("(with message \"shellstar-chat-\(run.uuidString).ssh\") (remote tcp \"localhost:22\")") && fence.contains(run.uuidString + ".editor\")") && !fence.contains("\"*:22\""),

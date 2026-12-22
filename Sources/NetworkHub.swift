@@ -323,6 +323,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         var hosts = Set<String>(), near = Set<String>()
         lazy var still = modelPlace.map { $0(chat) != nil } ?? true
         for flow in flows[chat] ?? [] {
+            // A service on this Mac that is shut was no attempt to go online.
+            if flow.service != nil { continue }
             if flow.outcome == .blocked { result.blocked += 1; continue }
             if flow.cause == .model {
                 result.modelSent += flow.sent

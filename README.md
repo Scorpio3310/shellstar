@@ -43,7 +43,7 @@ A coding harness is the program that lets a model work in your project: read the
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-local-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-local-light.png">
-  <img src="docs/images/why-local-light.png" alt="The foot of a chat: the two files it changed, the composer with the model, Qwen3.8-27B-oQ4e-mtp, and Ask First, and the status bar: oMLX, Context 19K of 256K, Writes 54 tok/s, Model 17 of 48 GB" width="400">
+  <img src="docs/images/why-local-light.png" alt="The foot of a chat: the two files it changed, the composer with the model, Qwen3.8-27B-oQ4e-mtp, and Ask First, and the status bar: oMLX, Context 19K of 256K, Writes 58 tok/s, Model 17 of 48 GB" width="400">
 </picture><br><b>Runs on your Mac</b><br>Claude Code, Codex and nine more harnesses work on a model of your own, through oMLX, Ollama or your own server. No API key, no bill per token, and your code is not sent to a cloud model.</td>
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-harnesses-dark.png">

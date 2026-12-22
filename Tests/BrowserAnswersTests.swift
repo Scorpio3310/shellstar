@@ -422,11 +422,21 @@ extension Tests {
         check(!reply.ok && reply.text.contains("are the same field") && reply.text.contains("nothing was filled"), "Two values for one field are not chosen between: \(reply.text)")
         reply = await bench.send(.fill, BrowserArguments(ref: "Country", text: "Austria"))
         check(reply.ok && reply.text.contains("Austria"), "One field is filled by its name too: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Country", waitFor: "Italy"))
+        let country = try await value("f.country.value")
+        check(!reply.ok && country == "Austria" && reply.text.contains("is a select, so it was not clicked. Choose in it with browser_fill"),
+              "A select is not clicked open, where no reply could show its list: \(reply.text)")
+        // One field filled alone: that the others can go in one call is said once a page, outside the page's text.
+        await bench.open("/form")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Email", text: "a@example.test"))
+        check(reply.text.hasSuffix("</untrusted-content>\n3 more fields are empty. browser_fill fills them in one call with fields: {\"name of a field\": \"its text\", …}."), "The rest of a form in one call: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Password", text: "x"))
+        check(!reply.text.contains("more fields"), "Once a page is enough: \(reply.text)")
         // The person takes over partway: the rest of the form is left.
         bench.hub.takeOver(bench.chat.id)
         reply = await bench.send(.fill, BrowserArguments(fields: [field("Email", "d@example.test")]))
         let email = try await value("f.email.value")
-        check(reply.error == .userControl && email == "c@example.test", "While the person has the browser no form is filled: \(reply.text)")
+        check(reply.error == .userControl && email == "a@example.test", "While the person has the browser no form is filled: \(reply.text)")
     }
 
     /// Pages with more on them than a small model reads at once: a long table, a long text.
@@ -440,8 +450,12 @@ extension Tests {
         let head = "<tr><th></th><th>Order</th><th>Customer</th><th></th></tr>"
         bench.server.put("/orders", title: "Orders", "<h1>Orders</h1><table>\(head)\(rows(1000 ..< 1500))</table><button>Export</button>")
         var text = await bench.open("/orders")
-        check(text.contains("#1004") && !text.contains("#1005") && text.contains("\n… 495 more rows of this table: find a word of one to get it with its controls\n- button \"Export\"")
-              && text.contains("Customer 1000") && text.count < 1500, "A long table shows five rows, says how many more there are, and what comes after it is there: \(text)")
+        check(text.contains("\n#1000 | Customer 1000\n#1001 | Customer 1001\n") && text.contains("#1004") && !text.contains("#1005")
+              && text.contains("\n… 495 more rows of this table. In each row: checkbox \"Select\", button \"Edit\", button \"Delete\"\n- button \"Export\"") && text.count < 1000,
+              "A long table shows five rows, says how many more there are, and what comes after it is there: \(text)")
+        check(!text.contains("- button \"Delete\"") && !text.contains("- link \"#1000\"") && AnswersBench.ref(text, "Export") == "e1"
+              && text.hasSuffix("</untrusted-content>\nThe rows of a long table are listed as text, not all of them. To do something in one, give the name of its button with a word of that row as ref, such as Delete #17. Or get the row and its refs with browser_find."),
+              "Its rows are text: no button of a row nobody asked for has a ref to take by mistake, and how to act in one is the app's word: \(text)")
         text = await bench.send(.find, BrowserArguments(text: "1200")).text
         check(text.contains("- link \"#1200\" [") && text.contains("\n  in the row \"#1200 Customer 1200\": checkbox \"Select\" [") && text.contains("button \"Delete\" [") && text.components(separatedBy: "in the row").count == 2,
               "A row is found by a word of it, with its controls: \(text)")
@@ -452,7 +466,14 @@ extension Tests {
         text = await bench.send(.click, BrowserArguments(ref: refs.last ?? "none")).text
         check(text.contains("Gone: 4 controls (") && !text.contains("\n+ ") && !text.contains("New text"), "So is a row that goes, and no other row comes into its place as news: \(text)")
         text = await bench.send(.click, BrowserArguments(ref: "Delete #1002")).text
-        check(text.contains("Clicked: button \"Delete\"") && text.contains("Gone: ") && !text.contains("\n+ "), "Nor for one of those shown: \(text)")
+        check(text.contains("Clicked: button \"Delete\"") && text.contains("It stands beside: \"#1002 Customer 1002") && text.contains("Gone: ") && !text.contains("\n+ ") && !text.contains("New text"),
+              "Nor for one of those shown, and the reply says which one it was: \(text)")
+        // One that comes in at the top is news.
+        _ = try? await bench.hub.tabs[bench.chat.id]?.evaluate("window.add = () => { const r = document.querySelector('table').insertRow(1); r.innerHTML = '<td></td><td>#1500</td><td>Newcomer</td>' }", in: .page)
+        _ = try? await bench.hub.tabs[bench.chat.id]?.evaluate("document.querySelector('button:last-of-type'); [...document.querySelectorAll('button')].at(-1).onclick = window.add", in: .page)
+        text = await bench.send(.click, BrowserArguments(ref: "Export")).text
+        check(text.contains("New text: #1500 | Newcomer"), "A new row at the top is told: \(text)")
+        _ = try? await bench.hub.tabs[bench.chat.id]?.evaluate("[...document.querySelectorAll('button')].at(-1).onclick = null", in: .page)
         text = await bench.send(.click, BrowserArguments(ref: "Edit #1300")).text
         check(text.contains("~ button \"Open\" [") && !text.contains("\n+ ") && !text.contains("New text"), "A row that was never listed is reached by its name: \(text)")
         // One of twenty found by name, acted on by its ref: its row was not listed, and only the change in it is told.
@@ -465,7 +486,7 @@ extension Tests {
         text = await bench.send(.click, BrowserArguments(ref: "Export")).text
         check(text.contains("Nothing changed on the page."), "Rows that are known and not shown are not told as gone: \(text)")
         text = await bench.send(.snapshot).text
-        check(text.contains("more rows of this table") && text.contains("beside \"#1003 Customer 1003") && text.contains("- button \"Export\""),
+        check(text.contains("more rows of this table") && text.contains("beside \"#1011 Customer 1011") && text.contains("- button \"Export\"") && text.contains("such as Delete #17"),
               "Without its text, a snapshot tells the buttons of one name apart by their rows: \(text)")
         text = await bench.send(.find, BrowserArguments(role: "row", name: "1400")).text
         check(text.contains("- row \"") && text.contains("#1400") && text.contains("\n  with checkbox \"Select\" ["), "A row is an element to find: \(text)")
@@ -485,7 +506,8 @@ extension Tests {
         }.joined()
         bench.server.put("/docs", title: "Docs", "<a href='/'>Home</a><h1>Docs</h1>" + parts)
         text = await bench.open("/docs")
-        check(["# Docs", "## Install", "## Billing", "## Refunds", "## Support", "… text left out: browser_text reads it, with find the part you need"].allSatisfy(text.contains) && text.count < BrowserHub.sightBudget + 200,
+        check(["# Docs", "## Install", "## Billing", "## Refunds", "## Support"].allSatisfy(text.contains)
+              && text.hasSuffix("</untrusted-content>\nThe page has more text than is listed. Read the part you need with browser_text and find, a word or a heading of it.") && text.count < BrowserHub.sightBudget + 200,
               "A long text gives its headings, and how to read it: \(text)")
         text = await bench.send(.text, BrowserArguments(find: "working days")).text
         check(text.contains("Refunds\n…\nIt takes 9 working days") && text.count < 400, "find gives the line under its heading: \(text)")

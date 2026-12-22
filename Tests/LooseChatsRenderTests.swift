@@ -6,6 +6,26 @@ import SwiftUI
 /// page, Just Chat, and the banner. SHELLSTAR_RENDER_ONLY=loosechats draws these alone, as
 /// build/Preview-Loose-<name>-<Light or Dark>.png.
 extension Tests {
+    /// The window: Chats first in the sidebar, above a pinned project, with its page, a new chat there, and the welcome screen.
+    private static func renderLooseWindow(_ state: PickerState, _ suffix: String, base: URL, render: (AnyView, String, CGSize) throws -> Void) throws {
+        let folder = LooseChats.folder, kept = (state.projects, state.path, state.saved, state.chats)
+        defer {
+            for chat in state.terminals.chats where chat.folder == folder { state.terminals.close(chat) }
+            (state.projects, state.path, state.saved, state.chats) = kept
+        }
+        let stamp = Int(Date().timeIntervalSince1970)
+        state.projects = kept.0 + [Project(path: folder, time: stamp - 1500)]
+        state.saved[folder] = large
+        state.path = folder
+        state.terminals.add(OpenChat.still(folder: folder, model: large, tool: "pi", phase: .running, title: "Plan a tasting night", activity: .idle))
+        state.terminals.show(nil)
+        try render(AnyView(PickerView(state: state)), "Sidebar-Loose-page-" + suffix, LauncherLayout.standard)
+        state.projects = []
+        state.path = ""
+        for chat in state.terminals.chats where chat.folder == folder { state.terminals.close(chat) }
+        try render(AnyView(PickerView(state: state)), "Welcome-Loose-" + suffix, LauncherLayout.standard)
+    }
+
     static func renderLooseChats(_ state: PickerState, _ suffix: String, render: (AnyView, String, CGSize) throws -> Void) throws {
         let base = fm.temporaryDirectory.appendingPathComponent("shellstar-loose-pictures-" + UUID().uuidString), chats = base.appendingPathComponent("Chats")
         defer { try? fm.removeItem(at: base) }
@@ -80,6 +100,18 @@ extension Tests {
         bare.set(QuickShortcut(code: 0, modifiers: []))
         try draw("settings-more", form(Group { ForEach([none, recording, bare, own, denied].indices, id: \.self) { ShortcutRow(keeper: [none, recording, bare, own, denied][$0]) } }, 330))
 
+        guard let slovenian = KeyboardLayout.named("com.apple.keylayout.Slovenian") else { return check(false, "The Slovenian layout") }
+        var here = ShortcutPort(take: { _, _ in noErr }, release: {}, system: { [] }, menu: { nil }, listen: { _, _ in {} })
+        here.layout = { slovenian }
+        let letter = ShortcutKeeper(store: Store(base.appendingPathComponent("letter")), port: here)
+        letter.set(QuickShortcut(code: 9, modifiers: .option))
+        try draw("settings-letter", form(ShortcutRow(keeper: letter), 92))
+        try draw("copied", page(ChatNoteView(note: ChatNote(level: .info, text: LooseFiles.words([("beans.txt", "beans 2.txt")])))))
+
+        // A new chat before its first message.
+        let asking = OpenChat.still(folder: LooseChats.folder, model: "m", tool: "pi", mode: .new, phase: .running)
+        try draw("opening", page(ChatOpening(state: state, chat: asking, conversation: ChatSessionController(harness: "pi", folder: asking.folder, model: "m") { _ in FakeChatEngine(harness: "pi") })))
+
         // The sheet.
         func sheeted(_ editor: GoOnEditor) -> some View {
             while !editor.project.isEmpty, !editor.looked { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01)) }
@@ -145,5 +177,6 @@ extension Tests {
         try draw("just-chat-off", page(foot()))
         state.catalog = catalog
         try draw("just-chat-on", page(foot()))
+        try renderLooseWindow(state, suffix, base: base, render: render)
     }
 }

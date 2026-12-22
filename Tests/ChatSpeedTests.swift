@@ -161,6 +161,10 @@ extension Tests {
         let before = kept.made
         _ = ChatBlock.placed(turns, folder: "/p", reverted: ["x", "y"], kept: kept)
         check(kept.made == before + 51, "A part taken back has them all made again")
+        // What a turn's command changed is known a moment after its end, when its blocks are kept already.
+        let whole = kept.made, card = ChatBlock.placed(turns, folder: "/p", reverted: ["x", "y"], undoable: ["turn-2"], kept: kept)
+        check(card.contains { if case .changes("turn-2", _) = $0.block { true } else { false } } && kept.made == whole + 2,
+              "A turn that can be undone since has its card, and is alone made again: \(kept.made - whole)")
         // Turns with their work folded, as all but the newest are, cost a word nothing more.
         func call(_ id: String) -> ChatItem { ChatItem(id: id, content: .tool(ChatToolCall(name: "Read", kind: .read, title: "/p/a.ts", status: .done))) }
         for turn in turns.indices.dropLast() { turns[turn].items.insert(contentsOf: (0 ..< 8).map { call("call-\(turn)-\($0)") }, at: 1) }
@@ -212,7 +216,7 @@ extension Tests {
         let (host, window) = stage(VStack {
             ChatWorkLine(conversation: conversation, turn: "before", work: ChatWork(steps: 8, failed: 1), open: false)
             ChatToolGroup(conversation: conversation, items: calls, live: true)
-            ChatChangesCard(state: state, conversation: conversation, id: "changes:1", files: [diff])
+            ChatChangesCard(state: state, conversation: conversation, turn: "1", files: [diff], busy: true)
         })
         defer { close(window) }
         try await Task.sleep(for: .milliseconds(300))

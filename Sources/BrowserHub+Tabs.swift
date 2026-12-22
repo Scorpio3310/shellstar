@@ -65,6 +65,8 @@ extension BrowserHub {
         var console = Console()
         var network = Network()
         var known: Known?
+        /// The page, by its generation, whose agent has heard that a form can be filled in one call.
+        var told: Int?
         /// The agent's last view of the page: what the replies to actions tell the changes against.
         var view: View?
         /// A site allowed once: it stays allowed while the tab stays on it.
@@ -141,7 +143,7 @@ extension BrowserHub {
             element.row = named(element.row)
             return element
         }
-        func named(_ row: PageRow?) -> PageRow? { row.map { PageRow(text: $0.text, lines: $0.lines, controls: $0.controls.map(named)) } }
+        func named(_ row: PageRow?) -> PageRow? { row.map { PageRow(text: $0.text, listed: $0.listed, lines: $0.lines, controls: $0.controls.map(named)) } }
         var url: URL? { inner.url }
         var title: String { inner.title }
         var loading: Bool { inner.loading }
@@ -165,6 +167,7 @@ extension BrowserHub {
         }
         func settle(timeout: Duration) async { await inner.settle(timeout: timeout) }
         var restless: Bool { inner.restless }
+        var idle: Bool { inner.idle }
         func evaluate(_ body: String, arguments: [String: Any], in world: WKContentWorld) async throws -> Any? {
             try await inner.evaluate(body, arguments: arguments, in: world)
         }

@@ -88,6 +88,7 @@ enum SettingsCatalog {
         SettingsSection(pane: .general, title: "Startup", footer: "In the Terminal menu, press comma to come back to the window."),
         SettingsSection(pane: .general, title: "Appearance"),
         SettingsSection(pane: .general, title: "Menu Bar", footer: "Without it, closing the window ends the chats and quits \(appName)."),
+        SettingsSection(pane: .general, title: ShortcutRow.text.section),
         SettingsSection(pane: .engine, title: "Engine", footer: "Each engine keeps its own model for each project."),
         SettingsSection(pane: .engine, title: "Custom Endpoint",
                         footer: "An address on another computer asks first: chats on it leave this Mac."),
@@ -95,6 +96,7 @@ enum SettingsCatalog {
         // true of notifications only (the notifications row's help says it).
         SettingsSection(pane: .chats, title: "Chats"),
         SettingsSection(pane: .chats, title: "Waiting Chats"),
+        SettingsSection(pane: .chats, title: "Undo"),
         SettingsSection(pane: .chats, title: "Search"),
         SettingsSection(pane: .chats, title: "Network", footer: "For chats in \(appName)'s window, not those in Terminal."),
         SettingsSection(pane: .terminal, title: "Text", footer: "The colours follow Appearance, in General."),
@@ -137,6 +139,7 @@ enum SettingsCatalog {
                     detail: "Shows chats at work. Closing the window then keeps them running.",
                     help: "Keeps \(appName) in the menu bar, where it shows whether a chat is working and how many wait for you. Closing the window then leaves the chats running, and Quit ends them.",
                     keywords: ["Dock", "status item", "background", "close window", "quit"]),
+        ShortcutRow.text,
 
         SettingText(id: Store.engine, pane: .engine, section: "Engine", title: "Default Engine",
                     detail: "What runs the models of a new project. A project can choose its own.",
@@ -175,6 +178,7 @@ enum SettingsCatalog {
                     detail: "A notification when a chat you aren't looking at needs you.",
                     help: "Shows a notification when the harness asks for permission, has a question, has finished, has stopped with an error or may be stuck in a chat that you are not looking at, and when the engine of a running chat stops responding or the Mac's memory is critical while chats run. The mark in the sidebar and the number on the Dock icon show either way.",
                     keywords: ["alert", "banner", "bell", "badge", "Dock", "permission", "error", "stopped", "oMLX", "Ollama", "engine", "memory"]),
+        UndoCopiesLine.words,
         SettingText(id: "search-inside-chats", pane: .chats, section: "Search", title: "Search Inside Chats",
                     detail: "Keeps an index of what was said, on this Mac only.",
                     help: "The sidebar's search then finds words in the chats of your projects too, in every harness but OpenClaw. The index is a second copy of what you and the models wrote, which only your account can read. What looks like a key is left out, and so are tools' output and thinking. A chat that goes from its harness's records goes from the index. Delete Index… removes all of it and switches this off.",

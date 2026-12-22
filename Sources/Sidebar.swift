@@ -20,6 +20,8 @@ struct SidebarGroup: Identifiable {
     let shown: [OpenChat]
     /// Folded by the person, and nothing is being searched for.
     let folded: Bool
+    /// The chats without a project: always first, with a symbol of their own and no pin.
+    var loose: Bool { LooseChats.is(project.path) }
     var id: String { project.path }
     /// How many of its chats the folded row leaves out. Its row says the number.
     var hidden: Int { folded ? chats.count - shown.count : 0 }
@@ -274,7 +276,10 @@ extension PickerState {
             if !listed.contains(place) && under[place] == nil { unlisted.append(Project(path: place)) }
             under[place, default: []].append(chat)
         }
-        let order = projects.filter(\.pinned) + ranked(projects.filter { !$0.pinned } + unlisted)
+        // The chats without a project first, above the pinned projects, once there are any.
+        let loose = (projects + unlisted).filter { LooseChats.is($0.path) }, first = Set(loose.map(\.path))
+        let order = loose + projects.filter { $0.pinned && !first.contains($0.path) }
+            + ranked((projects.filter { !$0.pinned } + unlisted).filter { !first.contains($0.path) })
         let unlistedPaths = Set(unlisted.map(\.path))
         // The project page that is shown. A project stays in the list while it is selected, whatever else would leave it out.
         let selectedPath = shownID == nil ? path : nil
@@ -303,7 +308,7 @@ extension PickerState {
             // Of the others without chats, the newest few. The one selected counts among them, so that selecting
             // another row never brings one in or takes one out.
             if worktree && chats.isEmpty { continue }
-            if chats.isEmpty && !project.pinned && !stays.contains(project.path) {
+            if chats.isEmpty && !project.pinned && !stays.contains(project.path) && !first.contains(project.path) {
                 idle += 1
                 if idle > Self.idleProjects && project.path != selectedPath { continue }
             }

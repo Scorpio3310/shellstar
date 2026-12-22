@@ -295,6 +295,7 @@ extension Tests {
         try store.setChatPlace(.terminal)
         try store.setNotifications(false)
         try store.setNoticesStuck(false)
+        try store.setUndoKept(false)
         try store.setFontSize(18)
         try store.setFontFamily("Menlo")
         try store.setStatusBar(false)
@@ -323,7 +324,7 @@ extension Tests {
                     options: store.launchOptions(), chats: store.openChats())
         check(kept.projects.first?.pinned == true && kept.models?[project.path] == large && kept.harnesses[project.path] == "codex"
               && !kept.options.isEmpty && kept.chats.count == 1 && picker.fallbackTool == "codex" && picker.terminal && !picker.menuBar
-              && picker.terminals.fontSize == 18 && picker.appearance == .dark && !picker.noticesStuck && !picker.terminals.noticesStuck,
+              && picker.terminals.fontSize == 18 && picker.appearance == .dark && !picker.noticesStuck && !picker.terminals.noticesStuck && !picker.undoKept,
               "Before the reset: a pinned project with its own model, harness, options and an open chat, and every choice changed")
         let before = store.signature
 
@@ -333,12 +334,12 @@ extension Tests {
         check(!store.terminal && store.chatPlace == .window && store.notifications && store.fontSize == TerminalFont.standard
               && store.fontFamily == TerminalFont.system && store.statusBar && store.statusItems == StatusItem.Kind.standard
               && store.menuBar && store.tool == Harness.standard && !fm.fileExists(atPath: store.file("harness").path)
-              && store.harnessUpdates && store.restoresChats && store.noticesStuck && Appearance.current == .system,
+              && store.harnessUpdates && store.restoresChats && store.noticesStuck && store.undoKept && Appearance.current == .system,
               "Reset to Defaults writes every choice of the window as it is at first, through the settings folder")
         check(!picker.terminal && picker.chatPlace == .window && picker.notifications && picker.terminals.fontSize == TerminalFont.standard
               && picker.terminals.fontFamily == TerminalFont.system && picker.statusBar && picker.statusItems == StatusItem.Kind.standard
               && picker.menuBar && picker.fallbackTool == Harness.standard && picker.updateChecks && picker.appearance == .system
-              && picker.noticesStuck && picker.terminals.noticesStuck && HookWiring.steps
+              && picker.noticesStuck && picker.terminals.noticesStuck && picker.undoKept && HookWiring.steps
               && picker.settingsNotice.isEmpty && store.signature != before,
               "The window follows at once, as it does for a click, and a change is noticed elsewhere")
         check(store.benchmarkKeeping == .week && picker.benchmarkKeeping == .week, "And how long the benchmark keeps its run folders")

@@ -147,6 +147,14 @@ extension Tests {
         await codex.attach([shop])
         check(codex.attachments.count == 2, "One of the project's can be")
 
+        // The first message of a chat that begins in a terminal, as a word of its start.
+        let first = talk("claude")
+        first.draft = "Read these"
+        first.attachments = [file("notes.txt", in: desk), file("label.png", in: desk), file("here.txt", in: shop)]
+        let said = try await first.givenFirstMessage() ?? ""
+        check(said.contains(aside + "/notes") && said.contains(aside + "/label") && said.contains(shop.path + "/here.txt") && !said.contains(desk.path) && first.firstMessage?.contains(desk.path) == true,
+              "A first message for a terminal has the copies' paths, a picture's too: \(said.replacingOccurrences(of: base.path, with: ""))")
+
         // The same for paths that are typed in a terminal.
         let kept = KeptFiles(readable: [shop.path, aside], into: aside + "-terminal", tells: false, aside: true)
         let typed = await LooseFiles.given(["Desktop/notes.txt", "shop/here.txt", "Desktop/src", "Desktop/label.png"].map(base.appendingPathComponent), for: kept, known: [:])

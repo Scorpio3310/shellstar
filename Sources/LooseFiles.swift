@@ -207,15 +207,16 @@ enum LooseFiles {
 extension ChatSessionController {
     /// A message's attachments as the harness can read them. In a kept chat a file from elsewhere is copied to where the
     /// harness can, and goes by its name there; so is a picture that the harness opens itself, as Codex does each, and any
-    /// harness one whose model can't see it. The rest go as they are.
-    func brought(_ attachments: [ChatAttachment]) async throws -> [ChatAttachment] {
+    /// harness one whose model can't see it. The rest go as they are. `opened`: the harness opens every picture itself, as in
+    /// its terminal.
+    func brought(_ attachments: [ChatAttachment], opened: Bool = false) async throws -> [ChatAttachment] {
         guard let kept = keptTo() else { return attachments }
         var given = attachments, told: [(name: String, copy: String)] = []
         for index in given.indices {
             let one = given[index]
             // A picture that goes in the message is opened by the app, which can read what the link leads to.
             if !one.path.isEmpty, kept.planted(one.path) { throw LooseFiles.Refusal(words: LooseFiles.planted((one.path as NSString).lastPathComponent)) }
-            guard needsCopy(one, kept) else { continue }
+            guard needsCopy(one, kept, opened: opened) else { continue }
             // A pasted picture has a made-up name on the disk, and one that says what it is in the message.
             let file = (one.path as NSString).lastPathComponent, kind = (file as NSString).pathExtension
             let name = one.kind == .file || one.name == nil ? file
@@ -232,8 +233,8 @@ extension ChatSessionController {
         return given
     }
     /// Whether the harness opens an attachment itself, from a place that is shut to it.
-    private func needsCopy(_ one: ChatAttachment, _ kept: KeptFiles) -> Bool {
-        !one.path.isEmpty && (one.kind == .file || sight == .blind || harness == "codex") && kept.shuts(one.path)
+    private func needsCopy(_ one: ChatAttachment, _ kept: KeptFiles, opened: Bool = false) -> Bool {
+        !one.path.isEmpty && (one.kind == .file || opened || sight == .blind || harness == "codex") && kept.shuts(one.path)
     }
     /// What the composer says, before the message goes, of the person's files that go as copies. A picture that was pasted, or
     /// made smaller, is the app's own already.

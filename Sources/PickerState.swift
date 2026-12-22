@@ -2922,6 +2922,12 @@ final class PickerState {
                         if now.switches == switches { break }
                         (switched, switches) = now
                     }
+                    var first = first
+                    if first != nil, let draft {
+                        // A file from outside the project is out of reach for a chat that is kept to it: its copy's path goes.
+                        first = try await draft.conversation?.givenFirstMessage() ?? first
+                        guard first.map({ ChatLaunch.first($0, for: harness.id) != nil }) ?? true else { notice = Self.tooLong(harness.name); return }
+                    }
                     let started = surface == .chat
                         ? openInChat(in: project.path, model: model.id, tool: harness.id, engine: runs, switches: switches, draft: draft)
                         : try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, engine: runs,

@@ -903,6 +903,8 @@ extension Tests {
         // to be tried out first, which takes seconds on a busy Mac.
         state.network.set(chat.id, NetSwitches())
         terminals.add(chat)
+        // As every start in the app says it: one that nobody spoke of would first try the sandbox.
+        state.network.set(chat.id, NetSwitches())
         let moves = MenuMoves()
         chat.chatMode.engine = { _, _ in chatEngine }
         chat.chatMode.history = { _, _, _ in nil }

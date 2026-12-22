@@ -20,6 +20,7 @@ Shellstar is a Mac app for coding agents on a model of your own. It starts Claud
 - **A project's page you write on.** The field for your next task is the first thing on it, with harness, model and engine in it.
 - **A bar that says which chat this is** and where it works, and **Prompts Leave This Mac** or **Internet Blocked** while it is so.
 - **Keep to This Folder.** A project's chats change files only there and can't read your keys or your other projects. Then you can let them work without asking.
+- **Block single sites.** On a chat's Network page, or for every new chat of a project, with a switch for each. Not for Hermes Agent, OpenClaw and Codex.
 - **Undo a turn.** One click puts back the files a turn changed, also the ones its commands changed.
 - **Check After Each Turn.** Your own command, such as `npm test`, says after each turn whether the project still works, and a failure can go back to the chat by itself.
 - **Benchmark your own work.** Keep a turn as a task, and the benchmark says which harness and model solve it on your Mac.
@@ -33,14 +34,14 @@ Shellstar is a Mac app for coding agents on a model of your own. It starts Claud
 ### Better than in the betas
 
 - **Safer to say yes.** A command is there whole, and ⌘↩ allows a long one only at its end. A command with a key in it is never remembered. In the Chat view, nothing a project brings along runs before you trust its folder.
-- **Block Internet holds in more places:** background downloads, web views, Hermes Agent's tools and the browser beside the chat. It stays with a chat after a quit, and never stops a reply without asking.
+- **Block Internet holds in more places:** background downloads, web views, Hermes Agent's tools and the browser beside the chat. It stays with a chat after a quit, holds from the click on, and never stops a reply without asking. If you used it before this version, the app asks once about each older chat.
 - **A browser for ten harnesses,** and quicker: a step is answered as soon as the page is ready. **Open in Default Browser** takes the page to your own.
 - **Easier to read.** One quiet line for each step, one for a finished turn's work, signs in the sidebar only where something goes on, and a status bar in words.
 - **Nothing gets lost.** What you write is there after a quit, Resume opens the right conversation, and moving a chat asks before it stops a reply.
 - **A failure is said once,** in plain words, with the step that helps: "oMLX did not answer", and **Start oMLX**.
 - **Quicker.** Long code and long conversations keep up with the model.
 - **More engines work.** LM Studio loads a model with room enough for every harness, mlx-lm can be used, and Ollama's cloud models are never chosen for you.
-- **The benchmark** has a **Hard** suite in preview, and waits when the engine is gone.
+- **The benchmark** says why a run failed, has a **Hard** suite in preview, and waits when the engine is gone.
 
 ### Good to know
 

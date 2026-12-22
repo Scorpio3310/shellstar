@@ -93,8 +93,9 @@ extension PickerState {
     var unsendable: String? {
         guard let first = draft?.conversation?.firstMessage else { return nil }
         if !takesWords { return "\(harness.name) takes no first message as it starts. What you wrote is still in the field." }
-        return ChatLaunch.first(first, for: tool) == nil ? "This message is too long to start \(harness.name) in its terminal with. Begin the chat and paste it there." : nil
+        return ChatLaunch.first(first, for: tool) == nil ? Self.tooLong(harness.name) : nil
     }
+    static func tooLong(_ harness: String) -> String { "This message is too long to start \(harness) in its terminal with. Begin the chat and paste it there." }
     /// What was written went along with the start of a chat in a terminal: the page's field is empty again, and the chat
     /// has its name from it, as something was said there from the first moment.
     func wentToTerminal(_ first: String, from draft: OpenChat, as started: OpenChat? = nil) {
@@ -177,7 +178,11 @@ extension PickerState {
 extension ChatSessionController {
     /// What the composer holds, as the first message of a chat in a terminal: a word of a command holds no picture and no
     /// file, so they go as their paths, as a model that can't see gets them. Nil with nothing written.
-    var firstMessage: String? {
+    var firstMessage: String? { firstMessage(with: attachments) }
+    /// The same as a chat that is kept to its folder can go by: with the paths of copies of what it could not read there
+    /// (LooseFiles.swift).
+    func givenFirstMessage() async throws -> String? { firstMessage(with: try await brought(attachments, opened: true)) }
+    private func firstMessage(with attachments: [ChatAttachment]) -> String? {
         let words = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty || !attachments.isEmpty else { return nil }
         var said = "", files: [String] = []

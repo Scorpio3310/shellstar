@@ -8,6 +8,7 @@ extension Tests {
     static func network(_ temp: URL) async throws {
         networkHub()
         try await networkAllow(temp)
+        try await networkRules(temp)
         try await networkServers(temp)
         try await networkWatch(temp)
         try await networkViews(temp)
@@ -37,7 +38,7 @@ extension Tests {
         check(NetFlow.local("127.0.0.1:8000") && NetFlow.local("localhost") && NetFlow.local("[::1]:8000") && !NetFlow.local("example.com"),
               "Loopback is local")
         var asked: (Bool, Bool)?
-        hub.restart = { _, blocked, quiet in asked = (blocked, quiet) }
+        hub.restart = { asked = ($1.blocked, $1.quiet) }
         hub.change(chat, blocked: true, quiet: false)
         check(asked.map { $0 == (true, false) } == true, "Switching Block Internet restarts the chat through the window")
         hub.restart = nil

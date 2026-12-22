@@ -214,6 +214,8 @@ struct BenchColdStart: Equatable, Sendable, Codable {
     var leftOut: Bool? = nil
 
     static let prompt = "Reply with OK."
+    /// What `error` says of one that ran past its time.
+    static let late = "Ran out of time."
     /// Seconds a warm-up has, before Patience: loading a large model and reading a long system prompt take a while.
     static let timeout = 600.0
 }
@@ -923,6 +925,7 @@ struct BenchRunner: Sendable {
         let ended = BenchMac.power()
         if power != nil || ended != nil { record.power = power == "battery" || ended == "battery" ? "battery" : "ac" }
         record.sampling = BenchSampling.distinct(execution.requests)
+        record.effort = BenchSampling.effort(record.sampling)
         if ending.stopped {
             record.error = "Stopped."
             return record
@@ -1021,8 +1024,13 @@ struct BenchRunner: Sendable {
                 let judged = BenchRunner.outcome(trace: trace, ending: execution.ending, verdict: fake, errors: execution.errors,
                                                  requests: engine.proxy == nil ? nil : execution.requests,
                                                  launcher: execution.launcher, harness: harness.id)
-                cold.error = execution.ending.stopped ? "Stopped." : execution.ending.timedOut ? "Ran out of time." : judged.1 ?? "Ended without a result."
+                cold.error = execution.ending.stopped ? "Stopped." : execution.ending.timedOut ? BenchColdStart.late : judged.1 ?? "Ended without a result."
                 cold.setup = judged.0 == .infra
+                // No whole reply of the model reached the harness: its tasks would end the same way. One that had its
+                // reply and then stopped for something else, as at its limit of turns, works with the model.
+                let answered = engine.proxy == nil ? (trace.reported.calls ?? 0) > 0 || (trace.turns ?? 0) > 0
+                    : execution.requests.contains { BenchProxy.generating.contains($0.path) && $0.status == 200 && !$0.aborted && ($0.completion ?? 0) > 0 }
+                if !cold.setup, !execution.ending.stopped, !answered { cold.leftOut = true }
             }
         } catch {
             cold.error = error.localizedDescription

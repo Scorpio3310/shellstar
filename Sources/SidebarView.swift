@@ -111,7 +111,7 @@ struct SidebarList: View {
     /// view. Asked before, it would move for a row that is there.
     private func listed() async {
         await Task.yield()
-        for _ in 0 ..< 10 where state.sidebarSpan == nil && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+        await watch.measured()
     }
     /// Scrolls a row into the middle of the list, unless it is in view already. The list's own scrolling would leave a
     /// row at its edge under the bar at the bottom, and the list would move under the pointer for a row that is there.
@@ -452,7 +452,7 @@ struct SidebarSign: View {
 
     var body: some View {
         // Each sign stands in the middle of the same place, and so does none: the titles line up.
-        Image(systemName: "circle.fill").opacity(0).overlay { sign.fixedSize() }
+        Image(systemName: "circle.fill").foregroundStyle(.clear).overlay { sign.fixedSize() }
     }
     @ViewBuilder private var sign: some View {
         switch mood {
@@ -490,6 +490,22 @@ struct SidebarSign: View {
     var more = false { didSet { if more != oldValue { soon() } } }
     /// Measures that wait for the outline view to have the rows it was given, and for its rows to settle.
     private var later: Task<Void, Never>?
+    /// It has said which rows are in view, and who waits for the first time it does.
+    private var told = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    /// Until the list has said for the first time which rows are in view.
+    func measured() async {
+        guard !told else { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+    private func tell(_ span: SidebarSpan?) {
+        changed(span)
+        told = true
+        let all = waiting
+        waiting = []
+        all.forEach { $0.resume() }
+    }
 
     func attach(_ found: NSTableView) {
         keys.attach(found)
@@ -543,7 +559,7 @@ struct SidebarSign: View {
     }
     func measure() {
         guard let table, let scroll = table.enclosingScrollView else { return }
-        guard !ids.isEmpty, table.numberOfRows > 0 else { changed(nil); return }
+        guard !ids.isEmpty, table.numberOfRows > 0 else { tell(nil); return }
         // The outline view has not been given the rows yet. What was said before still names rows by what they are.
         guard more ? table.numberOfRows >= ids.count : table.numberOfRows == ids.count else { return }
         let clip = scroll.contentView, insets = scroll.contentInsets
@@ -553,7 +569,7 @@ struct SidebarSign: View {
         area.size.height = max(0, area.height - insets.top - insets.bottom)
         let visible = table.convert(area, from: clip)
         let found = table.rows(in: visible)
-        guard found.length > 0 else { changed(nil); return }
+        guard found.length > 0 else { tell(nil); return }
         var first = found.location, last = found.location + found.length - 1
         // The second line of a chat that stopped, alone under the search field, is in view: its words are there to read.
         func shows(_ row: Int) -> Bool {
@@ -563,16 +579,17 @@ struct SidebarSign: View {
         if first < last && !shows(first) { first += 1 }
         if last > first && !shows(last) { last -= 1 }
         if more {
-            guard first < ids.count else { changed(nil); return }
+            guard first < ids.count else { tell(nil); return }
             last = min(last, ids.count - 1)
         }
         guard first >= 0, last < ids.count else { return }
-        changed(SidebarSpan(first: ids[first], last: ids[last]))
+        tell(SidebarSpan(first: ids[first], last: ids[last]))
     }
     /// How much of a row shows for it to be in view: a line of the smaller words, as a chat's second line has them.
     static let line: CGFloat = 12
     isolated deinit {
         later?.cancel()
+        waiting.forEach { $0.resume() }
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 }

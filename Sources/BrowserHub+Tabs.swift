@@ -164,6 +164,7 @@ extension BrowserHub {
             try await inner.reload(timeout: timeout)
         }
         func settle(timeout: Duration) async { await inner.settle(timeout: timeout) }
+        var restless: Bool { inner.restless }
         func evaluate(_ body: String, arguments: [String: Any], in world: WKContentWorld) async throws -> Any? {
             try await inner.evaluate(body, arguments: arguments, in: world)
         }
@@ -202,12 +203,16 @@ extension BrowserHub {
             try await Turn.gate()
             try await inner.setValue(own(ref), text: text)
         }
+        func holds(_ ref: String, text: String) async throws -> Bool { try await inner.holds(own(ref), text: text) }
         func select(_ ref: String, value: String) async throws -> String {
             try await Turn.gate()
             return try await inner.select(own(ref), value: value)
         }
         func text(scope: String?, limit: Int, find: String?) async throws -> String { try await inner.text(scope: scope.map(own), limit: limit, find: find) }
         func contains(_ text: String) async throws -> Bool { try await inner.contains(text) }
+        func comes(text: String?, ref: String?, within limit: Duration) async throws -> Bool {
+            try await inner.comes(text: text, ref: ref.map(own), within: limit)
+        }
         func focused() async throws -> PageElement? { try await inner.focused().map(named) }
         func notices() async throws -> PageNotices { try await inner.notices() }
         func wide() async throws -> PageWidth { try await inner.wide() }

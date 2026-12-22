@@ -208,7 +208,7 @@ A chat is in its terminal or in the Chat view, a conversation in a reading colum
 - **Coming back.** With your next message, or when you come back to the chat, a longer turn's work folds into one line over its answer, "Worked for 12 min 4 s · 18 steps", with what failed or was denied; a click shows every step again. A chat opens at your last question and the start of its answer. The button over the composer goes to the end, and says when a card waits there or how the turn ended.
 - **Code, files and links.** Code and diffs are in colour, and a file path opens the file in your editor at the line. A click never runs, installs or unpacks anything: a script opens as text, an app, an installer or an archive is shown in Finder, and a link that another app would act on is asked about first, with its whole address.
 - **While a turn runs** the line under the last words says what it does, and for a local model what it does before its first word: loading, waiting for the engine, or reading the prompt, with the time left once that can be told. While the model thinks, a click on the line shows the thought. A finished turn has its figures under it: time to the first token, the speeds, the tokens and the cache's share.
-- **When a turn fails**, it ends in a card that says once, in plain words, what stopped it, such as "oMLX did not answer", with the program's own words under it to copy. In front is the step that helps: **Start oMLX**, **Unload Other Models…**, **Compact**, **Resume with Another Model…**, **Open in Terminal** to sign in, **Restart** or **Try Again**.
+- **When a turn fails**, it ends in a card that says once, in plain words, what stopped it, such as "oMLX did not answer", with the program's own words under it to copy. In front is the step that helps: **Start oMLX**, **Unload Other Models…**, **Compact**, **Resume with Another Model…**, **Open in Terminal** to sign in, **Restart** or **Try Again**. A reply that hit the model's length limit has **Continue**, which asks the model to go on from where it stopped.
 
 #### Writing a message
 
@@ -228,11 +228,13 @@ A chat is in its terminal or in the Chat view, a conversation in a reading colum
 #### What a turn changed
 
 - **Review.** A turn that changed files ends with a card of them, with the lines added and removed. **Review** there shows every diff and takes back a part, a file or all of them.
-- **Undo.** Beside Review, it puts the turn's files back as they were before your message, in every harness and also the ones a command changed. The conversation stays, and the harness is told with your next message. When it isn't sure that the harness made all of the changes, a sheet lists them and asks first: files a command changed, a file that isn't as the harness's edits left it, another chat at work in the folder at the same time, or a commit, which stays. A file you changed after the turn is named and stays as it is, new files go to the Trash, and **Redo** puts the turn's changes back. Not undone: what git ignores, files whose names say they hold secrets (`.env`, `*.pem`), files over 20 MB, what is in a repository inside the project, and what a command did elsewhere, such as in a database or with `git push`. Undo is off in your home folder, in a folder with more than 50,000 files or 2 GB that git does not ignore, and with less than 5 GB free.
+- **Undo.** Beside Review, it puts the turn's files back as they were before your message, in every harness and also the ones a command changed. The conversation stays, and the harness is told with your next message. When it isn't sure that the harness made all of the changes, a sheet lists them and asks first: files a command changed, a file that isn't as the harness's edits left it, another chat at work in the folder at the same time, a turn during which Shellstar was closed, or a commit, which stays. A file you changed after the turn is named and stays as it is, new files go to the Trash, and **Redo** puts the turn's changes back. A turn that can't be undone says why on its card, as "Can't be undone: its files changed before they could be copied." While the copies are still being made, the card says **Preparing Undo…**. Not undone: what git ignores, files whose names say they hold secrets (`.env`, `*.pem`), files over 20 MB, what is in a repository inside the project, and what a command did elsewhere, such as in a database or with `git push`. Undo is off in your home folder, in a folder with more than 50,000 files or 2 GB that git does not ignore, and with less than 5 GB free.
 
 #### Beside the terminal
 
-- A chat in the Chat view has what one in its terminal has: the harness's hooks, the browser for agents and the Network page with its switches. **Stop** (⌘.) ends the turn.
+- A chat in the Chat view has what one in its terminal has: the harness's hooks, the browser for agents and the Network page with its switches.
+- **Stop** (⌘.) ends the turn and the command it was waiting for, which then says **Stopped**.
+- **A command of Codex's that outlives its turn,** such as a dev server, says **Still running** on its line, with a **Stop** of its own that ends it and what it started. Later the line says how it ended. After the chat was started again it may say **Was still running**: then Codex wrote down no end of it.
 - **Moving a chat while the model replies** asks first, as it stops the reply: **Move When the Reply Ends** waits for it, with a clock on **Chat | Terminal** and ⌘J to take it back, and **Stop and Move** does not. What is in the composer, queued messages too, is there again when the chat comes back.
 
 | In the Chat view | Keys |
@@ -614,7 +616,7 @@ What a chat has reached is on the side pane's **Network** page, and in the toolt
   - The app keeps a project's network settings in your Keychain, where the programs of a chat don't write, with a copy in the settings folder. If the Keychain's is missing or can't be read, only what the copy blocks counts, and the page asks you whether the list is yours. A program that no sandbox holds could still put a list of its own in the Keychain in place of the app's, and so take a site off the list for new chats.
   - Not for Hermes Agent and OpenClaw, whose tools run in one program for all their chats, nor for Codex, which keeps its commands off the internet itself and asks before one may use it. A new chat of theirs doesn't start in a project that has sites blocked, and the window says why. Block Internet works for all three.
   - Not in a chat whose model is on another computer, or while the app doesn't watch the chat's traffic. The page says why there.
-- **Local Network**, under Block Internet while that is on, lets the chat reach the other devices on your network, by their number or their `.local` name. A device may pass on what it gets. macOS asks you once whether Shellstar may find devices on your local network; without a yes there, none is reached.
+- **Local Network**, under Block Internet while that is on, lets the chat reach the other devices on your network, by their number or their `.local` name. A device may pass on what it gets. macOS asks you once whether Shellstar may find devices on your local network; without a yes there, none is reached. The try at which it asks can fail before you answer: the device's row says so, and the next one after your yes gets through. You find the choice again in System Settings › Privacy & Security › Local Network.
 
 ### Skip Statistics and Updates
 
@@ -728,7 +730,7 @@ With fewer than six tasks the result shows how each did, and names no best. A ta
   - write only in that copy and in settings folders of its own, not yours;
   - open no other app;
   - read nothing of the other runs, or of the tests that score it;
-  - reach nothing on the network but a proxy of the app's, which passes on only its requests for the model's replies: no admin route of the engine's, no model download, and not the engine's own key.
+  - reach nothing on the network but a proxy of the app's, which passes on only its requests for the model's replies: no admin route of the engine's, no model download, and not the engine's own key. OpenCode 2 also reaches the server that its own run starts, as it works through one.
 - Hidden tests score the copy afterwards.
 
 The window shows the same table as a finished result, in the order the tasks run, and it fills as the runs end. The models that are done stay in view. Beside the table are the newest steps of the run under way; click a mark to see why an earlier run failed, while the next one works.

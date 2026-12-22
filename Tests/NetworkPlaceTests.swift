@@ -13,6 +13,7 @@ extension Tests {
         networkRuns(temp)
         try await networkBothWays()
         try await networkVisits()
+        try await networkMoments()
         try await networkCloudModel(temp)
         try await networkBlockedModel(temp)
     }
@@ -141,6 +142,8 @@ extension Tests {
         // On a busy Mac a program may ask a while after it has connected. It is told no all the same.
         guard let slow = Wire.connect("127.0.0.1", kept.port, patience: 5) else { return check(false, "The proxy takes a connection") }
         try await Task.sleep(for: .milliseconds(900))
+        // Not before it has asked: curl takes an answer that is over before it has seen that it is connected for no connection.
+        check(!Wire.wait(slow, Int16(POLLIN), 0), "Nobody is answered who has not asked yet")
         let asked = Wire.send(slow, Array("POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\n".utf8), within: 2)
         try await Task.sleep(for: .milliseconds(50))
         let whole = Wire.send(slow, Array("body".utf8), within: 2), answer = Wire.receive(slow, patience: 5).map { String(decoding: $0.prefix(12), as: UTF8.self) }
@@ -299,6 +302,30 @@ extension Tests {
             network.end()
             away.stop()
         }
+    }
+
+    /// Programs that live for a moment, around the proxy. macOS tells of each connection, but of many when the program is over, and
+    /// the shell that ran it too: at a load of 100 of every third.
+    private static func networkMoments() async throws {
+        ProcessKin.shared.start()
+        defer { ProcessKin.shared.stop() }
+        let reports = NetReports(), chat = UUID(), network = try ChatNetwork(netSetup(reports)), away = try NetServer(size: 10), count = 120
+        let sockets = NetworkSockets(report: { reports.add($0) })
+        defer { sockets.forget(network); network.end(); away.stop() }
+        let run = "/usr/bin/perl -e 'for (1 .. \(count)) { system(\"/bin/sh\", \"-c\", \"/usr/bin/curl -s --noproxy 127.0.0.1 -o /dev/null http://127.0.0.1:\(away.port)/; true\") } sleep 2'"
+        _ = try await netChat(run, environment: ["PATH": "/usr/bin:/bin"], started: {
+            network.begin(chat: chat, leader: $0)
+            ProcessKin.shared.follow($0, chat: chat, folder: "/")
+            sockets.watch(network)
+        })
+        func told() -> [NetFlow] { sockets.settle(); return reports.latest.filter { $0.port == away.port } }
+        for _ in 0 ..< 100 where told().count < away.requests { try await Task.sleep(for: .milliseconds(100)) }
+        let flows = told(), odd = flows.filter { $0.cause != .command("curl") || $0.chain.last != "curl" }
+        print("  \(flows.filter { !$0.chain.contains("sh") }.count) of \(count) short programs were over when macOS told of their connection.")
+        check(away.requests == count && flows.count == count, "No connection of a program that lives for a moment is missed: \(flows.count) of \(away.requests)")
+        check(odd.isEmpty, "Each is a command's, by its name: \(odd.prefix(3).map { "\($0.chain) \($0.cause)" })")
+        let gone = NetChain.origin(99_999_999, leader: getpid(), table: [], tool: "claude", called: "curl")
+        check(gone.chain == ["claude", "curl"] && gone.command == nil, "One that is over and was never seen is known by its name alone, and not taken for one that was left running: \(gone.chain)")
     }
 
     // MARK: A model that the engine on this Mac passes on

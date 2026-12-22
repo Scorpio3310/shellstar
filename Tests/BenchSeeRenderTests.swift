@@ -185,6 +185,7 @@ extension Tests {
             let result = try BenchArchive.decoder.decode(BenchResult.self, from: Data(contentsOf: URL(fileURLWithPath: "Tests/BenchFixtures/\(file).json")))
             try render(tasks(result), "BenchSee-\(name)-" + suffix, content)
         }
+        try render(AnyView(BenchTasksView(result: benchLeftOut(work.tasks.prefix(4).map(\.id)), tasks: model.tasks, anyway: {}, words: words)), "BenchSee-Left-" + suffix, content)
         let run = five.runs.first { $0.task == drift.task && $0.harness == "claude" && $0.model == BenchMadeUp.middle }!, sheet = BenchRunDetail(run: run, result: five, tasks: model.tasks, notes: { _ in BenchMadeUp.notes }, close: {})
         try render(AnyView(sheet.background(Color(nsColor: .windowBackgroundColor))), "BenchSee-Sheet-" + suffix, CGSize(width: 640, height: 662))
     }

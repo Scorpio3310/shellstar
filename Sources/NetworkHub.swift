@@ -208,6 +208,13 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     var unkept: [UUID: [NetStray]] = [:]
     /// False where the app can't be sure that it knows of all of them (`ProcessKin.certain`).
     var outsideCertain = true
+    /// The chats that a connection to another computer may have been of, whose program was over before anybody could tell.
+    private(set) var untraced: Set<UUID> = []
+    /// Not one that runs in the sandbox: nothing of it gets out but through its proxy, which knows who asks.
+    func lost(_ chats: [UUID]) {
+        let open = chats.filter { !switches(of: $0).enclosed && !untraced.contains($0) }
+        if !open.isEmpty { untraced.formUnion(open) }
+    }
     /// Ends one of those, as the person asks. Set by the window.
     @ObservationIgnored var stopOutside: (@MainActor (UUID, NetStray.ID) -> Void)?
     /// What came of that.
@@ -329,6 +336,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
             // A service on this Mac that is shut was no attempt to go online.
             if flow.service != nil { continue }
             if flow.outcome == .blocked { result.blocked += 1; continue }
+            // Nothing was reached, whatever the device would have said.
+            if flow.stopped == .macos { continue }
             if flow.cause == .model {
                 result.modelSent += flow.sent
                 result.modelReceived += flow.received
@@ -357,6 +366,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         toolCalls[chat] = nil
         blocked.remove(chat)
         outside[chat] = nil
+        untraced.remove(chat)
         unkept[chat] = nil
         quiet.remove(chat)
         waiting[chat] = nil

@@ -952,7 +952,10 @@ extension Tests {
         let listed = [CodexScript.Step.app(#"{"id":9,"method":"thread/backgroundTerminals/list","params":{"threadId":"\#(codexThread)"}}"#),
                       .server(#"{"id":9,"result":{"data":[{"itemId":"call_5","processId":"77","command":"npm run dev","cwd":"/p"}],"nextCursor":null}}"#),
                       .app(#"{"id":10,"method":"thread/backgroundTerminals/terminate","params":{"threadId":"\#(codexThread)","processId":"77"}}"#), .server(#"{"id":10,"result":{"terminated":true}}"#), over("failed", -1)]
-        for (more, stops, status) in [([over("completed", 0)], false, ChatToolCall.Status.done), ([over("failed", 1)], false, .failed), ([over("failed", 143)], false, .cancelled), (listed, true, .cancelled)] {
+        // Codex's two words on a Stop, in either order, and its end even before the list; and a server that ends cleanly then.
+        let turned = Array(listed[..<3]) + [over("failed", -1), listed[3]], early = [listed[0], over("failed", -1), listed[1]], clean = Array(listed[..<4]) + [over("completed", 0)]
+        for (more, stops, status) in [([over("completed", 0)], false, ChatToolCall.Status.done), ([over("failed", 1)], false, .failed), ([over("failed", 143)], false, .cancelled),
+                                      (listed, true, .cancelled), (turned, true, .cancelled), (early, true, .cancelled), (clean, true, .cancelled)] {
             let script = CodexScript(try CodexScript.handshake() + handed + [done] + (stops ? more : []))
             let engine = CodexAppServerEngine(messages: "message", patience: .seconds(2)) { _, _ in script.connection }
             let watch = CodexWatch(engine, model: codexModel)
@@ -967,6 +970,13 @@ extension Tests {
             let after = await watch.wait { codexTool($0, "call_5")?.status != .runsOn }
             check(codexTool(after, "call_5")?.status == status && !after.turns.flatMap(\.items).contains { if case .notice(let note) = $0.content { note.running != nil } else { false } },
                   "Codex: and says what came of it: \(codexTool(after, "call_5").map { "\($0.status)" } ?? "none") for \(status)")
+            // One word for it from the first moment on, and nothing else in between.
+            var passing = ChatTranscript(session: after.session), seen: [ChatToolCall.Status] = []
+            for event in watch.events {
+                passing.apply(event)
+                if let now = codexTool(passing, "call_5")?.status, now != seen.last { seen.append(now) }
+            }
+            check(seen.suffix(2) == [.runsOn, status], "Codex: from still running to that at once: \(seen.map { "\($0)" }.joined(separator: ", "))")
             await engine.stop()
         }
 

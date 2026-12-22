@@ -184,6 +184,8 @@ struct ChatToolCall: Equatable, Sendable {
     /// A call that failed because it was refused: the person said no, or the mode did. It reads "Denied", in quiet
     /// ink, and not "Failed".
     var denied = false
+    /// The person has stopped it: however it ends now, it reads "Stopped".
+    var stopped = false
 
     init(name: String, kind: Kind, title: String, input: String = "", inputState: Input = .streaming, status: Status = .pending) {
         self.name = name; self.kind = kind; self.title = title
@@ -242,6 +244,7 @@ struct ChatToolUpdate: Equatable, Sendable {
     var diffs: [DiffModel]?
     var locations: [ChatLocation]?
     var denied: Bool?
+    var stopped: Bool?
 }
 
 /// One step of the model's plan, from Claude Code's to-do list or Codex's plan.

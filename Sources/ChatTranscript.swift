@@ -201,7 +201,7 @@ struct ChatTranscript: Equatable, Sendable {
                 content.changeTool { call in
                     if let output { call.take(output: output) }
                     if call.inputState == .streaming { call.settleInput() }
-                    call.status = failed ? .failed : .done
+                    call.status = call.stopped ? .cancelled : failed ? .failed : .done
                 }
             }
             if failed { refused(id) }
@@ -436,5 +436,6 @@ extension ChatToolCall {
         if let diffs = update.diffs { self.diffs = diffs }
         if let locations = update.locations { self.locations = locations }
         if let denied = update.denied { self.denied = denied }
+        if let stopped = update.stopped { self.stopped = stopped }
     }
 }

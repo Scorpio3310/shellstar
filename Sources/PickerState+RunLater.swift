@@ -19,17 +19,17 @@ extension PickerState {
     func laterPort() -> RunLater.Port {
         RunLater.Port(
             facts: { [weak self] task in await self?.laterFacts(task) ?? LaterFacts(there: false) },
-            ground: { task throws(LaterFault) in try await LaterGround().make(task) },
+            ground: { [laterGround] task throws(LaterFault) in try await laterGround.make(task) },
             open: { [weak self] task, work, blocked throws(LaterFault) in
                 guard let self else { throw .start(Harness.named(task.harness).name, nil) }
                 return try await self.laterChat(task, work, blocked: blocked)
             },
-            changed: { await LaterGround().changed($0) },
+            changed: { [laterGround] in await laterGround.changed($0) },
             answers: { [weak self] task in
                 guard let self, let engine = self.laterEngine(task) else { return false }
                 return [.ready, .empty, .loading].contains(await self.services.health(engine))
             },
-            mac: { LaterMac.now($0) },
+            mac: laterMac,
             awake: laterHold,
             save: { [store] list in try LaterFile.write(list, to: store.file(LaterFile.name)) },
             tell: { [weak self] title, text in

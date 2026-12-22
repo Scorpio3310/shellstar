@@ -315,6 +315,8 @@ struct Tests {
         setenv("SHELLSTAR_UPDATE_FEED", "http://127.0.0.1:1/releases", 1)
         // The benchmark's run folders: a benchmark window of the checks measures and deletes its own, never this Mac's.
         setenv("SHELLSTAR_BENCH_DIR", temp.appendingPathComponent("bench-runs").path, 1)
+        // The folder of the chats without a project, which a composer asks about: never the person's.
+        setenv(LooseChats.variable, temp.appendingPathComponent("loose-chats").path, 1)
         // The copies kept for Undo. The chats of the other checks take none: the checks of Undo have a keeper of their own.
         setenv("SHELLSTAR_UNDO_DIR", temp.appendingPathComponent("undo-copies").path, 1)
         // Hermes Agent's home, where Settings puts the browser's skill: a check that falls through to the real one finds

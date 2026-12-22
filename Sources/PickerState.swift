@@ -349,6 +349,9 @@ final class PickerState {
         let awake = KeepAwake(reason: RunLater.reason)
         return { awake.hold($0) }
     }()
+    /// Where a task's worktree is made, and what the list looks at of this Mac. The checks hand in their own.
+    @ObservationIgnored var laterGround = LaterGround()
+    @ObservationIgnored var laterMac: @MainActor ([String]) -> LaterMac = { LaterMac.now($0) }
     /// The sheet Keep to This Folder over the window, for the project that is selected.
     var fencing = false
     /// Opens a file that was clicked in a chat's terminal. The checks hand in their own, and open none.

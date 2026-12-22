@@ -125,6 +125,74 @@ extension Tests {
         picker.thaw()
         check(picker.later.add(laterTask("Three", folder.path)) && picker.later.list.tasks.count == stopped.tasks.count + 1, "Where the app stays after all, the list goes on being one")
         await terminals.closeAll()
+        try await laterThrough(root.appendingPathComponent("through"))
+    }
+
+    /// One list from Start to the notification, through the window's own port: a real repository and its worktree, a chat as
+    /// the window opens one, and a stand-in for the harness, whose fence is said to hold.
+    private static func laterThrough(_ root: URL) async throws {
+        guard let tool = Git.tool() else { return print("SKIP  Run Later through the window: this Mac has no git") }
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let bench = try TerminalBench(root), picker = bench.picker, terminals = bench.terminals
+        let values = ["HOME": root.path, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "PATH": "/usr/bin:/bin"]
+        var awake: [Bool] = [], notices: [ChatNotice] = []
+        picker.laterHold = { if awake.last != $0 { awake.append($0) } }
+        picker.laterMac = { _ in LaterMac() }
+        picker.laterGround = LaterGround(tool: tool, shell: ChatShell(path: "/bin/sh", flags: []), environment: values)
+        terminals.effects.notify = { notices.append($0) }
+        let shop = try bench.project("shop", "one")
+        for words in [["init", "-q"], ["add", "."], ["commit", "-q", "-m", "one"]] {
+            let said = await BenchProcess.run([tool, "-C", shop.path, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false"] + words, environment: values)
+            if said?.ending.status != 0 { fatalError("FAILED: git \(words): \(said?.errors ?? "")") }
+        }
+        try bench.store.setFence(shop.path, Fence.Setting(.keepUnasked))
+        let engine = LaterEngine()
+        var holds = true, started: [String] = []
+        terminals.chatMode.engine = { chat, start in
+            let run = FenceRun(project: chat.folder, harness: chat.tool)
+            chat.fence = ChatFence(run, leader: { 2 }, keeps: { _, _ in holds })
+            _ = run.ask()
+            started.append(start.folder + " " + start.permission.rawValue)
+            return engine
+        }
+        // Pi: it needs nothing of the home folder, and is not asked about trust.
+        let task = LaterTask(folder: shop.path, message: "Write two", harness: "pi", model: large, engine: picker.engine.identity, engineName: picker.engine.name)
+        picker.later.set(LaterSettings(hour: nil, minutes: 30, blocked: false))
+        check(picker.later.add(task), "Run Later through the window: a task is added")
+        let known = await until { picker.later.ready[task.id] != nil }, ready = picker.later.ready[task.id]
+        guard known, ready?.starts == true else { return check(false, "Its project has what it needs: \(String(describing: ready))") }
+        check(ready?.words == "Will run, but not be checked: this project has no check.", "and the list says that nothing will be checked")
+        picker.later.start()
+        check(picker.later.running && picker.quitQuestion?.hasPrefix("Quit and stop Run Later?") == true, "It runs, and a quit asks about it")
+        let went = await until(.seconds(30)) { picker.later.list.tasks[0].work?.used == true && picker.later.live?.doing != nil }
+        let sent = await engine.sent
+        check(went && sent == ["Write two\n\n" + LaterTask.alone], "The harness has the message once its fence holds: \(sent)")
+        await engine.say(.turnStarted(id: "t1"))
+        let work = picker.later.list.tasks[0].work
+        check(work.map { fm.fileExists(atPath: $0.folder + "/plan") && $0.folder != shop.path && $0.used } == true && started == ["\(work?.folder ?? "-") ask"], "in a worktree of its own, kept to it, and asking: \(started)")
+        try "two".write(toFile: (work?.folder ?? root.path) + "/two.txt", atomically: true, encoding: .utf8)
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        check(await until(.seconds(40)) { !picker.later.running }, "It is over once its turn is")
+        let result = picker.later.list.tasks[0].result
+        check(result?.kind == .unchecked(nil) && result?.files == 1, "and says what came of it: \(result?.words() ?? "-")")
+        check(notices.map { $0.project + "|" + $0.body } == ["Run Later is done|0 of 1 passed its check"] && notices[0].id == PickerState.laterNotice && awake == [true, false],
+              "One notification, and the Mac may sleep again: \(notices.map(\.body)), \(awake)")
+        check(!fm.fileExists(atPath: shop.path + "/two.txt") && LaterFile.read(bench.store.file(LaterFile.name)).list == picker.later.list, "The project has nothing of it, and the file has the result")
+        guard let work, let chat = picker.laterChat(of: work) else { return check(false, "Its chat is in the sidebar") }
+        check(!chat.unattended && chat.conversation?.active == false && SidebarWords.title(chat) == "Write two", "Its chat is in the sidebar under its name, with nothing running: \(SidebarWords.title(chat))")
+        picker.laterActions().show(picker.later.list.tasks[0])
+        check(terminals.shown === chat, "and Open shows it")
+
+        // The project's setting is taken away before the next one: nothing of it starts.
+        let next = LaterTask(folder: shop.path, message: "Write three", harness: "pi", model: large, engine: picker.engine.identity, engineName: picker.engine.name)
+        _ = picker.later.add(next)
+        _ = await until { picker.later.ready[next.id]?.starts == true }
+        holds = false
+        try bench.store.setFence(shop.path, Fence.Setting(.keep))
+        picker.later.start()
+        check(await until(.seconds(30)) { !picker.later.running } && picker.later.list[next.id]?.result?.words().hasPrefix("Not started: needs Keep to This Folder") == true && started.count == 1,
+              "Without the project's word no harness starts: \(picker.later.list[next.id]?.result?.words() ?? "-")")
+        await terminals.closeAll()
     }
 
     /// Who goes first on an engine.

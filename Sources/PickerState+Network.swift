@@ -69,9 +69,11 @@ extension PickerState {
             return
         }
         guard !chat.over else {
+            let closes = switches.blocked && !network.switches(of: id).blocked
             network.choose(id, switches)
             network.set(id, switches)
             networkRestarts[id] = NetworkRestart(switches: switches)
+            if closes { Task { await OpenChats.sweep(id) } }
             return
         }
         let replies = chat.replying || chat.mayReply
@@ -103,7 +105,7 @@ extension PickerState {
         }
         networkRestarts[chat.id] = nil
         switchWatches.removeValue(forKey: chat.id)?.cancel()
-        let servers = EndedServers.ports(of: chat), mark = chat.network?.mark
+        let servers = EndedServers.ports(of: chat)
         shutting[chat.id]?.cancel()
         shutting[chat.id] = Task { [weak self, weak chat] in
             guard let self, let chat else { return }
@@ -115,10 +117,13 @@ extension PickerState {
                     conversation.endedServers = (servers, what)
                     conversation.note(EndedServers.ended(servers) + "\(chat.harness.name) is told with your next message.")
                 }
+                // What left it for the background has the internet for as long as it runs, so that goes as well: what had left it
+                // before, and what its program leaves as it ends.
+                let id = chat.id, now = Int64(Date().timeIntervalSince1970 * 1_000_000)
+                async let swept: Void = OpenChats.sweep(id)
                 await chat.restartChat(keepsQueue: keepsQueue)
-                // What left it for the background has the internet for as long as it runs.
-                if let mark { await ProcessTree.end(ProcessTree.Targets(leftovers: ProcessTree.strays(mark))) }
-                return
+                await swept
+                return await OpenChats.sweep(id, before: now)
             }
             await self.terminals.halt(chat)
             guard !Task.isCancelled, self.terminals.chats.contains(where: { $0 === chat }) else { return }

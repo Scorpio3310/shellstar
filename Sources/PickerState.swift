@@ -241,12 +241,13 @@ final class PickerState {
         // A page on this Mac that a chat's program prints or links to goes to the chat's browser.
         terminals.devServer = { [browsers] chat, url, source in browsers.devServer(chat, url: url, source: source) }
         // A file named in a chat's terminal opens as one in the Chat view does, at its line. SwiftTerm refuses what could
-        // run code: an editor only shows it, and without one the refusal stands.
-        terminals.opensFile = { [weak self] _, url, line, refused in
-            guard let self, self.editor != nil || !refused else { return false }
-            ChatFiles.open(url, line: line, editor: self.editor)
+        // run code. `ChatFiles.open` never runs any: it shows it as text, or in Finder.
+        terminals.opensFile = { [weak self] _, url, line in
+            guard let self else { return false }
+            self.opensFile(url, line, self.editor)
             return true
         }
+        terminals.over = { [weak self] in self?.learn($0) }
         // Writing to the agent in the chat gives it back the browser it waits for.
         terminals.submitted = { [browsers] chat in browsers.wrote(in: chat.id) }
         terminals.turnEnd = services.turnEnd
@@ -328,6 +329,8 @@ final class PickerState {
     var chats: [Chat] = []
     /// The chat the sheet has highlighted, by its `Chat.key`.
     var highlightedChat = ""
+    /// Opens a file that was clicked in a chat's terminal. The checks hand in their own, and open none.
+    @ObservationIgnored var opensFile: @MainActor (URL, Int?, String?) -> Void = { ChatFiles.open($0, line: $1, editor: $2) }
     var chatSearch = "" {
         didSet { if chatSearch != oldValue && screen == .chats { filterChanged() } }
     }
@@ -1003,10 +1006,36 @@ final class PickerState {
             if self.chats != found { self.chats = found }
             if self.chatsRead != target { self.chatsRead = target }
             if self.screen == .chats && !self.chatOptions.contains(where: { $0.key == self.highlightedChat }) {
-                self.highlightedChat = self.chatOptions.first?.key ?? ""
+                self.highlightedChat = self.offered
             }
+            await self.nameRows(found, in: target)
         }
     }
+    /// Gives the rows that only say "New chat" or "Resumed chat" the title their conversation has in the project's list:
+    /// some harnesses never name their terminal, and others late.
+    private func nameRows(_ listed: [Chat], in folder: String) async {
+        for chat in terminals.chats where chat.folder == folder && chat.conversation == nil && SidebarWords.own(chat) == nil {
+            await identify(chat)
+            guard SidebarWords.own(chat) == nil, let session = chat.session,
+                  let known = listed.first(where: { $0.harness == chat.tool && $0.id == session }) else { continue }
+            chat.name(topic: known.title)
+        }
+    }
+    /// Which conversation a chat was, from what its harness says as it quits. The words of a terminal prove nothing, so
+    /// only one that the harness has among the folder's own is taken.
+    private func learn(_ chat: OpenChat) {
+        guard chat.conversation == nil, chat.session == nil, chat.mode != .update, ChatFarewell.harnesses.contains(chat.tool),
+              let id = ChatFarewell.session(String(decoding: chat.view.getBufferAsData(), as: UTF8.self), harness: chat.tool) else { return }
+        let folder = chat.folder, read = chatSource(for: chat.tool)
+        Task { [weak chat] in
+            guard await Histories.reading({ read(folder) })?.contains(where: { $0.id == id }) == true else { return }
+            chat?.learned(session: id)
+        }
+    }
+    /// The open chat that runs an earlier conversation at this moment, which can't be opened a second time.
+    func runs(_ chat: Chat) -> OpenChat? { terminals.runs(chat.id, tool: chat.harness) }
+    /// The chat the list has chosen as it opens: the newest one that does not run already.
+    private var offered: String { (chatOptions.first { runs($0) == nil } ?? chatOptions.first)?.key ?? "" }
     /// A list's times as a row can say them: none later than a second before now. Copilot CLI and Oh My Pi write their
     /// files as a chat ends, just before the list is read again, and a time a moment ahead of the clock a row is drawn
     /// by read "in 0s" (QA round 5, R10). Applied to a sorted list, it keeps its order.
@@ -1299,7 +1328,7 @@ final class PickerState {
             worktreeDraft = Git.suggestion()
             planWorktree()
         }
-        if next == .chats { highlightedChat = chats.first?.key ?? "" }
+        if next == .chats { highlightedChat = offered }
         if next == .models {
             if let chosen, !chosen.blocked { highlightedModel = chosen.id }
             else { highlightedModel = options.first(where: { !$0.blocked })?.id ?? "" }
@@ -3399,7 +3428,7 @@ final class PickerState {
 
     private func filterChanged() {
         if screen == .models { highlightedModel = options.first(where: { !$0.blocked })?.id ?? "" }
-        else if screen == .chats { highlightedChat = chatOptions.first?.key ?? "" }
+        else if screen == .chats { highlightedChat = offered }
         else if screen == .projects {
             // The chat that is shown stays while the search finds it. One that the search leaves out gives way to the
             // projects it finds.
@@ -3487,9 +3516,10 @@ final class PickerState {
         if event.keyCode == 53 {
             // git cannot be called back, so the sheet that waits for it stays.
             if held || (screen == .worktree && worktreeBusy) { return true }
-            if screen == .models && (inSearch || !modelSearch.isEmpty) {
+            // In a sheet, an empty search field has nothing to give up: Escape closes the sheet.
+            if screen == .models && !modelSearch.isEmpty {
                 modelSearching = false; modelSearch = ""
-            } else if screen == .chats && (inSearch || !chatSearch.isEmpty) {
+            } else if screen == .chats && !chatSearch.isEmpty {
                 chatSearching = false; chatSearch = ""
             } else if screen == .projects && (inSearch || !search.isEmpty) {
                 searching = false; search = ""

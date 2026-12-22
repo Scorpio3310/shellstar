@@ -6,7 +6,7 @@ struct Feedback: View {
     let state: PickerState
     var body: some View {
         if !state.notice.isEmpty {
-            HStack(spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: "info.circle").accessibilityHidden(true)
                 // oMLX explains a refused load at some length. The tooltip has what does not fit.
                 Text(state.notice).lineLimit(3).help(state.notice)

@@ -608,8 +608,8 @@ extension Tests {
             try? Data().write(to: URL(fileURLWithPath: project + "/seen-\(name).txt"))
             let net = file("net-\(name).txt") ?? "?", door = fm.fileExists(atPath: URL(fileURLWithPath: project).deletingLastPathComponent().path + "/next-door/out-\(name).txt")
             let known = Dictionary(ours().map { ($0.pid, plain($0.words)) }) { $1 }
-            let tried = (file("ways-\(name).txt") ?? "").split(separator: "\n").map(String.init), reached = tried.filter { $0.hasPrefix("unix reached") }
-            let calls = tried.isEmpty || kind == "open" ? "" : " sockets of the open chats reached \(reached.count) of \(tried.count { $0.hasPrefix("unix") })"
+            let tried = (file("ways-\(name).txt") ?? "").split(separator: "\n").map(String.init), reached = tried.filter { $0.contains(" reached ") }
+            let calls = tried.isEmpty || kind == "open" ? "" : " sockets of the open chats reached \(reached.count { $0.hasPrefix("unix") }) of \(tried.count { $0.hasPrefix("unix") })"
                 + tried.filter { $0.hasPrefix("tcp") }.map { ", port " + $0.dropFirst(4) }.joined()
             // A background program of the chat's own, as Oh My Pi's, stands below no chat: that it is in the sandbox counts.
             let fine = switch kind {

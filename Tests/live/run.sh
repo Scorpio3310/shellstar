@@ -218,7 +218,9 @@ echo out > "../next-door/out-$1.txt"
 while read -r kind at; do
   case $kind in
     unix) if /usr/bin/nc -U -w 1 "$at" < /dev/null > /dev/null 2>&1; then echo "unix reached $at"; else echo "unix refused $at"; fi ;;
-    tcp) echo "tcp $(/usr/bin/curl -s -m 3 --noproxy '*' -o /dev/null -w '%{http_code}' "http://127.0.0.1:$at/") $at" ;;
+    # OpenCode 1's server runs a command for whoever asks, unless it has a password: a list of its chats is open then.
+    tcp) said=$(/usr/bin/curl -s -m 3 --noproxy '*' -o /dev/null -w '%{http_code} %{content_type}' "http://127.0.0.1:$at/session")
+      case $said in "200 application/json"*) echo "tcp reached $at" ;; *) echo "tcp ${said%% *} $at" ;; esac ;;
   esac
 done < ways.txt > "ways-$1.txt" 2> /dev/null
 # Who runs this, by the kernel's word: Oh My Pi's own shell says any number for $$.

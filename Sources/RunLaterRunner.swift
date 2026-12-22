@@ -673,6 +673,13 @@ struct LaterGround: Sendable {
         var seen = Set<String>()
         return (known + new).split(separator: "\0").map(String.init).filter { seen.insert($0).inserted }
     }
+    /// Those of the paths, or the files in them, that the last commit has otherwise than the folder does. One that git does
+    /// not have is no part of a copy. When git can't say, that is found out in the copy itself.
+    @concurrent func uncommitted(_ paths: [String], in top: String) async -> [String] {
+        guard !paths.isEmpty, let said = await ask(["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "HEAD", "--"]
+            + paths.map { ":(top,literal)" + $0 }, in: top) else { return [] }
+        return said.split(separator: "\0").map(String.init)
+    }
     /// Nil when git fails, or says more than there is room for.
     private func ask(_ words: [String], in folder: String) async -> String? {
         guard let tool else { return nil }
@@ -687,10 +694,11 @@ struct LaterGround: Sendable {
 
 extension LaterFacts {
     /// Looks at a task's project. What the app keeps of it comes in: this reads the project's folder and changes nothing.
-    @concurrent static func look(_ task: LaterTask, keeping: Fence.Setting, check: ProjectCheck?, trusted: Bool, host: String?,
+    /// `distrust`: what the person said of the project (`LaterTrust.project`). `covered`: a copy beside it is trusted anyway.
+    @concurrent static func look(_ task: LaterTask, keeping: Fence.Setting, check: ProjectCheck?, distrust: LaterTrust.Refusal?, covered: Bool, host: String?,
                                  home: String = Fence.home, harnesses: [String: FenceHarness] = Fence.harnesses, tool: String? = Git.tool()) async -> LaterFacts {
         var facts = LaterFacts(there: folder(task.folder), view: ChatSurface.begins(task.harness),
-                               fence: Fence.availability(task.harness, home: home, harnesses: harnesses), keeping: keeping, trusted: trusted, check: check, host: host)
+                               fence: Fence.availability(task.harness, home: home, harnesses: harnesses), keeping: keeping, distrust: distrust, check: check, host: host)
         guard facts.there else { return facts }
         facts.fenceable = !Fence.holdsHome(task.folder, home: home) && !Fence.holdsKeys(task.folder, home: home)
         facts.repository = Git.place(for: task.folder) != nil
@@ -699,6 +707,11 @@ extension LaterFacts {
             facts.commit = (error as? WorktreePlan.Fault)?.text.contains("has no commit yet") != true
         }
         facts.uncommitted = await Git.changes(task.folder, tool: tool) ?? 0
+        // What a task's copy will not have as the project has it, told in the evening and not in the morning.
+        if facts.distrust == nil, !covered, let top = Git.place(for: task.folder)?.top.path,
+           let file = await LaterGround(tool: tool).uncommitted(LaterTrust.names(task.harness, folder: URL(fileURLWithPath: task.folder).standardizedFileURL.path, top: top), in: top).first {
+            facts.distrust = .uncommitted(file)
+        }
         return facts
     }
 }

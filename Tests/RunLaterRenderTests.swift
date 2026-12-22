@@ -22,7 +22,7 @@ extension Tests {
         let kept = Fence.Setting(.keepUnasked), npm = ProjectCheck(command: "npm test")
         let facts: [String: LaterFacts] = [
             "coffee-store": LaterFacts(keeping: kept, check: npm), "design-system": LaterFacts(keeping: kept), "studio-site": LaterFacts(check: npm), "drafts": LaterFacts(fence: .gateway("")),
-            "notes": LaterFacts(repository: false), "shop": LaterFacts(keeping: kept, check: npm, host: "studio.local", uncommitted: 3), "docs": LaterFacts(keeping: kept, trusted: false),
+            "notes": LaterFacts(repository: false), "shop": LaterFacts(keeping: kept, check: npm, host: "studio.local", uncommitted: 3), "docs": LaterFacts(keeping: kept, distrust: .unasked),
             "api": LaterFacts(fence: .firstStart("")),
         ]
         func later(_ tasks: [LaterTask], _ change: (inout LaterList) -> Void = { _ in }, live: RunLater.Live? = nil) -> RunLater {

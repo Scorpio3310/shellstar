@@ -24,6 +24,7 @@ extension Tests {
         await laterList()
         await laterClockAndSleep()
         try await laterGround(root)
+        try await laterTrust(root)
     }
 
     // MARK: Words
@@ -76,7 +77,7 @@ extension Tests {
         check(nobody.level == .never && nobody.fix == nil && nobody.words == "Hermes Agent can't be kept to a folder.", "A harness that no fence holds never starts")
         check(!look { $0.fence = .pending("x") }.starts && !look { $0.fence = .firstStart("Start it once.") }.starts && !look { $0.view = false }.starts
               && !look { $0.there = false }.starts && !look { $0.repository = false }.starts && !look { $0.commit = false }.starts
-              && !look { $0.fenceable = false }.starts && !look { $0.trusted = false }.starts, "Nor does anything else that is missing let it start")
+              && !look { $0.fenceable = false }.starts && !look { $0.distrust = .unasked }.starts, "Nor does anything else that is missing let it start")
         let unchecked = look { $0.check = nil }
         check(unchecked.starts && unchecked.fix == .check && unchecked.words == "Will run, but not be checked: this project has no check.", "Without a check it runs, and says that nothing will be checked")
         check(look { $0.check?.on = false }.words == "Will run, but not be checked: this project's check is off.", "The same for a check that is off")
@@ -198,6 +199,8 @@ extension Tests {
         var circles = works
         circles.stuck = StuckFinding(kind: .repeating, count: 5, name: "Bash", subject: "x")
         check(ended([(2, works), (2, circles)]).end == .circles("the same step 5 times"), "The same step again and again ends it")
+        circles.stuck = StuckFinding(kind: .writing, count: 25, name: "m", tokens: 9_000, subject: "writing")
+        check(ended(Array(repeating: (60, circles), count: 40)).end == nil && ended(Array(repeating: (60, circles), count: 70)).end == .late(minutes: 60), "One long reply does not: a slow model writes for long, and its time ends it")
         var mine = works
         mine.person = true
         check(ended([(2, works), (2, mine)]).end == .yours && ended([(2, works), (2, LaterSight(doing: .gone))]).end == .gone, "A chat the person writes in is theirs, and one they closed is gone")
@@ -661,7 +664,7 @@ extension Tests {
             check(false, "Run Later: a repository without a commit gives no worktree")
         } catch { check(error == .worktree("This repository has no commit yet, and a worktree starts from one."), "Run Later: a repository without a commit gives no worktree, and says why") }
         let kept = Fence.Setting(.keepUnasked)
-        var facts = await LaterFacts.look(laterTask("Fix", web.path), keeping: kept, check: nil, trusted: true, host: nil, tool: tool)
+        var facts = await LaterFacts.look(laterTask("Fix", web.path), keeping: kept, check: nil, distrust: nil, covered: true, host: nil, tool: tool)
         check(facts.repository && !facts.commit, "and the sheet knows that before")
         await git(shop, "add", ".")
         await git(shop, "commit", "-q", "-m", "one")
@@ -669,13 +672,13 @@ extension Tests {
         try "new\n".write(to: web.appendingPathComponent("c.ts"), atomically: true, encoding: .utf8)
         try fm.createDirectory(at: web.appendingPathComponent("node_modules/x"), withIntermediateDirectories: true)
         for name in ["index.js", ".env"] { try "x".write(to: web.appendingPathComponent("node_modules/x/" + name), atomically: true, encoding: .utf8) }
-        facts = await LaterFacts.look(laterTask("Fix", web.path), keeping: kept, check: nil, trusted: true, host: nil, tool: tool)
+        facts = await LaterFacts.look(laterTask("Fix", web.path), keeping: kept, check: nil, distrust: nil, covered: true, host: nil, tool: tool)
         check(facts.there && facts.repository && facts.commit && facts.view && facts.fenceable && facts.uncommitted == 2, "A project that can have one is told, with what is not committed: \(facts)")
         let drafts = root.appendingPathComponent("drafts")
         try fm.createDirectory(at: drafts, withIntermediateDirectories: true)
-        let loose = await LaterFacts.look(laterTask("x", drafts.path), keeping: kept, check: nil, trusted: true, host: nil, tool: tool), gone = await LaterFacts.look(laterTask("x", "/nowhere"), keeping: kept, check: nil, trusted: true, host: nil, tool: tool)
+        let loose = await LaterFacts.look(laterTask("x", drafts.path), keeping: kept, check: nil, distrust: nil, covered: true, host: nil, tool: tool), gone = await LaterFacts.look(laterTask("x", "/nowhere"), keeping: kept, check: nil, distrust: nil, covered: true, host: nil, tool: tool)
         check(!loose.repository && !gone.there, "So is a folder that is no repository, and one that is not there")
-        check(await !LaterFacts.look(laterTask("x", house.path), keeping: kept, check: nil, trusted: true, host: nil, home: house.path, tool: tool).fenceable, "and the home folder, to which nothing can be kept")
+        check(await !LaterFacts.look(laterTask("x", house.path), keeping: kept, check: nil, distrust: nil, covered: true, host: nil, home: house.path, tool: tool).fenceable, "and the home folder, to which nothing can be kept")
 
         /// What the project's own side of the repository is, but for what a new worktree adds.
         func own() async -> [String] {
@@ -729,6 +732,89 @@ extension Tests {
             _ = try await LaterGround(tool: nil, needs: { _, _ in }).make(laterTask("Fix", other.path))
             check(false, "Without git there is no worktree")
         } catch { check(error == .worktree("git was not found on this Mac."), "Without git there is no worktree, and the row says why") }
+    }
+}
+
+extension Tests {
+    /// The person's yes for a project counts for a task's copy of it, while what can run something is the same there.
+    fileprivate static func laterTrust(_ root: URL) async throws {
+        guard let tool = Git.tool() else { return print("SKIP  Run Later's trust: this Mac has no git") }
+        let base = root.appendingPathComponent("trust"), house = base.appendingPathComponent("house"), shop = base.appendingPathComponent("shop"), web = shop.appendingPathComponent("web")
+        for folder in [house, web] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let values = ["HOME": house.path, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "PATH": "/usr/bin:/bin"]
+        func git(_ words: String...) async {
+            let said = await BenchProcess.run([tool, "-C", shop.path, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=trunk"] + words, environment: values)
+            if said?.ending.status != 0 { fatalError("FAILED: git \(words): \(said?.errors ?? "")") }
+        }
+        func write(_ text: String, _ path: String) throws {
+            let file = URL(fileURLWithPath: path)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: file, atomically: true, encoding: .utf8)
+        }
+        try write("{}", shop.path + "/.claude/settings.json")
+        try write("echo hi", shop.path + "/.claude/hooks/format.sh")
+        try write("a skill", web.path + "/.claude/skills/tidy/SKILL.md")
+        try write("[mcp_servers]", shop.path + "/.codex/config.toml")
+        try write("{}", shop.path + "/opencode.json")
+        try write("shared", shop.path + "/tools/shared.md")
+        try fm.createSymbolicLink(atPath: web.path + "/.claude/skills/shared", withDestinationPath: "../../../tools")
+        await git("init", "-q"); await git("add", "."); await git("commit", "-q", "-m", "one")
+        let homes = ChatFolderTrust.Homes(claude: house.appendingPathComponent(".claude.json"), codex: house.appendingPathComponent(".codex"), copilot: house.appendingPathComponent(".copilot"),
+                                          qwen: house.appendingPathComponent(".qwen"), person: house.path)
+        let suite = "shellstar-test-later-trust"
+        guard let defaults = UserDefaults(suiteName: suite) else { return check(false, "Run Later's trust has a record of its own") }
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let record = ChatFolderTrust.Record(defaults: defaults)
+        let ground = LaterGround(tool: tool, shell: ChatShell(path: "/bin/sh", flags: []), environment: values, needs: { _, _ in })
+        let work = try await ground.make(laterTask("Fix", web.path))
+        func refusal(_ harness: String = "claude") -> LaterTrust.Refusal? { LaterTrust.refusal(harness, project: web.path, worktree: work.folder, homes: homes, record: record) }
+        check(["claude", "codex", "opencode"].allSatisfy { refusal($0) == .unasked } && refusal("pi") == nil, "A project nobody has said yes for starts no task, where the harness has to be told")
+        for harness in ["claude", "codex", "opencode"] { record.keep(ChatFolderTrust(harness: harness, folder: shop.path)) }
+        check(["claude", "codex", "opencode"].allSatisfy { refusal($0) == nil }, "The yes for the project counts for its copy, where all that can run is the same: \(String(describing: refusal()))")
+
+        // Each of them on its own, changed in the copy, and put back.
+        for (harness, file) in [("claude", ".claude/settings.json"), ("claude", ".claude/hooks/format.sh"), ("claude", "web/.claude/skills/tidy/SKILL.md"), ("claude", "tools/shared.md"), ("codex", ".codex/config.toml"), ("opencode", "opencode.json")] {
+            let path = work.top + "/" + file, before = try Data(contentsOf: URL(fileURLWithPath: path))
+            try write("other", path)
+            guard case .differs(let named)? = refusal(harness) else { check(false, "\(file) that differs starts nothing in \(harness): \(String(describing: refusal(harness)))"); continue }
+            let words = LaterTrust.Refusal.differs(named).words(harness: harness, project: "web")
+            check((file.hasPrefix(named) || file == "tools/shared.md") && words.hasPrefix(named + " in its worktree is not the one you trust"), "\(file) that differs keeps \(harness) from starting, and is named: \(named)")
+            try before.write(to: URL(fileURLWithPath: path))
+            check(refusal(harness) == nil, "and once it is the same again it starts (\(file))")
+        }
+        try write("new", work.top + "/.claude/hooks/more.sh")
+        check(refusal() == .differs(".claude/hooks"), "One more there than in the project is not the same either")
+        try fm.removeItem(atPath: work.top + "/.claude/hooks/more.sh")
+        try write("mine alone", shop.path + "/.claude/hooks/more.sh")
+        check(refusal() == nil, "and one more in the project does not matter")
+        chmod(work.top + "/.claude/settings.json", 0)
+        check(refusal() == .unreadable(".claude/settings.json"), "One that can't be read is not taken to be the same: \(String(describing: refusal()))")
+        chmod(work.top + "/.claude/settings.json", 0o644)
+        try fm.removeItem(atPath: work.top + "/.claude/hooks")
+        try fm.createSymbolicLink(atPath: work.top + "/.claude/hooks", withDestinationPath: house.path)
+        check(refusal() == .differs(".claude/hooks"), "Nor is a link that leads out of the copy")
+        try fm.removeItem(atPath: work.top + "/.claude/hooks")
+        check(refusal() == nil, "What is not in the copy runs nothing there")
+
+        // A no, and a yes from elsewhere.
+        try write("[projects.\"\(ChatFolderTrust.spellings(shop.path).last!)\"]\ntrust_level = \"untrusted\"\n", house.path + "/.codex/config.toml")
+        check(LaterTrust.refusal("codex", project: web.path, worktree: work.folder, homes: homes, record: .init(defaults: UserDefaults(suiteName: suite + "-none")!)) == .refused, "A project Codex was told not to trust has no copy that it trusts")
+        check(!LaterTrust.covers("claude", work.folder, homes: homes, record: record) && LaterTrust.covers("claude", shop.path + "/x", homes: homes, record: record) && LaterTrust.covers("pi", work.folder, homes: homes, record: record),
+              "A folder above it that is trusted covers a copy, and so does a harness that is not asked about")
+
+        // In the evening.
+        let kept = Fence.Setting(.keepUnasked)
+        func evening(_ covered: Bool = false) async -> LaterTrust.Refusal? {
+            await LaterFacts.look(laterTask("Fix", web.path), keeping: kept, check: nil, distrust: nil, covered: covered, host: nil, tool: tool).distrust
+        }
+        check(await evening() == nil, "With all of it committed the list says nothing")
+        try write("{\"hooks\":{}}", shop.path + "/.claude/settings.json")
+        check(await evening() == .uncommitted(".claude/settings.json"), "Settings that are not committed are told before the night")
+        check(await evening(true) == nil, "but not where the copy is trusted anyway")
+        try fm.removeItem(atPath: web.path + "/.claude/skills/tidy/SKILL.md")
+        await git("checkout", "-q", "--", ".claude/settings.json")
+        check(await evening() == .uncommitted("web/.claude/skills/tidy/SKILL.md"), "nor is one forgotten that is deleted here and would be in the copy")
     }
 }
 

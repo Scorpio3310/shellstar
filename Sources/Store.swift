@@ -432,6 +432,15 @@ struct Store {
     func setMenuBar(_ on: Bool) throws {
         try locked { try write(on ? "on\n" : "off\n", "menu-bar") }
     }
+    /// The shortcut for a new chat from any app. None without the file, or with one the app could not have written.
+    var shortcut: QuickShortcut? { QuickShortcut(written: (try? read("shortcut")) ?? "") }
+    func setShortcut(_ shortcut: QuickShortcut?) throws {
+        // None stays no file: nothing is made for it.
+        guard shortcut != nil || fm.fileExists(atPath: file("shortcut").path) else { return }
+        try locked {
+            if let shortcut { try write(shortcut.written + "\n", "shortcut") } else { try fm.removeItem(at: file("shortcut")) }
+        }
+    }
     /// Whether the chats that are open when the app quits are listed again at its next start. They are,
     /// unless the file says off.
     var restoresChats: Bool {
@@ -721,7 +730,13 @@ struct Store {
     /// entry, and on and asking when the file cannot be read.
     func fence(for path: String) -> Fence.Setting {
         guard let known = fenceSettings() else { return .fallback }
-        return known[Store.fenceKey(path)] ?? known[Store.fenceOthers] ?? Fence.Setting(on: false)
+        return known[Store.fenceKey(path)] ?? known[Store.fenceOthers] ?? Fence.Setting(on: keepsLoose(path))
+    }
+    /// The chats without a project are kept to their folder until the person says otherwise: it starts empty, so nothing
+    /// is lost by it. Not where that would keep a chat from starting: with a harness that has files of its own to set up
+    /// first, or that can't be kept, and where chats open in Terminal.
+    private func keepsLoose(_ path: String) -> Bool {
+        LooseChats.is(path) && chatPlace == .window && Fence.availability(harnesses()[path] ?? tool).ok
     }
     func setFence(_ path: String, _ setting: Fence.Setting?) throws {
         guard path.hasPrefix("/"), printable(path), (setting?.also ?? []).allSatisfy({ $0.hasPrefix("/") && printable($0) }) else { throw LauncherError.invalid }
@@ -736,7 +751,7 @@ struct Store {
                 values[Store.fenceOthers] = .fallback
             }
             let setting = setting ?? Fence.Setting(on: false)
-            values[Store.fenceKey(path)] = setting.on || !setting.also.isEmpty || values[Store.fenceOthers] != nil ? setting : nil
+            values[Store.fenceKey(path)] = setting.on || !setting.also.isEmpty || values[Store.fenceOthers] != nil || LooseChats.is(path) ? setting : nil
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
             try encoder.encode(values).write(to: file(Store.fence), options: .atomic)

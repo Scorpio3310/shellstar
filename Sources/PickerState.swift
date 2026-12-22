@@ -210,6 +210,10 @@ final class PickerState {
     /// Where each engine's models run, by the engine's identity and the model's name, as its latest list said. Empty: on
     /// the engine itself. See `modelHost`.
     @ObservationIgnored var modelHosts: [String: [String: String]] = [:]
+    /// The chats without a project: the sheet and the banner of theirs that are up. See PickerState+LooseChats.swift.
+    let loose = LooseDesk()
+    /// The shortcut for a new chat. The app takes it, once it has the window (`ShortcutKeeper.begin`).
+    @ObservationIgnored private(set) lazy var shortcut = ShortcutKeeper(store: store, port: .macOS)
     /// The app's own updates. See `SoftwareUpdate`.
     let updates: SoftwareUpdate
     /// How a chat in the window is started. The checks hand in a stand-in script, shell and environment.
@@ -687,7 +691,8 @@ final class PickerState {
         guard let limit = chosen?.limit else { return false }
         return chat.tokens > limit
     }
-    func available(_ path: String) -> Bool { !missing.contains(path) }
+    /// The folder of the chats without a project always is: the app makes it again when it is gone.
+    func available(_ path: String) -> Bool { !missing.contains(path) || LooseChats.is(path) }
     /// A server that is busy with a long prompt answers late. It is reported only after several misses.
     var unresponsive: Bool { misses >= 3 || doubted && misses > 0 }
     var status: String {
@@ -1461,6 +1466,7 @@ final class PickerState {
         setMode(false)
         setAppearance(.system)
         setMenuBar(true)
+        shortcut.clear()
         setChatPlace(.window)
         setNewChats(.chat)
         // Set again when it is on already, it would write over the record of the open chats.
@@ -2568,6 +2574,9 @@ final class PickerState {
                 replacing: OpenChat? = nil) {
         guard !launching else { return }
         guard let project = selected else { chooseFolder(); return }
+        if LooseChats.is(project.path) {
+            do { try LooseChats.prepare() } catch { loose.refusal = error; return }
+        }
         guard available(project.path) else { notice = LauncherError.missing.rawValue; look(); return }
         let harness = tool.map { harness($0) } ?? harness
         guard harness.unavailable.isEmpty else { notice = harness.unavailable; return }
@@ -3269,9 +3278,14 @@ final class PickerState {
         case .continueChat: return usable && continues(in: target)
         // The list of earlier chats, or the harness's own when the launcher cannot read its chats.
         case .resume: return usable && (harness(in: target).lists || (chat == nil && !chats.isEmpty))
-        case .changeModel, .pin, .remove, .launchOptions: return selected != nil && chat == nil
+        case .changeModel, .remove, .launchOptions: return selected != nil && chat == nil
+        // The chats without a project have their place, first in the list.
+        case .pin: return selected != nil && chat == nil && !LooseChats.is(path)
+        // Before a first project the welcome screen says what is missing.
+        case .looseChat: return !launching && (!projects.isEmpty || LooseChats.ready(requirements))
+        case .goOn: return chat.map { LooseChats.is($0.folder) && goOnRefusal($0) == nil } == true
         // The branch of a project that is shown is known. A chat's project is looked at when it is asked for.
-        case .worktreeChat: return present && available(target) && !launching && !worktreeBusy && (chat != nil || repository != nil)
+        case .worktreeChat: return present && available(target) && !LooseChats.is(target) && !launching && !worktreeBusy && (chat != nil || repository != nil)
         case .updateHarness: return selected != nil && chat == nil && updatable(harness) && !launching
         case .load: return selected != nil && chat == nil && chosen.map(canChange) == true
         case .showInFinder: return present && available(target)
@@ -3326,6 +3340,8 @@ final class PickerState {
         if let chat, [.newChat, .continueChat, .resume, .showInFinder, .editor, .worktreeChat].contains(command), !adopt(chat) { return }
         switch command {
         case .newChat: launch("new")
+        case .looseChat: chatWithoutProject()
+        case .goOn: if let chat { askGoOn(chat) }
         case .continueChat: continueLast()
         // The chats the launcher can read are listed here. A harness whose chats it cannot read shows its own list, in a chat.
         case .resume: if harness.keepsTranscripts || !chats.isEmpty { show(.chats) } else { launch("resume") }

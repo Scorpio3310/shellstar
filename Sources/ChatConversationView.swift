@@ -122,6 +122,8 @@ struct ChatConversationView: View {
                     ChatPhaseLine(state: state, chat: chat, conversation: conversation, thought: shown.thought)
                         .padding(.top, ChatRhythm.live(after: blocks.last)).id("progress")
                 }
+                // Where a chat without a project went on, at its end.
+                GoneOnLine(state: state, chat: chat).id("went")
             }
             .frame(maxWidth: ChatColumn.width, alignment: .leading)
             .padding(.horizontal, ChatColumn.margin).padding(.top, 20).padding(.bottom, 12)

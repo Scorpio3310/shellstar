@@ -1289,6 +1289,8 @@ struct ChatChangesCard: View {
                         .controlSize(.small)
                         .help("Read what the chat changed, and take back what you don’t want")
                 }
+                // In a chat without a project, where a project's card has Commit….
+                GoOnButton(state: state, conversation: conversation)
             }
             .font(type.stepFont)
             if one == nil { VStack(alignment: .leading, spacing: 4) {

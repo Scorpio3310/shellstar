@@ -1123,6 +1123,14 @@ The times of three harnesses are the window's estimate at the reference speed, w
 
 [Benchmark/README.md](../Benchmark/README.md) says how a task is made and checked.
 
+### The person's own tasks
+
+A task kept from a chat (`BenchOwn.swift`, `KeepTurn.swift`) has the form of the app's own: `repo`, `tests`, `solution` and `task.json`, with two entries more. `verify.exit` means that the project's own command decides by how it ends, and `verify.overlay` that the tests lie at their own places in the checked copy. `repo` is Undo's picture from before the turn, or before the message whose failed check it mended; `solution` is what differs from the picture after it, whoever changed it. Files with names that say they hold a secret are never in it, nor those that git ignores, but for the package folders that the person ticked.
+
+The checked copy is made from the run's, and what decides is put back first: the tests, the files that configure the test runner, and the packages as they were given. What the run wrote into those is no work of its own.
+
+Its answer lies on this Mac in many places, so a run may not read any of them: the project's folder and its repository with every worktree, the other projects', the tasks, Undo's copies, the benchmark's results, the harnesses' records of chats and the versions that editors keep. Before the first run the app tries to read them from inside the sandbox, all but the editors' versions. Where one can be read, or they are not known, nothing runs.
+
 ### Isolation
 
 Each run gets a copy of its task in `~/Library/Caches/Shellstar/Benchmark/<run>/<task>/<harness>-r<n>/work`, made with APFS clones and committed to a fresh git repository so that the change can be measured. The repository is kept beside the copy, in `git` (`--separate-git-dir`): the run can read it but not write it, and `work/.git` is only a file that names it. The harness runs with every permission it has (Claude Code's `--dangerously-skip-permissions`, OpenCode's `--auto`), and `sandbox-exec` with a profile written for that run decides what that means:

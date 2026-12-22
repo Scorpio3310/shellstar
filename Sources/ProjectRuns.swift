@@ -16,6 +16,10 @@ struct ProjectRuns: Equatable {
         var refusal: String?
         var loaded = false
         var cloud = false
+        /// Known not to see pictures.
+        var blind = false
+        /// What is known of a model, for the pointer that rests on it: "Sees pictures", "Calls tools".
+        var about = ""
         var installs = false
         var grey: Bool { refusal != nil || installs }
     }
@@ -61,11 +65,12 @@ struct ProjectRuns: Equatable {
                      Group(title: "Not Available on \(engine)", rows: all.filter { !$0.unavailable.isEmpty }.map(row))].filter { !$0.rows.isEmpty }
         let harness = all.first { $0.id == chosen } ?? Harness.named(chosen)
         models = catalog.models.map { item in
-            let small = ProjectWord.tooSmall(item, for: harness) != nil
+            let small = ProjectWord.tooSmall(item, for: harness) != nil, known = ModelProfile.of(item.id, in: catalog).badges
             return Row(id: item.id, name: item.id,
                        note: small ? "\(item.context), \(harness.name) needs \(Catalog.size(harness.minimum ?? 0))" : item.cloud ? Model.elsewhere : item.limit == nil ? "" : item.context,
                        chosen: item.id == model?.id, refusal: item.blocked ? ProjectWord.tooSmall(item, for: harness) ?? item.reason : nil,
-                       loaded: item.loaded && !item.cloud, cloud: item.cloud)
+                       loaded: item.loaded && !item.cloud, cloud: item.cloud,
+                       blind: known.contains { $0.kind == .blind }, about: known.map(\.help).joined(separator: "\n"))
         }
     }
 
@@ -261,6 +266,7 @@ private struct ProjectRunsRow: View {
             HStack(spacing: 6) {
                 Text(row.name).lineLimit(1).truncationMode(.middle).foregroundStyle(row.grey ? ChatInk.secondary : .primary)
                 if row.loaded { Circle().fill(.green).frame(width: 6, height: 6) }
+                if row.blind { Image(systemName: "eye.slash").font(.system(size: 11)).foregroundStyle(ChatInk.secondary) }
                 if row.cloud { Image(systemName: "cloud").font(.system(size: 11)).foregroundStyle(ChatInk.secondary) }
                 Spacer(minLength: 4)
                 if !row.note.isEmpty { Text(row.note).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary).lineLimit(1).layoutPriority(1) }
@@ -274,8 +280,8 @@ private struct ProjectRunsRow: View {
         }
         .buttonStyle(ProjectRowStyle()).disabled(row.refusal != nil)
         .onHover { over = $0 }
-        .help(row.refusal ?? (row.installs ? "Shows the command that installs \(row.name)" : row.name))
-        .accessibilityLabel([row.name, kind, row.loaded ? "loaded" : nil, row.refusal ?? (row.note.isEmpty ? nil : row.note)].compactMap { $0 }.joined(separator: ", "))
+        .help(row.refusal ?? (row.installs ? "Shows the command that installs \(row.name)" : row.about.isEmpty ? row.name : row.name + "\n" + row.about))
+        .accessibilityLabel([row.name, kind, row.loaded ? "loaded" : nil, row.blind ? "can't see pictures" : nil, row.refusal ?? (row.note.isEmpty ? nil : row.note)].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(row.chosen ? .isSelected : [])
     }
 }

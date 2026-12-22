@@ -98,7 +98,8 @@ struct ChatOpening: View {
             ChatStarter.all($0, repository: state.path == chat.folder ? state.repository : nil,
                             file: conversation.commands.contains { $0.named("init") } ? ChatCommand.instructions[chat.tool] : nil)
         } ?? [] : []
-        ChatStarters(starters: starters, conversation: conversation)
+        // The stack is there before the starters are: a task on a view that is empty never runs.
+        VStack(alignment: .leading, spacing: 0) { ChatStarters(starters: starters, conversation: conversation) }
             .frame(maxWidth: .infinity, alignment: .leading)
             .task(id: chat.folder) {
                 let folder = chat.folder

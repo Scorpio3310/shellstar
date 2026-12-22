@@ -35,6 +35,7 @@ struct ProjectPage: View {
     /// The sheet of Keep to This Folder.
     @State private var keeping = false
     @State private var folder: ChatProject?
+    @State private var foot: CGFloat?
 
     /// How far the words stand in from the field's edge: under its first letter.
     static let inset: CGFloat = 14
@@ -57,6 +58,8 @@ struct ProjectPage: View {
         .scrollBounceBehavior(.basedOnSize)
         .scrollEdgeEffectStyle(.hard, for: .top)
         .background(ChatColumn.page)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { foot = $0 }
+        .environment(\.chatFoot, foot)
         .environment(\.chatType, .beside(terminal: state.terminals.fontSize))
         // The chat that is written here is the project's as it is now: its harness, its model and its engine.
         .onChange(of: Basis(state), initial: true) { state.settleDraft() }

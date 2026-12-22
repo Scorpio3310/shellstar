@@ -69,7 +69,7 @@ struct ChatDock: View {
         let notice = Self.notice(state, chat, conversation, putAway: putAway)
         let shape = RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous)
         VStack(alignment: .leading, spacing: 8) {
-            if opens { ChatOpening.Question(chat: chat).padding(.bottom, 5) }
+            if opens { ChatOpening.Question(chat: chat).padding(.bottom, 4) }
             if todos != nil || !changed.isEmpty || notice != nil {
                 VStack(spacing: 0) {
                     if let todos { ChatPlanStrip(conversation: conversation, todos: todos) }
@@ -126,6 +126,8 @@ struct ChatDock: View {
 extension EnvironmentValues {
     /// The strip is a row of the dock's card (`ChatDock`): it has no ground, edge or corners of its own.
     @Entry var chatDocked = false
+    /// Where the page ends that a composer stands at the top of, in the window's content: its lists hang down as far.
+    @Entry var chatFoot: CGFloat?
 }
 
 private struct ChatStripCard: ViewModifier {

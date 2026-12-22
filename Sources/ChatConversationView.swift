@@ -77,6 +77,8 @@ struct ChatConversationView: View {
     /// them, so that they do not flicker in the room between blocks.
     @State private var hovered: String?
     @State private var hovers = 0
+    /// Where the conversation ends in the window's content (see `chatFoot`).
+    @State private var foot: CGFloat?
 
     var body: some View {
         // Find goes to its match by this, which is done with it then. A `ScrollPosition` keeps the place it was sent to,
@@ -225,6 +227,8 @@ struct ChatConversationView: View {
             _ = chat.drop(urls)
         }
         .environment(\.chatLinks, links)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { foot = $0 }
+        .environment(\.chatFoot, foot)
         // ⌘+, ⌘− and ⌘0 are of both views of a chat.
         .environment(\.chatType, .beside(terminal: state.terminals.fontSize))
     }

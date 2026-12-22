@@ -16,6 +16,11 @@ struct ChatComposer: View {
     /// It stands at the top, on a project's page and in a chat that has no message yet: an empty field is taller, and its
     /// lists hang down from it.
     var high = false
+    @Environment(\.chatFoot) private var foot
+    /// Where the composer ends, in the window's content.
+    @State private var bottom: CGFloat = 0
+    /// For a list that hangs down from it.
+    private var room: CGFloat { high ? foot.map { $0 - bottom - 8 - 12 } ?? .infinity : .infinity }
     @FocusState private var focused: Bool
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.chatType) private var type
@@ -209,10 +214,10 @@ struct ChatComposer: View {
                     ChatPanelView(panel: panel, state: state, chat: chat, conversation: conversation,
                                   insert: { conversation.draft = $0; focused = true }, close: { self.panel = nil; focused = true })
                 } else if let mentions {
-                    ChatMentionMenuView(menu: mentions, chosen: chosen, loading: files == nil && ChatFileIndex.of(cached: chat.folder) == nil,
+                    ChatMentionMenuView(menu: mentions, chosen: chosen, loading: files == nil && ChatFileIndex.of(cached: chat.folder) == nil, room: room,
                                         hover: { chosen = $0 }) { mention($0) }
                 } else if let menu {
-                    ChatSlashMenuView(menu: menu, none: page == nil ? nil : "\(chat.harness.name) says its commands once it runs. Return sends this as it is.", selected: chosen, hover: { chosen = $0 }, choose: { index in
+                    ChatSlashMenuView(menu: menu, none: page == nil ? nil : "\(chat.harness.name) says its commands once it runs. Return sends this as it is.", selected: chosen, room: room, hover: { chosen = $0 }, choose: { index in
                         guard let row = row(index, of: menu) else { return }
                         if row.command.needsArguments { insert(row.command) } else { perform(row.command, arguments: "") }
                     })
@@ -222,6 +227,7 @@ struct ChatComposer: View {
             .alignmentGuide(high ? .bottom : .top) { high ? -8 : $0.height + 8 }
         }
         .zIndex(high ? 1 : 0)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { bottom = $0 }
         .defaultFocus($focused, page == nil)
         .onAppear {
             // A page comes into view also while one goes through the projects with the arrow keys, which stay in the list.

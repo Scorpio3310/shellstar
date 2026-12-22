@@ -559,7 +559,8 @@ final class PickerState {
     private var warned = false
     var pendingLaunch: Bool { requestedMode != nil }
     private var pendingPath: String? {
-        didSet { if pendingPath == nil { pendingDraft = nil } }
+        // A folder dropped on the app meanwhile waits in its place, and starts a chat of its own.
+        didSet { if pendingDraft?.folder != pendingPath { pendingDraft = nil } }
     }
     /// The chat of the project's page that begins as soon as the engine answers.
     private var pendingDraft: OpenChat?

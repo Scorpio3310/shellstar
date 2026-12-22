@@ -1701,7 +1701,7 @@ extension Tests {
     }
 
     /// Whether this is a virtual machine: only there does a real harness run.
-    static var virtual: Bool {
+    private static var virtual: Bool {
         var present: Int32 = 0, size = MemoryLayout<Int32>.size
         return sysctlbyname("kern.hv_vmm_present", &present, &size, nil, 0) == 0 && present == 1
     }

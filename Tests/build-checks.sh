@@ -5,6 +5,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
 export CLANG_MODULE_CACHE_PATH="$PWD/build/ModuleCache"
+# A gesture on a row of the sidebar's list takes the click from the list on macOS 26, and the row can't be chosen any more. No
+# check in a window that is never shown can tell: the row's views are the same. `SidebarKeys.again` hears of such a click.
+if grep -n 'Gesture' Sources/SidebarView.swift; then
+    echo "Sources/SidebarView.swift: a row of the sidebar has a gesture, which takes the click from the list (SidebarKeys.again)" >&2
+    exit 1
+fi
 target="arm64-apple-macosx$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' Info.plist)"
 # Tests/run.sh has built the terminal library before. This only finds it and says how to link it.
 source TerminalKit/build.sh

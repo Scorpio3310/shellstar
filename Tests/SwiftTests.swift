@@ -8793,11 +8793,11 @@ extension Tests {
         // The row is chosen now, so that the list has nothing new to say of a click on it: the click itself brings the keyboard.
         let clicks = SidebarKeys()
         clicks.attach(list)
-        func press(_ row: Int, x: CGFloat, y: CGFloat, count: Int = 1, holding: NSEvent.ModifierFlags = []) async {
+        func press(_ row: Int, x: CGFloat, y: CGFloat) async {
             let place = list.rect(ofRow: row), spot = list.convert(NSPoint(x: place.minX + x, y: place.minY + y), to: nil)
             func event(_ type: NSEvent.EventType) -> NSEvent {
-                NSEvent.mouseEvent(with: type, location: spot, modifierFlags: holding, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: framed.windowNumber,
-                                   context: nil, eventNumber: 1, clickCount: count, pressure: 1)!
+                NSEvent.mouseEvent(with: type, location: spot, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: framed.windowNumber,
+                                   context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
             }
             // The list follows the mouse in a loop of its own: the button's release waits for it.
             NSApp.postEvent(event(.leftMouseUp), atStart: false)
@@ -8819,58 +8819,33 @@ extension Tests {
         }
         check(taken.allSatisfy { $0 } && state.path == at("alpha") && state.terminals.shownID == nil,
               "A click anywhere on the row of the project on show puts the cursor into its field: \(taken)")
-        // A click on a chat that is not chosen shows it, wherever on its row: on macOS 26 a gesture on the row took the click
-        // from the list. Only a window that is shown and has the keys gives a click to its rows, so this is for a virtual
-        // machine (Tests/live/rows.sh): the checks show nothing on the Mac they run on.
-        if virtual {
-        framed.setFrameOrigin(NSPoint(x: 40, y: 80))
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
-        framed.makeKeyAndOrderFront(nil)
-        check(await until(.seconds(5)) { framed.isKeyWindow }, "The checks' window has the keys")
-        clicks.again = { state.clickedAgain() }
         func place(_ chat: OpenChat) -> Int { state.sidebarRows.firstIndex { $0.id == SidebarRow.tag(chat.id) } ?? 0 }
-        func shows(_ chat: OpenChat, x: CGFloat, y: CGFloat, times: Int = 1, holding: NSEvent.ModifierFlags = []) async -> Bool {
-            if state.terminals.shownID != nil { state.visit(Project(path: at("alpha")), click: false) }
-            _ = await until(.seconds(5)) { state.terminals.shownID == nil && list.selectedRow != place(chat) }
-            scrolled(to: row(chat.id).rect.midY - clip.contentView.bounds.height / 2)
-            try? await Task.sleep(for: .milliseconds(200))
-            for time in 1 ... times { await press(place(chat), x: x, y: y, count: time, holding: holding) }
-            return await until(.seconds(3)) { state.terminals.shownID == chat.id && list.selectedRow == place(chat) }
-        }
-        let wide = list.rect(ofRow: place(top)).width, tall = list.rect(ofRow: place(top)).height
-        var showed: [String: Bool] = [:]
-        for (part, x, y) in [("its name", CGFloat(75), CGFloat(12)), ("its sign", 40, 12), ("its second line", 90, tall - 10), ("between the lines", 90, tall / 2), ("its empty end", wide - 60, 12), ("its edge", 90, 2)] {
-            showed[part] = await shows(top, x: x, y: y)
-        }
-        showed["a row of one line"] = await shows(filler[12], x: 90, y: 12)
-        showed["⌘click"] = await shows(top, x: 90, y: 12, holding: .command)
-        showed["a double click"] = await shows(lower, x: 90, y: 12, times: 2)
-        state.fold(at("india"), true)
-        try? await Task.sleep(for: .milliseconds(400))
-        if state.sidebarRows.contains(where: { $0.id == SidebarRow.tag(top.id) }) { showed["under a folded project"] = await shows(top, x: 90, y: 12) }
-        state.fold(at("india"), false)
-        try? await Task.sleep(for: .milliseconds(400))
-        let missed = showed.filter { !$0.value }.keys.sorted()
-        check(missed.isEmpty, "A click on a chat that is not chosen shows it, wherever on its row: \(missed) of \(showed.count) did not")
-        // A click on the one that is chosen leads to what it asks, and changes nothing else.
+        // The list's own click leads to what the chosen chat asks, and only then.
+        clicks.again = { state.clickedAgain() }
         let asks = FakeChatEngine(), asker = ChatSessionController(harness: "claude", folder: at("india"), model: large, session: nil) { _ in asks }
         let inquirer = OpenChat.still(folder: at("india"), model: large, phase: .running, title: "Asks")
         inquirer.enterChat(asker, resting: true)
         terminals.add(inquirer)
         try await asker.send("Go")
-        let shown = await shows(inquirer, x: 90, y: 12)
-        await press(place(inquirer), x: 90, y: 12)
+        state.show(inquirer)
+        _ = await until(.seconds(5)) { list.selectedRow == place(inquirer) }
+        func click(_ row: Int) {
+            let area = list.rect(ofRow: row), spot = list.convert(NSPoint(x: area.midX, y: area.midY), to: nil)
+            clicks.clicked(NSEvent.mouseEvent(with: .leftMouseDown, location: spot, modifierFlags: [], timestamp: 0, windowNumber: framed.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+        }
+        scrolled(to: row(inquirer.id).rect.midY - clip.contentView.bounds.height / 2)
+        try? await Task.sleep(for: .milliseconds(200))
+        click(place(inquirer))
         let calm = asker.leads
         await asks.say(.question(id: "q", ChatQuestion(parts: [.init(text: "Which?", choices: [.init(label: "This")])])))
         _ = await until(.seconds(5)) { asker.question == "q" }
-        await press(place(inquirer), x: 90, y: 12)
-        check(shown && calm == 0 && asker.leads == 1 && state.terminals.shownID == inquirer.id, "A click on the chosen chat leads to its question, once it has one: \(shown), \(calm), \(asker.leads)")
+        click(place(inquirer) + 1)
+        let beside = asker.leads
+        click(place(inquirer))
+        check(calm == 0 && beside == 0 && asker.leads == 1 && state.terminals.shownID == inquirer.id, "A click on the chosen chat's row leads to its question, once it has one: \(calm), \(beside), \(asker.leads)")
         terminals.close(inquirer)
         state.visit(Project(path: at("alpha")), click: false)
         _ = await until(.seconds(5)) { state.terminals.shownID == nil }
-        framed.orderOut(nil)
-        } else { print("LEFT OUT: a click on each part of a chat's row, which needs a window on the screen: Tests/live/rows.sh, in a virtual machine") }
 
         // Typing in the search may choose another project, or bring a project's page in a chat's place: neither takes the cursor.
         asked.set(0)

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 // What Undo a Turn shows: the card a turn ends with, the sheet "Undo This Turn?", the line under a message that told
@@ -17,31 +18,66 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
     let redo: () -> Void
     /// Nil when there is nothing to review.
     var review: (() -> Void)?
+    /// What the buttons of `extra` say, for the room they take.
+    var extras: [String] = []
     @ViewBuilder var extra: Extra
     @ViewBuilder var check: Check
     @Environment(\.chatType) private var type
+    @State private var width: CGFloat?
 
     private var one: ChatTurnChanges.Row? { changes.rows.count == 1 && changes.more == 0 && changes.undo != .partly ? changes.rows[0] : nil }
     private func shown(_ row: ChatTurnChanges.Row) -> String { row.diff.map { ChatToolWords.short($0.path, folder: folder) } ?? row.path }
 
+    /// What the first line has room for.
+    struct Room: Equatable {
+        /// The sum of the counts shows.
+        var counts = true
+        /// Undo and `extra` are in a menu.
+        var menu = false
+        /// A single file is named on the line, and not under it.
+        var named = false
+    }
+    /// The first line in a card as wide as `width`. In a narrow column the sum of the counts gives way first, as each file has
+    /// its own below, and only then Undo and the rest, into a menu. Review stays. A single file goes under the line when its
+    /// name has no room beside the buttons.
+    ///
+    /// Worked out from the card's measured width, which nothing in the card changes, and not left to `ViewThatFits`, which
+    /// chooses anew each time the column's lazy stack measures the card.
+    func room(_ width: CGFloat?) -> Room {
+        guard let width else { return Room(named: one != nil) }
+        func wide(_ text: String, _ font: NSFont) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width.rounded(.up) }
+        let step = NSFont.systemFont(ofSize: type.step), gap: CGFloat = 8
+        // The mark, the chevron, and what stands between the words and the buttons.
+        let fixed = ChatStep.mark + gap + gap + 10 + gap + 4 + gap + (changes.slow ? 16 + gap : 0)
+        let counted = changes.undo == .none || changes.undo == .can ? [changes.added > 0 || changes.removed == 0 ? "+\(changes.added)" : nil, changes.removed > 0 ? "−\(changes.removed)" : nil].compactMap(\.self) : []
+        let counts = changes.added + changes.removed > 0 ? counted.reduce(gap) { $0 + wide($1, .monospacedDigitSystemFont(ofSize: type.step, weight: .regular)) + 5 } : 0
+        func buttons(_ titles: [String]) -> CGFloat { titles.reduce(0) { $0 + wide($1, .systemFont(ofSize: NSFont.smallSystemFontSize)) + 23 + gap } }
+        let reviews = review != nil && changes.undo != .undone ? ["Review"] : [], undoes = changes.undo == .none ? [] : [changes.undo == .can ? "Undo" : "Redo"]
+        let all = buttons(reviews + undoes + (changes.undo == .undone ? [] : extras)), short = buttons(reviews) + 34 + gap
+        let bold = NSFont.systemFont(ofSize: type.step, weight: .medium), left = width - 24 - fixed
+        if let one {
+            let badge = one.badge.map { wide($0, .preferredFont(forTextStyle: .caption1)) + 14 + gap } ?? 0
+            // A long path is cut in its middle before a button gives way, to as little as this.
+            let name = wide(changes.undo == .undone ? "Undone" : "Changed", bold) + gap + min(130, wide(shown(one), .monospacedSystemFont(ofSize: type.code - 0.5, weight: .regular))) + badge
+            if name + counts + all <= left { return Room(named: true) }
+            if name + all <= left { return Room(counts: false, named: true) }
+            if name + short <= left { return Room(counts: false, menu: true, named: true) }
+        }
+        let heading = wide(changes.heading, bold)
+        if heading + counts + all <= left { return Room() }
+        if heading + all <= left { return Room(counts: false) }
+        return Room(counts: heading + counts + short <= left, menu: true)
+    }
+
     var body: some View {
+        // The cards of a column are all as wide: one that comes in is right from its first moment, by the one before it.
+        let room = room(width ?? ChatTurnCardWidth.last), named = room.named ? one : nil
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
-                if let one {
-                    ViewThatFits(in: .horizontal) {
-                        top(counts: true, menu: false, naming: one)
-                        top(counts: false, menu: false, naming: one)
-                        top(counts: false, menu: true, naming: one)
-                        // Too narrow for its name beside the buttons.
-                        VStack(alignment: .leading, spacing: 8) {
-                            title
-                            line(one).padding(.leading, ChatStep.indent).opacity(changes.undo == .undone ? 0.5 : 1)
-                        }
-                    }
-                } else { title }
-                if one == nil || changes.foot != nil {
+                top(counts: room.counts, menu: room.menu, naming: named)
+                if named == nil || changes.foot != nil {
                     VStack(alignment: .leading, spacing: 4) {
-                        if one == nil { ForEach(changes.rows) { line($0) } }
+                        if named == nil { ForEach(changes.rows) { line($0) } }
                         if changes.more > 0 { Text("And \(changes.more) more").foregroundStyle(ChatInk.secondary) }
                         if let foot = changes.foot {
                             Text(foot).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 2)
@@ -61,6 +97,8 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
             check
         }
         .font(type.stepFont)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width = $0; ChatTurnCardWidth.last = $0 }
         .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line))
     }
@@ -74,17 +112,7 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
             if let added = row.added, let removed = row.removed { ChatCounts(added: added, removed: removed) }
         }
     }
-    /// What gives way in a narrow column: the sum of the counts first, as each file has its own below, and only then Undo
-    /// and the rest, into a menu. Review stays.
-    private var title: some View {
-        ViewThatFits(in: .horizontal) {
-            top(counts: true, menu: false)
-            top(counts: false, menu: false)
-            top(counts: true, menu: true)
-            top(counts: false, menu: true)
-        }
-    }
-    private func top(counts: Bool, menu: Bool, naming one: ChatTurnChanges.Row? = nil) -> some View {
+    private func top(counts: Bool, menu: Bool, naming one: ChatTurnChanges.Row?) -> some View {
         HStack(spacing: 8) {
             Button(action: toggle) {
                 HStack(spacing: 8) {
@@ -93,7 +121,7 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
                         Text(changes.undo == .undone ? "Undone" : "Changed").fontWeight(.medium).fixedSize()
                         // A long path gives way before the buttons do.
                         Text(shown(one)).font(type.outputFont).foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.middle)
-                            .frame(idealWidth: 130, alignment: .leading).opacity(changes.undo == .undone ? 0.5 : 1)
+                            .opacity(changes.undo == .undone ? 0.5 : 1)
                     } else {
                         Text(changes.heading).fontWeight(.medium).lineLimit(menu ? 2 : 1).multilineTextAlignment(.leading)
                     }
@@ -144,6 +172,9 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
         }
     }
 }
+
+/// How wide the card was that was measured last.
+@MainActor enum ChatTurnCardWidth { static var last: CGFloat? }
 
 /// What went wrong with an undo.
 struct ChatUndoTrouble: View {

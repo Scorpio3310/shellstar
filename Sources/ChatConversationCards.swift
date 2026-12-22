@@ -1267,6 +1267,8 @@ struct ChatChangesCard: View {
                      undo: { Task { await undo.undo(turn, edits: conversation.turns.first { $0.id == turn }.map(ChatUndo.edits) ?? []) } },
                      redo: { Task { await undo.redo(turn) } },
                      review: reviews ? { reviewing = true } : nil,
+                     extras: LooseChats.is(conversation.folder) ? [GoOnButton.title]
+                         : state.chat(of: conversation).flatMap { state.git.offer(state.gitChat($0)) } == nil ? [] : ["Commit…"],
                      extra: {
                          // A chat without a project has Go On in a Project… where a project's has Commit….
                          GoOnButton(state: state, conversation: conversation)

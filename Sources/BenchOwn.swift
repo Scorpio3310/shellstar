@@ -167,7 +167,7 @@ struct BenchOwn: Sendable {
     /// without it either.
     static var standard: URL {
         if let path = env["SHELLSTAR_OWN_TASKS"], path.hasPrefix("/") { return URL(fileURLWithPath: path) }
-        guard Bundle.main.bundlePath.hasSuffix(".app") else { return fm.temporaryDirectory.appendingPathComponent("shellstar-own-tasks") }
+        guard Bundle.main.bundlePath.hasSuffix(".app") else { return fm.temporaryDirectory.appendingPathComponent("shellstar-own-tasks-\(getpid())") }
         return homeURL.appendingPathComponent("Library/Application Support/Shellstar/Benchmark")
     }
     /// A task's folder, written in the same way whether it is there or not.

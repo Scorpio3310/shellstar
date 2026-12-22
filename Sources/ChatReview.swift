@@ -503,7 +503,7 @@ struct ChatReviewSheet: View {
                     .lineLimit(1).truncationMode(.middle)
                 if file.created { ChatFileBadge(words: "New") } else if file.deleted { ChatFileBadge(words: "Deleted") }
                 Spacer(minLength: 8)
-                ChatCounts(added: file.added, removed: file.removed).font(.callout)
+                if file.added + file.removed > 0 { ChatCounts(added: file.added, removed: file.removed).font(.callout) }
                 if let url, !file.deleted {
                     Button("Open") { ChatFiles.open(url, line: file.hunks.first.map { max(1, $0.newStart) }, editor: state.editor) }
                         .controlSize(.small)
@@ -566,7 +566,7 @@ struct ChatReviewSheet: View {
     /// Where a part of a file is: "Lines 41–43".
     static func place(_ hunk: DiffModel.Hunk) -> String {
         let count = hunk.newCount
-        if count == 0 { return "Removed after line \(hunk.newStart)" }
+        if count == 0 { return hunk.newStart == 0 ? "The whole file" : "Removed after line \(hunk.newStart)" }
         return count == 1 ? "Line \(hunk.newStart)" : "Lines \(hunk.newStart)–\(hunk.newStart + count - 1)"
     }
 

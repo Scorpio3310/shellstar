@@ -104,6 +104,7 @@ extension Tests {
         check(it.file("server.ts")?.hunks.count == 2 && it.file("server.ts")?.words == nil && it.file("windows.txt")?.hunks.first?.lines.contains { $0.kind == .added && $0.text == "B" } == true
               && it.file("new/by-command.txt")?.created == true && it.file("gone.sh")?.deleted == true, "Each with its lines")
         check(it.file("logo.bin")?.words == UndoLines.binary && it.file("empty.txt")?.words == UndoLines.empty, "Or with why there are none: \(it.file("logo.bin")?.words ?? "nothing")")
+        check(ChatReviewSheet.place(it.file("gone.sh")!.hunks[0]) == "The whole file", "A deleted file is said to be one")
 
         // One part, and one file.
         try chat.revert([1], of: it.file("server.ts")!)

@@ -366,6 +366,11 @@ final class PickerState {
     func takesTurns(_ engine: EngineKind) -> Bool { !turnless.contains(engine) }
     /// Whether the switch is there for the engine that new projects run on: chats on another computer never wait.
     var offersTurns: Bool { defaultEngine != .endpoint || endpoint?.loopback != false }
+    /// Settings › Chats › Keep Copies for Undo, and what the copies take on this Mac, once it is known.
+    private(set) var undoKept = true
+    private(set) var undoSize: Int64?
+    /// The app's own keeper, once it has started. A window of the checks has none.
+    @ObservationIgnored var undoKeeper: UndoKeeper? { didSet { undoKeeper?.keeps = undoKept } }
     /// What macOS lets the app do with notifications, as the app last read it. Unknown where there are none to
     /// give, as in the checks.
     enum NotificationLeave: Equatable { case unknown, notAsked, allowed, denied }
@@ -974,6 +979,8 @@ final class PickerState {
         turnless = store.turnless
         noticesStuck = store.noticesStuck
         noticeStuck(noticesStuck)
+        undoKept = store.undoKept
+        undoKeeper?.keeps = undoKept
         if fontSaves == 0 {
             if terminals.fontSize != store.fontSize { terminals.setFontSize(store.fontSize) }
             if terminals.fontFamily != store.fontFamily { terminals.setFontFamily(store.fontFamily) }
@@ -1520,6 +1527,26 @@ final class PickerState {
             catch { turnless = previous; settingsNotice = explain(error, "Could not save your preference.") }
         }
     }
+    /// Settings › Chats › Keep Copies for Undo. Off, no more are made; the ones there are stay until they are too old, or
+    /// Delete Copies….
+    func setUndoKept(_ next: Bool) {
+        let previous = undoKept
+        undoKept = next
+        undoKeeper?.keeps = next
+        enqueue { [self] in
+            do { try await save { try $0.setUndoKept(next) }; undoKept = next; settingsNotice = "" }
+            catch {
+                undoKept = previous
+                undoKeeper?.keeps = previous
+                settingsNotice = explain(error, "Could not save your preference.")
+            }
+        }
+    }
+    func measureUndo() async { undoSize = await undoKeeper?.size() }
+    /// Delete Copies…, once confirmed.
+    func deleteUndoCopies() {
+        Task { await undoKeeper?.deleteAll(); await measureUndo() }
+    }
     private func noticeStuck(_ on: Bool) {
         terminals.setNoticesStuck(on)
         HookWiring.setSteps(on)
@@ -1568,6 +1595,7 @@ final class PickerState {
         if !restoresChats { setRestoresChats(true) }
         setNotifications(true)
         setNoticesStuck(true)
+        setUndoKept(true)
         setFontFamily(TerminalFont.system)
         setFontSize(TerminalFont.standard)
         forgetDefaultHarness()

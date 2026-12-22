@@ -402,6 +402,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // Each chat started from now on gets its own proxy while Watch Network Traffic is on.
         networkWatch = NetworkWatch.start(hub: state.network)
         networkHistory = HubNetworkHistory(hub: state.network)
+        // The copies kept for Undo: at the start and once a day, what is too old or too much goes.
+        state.undoKeeper = .shared
+        Task(priority: .background) {
+            while !Task.isCancelled {
+                await UndoKeeper.shared.tidy()
+                try? await Task.sleep(for: .seconds(24 * 60 * 60))
+            }
+        }
         #endif
         if !opened { present() }
     }

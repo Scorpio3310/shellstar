@@ -134,6 +134,8 @@ final class ChatSessionController {
     /// The files the person took changes back from since the last message, by their paths in the project: the next
     /// message tells the harness, which would otherwise go on from the files as it left them (see `ChatRevert.told`).
     var untold: [String] = []
+    /// Which of the turns can be undone, and what their cards say of it (ChatUndo.swift).
+    @ObservationIgnored let undo: ChatUndo
     /// A queued message the person chose to send now: it goes as soon as the turn it stopped has ended.
     var jumping: ChatQueuedMessage?
     /// A count of the messages the person sent themselves, from the composer or with Send Now: the column goes to its
@@ -253,7 +255,7 @@ final class ChatSessionController {
     @ObservationIgnored var writers: (@MainActor (_ session: String) -> String?)?
 
     init(harness: String, folder: String, model: String, permission: ChatPermission? = nil, session: String? = nil,
-         make: @escaping @MainActor (ChatStart) throws -> any ChatEngine) {
+         copies: UndoKeeper = .shared, make: @escaping @MainActor (ChatStart) throws -> any ChatEngine) {
         self.harness = harness
         self.folder = folder
         self.model = model
@@ -261,6 +263,8 @@ final class ChatSessionController {
         self.permission = permission
         self.session = session
         self.make = make
+        undo = ChatUndo(harness: harness, folder: folder, keeper: copies)
+        undo.session = session
         capabilities = .standard(harness)
         modes = Self.modes(harness)
         rewinding = ChatRewinding.standard(harness)
@@ -352,7 +356,7 @@ final class ChatSessionController {
     /// Shows the turns read from the harness's records, before any run. A run that has begun meanwhile has its own
     /// turns, which the records may hold too, and they are left as they are.
     func load(_ history: ChatHistory?) {
-        defer { loaded = true; kept = [] }
+        defer { loaded = true; kept = []; undo.open(turns) }
         unread = history == nil
         guard runs == 0 else { return }
         guard let history else {
@@ -491,7 +495,8 @@ final class ChatSessionController {
     /// The harness has said the turns again as it went on: what the column showed before that they leave out is put
     /// back (see `carried`).
     private func replayed() {
-        defer { shown = []; shownLeft = [] }
+        // Under other ids, maybe: what can be undone is found among them again.
+        defer { shown = []; shownLeft = []; undo.arrange(self.turns) }
         guard !shown.isEmpty || !marks.isEmpty || !shownLeft.isEmpty, !transcript.turns.isEmpty else { return }
         // The column's own turns from before the terminal first: the harness says its calls under the ids they had
         // live, which the records may not keep (QA round 6, S1).
@@ -630,7 +635,13 @@ final class ChatSessionController {
         guard mayGo(text, attachments) else { return }
         let files = untold
         do {
-            try await engine.send(ChatUserMessage(text: ChatRevert.told(text, files: files), attachments: Self.seen(attachments, by: sight)))
+            try await pictured {
+                // What was undone until now: an undo made while the picture is taken is told with the next message.
+                let undone = undo.untold
+                let words = ChatUndo.told(ChatRevert.told(text, files: files), undone: undone.undone, redone: undone.redone)
+                try await engine.send(ChatUserMessage(text: words, attachments: Self.seen(attachments, by: sight)))
+                undo.told(undone.ids)
+            }
         } catch {
             line?.leave()
             throw error
@@ -641,12 +652,19 @@ final class ChatSessionController {
         if self.engine == nil, unfollowed != nil { giveBack() }
         if transcript.title == nil { heard(.prompted(text)) }
     }
+    /// Undo's picture of the project goes before what may begin a turn, and holds it up for a second at the most.
+    private func pictured(_ go: () async throws -> Void) async throws {
+        let ticket = undo.before()
+        await undo.wait(ticket)
+        do { try await go() } catch { undo.drop(ticket); throw error }
+        undo.sent(ticket)
+    }
     /// Gives the harness one of its commands, or one of the app's that its engine does with a request of its program's
     /// (see `ChatEngine.run`). A chat with nothing running starts its harness first. It waits for the engine as a message does.
     func run(_ command: ChatCommand, arguments: String = "") async throws {
         let engine = try await ready()
         guard mayGo(command.line(arguments), command: true) else { return }
-        try await engine.run(command, arguments: arguments)
+        try await pictured { try await engine.run(command, arguments: arguments) }
     }
     /// The engine, once its program has started and taken what it says as it starts. A chat with nothing running
     /// starts its harness.
@@ -685,10 +703,9 @@ final class ChatSessionController {
         let engine = try await ready()
         guard mayGo("/compact", command: true) else { return }
         // The harness's own compact command, as it said it; else the engine's way (Claude Code's /compact as a message).
-        if let command = transcript.commands.first(where: { $0.name == "compact" }) {
-            try await engine.run(command, arguments: "")
-        } else {
-            try await engine.compact()
+        let command = transcript.commands.first { $0.name == "compact" }
+        try await pictured {
+            if let command { try await engine.run(command, arguments: "") } else { try await engine.compact() }
         }
     }
     /// Throws why the conversation does not take what is asked now: another program opened it after this chat did, in
@@ -752,6 +769,7 @@ final class ChatSessionController {
     /// Forgets the item `id` and everything after it, from this run's turns and the ones before, as the harness did
     /// when it went back to before the person's message.
     func forget(from id: String) {
+        defer { undo.forget(but: turns) }
         if transcript.item(id) != nil {
             transcript.forget(from: id)
             return
@@ -1012,6 +1030,7 @@ final class ChatSessionController {
         case .session(let id, let named, let mode):
             if let id, KeptChat.named(id), id != session {
                 session = id
+                undo.session = id
                 heard(.session(id))
             }
             if let named, !named.isEmpty { model = named }
@@ -1021,18 +1040,21 @@ final class ChatSessionController {
             started(run)
         case .usage(let usage):
             report(usage, request: true)
+        case .turnStarted where !replaying:
+            undo.began()
+            // The lock is looked at again with each turn.
+            keeping.proves()
         case .turnEnded(let stop, let usage):
             if let usage { report(usage, request: false) }
             if !replaying, notice != nil { notice = nil }
             if !replaying, refusal != nil { refusal = nil }
             if !replaying {
+                // Before a queued message goes, which gets a picture of its own.
+                if let turn = turns.last { undo.ended(turn) }
                 keeping.proves()
                 if let turn = transcript.turns.last?.id { noteKeptOut(turn) }
                 turnOver(stop)
             }
-        case .turnStarted where !replaying:
-            // The lock is looked at again with each turn.
-            keeping.proves()
         case .ended:
             over(run)
             return
@@ -1064,6 +1086,7 @@ final class ChatSessionController {
                 session = id
                 heard(.session(id))
             }
+            undo.cleared(session)
         default:
             break
         }
@@ -1135,6 +1158,7 @@ final class ChatSessionController {
         turnBegan = nil
         hookTrust = nil
         phase = .ended(error: error)
+        undo.over(turns)
         // A message sent with Send Now, whose turn was still being stopped, comes back with the queue. It went with a
         // later turn otherwise, by itself.
         if let message = jumping { queued.insert(message, at: 0) }
@@ -1178,6 +1202,7 @@ final class ChatSessionController {
         listening = nil
         transcript.apply(.ended(error: words))
         phase = .ended(error: words)
+        undo.over(turns)
         giveBack()
         heard(.ended(error: words))
         if let dropped { Task { await dropped.stop() } }

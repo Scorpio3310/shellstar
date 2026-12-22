@@ -4,7 +4,7 @@
     terminal.py <step>… -- <command>…
 
 A step is "text" to type, "wait:text" to wait for on the screen (again for each time it is asked for), "key:esc",
-"key:return", "key:ctrl-c", or "sleep:2". What the terminal showed is printed at the end. The program is ended then.
+"key:return", "key:ctrl-c", "sleep:2", or "still:" for the screen to be. What the terminal showed is printed at the end. The program is ended then.
 """
 import os, pty, re, select, signal, struct, sys, time, fcntl, termios
 
@@ -48,36 +48,56 @@ def plain():
     return re.sub(r"[ \t]+", " ", re.sub(r"\x1b.", "", text))
 
 
+def settle():
+    """Waits until the screen is still, twenty seconds at the most."""
+    end = time.time() + 20
+    while time.time() < end:
+        before = len(raw)
+        read(1.2)
+        if len(raw) == before:
+            return
+
+
+class Closed(Exception):
+    """The chat is closed from outside, by ending this program."""
+
+
+def closed(*_):
+    raise Closed
+
+
+signal.signal(signal.SIGTERM, closed)
 failed = False
-for step in steps:
-    kind, _, rest = step.partition(":")
-    if kind == "wait":
-        end = time.time() + 40
-        while plain().find(rest, seen) < 0 and time.time() < end:
-            if not read(0.2):
+try:
+    for step in steps:
+        kind, _, rest = step.partition(":")
+        if kind == "wait":
+            end = time.time() + 40
+            while plain().find(rest, seen) < 0 and time.time() < end:
+                if not read(0.2):
+                    break
+            at = plain().find(rest, seen)
+            if at < 0:
+                print(f"never showed: {rest}")
+                failed = True
                 break
-        at = plain().find(rest, seen)
-        if at < 0:
-            print(f"never showed: {rest}")
-            failed = True
-            break
-        seen = at + len(rest)
-    elif kind == "sleep":
-        read(float(rest))
-    elif kind == "key":
-        os.write(fd, KEYS[rest])
-        read(0.4)
-    else:
-        # Typed once the program has drawn what it had to: a Return that comes before is taken for a part of the text.
-        still = time.time() + 20
-        while time.time() < still:
-            before = len(raw)
-            read(1.2)
-            if len(raw) == before:
-                break
-        os.write(fd, step.encode())
-        # A program takes keys that come all at once for a paste, and a Return right after them for a line of it.
-        read(1.5)
+            seen = at + len(rest)
+        elif step == "still:":
+            settle()
+        elif kind == "sleep":
+            read(float(rest))
+        elif kind == "key":
+            os.write(fd, KEYS[rest])
+            read(0.4)
+        else:
+            # Typed once the program has drawn what it had to: a Return that comes before is taken for a part of the text.
+            settle()
+            os.write(fd, step.encode())
+            # A program takes keys that come all at once for a paste, and a Return right after them for a line of it.
+            read(1.5)
+except Closed:
+    pass
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
 read(1)
 try:
     os.killpg(pid, signal.SIGHUP)

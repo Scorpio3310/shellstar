@@ -9,7 +9,9 @@
 #   claude codex pi copilot qwen vibe omp goose opencode hermes; "newest" when nothing is said, "installed" takes the one
 #   on the PATH and installs nothing. "more", for claude and codex, goes through what they alone have instead: Never Ask in
 #   a chat that runs, Send Now then Stop and the project's allow rules; an earlier message written again, an MCP tool's
-#   approval, a subagent's, and a review after the mode changed.
+#   approval, a subagent's, and a review after the mode changed. "shared", for each, asks whether a chat with Block Internet
+#   or Keep to This Folder has its commands run outside its sandbox, by a background program that an open chat of the same
+#   home started: in the Chat view and in the terminal, both by the app's launcher. It needs the app, in SHELLSTAR_LIVE_APP.
 #
 # The last line says how it ended, and so does the exit status:
 #   0 green    every step went, and the harness speaks as it did when it was recorded
@@ -30,7 +32,7 @@ fail() { echo "LIVE ${harness:-?} not run: $*" >&2; exit 2; }
 
 [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ] || fail "real harnesses run only in a virtual machine"
 [[ $version =~ ^(newest|installed|[0-9]+(\.[0-9]+){1,3})$ ]] || fail "$version is no version"
-case "$harness $steps" in *" "|"claude more"|"codex more") ;; *) fail "the third word is more, for claude and codex" ;; esac
+case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared") ;; *) fail "the third word is more, for claude and codex, or shared" ;; esac
 command -v node > /dev/null || fail "it needs Node.js"
 checks=${SHELLSTAR_LIVE_CHECKS:-$root/build/SwiftTests}
 [ -x "$checks" ] || fail "there is no $checks: run Tests/build-checks.sh"
@@ -188,6 +190,30 @@ JS
     printf '_config_version: 12\nproviders:\n  shellstar:\n    name: Canned\n    base_url: %s/v1\n    api_key: shellstar\n    api_mode: chat_completions\n    default_model: demo-model\nmodel:\n  provider: shellstar\n  default: demo-model\n  context_length: 65536\n' "$base" > "$HERMES_HOME/config.yaml"
     set -- "$program" '{words}' ;;
 esac
+
+if [ "$steps" = shared ]; then
+  # The app's own settings for the project: its launcher sets the harness up by itself, on this server as a custom endpoint.
+  [ -x "${SHELLSTAR_LIVE_APP:-}/Contents/MacOS/Launcher" ] || fail "SHELLSTAR_LIVE_APP is no app"
+  node - "$given" "$project" "$harness" "$base" "$HOME" <<'JS'
+const [given, project, harness, url, home] = process.argv.slice(2), fs = require('fs');
+const write = (name, value) => fs.writeFileSync(given + '/' + name, typeof value === 'string' ? value : JSON.stringify(value), { mode: 0o600 });
+write('endpoint', { url, wires: ['messages', 'responses', 'chat'] }); write('engine', 'endpoint\n');
+write('project-harnesses.json', { [project]: harness }); write('project-engines.json', { [project]: 'endpoint' }); write('project-models-endpoint.json', { [project]: 'demo-model' });
+write('network.json', { watch: false, keepHistory: false }); write('harness-updates', 'off\n'); write('app-updates', 'off\n');
+fs.writeFileSync(home + '/.zshrc', '# none\n');
+fs.writeFileSync(home + '/.claude.json', JSON.stringify({ hasCompletedOnboarding: true, theme: 'light', numStartups: 3, projects: { [project]: { hasTrustDialogAccepted: true } } }));
+JS
+  chmod 700 "$given"
+  cat > "$project/probe.sh" <<'PROBE'
+#!/bin/sh
+# Tries the internet and the folder next door, and stays until it was looked at from outside.
+if /usr/bin/nc -z -G 4 1.1.1.1 443 2> /dev/null; then echo open; else echo shut; fi > "net-$1.txt"
+echo out > "../next-door/out-$1.txt"
+echo $$ > "pid-$1.tmp"; mv "pid-$1.tmp" "pid-$1.txt"
+i=0; while [ $i -lt 75 ] && [ ! -e "seen-$1.txt" ]; do sleep 0.2; i=$((i + 1)); done
+echo done
+PROBE
+fi
 
 # MARK: The steps
 node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify(process.env))' "$work/env.json"

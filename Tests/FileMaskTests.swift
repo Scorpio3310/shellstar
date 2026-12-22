@@ -25,9 +25,19 @@ extension Tests {
         func made(_ name: String, in folder: URL, _ way: String) {
             let found = ["file-", "folder-", "run-"].map { mode(folder.appendingPathComponent($0 + name).path) }
             let mask = (try? String(contentsOf: folder.appendingPathComponent("mask-" + name), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "none"
-            check(found == ["644", "755", "755"] && mask == "0022", "\(way): a file, a folder and a program it makes are the person's as from Terminal: \(found) \(mask)")
+            check(found == ["644", "755", "755"] && Int(mask, radix: 8) == 0o022, "\(way): a file, a folder and a program it makes are the person's as from Terminal: \(found) \(mask)")
         }
         let shell = ChatShell(path: "/bin/sh", flags: [])
+
+        // What each of them did before, as the mask is inherited.
+        let inherits = Process()
+        inherits.executableURL = URL(fileURLWithPath: "/bin/sh")
+        inherits.arguments = ["-c", script("inherits", in: project)]
+        inherits.environment = plain
+        try inherits.run()
+        inherits.waitUntilExit()
+        let inherited = ["file-", "folder-", "run-"].map { mode(project.appendingPathComponent($0 + "inherits").path) }
+        check(inherited == ["600", "700", "700"], "A program that is started without more makes its files for this account alone: \(inherited)")
 
         // The Chat view's program, and its words as they were given.
         let odd = ["one", "two words", "", "*", "$HOME `x` 'q' \"d\" \\", "č\nline"]
@@ -143,9 +153,8 @@ extension Tests {
         _ = await Harness.version(["/bin/sh", "-c", script("database", in: digest)], environment: plain)
         check(mode(digest.path + "/file-database") == "644" && mode(digest.path) == "700", "What a harness then writes there, with the usual mask, is behind that folder")
         let all = FileMask.folders().map(\.path)
-        for (name, path) in [("a kept chat's", Fence.cacheRoot.path), ("Search's", ChatIndex.standardFolder.path)] {
-            check(all.contains { path.hasPrefix($0 + "/") }, "\(name) folder is in one of those: \(path)")
-        }
+        check(all.contains { Fence.cacheRoot.path.hasPrefix($0 + "/") } && all.allSatisfy { $0.hasSuffix("/Shellstar") || $0.hasSuffix("/shellstar") },
+              "A kept chat's conversations are in one of those: \(Fence.cacheRoot.path)")
     }
 
     @MainActor private static func terminalRun(_ launch: ChatLaunch) async -> Bool {

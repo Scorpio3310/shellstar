@@ -465,8 +465,9 @@ extension Tests {
         try fm.removeItem(at: settings)
 
         // On its way to the launcher, in a chat that is not kept. In memory: nothing is written to the checks' own settings.
-        let plain = base.appendingPathComponent("plain"), place = ChatFolderTrust.spellings(plain.path).last!
+        let plain = base.appendingPathComponent("plain")
         try fm.createDirectory(at: plain, withIntermediateDirectories: true)
+        let place = ChatFolderTrust.spellings(plain.path).last!
         var setup = ChatSetup()
         setup.script = { "/usr/bin/true" }; setup.shell = ChatShell(path: "/bin/sh", flags: [])
         setup.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin"]

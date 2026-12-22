@@ -48,7 +48,7 @@ extension Tests {
         }
         func card(_ turn: String) -> ChatTurnChanges {
             let said = chat.turns.first { $0.id == turn }.map { ChatRevert.remaining(ChatChanges.of($0, in: bench.project), reverted: chat.reverted) } ?? []
-            return chat.undo.card(turn, files: said, busy: false, taken: chat.taken)
+            return chat.undo.card(turn, files: said, said: chat.said(turn), busy: false, taken: chat.taken)
         }
         /// Whether a turn has its card in the column still.
         func shows(_ turn: String) -> Bool {
@@ -134,6 +134,7 @@ extension Tests {
         check(problems.isEmpty && !bench.there("new"), "Once it is as the chat left it, it goes too, with the folder made for it")
         check(it.names == [outside] && it.shows(turn) && it.card(turn).count == 1 && it.card(turn).undo == .none, "The one outside the project stays on the card, and there is nothing to undo")
 
+        try await undoReviewOrder(root)
         try await undoReviewTurns(root)
         try await undoReviewMany(root)
     }
@@ -176,6 +177,29 @@ extension Tests {
         try await old.turn([edit]) { try old.bench.write("a.txt", "2\n"); try old.bench.write("b.txt", "b\n") }
         old.chat.reverted = Set(ChatRevert.keyed(edit).map(\.key))
         check(old.names == ["b.txt"], "What was taken back in an earlier version is not there again: \(old.names)")
+        let own = old.chat.turns.last?.id ?? ""
+        check(old.card(own).rows.map(\.path) == ["b.txt"] && old.card(own).count == 1 && old.same(own), "Nor does the turn's card count it: \(old.card(own).rows.map(\.path)), \(old.card(own).count)")
+        let alone = DiffModel.replacing("b\n", with: "c\n", path: old.bench.path("b.txt"), line: 1)
+        let third = try await old.turn([alone]) { try old.bench.write("b.txt", "c\n") }
+        old.chat.reverted.formUnion(ChatRevert.keyed(alone).map(\.key))
+        check(!old.shows(third) && old.shows(own), "A turn of which that leaves nothing has no card")
+    }
+
+    /// The card, Review and Undo have a turn's files in one order: as the harness wrote them, and then what its commands did.
+    @MainActor private static func undoReviewOrder(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review order"), bench = it.bench, chat = it.chat
+        for name in ["zebra.txt", "apple.txt", "melon.txt", "berry.txt", "kiwi.txt"] { try bench.write(name, "1\n") }
+        await it.keeper.store(bench.project).warm()
+        func edit(_ name: String) -> DiffModel { .replacing("1\n", with: "2\n", path: bench.path(name), line: 1) }
+        let turn = try await it.turn([edit("zebra.txt"), edit("apple.txt"), edit("melon.txt")]) {
+            for name in ["zebra.txt", "apple.txt", "melon.txt", "kiwi.txt", "berry.txt"] { try bench.write(name, "2\n") }
+        }
+        let order = ["zebra.txt", "apple.txt", "melon.txt", "berry.txt", "kiwi.txt"]
+        await chat.undo.undo(turn, edits: chat.turns.last.map(ChatUndo.edits) ?? [])
+        let asked = chat.undo.asking?.plan.files.map(\.shown) ?? []
+        chat.undo.asking = nil
+        check(it.card(turn).rows.map(\.path) == order && it.names == order && asked == order,
+              "The card, Review and Undo have the files in the order they were written, and then a command's by name: \(it.card(turn).rows.map(\.path)), \(it.names), \(asked)")
     }
 
     /// Thousands of files, and what the bar at the top counts.

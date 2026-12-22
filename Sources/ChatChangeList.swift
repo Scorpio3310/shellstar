@@ -175,7 +175,13 @@ extension ChatUndo {
             if file.binary { (file.hunks, file.words, file.stays) = ([], UndoLines.binary, "It is not text, and there is no copy of it as it was.") } else if file.hunks.isEmpty, file.created { file.words = UndoLines.empty }
             all.append((name, file, file.binary ? [] : keys[file.path] ?? [], nil))
         }
-        return all
+        // As the turn's card has them: what the harness said first, in its order, then the others by name. When a command
+        // wrote a file nobody knows.
+        var order: [UndoPath: Int] = [:]
+        for file in said {
+            for path in [file.path, file.oldPath].compactMap(\.self).map({ Self.key($0, folder: folder) }) where order[path] == nil { order[path] = order.count }
+        }
+        return all.enumerated().sorted { (order[$0.element.key] ?? .max, $0.offset) < (order[$1.element.key] ?? .max, $1.offset) }.map(\.element)
     }
 
     /// The files whose names a turn does not keep, for a turn that changed very many.
@@ -259,6 +265,26 @@ extension ChatSessionController {
     }
     /// The turns whose cards have nothing left to say, as all they changed was taken back in Review.
     var emptied: Set<String> {
+        let taken = taken
+        guard !taken.turns.isEmpty || !taken.said.isEmpty else { return [] }
+        return emptied(taken).union(taken.said.isEmpty ? [] : saidBack(taken))
+    }
+    /// All that the harness said of a turn, for its card, once anything was taken back by that: in 1.0.0 everything was.
+    func said(_ turn: String) -> [DiffModel] {
+        guard !taken.said.isEmpty, let turn = turns.last(where: { $0.id == turn }) else { return [] }
+        return ChatChanges.of(turn, in: folder)
+    }
+    /// The turns of which every file in the pictures is one that the harness said and that was taken back by that.
+    private func saidBack(_ taken: ChatTaken) -> [String] {
+        var seen: [String: Int] = [:]
+        return turns.filter { turn in
+            let said = ChatChanges.of(turn, in: folder), left = ChatRevert.remaining(said, reverted: reverted, seen: &seen)
+            guard left.isEmpty, !said.isEmpty, let kept = undo.turns[turn.id] ?? undo.without[turn.id], kept.undone == nil, kept.count == kept.files.count else { return false }
+            let back = Set(said.map { ChatUndo.key($0.path, folder: folder) })
+            return undo.left(kept, taken).allSatisfy { back.contains(UndoPath($0.shown).folded) }
+        }.map(\.id)
+    }
+    private func emptied(_ taken: ChatTaken) -> Set<String> {
         guard !taken.turns.isEmpty else { return [] }
         return Set(turns.filter { turn in
             guard let kept = undo.turns[turn.id] ?? undo.without[turn.id], taken.turns[kept.id] != nil, kept.undone == nil else { return false }

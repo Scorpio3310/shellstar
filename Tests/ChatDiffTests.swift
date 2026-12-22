@@ -29,15 +29,14 @@ extension Tests {
     }
     @MainActor private static func close(_ window: NSWindow) { window.contentView = nil; window.close() }
 
-    /// Part of SHELLSTAR_TEST_ONLY=scrolling, and all of SHELLSTAR_TEST_ONLY=diffs. `alive`: the main thread has come round.
-    @MainActor static func chatDiffs(_ root: URL, alive: @escaping () -> Void = {}) async throws {
+    /// SHELLSTAR_TEST_ONLY=diffs.
+    @MainActor static func chatDiffs(_ root: URL) async throws {
         func rest(_ window: NSWindow, _ times: Int = 8) async throws {
             for _ in 0 ..< times {
                 try await Task.sleep(for: .milliseconds(12))
                 window.contentView?.layoutSubtreeIfNeeded()
                 window.contentView?.displayIfNeeded()
                 CATransaction.flush()
-                alive()
             }
         }
         try await chatDiffBox(rest)

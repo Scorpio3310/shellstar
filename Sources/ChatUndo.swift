@@ -398,7 +398,9 @@ final class ChatUndo {
     func undo(_ id: String, edits: [DiffModel]) async {
         guard working == nil, !busy, let turn = turns[id] else { return }
         refused[id] = nil
-        let said = Array(Set(edits.flatMap { [$0.path, $0.oldPath].compactMap(\.self) })).sorted()
+        // In the order it said them, which is the sheet's too.
+        var had = Set<String>()
+        let said = edits.flatMap { [$0.path, $0.oldPath].compactMap(\.self) }.filter { had.insert($0).inserted }
         await work(id) {
             switch await store.plan(turn.id, said: said) {
             case .failure(let reason): refused[id] = reason.words
@@ -649,12 +651,13 @@ struct ChatTurnChanges: Equatable {
     /// `files` are the ones the harness said it edited, `turn` what the pictures say. `busy` is a chat with a turn at
     /// work, `preparing` a turn whose last picture is still being taken, and `off` why the folder as a whole has no Undo.
     @MainActor init(_ files: [DiffModel], _ turn: UndoTurn?, folder: String, busy: Bool = false, working: Bool = false, slow: Bool = false, trouble: String? = nil,
-                    preparing: Bool = false, off: UndoReason? = nil, taken: ChatTaken = ChatTaken()) {
+                    preparing: Bool = false, off: UndoReason? = nil, taken: ChatTaken = ChatTaken(), back: Set<String> = []) {
         self.trouble = trouble
         // The disk may hold a name in other letters than the harness says it in.
         func key(_ path: String) -> UndoPath { UndoPath(path).folded }
         // The pictures' own numbers, as Undo and Review have them, less what was taken back in Review.
         let gone = Set(turn.map { turn in turn.files.filter { taken.whole(turn.id, $0.path) }.map { key($0.shown) } } ?? [])
+            .union(back.map { key(ChatRevert.relative($0, folder: folder)) })
         let known = turn.flatMap { $0.missing == nil ? Dictionary($0.files.map { (key($0.shown), $0) }) { first, _ in first } : nil } ?? [:]
         func count(_ file: UndoFile) -> (added: Int?, removed: Int?) {
             let back = turn.flatMap { taken.turns[$0.id]?.parts[file.path] }
@@ -728,9 +731,12 @@ struct ChatTurnChanges: Equatable {
     }
 }
 extension ChatUndo {
-    /// The card of a turn, by its id in the chat.
-    func card(_ id: String, files: [DiffModel], busy: Bool, taken: ChatTaken = ChatTaken()) -> ChatTurnChanges {
+    /// The card of a turn, by its id in the chat. `files` is what is left of what the harness said, and `said` all of it, where
+    /// parts were taken back by that: the pictures still have a file of which nothing is left.
+    func card(_ id: String, files: [DiffModel], said: [DiffModel] = [], busy: Bool, taken: ChatTaken = ChatTaken()) -> ChatTurnChanges {
         ChatTurnChanges(files, (turns[id] ?? without[id]).map(named), folder: folder, busy: busy, working: working == id, slow: slow, trouble: refused[id],
-                        preparing: preparing.contains(id), off: off, taken: taken)
+                        preparing: preparing.contains(id), off: off, taken: taken, back: Self.back(said, but: files))
     }
+    /// The files of which nothing is left.
+    static func back(_ said: [DiffModel], but left: [DiffModel]) -> Set<String> { Set(said.map(\.path)).subtracting(left.map(\.path)) }
 }

@@ -1155,17 +1155,19 @@ actor TurnUndo {
         guard here(turn.headAfter) else { throw .elsewhere }
         let moves = try judge(found.moves, from: after, to: before, now: now)
         // What the harness said it edited, by the names the disk has for them.
-        let edited = Set(said.flatMap(local).map { folds ? $0.folded : $0 })
-        func own(_ path: UndoPath) -> Bool { edited.contains(folds ? path.folded : path) }
+        let edited = Dictionary(said.flatMap(local).enumerated().map { (folds ? $1.folded : $1, $0) }) { first, _ in first }
+        func place(_ path: UndoPath) -> Int? { edited[folds ? path.folded : path] }
+        func own(_ path: UndoPath) -> Bool { place(path) != nil }
         let counts = (try? counts(turn.before, turn.after)) ?? [:]
         var ties: [Int: [UndoPath]] = [:]
         for move in moves { ties[move.tie, default: []].append(move.path) }
-        let files = moves.map { move in
+        // As the turn's card has them: what the harness said first, in its order, then the others by name.
+        let files = moves.map { move in (move, move.names.compactMap(place).min() ?? .max) }.sorted { ($0.1, $0.0.path) < ($1.1, $1.0.path) }.map { move, _ in
             var file = Self.file(move, turn, counts)
             file.group = move.since ? .since : move.names.contains(where: own) ? .said : .unsaid
             file.tied = ties[move.tie]!.filter { $0 != move.path }
             return file
-        }.sorted { $0.path < $1.path }
+        }
         // What the harness said it edited and nobody copied has to be named, whatever the reason.
         var aside = turn.aside
         for path in found.held where own(path) && !aside.contains(where: { $0.shown == turn.shown(path) }) {

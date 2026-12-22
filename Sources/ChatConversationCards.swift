@@ -1255,7 +1255,7 @@ struct ChatChangesCard: View {
     }
 
     var body: some View {
-        let undo = conversation.undo, changes = undo.card(turn, files: files, busy: busy, taken: conversation.taken)
+        let undo = conversation.undo, changes = undo.card(turn, files: files, said: conversation.said(turn), busy: busy, taken: conversation.taken)
         // An open card shows what is left of a file too.
         let read = conversation.taken.turns.isEmpty ? read : Dictionary(uniqueKeysWithValues: read.map { path, diff in
             (path, (undo.turns[turn] ?? undo.without[turn]).map { conversation.taken.left(diff, $0.id, path, conversation.reverted) } ?? diff)

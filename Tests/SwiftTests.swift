@@ -2066,6 +2066,7 @@ struct Tests {
         try await checkSetup(temp)
         try await contextReports(temp)
         try await chatModel(temp)
+        try await chatDiffs(temp)
         try await chatCodex()
         try await chatCommands(temp)
         try await acp()

@@ -76,8 +76,9 @@ enum GitMergeEnd: Equatable, Sendable {
     case refused(hook: String, output: [String])
     /// It did not work, and all is as it was.
     case failed(String)
-    /// It did not work, and the folder could not be put back as it was. The words say what is where.
-    case half(String)
+    /// It did not work, and the folder could not be put back as it was. The words say what is where, and `command` brings
+    /// the rest back in a terminal.
+    case half(String, command: String?)
 }
 
 extension GitWork {
@@ -217,7 +218,8 @@ extension GitWork {
         var record: Int32 = -1
         defer { if record >= 0 { close(record) } }
         guard let scratch = Self.scratch(in: URL(fileURLWithPath: into.data)) else { return .failed("git's folder can't be written to.") }
-        defer { try? fm.removeItem(at: scratch) }
+        var stays = false
+        defer { if !stays { try? fm.removeItem(at: scratch) } }
         let trace = scratch.appendingPathComponent("trace").path
         // When a merge can't write a file, git itself sets the whole folder back to the last commit and puts the person's
         // changes on again from a stash. On a full disk that second part fails, and their work is cut off or gone. So it
@@ -237,7 +239,9 @@ extension GitWork {
                         "i18n.commitEncoding=utf-8"].flatMap { ["-c", $0] }
         // A branch's own options could turn this into another merge than the one that was tried.
         let options = ["GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "branch.\(tried.target).mergeOptions", "GIT_CONFIG_VALUE_0": ""]
-        let made = await run(["-C", into.top] + settings
+        var merging = self
+        merging.patience = mergePatience ?? patience
+        let made = await merging.run(["-C", into.top] + settings
                                 + ["merge", "--no-edit", "--no-autostash", "--no-squash", "--commit", "--no-stat", "--no-overwrite-ignore", "-s", "ort",
                                    "-m", "Merge branch '\(tried.branch)'", tried.tip],
                              variables: options.merging(["GIT_TRACE2_EVENT": trace]) { $1 }, fenced: [into.top, into.common],
@@ -248,21 +252,38 @@ extension GitWork {
         if made.end == .exit(97) {
             do { return .moved(try await tryMerge(tried.from, working: working)) } catch { return .failed(error.text) }
         }
+        let end: GitMergeEnd
+        (end, stays) = await patient.settle(tried, made, before, kept, since: began, scratch)
+        return end
+    }
+
+    /// Looks at what came of a merge, and takes it back if it did not come to its end. `later`: the next start of the app
+    /// has to look again, and needs what was kept for that.
+    private func settle(_ tried: GitMergeTry, _ made: GitAnswer, _ before: GitProof, _ kept: GitKept, since began: Date, _ scratch: URL) async -> (end: GitMergeEnd, later: Bool) {
+        let into = tried.into, trace = scratch.appendingPathComponent("trace").path
         // What the branch says counts, not how git ended.
-        if let head = await commit("HEAD", into), head != tried.base, await has(head, tried.tip, into), await has(head, tried.base, into) {
-            return .done(before: await short(tried.base, into))
+        var done = await merged(tried)
+        for pause in pauses where done == nil {
+            try? await Task.sleep(for: .seconds(pause))
+            done = await merged(tried)
         }
+        guard let done else { return (.half(Self.unsure(into), command: nil), true) }
+        if done { return (.done(before: await short(tried.base, into)), false) }
         // Whose hook it was, and which files, is only there until it is taken back.
         let hook = made.end == .late ? nil : GitTrace.refused(trace)
         let unmerged = await ask(["diff", "--name-only", "--diff-filter=U", "-z", "--no-ext-diff"], into).fields
         fm.createFile(atPath: scratch.appendingPathComponent(GitRecord.taking).path, contents: nil)
-        let words = await takeBack(tried, to: before, kept)
+        let half = await takeBack(tried, to: before, kept)
         Self.sweep(into, since: began)
-        if let words {
+        if let half {
             // What could not be put back is not thrown away with the rest.
-            let saved = kept.save(beside: into)
-            return .half(words + (saved.map { " A copy of your own changes is in \(shortened($0))." } ?? ""))
+            let saved = half.later ? nil : kept.save(beside: into)
+            return (.half(half.words + (saved.map { " A copy of your own changes is in \(shortened($0))." } ?? ""), command: half.command), half.later)
         }
+        return (failed(made, hook: hook, unmerged: unmerged, into), false)
+    }
+    /// Why nothing was merged, where all is as it was.
+    private func failed(_ made: GitAnswer, hook: String?, unmerged: [GitPath], _ into: GitPlace) -> GitMergeEnd {
         // Only a git that had to be killed leaves its lock. Whether another has it by now can't be told, so it stays.
         let lock = fm.fileExists(atPath: into.data + "/index.lock") ? " It left its lock behind: \(shortened(into.data))/index.lock. Delete it when no git is at work." : ""
         if made.end == .late { return .failed(GitAnswer.late + " Nothing was merged." + lock) }
@@ -275,47 +296,145 @@ extension GitWork {
         return .failed(made.fault("git did not merge, and did not say why."))
     }
 
-    /// Takes a merge back that did not come to its end. Nil when the folder is as it was, else what is not.
-    private func takeBack(_ tried: GitMergeTry, to before: GitProof, _ kept: GitKept) async -> String? {
-        let into = tried.into
-        /// How the folder stands, if it is not as it was.
-        func other() async -> (now: GitProof?, same: Bool) {
-            let now = await GitProof.of(into, self, writes: tried.writes)
-            return (now, now.map { $0.stands(as: before, kept, into) } ?? false)
+    /// Whether the branch has the merge. Nil when git does not say: that is not a no.
+    private func merged(_ tried: GitMergeTry) async -> Bool? {
+        let head = await ask(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], tried.into)
+        guard head.ok, !head.line.isEmpty else { return nil }
+        if head.line == tried.base { return false }
+        for commit in [tried.tip, tried.base] {
+            switch await ask(["merge-base", "--is-ancestor", commit, head.line], tried.into).end {
+            case .exit(0): continue
+            case .exit(1): return false
+            default: return nil
+            }
         }
+        return true
+    }
+
+    /// Takes a merge back that did not come to its end. Nil when the folder is as it was, else what is not, and the command
+    /// that brings it back.
+    ///
+    /// It is tried again for some seconds: another git, such as an editor's, may hold a lock for a moment.
+    private func takeBack(_ tried: GitMergeTry, to before: GitProof, _ kept: GitKept) async -> GitHalf? {
+        let into = tried.into
+        var now = await takeBack(tried, to: before, kept, again: false)
+        for pause in pauses {
+            if let now, await stands(now, as: before, kept, tried) { return nil }
+            // What git has said three times is so. Only an answer that does not come is waited for longer.
+            if pause > 2, now != nil { break }
+            try? await Task.sleep(for: .seconds(pause))
+            now = await takeBack(tried, to: before, kept, again: true)
+        }
+        guard let now else { return GitHalf(words: Self.unsure(into), later: true) }
+        return await half(tried, before, now, kept)
+    }
+    /// One go at it, and how the folder stands after it.
+    private func takeBack(_ tried: GitMergeTry, to before: GitProof, _ kept: GitKept, again: Bool) async -> GitProof? {
+        let into = tried.into
         // Only a merge of this very commit is ours to take back.
         if await commit("MERGE_HEAD", into) == tried.tip {
             _ = await run(["-C", into.top, "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false", "merge", "--abort"], fenced: [into.top, into.common])
         }
         await restore(before.beside, into)
-        var state = await other()
-        if state.same { return nil }
-        // git was stopped while it wrote the files, or could not write one: there is no merge to take back, and some of the
-        // files are new already. Which ones the merge writes is known from the try, and that none of them had changes of
-        // the person's.
-        if let now = state.now, now.head == before.head, now.branch == before.branch, await commit("MERGE_HEAD", into) == nil {
-            for change in tried.writes where change.before == nil { await discard(change, before.folders, into) }
-            // A file that the person had deleted, and git put there again.
-            for path in kept.gone { await discard(path, of: tried.base, before.folders, into) }
-            // git takes a folder away with the last file in it, and the person had left it.
-            for (path, mode) in before.folders.sorted(by: { $0.key < $1.key }) { Self.make(path, mode, into) }
-            if now.index != before.index { kept.putIndexBack(into) }
-            // The files come from the index as it was, by way of the copy: a git that was killed may have left its lock on
-            // the index itself.
-            let list = Data(tried.writes.filter { $0.before != nil }.flatMap { $0.path.bytes + [0] })
-            _ = await run(["-C", into.top, "-c", "core.hooksPath=/dev/null", "checkout-index", "--force", "--quiet", "-z", "--stdin"],
-                          variables: ["GIT_INDEX_FILE": kept.index.path], input: list, fenced: [into.top, into.common])
-            kept.putFilesBack(into)
-            state = await other()
-            if state.same { return nil }
+        guard let now = await GitProof.of(into, self, writes: tried.writes), !(await stands(now, as: before, kept, tried)),
+              // git was stopped while it wrote the files, or could not write one: there is no merge to take back, and some of
+              // the files are new already. Which ones the merge writes is known from the try, and that none of them had
+              // changes of the person's.
+              now.head == before.head, now.branch == before.branch, await object("MERGE_HEAD", into) == .some(nil) else {
+            return await GitProof.of(into, self, writes: tried.writes)
         }
-        guard let now = state.now else { return Self.unsure(into) }
-        let names = now.different(from: before).map(\.shown)
-        return "git stopped half way, and \(into.name) could not be put back as it was"
-            + (names.isEmpty ? "." : ": look at \(ChatRevert.list(Array(names.prefix(6)))).") + " \(tried.target) was at \(await short(tried.base, into))."
+        for change in tried.writes where change.before == nil { await discard(change, before.folders, into) }
+        // A file that the person had deleted, and git put there again.
+        for path in kept.gone { await discard(path, of: tried.base, before.folders, into) }
+        // git takes a folder away with the last file in it, and the person had left it.
+        for (path, mode) in before.folders.sorted(by: { $0.key < $1.key }) { Self.make(path, mode, into) }
+        if now.index != before.index { kept.putIndexBack(into) }
+        // The files come from the index as it was, by way of the copy: a git that was killed may have left its lock on the
+        // index itself.
+        var list = tried.writes.filter { $0.before != nil }
+        if again {
+            // The person may have gone on by now. What they wrote is not git's.
+            let changed = Set(now.different(from: before))
+            var ours: [GitTreeChange] = []
+            for change in list where changed.contains(change.path) { if await written(change, into) { ours.append(change) } }
+            list = ours
+        }
+        if !list.isEmpty {
+            _ = await run(["-C", into.top, "-c", "core.hooksPath=/dev/null", "checkout-index", "--force", "--quiet", "-z", "--stdin"],
+                          variables: ["GIT_INDEX_FILE": kept.index.path], input: Data(list.flatMap { $0.path.bytes + [0] }), fenced: [into.top, into.common])
+        }
+        // Only what git made of the person's own files is written over: they may have gone on with one while a hook ran.
+        var broken: Set<GitPath> = []
+        for path in kept.files.keys where !kept.same(path, into) { if await cut(path, kept, tried.base, into) { broken.insert(path) } }
+        kept.putFilesBack(into, only: broken)
+        return await GitProof.of(into, self, writes: tried.writes)
+    }
+    /// Whether what is in a file is git's: gone, or the beginning of what the merge or the last commit has of it.
+    private func written(_ change: GitTreeChange, _ into: GitPlace) async -> Bool {
+        guard Self.contents(into.file(change.path)) != nil else { return true }
+        for file in [change.after, change.before].compactMap(\.self) { if await holds(file, change.path, into) { return true } }
+        return false
+    }
+    /// Whether nothing of the merge is left: all of git's own is as it was, and so is every file that git could have
+    /// touched. What the person has written meanwhile is theirs, and stays.
+    private func stands(_ now: GitProof, as before: GitProof, _ kept: GitKept, _ tried: GitMergeTry) async -> Bool {
+        guard now.branch == before.branch, now.head == before.head, now.beside == before.beside, now.index == before.index else { return false }
+        let writes = Set(tried.writes.map(\.path)).union(kept.gone), within = Set(writes.flatMap(\.parents)).union(before.folders.keys)
+        guard now.folders.filter({ within.contains($0.key) }) == before.folders else { return false }
+        if now.status != before.status, !writes.isDisjoint(with: now.different(from: before)) { return false }
+        for (path, mark) in before.marks where now.marks[path] != mark && !kept.same(path, tried.into) {
+            if await cut(path, kept, tried.base, tried.into) { return false }
+        }
+        return true
+    }
+    /// A word for a shell, in quotes only where it needs them.
+    private static func quoted(_ word: String) -> String {
+        word.unicodeScalars.allSatisfy { $0.properties.isAlphabetic || "0123456789_@%+=:,./-".unicodeScalars.contains($0) } ? word : "'" + word.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+    }
+    /// What the person is told when it could not be put back, and what they can do about it.
+    private func half(_ tried: GitMergeTry, _ before: GitProof, _ now: GitProof, _ kept: GitKept) async -> GitHalf {
+        let into = tried.into, at = await short(tried.base, into), target = GitPath.shown(tried.target)
+        let writes = Dictionary(tried.writes.map { ($0.path, $0) }) { first, _ in first }
+        // An open merge has all its files staged: the ones that keep it from being taken back are changed besides.
+        let open = await commit("MERGE_HEAD", into) == tried.tip
+        var files: [GitPath] = []
+        if open {
+            files = GitEntry.read(now.status.split(separator: 0).map { GitPath($0) }).entries.filter { $0.unstaged != "." && writes[$0.path] != nil }.map(\.path).sorted()
+        } else {
+            for path in now.different(from: before) where writes[path] != nil || kept.gone.contains(path) { files.append(path) }
+            for path in before.marks.keys.sorted() where !kept.same(path, into) { if await cut(path, kept, tried.base, into) { files.append(path) } }
+        }
+        func list(_ files: [GitPath]) -> String { files.count > 6 ? files.prefix(6).map(\.shown).joined(separator: ", ") + " and \(files.count - 6) more" : ChatRevert.list(files.map(\.shown)) }
+        func git(_ words: [String]) -> String { (["git", "-C", into.top] + words).map(Self.quoted).joined(separator: " ") }
+        var half = GitHalf(words: "git stopped half way, and \(GitPath.shown(into.name)) could not be put back as it was" + (files.isEmpty ? "." : ": look at \(list(files))."))
+        guard now.head == before.head, now.branch == before.branch else {
+            half.words += " \(target) was at \(at), and has gone on since."
+            return half
+        }
+        half.words += " \(target) has not moved: it is at \(at)."
+        let lock = into.data + "/index.lock"
+        if fm.fileExists(atPath: lock) { half.words += " git left its lock behind: delete \(shortened(lock)) first, when no git is at work." }
+        if open {
+            half.words += " The merge is still open there. This ends it\(files.isEmpty ? "" : ", once what you changed there is out of the way"):"
+            half.command = git(["merge", "--abort"])
+            return half
+        }
+        let new = files.filter { writes[$0].map { $0.before == nil } ?? false }, old = files.filter { writes[$0]?.before != nil }
+        if !new.isEmpty { half.words += " Delete \(list(new)): \(new.count == 1 ? "it belongs" : "they belong") to \(GitPath.shown(tried.branch))." }
+        if !old.isEmpty {
+            half.words += " This brings \(list(old)) back:"
+            half.command = git(["restore", "--source=" + at, "--staged", "--worktree", "--"] + old.map(\.text))
+        } else if now.index != before.index {
+            half.words += " What is staged is not as it was. This takes all of it back out, and changes no file:"
+            half.command = git(["reset"])
+        } else if files.isEmpty {
+            half.words += " Your files and what is staged are as they were. Only ORIG_HEAD, git's note of where a branch was before, is another."
+            half.later = true
+        }
+        return half
     }
     private static func unsure(_ place: GitPlace) -> String {
-        "The merge did not come to its end, and git could not say how \(place.name) stands now. Look at it in the terminal."
+        "The merge did not come to its end, and git could not say how \(place.name) stands now. Shellstar looks again when you next open it."
     }
     /// Takes away a file that the merge had begun to write. It was not there before the merge; what is in it now has to
     /// be the branch's, or the beginning of it, else it stays.
@@ -362,14 +481,24 @@ extension GitWork {
     /// The names git keeps beside the branches as they were: the person may count on `ORIG_HEAD` to go back to.
     func restore(_ marks: [String: String], _ place: GitPlace, _ names: [String] = GitProof.names) async {
         for name in names {
-            guard await object(name, place) != marks[name] else { continue }
+            guard let now = await object(name, place), now != marks[name] else { continue }
             _ = await ask(["update-ref"] + (marks[name].map { [name, $0] } ?? ["-d", name]), place)
         }
     }
-    fileprivate func object(_ name: String, _ place: GitPlace) async -> String? {
+    /// What a name stands for, or that it is not there. Nil when git does not say.
+    fileprivate func object(_ name: String, _ place: GitPlace) async -> String?? {
         let answer = await ask(["rev-parse", "--verify", "--quiet", name], place)
-        return answer.ok && !answer.line.isEmpty ? answer.line : nil
+        guard answer.told else { return nil }
+        return .some(answer.ok && !answer.line.isEmpty ? answer.line : nil)
     }
+}
+
+/// A folder that could not be put back: what is where, what brings the rest back in a terminal, and whether the next start
+/// of the app looks at it again.
+private struct GitHalf {
+    var words: String
+    var command: String?
+    var later = false
 }
 
 /// How a folder stood, so that afterwards it can be proved to stand the same: the branch and its commit, every entry of
@@ -391,20 +520,20 @@ struct GitProof: Equatable, Sendable {
         let status = await work.ask(["status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=dirty", "--no-renames"], place, files: true)
         guard index.ok, status.ok else { return nil }
         var marks: [GitPath: GitMark] = [:], beside: [String: String] = [:]
-        for name in names { beside[name] = await work.object(name, place) }
+        // A question without an answer is not a name that is not there.
+        guard branch.told, let head = await work.object("HEAD^{commit}", place) else { return nil }
+        for name in names {
+            guard let known = await work.object(name, place) else { return nil }
+            beside[name] = known
+        }
         let paths = GitEntry.read(status.fields).entries.map(\.path)
         for path in paths { marks[path] = GitMark.of(place.file(path)) }
         var folders: [GitPath: mode_t] = [:]
         for path in Set((writes.map(\.path) + paths).flatMap(\.parents)) {
             if let mark = GitMark.of(place.file(path)), mark.mode & UInt32(S_IFMT) == UInt32(S_IFDIR) { folders[path] = mode_t(mark.mode) & 0o7777 }
         }
-        return GitProof(branch: branch.line, head: await work.commit("HEAD", place), beside: beside,
+        return GitProof(branch: branch.line, head: head, beside: beside,
                         index: index.output, status: status.output, marks: marks, folders: folders)
-    }
-    /// Whether all is as it was `before`. The person's own files may have been written again by now, with the same in them.
-    func stands(as before: GitProof, _ kept: GitKept, _ place: GitPlace) -> Bool {
-        branch == before.branch && head == before.head && beside == before.beside && index == before.index && status == before.status && folders == before.folders
-            && before.marks.allSatisfy { path, mark in marks[path] == mark || kept.same(path, place) }
     }
     /// The files that are not as they were.
     func different(from before: GitProof) -> [GitPath] {

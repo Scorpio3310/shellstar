@@ -35,6 +35,8 @@ final class ChatSessionController {
         /// How a turn ended that was held back until the project's check was over, with what the check's loop came to where
         /// that says more than the turn's own end (`ChatChecker.call`).
         case checked(ChatActivity, reason: String?, ChatCall?)
+        /// The check passed when the person ran it again: what was told of its failure is over.
+        case mended
         /// Tokens and a tool call's end, as a harness's hooks report them, with the model's context window where known.
         case report(HookReport, window: Int?)
         /// It has gone. An error says why, when it went by itself.
@@ -134,6 +136,10 @@ final class ChatSessionController {
     /// The message sent last, until the model has answered it or its turn has ended. A program that goes before then
     /// gives it back to the composer (see `giveBack`).
     @ObservationIgnored var unanswered: ChatUserMessage?
+    /// The message that has left the composer or the queue and that the harness's side has not said yet. Undo's picture and
+    /// the files' copies come first, and Codex says a message only once its server has named the turn: in between it would
+    /// show nowhere. The column has it at its end (`said`).
+    private(set) var underway: ChatUserMessage?
     /// The parts of the chat's changes the person took back, by `ChatRevert.key`: they are left out of its changes.
     var reverted: Set<String> = []
     /// The files the person took changes back from since the last message, by their paths in the project: the next
@@ -327,6 +333,11 @@ final class ChatSessionController {
 
     /// Every turn of the conversation, the ones from before first. Each has an id of its own in the chat.
     var turns: [ChatTurn] { Self.joined(earlier, transcript.turns) }
+    /// The same with the message that is on its way to the harness, as a turn of its own, where it will stand.
+    var said: [ChatTurn] {
+        turns + (underway.map { [ChatTurn(id: Self.underway, items: [ChatItem(id: Self.underway, content: .user($0))])] } ?? [])
+    }
+    private static let underway = "underway"
     var items: [ChatItem] { turns.flatMap(\.items) }
     /// A new conversation: nothing was said in it, here or in its records.
     var fresh: Bool { !recorded && earlier.isEmpty && transcript.turns.isEmpty }
@@ -441,6 +452,7 @@ final class ChatSessionController {
             if took[new] == nil, let time = took[old] { took[new] = time }
         }
         for (old, new) in places where old != new { meter.figures[new] = meter.figures[new] ?? meter.figures[old] }
+        checker?.renamed(places)
         for turn in turns {
             guard let began = turn.began, seen[turn.id] == nil else { continue }
             seen[turn.id] = began
@@ -690,8 +702,16 @@ final class ChatSessionController {
     /// Sends the person's message. A chat with nothing running starts its harness first. While another chat has the engine
     /// the message goes into the queue instead, and by itself once it is the chat's turn (see `mayGo`).
     func send(_ text: String, attachments: [ChatAttachment] = []) async throws {
+        underway = ChatUserMessage(text: text, attachments: attachments)
+        do { try await go(text, attachments: attachments) } catch {
+            underway = nil
+            throw error
+        }
+    }
+    private func go(_ text: String, attachments: [ChatAttachment]) async throws {
         let engine = try await ready()
-        guard mayGo(text, attachments) else { return }
+        // It waits in the queue, which shows it.
+        guard mayGo(text, attachments) else { underway = nil; return }
         wrote(text)
         let files = untold, servers = endedServers
         do {
@@ -745,6 +765,7 @@ final class ChatSessionController {
         do { try await send(text) } catch { return false }
         return true
     }
+    func checkPassed() { heard(.mended) }
     /// The end of a turn that waited for its check is told now.
     func checkSettled(_ end: CheckLoop.End?) {
         guard let said = heldBack else { return }
@@ -1200,6 +1221,7 @@ final class ChatSessionController {
             for (id, note) in checks.notes(after: event, in: transcript) { transcript.apply(.notice(id: id, note)) }
         }
         if unanswered != nil, !replaying, Self.replies(event) || Self.ends(event) { unanswered = nil }
+        if underway != nil, !replaying, Self.ends(event) || { if case .user = event { true } else { false } }() { underway = nil }
         // The line over the conversation is about the wait for the next reply: it goes once the reply begins.
         if notice != nil, !replaying, transcript.openTurn != nil, Self.replies(event) { notice = nil }
         switch event {
@@ -1345,6 +1367,7 @@ final class ChatSessionController {
         undo.over(turns)
         checker?.lost()
         heldBack = nil
+        underway = nil
         // A message sent with Send Now, whose turn was still being stopped, comes back with the queue. It went with a
         // later turn otherwise, by itself.
         if let message = jumping { queued.insert(message, at: 0) }

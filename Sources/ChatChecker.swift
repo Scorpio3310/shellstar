@@ -31,6 +31,8 @@ final class ChatChecker {
         var after: @MainActor (_ turn: String) async -> Void = { _ in }
         /// The end of a turn that was held back (see `turnEnded`) can be told now. With a reason, the loop ended.
         var settled: @MainActor (CheckLoop.End?) -> Void = { _ in }
+        /// The person ran it by hand and it passed: what was told of an earlier failure is no longer so.
+        var passed: @MainActor () -> Void = {}
     }
     /// A turn that has just ended.
     struct Turn {
@@ -81,6 +83,8 @@ final class ChatChecker {
     private var returned: Set<String> = []
     /// How many runs each turn's line has had.
     private var count: [String: Int] = [:]
+    /// The ids that turns have now, by the ones they had when something of theirs began (see `renamed`).
+    @ObservationIgnored private var names: [String: String] = [:]
 
     init(port: Port, runner: CheckRunner) {
         self.port = port
@@ -117,7 +121,7 @@ final class ChatChecker {
             let held = holding
             var turn = turn
             turn.changed = files
-            if !turnEnded(turn), held { port.settled(nil) }
+            if !turnEnded(turn), held { port.settled(ended) }
         }
         return holding
     }
@@ -188,6 +192,17 @@ final class ChatChecker {
         settle(nil)
     }
 
+    /// The harness said the turns again as it started again, under other ids: each line goes with its turn.
+    func renamed(_ places: [String: String]) {
+        func now(_ id: String) -> String { places[id] ?? id }
+        guard places.contains(where: { $0.key != $0.value }) else { return }
+        runs = Dictionary(runs.map { (now($0.key), $0.value) }) { one, _ in one }
+        count = Dictionary(count.map { (now($0.key), $0.value) }) { one, _ in one }
+        returned = Set(returned.map(now))
+        newest = newest.map(now)
+        names = names.mapValues(now).merging(places) { mine, _ in mine }
+    }
+
     /// The chat closed, or the app quits. Nothing begins again by itself.
     func close() {
         closed = true
@@ -253,6 +268,8 @@ final class ChatChecker {
         var warning = false
         var action: Action?
     }
+    /// Whether a line has Send Failure Back: not where the banner has it, or has something that does the same.
+    var sends: Bool { banner?.action == nil }
     var banner: Banner? {
         guard let newest, let check = runs[newest]?.check else { return nil }
         if loop.going { return Banner(title: "Fixing until \(check.name) passes", text: "Try \(loop.sent) of \(loop.tries)", action: .stop) }
@@ -262,8 +279,15 @@ final class ChatChecker {
     /// turn's own end says it.
     func call(_ end: CheckLoop.End) -> ChatCall? {
         guard let newest, let run = runs[newest] else { return nil }
-        return Self.banner(end, check: run.check, sent: loop.sent, tests: !run.tests.isEmpty)
-            .map { ChatCall(headline: $0.title, stopped: $0.warning) }
+        if let banner = Self.banner(end, check: run.check, sent: loop.sent, tests: !run.tests.isEmpty) { return ChatCall(headline: banner.title, stopped: banner.warning) }
+        // The person ended it, and is there.
+        if [.stopped, .message].contains(end) { return nil }
+        // The line says it, to one who looks at the chat. "Is done" would tell another that all is well.
+        switch run.state {
+        case .failed: return ChatCall(headline: "\(run.check.name) failed", stopped: true)
+        case .late, .missing, .unstarted: return ChatCall(headline: "\(run.check.name) gave no answer", stopped: true)
+        case .running, .passed, .stopped: return nil
+        }
     }
     /// The endings that are told. The others are plain to see: the line says it, or the person did it.
     static func banner(_ end: CheckLoop.End, check: ProjectCheck, sent: Int, tests: Bool) -> Banner? {
@@ -274,7 +298,9 @@ final class ChatChecker {
         case .tries: return Banner(title: "Still failing after \(tries)", text: "The last failure is above.", warning: true, action: .keepGoing)
         case .same:
             return Banner(title: "Stopped: same failure twice", text: "Tell the chat what you know about it.", warning: true, action: .sendBack)
-        case .message, .queued, .typing, .stopped, .turnFailed, .unchanged, .stuck, .background, .late, .unstarted, .unsent, .gone: return nil
+        case .unchanged:
+            return Banner(title: "Stopped: the chat changed nothing", text: "The last failure stands. Tell the chat what you know about it.", warning: true, action: .sendBack)
+        case .message, .queued, .typing, .stopped, .turnFailed, .stuck, .background, .late, .unstarted, .unsent, .gone: return nil
         }
     }
 
@@ -289,6 +315,7 @@ final class ChatChecker {
     }
 
     private func start(_ check: ProjectCheck, on turn: String, byPerson: Bool) {
+        let turn = names[turn] ?? turn
         stop?.set(.closed)
         let stop = CheckStop(), story = story, folder = port.folder(), runner = runner, port = port
         self.stop = stop
@@ -306,24 +333,29 @@ final class ChatChecker {
                     await self?.began(date, on: turn, stop)
                 }
             }
-            await port.after(turn)
+            // What it wrote is the turn's. Later, the files that changed since may be the person's own as well.
+            if !byPerson { await port.after(self?.names[turn] ?? turn) }
             self?.finished(done, on: turn, stop, story: story, byPerson: byPerson)
         }
     }
     private func began(_ date: Date, on turn: String, _ stop: CheckStop) {
-        if self.stop === stop { runs[turn]?.began = date }
+        if self.stop === stop { runs[names[turn] ?? turn]?.began = date }
     }
     private func finished(_ done: CheckRun, on turn: String, _ stop: CheckStop, story: Int, byPerson: Bool) {
         // Another run has begun in the meantime, and it is that one's line now.
         guard self.stop === stop else { return }
         self.stop = nil
+        let turn = names[turn] ?? turn
         var run = done
         run.tests = runs[turn]?.tests ?? []
         runs[turn] = run
         guard !closed else { return }
         guard !byPerson, story == self.story else {
             // The person ran it again and it passed: what the banner says is no longer so.
-            if byPerson, run.state == .passed { ended = nil }
+            if byPerson, run.state == .passed {
+                ended = nil
+                port.passed()
+            }
             return
         }
         switch loop.take(run, held: port.held()) {
@@ -333,7 +365,8 @@ final class ChatChecker {
         case .end(let why):
             ended = why
             settle(why)
-        case .rest: settle(nil)
+        // No round was going. Why none begins is told where the check did not pass.
+        case .rest: settle(run.state == .passed ? nil : loop.end)
         }
     }
     private func settle(_ why: CheckLoop.End?) {

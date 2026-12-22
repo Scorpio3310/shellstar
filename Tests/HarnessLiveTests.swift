@@ -237,7 +237,9 @@ private final class LiveLaunch: Sendable {
     func chat(_ session: String? = nil, permission: ChatPermission = .ask, in folder: String? = nil, trusted: Bool = false, kept: Bool = false,
               launched: LiveLaunch? = nil) -> ChatSessionController {
         let harness = harness, wire = wire, command = command, environment = environment
-        let run = kept ? FenceRun(project: folder ?? project, harness: harness) : nil, leader = LiveLeader(), trusts = trusts
+        let run = kept ? FenceRun(project: folder ?? project, harness: harness) : nil, leader = LiveLeader()
+        // In memory alone, and only read there. The class says so, and its parent takes that back.
+        nonisolated(unsafe) let trusts = trusts
         let start: @Sendable ([String], String) throws -> ChatPipe = { words, folder in
             if let launched {
                 let launch = try launched.launch(folder: folder, terminal: false)

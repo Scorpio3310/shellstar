@@ -22,11 +22,18 @@ actor FakeChatEngine: ChatEngine {
     /// The models the harness lists itself, as an ACP agent does.
     nonisolated let models: [ChatModelOption]
 
+    /// The turn and the message of a send that has not been said yet (`saysLate`), as Codex's until its server has named the
+    /// turn. The send itself is over by then, or waits with it (`waits`).
+    private var unsaid: [ChatEvent] = [], waiting: [CheckedContinuation<Void, any Error>] = []
+    private let saysLate: Bool, waits: Bool
+
     /// `offeredAtStart`: the efforts are there only once it has started, as Claude Code's are once it answers.
     /// `restartsFor`: a mode it takes only as it starts, as Claude Code does the one that never asks.
     init(harness: String = "claude", efforts: [String] = [], offeredAtStart: Bool = false, modes: [ChatModeOption] = [],
-         models: [ChatModelOption] = [], steers: Bool = false, restartsFor: ChatPermission? = nil) {
+         models: [ChatModelOption] = [], steers: Bool = false, restartsFor: ChatPermission? = nil, saysLate: Bool = false, waits: Bool = false) {
         self.harness = harness
+        self.saysLate = saysLate
+        self.waits = waits
         restarting = restartsFor
         self.modes = modes
         self.models = models
@@ -49,8 +56,17 @@ actor FakeChatEngine: ChatEngine {
         guard running else { throw ChatEngineError.notRunning }
         turns += 1
         asked.append("send \(message.text)")
-        continuation.yield(.turnStarted(id: "turn-\(turns)"))
-        continuation.yield(.user(id: "user-\(turns)", message))
+        let events: [ChatEvent] = [.turnStarted(id: "turn-\(turns)"), .user(id: "user-\(turns)", message)]
+        guard saysLate else { return events.forEach { continuation.yield($0) } }
+        unsaid += events
+        if waits { try await withCheckedThrowingContinuation { waiting.append($0) } }
+    }
+    /// Now it says what was sent, or that it could not be.
+    func says(failing error: ChatEngineError? = nil) {
+        if error == nil { unsaid.forEach { continuation.yield($0) } }
+        unsaid = []
+        for one in waiting { if let error { one.resume(throwing: error) } else { one.resume() } }
+        waiting = []
     }
     func steer(_ message: ChatUserMessage) async throws -> Bool {
         guard steers, running else { return false }
@@ -168,6 +184,7 @@ extension Tests {
         try await chatPipes(root)
         try await chatLaunch(root)
         try await chatGate(root)
+        try await chatUnderway()
         try await chatState(root)
         try await chatView(root)
     }

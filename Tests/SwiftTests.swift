@@ -7772,8 +7772,11 @@ extension Tests {
         var services = inert
         services.claudeSettings = { path in asked.update { $0.append(path) }; return overrides.get() }
         let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
-        let window = PickerState(store: Store(root.appendingPathComponent("config")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in result },
-                                 services: services)
+        // A project that has had another harness from the start.
+        let store = Store(root.appendingPathComponent("config")), other = root.appendingPathComponent("other")
+        try fm.createDirectory(at: other, withIntermediateDirectories: true)
+        try store.assign(other.path, harness: "codex")
+        let window = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in result }, services: services)
         window.catalog = result
         overrides.set(Array(found.suffix(1)))
         window.reload()
@@ -7789,10 +7792,12 @@ extension Tests {
         window.pickHarness("codex")
         await window.settled()
         check(await until { window.claudeOverrides.isEmpty } && window.tool == "codex", "A project that uses another harness has nothing to warn about")
-        let reads = asked.get().count
+        // Asked of the other project: a read for the first one may still be on its way from before its harness changed.
+        window.choose(other.path)
+        await window.settled()
         window.reload()
         try await Task.sleep(for: .milliseconds(100))
-        check(asked.get().count == reads, "And its folder's settings are not read")
+        check(window.path == other.path && window.tool == "codex" && !asked.get().contains(other.path), "And its folder's settings are not read")
     }
 }
 

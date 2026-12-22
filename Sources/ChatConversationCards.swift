@@ -262,6 +262,9 @@ struct ChatOutputView: View {
     var brief = false
     /// What else the call can show.
     var tabs: ChatToolTabs? = nil
+    /// In a sheet, which is no taller than its window (`SheetRoom`): the box is lower, and gives way before the words and
+    /// the buttons around it do.
+    var yields = false
     static let lines = 40
     /// As many as its box shows without scrolling, or so. With more, its head says how many there are.
     static let fits = 13
@@ -295,8 +298,9 @@ struct ChatOutputView: View {
             }
             // A command's result is at its end: the box opens there.
             .defaultScrollAnchor(tail ? .bottomLeading : .topLeading)
-            .frame(maxHeight: all ? 520 : 240)
-            .fixedSize(horizontal: false, vertical: true)
+            // Three lines are in view however small the window is.
+            .frame(minHeight: yields ? min(CGFloat(shown.count) * 15 + 18, 63) : nil, maxHeight: all ? 520 : yields ? 130 : 240)
+            .fixedSize(horizontal: false, vertical: !yields)
         }
     }
 

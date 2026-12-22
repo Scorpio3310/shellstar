@@ -768,7 +768,7 @@ extension Tests {
         chat.draft = "Wait"
         let before = await sent().count
         let held = try await ends { try write("a.ts", "3\n"); try write("check.sh", "echo '1 failed'; exit 1\n") }
-        check(await until(.seconds(120)) { !ends().isEmpty } && checker.loop.end == .typing && checker.banner == nil && ends() == [.checked(.done, reason: nil, ChatCall(headline: "sh check.sh failed", stopped: true))] && checker.runs[held]?.failed == true, "It stays, and the end is told as ever: \(ends())")
+        check(await until(.seconds(120)) { !ends().isEmpty } && checker.loop.end == .typing && checker.banner == nil && ends() == [.checked(.done, reason: nil, ChatCall(headline: "sh check.sh failed", stopped: true, command: true))] && checker.runs[held]?.failed == true, "It stays, and the end is told as ever: \(ends())")
         let after = await sent().count
         check(after == before, "Nothing was sent")
         // Undone: what the check said is about files that are there no more.
@@ -1503,7 +1503,7 @@ extension Tests {
         one.held = .typing
         one.answer("exit 1")
         check(await one.rest() && one.messages.isEmpty && one.checker.opens("t1") && one.settled == [.typing] && one.checker.banner == nil, "Nothing goes past a person who is writing")
-        check(one.checker.call(.typing) == ChatCall(headline: "sh check.sh failed", stopped: true) && one.checker.call(.stopped) == nil, "And who isn't looking is not told that it is done")
+        check(one.checker.call(.typing) == ChatCall(headline: "sh check.sh failed", stopped: true, command: true) && one.checker.call(.stopped) == nil, "And who isn't looking is not told that it is done")
 
         // The model answers a failure and changes nothing: the round is over, and says so.
         one = try chat(tries: 3)
@@ -1563,7 +1563,7 @@ extension Tests {
         one = try chat(tries: 3, limit: .milliseconds(300))
         one.checker.personSent()
         one.answer("while :; do sleep 0.1; done")
-        check(await one.rest() && one.run?.state == .late && one.messages.isEmpty && one.settled == [.late] && one.checker.call(.late) == ChatCall(headline: "sh check.sh gave no answer", stopped: true), "Out of time: \(String(describing: one.run))")
+        check(await one.rest() && one.run?.state == .late && one.messages.isEmpty && one.settled == [.late] && one.checker.call(.late) == ChatCall(headline: "sh check.sh gave no answer", stopped: true, command: true), "Out of time: \(String(describing: one.run))")
         one = try chat(tries: 3, command: "no-such-program-here")
         one.checker.personSent()
         one.answer()

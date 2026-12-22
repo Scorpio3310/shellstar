@@ -134,6 +134,8 @@ final class KeepTaskEditor: Identifiable {
 /// trying it goes.
 struct KeepTaskSheet: View {
     @Bindable var editor: KeepTaskEditor
+    /// How tall it may be: as the window it hangs in.
+    var room = CGFloat.infinity
     var close: @MainActor () -> Void = {}
     var openBenchmark: @MainActor () -> Void = {}
 
@@ -141,6 +143,13 @@ struct KeepTaskSheet: View {
     private static let labels: CGFloat = 54
 
     var body: some View {
+        SheetRoom(height: room) { content }
+            .frame(width: Self.width)
+            .task { await editor.find() }
+            .task(id: editor.start) { await editor.look() }
+            .onDisappear { editor.close() }
+    }
+    private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Keep as Benchmark Task").font(.title2.bold())
@@ -155,10 +164,6 @@ struct KeepTaskSheet: View {
                     .padding(.horizontal, 18).padding(.vertical, 16)
             }
         }
-        .frame(width: Self.width)
-        .task { await editor.find() }
-        .task(id: editor.start) { await editor.look() }
-        .onDisappear { editor.close() }
     }
 
     @ViewBuilder private var asking: some View {
@@ -299,7 +304,7 @@ struct OwnTrialView: View {
             case .refused(let why):
                 line(.failed, why.title, why.text)
                 if let output = why.output, !output.isEmpty {
-                    ChatOutputView(output: output, tail: true).frame(maxHeight: 160).padding(.leading, 22)
+                    ChatOutputView(output: output, tail: true, yields: true).padding(.leading, 22)
                 }
                 buttons {
                     if let back { Button("Back", action: back).help("To what you filled in") }

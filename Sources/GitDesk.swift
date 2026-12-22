@@ -314,12 +314,15 @@ struct GitOffer: Equatable, Sendable {
 
 struct GitDeskModifier: ViewModifier {
     @Bindable var desk: GitDesk
+    /// How tall the window is inside, which is all that the merge's sheet may take.
+    @State private var room = CGFloat.infinity
     func body(content: Content) -> some View {
         content
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }
             .sheet(item: $desk.sheet, onDismiss: { desk.dismissed() }) { sheet in
                 switch sheet {
                 case .commit(let model): CommitSheet(model: model)
-                case .merge(let model): MergeSheet(model: model, commit: { desk.commit(model.chat) }, remove: { desk.remove(model.chat) })
+                case .merge(let model): MergeSheet(model: model, room: room, commit: { desk.commit(model.chat) }, remove: { desk.remove(model.chat) })
                 }
             }
             .modifier(RemoveQuestion(model: desk.removal) { desk.answered() })

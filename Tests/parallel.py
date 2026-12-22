@@ -38,7 +38,7 @@ GROUPS = {
     "models": "models", "server": "server", "repositories": "repositories", "usage": "usage", "late": "late",
     "harnesses": "chats", "updates": "updates", "additions": "additions", "histories": "chats",
     "otherHistories": "chats", "application": "application", "stops": "stops", "claudeSettings": "claudesettings",
-    "watching": "watching", "updater": "updater", "engines": "engines", "keychain": "keychain", "terminal": "terminal", "terminalUse": "terminaluse",
+    "watching": "watching", "updater": "updater", "engines": "engines", "keychain": "keychain", "sheetRooms": "sheetroom", "terminal": "terminal", "terminalUse": "terminaluse",
     "sidebarList": "sidebar", "statusBarChecks": "statusbar", "composerChecks": "composer", "chatTurns": "turns",
     "header": "header", "settingsWindow": "settings",
     "benchmark": "bench", "benchMatrix": "bench", "benchTrust": "benchtrust", "benchSee": "benchsee", "benchFit": "benchfit", "browser": "browser", "hooks": "hooks",

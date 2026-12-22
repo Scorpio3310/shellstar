@@ -888,7 +888,6 @@ struct BenchSetupView: View {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
-                .id(Self.tasks)
                 .help("The tiers are nested: Standard has Quick's tasks and more, Full has Standard's. Hard is a suite of its own, of tasks meant to be harder. Classic is the suite of before, for comparing with its results.")
                 if model.own != nil { OwnTasksRows(model: model) }
                 if !model.preview.isEmpty {
@@ -915,7 +914,8 @@ struct BenchSetupView: View {
                 }
                 .help("How long each run's copy of its task stays, for its detail. Results stay either way.")
             } header: {
-                Text("Tasks")
+                // The choice under it is no place to go to: the form makes rows of its own of it, without its name.
+                Text("Tasks").id(Self.tasks)
             }
             Section {
                 HStack(alignment: .firstTextBaseline) {

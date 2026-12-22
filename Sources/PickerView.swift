@@ -15,6 +15,9 @@ struct PickerView: View {
     /// How wide the sidebar is now, for what stands over it.
     @State private var sidebarSeen: CGFloat?
 
+    /// How tall a sheet over the window may be, for one that gives way (`SheetRoom`).
+    private var sheetRoom: CGFloat { detail.height > 0 ? detail.height : .infinity }
+
     private var selection: Binding<String?> {
         Binding(get: { state.listSelection }, set: { tag in
             // A row of In Chats is only chosen here: the click that opens it is the row's own.
@@ -106,12 +109,12 @@ struct PickerView: View {
         }
         .sheet(isPresented: presented(.check), onDismiss: { state.closeCheck(); state.laterBack() }) {
             if let editor = state.checkEditor {
-                CheckSheet(editor: editor, project: URL(fileURLWithPath: editor.path).lastPathComponent,
+                CheckSheet(editor: editor, project: URL(fileURLWithPath: editor.path).lastPathComponent, room: sheetRoom,
                            remove: { state.saveCheck(nil) }, cancel: { state.show(.projects) }, save: { state.saveCheck($0) })
             }
         }
         .sheet(item: Binding(get: { state.keeping }, set: { if $0 == nil { state.closeKeeping() } })) { editor in
-            KeepTaskSheet(editor: editor, close: { state.closeKeeping() }, openBenchmark: {
+            KeepTaskSheet(editor: editor, room: sheetRoom, close: { state.closeKeeping() }, openBenchmark: {
                 state.closeKeeping()
                 state.ownDesk.open()
             })
@@ -119,7 +122,7 @@ struct PickerView: View {
         .sheet(item: Binding(get: { state.loose.going }, set: { state.loose.going = $0 })) { GoOnSheet(state: state, editor: $0) }
         // The page of the chats without a project came before the engine's answer: the first harness and model come with it.
         .onChange(of: state.looseUnsettled, initial: true) { _, waits in if waits { Task { await state.settleLoose() } } }
-        .sheet(isPresented: presented(.later)) { RunLaterSheet(later: state.later, room: detail.height > 0 ? detail.height : .infinity, actions: state.laterActions(), fixes: PickerState.laterFixes) }
+        .sheet(isPresented: presented(.later)) { RunLaterSheet(later: state.later, room: sheetRoom, actions: state.laterActions(), fixes: PickerState.laterFixes) }
         // Asked for by a task that needs it. The list comes back after it.
         .sheet(isPresented: $state.fencing, onDismiss: { state.show(.later) }) { FenceSheet(state: state) }
         .modifier(CloseConfirmation(state: state))

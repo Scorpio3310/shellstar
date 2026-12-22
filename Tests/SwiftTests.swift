@@ -1136,6 +1136,7 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "names" { try await keptNames(temp); return }
         // SHELLSTAR_TEST_ONLY=projectcheck runs the checks of a project's own check after a turn alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "projectcheck" { try await projectCheck(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "sheetroom" { try await sheetRooms(); return }
         // SHELLSTAR_TEST_ONLY=gitwork runs the checks of committing, merging back and removing worktrees alone, and
         // =gitsheets those of their sheets, their question and the draft of a message.
         // =gitcrashes those of a merge that the app is stopped in. =gitcrash is only for them: a merge in a program of its own, which they end by force.
@@ -2041,6 +2042,7 @@ struct Tests {
         try harnessTables(temp)
         try await fence(temp)
         try await projectCheck(temp)
+        try await sheetRooms()
         try await gitWork(temp)
         try await gitSheets(temp)
         try await looseChats(temp)
@@ -9052,6 +9054,10 @@ extension Tests {
               && SidebarWords.ask(chat("c", "Claude Code asks for permission")) == "Asks for permission"
               && SidebarWords.ask(chat("d", "Claude Code stopped", "approve of nothing", stopped: true)) == "Approve of nothing",
               "Only a permission is turned into a question")
+        // A command at the start of a line is as it is typed.
+        let unanswered = OpenChat.still(folder: shop, model: large, phase: .running, title: "e", attention: true, call: ChatCall(headline: "npm test gave no answer", stopped: true, command: true))
+        check(SidebarWords.ask(unanswered) == "npm test gave no answer" && SidebarWords.words(unanswered) == "npm test gave no answer" && SidebarWords.ask(chat("f", "one more try", stopped: true)) == "One more try",
+              "A command keeps its small letter: \(SidebarWords.ask(unanswered))")
 
         try await sidebarSecondLines(temp)
         try await sidebarFoot(temp)

@@ -16,13 +16,13 @@ extension Tests {
         func card(_ phase: KeepTaskEditor.Phase) -> some View {
             page(OwnTrialView(phase: phase).padding(12).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ChatColumn.line)))
         }
-        func sheet(_ hidden: [String]? = ["src/lib/codes.test.ts"], needs: [(String, Int64)] = [("node_modules", 312_000_000)], start: KeepTaskEditor.Start = .message, phase: KeepTaskEditor.Phase = .asking) -> some View {
+        func sheet(_ hidden: [String]? = ["src/lib/codes.test.ts"], needs: [(String, Int64)] = [("node_modules", 312_000_000)], start: KeepTaskEditor.Start = .message, phase: KeepTaskEditor.Phase = .asking, room: CGFloat = .infinity) -> some View {
             let editor = KeepTaskEditor(project: "/Sites/coffee-store", title: "Refuse codes that have ended", check: ProjectCheck(command: "npm test"), earlier: true, port: .init(
                 words: { $0 == .message ? "An expired code still takes money off. Fix it." : "How do the codes work?\n\nAdd a code for students, 10 % off.\n\nAn expired code still takes money off. Fix it." },
                 changed: { _ in hidden ?? [] }, needs: { needs.map(\.0) }, size: { name in needs.first { $0.0 == name }?.1 ?? 0 }, keep: { _, _, _ in .stopped }, count: { 4 }))
             editor.begin(start)
             editor.show(phase, hidden: hidden, needs: needs)
-            return KeepTaskSheet(editor: editor).background(Color(nsColor: .windowBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            return KeepTaskSheet(editor: editor, room: room).background(Color(nsColor: .windowBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.separator))
         }
         let blind = OwnRefusal("Not kept: the check passes without the change too", "So it can't tell a good answer from none. Add a test for it, and keep that turn.")
@@ -58,6 +58,7 @@ extension Tests {
         try draw("new-sheet-trying", width: nil, sheet(phase: .trying(.without)))
         try draw("new-sheet-kept", width: nil, sheet(phase: .kept(1)))
         try draw("new-sheet-not-kept", width: nil, sheet(phase: .refused(offline)))
+        try draw("new-sheet-not-kept-long", width: nil, sheet(phase: .refused(OwnRefusal(offline.title, offline.text, output: longCheckOutput)), room: LauncherLayout.minimum.height - 52))
         try draw("new-not-kept-output", card(.refused(offline)))
         try draw("new-tasks-empty", list(.init(), height: 90))
         // The menu where it stands, under a reply.

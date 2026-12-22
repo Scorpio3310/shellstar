@@ -52,12 +52,12 @@ extension Tests {
         try draw("how-it-ends", page(ends.map(banner)))
 
         // The sheet.
-        func sheet(_ saved: ProjectCheck? = nil, kept: Bool = false, _ change: (CheckEditor) -> Void = { _ in }) -> some View {
+        func sheet(_ saved: ProjectCheck? = nil, kept: Bool = false, room: CGFloat = .infinity, _ change: (CheckEditor) -> Void = { _ in }) -> some View {
             let runner = CheckRunner(environment: [:])
             let editor = CheckEditor(path: "/", saved: saved, suggestion: CheckSuggestion(command: "npm test", file: "package.json"), kept: kept,
                                      port: .init(trusted: { false }, fence: { .unproved("") }, runner: runner))
             change(editor)
-            return CheckSheet(editor: editor, project: "coffee-store")
+            return CheckSheet(editor: editor, project: "coffee-store", room: room)
                 .background(Color(nsColor: .windowBackgroundColor))
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ChatLift.edge))
@@ -72,6 +72,7 @@ extension Tests {
                                           alone(run(.failed(1), vitest, tests: ["src/lib/codes.test.ts"]))]))
         try draw("new-banner", page([ChatChecker.banner(.doubtful, check: check, sent: 1, tests: true), ChatChecker.banner(.unchanged, check: check, sent: 1, tests: false)].map(banner)))
         try draw("new-sheet-failed", width: nil, sheet(check, kept: true) { $0.show(failed) })
+        try draw("new-sheet-failed-long", width: nil, sheet(check, room: LauncherLayout.minimum.height - 52) { $0.show(CheckRun(check, state: .failed(1), took: 12, output: longCheckOutput)) })
         try draw("new-sheet-not-found", width: nil, sheet(check) { $0.show(run(.missing("npm"))) })
         try draw("new-sheet-trying", width: nil, sheet(check) { $0.show(run(.running, began: Date(timeIntervalSinceNow: -12.4))) })
 

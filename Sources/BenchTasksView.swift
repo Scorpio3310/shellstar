@@ -572,15 +572,15 @@ struct BenchFacts: View {
         }
         .font(.callout)
     }
-    private var facts: String {
+    var facts: String {
         // Tasks this Mac could not run are not in the figures: say how many did.
         let ran = result.suite.tasks.count - Set(result.skipped.map(\.task)).intersection(result.suite.tasks).count
-        let tasks = ran < result.suite.tasks.count ? "\(ran) of \(result.suite.tasks.count) tasks" : "\(result.suite.tasks.count) tasks"
+        let tasks = ran < result.suite.tasks.count ? "\(ran) of \(BenchFormat.tasks(result.suite.tasks.count))" : BenchFormat.tasks(result.suite.tasks.count)
         var parts = ["\(result.suite.label) · \(tasks)" + (result.suite.own ? "" : " · v\(result.suite.version)")
                         + (result.suite.isPreview(installed: installed) ? " · Preview" : ""),
                      "\(result.settings.repeats) \(result.settings.repeats == 1 ? "repeat" : "repeats")"
                         + (result.settings.patience == 1 ? "" : " · " + result.patienceWords)
-                        + (result.settings.closeCalls.map { " (close calls \(result.settings.repeats + BenchPlan.closeCallRepeats), \($0.count) tasks)" } ?? ""),
+                        + (result.settings.closeCalls.map { " (close calls \(result.settings.repeats + BenchPlan.closeCallRepeats), \(BenchFormat.tasks($0.count)))" } ?? ""),
                      result.started.formatted(date: .abbreviated, time: .shortened),
                      "\(result.mac.chip), \(result.mac.memoryGB) GB"]
         if result.state == .paused { parts.append("Paused") }

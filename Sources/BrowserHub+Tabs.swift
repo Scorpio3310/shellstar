@@ -75,6 +75,10 @@ extension BrowserHub {
         var visit: String?
         /// Navigations the person started, still on their way.
         var personal = 0 { didSet { if personal > oldValue { stepped = .now } } }
+        /// Pages on their way that a server printed or an offer opens, which are waited for as the person's own are.
+        var awaited = 0
+        /// What the pane says of a page that a link in this one did not open, until another page is there.
+        var failing: (generation: Int, words: String)?
         /// When the person last went somewhere in the tab: with their clicks and keys in the page, what a file needs to be theirs.
         var stepped: ContinuousClock.Instant?
         /// When they last said no to a file, and whether they are being asked about one.
@@ -270,10 +274,21 @@ extension BrowserHub {
         tab.userScrolled = { [weak self] in self?.holdsScroll(chat) ?? false }
         tab.proceeds = { await Turn.pass() }
         // An offer goes once its server's page is open in a tab anyway.
-        tab.changed = { [weak self] in
-            self?.revision += 1
-            self?.withdraw(chat)
+        tab.changed = { [weak self, weak record] in
+            guard let self else { return }
+            self.revision += 1
+            self.withdraw(chat)
+            guard let record, let failing = record.failing, record.tab.generation != failing.generation else { return }
+            record.failing = nil
+            if self.tabProblems[chat] == failing.words { self.tabProblems[chat] = nil }
         }
+        tab.failed = { [weak self, weak record] url, why in
+            // The agent's own step says it in its reply.
+            guard let self, let record, record.acting == 0 else { return }
+            self.unopened(record, url, why)
+            record.failing = self.tabProblems[chat].map { (record.tab.generation, $0) }
+        }
+        tab.patient = { [weak record] in record.map { $0.awaited > 0 && $0.acting == 0 } ?? false }
         tab.opening = { [weak self, weak record] configuration, action in
             guard let self, let record else { return nil }
             return self.popup(record, configuration, action)

@@ -16,6 +16,9 @@ extension BrowserHub {
     /// How long a program waits for its page before it is told that it did not open, and goes on to the
     /// person's own browser. The helper waits about 30 seconds.
     static let programPatience: Duration = .seconds(25)
+    /// How long a page that a server printed or an offer opens may still load once it has come. Until then it is waited for
+    /// as the person's own is (`BrowserTab.patience`): the first page of a dev server takes as long as its first compile.
+    static var pageLimit: Duration = .seconds(30)
 
     /// A page on this Mac for the chat's browser. True when the browser took it (opened it, or offers it in the
     /// pane), so that the terminal does not also open it elsewhere.
@@ -214,7 +217,7 @@ extension BrowserHub {
     private func reveal(_ chat: UUID) { shown.insert(chat) }
 
     /// Opens what the person chose, as their own step, beside the chat: in the tab that has it, else in an empty
-    /// front tab, else in a new front tab, else at the most tabs in the front tab.
+    /// front tab, else in a new front tab. At the most tabs it says so: the page in front may be the one the agent works in.
     private func choose(_ chat: OpenChat, _ url: URL) {
         let id = chat.id
         reveal(id)
@@ -223,7 +226,11 @@ extension BrowserHub {
             return
         }
         let front = front(chat)
-        let record = present(front) == nil || !roomForTab(id) ? front : make(id, project: chat.folder, by: .person)
+        guard present(front) == nil || roomForTab(id) else {
+            tabProblems[id] = "\(Self.display(url)) did not open in a new tab: " + Self.limitWords
+            return
+        }
+        let record = present(front) == nil ? front : make(id, project: chat.folder, by: .person)
         Self.arriving[Self.key(record)] = url
         Task {
             await go(record, url)
@@ -232,9 +239,9 @@ extension BrowserHub {
         }
     }
     /// Opens what a program started, beside the chat, without taking the keyboard from the terminal. The task's
-    /// value is the error that stopped it, or nil once the page has opened.
+    /// value is the error that stopped it, or nil once the page has opened. `timeout`: for a program that waits for it.
     @discardableResult
-    private func bring(_ chat: OpenChat, _ url: URL, into record: Record, timeout: Duration = .seconds(30)) -> Task<Error?, Never> {
+    private func bring(_ chat: OpenChat, _ url: URL, into record: Record, timeout: Duration? = nil) -> Task<Error?, Never> {
         let id = chat.id
         let keys = KeyboardPlace(chat)
         reveal(id)
@@ -249,8 +256,10 @@ extension BrowserHub {
         }
         return Task {
             var failure: Error?
+            record.awaited += timeout == nil ? 1 : 0
+            defer { record.awaited -= timeout == nil ? 1 : 0 }
             if isOpen(record) {
-                do { try await record.page.open(url, timeout: timeout) } catch { failure = error }
+                do { try await record.page.open(url, timeout: timeout ?? Self.pageLimit) } catch { failure = error }
             } else {
                 failure = BrowserError.navigation("The chat's browser closed.")
             }
@@ -275,5 +284,19 @@ extension BrowserHub {
     func giveBack(unless taken: Bool) {
         guard had, !taken, let terminal, let window = terminal.window, BrowserPane.keepsKeys(window.firstResponder) else { return }
         window.makeFirstResponder(terminal)
+    }
+}
+
+extension PickerState {
+    /// A link in the conversation to a page of a server on this Mac: beside the chat, as one in its terminal opens.
+    func opensLink(_ url: URL, in chat: OpenChat) -> Bool {
+        terminals.shown?.id == chat.id && devServer(chat, url, .link)
+    }
+    /// A page on this Mac that a chat's program prints or links to goes to the chat's browser. What the person clicked
+    /// brings the browser in front of the Network page.
+    func devServer(_ chat: OpenChat, _ url: URL, _ source: DevServerSource) -> Bool {
+        guard browsers.devServer(chat, url: url, source: source) else { return false }
+        if source == .link { network.tabs.remove(chat.id) }
+        return true
     }
 }

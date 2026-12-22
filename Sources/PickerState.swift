@@ -271,7 +271,7 @@ final class PickerState {
         watch.untell = { [weak self] in self?.terminals.effects.withdraw($0.id) }
         terminals.unanswered = { [weak self] in self?.unanswered($0) }
         // A page on this Mac that a chat's program prints or links to goes to the chat's browser.
-        terminals.devServer = { [browsers] chat, url, source in browsers.devServer(chat, url: url, source: source) }
+        terminals.devServer = { [weak self] chat, url, source in self?.devServer(chat, url, source) ?? false }
         // A file named in a chat's terminal opens as one in the Chat view does, at its line. SwiftTerm refuses what could
         // run code. `ChatFiles.open` never runs any: it shows it as text, or in Finder.
         terminals.opensFile = { [weak self] _, url, line in

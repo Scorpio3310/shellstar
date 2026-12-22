@@ -16,6 +16,9 @@ extension Tests {
         server.put("/picture", EngineServer.Page(type: "image/png", delay: 30))
         try await personWaits(project, server)
         try await personReads(project, server)
+        try await personClicks(project, server)
+        try await personLinks(project, server, temp)
+        try await personFirstCompile(project, server)
         try await serversThatRun(project, server, temp)
         try await serversInTheChatView(project)
     }
@@ -92,6 +95,85 @@ extension Tests {
     }
 
     /// Words name a server; the pane opens or offers only one that answers.
+    /// A link in the page itself that leads nowhere: WebKit leaves the page as it is, or a new tab empty, and says nothing.
+    private static func personClicks(_ project: URL, _ server: EngineServer) async throws {
+        let hub = BrowserHub(persistent: false), chat = personChat(project), id = chat.id, port = try freePort()
+        hub.policy.enabled = true
+        defer { hub.close(id) }
+        server.put("/links", title: "Links", "<a id=dead href='http://localhost:\(port)/a'>Dead</a> <a id=blank target=_blank href='http://localhost:\(port)/b'>Blank</a> <a id=good href='/'>Good</a>")
+        check(await hub.navigate(chat, to: server.url("/links").absoluteString) == nil, "The page opens")
+        guard let tab = hub.frontTab(id), let record = hub.records(id).first else { return check(false, "The tab is there") }
+        func click(_ link: String) async { _ = try? await tab.evaluate("document.getElementById('\(link)').click()", in: .page) }
+        let words = "localhost:\(port)/a did not open. Could not connect to the server."
+        await click("dead")
+        check(await until { hub.tabProblems[id] != nil } && hub.tabProblems[id] == words && tab.title == "Links", "A link in the page to a server that is not there says so: \(hub.tabProblems[id] ?? "nothing")")
+        await click("good")
+        check(await until { tab.title == "Home" } && hub.tabProblems[id] == nil, "The line goes once another page is there: \(hub.tabProblems[id] ?? "nothing")")
+        check(await hub.navigate(chat, to: server.url("/links").absoluteString) == nil, "Back at the links")
+        await click("blank")
+        check(await until { hub.tabProblems[id] == words.replacingOccurrences(of: "/a", with: "/b") } && hub.records(id).count == 2, "One that opens a tab of its own says it too: \(hub.tabProblems[id] ?? "nothing")")
+        // The agent hears of its own clicks in the reply, and the person's line is not about them.
+        hub.tabProblems[id] = nil
+        record.acting = 1
+        await click("dead")
+        try await Task.sleep(for: .milliseconds(600))
+        check(hub.tabProblems[id] == nil, "What the agent clicked is in its own reply: \(hub.tabProblems[id] ?? "nothing")")
+        record.acting = 0
+    }
+
+    /// A link in the conversation or in the terminal opens in a tab of its own, in front, and never over a page.
+    private static func personLinks(_ project: URL, _ server: EngineServer, _ temp: URL) async throws {
+        let state = PickerState(store: Store(temp.appendingPathComponent("links config")), handoff: { _ in fatalError("Unexpected launch") },
+                                chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+        let hub = state.browsers, chat = personChat(project), id = chat.id
+        hub.policy.enabled = true
+        state.terminals.add(chat)
+        state.show(chat)
+        defer { hub.close(id) }
+        server.put("/shop", title: "Shop", "<h1>Shop</h1>")
+        try await hub.agentTab(chat).page.open(server.url("/"), timeout: .seconds(10))
+        check(state.opensLink(server.url("/shop"), in: chat), "A link in the conversation opens beside it")
+        check(await until { hub.frontTab(id)?.title == "Shop" } && hub.records(id).map { $0.page.title } == ["Home", "Shop"] && hub.groups[id]?.agent == "t1",
+              "In a tab of its own: the agent's page stays where it is: \(hub.records(id).map { $0.page.title })")
+        let port = try freePort()
+        check(state.opensLink(URL(string: "http://localhost:\(port)/")!, in: chat), "One to a server that has stopped is taken too")
+        check(await until { hub.tabProblems[id] == "localhost:\(port) did not open. Could not connect to the server." }, "And the pane says why nothing came: \(hub.tabProblems[id] ?? "nothing")")
+        // The Network page is in front of the browser: a link brings the browser there, from both views of the chat.
+        for (name, open) in [("conversation", { state.opensLink(server.url("/shop"), in: chat) }), ("terminal", { state.terminals.devServer(chat, server.url("/shop"), .link) })] as [(String, () -> Bool)] {
+            state.network.tabs.insert(id)
+            check(open() && !state.network.tabs.contains(id) && state.browserShown, "A link from the \(name) is not opened behind the Network page")
+        }
+        // Eight tabs: no page gives way to a link.
+        while hub.roomForTab(id) { guard hub.newTab(chat) != nil else { break } }
+        hub.select(id, "t1")
+        let before = hub.records(id).map { $0.page.url }
+        check(state.opensLink(server.url("/slow"), in: chat), "At the most tabs a link is still the browser's")
+        check(await until { hub.tabProblems[id]?.hasSuffix(BrowserHub.limitWords) == true } && hub.records(id).map { $0.page.url } == before && hub.frontTab(id)?.title == "Home",
+              "It says that there is no room, and the page in front stays: \(hub.tabProblems[id] ?? "nothing")")
+        // Off in Settings, it is the default browser's, as a link in the terminal is.
+        hub.policy.devServers = false
+        check(!state.opensLink(server.url("/shop"), in: chat), "With Open Dev Servers Beside the Chat off it goes to the person's own browser")
+    }
+
+    /// The first page of a dev server takes as long as its first compile: with a model at work on the same Mac, a while.
+    private static func personFirstCompile(_ project: URL, _ server: EngineServer) async throws {
+        let limit = BrowserHub.pageLimit
+        BrowserHub.pageLimit = .seconds(1)
+        defer { BrowserHub.pageLimit = limit }
+        let hub = BrowserHub(persistent: false), chat = personChat(project), id = chat.id
+        hub.policy.enabled = true
+        defer { hub.close(id) }
+        check(hub.devServer(chat, url: server.url("/slow"), source: .printed), "A server prints its address")
+        check(await until { hub.frontTab(id)?.title == "First compile" || hub.tabProblems[id] != nil } && hub.tabProblems[id] == nil, "Its first page is waited for past the limit: \(hub.tabProblems[id] ?? "it opened")")
+        let other = BrowserHub(persistent: false), second = personChat(project)
+        other.policy.enabled = true
+        defer { other.close(second.id) }
+        other.offers[second.id] = server.url("/slow")
+        other.openOffer(second)
+        check(await until { other.frontTab(second.id)?.title == "First compile" || other.tabProblems[second.id] != nil } && other.tabProblems[second.id] == nil,
+              "And so is one that the person opens from the offer: \(other.tabProblems[second.id] ?? "it opened")")
+    }
+
     private static func serversThatRun(_ project: URL, _ server: EngineServer, _ temp: URL) async throws {
         let port = try freePort(), dead = URL(string: "http://localhost:\(port)/")!
         let (none, one) = await (DevServerWatch.answers(dead), DevServerWatch.answers(server.url("/")))

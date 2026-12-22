@@ -689,7 +689,8 @@ enum ChatComposerKeys {
     /// The cursor at the end of the field's text. AppKit chooses all of it as a field gets the keys, and the next letter
     /// would take the place of a draft that waited there.
     @MainActor static func toEnd() {
-        guard let text = writing(), text.isEditable else { return }
+        // A window that is only about to have the keys, as at the app's start, has the field's text chosen already.
+        guard let text = writing() ?? NSApp.mainWindow?.firstResponder as? NSTextView, text.isEditable else { return }
         let length = text.string.utf16.count
         guard length > 0, text.selectedRange() == NSRange(location: 0, length: length) else { return }
         text.setSelectedRange(NSRange(location: length, length: 0))

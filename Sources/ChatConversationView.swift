@@ -248,7 +248,7 @@ struct ChatConversationView: View {
             if !state.browserShown { state.toggleBrowser() }
             Task { if let refused = await state.browsers.navigate(chat, to: url.absoluteString) { state.notice = refused } }
             return true
-        }, attach: { [conversation] url in Task { await conversation.attach([url]) } })
+        }, attach: { [conversation] url in ChatAdding.add(to: conversation) { await conversation.attach([url]) } })
     }
 
     /// The pointer went into a turn's block, or out of it. Out of one, the actions stay a moment, in case it goes into

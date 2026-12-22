@@ -1179,10 +1179,17 @@ enum ChatProgress {
     /// What the open turn does now, in a word.
     static func doing(_ turn: ChatTurn?) -> String {
         guard let turn else { return "Starting" }
+        // What waits for the person says so first, a subagent's too, whose card is in the column.
+        let waits = turn.items.contains { item in
+            switch item.content {
+            case .approval(let approval): approval.pending
+            case .question(let question): question.pending
+            default: false
+            }
+        }
+        if waits { return "Waiting for you" }
         for item in turn.items.reversed() where item.parent == nil {
             switch item.content {
-            case .approval(let approval) where approval.pending: return "Waiting for you"
-            case .question(let question) where question.pending: return "Waiting for you"
             case .thinking(let thinking) where thinking.streaming: return "Thinking"
             case .assistant(let text) where text.streaming: return "Writing"
             case .tool(let call) where call.status == .running || call.status == .pending:

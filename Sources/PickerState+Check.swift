@@ -21,11 +21,17 @@ extension PickerState {
         checkEditor = checkEditor(for: target)
         if selected == nil { touched &+= 1; screen = .check } else { show(.check) }
     }
-    /// A folder's check as it is saved, to be tried there: in the sheet, and after a merge in the merge's own.
-    func checkEditor(for target: String) -> CheckEditor {
-        CheckEditor(path: target, saved: store.check(for: target), kept: fence(for: target).on,
+    /// A folder's check as it is saved, to be tried there: in the sheet, and after a merge in the merge's own. `merged`: the chat
+    /// whose work went in there, which holds it as it holds the chat's own check.
+    func checkEditor(for target: String, after merged: OpenChat? = nil) -> CheckEditor {
+        let held: @MainActor () async -> CheckFence = if let merged {
+            { [weak self, weak merged] in self.flatMap { state in merged.map { state.fenceOfCheck($0, in: target) } } ?? .unproved("The chat was closed.") }
+        } else {
+            { [weak self] in await self?.fenceOfTry(in: target) ?? .unproved("The project was closed.") }
+        }
+        return CheckEditor(path: target, saved: store.check(for: target), kept: fence(for: target).on,
                     port: .init(trusted: { [weak self] in self?.trusts(target) ?? false },
-                                fence: { [weak self] in self?.checkFence(in: target) ?? .unproved("The project was closed.") }, runner: checkRunner,
+                                fence: held, runner: checkRunner,
                                 question: { [weak self] in self.flatMap { $0.terminals.chatMode.trust?.ask($0.harness(in: target).id, target) } },
                                 trust: { [weak self] in self?.terminals.chatMode.trust?.keep($0) }))
     }
@@ -95,27 +101,38 @@ extension PickerState {
 
     // MARK: What holds a chat holds its check
 
-    /// What the check of a chat runs inside: its fence, which has Block Internet in it where both are on, or Block
+    /// What the check of a chat runs inside: its fence, which has the network's rules in it where both are on, or Block
     /// Internet's own sandbox alone. Where one of them can't be made, or the chat's own does not hold, the check does not run.
-    func fenceOfCheck(_ chat: OpenChat) -> CheckFence {
+    /// `folder`: where it runs, when that is not the chat's: what the chat wrote was merged there, and is no more trusted for it.
+    func fenceOfCheck(_ chat: OpenChat, in folder: String? = nil) -> CheckFence {
         // The program runs, was to be kept, and is not: nothing more runs beside it.
         if let fence = chat.fence, fence.on, !fence.over, !fence.proves() { return .unproved("This chat’s own fence does not hold.") }
-        if let kept = checkFence(of: chat) { return kept }
-        guard network.switches(of: chat.id).enclosed || network.wanted(chat.id).enclosed else { return .open }
-        do {
-            let held = try NetworkBlock.program(in: chat.folder)
-            return .inside(held.command, environment: held.environment)
-        } catch { return .unproved(error.localizedDescription) }
+        var kept = keeping(chat).on() ? fence(of: chat).also : nil
+        let sealed = kept != nil && Fence.harnesses[chat.tool]?.offline == true
+        if let folder, folder != chat.folder, kept == nil { kept = Self.also(store.fence(for: folder)) }
+        let now = network.switches(of: chat.id), next = network.wanted(chat.id)
+        guard now.enclosed || next.enclosed || sealed else { return Self.fence(folder ?? chat.folder, kept: kept, .open) }
+        // What waits for the end of a reply, the chat's proxy does not know yet.
+        let settled = now.blocked == next.blocked && now.rules == next.rules
+        return Self.fence(folder ?? chat.folder, kept: kept, chat.network.flatMap { settled && !$0.stopped ? .proxy($0) : nil } ?? .shut)
     }
-    /// The same for Try Now, which has no chat: the project's own setting.
-    private func checkFence(in folder: String) -> CheckFence {
-        let setting = store.fence(for: folder)
-        guard setting.on else { return .open }
-        let git = Fence.gitFencing(for: folder)
+    /// The same for Try Now, which has no chat: what a new one would have there. Nor has it a chat's proxy to ask, so where
+    /// anything is blocked it reaches this Mac alone.
+    private func fenceOfTry(in folder: String) async -> CheckFence {
+        await networks.ready()
+        return Self.fence(folder, kept: Self.also(store.fence(for: folder)), newSwitches(in: folder).enclosed ? .shut : .open)
+    }
+    private static func also(_ setting: Fence.Setting) -> [String]? { setting.on ? setting.also : nil }
+    /// `kept`: the folders beside this one where it may write, when it is kept to its folder.
+    private static func fence(_ folder: String, kept: [String]?, _ net: CheckNet) -> CheckFence {
         do {
-            let start = try Fence.start(FencePlan(project: folder, extra: setting.also, cache: Fence.cacheFolder(for: folder, harness: "").path, short: Fence.shortRoot.path,
-                                                  tag: "shellstar-check", harness: "", common: git.common, worktree: git.worktree))
-            return .inside([Fence.sandbox, "-p", start.profile], environment: start.environment)
+            if let kept {
+                let held = try fenceForProgram(in: folder, also: kept, offline: net != .open)
+                return .inside(held.command, environment: held.environment, net: net)
+            }
+            guard net != .open else { return .open }
+            let held = try NetworkBlock.program(in: folder)
+            return .inside(held.command, environment: held.environment, net: net, loose: true)
         } catch { return .unproved(error.localizedDescription) }
     }
     /// Whether the person trusts a folder, as its chats would ask.

@@ -22,6 +22,9 @@ struct ChatComposer: View {
     /// For a list that hangs down from it.
     private var room: CGFloat { high ? foot.map { $0 - bottom - 8 - 12 } ?? .infinity : .infinity }
     @FocusState private var focused: Bool
+    /// Escape came in the moment between the field having the keyboard and SwiftUI hearing of it (`WritingField.take`): the
+    /// field lets go once it has heard, or what it hears would undo it.
+    @State private var leaving: ContinuousClock.Instant?
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.chatType) private var type
     /// The `/` menu's row that the arrows move, by its place among the rows.
@@ -180,6 +183,10 @@ struct ChatComposer: View {
                     // On a project's page it gives the keyboard back to the list of projects.
                     if page != nil {
                         guard !ChatComposerKeys.composing() else { return .ignored }
+                        guard focused else {
+                            leaving = .now
+                            return .handled
+                        }
                         state.drafts.passing = row
                         focused = false
                         return .handled
@@ -273,6 +280,14 @@ struct ChatComposer: View {
         // A draft that is there already goes on at its end (see `ChatComposerKeys.toEnd`).
         .onChange(of: focused, initial: true) { _, now in
             guard now else { return }
+            if let since = leaving {
+                leaving = nil
+                if ContinuousClock.now - since < .milliseconds(500) {
+                    state.drafts.passing = row
+                    focused = false
+                    return
+                }
+            }
             // Whoever writes in it goes through the list no more.
             if state.drafts.passing == row { state.drafts.passing = nil }
             Task { ChatComposerKeys.toEnd() }

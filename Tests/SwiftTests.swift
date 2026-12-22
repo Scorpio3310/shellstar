@@ -287,6 +287,17 @@ struct Tests {
             process.waitUntilExit()
             exit(process.terminationStatus)
         }
+        // A stand-in for the app's helper as it starts an engine, `--run ollama start`: it starts the program of
+        // SHELLSTAR_TEST_ENGINE as the helper does, writes its number down, and waits as the helper waits for its answer.
+        if getenv("SHELLSTAR_TEST_STANDIN").map({ String(cString: $0) }) == "engine" {
+            var values = ProcessInfo.processInfo.environment
+            values["SHELLSTAR_TEST_STANDIN"] = "run"
+            guard let folder = values["KIN"], let name = values["NAME"], let program = values["SHELLSTAR_TEST_ENGINE"],
+                  let pid = EngineRun.detach(program, ["serve"], environment: values, log: "/dev/null") else { exit(1) }
+            try? Data("\(pid)\n".utf8).write(to: URL(fileURLWithPath: folder).appendingPathComponent(name), options: .atomic)
+            sleep(values["SHELLSTAR_TEST_WAIT"].flatMap(UInt32.init) ?? 60)
+            exit(0)
+        }
         // A stand-in for the app's helper as it becomes a harness (`EngineRun.perform`, from a task): it becomes the
         // program its words name, with SHELLSTAR_TEST_THEN as this variable. See `acpSignals`.
         if getenv("SHELLSTAR_TEST_STANDIN").map({ String(cString: $0) }) == "become" {

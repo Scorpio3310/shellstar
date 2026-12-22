@@ -22,13 +22,16 @@ enum NetSockets {
         String(decoding: characters.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
     /// A process's internet sockets. Empty for one that has gone or belongs to another account.
-    static func tcp(of pid: pid_t) -> [NetSocket] {
+    static func tcp(of pid: pid_t) -> [NetSocket] { read(pid) ?? [] }
+    /// The ports a process listens at. Nil when macOS does not say.
+    static func listening(_ pid: pid_t) -> Set<Int>? { read(pid).map { Set($0.filter { $0.tcp && $0.remotePort == 0 }.map(\.localPort)) } }
+    private static func read(_ pid: pid_t) -> [NetSocket]? {
         let needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
-        guard needed > 0 else { return [] }
+        guard needed > 0 else { return nil }
         let stride = MemoryLayout<proc_fdinfo>.stride
         var list = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(needed) / stride + 16)
         let filled = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &list, Int32(list.count * stride))
-        guard filled > 0 else { return [] }
+        guard filled > 0 else { return nil }
         var result: [NetSocket] = []
         let size = Int32(MemoryLayout<socket_fdinfo>.size)
         for item in list.prefix(Int(filled) / stride) where item.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) {
@@ -48,6 +51,23 @@ enum NetSockets {
                                     remote: remote(internet), remotePort: Int(UInt16(bigEndian: UInt16(truncatingIfNeeded: internet.insi_fport)))))
         }
         return result
+    }
+    /// Where a process has bound sockets in the file system, as it named the places: some name them from its own folder.
+    static func unix(of pid: pid_t) -> [String] {
+        let needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard needed > 0 else { return [] }
+        let stride = MemoryLayout<proc_fdinfo>.stride, size = Int32(MemoryLayout<socket_fdinfo>.size)
+        var list = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(needed) / stride + 16)
+        let filled = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, &list, Int32(list.count * stride))
+        guard filled > 0 else { return [] }
+        var places = Set<String>()
+        for item in list.prefix(Int(filled) / stride) where item.proc_fdtype == UInt32(PROX_FDTYPE_SOCKET) {
+            var info = socket_fdinfo()
+            guard proc_pidfdinfo(pid, item.proc_fd, PROC_PIDFDSOCKETINFO, &info, size) == size, info.psi.soi_family == AF_UNIX, info.psi.soi_kind == Int32(SOCKINFO_UN) else { continue }
+            let path = withUnsafeBytes(of: &info.psi.soi_proto.pri_un.unsi_addr.ua_sun.sun_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            if !path.isEmpty { places.insert(path) }
+        }
+        return places.sorted()
     }
     private static func remote(_ internet: in_sockinfo) -> String {
         var text = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))

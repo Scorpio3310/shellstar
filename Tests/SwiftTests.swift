@@ -22,6 +22,8 @@ final class LooseDefaults: UserDefaults, @unchecked Sendable {
     override func dictionary(forKey name: String) -> [String: Any]? { values[name] as? [String: Any] }
     override func string(forKey name: String) -> String? { values[name] as? String }
     override func set(_ value: Any?, forKey name: String) { values[name] = value }
+    override func bool(forKey name: String) -> Bool { values[name] as? Bool ?? false }
+    override func set(_ value: Bool, forKey name: String) { values[name] = value }
     override func removeObject(forKey name: String) { values[name] = nil }
 }
 

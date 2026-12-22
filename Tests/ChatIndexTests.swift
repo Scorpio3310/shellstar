@@ -953,9 +953,7 @@ extension Tests {
     private static func searchState(_ temp: URL) async throws {
         let world = try SearchWorld(temp, "state")
         for number in 0 ..< 8 { try world.claude(number, [.person("coupon number\(number)word"), .model("ok")], time: 1_797_400_000 + Double(number)) }
-        let suite = "shellstar-search-" + UUID().uuidString
-        guard let defaults = UserDefaults(suiteName: suite) else { return check(false, "search: settings for the checks") }
-        defer { defaults.removePersistentDomain(forName: suite) }
+        guard let defaults = LooseDefaults(suiteName: nil) else { return check(false, "search: settings for the checks") }
         let listed = Shared([world.shop, world.notes]), named = Shared("coupon")
         func made() -> ChatSearch {
             ChatSearch(folder: world.index, places: world.places, defaults: defaults, pause: .zero, free: { _ in .max }, source: .init(folders: { listed.get() }, views: { [] }, named: { $0 == named.get() }))
@@ -1100,9 +1098,7 @@ extension Tests {
             try world.claude(number, [.person("Look at the door"), .model("Nothing there."), .person("And now?"), .model("The gatewayword of the shop, \(number).")],
                              time: 1_797_400_000 + Double(number) * 100)
         }
-        let suite = "shellstar-search-" + UUID().uuidString
-        guard let defaults = UserDefaults(suiteName: suite) else { return check(false, "search: settings for the window's checks") }
-        defer { defaults.removePersistentDomain(forName: suite) }
+        guard let defaults = LooseDefaults(suiteName: nil) else { return check(false, "search: settings for the window's checks") }
         let store = Store(world.root.appendingPathComponent("settings"))
         try fm.createDirectory(at: store.dir, withIntermediateDirectories: true)
         try store.record(world.shop, time: 1000, limit: 50)
@@ -1141,7 +1137,6 @@ extension Tests {
         let tags = inside.hits.map(\.tag)
         check(press(down) && state.listSelection == tags[0] && press(down) && state.listSelection == tags[1] && press(up) && state.listSelection == tags[0],
               "search: down from the last project goes into the rows of In Chats")
-        check(!state.step(left: true, every: false) && state.sidebar.allSatisfy { !$0.folded }, "search: ← on such a row folds no project")
         check(press(up) && inside.chosen == nil && state.listSelection == world.shop, "search: up from the first goes back to the projects")
         for _ in 0 ..< 9 { _ = press(down) }
         check(state.listSelection == tags[2], "search: down stops at the last")
@@ -1186,6 +1181,17 @@ extension Tests {
         state.search = "afterwardsword"
         await inside.settled()
         check(inside.hits.map(\.session) == [hit.session], "search: a turn's words are found once it has ended")
+
+        // ← and → belong to the projects above: the shop's row has a chat under it now, which ← would fold.
+        state.search = "shop"
+        check(await searchUntil { inside.answer?.typed == "shop" && !inside.hits.isEmpty }, "search: the rows for the project's name")
+        terminals.show(nil)
+        inside.chosen = inside.hits.first?.id
+        let still = !state.step(left: true, every: false) && !state.step(left: true, every: true) && state.sidebar.allSatisfy { !$0.folded }
+        inside.chosen = nil
+        check(still && state.listSelection == world.shop && state.step(left: true, every: false) && state.sidebar.contains { $0.folded },
+              "search: ← on a row of In Chats folds no project, and on the project it does")
+        _ = state.step(left: false, every: false)
 
         // While a chat works nothing is read.
         let busy = OpenChat.still(folder: world.notes, model: large, phase: .running, activity: .working)

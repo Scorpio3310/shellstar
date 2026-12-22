@@ -69,7 +69,7 @@ extension Tests {
     /// SHELLSTAR_TEST_ONLY=search-pictures draws build/Preview-Search-….png, light and dark. No window is shown.
     static func chatIndexPictures(_ temp: URL) async throws {
         _ = NSApplication.shared
-        guard let defaults = UserDefaults(suiteName: "shellstar-search-pictures-" + UUID().uuidString) else { return }
+        guard let defaults = LooseDefaults(suiteName: nil) else { return }
         let now = Date(), day = 86_400.0
         func hit(_ number: Int, _ title: String, _ before: String, _ match: String, _ after: String, _ folder: String, _ harness: String, _ back: Double, who: ChatSaid = .model, cut: Bool = false) -> ChatHit {
             ChatHit(harness: harness, session: "s\(number)", folder: "/Sites/" + folder, title: title, time: now.addingTimeInterval(-back * day), cut: cut, who: who,

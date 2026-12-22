@@ -171,7 +171,7 @@ A local model sometimes goes in circles: it runs the same failing command again 
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/stuck-dark.png">
-  <img src="images/stuck-light.png" alt="A Claude Code chat that ran the same failing command five times, with a bar over its terminal: Interrupt, Interrupt and Ask Why, and Resume with Another Model; its row in the sidebar says Same failing command 5×" width="840">
+  <img src="images/stuck-light.png" alt="A Claude Code chat that ran the same failing command five times, with a bar over its terminal: Interrupt, Interrupt and Ask Why, and Resume with Another Model; its row in the sidebar says Same error 5×" width="840">
 </picture></p>
 
 - the same tool call ending in the same failure 3 times: "Claude Code ran the same failing command 5 times", with the command, `npm run test:contrast`;

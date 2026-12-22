@@ -744,13 +744,15 @@ extension Tests {
             chat.note(session: session)
             _ = await start { state.network.change(chat.id, blocked: false, quiet: false); await state.settled() }
             chat.note(session: session)
-            state.say("youtube.com", on: false, in: chat, always: true)
+            // The first blocked site starts it once more.
+            let again = await start { state.say("youtube.com", on: false, in: chat, always: true); await state.settled() }
             state.networks.save(folder.path) { $0.blocked = true }
-            _ = await until { state.network.enclosed.contains(chat.id) }
-            await state.settled()
-            chat.note(session: session)
+            _ = await until { state.terminals.chats.first?.running == true }
+            state.terminals.chats.first?.note(session: session)
+            check(again == "blocked" && state.terminals.chats.count == 1, "A site is blocked in it, and in its project: \(again), \(state.notice)")
         }
         await quit(state)
+        check(store.openChats().first?.sites == ["youtube.com"] && store.openChats().first?.blocked == false, "Its row has that: \(store.openChats().map { [$0.blocked as Any, $0.sites as Any] })")
         let opened = try await forge([#"s/"youtube.com"/"else.example"/g"#, #"s/"blocked" *: *true/"blocked":false/g"#, #"s/"on" *: *false/"on":true/g"#])
         state = await app(vault)
         check(opened && state.terminals.chats.first.map { state.network.next($0.id) }.map { !$0.blocked && $0.rules.sites.contains("youtube.com") } == true, "A blocked site stays blocked too, and Block Internet that the person took off is off: \(state.terminals.chats.first.map { state.network.next($0.id) } as Any)")

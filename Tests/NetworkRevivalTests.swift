@@ -97,7 +97,7 @@ extension Tests {
         }
         let given = services
         /// The app, started again on the same settings. The engines are the app's own.
-        func window(_ policy: NetworkPolicy = NetworkPolicy()) async -> PickerState {
+        func window(_ policy: NetworkPolicy = NetworkPolicy(), history: NetworkHistory? = nil) async -> PickerState {
             let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in known.withLock { $0 } }, fetch: { _, _ in result },
                                     services: given, setup: setup)
             state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
@@ -108,6 +108,7 @@ extension Tests {
             state.terminals.chatMode = host
             state.catalog = result
             state.network.policy = policy
+            state.network.history = history
             state.choose(folder.path)
             state.pickModel(large)
             state.setNewChats(.terminal)
@@ -263,7 +264,7 @@ extension Tests {
         ran("claude", false, 1_000); ran("claude", true, 2_000); ran("pi", true, 1_000); ran("pi", false, 2_000)
         let rows = ["claude", "pi", "qwen"].map { KeptChat(folder: folder.path, harness: $0, model: large) }
         let told = PickerState.ran(rows, history), untold = PickerState.ran(rows, nil), all = PickerState.ran(Array(rows.prefix(2)), history)
-        check(told.blocked == [ChatSwitches.key("claude", folder.path)] && told.unknown && untold.blocked.isEmpty && untold.unknown && !all.unknown,
+        check(told.blocked == [ChatSwitches.key("claude", folder.path)] && told.used && !told.untold && untold.blocked.isEmpty && untold.untold && !untold.used && all.used,
               "A row of an earlier version is taken for one with Block Internet when its project's newest chat with that harness ran with it")
         for name in [Store.chatSwitches, Store.chatSwitchesUnread] { try? fm.removeItem(at: store.file(name)) }
         try store.keep(chats: [rows[0]])
@@ -273,6 +274,65 @@ extension Tests {
         state = await window()
         check(once == PickerState.unsaidSwitches && state.notice.isEmpty, "When nothing tells, the window says so, once: \(once)")
         await crash(state)
+
+        // Version 0.6.0 (its third beta) noted no Block Internet that was switched on while a chat ran. A stopped connection shows it.
+        func upgraded(_ name: String, stops: [Bool], _ rows: [KeptChat]) async throws -> (PickerState, NetworkHistory) {
+            for file in [Store.chatSwitches, Store.chatSwitchesUnread, Store.chatSwitchesSince] { try? fm.removeItem(at: store.file(file)) }
+            try store.keep(chats: rows)
+            guard let kept = NetworkHistory(file: root.appendingPathComponent(name + ".sqlite")) else { throw LauncherError.invalid }
+            for (index, stopped) in stops.enumerated() {
+                let chat = UUID()
+                kept.began(NetworkHistory.Chat(id: chat, project: folder.path, harness: "claude", model: large, engine: "", started: Date(timeIntervalSince1970: 1_000 + Double(index)), ended: nil, blocked: false, run: chat))
+                kept.keep(NetFlow(id: Int64(index + 1), chat: chat, run: chat, started: Date(timeIntervalSince1970: 1_001), host: "example.com", address: "example.com:443", port: 443, seenBy: .proxy,
+                                    chain: ["claude"], cause: .unknown, outcome: stopped ? .blocked : .closed))
+            }
+            return (await window(history: kept), kept)
+        }
+        func row(_ session: String, _ surface: ChatSurface? = nil) -> KeptChat { KeptChat(folder: folder.path, harness: "claude", model: large, session: session, surface: surface) }
+        (state, _) = try await upgraded("stopped", stops: [true], [row(session)])
+        let alone = await start { if let row = state.terminals.chats.first { state.resume(in: row) }; await state.settled() }
+        check(alone == "resume:terminal:blocked" && state.olderRequest == nil, "A chat whose own connection was stopped comes back blocked, and nothing is asked: \(alone)")
+        await crash(state)
+        (state, _) = try await upgraded("never", stops: [false, false], [row(session)])
+        let unused = await start { if let row = state.terminals.chats.first { state.resume(in: row) }; await state.settled() }
+        check(unused == "resume:terminal:open" && state.olderRequest == nil && state.notice.isEmpty && store.olderChats() == nil, "Who never used Block Internet is asked nothing: \(unused)")
+        await crash(state)
+        // Two chats in the folder, one of them blocked: only the person knows which.
+        (state, _) = try await upgraded("either", stops: [true, false], [row(session), row(other), row("3d4e5f6a-7b8c-4d9e-8f0a-2b3c4d5e6f7a", .chat)])
+        guard state.terminals.chats.count == 3 else { return check(false, "Three rows come back") }
+        let (one, two, three) = (state.terminals.chats[0], state.terminals.chats[1], state.terminals.chats[2]), quietly = starts().count
+        state.resume(in: one)
+        let asks = state.olderRequest
+        state.cancelOlder()
+        await state.settled()
+        check(asks?.subject == .row(one.id) && starts().count == quietly && state.network.next(one.id).blocked && state.olderRequest == nil, "Of the others the person is asked before anything starts, and Cancel starts nothing")
+        state.resume(in: one)
+        let blocked = await start { if let request = state.olderRequest { state.confirmOlder(request, blocked: true) }; await state.settled() }
+        state.resume(in: two)
+        let open = await start { if let request = state.olderRequest { state.olderRequest = nil; state.confirmOlder(request, blocked: false) }; await state.settled() }
+        check(blocked == "resume:terminal:blocked" && open == "resume:terminal:open", "Block starts it blocked, and Leave Open open: \(blocked), \(open)")
+        send(three)
+        _ = await until { state.olderRequest != nil }
+        let before = starts().count
+        let viewed = await start { if let request = state.olderRequest { state.confirmOlder(request, blocked: true) } }
+        check(viewed == "resume:chat:blocked" || viewed == "new:chat:blocked", "In the Chat view the first message waits for the answer: \(viewed), \(before)")
+        await crash(state)
+        state = await window()
+        let again = await start { if let row = state.terminals.chats.first(where: { $0.session == other }) { state.resume(in: row) }; await state.settled() }
+        check(again == "resume:terminal:open" && state.olderRequest == nil && state.network.older.isEmpty, "Once: after the next quit nothing is asked: \(again)")
+        // From the list: a conversation from before, and one of this version.
+        let old = "4e5f6a7b-8c9d-4e0f-9a1b-3c4d5e6f7a8b", new = "5f6a7b8c-9d0e-4f1a-8b2c-4d5e6f7a8b9c"
+        known.withLock { $0 = [Chat(id: old, title: "Before", time: .distantPast), Chat(id: new, title: "Since", time: Date().addingTimeInterval(60))] }
+        state.loadChats()
+        _ = await until { state.chats.count >= 2 }
+        state.launch("resume", chat: old)
+        let listedOld = await start { if let request = state.olderRequest { state.confirmOlder(request, blocked: true) }; await state.settled() }
+        let listedNew = await start { state.launch("resume", chat: new); await state.settled() }
+        check(listedOld == "resume:terminal:blocked" && listedNew == "resume:terminal:open" && state.olderRequest == nil && store.keptOffline("claude", old, folder: folder.path),
+              "A conversation from the list is asked about when it is from before, and the answer is kept: \(listedOld), \(listedNew)")
+        known.withLock { $0 = [] }
+        await crash(state)
+        try? fm.removeItem(at: store.file(Store.chatSwitchesSince))
 
         // Claude Code writes a conversation down with its first message. Switched before that, the chat begins it again.
         unsaid.withLock { $0 = true }

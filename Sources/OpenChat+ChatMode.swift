@@ -149,7 +149,7 @@ extension OpenChat {
     /// is shown: it says them again, and nothing is sent (see `ChatSessionController.asleep`). Not while another program
     /// has the conversation open: the chat says where instead, and stays as it is.
     func wakeInChat() {
-        guard let controller = conversation, controller.asleep, let id = controller.session else { return }
+        guard let controller = conversation, controller.asleep, let id = controller.session, chatMode.asksFirst?(self) != true else { return }
         if let writer = chatMode.writing?(self, id) { return controller.note(writer) }
         controller.wake()
     }

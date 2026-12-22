@@ -14,8 +14,8 @@ struct BenchTools: Equatable, Sendable, Codable {
     var commandFailed = 0
     /// Refused for want of permission: a setup error, with every permission given.
     var denied = 0
-    /// Each tool by its name: its calls, and those that came back as an error, but for a command that exited with one and
-    /// a call the tool could not take. Nil where the harness does not say each call, and in a result from before it was kept.
+    /// Each tool by its name: its calls, and those that came back as an error, but for a command that exited with one, a
+    /// call the tool could not take, and a file or a tool that there isn't. Nil where the harness does not say each call, and in a result from before it was kept.
     var each: [String: Use]?
     struct Use: Equatable, Sendable, Codable {
         var calls = 0
@@ -355,8 +355,9 @@ struct BenchParser: Sendable {
             return
         }
         trace.tools.errors += 1
-        // A call that did not fit the tool, or an edit whose text was not there, is the model's: it says nothing of the tool.
-        if category == .other || category == .denied {
+        // A call that did not fit the tool, an edit whose text was not there, or a file or a tool that there isn't, is the
+        // model's: it says nothing of the tool.
+        if category == .other || category == .denied, !Self.mistaken(error) {
             trace.tools.each?[Self.line(name, 60)]?.failed += 1
             trace.tools.each?[Self.line(name, 60)]?.error = Self.line(error, 120)
         }
@@ -367,6 +368,15 @@ struct BenchParser: Sendable {
         case .command, .other: break
         }
         mark(category == .edit ? "not applied" : category == .invalid ? "invalid call" : Self.line(error, 80), failed: true)
+    }
+
+    /// An error that a model made by naming a file or a tool that there isn't. A program the tool itself could not start
+    /// (`spawn rg ENOENT`) is the tool's.
+    static func mistaken(_ error: String) -> Bool {
+        let text = error.lowercased()
+        if text.contains("spawn") || text.contains("exec") { return false }
+        return ["no such file", "enoent", "file not found", "file does not exist", "path does not exist"].contains(where: text.contains)
+            || (text.hasPrefix("tool ") && text.contains("not found"))
     }
 
     enum Category { case invalid, edit, command, denied, other }

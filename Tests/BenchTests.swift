@@ -2928,9 +2928,13 @@ extension Tests {
         tool("read", "2")
         tool("read", "3", error: "File not found: /x")
         tool("edit", "4", error: "Could not find oldString in the file")
+        tool("ls", "5", error: "Tool ls not found")
+        tool("find", "6", error: "spawn fd ENOENT: no such file or directory")
+        tool("read", "7", error: "EIO: i/o error, read")
         let each = parser.finished().tools.each
-        check(each?["grep"] == .init(calls: 1, failed: 1, error: "ripgrep execution failed") && each?["read"]?.calls == 2 && each?["read"]?.failed == 1
-              && each?["edit"] == .init(calls: 1, failed: 0), "Each tool's calls and failures are counted; an edit whose text was not there is the model's")
+        check(each?["grep"] == .init(calls: 1, failed: 1, error: "ripgrep execution failed") && each?["read"] == .init(calls: 3, failed: 1, error: "EIO: i/o error, read")
+              && each?["edit"] == .init(calls: 1, failed: 0) && each?["ls"] == .init(calls: 1, failed: 0) && each?["find"]?.failed == 1,
+              "Each tool's calls and failures are counted; an edit whose text was not there, a file or a tool that there isn't is the model's")
 
         var result = benchSample()
         for index in result.runs.indices {

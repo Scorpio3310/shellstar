@@ -87,6 +87,25 @@ enum ChatSyntax {
         highlighted(line, language: language(path: path))
     }
 
+    /// The same line in a text for a text view, which begins with it.
+    @MainActor static func ink(_ text: NSMutableAttributedString, _ line: String, language: String?) {
+        guard !line.isEmpty, let language, let rules = Rules.named(language) else { return }
+        let bytes = Array(line.utf8.prefix(most))
+        var settled = 0, at = 0, unit = 0
+        // A text view counts in UTF-16.
+        func count(to offset: Int) -> Int {
+            while at < offset {
+                if bytes[at] & 0xC0 != 0x80 { unit += bytes[at] >= 0xF0 ? 2 : 1 }
+                at += 1
+            }
+            return unit
+        }
+        for token in tokens(bytes, rules, settled: &settled) {
+            let start = count(to: token.start), end = min(count(to: token.end), text.length)
+            if end > start, let colour = inks[token.kind] { text.addAttribute(.foregroundColor, value: colour, range: NSRange(location: start, length: end - start)) }
+        }
+    }
+
     /// The code in colour, by the rules of `language`, a fence's word or a file's extension. Plain for one with no rules.
     @MainActor static func highlighted(_ code: String, language: String?) -> AttributedString {
         guard let language, let rules = Rules.named(language) else { return AttributedString(code) }

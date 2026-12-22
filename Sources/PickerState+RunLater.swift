@@ -24,7 +24,11 @@ extension PickerState {
             },
             mac: laterMac,
             awake: laterHold,
-            save: { [store] list in try LaterFile.write(list, to: store.file(LaterFile.name)) },
+            save: { [store, weak self] list in
+                try LaterFile.write(list, to: store.file(LaterFile.name))
+                // The files of a task go with it. Its chat has copies of its own.
+                ChatCopies(store).keepOnly(Set(list.tasks.map(\.id)).union(self?.laterAdding ?? []))
+            },
             tell: { [weak self] title, text in
                 guard let self, self.terminals.notifies else { return }
                 self.terminals.effects.notify(ChatNotice(id: Self.laterNotice, project: title, call: ChatCall(headline: text), sound: true))
@@ -35,9 +39,10 @@ extension PickerState {
     private func laterEngine(_ task: LaterTask) -> (any Engine)? {
         ([engine] + EngineKind.allCases.map { engines($0, store) }).first { $0.identity == task.engine }
     }
-    /// The switches a task starts with: those of a new chat, and Block Internet as the list says.
-    private func laterSwitches(_ blocked: Bool) -> NetSwitches {
-        var switches = network.newChat
+    /// The switches a task starts with: those of a new chat in its project, and Block Internet as the list says.
+    private func laterSwitches(_ task: LaterTask, _ blocked: Bool) async -> NetSwitches {
+        await networks.ready()
+        var switches = newSwitches(in: task.folder)
         if blocked { switches.blocked = true }
         return switches
     }
@@ -56,7 +61,7 @@ extension PickerState {
             return facts
         }
         // What would keep the chat from starting in the night, as Block Internet with a model elsewhere.
-        if facts.there { facts.problem = await startProblem(task.harness, laterSwitches(later.list.settings.blocked), engine, [task.model]) }
+        if facts.there { facts.problem = await startProblem(task.harness, await laterSwitches(task, later.list.settings.blocked), engine, [task.model]) }
         return facts
     }
     private static func host(of engine: any Engine) -> String {
@@ -65,7 +70,7 @@ extension PickerState {
 
     /// Opens a task's chat in its worktree, kept to it and in Don't Ask in This Folder, without showing it.
     private func laterChat(_ task: LaterTask, _ work: LaterTask.Work, blocked: Bool) async throws(LaterFault) -> any LaterChat {
-        let name = Harness.named(task.harness).name, switches = laterSwitches(blocked)
+        let name = Harness.named(task.harness).name, switches = await laterSwitches(task, blocked)
         guard let engine = laterEngine(task) else { throw .engine(task.engineName) }
         if let problem = await startProblem(task.harness, switches, engine, [task.model]) { throw .start(name, problem) }
         // As the project says now, read from the file: the person may have changed it since the list began.
@@ -77,6 +82,7 @@ extension PickerState {
         }
         let chat = openInChat(in: work.folder, model: task.model, tool: task.harness, engine: engine, switches: switches, fence: setting,
                               quietly: true, trust: gate)
+        network.give(chat.id, networks.of(task.folder).network.list)
         chat.name(topic: task.name)
         if engine.identity == self.engine.identity, let model = catalog.models.first(where: { $0.id == task.model }) { chat.limit = model.limit }
         return LaterWindowChat(self, chat)
@@ -107,15 +113,34 @@ extension PickerState {
             Task { if await ChatAdding.done(conversation) { runLater(chat) } }
             return
         }
-        let runs = chat.engine ?? engine, first = later.list.tasks.isEmpty
+        let runs = chat.engine ?? engine, draft = conversation.draft, attachments = conversation.attachments
         let message = KeptComposer.Message(conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines), conversation.attachments)
         let task = LaterTask(folder: chat.folder, message: message.text, files: message.files, harness: chat.tool, model: conversation.model,
                              engine: runs.identity, engineName: runs.name)
-        guard later.add(task) else { return conversation.refuse("The task could not be put on the list. Look at the space on your disk.") }
+        guard task.files.contains(where: { !$0.path.isEmpty }) else { _ = add(task, from: conversation); return }
+        // Its files are copied first: they must be there in the night (ChatCopies.swift).
+        laterAdding.insert(task.id)
+        ChatAdding.add(to: conversation) { [weak self, copies] in
+            defer { self?.laterAdding.remove(task.id) }
+            do throws(LooseFiles.Refusal) {
+                let whole = try await copies.keep(task)
+                // The person went on writing meanwhile: the words stay, and nothing was put on the list.
+                guard let self, conversation.draft == draft, conversation.attachments == attachments, add(whole, from: conversation) else { return copies.forget(task.id) }
+            } catch { conversation.refuse(error.words) }
+        }
+    }
+    /// Puts a task on the list, and empties the composer it was written in. False: it could not be written down.
+    private func add(_ task: LaterTask, from conversation: ChatSessionController) -> Bool {
+        let first = later.list.tasks.isEmpty
+        guard later.add(task) else {
+            conversation.refuse("The task could not be put on the list. Look at the space on your disk.")
+            return false
+        }
         conversation.draft = ""
         conversation.attachments = []
         // The list shows itself once, so that the person sees where the task went.
         if first { show(.later) } else { notice = "Added to Run Later, \(LaterClock.ordinal(later.list.place(task.id) ?? 1)) in the list." }
+        return true
     }
 
     /// The task whose card is shown: while it waits, and nothing else was chosen since.

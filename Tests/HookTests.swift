@@ -276,11 +276,13 @@ extension Tests {
 
         // OpenCode
         let opencode = HookWiring.environment(tool: "opencode", setup: setup, base: [:])
-        let pluginFile = files.appendingPathComponent(HookWiring.opencodeFile)
+        let pluginFile = URL(fileURLWithPath: files.appendingPathComponent(HookWiring.opencodeFolder).path, isDirectory: false)
+        let parts = object(pluginFile.appendingPathComponent("package.json").path)
         let content = (opencode[BrowserWiring.opencodeVariable]).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? NSDictionary }
         check(carries(opencode) && words(opencode) == nil && content?["plugin"] as? [String] == [pluginFile.absoluteString]
-              && content?.count == 1 && fm.contents(atPath: pluginFile.path) == Data(HookWiring.opencodePlugin.utf8),
-              "OpenCode is given the app's plugin in its inline configuration, as a file URL into the app's folder")
+              && content?.count == 1 && fm.contents(atPath: pluginFile.appendingPathComponent("index.js").path) == Data(HookWiring.opencodePlugin.utf8)
+              && parts?["main"] as? String == "./index.js" && parts?["type"] as? String == "module",
+              "OpenCode is given the app's plugin in its inline configuration, as the URL of a folder in the app's, which both versions load")
         check((content?["plugin"] as? [String])?.first.flatMap(URL.init(string:))?.path == pluginFile.path,
               "The URL names the file, blanks, quotes and accents included")
         let theirs = #"{"model":"omlx/m","plugin":["their-plugin"],"mcp":{"shellstar-browser":{"type":"local"}},"permission":{"bash":"ask","*":"allow"}}"#
@@ -307,7 +309,7 @@ extension Tests {
         if let all = fm.enumerator(atPath: odd.path) { for case let path as String in all { written.append(path) } }
         check(Set(written) == ["config", "config/hooks", "config/hooks/" + HookWiring.claudeFile, "config/hooks/" + HookWiring.copilotFolder,
                                "config/hooks/copilot/plugin.json", "config/hooks/copilot/hooks.json",
-                               "config/hooks/" + HookWiring.opencodeFile, "config/hooks/" + HookWiring.piFile, "config/hooks/" + HookWiring.ompFile],
+                               "config/hooks/opencode", "config/hooks/opencode/package.json", "config/hooks/opencode/index.js", "config/hooks/" + HookWiring.piFile, "config/hooks/" + HookWiring.ompFile],
               "Every file a harness is given is in the app's folder, and there are no others")
         let before = try fm.attributesOfItem(atPath: claudeFile)[.modificationDate] as? Date
         Thread.sleep(forTimeInterval: 0.02)

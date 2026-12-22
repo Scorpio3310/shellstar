@@ -326,6 +326,39 @@ extension Tests {
             """)
         check(opencode == [HookReport(state: .done), HookReport(state: .failed, text: "Prompt is too long"), HookReport(state: .done)],
               "OpenCode: a reply stopped with Escape is no failure, and one that failed is: \(opencode)")
+        // Version 2's events as recorded in the VM (2.6.6): a command that is asked about and ends with 3, a turn the person
+        // stops, one that fails, and a helper's, which is not the chat's.
+        let second = """
+            let hand, waiting = []
+            const events = { async *[Symbol.asyncIterator]() { for (;;) { while (waiting.length) yield waiting.shift(); await new Promise((done) => { hand = done }) } } }
+            await plugin.default.setup({ event: { subscribe: () => events } })
+            const send = (type, data) => { waiting.push({ type, data: { sessionID: "ses_1", ...data } }); if (hand) hand() }
+            send("session.created", {})
+            send("session.created", { sessionID: "ses_2", parentID: "ses_1" })
+            send("session.execution.started", {})
+            send("session.execution.started", { sessionID: "ses_2" })
+            send("session.tool.input.started", { id: "call_1", name: "shell" })
+            send("session.tool.called", { id: "call_1", input: { command: "echo oh no; exit 3" } })
+            send("permission.asked", { action: "shell", resources: ["echo oh no", "exit 3"], source: { type: "tool", id: "call_1" } })
+            send("permission.replied", { reply: "once" })
+            send("session.tool.success", { id: "call_1", content: [{ type: "text", text: "oh no" }], metadata: { exit: 3 } })
+            for (const again of [1, 2]) send("session.step.ended", { assistantMessageID: "msg_1", tokens: { input: 3068, output: 27, reasoning: 0, cache: { read: 5, write: 0 } } })
+            send("session.execution.succeeded", {})
+            send("session.execution.succeeded", { sessionID: "ses_2" })
+            send("session.execution.started", {})
+            send("session.step.failed", { assistantMessageID: "msg_2", error: { type: "aborted", message: "Step interrupted" } })
+            send("session.execution.interrupted", { reason: "user" })
+            send("session.execution.started", {})
+            send("session.execution.failed", { error: { type: "provider.transport", message: "Unable to connect" } })
+            await new Promise((done) => setTimeout(done, 1500))
+            """
+        for (last, wanted) in [("session.idle", [HookReport(state: .done), HookReport(state: .done), HookReport(state: .failed, text: "Unable to connect")]),
+                               ("session.status", Array(repeating: HookReport(state: .working), count: 3)), ("permission.replied", [HookReport(state: .working)]),
+                               ("permission.asked", [HookReport(state: .waiting, kind: "permission", text: "approve shell: echo oh no; exit 3")]),
+                               ("message.updated", [HookReport(context: 3100, input: 3073, output: 27)])] {
+            let reports = try ends("opencode", HookWiring.opencodePlugin, "opencode2.mjs", last: last, second)
+            check(reports == wanted, "OpenCode 2: \(last) says what the chat does: \(reports)")
+        }
         for (tool, plugin, last, file) in [("pi", HookWiring.piExtension, "agent_settled", "pi.cjs"),
                                            ("omp", HookWiring.ompExtension, "agent_end", "omp.mjs")] {
             let reports = try ends(tool, plugin, file, last: last, """

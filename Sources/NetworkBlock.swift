@@ -10,6 +10,8 @@ struct NetSwitches: Equatable, Sendable {
     var blocked = false
     /// Quiet: the harness is told, by its own switches, not to send telemetry or look for updates.
     var quiet = false
+    /// Single sites and the local network, which the chat's own proxy decides (see `NetRules`).
+    var rules = NetRules()
 }
 
 /// Block Internet. The launcher script starts the harness under a macOS sandbox profile, which every program the
@@ -76,7 +78,7 @@ enum NetworkBlock {
             "(allow network-outbound (remote ip \"localhost:*\"))",
             "(allow network-bind (local ip \"localhost:*\"))",
             "(allow network-inbound (local ip \"localhost:*\"))",
-        ] + databases + allowed + helpers).joined(separator: "\n") + "\n"
+        ] + databases + services + allowed + helpers).joined(separator: "\n") + "\n"
     }
     /// The sockets of a database on this Mac, where `psql` and `mysql` look first. Their ports are open to the chat anyway.
     /// No others in the shared folders: Docker's starts containers that have the internet, tmux's and an editor's run
@@ -84,6 +86,12 @@ enum NetworkBlock {
     private static let databases = [
         "(allow network-outbound (remote unix-socket (path-regex #\"^/private/tmp/\\.s\\.PGSQL\\.[0-9]+$\")))",
         "(allow network-outbound (remote unix-socket (path-literal \"/private/tmp/mysql.sock\")))",
+    ]
+    /// What another program's service on this Mac is asked with, where it runs commands for who asks: OpenCode 2 writes the
+    /// password of the one its terminals share into its state folder, wherever that is. With it a plain `opencode run` in the
+    /// chat had its command run by that service, outside. Without it OpenCode starts a server of its own, in here.
+    private static let services = [
+        "(deny file-read* file-write* (regex #\"/\\.?state/opencode/service[^/]*\\.json$\"))",
     ]
     /// The temporary folder of the chats with Block Internet, in the account's own, which macOS clears up: tools such as tsx
     /// and Turborepo listen at sockets there, and in the account's own any program's would be within reach. Short, as a
@@ -108,7 +116,7 @@ enum NetworkBlock {
             result.merge(NetworkQuiet.values[tool] ?? [:]) { $1 }
             if let words = NetworkQuiet.words[tool], !words.isEmpty { result[NetworkQuiet.wordsVariable] = words.joined(separator: "\n") }
         }
-        if switches.blocked {
+        if switches.enclosed {
             let realm = try NetworkGateway.realm(tool, home: home), temporary = try temporaryFolder(in: temporary)
             // A project that holds the home folder, or the places of keys and settings in it, holds other programs' sockets too.
             let project = folder.flatMap { Fence.holdsHome($0, home: home) || Fence.holdsKeys($0, home: home) ? nil : $0 }
@@ -177,11 +185,7 @@ enum NetworkBlock {
             return BenchSandbox.SelfTest(error: "Can't start sandbox-exec, which Block Internet needs.")
         }
         if result.output.isEmpty, !result.ending.timedOut { return BenchSandbox.SelfTest(error: "sandbox-exec refused the profile: " + BenchParser.line(result.errors, 160)) }
-        var found: [String: Bool] = [:]
-        for line in result.output.split(whereSeparator: \.isNewline) {
-            let parts = line.split(separator: "=")
-            if parts.count == 2 { found[String(parts[0])] = parts[1] == "1" }
-        }
+        let found = BenchSandbox.SelfTest.seen(result.output, timedOut: result.ending.timedOut)
         return BenchSandbox.SelfTest(checks: [
             BenchSandbox.Check(name: "write a file", expected: true, actual: found["write"]),
             BenchSandbox.Check(name: "reach a port on this Mac", expected: true, actual: found["loopback"]),
@@ -241,7 +245,7 @@ extension NetworkHub {
     func wait(_ chat: UUID, _ switches: NetSwitches, ends: Bool) {
         let before = waiting[chat]?.before ?? own[chat] ?? OwnSwitches(), now = self.switches(of: chat)
         own[chat] = before
-        choose(chat, NetSwitches(blocked: now.blocked || switches.blocked, quiet: now.quiet || switches.quiet))
+        choose(chat, now.closed(with: switches))
         waiting[chat] = NetworkWait(switches: switches, ends: ends, before: before)
     }
     /// The person took back what waited, or it can't be: the chat runs on as it is. One that was to have a switch of its own
@@ -255,11 +259,13 @@ extension NetworkHub {
         own[chat] = mine
     }
     /// What a chat's programs run with, as the window shows it. What they start with is `next`.
-    func switches(of chat: UUID) -> NetSwitches { NetSwitches(blocked: blocked.contains(chat), quiet: quiet.contains(chat)) }
+    func switches(of chat: UUID) -> NetSwitches { NetSwitches(blocked: blocked.contains(chat), quiet: quiet.contains(chat), rules: rules[chat] ?? NetRules()) }
     /// The chat's programs started, or will start, with these.
     func set(_ chat: UUID, _ switches: NetSwitches) {
         if switches.blocked { blocked.insert(chat) } else { blocked.remove(chat) }
         if switches.quiet { quiet.insert(chat) } else { quiet.remove(chat) }
+        if switches.enclosed { enclosed.insert(chat) } else { enclosed.remove(chat) }
+        if rules[chat] ?? NetRules() != switches.rules { rules[chat] = switches.rules.isEmpty ? nil : switches.rules }
         // A site let through is so while the rest is blocked. Blocked again, the chat begins with none.
         if !switches.blocked { allowed[chat] = nil }
         // Whatever started the chat's programs, it took what waited (`next`).
@@ -272,6 +278,7 @@ extension NetworkHub {
         var mine = own[chat] ?? OwnSwitches()
         if switches.blocked || mine.blocked != nil { mine.blocked = switches.blocked }
         if switches.quiet || mine.quiet != nil { mine.quiet = switches.quiet }
+        mine.ruled(switches.rules)
         own[chat] = mine
     }
     /// The person switched one for this chat: it is the chat's own from now on, on or off.
@@ -280,11 +287,12 @@ extension NetworkHub {
         var mine = own[chat] ?? OwnSwitches()
         if switches.blocked != before.blocked { mine.blocked = switches.blocked }
         if switches.quiet != before.quiet { mine.quiet = switches.quiet }
+        mine.ruled(switches.rules)
         own[chat] = mine
     }
     /// A chat from the app's last run, or one of a conversation that is opened again, with what it had of its own.
-    func revive(_ chat: UUID, _ mine: OwnSwitches) {
-        set(chat, mine.filled(newChat))
+    func revive(_ chat: UUID, _ mine: OwnSwitches, usual: NetSwitches? = nil) {
+        set(chat, mine.filled(usual ?? newChat))
         own[chat] = mine
         revived.insert(chat)
     }
@@ -294,7 +302,7 @@ extension NetworkHub {
     func next(_ chat: UUID) -> NetSwitches {
         if let wait = waiting[chat] { return wait.switches }
         guard told.contains(chat) else { return NetSwitches(blocked: true, quiet: newChat.quiet) }
-        var switches = revived.contains(chat) ? (own[chat] ?? OwnSwitches()).filled(newChat) : switches(of: chat)
+        var switches = revived.contains(chat) ? (own[chat] ?? OwnSwitches()).filled(usual?(chat) ?? newChat) : switches(of: chat)
         if older.contains(chat) { switches.blocked = true }
         return switches
     }

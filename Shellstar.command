@@ -72,6 +72,9 @@ NET_FENCE=(); NET_UNFENCED=0; NET_BLOCKED=0
 # Keep to This Folder, from the app: the chat is to be kept to its project and can't be, so nothing starts. What keeps it
 # is in STAND_WRAP and STAND_SETS.
 FENCE_FAILED=0
+# A chat that is to be kept, by either, on an OpenCode that did not say whether it shares a server (opencode_shares):
+# nothing starts.
+SHARES_UNSAID=0
 # Quiet: the harness's own words for it, from the app. Also only in its window.
 QUIET_WORDS=()
 # The project's instructions for the harness, from the app: the person's own, and CLAUDE.md for one that does not read
@@ -79,6 +82,8 @@ QUIET_WORDS=()
 INSTRUCTION_WORDS=()
 # The harness's own words for a chat on pipes, from the app: they come first after "--".
 PIPE_WORDS=()
+# The port for the harness's own server, from the app. Also only for a chat on pipes.
+HARNESS_PORT=""
 # With one of these set, as a shell file for work may do, Claude Code goes to that cloud provider with the chat, whatever
 # address it is given. They go for the harness, which is started on the engine's models (engine_only). The app's own list,
 # ClaudeSettings.providers, which the helper uses on the other engines and the app's warning names.
@@ -731,6 +736,19 @@ codex_shares() {  # DIR
   (cd / && export PATH="$(whole_paths "$PATH" "$1")" && "${NET_FENCE[@]}" codex --help) 2>/dev/null </dev/null | grep -q -- '--no-daemon'
 }
 
+# OpenCode's terminals share a service in the background from version 2 on (opencode serve --service). It has the
+# configuration, the engine, the browser and the hooks of the chat that started it, runs every chat's commands outside
+# their sandboxes, and stays when they are gone. So each chat has a server of its own, with a word that version 1, which has
+# no such service, stops at: OpenCode is asked first. Not in a chat whose own words name a server, or say it already.
+opencode_shares() {  # DIR → 0: it has the word, 1: it needs none, 2: it did not say
+  local said word
+  for word in "${POST_WORDS[@]}"; do case $word in --standalone|--server|--server=*) return 1 ;; esac; done
+  (export PATH="$(whole_paths "$PATH" "$1")" && command -v opencode >/dev/null 2>&1) || return 1   # what starts it says that
+  said=$( (cd / && export PATH="$(whole_paths "$PATH" "$1")" && "${NET_FENCE[@]}" opencode --help) 2>&1 </dev/null )
+  case $said in *--standalone*) return 0 ;; *--session*) return 1 ;; esac
+  return 2
+}
+
 # Keep to This Folder's word, from the app (see Fence.Ask there): the harness, and everything it starts, may change files
 # only in its project. The helper makes the profile here and not in the app, as only the person's shell knows the PATH
 # where the harness and its tools are. It answers in words that end in a NUL byte: the command the harness runs under, an
@@ -827,6 +845,18 @@ pipe_words() {  # → PIPE_WORDS
     done <<< "$SHELLSTAR_PIPE_WORDS"
   fi
   unset SHELLSTAR_PIPE_WORDS
+}
+
+# The port for a server that the harness opens for itself, from the app (HarnessPort there), which every chat that is held has
+# shut from its start. Nobody after this is told.
+harness_port() {  # → HARNESS_PORT
+  HARNESS_PORT=""
+  if ((PIPED)) && [[ ${SHELLSTAR_HARNESS_PORT:-} =~ ^[1-9][0-9]{3,4}$ ]]; then HARNESS_PORT=$SHELLSTAR_HARNESS_PORT; fi
+  unset SHELLSTAR_HARNESS_PORT
+}
+# OpenCode 1's agent takes a port. Version 2 has no word for it, stops at one, and finds a port itself.
+opencode_port() {  # DIR
+  (cd / && export PATH="$(whole_paths "$PATH" "$1")" && "${NET_FENCE[@]}" opencode acp --help) 2>&1 </dev/null | grep -q -- '--port'
 }
 
 # Tells the app that this script holds the pipes, with the launch's own word. Until then the person's shell files had
@@ -1831,6 +1861,10 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
   if ((ASKS_BLOCK && !EMBEDDED)); then
     printf '\n  %sBlock Internet in New Chats is on, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
     ask_yn "Start this chat here, with the whole internet?" n || return 1
+  # A project may have it so for its own new chats, or have sites blocked for them.
+  elif ((!EMBEDDED)) && [ "$mode" = new ] && [ "$("$HELPER" --offline "$dir" 2>/dev/null)" = offline ]; then
+    printf '\n  %sThis project keeps its new chats off the internet or off some sites, and that holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
+    ask_yn "Start this chat here, with the whole internet?" n || return 1
   # So does an earlier chat that ran with it, whatever Settings says of new ones.
   elif ((!EMBEDDED)) && [ "$mode" != new ] && [ "$("$HELPER" --offline "$TOOL" "$session" "$dir" 2>/dev/null)" = offline ]; then
     printf '\n  %sBlock Internet is on for this chat, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
@@ -1882,6 +1916,15 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     ((${#PIPE_WORDS[@]})) && acp_folder_words "$TOOL"
     acp_asks "$TOOL"
     if [ "$TOOL" = codex ] && ((!PIPED && (NET_BLOCKED || ${#STAND_WRAP[@]}))) && codex_shares "$dir"; then words+=(--no-daemon); fi
+    SHARES_UNSAID=0
+    if [ "$TOOL" = opencode ] && ((!PIPED)); then
+      opencode_shares "$dir"
+      # Version 2's screen has no --agent either: a chat that moves there goes on with the conversation's own.
+      case $? in 0) words+=(--standalone); MOVE_WORDS=() ;; 2) ((NET_BLOCKED || ${#STAND_WRAP[@]})) && SHARES_UNSAID=1 ;; esac
+    fi
+    if [ "$TOOL" = opencode ] && [ "${PIPE_WORDS[0]:-}" = acp ] && [ -n "$HARNESS_PORT" ] && opencode_port "$dir"; then
+      words+=(--port "$HARNESS_PORT")
+    fi
     ((${#BROWSER_WORDS[@]})) && words+=("${BROWSER_WORDS[@]}")
     ((${#HOOK_WORDS[@]})) && words+=("${HOOK_WORDS[@]}")
     ((${#QUIET_WORDS[@]})) && words+=("${QUIET_WORDS[@]}")
@@ -1946,6 +1989,10 @@ embedded_chat() {  # DIR ARGS… — does not return
   fi
   if ((FENCE_FAILED)); then
     printf '\n  %sThis chat could not be kept to its folder. Nothing was started.%s\n' "$WARN" "$RST"
+    exit 78
+  fi
+  if ((SHARES_UNSAID)); then
+    printf '\n  %sOpenCode did not say which version it is. Version 2 may run commands outside this chat’s sandbox. Nothing was started.%s\n' "$WARN" "$RST"
     exit 78
   fi
   if ! stand_in "$TOOL"; then
@@ -2390,6 +2437,7 @@ main() {
   quiet_words
   instruction_words
   move_words
+  harness_port
   first_words "${2:-}"
   pipe_words
   browser_opener

@@ -394,8 +394,10 @@ extension ChatSessionController {
     /// the attachments.
     func attach(_ urls: [URL]) async {
         let folder = ChatAttachments.folder
-        var made: [ChatAttachment] = [], refused: [String] = []
-        for url in urls where url.isFileURL {
+        // What the chat could not be given is not added, and says so now rather than when the message goes.
+        let shut = LooseFiles.shut(urls.filter(\.isFileURL), for: keptTo())
+        var made: [ChatAttachment] = [], refused = shut.words
+        for url in urls where url.isFileURL && !shut.refused.contains(url) {
             do throws(ChatAttachmentRefusal) { made.append(try await Self.prepared(url, in: folder)) } catch { refused.append(error.words) }
         }
         add(made, refused: refused)

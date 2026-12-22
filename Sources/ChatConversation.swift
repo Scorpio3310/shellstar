@@ -1342,8 +1342,13 @@ extension ChatSessionController {
         }
         if ChatComposerAction.of(status, draft: "") == .stop { return "Queue a message for \(name)…" }
         guard loaded, turns.isEmpty else { return "Reply to \(name)…" }
-        let whole = "Ask \(name), / for commands, @ for files"
-        return fits(whole) ? whole : "Ask \(name)…"
+        return Self.opening(folder, fits)
+    }
+    /// The hint of a field for a first message, in a chat and on its project's page.
+    static func opening(_ folder: String, _ fits: (String) -> Bool = { _ in true }) -> String {
+        if LooseChats.is(folder) { return "Ask anything" }
+        let whole = "Write a task, / for commands, @ for files"
+        return fits(whole) ? whole : "Write a task…"
     }
 
     /// Refuses the card `id` with what the composer holds, as what to do instead, and empties the composer; a plan is

@@ -158,9 +158,11 @@ final class ChatSessionController {
     private(set) var listed: [ChatCommand]?
     /// The commands each harness said last in each folder, for a chat whose program has not run yet.
     static var remembered: [String: [ChatCommand]] = [:]
-    /// What the app knows of a harness's commands without its program: Codex's are the app's own, and its prompt files.
+    /// What the app knows of a harness's commands without its program: Codex's are the app's own, and its prompt files; of
+    /// the others the one that writes the project's instructions.
     static func offline(_ harness: String) -> [ChatCommand] {
-        harness == "codex" ? ChatCommand.codex + ChatCommand.codexPrompts(in: CodexAppServerEngine.prompts) : []
+        if harness == "codex" { return ChatCommand.codex + ChatCommand.codexPrompts(in: CodexAppServerEngine.prompts) }
+        return ChatCommand.instructions[harness].map { [ChatCommand(name: "init", description: "Write \($0) for this project", kind: .prompt)] } ?? []
     }
     /// The run's hooks that wait for the person's trust before the harness runs them (`ChatEngine.hooksToReview`): the
     /// card over the composer asks. Nil while none wait, once the person has answered, and while no program runs.
@@ -171,6 +173,9 @@ final class ChatSessionController {
     /// Says whether to ask about the folder before the harness starts, and keeps a yes: the app's (`ChatFolderGate`).
     /// Nil asks nothing, as for the checks' chats.
     @ObservationIgnored var gate: ChatFolderGate?
+    /// A project's page holds the chat, which has not begun (see ProjectDraft.swift). What would start its program asks
+    /// the page instead: nothing runs before the chat is in the window's list. Nil for every other chat.
+    @ObservationIgnored var page: (@MainActor () -> Void)?
     /// When the turn that runs began, for the line under it. Nil while no turn runs.
     var turnBegan: Date?
     /// How long the model thought, by the thinking's id, for "Thought for 9 s". Thinking read from the records has none.
@@ -299,6 +304,11 @@ final class ChatSessionController {
     /// the terminal has (see `ChatCommand.menu`). Before a program has run, the ones a chat of the same harness in the
     /// same folder had, or what the app knows without one.
     var commands: [ChatCommand] {
+        // On a project's page there is no conversation yet for the app's panels to show, and no terminal to go to.
+        let every = everyCommand
+        return page == nil ? every : every.filter { [.engine, .prompt, .skill].contains($0.kind) }
+    }
+    private var everyCommand: [ChatCommand] {
         let key = harness + "\u{0}" + folder
         if let listed { return ChatCommand.menu(engine: listed, harness: harness, can: capabilities) }
         if let kept = Self.remembered[key] { return ChatCommand.menu(engine: kept, harness: harness, can: capabilities) }
@@ -550,6 +560,7 @@ final class ChatSessionController {
     /// Starts the harness on the conversation, resumed by its id when it has one. Nothing happens while a run is on.
     func begin() {
         guard engine == nil, !left else { return }
+        if let page { return page() }
         // A folder the person has not trusted yet: the card asks first, and nothing of it runs before the answer. Asked at
         // every start, as a folder that brought nothing to run at the first can bring a plugin by the next.
         if let asked = gate?.ask(harness, folder) {
@@ -705,6 +716,12 @@ final class ChatSessionController {
         hooksPutOff = true
         hookTrust = nil
     }
+    /// Whether the folder waits for the person's trust, asked before anything is started: the card shows then.
+    func asksTrust() -> Bool {
+        guard let asked = gate?.ask(harness, folder) else { return false }
+        folderTrust = asked
+        return true
+    }
     /// Trust and Continue on the folder's card: the yes is kept, and the harness starts.
     func trustFolder() {
         guard let folderTrust else { return }
@@ -859,6 +876,11 @@ final class ChatSessionController {
     func setMode(_ id: String) async throws {
         if let engine { try await engine.setMode(id) }
         permission = ChatPermission(rawValue: id)
+    }
+    /// The mode of a chat that has not begun: nothing runs, so nothing is asked.
+    func take(mode: ChatPermission) {
+        guard engine == nil else { return }
+        permission = mode
     }
     /// The modes for the composer's menu: the harness's own, or the app's words for its modes.
     var permissionModes: [ChatPermissionMode] {

@@ -166,27 +166,6 @@ struct ModelSourceButton: View {
     }
 }
 
-/// In a project's details: what keeps its model from being chosen, and the way out. The engine first, since without
-/// one there are no models, then the models.
-struct ModelNeed: View {
-    let state: PickerState
-    var body: some View {
-        if state.lacksOnlyOMLX {
-            row("oMLX is not installed. Ollama is.") {
-                Button("Use Ollama") { state.pickEngine(.ollama) }.help("Runs this project on Ollama")
-            }
-        } else if !state.catalog.need.isEmpty {
-            row(state.catalog.need) { if state.catalog.lacksModel { ModelSourceButton(engine: state.engine).fixedSize() } }
-        }
-    }
-    private func row(_ text: String, @ViewBuilder button: () -> some View) -> some View {
-        HStack(spacing: 12) {
-            TierIssue(text: text).frame(maxWidth: .infinity, alignment: .leading)
-            button()
-        }
-    }
-}
-
 extension PickerState {
     /// The engine is oMLX, which is not on this Mac, and Ollama is.
     var lacksOnlyOMLX: Bool { engine.kind == .omlx && absent && ollamaThere && [.offline, .invalid].contains(catalog.state) }
@@ -217,6 +196,8 @@ struct NotificationStatus: Equatable {
 /// of it is there, so that whatever is missing is seen before a chat fails to start.
 struct GetStarted: View {
     let state: PickerState
+    /// The room for a row's symbol.
+    static let icons: CGFloat = 18
 
     var body: some View {
         Form {
@@ -271,7 +252,7 @@ struct GetStarted: View {
             }
         }
         .formStyle(.grouped)
-        .labelReservedIconWidth(ProjectDetail.icons)
+        .labelReservedIconWidth(GetStarted.icons)
         .safeAreaBar(edge: .bottom) {
             HStack {
                 Text("Or drop a folder on this window.").foregroundStyle(.secondary)

@@ -158,6 +158,8 @@ extension ChatCommand {
 /// with a symbol on the right.
 struct ChatSlashMenuView: View {
     let menu: ChatSlashMenu
+    /// What it says without a row, in the place of its own words.
+    var none: String?
     /// The row the keys move, by its place among all the rows.
     let selected: Int
     var hover: (Int) -> Void = { _ in }
@@ -174,7 +176,7 @@ struct ChatSlashMenuView: View {
         let rows = menu.rows
         VStack(spacing: 0) {
             if rows.isEmpty {
-                Text(menu.query.isEmpty ? "No commands" : "No command matches “/\(menu.query)”. Return sends it as it is.")
+                Text(none ?? (menu.query.isEmpty ? "No commands" : "No command matches “/\(menu.query)”. Return sends it as it is."))
                     .font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14).frame(height: 40)

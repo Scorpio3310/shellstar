@@ -462,9 +462,8 @@ extension Tests {
         let base64 = try Data(contentsOf: URL(fileURLWithPath: picture)).base64EncodedString()
         func block(_ members: [String: String]) -> AcpJSON { .object(members.mapValues { .string($0) }) }
         let shown = block(["type": "image", "mimeType": "image/png", "data": base64, "uri": URL(fileURLWithPath: picture).absoluteString])
-        check(blocks == [block(["type": "text", "text": element.line + "\nMake it blue\n\n[File: \(notes)]"]), shown, shown,
-                         block(["type": "resource_link", "uri": URL(fileURLWithPath: notes).absoluteString, "name": "notes.md"])],
-              "For ACP: words as text, each picture in base64 with its media type, the element's first, and a file by its path in the words and as a link: \(blocks.map { $0["type"]?.string ?? "" })")
+        check(blocks == [block(["type": "text", "text": element.line + "\nMake it blue\n\n[File: \(notes)]"]), shown, shown],
+              "For ACP: words as text, each picture in base64 with its media type, the element's first, and a file by its path in the words: \(blocks.map { $0["type"]?.string ?? "" })")
         agent.images = false
         check(try AcpEngine.prompt(acp, agent: agent)[1] == block(["type": "resource_link", "uri": URL(fileURLWithPath: picture).absoluteString, "name": "small.png"]),
               "An agent that takes no pictures gets a link to the file")
@@ -1010,8 +1009,7 @@ extension Tests {
                         told.files = ChatFileWords.taken(from: &lines)
                         told.words = lines.joined(separator: "\n")
                     case "image"?: told.pictures += block["data"]?.string == bytes ? 1 : 0
-                    // The link beside a file's path: the same file, and no other.
-                    default: if let path = block["uri"]?.string.flatMap(URL.init(string:))?.path, !told.files.contains(path) { told.files.append(path) }
+                    default: told.files.append("another kind of block")
                     }
                 }
                 return told

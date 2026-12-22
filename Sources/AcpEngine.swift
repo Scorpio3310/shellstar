@@ -1446,12 +1446,9 @@ actor AcpEngine: ChatEngine {
     /// The person's message as the prompt's content, from the parts every harness's input is made of (`ChatInputPart`):
     /// the words, with a line for each element pointed at, the path of each picture the model can't see and what is in its
     /// files, and its pictures where the agent takes them. A file that is too long for that, or no text, is its path in the
-    /// words, and a link as well: some agents read what it leads to, and others drop it without a word (`ChatFileWords`).
+    /// words. None goes as a link: some agents put all that it leads to into the request, however long, and others drop it
+    /// without a word (`ChatFileWords`).
     static func prompt(_ message: ChatUserMessage, agent: Acp.Agent) throws -> [AcpJSON] {
-        func link(_ path: String) -> AcpJSON {
-            let url = URL(fileURLWithPath: path)
-            return .object(["type": .string("resource_link"), "uri": .string(url.absoluteString), "name": .string(url.lastPathComponent)])
-        }
         var said = "", named: [String] = [], blocks: [AcpJSON] = []
         for part in message.parts {
             switch part {
@@ -1470,7 +1467,6 @@ actor AcpEngine: ChatEngine {
         let files = named.map { ChatFileWords.section($0, nil) }.joined(separator: "\n")
         if !files.isEmpty { said += (said.isEmpty ? "" : message.attachments.contains { $0.words != nil } ? "\n" : "\n\n") + files }
         if !said.isEmpty { blocks.insert(.object(["type": .string("text"), "text": .string(said)]), at: 0) }
-        blocks += named.map(link)
         guard !blocks.isEmpty else { throw ChatEngineError.refused("The message is empty.") }
         return blocks
     }

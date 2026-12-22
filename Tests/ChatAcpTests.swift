@@ -545,12 +545,11 @@ extension Tests {
         let message = ChatUserMessage(text: "Look", attachments: [ChatAttachment(path: picture.path, kind: .image),
                                                                     ChatAttachment(path: "/p/notes.md", kind: .file)])
         let blocks = try AcpEngine.prompt(message, agent: agent)
-        check(blocks.count == 3 && blocks[0]["text"]?.string == "Look\n\n[File: /p/notes.md]" && blocks[1]["type"]?.string == "image"
-              && blocks[1]["mimeType"]?.string == "image/png" && blocks[1]["data"]?.string == "iVBORw=="
-              && blocks[2]["type"]?.string == "resource_link" && blocks[2]["uri"]?.string == "file:///p/notes.md",
+        check(blocks.count == 2 && blocks[0]["text"]?.string == "Look\n\n[File: /p/notes.md]" && blocks[1]["type"]?.string == "image"
+              && blocks[1]["mimeType"]?.string == "image/png" && blocks[1]["data"]?.string == "iVBORw==",
               "acp: a picture and a file")
         agent.images = false
-        check(try AcpEngine.prompt(message, agent: agent)[1]["type"]?.string == "resource_link", "acp: a picture as a link to an agent without pictures")
+        check(try AcpEngine.prompt(message, agent: agent).map { $0["text"]?.string } == ["Look\n\n[File: \(picture.path)]\n[File: /p/notes.md]"], "acp: a picture by its path to an agent without pictures")
         check((try? AcpEngine.prompt(ChatUserMessage(text: ""), agent: agent)) == nil, "acp: an empty message is refused")
         // A picture under a name that says nothing is known by its bytes, as every engine reads it.
         agent.images = true

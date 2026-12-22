@@ -123,7 +123,7 @@ extension ChatUserMessage {
         }
         attachments += pictures.map { ChatAttachment(path: $0, kind: .image, name: title($0)) }
         attachments += unseen.map { ChatAttachment(path: $0, kind: .image, name: title($0), blind: true) }
-        // A file may have gone as a link as well.
+        // An agent may say a file again as a link as well.
         var named: Set<String> = []
         attachments += (mentioned + handed + files).filter { named.insert($0).inserted }.map { ChatAttachment(path: $0, kind: .file) }
         return ChatUserMessage(text: lines.joined(separator: "\n"), attachments: attachments)
@@ -452,12 +452,16 @@ extension ChatSessionController {
     /// (`Recipe.plan`): to another Mistral Vibe sends "[Image]", Qwen Code "[image: image/png]", and the picture is lost.
     /// They go as their paths then, and the composer says so.
     static let seesWhenTold: Set<String> = ["codex", "copilot", "pi", "opencode", "omp", "qwen", "vibe"]
-    private var withheld: Bool { vision != .sees && Self.seesWhenTold.contains(harness) }
+    private var withheld: Bool { unlisted || vision != .sees && Self.seesWhenTold.contains(harness) }
+    /// Goose 1.63.0 gives pictures to the models it knows from a list of its own, and only a file in the person's settings
+    /// could add one: a local model gets "[image omitted: model does not support vision]" (VM), also one that sees.
+    private var unlisted: Bool { harness == "goose" }
 
     /// What the composer says of pictures that go as their paths, nil while they go as pictures.
     var blindness: String? {
         if !capabilities.images { return ChatAttachmentWords.unpictured(Harness.named(harness).name) }
-        if withheld, vision != .blind { return ChatAttachmentWords.withheld(Harness.named(harness).name) }
+        if vision != .blind, unlisted { return ChatAttachmentWords.unlisted(Harness.named(harness).name) }
+        if vision != .blind, withheld { return ChatAttachmentWords.withheld(Harness.named(harness).name) }
         return vision == .blind ? ChatAttachmentWords.blind(model) : nil
     }
 

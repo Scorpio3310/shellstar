@@ -59,8 +59,8 @@ extension Tests {
                 guard AcpHarness.harnesses.contains(harness) else { continue }
                 check(["saffron", "cardamom", "juniper"].allSatisfy(said.contains) && !said.contains("sumac"),
                       "\(harness)\(kept == nil ? "" : ", kept to its folder,") has what is in the short ones, whatever they are called and wherever they are")
-                let links = try AcpEngine.prompt(message, agent: Acp.Agent()).filter { $0["type"]?.string == "resource_link" }.compactMap { $0["name"]?.string }
-                check(links.count == 3 && links[0].hasPrefix("long") && links[1].hasPrefix("sheet") && links[2] == "src", "The long one, what is no text and the folder go as links too: \(links)")
+                let blocks = try AcpEngine.prompt(message, agent: Acp.Agent()).map { $0["type"]?.string ?? "" }
+                check(blocks == ["text"], "and nothing goes as a link, which Goose, OpenCode and Hermes put into the request whole, however long: \(blocks)")
             }
         }
     }
@@ -137,9 +137,15 @@ extension Tests {
         for harness in ["claude", "codex", "pi"] + AcpHarness.harnesses.sorted() {
             let conversation = ChatSessionController(harness: harness, folder: "/p", model: "mystery") { _ in FakeChatEngine(harness: harness) }
             conversation.vision = .unknown
-            let told = ["claude", "goose", "hermes"].contains(harness)
-            check(told ? conversation.sight == .unknown && conversation.blindness == nil : conversation.sight == .blind && conversation.blindness == ChatAttachmentWords.withheld(Harness.named(harness).name),
+            let told = ["claude", "hermes"].contains(harness), name = Harness.named(harness).name
+            check(told ? conversation.sight == .unknown && conversation.blindness == nil
+                  : conversation.sight == .blind && conversation.blindness == (harness == "goose" ? ChatAttachmentWords.unlisted(name) : ChatAttachmentWords.withheld(name)),
                   "\(harness) with a model nothing says of: \(conversation.blindness ?? "the picture goes")")
+            conversation.vision = .sees
+            check((conversation.sight == .sees) == (harness != "goose") && (conversation.blindness == nil) == (harness != "goose"),
+                  "\(harness) with one that sees: \(conversation.blindness ?? "the picture goes")")
+            conversation.vision = .blind
+            check(conversation.sight == .blind && conversation.blindness == ChatAttachmentWords.blind("mystery"), "\(harness) with one that doesn't: \(conversation.blindness ?? "nothing")")
         }
     }
 }

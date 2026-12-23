@@ -115,6 +115,7 @@ struct Launcher {
         // The worker of an update is a copy of this program that swaps the apps once this one has quit. It needs
         // nothing of the app: no window, no settings, no application object.
         if args.first == UpdateWorker.argument { exit(UpdateWorker.main(Array(args.dropFirst()))) }
+        EndpointYes.vault = NetworkKeychain.endpoint
         guard let first = args.first, first.hasPrefix("--"), first != "--window" else {
             FileMask.close()
             let app = NSApplication.shared
@@ -125,6 +126,7 @@ struct Launcher {
             withExtendedLifetime(delegate) { app.run() }
             return
         }
+        EndpointYes.patience = 3
         // The Chat view's OpenCode on oMLX, which omlx-cli starts: the helper makes it ask after the person's shell
         // files ran, then becomes omlx-cli. It needs nothing of the app's settings. See `OpenCodeRules.guarded`.
         if first == "--asks", args.count >= 2 {
@@ -186,9 +188,10 @@ struct Launcher {
             case "--run" where args.count >= 3:
                 // On oMLX only for a harness that oMLX has no integration for: `EngineRun` refuses the others.
                 guard let kind = EngineKind(rawValue: args[1]) else { throw LauncherError.invalid }
-                // Never the Keychain: the endpoint's key comes from the app, for a chat of its own. See `HookAsk`.
+                // Never the Keychain for the key, which macOS may ask about: the endpoint's comes from the app, for a chat of its own. See `HookAsk`.
                 // oMLX's is in its own settings, which `omlx-cli` reads as well.
                 let key = kind == .endpoint ? EngineRun.key(store: store, environment: env) : nil
+                EndpointYes.hand(env[EndpointYes.variable])
                 let engine = kind == .endpoint ? EndpointEngine.make(store: store, key: key ?? "") : Engines.make(kind, store: store)
                 let rest = Array(args.dropFirst(2))
                 Task.detached {

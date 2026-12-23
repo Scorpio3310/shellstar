@@ -1044,7 +1044,7 @@ The engines are always there, first on the welcome screen and at the top of the 
 | `project-engines.json` | The engine of each folder that has one of its own, in the form of `project-harnesses.json` |
 | `project-models.json` | oMLX's model per folder, the file and form of every earlier version |
 | `project-models-ollama.json`, `project-models-endpoint.json` | Each other engine's model per folder, so that a model of one engine is never asked of another |
-| `endpoint` | The custom endpoint's address, the server (scheme, host and port) you agreed chats may go to, and what the server was found to be. Never its key |
+| `endpoint` | The custom endpoint's address, and what the server was found to be. Never its key, and not whether chats may go there |
 
 The key is a generic password in the login keychain, its account the endpoint's address, so it goes to no other server. The checks put a keychain in memory in its place.
 
@@ -1094,6 +1094,8 @@ Ollama has no requests in flight, no live speed, no history of speeds and no mem
 Ollama's cloud models, which `GET /api/tags` lists with the host that runs them (`remote_host`), are marked **Cloud** and come after the Mac's own, so that none is chosen for you: Ollama sends their prompts to ollama.com. It does so from outside a chat's sandbox, so a chat with Block Internet on refuses to start with one (`Model.offlineRefusal`). A model a harness is told later, by `/model` in its terminal, the app does not see.
 
 ### The custom endpoint
+
+A server on another computer is asked nothing, not even for its models, before you agree that chats may go there. That yes is for its scheme, host and port, and is an item of its own in the login keychain (`EndpointYes`). It counts only as this app wrote it, by macOS's own note beside the item, and macOS is never made to ask you about it. While the Keychain is locked there is no yes for now, and the app looks again every ten seconds; what you say meanwhile counts and is written later. A chat that the app starts gets the approved address with it, so its helper takes no other. An endpoint on this Mac needs no yes, and the Keychain isn't read for it.
 
 The address is used only when it is on this Mac (`127.0.0.1`, `localhost`, `::1`), or when you agreed that chats may go to that server: its scheme, host and port, so that another port or https in place of http asks again. Over plain http to another computer the question says that prompts, replies and the key travel unencrypted, and a key typed with such an address is kept only after the yes. Until then nothing is sent there and the window says to confirm the address in Settings. Requests follow no redirect and go through no proxy, as oMLX's do, and carry the key as a bearer token when there is one.
 

@@ -18,6 +18,7 @@
 
 ### Mended
 
+- **You decide what leaves this Mac.** A custom endpoint on another computer is used only with your own yes, which is now kept in the Keychain: you are asked once more after this update. A chat that has begun also asks before it moves to an engine that isn't on this Mac.
 - **Block Internet holds in more cases.** If you use it, please update. Its record on this Mac is also safer: it is no longer lost when the app writes while the Mac is locked.
 - **Slash commands answer at once,** also while a chat works: `/status`, `/context`, `/model`, `/effort`, `/usage` and `/cost`. `/compact` and `/clear` say that they wait for the end of the turn, and **Send Now** doesn't wait. All of them run at the first Return, and what you typed wins over what the pointer rests on.
 - **Changes in This Chat** scrolls without stopping, and **Review** lists every file, also those a command changed, says why when it can't show one, and puts all of them back.

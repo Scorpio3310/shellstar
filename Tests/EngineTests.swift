@@ -46,6 +46,7 @@ extension Tests {
         try openCodeLimit(temp)
         try await endpoint(temp)
         try await engineChoice(temp)
+        try await endpointYes(temp)
         try launchScript()
         try await engineLocal(temp)
         try await launchFenced(temp)

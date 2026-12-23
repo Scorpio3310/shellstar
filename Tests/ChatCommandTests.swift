@@ -34,6 +34,7 @@ extension Tests {
         try await chatForms(root)
         try await chatSteer()
         try await chatOwnWords()
+        try await chatCommandWays(root)
         try await chatModelItems()
         await chatContextNoteChoice(root)
     }
@@ -187,8 +188,9 @@ extension Tests {
         check(files.allSatisfy { ChatCommand.own("init", harness: $0.key)?.contains($0.value) == true } && ChatCommand.own("init", harness: "hermes") == nil
               && ChatCommand.instructions == files && files.keys.allSatisfy { ChatCommand.own("init", harness: $0)!.count <= ChatCommand.shortest },
               "/init names the file that the harness writes, and says the harness's own words where that is not known")
-        check(named("effort")?.needsArguments == true && named("rename")?.needsArguments == false && named("compact")?.needsArguments == true,
-              "A hint in angle brackets needs words")
+        check(ChatCommand(name: "batch", description: "", argumentHint: "<instruction>", kind: .prompt).needsArguments && named("rename")?.needsArguments == false
+              && named("compact")?.argumentHint.hasPrefix("<optional") == true && named("compact")?.needsArguments == false && named("effort")?.needsArguments == false,
+              "A hint in angle brackets needs words, unless it says that they are optional: \(named("compact")?.argumentHint ?? "-")")
         check(ChatComposerKeys.moved(0, by: -1, count: 5) == 4 && ChatComposerKeys.moved(4, by: 1, count: 5) == 0 && ChatComposerKeys.moved(2, by: 1, count: 0) == 0,
               "The arrows go round the list")
 
@@ -808,9 +810,9 @@ extension Tests {
     /// the app's extension for it (PiChat).
     static func chatCommandCapabilities() {
         func names(_ harness: String, skills: Bool = false) -> [String] { ChatCommand.app(harness, skills: skills).map(\.name) }
-        check(names("claude") == ["model", "permissions", "mcp", "skills", "status", "context", "resume", "rename"]
+        check(names("claude") == ["model", "effort", "permissions", "mcp", "skills", "status", "context", "resume", "rename"]
               && names("codex").first == "review", "Claude Code and Codex have every panel, and Codex has Review")
-        check(names("pi") == ["model", "permissions", "status", "context", "resume", "rename"] && names("goose") == ["model", "permissions", "status", "context", "rename"]
+        check(names("pi") == ["model", "effort", "permissions", "status", "context", "resume", "rename"] && names("goose") == ["model", "effort", "permissions", "status", "context", "rename"]
               && names("qwen", skills: true).contains("skills") && !names("qwen").contains("mcp"),
               "Another harness has the panels it can use: \(names("pi")) \(names("goose"))")
         let qwen = ChatSessionController(harness: "qwen", folder: "/Users/person/project", model: "m", permission: ChatPermission(rawValue: "auto-edit")) { _ in FakeChatEngine(harness: "qwen") }

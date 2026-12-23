@@ -279,7 +279,7 @@ struct ChatMentionMenuView: View {
                                 ForEach(section.rows, id: \.self) { index in
                                     ChatMentionRow(row: rows[index], selected: index == chosen, marksChanged: !menu.query.isEmpty)
                                         .id(rows[index].id)
-                                        .onHover { if $0 { hover(index) } }
+                                        .onContinuousHover { if case .active = $0 { hover(index) } }
                                         .onTapGesture { choose(rows[index]) }
                                 }
                             }

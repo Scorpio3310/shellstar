@@ -28,7 +28,14 @@ struct ChatComposer: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.chatType) private var type
     /// The `/` menu's row that the arrows move, by its place among the rows.
-    @State private var chosen = 0
+    @State private var choice = ChatMenuChoice()
+    private var chosen: Int {
+        get { choice.row(for: listed) }
+        nonmutating set { choice.choose(newValue, for: listed, pointer: NSEvent.mouseLocation) }
+    }
+    /// What the list over the composer is for: the command or the file being typed.
+    private var listed: String? { menu?.query ?? mentions?.query }
+    private func point(at row: Int) { choice.point(at: row, for: listed, pointer: NSEvent.mouseLocation) }
     /// The draft the menu was closed at with Escape: it stays closed until the draft changes.
     @State private var closedAt: String?
     /// The panel a command opened over the composer.
@@ -85,7 +92,8 @@ struct ChatComposer: View {
                             .help(queued.count == 1 ? "Sends the message below" : "Sends the messages below, in their order")
                     }
                 } else {
-                    Text(ChatQueuedRow.header(queued.count, harness: chat.harness.name, starting: conversation.runningEngine == nil))
+                    Text(ChatQueuedRow.header(queued.count, harness: chat.harness.name, starting: conversation.runningEngine == nil,
+                                              commands: queued.count { conversation.command(in: $0) != nil }))
                 }
             }
             .font(.system(size: type.meta)).foregroundStyle(ChatInk.secondary)
@@ -95,6 +103,7 @@ struct ChatComposer: View {
                 let anyway: (() -> Void)? = held != nil && place == 0 ? { conversation.sendAnyway() } : nil
                 ChatQueuedRow(message: message, place: place, count: queued.count,
                               edit: { conversation.editQueued(message.id); focused = true },
+                              command: conversation.command(in: message) != nil,
                               held: held != nil, anyway: anyway,
                               sendNow: { sendNow(message.id) },
                               move: { conversation.moveQueued(message.id, to: $0) },
@@ -214,8 +223,8 @@ struct ChatComposer: View {
                 ChatComposerFoot(state: state, chat: chat, conversation: conversation,
                                  mode: conversation.capabilities.modes ? conversation.permissionMode : nil,
                                  running: ChatComposerAction.of(conversation.status, draft: "") == .stop,
-                                 // A command does what it does at once, also while a turn runs.
-                                 sending: conversation.sending.map { commands ? .send : $0 },
+                                 // The app's own do what they do at once, also while a turn runs, and the harness's wait for its end.
+                                 sending: conversation.sending.map { does in commanded.map { conversation.waits($0) ? .queue : .send } ?? does },
                                  later: state.canRunLater(chat), attach: attach, send: enter, runLater: { state.runLater(chat) })
                     .equatable()
             }
@@ -233,9 +242,9 @@ struct ChatComposer: View {
                                   insert: { conversation.draft = $0; focused = true }, close: { self.panel = nil; focused = true })
                 } else if let mentions {
                     ChatMentionMenuView(menu: mentions, chosen: chosen, loading: files == nil && ChatFileIndex.of(cached: chat.folder) == nil, room: room,
-                                        hover: { chosen = $0 }) { mention($0) }
+                                        hover: point) { mention($0) }
                 } else if let menu {
-                    ChatSlashMenuView(menu: menu, none: page == nil ? nil : "\(chat.harness.name) says its commands once it runs. Return sends this as it is.", selected: chosen, room: room, hover: { chosen = $0 }, choose: { index in
+                    ChatSlashMenuView(menu: menu, none: page == nil ? nil : "\(chat.harness.name) says its commands once it runs. Return sends this as it is.", selected: chosen, room: room, hover: point, choose: { index in
                         guard let row = row(index, of: menu) else { return }
                         if row.command.needsArguments { insert(row.command) } else { perform(row.command, arguments: "") }
                     })
@@ -301,11 +310,11 @@ struct ChatComposer: View {
         }
     }
 
-    /// The composer holds a command of the menu's, or one being typed.
-    private var commands: Bool {
-        guard conversation.attachments.isEmpty else { return false }
-        if menu?.rows.isEmpty == false { return true }
-        return ChatSlashMenu.split(conversation.draft).map { typed in conversation.commands.contains { $0.named(typed.name) } } ?? false
+    /// The command that Return runs: the menu's chosen one, or the one the composer holds.
+    private var commanded: ChatCommand? {
+        guard conversation.attachments.isEmpty else { return nil }
+        if let row = menu.flatMap({ row(chosen, of: $0) }) { return row.command }
+        return ChatSlashMenu.split(conversation.draft).flatMap { typed in conversation.commands.first { $0.named(typed.name) } }
     }
 
     /// Return: in the `@` list it puts the chosen file in the text. In the `/` menu it runs the chosen command; one
@@ -374,7 +383,9 @@ struct ChatComposer: View {
         case .app(let opened):
             switch opened {
             case .model where !words.isEmpty:
-                act { try await conversation.setModel(words) }
+                act { try await conversation.chooseModel(words) }
+            case .effort where !words.isEmpty:
+                act { try await conversation.chooseEffort(words) }
             case .rename where !words.isEmpty:
                 act { try await conversation.rename(words) }
             case .review where !words.isEmpty:
@@ -384,11 +395,10 @@ struct ChatComposer: View {
             }
         case .terminal:
             Task { await Self.typeInTerminal(command.line(words), state: state, chat: chat) }
-        // Compact with nothing after it goes the way the context's popover compacts (`ChatSessionController.compact`).
-        case .engine where command.name == "compact" && words.isEmpty && conversation.compacts:
-            act { try await conversation.compact() }
+        case .engine where command.name == "usage":
+            act { try await conversation.tellUsage(command, arguments: words) }
         case .engine, .prompt, .skill:
-            act { try await conversation.run(command, arguments: words) }
+            act { try await conversation.give(command, arguments: words) }
         }
     }
 
@@ -419,7 +429,7 @@ struct ChatComposer: View {
     /// The terminal's program takes a moment to start, and the line waits for it.
     static func typeInTerminal(_ line: String, state: PickerState, chat: OpenChat) async {
         // The move would stop the reply that is being written. The command waits in the field.
-        if chat.replying, let conversation = chat.conversation {
+        if let conversation = chat.conversation, chat.replying || conversation.busy {
             conversation.draft = [line, conversation.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
             conversation.refuse("This command works only in \(chat.harness.name)'s terminal, and moving there would stop the reply. Send it once the reply has ended.")
             return
@@ -451,7 +461,8 @@ struct ChatComposer: View {
             perform(command, arguments: typed.arguments)
             return
         }
-        Task { await conversation.asked { try await conversation.enter() } }
+        // At once: what is typed right behind Return is no part of the message.
+        Task.immediate { await conversation.asked { try await conversation.enter() } }
     }
 
     private func sendNow(_ id: UUID) {
@@ -695,6 +706,8 @@ struct ChatQueuedRow: View {
     let place: Int
     let count: Int
     let edit: () -> Void
+    /// It is a command, for which Send Now stops the turn.
+    var command = false
     /// It waits for the engine: it is the message that goes next, and stands out as the one to act on.
     var held = false
     /// Send Anyway, on the first message of those that wait for the engine.
@@ -712,9 +725,11 @@ struct ChatQueuedRow: View {
 
     /// The line over messages that were kept, which nothing sends by itself: "3 not sent yet".
     static func resting(_ count: Int) -> String { count == 1 ? "Not sent yet" : "\(count) not sent yet" }
-    /// The line over the queue: "2 queued · sent when Claude Code finishes".
-    static func header(_ count: Int, harness: String, starting: Bool = false) -> String {
-        "\(count) queued · sent when \(harness) " + (starting ? "has started" : "finishes")
+    /// The line over the queue: "2 queued · sent when Claude Code finishes". Commands alone say that they wait: the harness
+    /// takes none before.
+    static func header(_ count: Int, harness: String, starting: Bool = false, commands: Int = 0) -> String {
+        if commands == count, !starting { return count == 1 ? "Waits for the end of this turn" : "\(count) commands wait for the end of this turn" }
+        return "\(count) queued · sent when \(harness) " + (starting ? "has started" : "finishes")
     }
 
     var body: some View {
@@ -769,7 +784,7 @@ struct ChatQueuedRow: View {
                     .help("Sends it now, beside the chat that is at work. Both are slower then.")
             }
             ChatIconButton(symbol: "pencil", label: "Edit: take it back into the field", action: edit)
-            if anyway == nil { ChatIconButton(symbol: "arrow.up", label: "Send Now", action: sendNow) }
+            if anyway == nil { ChatIconButton(symbol: "arrow.up", label: command ? "Send Now: stop the turn and run it" : "Send Now", action: sendNow) }
             ChatIconButton(symbol: "xmark", label: "Remove: don’t send it", action: remove)
         }
         .opacity(hovered || anyway != nil ? 1 : 0.75)
@@ -819,6 +834,18 @@ enum ChatComposerKeys {
         text.setSelectedRange(NSRange(location: length, length: 0))
     }
 
+    /// The draft was emptied, as Return does. SwiftUI writes a draft into the field where it isn't the one it drew last. Words
+    /// that were typed and sent before it drew any of them, as on a Mac at work, had gone from the draft and stayed in the field:
+    /// they looked unsent, the next Return found nothing to send, and what was typed next stood behind them. They are taken out
+    /// of the field here, and what was typed after them stays.
+    @MainActor static func emptied(of words: String) {
+        guard let text = writing(), text.isEditable, text.string.hasPrefix(words) else { return }
+        // Not within the key's own event, which may still be at the field.
+        Task {
+            guard text.window?.firstResponder === text, text.string.hasPrefix(words), !text.hasMarkedText() else { return }
+            text.insertText("", replacementRange: NSRange(location: 0, length: words.utf16.count))
+        }
+    }
     /// A new line where the text is being written, or at its end when the field cannot say where that is.
     @MainActor static func newline(in draft: Binding<String>) {
         if let text = writing(), text.isEditable, text.string == draft.wrappedValue {

@@ -34,22 +34,23 @@ extension ChatSessionController {
     /// (`ChatEngine.steer`: Codex's `turn/steer`, Claude Code's own queue); elsewhere the turn is stopped, and the
     /// message goes as the next one, alone. The others wait for the end of the turn. One that waits for the engine no
     /// longer does. While a card waits for the person the message answers it, as Return in the composer does: put into the
-    /// turn, it would wait behind the card, and nothing would happen.
+    /// turn, it would wait behind the card, and nothing would happen. A command is never such an answer, nor words for the
+    /// model: the turn is stopped for it.
     func sendNow(_ id: UUID) async throws {
         guard let index = queued.firstIndex(where: { $0.id == id }) else { return }
         let waits = held != nil
-        let message = queued.remove(at: index)
+        let message = queued.remove(at: index), own = command(in: message)
         sends += 1
-        guard ChatComposerAction.of(status, draft: "") == .stop else {
+        guard ChatComposerAction.of(status, draft: "") == .stop, own.map({ self.waits($0.command) }) ?? true else {
             // Now, whoever has the engine: the person sees for whom it waits.
             if waits { line?.pass() }
-            do { try await send(message.text, attachments: message.attachments) } catch {
+            do { try await carryOut(message) } catch {
                 queued.insert(message, at: 0)
                 throw error
             }
             return
         }
-        if let engine = runningEngine {
+        if own == nil, let engine = runningEngine {
             do {
                 // What the project's check sends back is no answer of the person's.
                 if !message.returned, try await reply(message) { return }
@@ -73,7 +74,7 @@ extension ChatSessionController {
         jumping = nil
         line?.pass()
         Task {
-            do { try await send(message.text, attachments: message.attachments) } catch {
+            do { try await carryOut(message) } catch {
                 queued.insert(message, at: 0)
                 unqueue()
             }

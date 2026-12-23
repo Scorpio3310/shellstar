@@ -56,6 +56,8 @@ struct ChatCommand: Equatable, Hashable, Sendable, Identifiable {
 enum ChatPanel: String, Hashable, Sendable, CaseIterable {
     /// The composer's model menu.
     case model
+    /// How much the model thinks, as the model's menu has it.
+    case effort
     /// The rules the harness keeps for what it may do without asking, and the chat's mode.
     case permissions
     /// The harness's MCP servers, how each is doing.
@@ -112,7 +114,7 @@ extension ChatCommand {
         case .engine: nil
         case .prompt: .prompt
         case .skill: .skill
-        case .app(let panel): panel == .model ? .menu : .panel
+        case .app(let panel): panel == .model || panel == .effort ? .menu : .panel
         case .terminal: .terminal
         }
     }
@@ -162,8 +164,9 @@ extension ChatCommand {
         "diff": "plus.forwardslash.minus", "fork": "arrow.triangle.branch", "export": "square.and.arrow.up",
     ]
 
-    /// Whether it needs words after its name to do anything: its hint names one that is not optional, as `<model>`.
-    var needsArguments: Bool { argumentHint.hasPrefix("<") || argumentHint.hasSuffix("=") }
+    /// Whether it needs words after its name to do anything: its hint names one that is not optional, as `<model>`. Claude
+    /// Code's /compact has "<optional custom summarization instructions>".
+    var needsArguments: Bool { argumentHint.hasPrefix("<") && !argumentHint.contains("optional") || argumentHint.hasSuffix("=") }
 
     /// Whether `word` names it, by its name or an alias, without the slash.
     func named(_ word: String) -> Bool { name == word || aliases.contains(word) }
@@ -190,6 +193,8 @@ extension ChatCommand {
             if let theirs = engine.first(where: { $0.named(command.name) }) {
                 command.aliases = Array(Set(command.aliases + theirs.aliases).subtracting([command.name])).sorted()
             }
+            // A harness that doesn't say what a chat used has the app's card for it.
+            if command.name == "context" { command.aliases += ["usage", "cost"].filter { word in !engine.contains { $0.named(word) } } }
             add(command)
         }
         for command in engine { add(command) }
@@ -246,6 +251,7 @@ extension ChatCommand {
     static func app(_ harness: String, can: ChatCapabilities? = nil, skills: Bool = false) -> [ChatCommand] {
         let can = can ?? .standard(harness), own = harness == "claude" || harness == "codex"
         var list = [ChatCommand(name: "model", description: "Choose the model", kind: .app(.model))]
+        if can.effort { list.append(ChatCommand(name: "effort", description: "Set the model's effort", argumentHint: "[level]", kind: .app(.effort))) }
         if own || can.modes {
             list.append(ChatCommand(name: "permissions", description: own ? "Allow, Ask and Deny rules" : "How far it goes without asking",
                                     aliases: harness == "codex" ? ["approvals"] : [], kind: .app(.permissions)))
@@ -265,7 +271,7 @@ extension ChatCommand {
     /// What only a harness's terminal has, which the Chat view moves the chat there for.
     static func terminal(_ harness: String) -> [ChatCommand] {
         let names: [(String, String)] = switch harness {
-        case "claude": [("memory", "Edit Claude's memory files"), ("hooks", "Manage hook configurations"),
+        case "claude": [("help", "Keys and commands"), ("memory", "Edit Claude's memory files"), ("hooks", "Manage hook configurations"),
                         ("plugin", "Manage plugins"), ("add-dir", "Add a working directory"), ("export", "Export the conversation"),
                         ("rewind", "Go back to an earlier point"), ("ide", "Connect to an IDE"), ("vim", "Vim editing mode"),
                         ("statusline", "Set up the status line"), ("tasks", "Background tasks"), ("release-notes", "What's new"),

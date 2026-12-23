@@ -90,6 +90,8 @@ protocol ChatEngine: AnyObject, Sendable {
     var effortStanding: ChatEffort.Standing { get }
     /// The reasoning effort for the next turns, one of `efforts`. Nil goes back to the harness's own.
     func setEffort(_ effort: String?) async throws
+    /// What the conversation cost so far, in the harness's words, asked beside a turn that runs. Nil where it can't be asked.
+    func cost() async throws -> String?
     /// Whether Claude Code's ultracode is on, as it says itself: it splits larger tasks among several agents by itself. It
     /// stands beside the effort, at any level. Nil where it is not to be had: another harness, a Claude Code from before it was
     /// a switch, workflows turned off. It changes with `effortStanding`.
@@ -159,6 +161,7 @@ extension ChatEngine {
     /// An engine that says nothing of reasoning effort offers none, and the Chat view's model menu has no Effort then.
     nonisolated var efforts: [String] { [] }
     nonisolated var effortStanding: ChatEffort.Standing { .init() }
+    func cost() async throws -> String? { nil }
     nonisolated var ultracode: Bool? { nil }
     func setUltracode(_ on: Bool) async throws { throw ChatEngineError.unsupported("split a task among agents by itself") }
     func setEffort(_ effort: String?) async throws { throw ChatEngineError.unsupported("change the reasoning effort") }

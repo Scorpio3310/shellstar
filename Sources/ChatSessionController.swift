@@ -114,7 +114,9 @@ final class ChatSessionController {
     private(set) var refusal: String?
     @ObservationIgnored private var beforeShell: String?
     /// What the person is writing. The browser's Point at Element adds to it, as it types into a terminal.
-    var draft = ""
+    var draft = "" {
+        didSet { if draft.isEmpty, !oldValue.isEmpty { ChatComposerKeys.emptied(of: oldValue) } }
+    }
     /// The files to send with it.
     var attachments: [ChatAttachment] = []
     /// A panel over the composer asked for from outside it, such as the model's from the small-context note: the
@@ -640,6 +642,11 @@ final class ChatSessionController {
         let id = "git-" + UUID().uuidString
         gitLine = id
         transcript.apply(.notice(id: id, ChatNote(level: .info, text: line.text, git: line)))
+    }
+    /// The app's own answer to a command: a quiet line in the conversation, and the column goes there.
+    func tell(_ words: String) {
+        transcript.apply(.notice(id: "app-" + UUID().uuidString, ChatNote(level: .info, text: words)))
+        sends += 1
     }
     /// Says `text` over the conversation until the next turn has ended.
     func note(_ text: String?) { notice = text }

@@ -123,6 +123,13 @@ actor FakeChatEngine: ChatEngine {
         continuation.yield(.user(id: "answer:" + question, ChatUserMessage(text: message.text, answer: true)))
         return true
     }
+    /// What it answers when it is asked what the conversation cost. Nil: it doesn't know the question.
+    private var costs: String?
+    func costs(_ words: String?) { costs = words }
+    func cost() async throws -> String? {
+        if costs != nil { asked.append("cost") }
+        return costs
+    }
     func setModel(_ model: String) async throws {
         asked.append("model \(model)")
         continuation.yield(.session(id: nil, model: model, permission: nil))

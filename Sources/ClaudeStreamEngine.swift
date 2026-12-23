@@ -550,6 +550,11 @@ actor ClaudeStreamEngine: ChatEngine {
         try await request(.other(subtype, fields))
     }
 
+    /// What /usage says, which Claude Code would answer only after the turn (the `get_session_cost` request).
+    func cost() async throws -> String? {
+        try await request(.other("get_session_cost"), patience: min(patience, .seconds(3)))?["text"]?.string
+    }
+
     /// What fills the context window now, by Claude Code's own count, part by part (the `get_context_usage` request).
     func contextUsage() async throws -> ClaudeStreamContextUsage {
         guard let usage = ClaudeStreamContextUsage(try await request(.contextUsage)) else {

@@ -58,6 +58,10 @@ extension Tests {
         check(asked.get() == ["ollama"] && state.engineLooks == [.ollama: .ready] && ModelChoices(state, chat: chat, conversation: talk, looked: nil).engines[1].state == .ready,
               "Opened, it asks the engines that are there whether they run, and no endpoint that has no address: \(asked.get())")
 
+        let tabs = ModelChoices(state, chat: chat, conversation: talk, looked: nil).engines
+        check(tabs.map(\.state) == [.ready, .ready, nil] && tabs[2].help == "Custom Endpoint (No Address)" && tabs[1].help == "The models of Ollama",
+              "One that can't run yet has no light and says why: \(tabs.map(\.help))")
+
         // Another engine is looked at first. Nothing changes with that.
         talk.panels.open = .model
         state.choose(engine: .ollama, chat, talk.panels)
@@ -115,6 +119,9 @@ extension Tests {
         check(state.can(.changeRuns) && !state.can(.changeHarness), "In a chat the key opens the model's panel, and there is no harness to choose")
         state.perform(.changeRuns)
         check(talk.panels.open == .model && state.drafts.panel == nil && state.openPanels === talk.panels, "It is the chat's own panel")
+        talk.panels.open = nil
+        EngineStatusMenu.change(state, chat)
+        check(talk.panels.open == .model && state.terminals.shown === chat, "and the status bar's menu opens the same")
         check(state.runsKey(125) && talk.panels.spot == .init(area: .model, id: "only-ollama"), "The arrows begin at the chosen model: \(String(describing: talk.panels.spot))")
         _ = state.runsKey(126)
         check(talk.panels.spot == .init(area: .engine, id: "ollama"), "Up from the first are the engines")

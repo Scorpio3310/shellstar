@@ -267,10 +267,13 @@ final class OpenChats {
             }
         }
     }
+    /// Starts a run that no window gives a size in time. This run and no later one: another that took the row meanwhile has a
+    /// terminal and a moment of its own, and would begin before it has its size.
     private func startSoon(_ chat: OpenChat) {
-        Task { [weak chat] in
+        Task { [weak chat, weak view = chat.view] in
             try? await Task.sleep(for: .milliseconds(400))
-            chat?.begin()
+            guard let chat, let view, chat.view === view else { return }
+            chat.begin()
         }
     }
     func show(_ chat: OpenChat?, focus: Bool = false) {

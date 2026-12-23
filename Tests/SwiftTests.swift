@@ -5782,6 +5782,7 @@ extension Tests {
         check(picker.chatPlace == .window && picker.can(.newChat) && !picker.can(.nextChat) && terminals.chats.isEmpty && terminals.quitQuestion == nil,
               "Before the first chat there is nothing to move between and nothing to ask about")
         // Looked at as soon as it is there: its program is started 0.4 seconds later, however long the rest of the launch takes.
+        let firstLaunch = ContinuousClock.now
         picker.launch("new")
         _ = await until { !terminals.chats.isEmpty }
         guard let chat = terminals.chats.first else { fatalError("FAILED: no chat opened") }
@@ -5866,12 +5867,14 @@ extension Tests {
         // MARK: Resume and New Chat under an ended chat
 
         try #"echo "AGAIN:$2"; IFS= read -r line; exit 0"#.write(to: first.appendingPathComponent("plan"), atomically: true, encoding: .utf8)
+        let resumeAsked = ContinuousClock.now
         picker.resume(in: chat)
-        _ = await until { chat.view !== view }
+        let resumeCame = await until { chat.view !== view }, resumeTook = ContinuousClock.now - resumeAsked
         // It keeps the name its program gave it until the program names it again (QA round 3, M5: it said "Continued chat").
         check(terminals.chats.count == 1 && terminals.chats[0] === chat && chat.view !== view && chat.phase == .starting && chat.mode == .continue
               && chat.subtitle == "Fixing the build" && chat.topic == "Fixing the build" && chat.title.isEmpty && view.superview == nil,
-              "Resume starts the folder's last chat in the same row, with a fresh terminal, under its name: \(chat.subtitle)")
+              "Resume starts the folder's last chat in the same row, with a fresh terminal, under its name: \(chat.subtitle), \(chat.topic), \(chat.title), \(chat.phase), \(chat.mode), renewed \(resumeCame) after \(resumeTook), \(resumeAsked - firstLaunch) after the first start, "
+              + "\(terminals.chats.count) chats, old view \(view.superview == nil ? "out" : "in"), \(picker.notice), pending \(picker.launchPending)")
         check(holds == [true, false, true] && chat.wakeful && terminals.awake, "Run again in the same row, it keeps the Mac awake again")
         await picker.settled()
         again.show(chat, view: chat.view, theme: terminals.theme)
@@ -5965,6 +5968,19 @@ extension Tests {
         check(doomed.allSatisfy(gone) && terminals.chats.isEmpty && !terminals.busy && took >= .seconds(1.9) && took < .seconds(4),
               "Quitting ends every process of every chat: it asks for two seconds, then no longer asks")
         check(terminals.quitQuestion == nil, "With no chat left there is nothing to ask before quitting")
+
+        // Neither run is in a window, so each starts by itself after its 0.4 seconds.
+        let hasty = try project("Hasty", "exit 0")
+        func hastyRun() throws -> ChatLaunch { try ChatLaunch.make(mode: .new, path: hasty.path, model: large, setup: setup) }
+        let twice = terminals.open(try hastyRun(), mode: .new, model: large)
+        picker.network.set(twice.id, NetSwitches())
+        try? await Task.sleep(for: .milliseconds(200))
+        let rerun = Date()
+        terminals.restart(twice, try hastyRun(), mode: .new, model: large)
+        _ = await until { twice.over }
+        let waitedOut = twice.began.map { $0.timeIntervalSince(rerun) } ?? 0
+        check(waitedOut > 0.35, "A run that takes the row of one just begun has its own time to be shown, and is not started by the other's: \(waitedOut) s")
+        picker.requestClose(twice)
 
         // A process that takes no word for it starts another one while its chat is being closed, after the shell
         // has gone. The new one is in a session of its own, so neither the shell's group nor its session names it.

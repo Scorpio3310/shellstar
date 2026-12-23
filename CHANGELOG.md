@@ -12,7 +12,7 @@
 - **A clearer Network page.** Each part has a card of its own, a stopped site is allowed right in its row, and a row says who asked, such as Claude Code renewing its sign-in or a plugin's MCP server.
 - **Answer a question in your own words.** While a card waits, what you write in the composer answers it, and **Send Now** on a queued message does too. No need to press Skip first.
 - **Ultracode for Claude Code.** A switch in the model's menu has it split a big task among several agents by itself. It stays on for the chat, also when you change the effort, which turned it off before. On a Mac with one engine for all of them a workflow runs one to four agents at a time, by its memory.
-- **The Harness Benchmark says what each set of tasks is for,** under its name.
+- **The Harness Benchmark says what each set of tasks is for,** under its name. **Classic**, the tasks of earlier versions, is gone; results made with it stay.
 - **A model's menu in words.** It says what each model can do and which effort your next message goes with. One you chose yourself stands on the button beside the model's name.
 
 ### Mended

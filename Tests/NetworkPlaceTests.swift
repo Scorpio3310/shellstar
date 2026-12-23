@@ -321,7 +321,7 @@ extension Tests {
         func told() -> [NetFlow] { sockets.settle(); return reports.latest.filter { $0.port == away.port } }
         for _ in 0 ..< 100 where told().count < away.requests { try await Task.sleep(for: .milliseconds(100)) }
         let flows = told(), odd = flows.filter { $0.cause != .command("curl") || $0.chain.last != "curl" }
-        print("  \(flows.filter { !$0.chain.contains("sh") }.count) of \(count) short programs were over when macOS told of their connection.")
+        print("  \(flows.filter { !$0.chain.contains("sh") }.count) of \(count) short programs were over when macOS told of their connection. \(ProcessKin.shared.seen(of: chat).count) of \(count * 2 + 1) programs were seen as they ran.")
         check(away.requests == count && flows.count == count, "No connection of a program that lives for a moment is missed: \(flows.count) of \(away.requests)")
         check(odd.isEmpty, "Each is a command's, by its name: \(odd.prefix(3).map { "\($0.chain) \($0.cause)" })")
         let gone = NetChain.origin(99_999_999, leader: getpid(), table: [], tool: "claude", called: "curl")

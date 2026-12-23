@@ -226,6 +226,17 @@ final class BenchWindowModel {
         if previewed(choice) { text += " · Preview" }
         return text
     }
+    /// What a choice is for, in a line under it.
+    func about(_ choice: SuiteChoice) -> String {
+        switch choice {
+        case .quick: work == nil ? "" : "A first look: does it work here, and how fast. Too few tasks to say which is better."
+        case .standard: "Quick's tasks and more: bugs and changes in larger projects. Enough to compare."
+        case .full: "Standard's tasks and more, also in Go and Rust. For a night."
+        case .hard: "A set of its own, meant to be harder: which harness and model still solve it?"
+        case .core: work == nil ? "" : "The small tasks of earlier versions, to compare with a result from then."
+        case .own: "Turns from your own chats that you kept as tasks."
+        }
+    }
     /// Whether a choice's tasks are still being checked against real models.
     private func previewed(_ choice: SuiteChoice) -> Bool { (choice == .hard ? hard : choice.tier == nil ? nil : work)?.preview == true }
     /// What the window says of a suite whose tasks are still being checked against real models.
@@ -811,8 +822,11 @@ struct BenchSetupView: View {
     let model: BenchWindowModel
 
     /// A choice of tasks: its name, and how many they are and how long they take. That is the app's own quiet ink, as the
-    /// system's has no more than 4.5:1 on a light form.
-    static func choice(_ name: String, _ detail: String) -> Text { Text("\(name)   \(Text(detail).foregroundStyle(ChatInk.secondary))") }
+    /// system's has no more than 4.5:1 on a light form. Under it, what it is for.
+    static func choice(_ name: String, _ detail: String, _ about: String) -> Text {
+        let under = about.isEmpty ? Text(verbatim: "") : Text(verbatim: "\n" + about).font(.subheadline)
+        return Text("\(name)   \(Text(detail).foregroundStyle(ChatInk.secondary))\(under.foregroundStyle(ChatInk.secondary))")
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -883,7 +897,7 @@ struct BenchSetupView: View {
             Section {
                 Picker("Tasks", selection: $model.suiteChoice) {
                     ForEach(model.choices) { choice in
-                        Self.choice(model.name(choice), model.detail(choice)).tag(choice)
+                        Self.choice(model.name(choice), model.detail(choice), model.about(choice)).tag(choice)
                     }
                 }
                 .pickerStyle(.radioGroup)

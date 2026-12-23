@@ -92,7 +92,7 @@ struct OwnTasksRows: View {
     var body: some View {
         @Bindable var model = model
         Picker("My Tasks", selection: $model.suiteChoice) {
-            BenchSetupView.choice(model.name(.own), model.detail(.own)).tag(BenchWindowModel.SuiteChoice.own)
+            BenchSetupView.choice(model.name(.own), model.detail(.own), model.about(.own)).tag(BenchWindowModel.SuiteChoice.own)
         }
         .pickerStyle(.radioGroup).labelsHidden()
         .help("Turns of your chats that you kept as tasks. They stay on this Mac.")

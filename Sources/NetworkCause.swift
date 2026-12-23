@@ -15,6 +15,8 @@ struct NetOrigin: Sendable, Equatable {
     var shared = false
     /// It is no program of the harness's, but one that the app runs for the chat (`ChatNetwork.admit`).
     var guest: UUID? = nil
+    /// It was over before any look saw it, and its name is all there is of it.
+    var over = false
 }
 
 /// Finds the program behind a connection among a chat's processes, and names the programs above it.
@@ -89,7 +91,7 @@ enum NetChain {
         path.reverse()
         // One that is over, and that no look saw, has no place in the tree: it is not one that has left it. Its name is all there is.
         guard pid == leader || parents[pid] != nil else {
-            return NetOrigin(pid: pid, chain: [tool] + [called.flatMap(clean)].compactMap { $0 }.filter { $0 != tool }, command: nil)
+            return NetOrigin(pid: pid, chain: [tool] + [called.flatMap(clean)].compactMap { $0 }.filter { $0 != tool }, command: nil, over: true)
         }
         let names = path.map { one in
             let name = name(of: one)
@@ -219,6 +221,10 @@ enum NetCauses {
     static func cause(tool: String, host: String, port: Int, origin: NetOrigin?, engine: NetEngine?) -> NetCause {
         if let engine, engine.serves(host, port) { return .model }
         if let command = origin?.command { return .command(command) }
-        return known(tool: tool, host: host) ?? .unknown
+        if let known = known(tool: tool, host: host) { return known }
+        // What lived for so short a time that no look saw it is a command: the harness and its servers stay. That happens where many
+        // start at once, as `ProcessKin` rests between its looks then. An interpreter's name alone doesn't say whose script it ran.
+        if let origin, origin.over, origin.chain.count > 1, let name = origin.chain.last, !NetChain.interpreters.contains(name) { return .command(name) }
+        return .unknown
     }
 }

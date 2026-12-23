@@ -145,14 +145,14 @@ extension PickerState {
         worktreeFault = ""
         switch place {
         case .here: break
-        case .tree(let folder):
+        case .tree(let tree):
             let origin = path
-            guard available(folder) else { return worktreeFault = "This worktree’s folder is not there any more." }
+            guard folder(tree) else { return worktreeFault = "This worktree’s folder is not there any more." }
             worktreeBusy = true
             Task {
-                await handOver(origin, to: folder)
+                await handOver(origin, to: tree)
                 worktreeBusy = false
-                goThere(folder, from: origin)
+                goThere(tree, from: origin)
             }
         case .new:
             switch plannedWorktree() {

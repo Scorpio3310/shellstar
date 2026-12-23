@@ -268,9 +268,9 @@ struct Tests {
     nonisolated static let ownFound = Mutex<[Harness]?>(nil)
     nonisolated static let sample = [
         Chat(id: "11111111-1111-4111-8111-111111111111", title: "Fix the login redirect loop",
-             time: now.addingTimeInterval(-900), model: large, branch: "main", tokens: 300100),
+             time: now.addingTimeInterval(-900), model: large, branch: "main", tokens: 300100, said: "The guard ran before the session was there. It waits for it now."),
         Chat(id: "22222222-2222-4222-8222-222222222222", title: "Add dark mode to the settings page",
-             time: now.addingTimeInterval(-10800), model: medium, branch: "dark-mode", tokens: 86000),
+             time: now.addingTimeInterval(-10800), model: medium, branch: "dark-mode", tokens: 86000, said: "Every colour of the page has a dark one now."),
         Chat(id: "33333333-3333-4333-8333-333333333333", title: "Explain the build script",
              time: now.addingTimeInterval(-90000), model: large, branch: "main", tokens: 21500),
         Chat(id: "44444444-4444-4444-8444-444444444444", title: "Write tests for the model catalog",
@@ -3942,10 +3942,10 @@ struct Tests {
         await window.settled()
         check(store.harnesses() == [one: "codex"] && window.tool == "codex" && window.catalog.tool == "codex"
               && window.enabled(.newChat) && window.enabled(.continueChat) && window.enabled(.resume), "A choice is saved for the selected project")
-        for command in [Command.continueChat, .newChat] {
-            window.perform(command)
-            await window.settled()
-        }
+        window.perform(.continueChat)
+        await window.settled()
+        window.launch("new")
+        await window.settled()
         check(commands == [["--native", "continue", one, large, "codex"], ["--native", "new", one, large, "codex"]] && window.screen == .projects,
               "Its chats start with that harness")
         window.perform(.resume)

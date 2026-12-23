@@ -832,16 +832,19 @@ extension Tests {
                    phase: OpenChat.Phase = .running) -> OpenChat {
             OpenChat.still(folder: folder ?? shop, model: large, tool: tool, mode: .resume, phase: phase, title: title, attention: attention, call: call, activity: activity, trouble: trouble)
         }
-        let open = [still("Write tests for the cart", "pi", activity: .working),
-                    still("Add dark mode to the settings page", "codex", trouble: ChatCall(headline: "Codex stopped", text: "exit code 1"), phase: .ended(1)),
+        // A worktree as git leaves one: its folder names its data, and that the repository's.
+        let tree = shop + "-worktrees/coffee-store-cart-signals", data = shop + "/.git/worktrees/cart-signals"
+        for folder in [tree, data] { try fm.createDirectory(atPath: folder, withIntermediateDirectories: true) }
+        defer { for path in [shop + "-worktrees", shop + "/.git"] { try? fm.removeItem(atPath: path) } }
+        for (path, text) in [(tree + "/.git", "gitdir: " + data), (data + "/HEAD", "ref: refs/heads/cart-signals"), (data + "/commondir", "../.."), (data + "/gitdir", tree + "/.git"),
+                             (shop + "/.git/HEAD", "ref: refs/heads/main")] { try (text + "\n").write(toFile: path, atomically: true, encoding: .utf8) }
+        let open = [still("Move the cart to signals", "pi", in: tree, activity: .working),
+                    still("Write tests for the cart", "codex", trouble: ChatCall(headline: "Codex stopped", text: "exit code 1"), phase: .ended(1)),
                     still("An expired code still takes money off", attention: true, call: ChatCall(headline: "Claude Code asks for permission", text: "approve Bash: npm install"))]
         let earlier = [("Fix the login redirect loop", "claude", 10_900.0), ("Explain the build script", "pi", 90_000), ("Sort the menu by price", "claude", 180_000),
                        ("Write tests for the model catalog", "codex", 270_000), ("Why is the cart slow on phones?", "claude", 350_000), ("Rename the shop’s routes", "qwen", 520_000)].map {
             Chat(id: UUID().uuidString.lowercased(), title: $0.0, time: Date(timeIntervalSinceNow: -$0.2), model: large, branch: "", tokens: 9000, harness: $0.1)
         }
-        // What was said last, as the records of some have it.
-        let said = ["Fix the login redirect loop": "The guard ran before the session was there. It waits for it now.", "Sort the menu by price": "The menu goes by price, and by name within one."]
-        let earlierSaid = earlier.map { chat in var chat = chat; chat.said = said[chat.title]; return chat }
         let more = (0 ..< 18).map { Chat(id: UUID().uuidString.lowercased(), title: "Older \($0)", time: Date(timeIntervalSinceNow: -900_000), model: large, branch: "", tokens: 100) }
         let root = AnyView(PickerView(state: state).environment(\.appearsActive, true))
         var listed: [Chat] = []
@@ -854,8 +857,8 @@ extension Tests {
 
         for chat in open { state.terminals.add(chat) }
         state.terminals.show(nil)
-        listed = earlierSaid + more
-        state.drafts.trees[shop] = [ProjectTree(path: shop + "-worktrees/coffee-store-cart-signals", branch: "cart-signals", changes: 3)]
+        listed = earlier + more
+        state.drafts.trees[shop] = [ProjectTree(path: tree, branch: "cart-signals", changes: 3)]
         try page("Full")
         try page("Smallest", LauncherLayout.minimum)
         try page("Narrow", CGSize(width: 640, height: 700))

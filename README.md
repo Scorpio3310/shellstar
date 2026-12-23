@@ -43,12 +43,12 @@ A coding harness is the program that lets a model work in your project: read the
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-local-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-local-light.png">
-  <img src="docs/images/why-local-light.png" alt="The foot of a chat: the composer with the model and Ask First, and the status bar with oMLX, the context, the writing speed and the model's memory" width="400">
+  <img src="docs/images/why-local-light.png" alt="The foot of a chat: the composer with the harness, the model on oMLX and Ask First, and the status bar with oMLX, the context, the writing speed and the model's memory" width="400">
 </picture><br><b>Runs on your Mac</b><br>The model runs on oMLX, Ollama or your own server. No API key, no bill per token, and your code is not sent to a cloud model.</td>
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-harnesses-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-harnesses-light.png">
-  <img src="docs/images/why-harnesses-light.png" alt="The panel of harness, model and engine: the engines at the top, the harnesses on the left, and on the right the models with their context windows and whether they see no pictures, one grey because Claude Code needs more" width="400">
+  <img src="docs/images/why-harnesses-light.png" alt="The harness's button in the field with its list open: Claude Code, Codex, OpenCode, Hermes Agent, Pi, Qwen Code, Oh My Pi and Goose, and More Harnesses… with 3 to install" width="400">
 </picture><br><b>Eleven harnesses, one click</b><br>Each folder remembers its engine, harness and model. Write your task and press Return, with no launch command to type.</td>
 </tr></tbody>
 <tbody><tr>
@@ -122,7 +122,7 @@ A project is a folder, and its page is where a chat begins, also with **+** and 
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/page-dark.png">
-  <img src="docs/images/page-light.png" alt="A project's page: What should Claude Code do in design-system?, and the field with a task, the harness, the model and the engine by their names, Ask First and the branch" width="840">
+  <img src="docs/images/page-light.png" alt="A project's page: New chat in coffee-store, the field with a task, the harness, the model on its engine and Ask First, under it the branch with 2 changes, Model loaded and npm test passed, and the project's chats: one that asks, one at work in a worktree and two that are done" width="840">
 </picture></p>
 
 ### The Chat view

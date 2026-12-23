@@ -173,8 +173,9 @@ final class ProcessKin: Sendable {
     /// NOTE_FORK and NOTE_EXIT, which Swift imports as different kinds of number.
     private typealias Event = Darwin.kevent
     /// The pause between two looks while a build starts one program after the other, in microseconds, and how many events in a
-    /// quarter of a second are such a build. macOS keeps a program's forks for one answer meanwhile.
-    private static let rest: UInt32 = 4_000, many = 60
+    /// quarter of a second are such a build. macOS keeps a program's forks for one answer meanwhile, but what lives for less than the
+    /// pause is never seen: at 60 events an agent's burst of commands was a build, and one in eight of its programs was lost.
+    private static let rest: UInt32 = 4_000, many = 240
     private static let forked: UInt32 = 0x4000_0000, exited: UInt32 = 0x8000_0000, became: UInt32 = 0x2000_0000
     /// `start`: a chat's shell, of which macOS also tells when it becomes another program.
     private static func ask(_ queue: Int32, _ pid: pid_t, start: Bool = false) {

@@ -357,7 +357,7 @@ struct SidebarChatRow: View {
                         // The branch is named after the title, and would say it twice.
                         Text(result.head).fontWeight(.regular).foregroundStyle(quiet).font(small).lineLimit(1).truncationMode(.tail).help(help)
                     } else if let branch {
-                        Text("\(Image(systemName: "arrow.triangle.branch")) \(branch)").fontWeight(.regular).foregroundStyle(quiet)
+                        Text("\(Image(systemName: ProjectPlaceMenu.tree)) \(branch)").fontWeight(.regular).foregroundStyle(quiet)
                             .font(small).lineLimit(1).truncationMode(.tail).help(help)
                     }
                 }

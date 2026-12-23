@@ -209,6 +209,7 @@ struct ProjectPlaceMenu: View {
     let state: PickerState
     let repository: Repository
 
+    /// The sign of a worktree everywhere, and that of a branch.
     static let tree = "square.on.square", branch = "arrow.triangle.branch"
 
     var body: some View {
@@ -260,8 +261,8 @@ struct ProjectPlaceMenu: View {
                 Text(repository.branch).lineLimit(1).truncationMode(.middle).frame(maxWidth: Self.widest).fixedSize()
                 if let changes = repository.changes, changes > 0 { count(changes) }
             case .new:
-                Image(systemName: Self.tree).imageScale(.small).foregroundStyle(.tint)
-                Text("New worktree").foregroundStyle(.tint)
+                Image(systemName: Self.tree).imageScale(.small).foregroundStyle(ChatInk.chosen)
+                Text("New worktree").foregroundStyle(ChatInk.chosen)
                 Text(state.branchToCome ?? "").foregroundStyle(.primary).lineLimit(1).truncationMode(.middle).frame(maxWidth: Self.widest).fixedSize()
                 Text("from \(repository.branch)").lineLimit(1).truncationMode(.middle).frame(maxWidth: Self.widest).fixedSize()
             case .tree(let path):

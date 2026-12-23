@@ -687,6 +687,8 @@ extension Tests {
               "A chat that is open is not listed a second time among the earlier ones")
         check(names(mixed.shown).first == sample[0].id, "and stands by when it was last used: \(names(mixed.shown))")
         check(ProjectChats.entries(open: [], earlier: sample).shown.count == min(5, sample.count), "At most five are on the page")
+        check(ProjectChats.all(24, shown: 5) == "Show All 24" && ProjectChats.all(4, shown: 5) == "Show Earlier Chats" && ProjectChats.all(5, shown: 5) == "Show Earlier Chats",
+              "The way to the list says how many are in it, unless the page shows as many besides")
 
         // The second line.
         check(ProjectChats.note(waits)?.text == SidebarWords.ask(waits) && ProjectChats.note(works)?.text == "Working", "Under the title stands what it asks, or that it is at work")
@@ -706,6 +708,13 @@ extension Tests {
                               ("Don't show it", "dont-show"), ("the", "the")] {
             let found = BranchWords.name(words)
             check(found == (words.hasPrefix("/review") ? "cart" : name), "A branch named after the words: \(words) is \(found ?? "nothing")")
+        }
+        // What is chosen otherwise than usual is said in a blue that can be read on either page.
+        for (look, page) in [(NSAppearance.Name.aqua, UInt32(0xFFFFFF)), (.darkAqua, 0x1E1E1E)] {
+            var ink = NSColor.black
+            NSAppearance(named: look)!.performAsCurrentDrawingAppearance { ink = ChatInk.chosenColor.usingColorSpace(.sRGB)! }
+            let drawn = [ink.redComponent, ink.greenComponent, ink.blueComponent].reduce(UInt32(0)) { $0 << 8 | UInt32(($1 * 255).rounded()) }
+            check(TerminalTheme.contrast(drawn, page) >= 4.5, "New worktree reads at 4.5 to 1 or more: \(look.rawValue) \(TerminalTheme.contrast(drawn, page))")
         }
         check(BranchWords.name("") == nil && BranchWords.name("?!") == nil && BranchWords.name("\n\n  ") == nil, "and none where there are no words to go by")
         check(BranchWords.name(String(repeating: "internationalisation ", count: 9)).map { $0.count <= BranchWords.longest && Git.names(branch: $0) } == true, "It stays short, and git takes it")
@@ -849,13 +858,17 @@ extension Tests {
         let open = [still("Move the cart to signals", "pi", in: tree, activity: .working),
                     still("Write tests for the cart", "codex", trouble: ChatCall(headline: "Codex stopped", text: "exit code 1"), phase: .ended(1)),
                     still("An expired code still takes money off", attention: true, call: ChatCall(headline: "Claude Code asks for permission", text: "approve Bash: npm install"))]
-        let earlier = [("Fix the login redirect loop", "claude", 10_900.0), ("Explain the build script", "pi", 90_000), ("Sort the menu by price", "claude", 180_000),
-                       ("Write tests for the model catalog", "codex", 270_000), ("Why is the cart slow on phones?", "claude", 350_000), ("Rename the shop’s routes", "qwen", 520_000)].map {
-            Chat(id: UUID().uuidString.lowercased(), title: $0.0, time: Date(timeIntervalSinceNow: -$0.2), model: large, branch: "", tokens: 9000, harness: $0.1)
+        let kept: [(title: String, tool: String, ago: Double, said: String?)] = [
+            ("Fix the login redirect loop", "claude", 10_900, "The guard ran before the session was there. It waits for it now."), ("Explain the build script", "pi", 90_000, nil),
+            ("Sort the menu by price", "claude", 180_000, "The menu goes by price, and by name within one."), ("Write tests for the model catalog", "codex", 270_000, nil),
+            ("Why is the cart slow on phones?", "claude", 350_000, nil), ("Rename the shop’s routes", "qwen", 520_000, nil)]
+        let earlier = kept.map {
+            Chat(id: UUID().uuidString.lowercased(), title: $0.title, time: Date(timeIntervalSinceNow: -$0.ago), model: large, branch: "", tokens: 9000, harness: $0.tool, said: $0.said)
         }
         let more = (0 ..< 18).map { Chat(id: UUID().uuidString.lowercased(), title: "Older \($0)", time: Date(timeIntervalSinceNow: -900_000), model: large, branch: "", tokens: 100) }
         let root = AnyView(PickerView(state: state).environment(\.appearsActive, true))
-        var listed: [Chat] = []
+        var listed: [Chat] = [] { didSet { pageRecords.set(listed); state.chats = listed } }
+        defer { pageRecords.set(nil) }
         func page(_ name: String, _ size: CGSize = LauncherLayout.standard) throws {
             settle()
             // Not what the window has read meanwhile for a chat that went.

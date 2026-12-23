@@ -266,6 +266,8 @@ struct Tests {
     /// The same for the app's helper, which lists on oMLX the harnesses that oMLX has no integration for.
     nonisolated static let ownSurveys = Mutex<[[String]]>([])
     nonisolated static let ownFound = Mutex<[Harness]?>(nil)
+    /// The earlier chats for the pictures of a project's page, instead of `sample`.
+    nonisolated static let pageRecords = Shared<[Chat]?>(nil)
     nonisolated static let sample = [
         Chat(id: "11111111-1111-4111-8111-111111111111", title: "Fix the login redirect loop",
              time: now.addingTimeInterval(-900), model: large, branch: "main", tokens: 300100, said: "The guard ran before the session was there. It waits for it now."),
@@ -449,7 +451,7 @@ struct Tests {
         if only == "undo" { try renderUndo(); return }
         if only == "commands" { try renderCommands(); return }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
-                                chats: { _ in sample }, fetch: { _, _ in fatalError("Unexpected request during render") },
+                                chats: { _ in pageRecords.get() ?? sample }, fetch: { _, _ in fatalError("Unexpected request during render") },
                                 services: services)
         state.catalog = result
         state.speeds = [large: Speed(generation: 42.4, prompt: 510), medium: Speed(generation: 61)]

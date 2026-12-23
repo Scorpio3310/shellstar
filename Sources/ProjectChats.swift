@@ -21,7 +21,7 @@ struct ProjectChats: View {
     }
 
     /// `open`: the project's open chats, newest first. An earlier chat that is open already is not listed twice. `more`:
-    /// whether the list of all of them has one that isn't here.
+    /// whether the list of the earlier ones has one that isn't here.
     @MainActor static func entries(open: [OpenChat], earlier: [Chat], most: Int = most) -> (shown: [Entry], more: Bool) {
         func rank(_ chat: OpenChat) -> Int {
             switch SidebarMood.of(chat) {
@@ -55,10 +55,10 @@ struct ProjectChats: View {
                 }
             }
             if list.more {
-                Button("Show All \(state.chats.count)") { state.show(.chats) }
+                Button(Self.all(state.chats.count, shown: list.shown.count)) { state.show(.chats) }
                     .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
                     .padding(.leading, ProjectPage.inset + 25).padding(.top, 9)
-                    .help("Browse and search all \(state.chats.count) chats (⇧⌘O)")
+                    .help("Browse and search this folder’s \(state.chats.count) chats (⇧⌘O)")
             }
             // OpenClaw keeps its chats per agent, and nothing says which folder one ran in.
             if !state.harness.keepsTranscripts {
@@ -80,6 +80,10 @@ struct ProjectChats: View {
                               words: nil) { state.resume(chat) }
             .disabled(state.catalog.state != .ready || !state.available(state.path) || blocker != nil)
     }
+
+    /// The way to the list. It says how many are in it, but not where the page shows as many besides: chats that were just
+    /// begun, or that work in a worktree, are in no record of this folder, and "Show All 4" under five would be wrong.
+    static func all(_ count: Int, shown: Int) -> String { count > shown ? "Show All \(count)" : "Show Earlier Chats" }
 
     /// When an open chat was last used: by its record, or by its own last turn, where that is later or the record is another
     /// folder's, as a worktree's is.

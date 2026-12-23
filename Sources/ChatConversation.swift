@@ -1331,10 +1331,32 @@ enum ChatEffort {
     /// this every chat from last time would read as one where an effort was chosen. The app keeps it; the checks don't.
     @MainActor final class Owns {
         static let shared = Owns()
-        static let key = "ChatOwnEfforts"
+        static let key = "ChatOwnEfforts", levelsKey = "ChatEffortLevels", splitsKey = "ChatUltracode"
         /// Nil: for as long as the app runs.
-        var defaults: UserDefaults? { didSet { said = defaults?.dictionary(forKey: Self.key) as? [String: String] ?? [:] } }
+        var defaults: UserDefaults? {
+            didSet {
+                said = defaults?.dictionary(forKey: Self.key) as? [String: String] ?? [:]
+                offered = defaults?.dictionary(forKey: Self.levelsKey) as? [String: [String]] ?? [:]
+                splitting = Set(defaults?.stringArray(forKey: Self.splitsKey) ?? [])
+            }
+        }
         private var said: [String: String] = [:]
+        /// Which efforts it offered, so that one can be chosen before a chat begins.
+        private var offered: [String: [String]] = [:]
+        /// Where it has Ultracode.
+        private var splitting: Set<String> = []
+
+        func splits(_ harness: String, _ model: String) -> Bool { splitting.contains(harness + " " + model) }
+        func keepSplits(_ harness: String, _ model: String) {
+            guard !model.isEmpty, splitting.insert(harness + " " + model).inserted else { return }
+            defaults?.set(splitting.sorted(), forKey: Self.splitsKey)
+        }
+        func levels(_ harness: String, _ model: String) -> [String]? { offered[harness + " " + model] }
+        func keep(levels: [String], _ harness: String, _ model: String) {
+            guard !model.isEmpty, self.levels(harness, model) ?? [] != levels else { return }
+            offered[harness + " " + model] = levels.isEmpty ? nil : levels
+            defaults?.set(offered, forKey: Self.levelsKey)
+        }
 
         func own(_ harness: String, _ model: String) -> String? { said[harness + " " + model] }
         func keep(_ level: String?, _ harness: String, _ model: String) {

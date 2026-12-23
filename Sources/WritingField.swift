@@ -183,7 +183,7 @@ struct WritingSpot: NSViewRepresentable {
 
     /// Before a key that came to the main window is dealt with. True: it waits for the field.
     static func takes(_ event: NSEvent, in window: NSWindow, _ state: PickerState) -> Bool {
-        guard state.screen == .projects, !state.drafts.choosing, window.attachedSheet == nil else { return false }
+        guard state.screen == .projects, state.openPanels == nil, window.attachedSheet == nil else { return false }
         // A chat that is being made is what the person asked for: what is written now is for it, not for the page it leaves.
         let leaves = leaves(window), made = state.makesField
         guard leaves || free(window) || made && holds(window) else { return false }

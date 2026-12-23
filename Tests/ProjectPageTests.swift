@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 import Synchronization
 
-/// A project's page: the panel of harness, model and engine, the one line under the field, the chat that is written there
+/// A project's page: the panels of the harness and of the model, the one line under the field, the chat that is written there
 /// before it begins, and the list of chats. SHELLSTAR_TEST_ONLY=page runs these alone, and SHELLSTAR_RENDER_ONLY=page draws
 /// the page in its states.
 extension Tests {
@@ -12,6 +12,7 @@ extension Tests {
         try pageWords()
         try pageKept(root)
         pageRoom()
+        try await pageModels(root)
         try await pageCursor(root)
         try await pageDrafts(root)
         try await pageWaits(root)
@@ -94,54 +95,59 @@ extension Tests {
         var known = Harness.known
         for index in known.indices { known[index].installed = !["goose", "omp"].contains(known[index].id) }
         known[known.firstIndex { $0.id == "openclaw" }!].unavailable = "OpenClaw needs its gateway."
-        var catalog = Catalog(state: .ready)
-        catalog.models = [model("Qwen4-35B-A3B-oQ6e-mtp", 1024, loaded: true), model("Qwen3-4B", 32, blocked: "Requires 48K"), model("kimi-k3:cloud", 256, remote: "ollama.com")]
-        let claude = ProjectRuns(harnesses: known, chosen: "claude", used: ["pi"], model: catalog.models[0], catalog: catalog, engine: "oMLX")
-        check(claude.harnesses.map(\.title) == ["Used Here", "Others", "Not Installed", "Not Available on oMLX"]
-              && claude.harnesses[0].rows.map(\.id) == ["claude", "pi"] && claude.harnesses[0].rows[0].chosen,
-              "The harnesses used in the project come first, then the others, then what is not installed or can't run on the engine")
-        check(claude.harnesses.flatMap(\.rows).count == known.count, "and none is left out")
-        let goose = claude.harnesses[2].rows.first { $0.id == "goose" }
+        let large = model("Qwen4-35B-A3B-oQ6e-mtp", 1024, loaded: true), small = model("Qwen3-4B", 32)
+        let claude = HarnessChoices(harnesses: known, chosen: "claude", used: ["pi"], model: large, engine: "oMLX")
+        check(claude.groups.map(\.title) == ["Used Here", "Others"] && claude.groups[0].rows.map(\.id) == ["claude", "pi"] && claude.groups[0].rows[0].chosen,
+              "The harnesses used in the project come first, then the others")
+        check(claude.more.map(\.title) == ["Not Installed", "Not Available on oMLX"] && claude.count == "2 to install", "Behind More Harnesses… is what is not installed or can't run on the engine: \(claude.count)")
+        check((claude.groups + claude.more).flatMap(\.rows).count == known.count, "and none is left out")
+        let goose = claude.row("goose")
         check(goose?.installs == true && goose?.refusal == nil && goose?.grey == true && goose?.note == "Install…", "One that is not installed is grey and can be chosen: that shows how it is installed")
-        check(claude.harnesses[3].rows.first?.refusal == "OpenClaw needs its gateway.", "One the engine can't set up says why")
-        check(claude.models[1].refusal == "Claude Code needs 48K, Qwen3-4B has 32K" && claude.models[1].note == "32K, Claude Code needs 48K" && claude.models[0].note == "1M",
-              "A model that is too small for the harness is grey and says who needs what")
-        check(claude.models[2].cloud && claude.models[2].note == "in the cloud" && !claude.models[2].loaded, "A model in the cloud says so in the list")
-
-        catalog.models[0].traits.vision = false
-        let blind = ProjectRuns(harnesses: known, chosen: "claude", used: [], model: catalog.models[0], catalog: catalog, engine: "oMLX")
-        check(blind.models[0].blind && blind.models[0].about.contains("Can't see pictures") && !claude.models[0].blind, "A model that can't see pictures is known as one")
-        check(blind.models[0].line == "no pictures · 1M" && claude.models[0].line == "1M" && blind.models[1].line == blind.models[1].note,
-              "And the list says so in words before its window, but not where it says why a model can't be had: \(blind.models.map(\.line))")
-        catalog.models[1].blocked = false
-        let pi = ProjectRuns(harnesses: known, chosen: "pi", used: [], model: catalog.models[1], catalog: catalog, engine: "oMLX")
-        let rows = pi.harnesses.flatMap(\.rows)
-        check(rows.first { $0.id == "hermes" }?.note == "needs 64K" && rows.first { $0.id == "hermes" }?.refusal?.contains("Qwen3-4B has 32K") == true
-              && rows.first { $0.id == "codex" }?.refusal == nil && rows.first { $0.id == "pi" }?.refusal == nil,
+        check(claude.row("openclaw")?.refusal == "OpenClaw needs its gateway." && claude.row("openclaw")?.line == "OpenClaw needs its gateway.", "One the engine can't set up says why, where it can be read")
+        let pi = HarnessChoices(harnesses: known, chosen: "pi", used: [], model: small, engine: "oMLX")
+        check(pi.row("hermes")?.note == "needs 64K" && pi.row("hermes")?.refusal?.contains("Qwen3-4B has 32K") == true && pi.row("codex")?.refusal == nil && pi.row("pi")?.refusal == nil,
               "Beside a small model a harness that needs more is grey, with the reason")
-        check(pi.harnesses[0].title == "Harness", "With one harness used, the list needs no heading for it")
+        check(pi.groups.map(\.title) == ["Harness"], "With one harness used, the list needs no heading for it")
+        var gone = known
+        gone[gone.firstIndex { $0.id == "claude" }!].installed = false
+        check(HarnessChoices(harnesses: gone, chosen: "claude", used: [], model: large, engine: "oMLX").groups[0].rows.first { $0.chosen }?.installs == true, "The one that is chosen is in the list, also where it is missing")
+        for index in known.indices { (known[index].installed, known[index].unavailable) = (true, "") }
+        check(HarnessChoices(harnesses: known, chosen: "claude", used: [], model: large, engine: "oMLX").more.isEmpty, "With all of them there, nothing stands behind it")
 
         // The arrow keys.
-        let start = claude.moved(nil)
-        check(start == .init(column: 0, id: "claude"), "The arrows begin at the harness that is chosen")
-        check(claude.moved(start, down: 1)?.id == "pi" && claude.moved(start, down: -1) == start, "They go to the next row and stop at the end")
-        check(claude.moved(start, across: 1) == .init(column: 1, id: "Qwen4-35B-A3B-oQ6e-mtp") && claude.moved(claude.moved(start, across: 1), down: 1)?.id == "kimi-k3:cloud",
-              "Across to the model that is chosen, and past one that can't be")
-        check(claude.moved(.init(column: 1, id: "gone"), down: 1)?.id == "Qwen4-35B-A3B-oQ6e-mtp", "A row that has gone meanwhile leads back to the chosen one")
+        let start = claude.moved(nil, down: 1, open: false)
+        check(start == .init(area: .harness, id: "claude"), "The arrows begin at the harness that is chosen")
+        check(claude.moved(start, down: 1, open: false)?.id == "pi" && claude.moved(start, down: -1, open: false) == start, "They go to the next row and stop at the end")
+        var spot = start
+        for _ in 0 ..< known.count { spot = claude.moved(spot, down: 1, open: false) }
+        check(spot?.area == .more && claude.moved(spot, down: 1, open: true)?.id == claude.more[0].rows[0].id, "The last is More Harnesses…, and once it is open they go on into it")
+    }
 
-        // The engines are one step up from the top of either list.
-        var wide = claude
-        wide.engines = [.init(id: "omlx", name: "oMLX", chosen: true), .init(id: "ollama", name: "Ollama")]
-        let up = wide.moved(start, down: -1)
-        check(up == .init(column: 2, id: "omlx") && wide.moved(up, across: 1)?.id == "ollama" && wide.moved(wide.moved(up, across: 1), across: 1)?.id == "ollama"
-              && wide.moved(up, down: 1) == start && wide.moved(start, down: 1)?.id == "pi", "and up from the top to the engines, across them, and down again")
-
-        let ids = ["Qwen4-35B-A3B-oQ6e-mtp", "Qwen3-4B", "mlx-community/gpt-oss-20b-MXFP4", "Nemotron-3-Nano-30B", "llama3.3"]
-        check(ProjectRuns.short(ids[0], among: ids) == "Qwen4-35B" && ProjectRuns.short(ids[2], among: ids) == "gpt-oss-20b"
-              && ProjectRuns.short(ids[1], among: ids) == "Qwen3-4B" && ProjectRuns.short(ids[4], among: ids) == "llama3.3",
-              "The field has a model's name as far as its size")
-        check(ProjectRuns.short(ids[0], among: ids + ["Qwen4-35B-A3B-Dflash2"]) == ids[0], "and the whole name where another build of it is there")
-        check(ProjectRuns.short("Mixtral-8x7Bold", among: []) == "Mixtral-8x7Bold", "A B that goes on in a word is no size")
+    /// The panel of the model on a page: the engines, the models with what is known of them, and what else can be done there.
+    private static func pageModels(_ temp: URL) async throws {
+        let mac = try await PageMac(temp, "page-models", projects: ["shop"]), state = mac.state
+        var catalog = Catalog(state: .ready)
+        catalog.models = [model("Qwen4-35B-A3B-oQ6e-mtp", 1024, loaded: true), model("Qwen3-4B", 32, blocked: "Requires 48K"), model("kimi-k3:cloud", 256, remote: "ollama.com")]
+        catalog.models[0].traits.vision = false
+        mac.open("shop")
+        state.catalog = catalog
+        let list = ModelChoices(state, conversation: nil)
+        check(list.engines.map(\.kind) == EngineKind.allCases && list.engines.filter(\.on).map(\.kind) == [state.projectEngine] && list.engines.first(where: \.on)?.state == .ready,
+              "The engines are at the top, the project's marked, and how it is is known: \(list.engines)")
+        check(list.rows.map(\.id) == catalog.models.map(\.id), "Every model of the engine is there")
+        check(list.rows[0].line?.hasPrefix("1M · loaded") == true && list.rows[0].line?.contains("can’t see pictures") == true, "with what is known of it in words: \(list.rows[0].line ?? "nothing")")
+        check(list.rows[1].refusal == "Claude Code needs 48K, Qwen3-4B has 32K" && list.rows[1].line == list.rows[1].refusal, "One that is too small for the harness is grey and says who needs what")
+        check(list.rows[2].cloud && list.rows[2].line?.contains("in the cloud") == true && list.rows[2].refusal == nil, "One in the cloud says so")
+        // The arrow keys: from the engines through the models, past one that can't be had.
+        let first = ChoiceSpot(area: .model, id: catalog.models[0].id)
+        check(list.moved(first, down: 1) == .init(area: .model, id: "kimi-k3:cloud") && list.moved(first, down: -1) == .init(area: .engine, id: state.projectEngine.rawValue), "They pass over one that can't be had, and the engines are above: \(list.moved(first, down: 1)?.id ?? "-")")
+        check(list.moved(.init(area: .engine, id: "omlx"), across: 1) == .init(area: .engine, id: "ollama") && list.moved(.init(area: .engine, id: "omlx"), across: -1) == .init(area: .engine, id: "omlx")
+              && list.moved(first, across: 1) == first, "Sideways goes among the engines alone")
+        check(list.moved(.init(area: .model, id: "gone"), down: 1) != nil, "A row that has gone meanwhile leads back into the list")
+        // The buttons say it.
+        let said = ChatChoicesSaid(state, chat: nil, conversation: nil, page: true)
+        check(said.harness == state.harness.name && said.engine == state.projectEngine.name && said.chooses, "The field has the harness, and the model with its engine: \(said)")
+        check(HarnessPanel.holds(mac.path("shop")) == "The next new chat in shop begins with it too.", "The harness's panel says that the choice is the project's")
     }
 
     // MARK: The line under the field
@@ -183,8 +189,6 @@ extension Tests {
     }
 
     private static func pageRoom() {
-        func room(_ width: CGFloat) -> ProjectFieldFoot.Room { .of(width, runs: 240, mode: 110, symbol: 42, branch: 70) }
-        check(room(700) == .whole && room(480) == .short && room(380) == .least, "In a narrow field the mode gives up its name first, then the engine its own")
         check(ChatSlashMenuView.tall(900, in: .infinity) == ChatSlashMenuView.tallest && ChatSlashMenuView.tall(100, in: .infinity) == 100
               && ChatSlashMenuView.tall(900, in: 270) == 238 && ChatSlashMenuView.tall(900, in: 40) == 90, "A list that hangs down from the field ends with the page, and shows three rows at least")
         let ages: [(TimeInterval, String)] = [(30, "now"), (240, "4 min"), (10_800, "3 h"), (172_800, "2 d"), (3_456_000, "5 wk"), (69_120_000, "2 y")]
@@ -482,22 +486,26 @@ extension Tests {
         check(state.terminals.chats.isEmpty && state.drafts.focus == mac.path("shop"), "and when nothing is: an empty chat begins from the field or with New Chat alone")
         mac.open("shop")
         state.perform(.changeRuns)
-        check(state.drafts.choosing && state.drafts.spot == nil, "The panel of harness, model and engine has a key as well")
+        check(state.drafts.panel == .model && state.drafts.choosing && state.drafts.panels.spot == nil, "The model's panel has a key as well")
+        state.perform(.changeHarness)
+        check(state.drafts.panel == .harness && state.can(.changeHarness), "and so has the harness's, which takes its place")
         // Its popover is not the window that has the keyboard: the page's window gives it the keys.
         let project = state.path
         _ = await press(125)
-        let first = state.drafts.spot
+        let first = state.drafts.panels.spot
         _ = await press(125)
-        check(first == .init(column: 0, id: "claude") && state.drafts.spot?.column == 0 && state.drafts.spot?.id != "claude" && state.path == project && state.terminals.shown == nil,
-              "While it is open the arrows go through its lists, and not through the projects")
-        let next = state.drafts.spot!.id
+        check(first == .init(area: .harness, id: "claude") && state.drafts.panels.spot?.area == .harness && state.drafts.panels.spot?.id != "claude" && state.path == project && state.terminals.shown == nil,
+              "While it is open the arrows go through its list, and not through the projects")
+        let next = state.drafts.panels.spot!.id
         _ = await press(36, "\r")
-        check(state.tool == next && state.drafts.choosing, "Return chooses there and leaves it open")
+        check(state.tool == next && state.drafts.panel == nil && state.drafts.panels.spot == nil, "Return chooses there and closes it, as a menu does")
+        state.perform(.changeRuns)
+        _ = await press(125)
         _ = await press(36, "\r")
-        check(!state.drafts.choosing && state.drafts.spot == nil, "and on what is chosen it closes it")
+        check(!state.drafts.choosing, "In the model's, Return on what is chosen closes it: \(String(describing: state.drafts.panels.spot))")
         state.perform(.changeRuns)
         _ = await press(53)
-        check(!state.drafts.choosing && quits == 0, "Escape closes the panel, and not the app")
+        check(state.drafts.panel == nil && quits == 0, "Escape closes the panel, and not the app")
         state.pickHarness("claude")
         await state.settled()
         check([Command.changeModel, .changeRuns, .load, .continueChat, .resume, .openFolder, .pin, .find].allSatisfy { $0.shortcut?.modifiers.contains(.command) == true },
@@ -740,7 +748,11 @@ extension Tests {
             try render(AnyView(whole), "PagePanel-" + name + "-" + suffix, NSHostingView(rootView: whole).fittingSize)
         }
         state.chats = earlier
-        try alone("Runs", ProjectRunsPanel(state: state) {})
+        try alone("Harness", HarnessPanel(state: state, panels: state.drafts.panels))
+        state.drafts.panels.more = true
+        try alone("Harness-More", HarnessPanel(state: state, panels: state.drafts.panels))
+        state.drafts.panels.more = false
+        try alone("Model", ModelPanel(state: state, chat: nil, conversation: state.draft?.conversation, panels: state.drafts.panels))
         try alone("Settings", ProjectSettingsPanel(state: state) { _ in })
         state.chats = []
     }

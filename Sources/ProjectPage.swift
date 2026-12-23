@@ -208,15 +208,14 @@ struct ProjectTerminalField: View {
     let field: ProjectField
 
     var body: some View {
-        let place = state.chatPlace == .terminal ? "Terminal" : "its terminal", branch = field.loose ? nil : state.repository?.branch
+        let place = state.chatPlace == .terminal ? "Terminal" : "its terminal"
         let ready = state.can(.newChat)
         VStack(alignment: .leading, spacing: 10) {
             Text("\(state.harness.name) opens in \(place). The first message is written there.")
                 .font(.system(size: 14)).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
                 .frame(minHeight: 51, alignment: .topLeading)
             HStack(spacing: 2) {
-                ProjectRunsButton(state: state, open: field.$choosing, names: ProjectRunsButton.names(state))
-                if let branch { ProjectBranchMenu(state: state, branch: branch) }
+                ChatChoices(state: state, chat: nil, conversation: nil, page: field)
                 Spacer(minLength: 8)
                 Button("Open in Terminal") { state.launch("new") }
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!ready)

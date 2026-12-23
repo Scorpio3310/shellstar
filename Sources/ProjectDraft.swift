@@ -13,10 +13,11 @@ import Foundation
     /// The row that the arrow keys or the search went to in the sidebar: a project's folder, or a chat's tag. They go on
     /// from there, and its field leaves them the keyboard. Every other way to a page or a chat is to write there.
     @ObservationIgnored var passing: String?
-    /// The panel of harness, model and engine is open on the page.
-    var choosing = false { didSet { if choosing != oldValue { spot = nil } } }
-    /// Where the arrow keys are in it.
-    var spot: ProjectRuns.Spot?
+    /// The panels of the page's field.
+    let panels = ChoicePanels()
+    var panel: ChoicePanels.Panel? { get { panels.open } set { panels.open = newValue } }
+    /// One of them is open, the harness's or the model's. To open one is to open the model's.
+    var choosing: Bool { get { panels.open != nil } set { if newValue != choosing { panels.open = newValue ? .model : nil } } }
     /// What the composers held when the app quit, until their projects' pages show.
     @ObservationIgnored fileprivate var before: [String: KeptComposer] = [:]
     /// What the settings folder has.
@@ -61,7 +62,7 @@ extension PickerState {
     /// Moves what one composer holds to another, and the mode, where both are of one harness: another one's words do not
     /// name one of its modes. A picture that is still being made ready comes a moment later.
     private func carry(from left: ChatSessionController, to next: ChatSessionController) {
-        if left.harness == next.harness { next.take(mode: left.permission) }
+        if left.harness == next.harness { next.take(mode: left.permission); next.take(effort: left.effort, ultracode: left.ultracodeChosen) }
         next.draft = [left.draft, next.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
         next.attachments = left.attachments + next.attachments
         left.draft = ""

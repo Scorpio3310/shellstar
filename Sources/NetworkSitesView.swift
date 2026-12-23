@@ -12,7 +12,7 @@ extension NetworkWords {
         case _ where above != nil: "Blocked with \(NetName.cut(above ?? ""))"
         case .unsaid: blocked ? "Blocked, as everything else is" : "Not blocked now"
         case .allowed where !blocked: "Not blocked now"
-        case .allowed(let whom): "Allowed" + (whom.allSatisfy(\.commands) ? " for commands" : whom.contains(where: \.commands) ? "" : " for \(harness)") + (stand.shares ? ", with others at its provider" : "")
+        case .allowed(let whom): "Allowed" + (whom.isEmpty ? " for the browser" : whom.allSatisfy(\.commands) ? " for commands" : whom.contains(where: \.commands) ? "" : " for \(harness)") + (stand.shares ? ", with others at its provider" : "")
         }
         return [now, from].compactMap { $0 }.joined(separator: " · ")
     }

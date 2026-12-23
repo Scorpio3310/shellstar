@@ -230,7 +230,7 @@ extension Tests {
         let opened = await send(hub, chat, .open, .init(url: there + "/agent"))
         check(kept == "before" && opened.ok && outside.all.contains("GET /agent"), "The page that was open stays, and a device opens for the agent: \(opened.text), \(outside.all)")
         _ = try await tab.evaluate("fetch('http://far.invalid/x', { mode: 'no-cors' }).catch(() => {})", in: .page)
-        check(await until { hub.tabProblems[id] == "Block Internet is on for this chat, so this page can't load from far.invalid." }, "What the device's page loads from the internet stays shut: \(hub.tabProblems[id] ?? "nothing")")
+        check(await until { hub.lacking(id)?.sites.map(\.host) == ["far.invalid"] }, "What the device's page loads from the internet stays shut: \(hub.lacking(id).map { "\($0)" } ?? "nothing")")
         let console = await send(hub, chat, .console).text
         check(console.contains("Not loaded, as Block Internet is on for this chat: http://far.invalid/x"), "and the console names it: \(console.prefix(300))")
         hub.takeOver(id)
@@ -354,13 +354,15 @@ extension Tests {
         let still = try await hub.frontTab(free.id)?.evaluate("return typeof RTCPeerConnection", in: .page) as? String
         check(still == "function" && hub.frontTab(free.id)?.wall == nil, "The other chat's page has it")
         let site = BrowserHub.site(URL(string: outside.origin)!)
-        check(hub.tabProblems[kept.id] == "Block Internet is on for this chat, so this page can't load from \(site).",
-              "The pane says once why the page is not whole: \(hub.tabProblems[kept.id] ?? "nothing")")
+        let lacks = hub.lacking(kept.id)
+        check(lacks?.open == false && lacks?.sites.map(\.host).contains(URL(string: outside.origin)!.host()!) == true && hub.tabProblems[kept.id] == nil, "The pane says why the page is not whole: \(lacks.map { "\($0)" } ?? "nothing"), \(site)")
         let console = await send(hub, kept, .console).text
         check(console.contains("Not loaded, as Block Internet is on for this chat: \(outside.origin)/img"), "The console names what was kept back: \(console.prefix(600))")
-        hub.tabProblems[kept.id] = nil
+        hub.quiet(kept.id)
+        check(hub.lacking(kept.id) == nil, "Until the person sends the line away")
         _ = await send(hub, kept, .reload)
-        check(hub.tabProblems[kept.id] == nil, "And not again for each page")
+        try await Task.sleep(for: .seconds(1))
+        check(hub.lacking(kept.id) == nil, "Which holds for the page when it loads again")
         let status = await send(hub, kept, .status).text
         check(status.contains("Block Internet is on for this chat: the browser opens and loads only this Mac"), "Status says it to the agent: \(status)")
         hub.close(free.id)

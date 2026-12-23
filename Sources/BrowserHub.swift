@@ -133,8 +133,10 @@ struct BrowserDoing: Sendable, Equatable {
     /// The rules that hold those pages, the same for every chat.
     @ObservationIgnored lazy var wall = BrowserWall(folder: filesFolder?.appendingPathComponent("rules", isDirectory: true)
         ?? fm.temporaryDirectory.appendingPathComponent("shellstar-rules-\(getpid())", isDirectory: true))
-    /// The chats whose pane has said once that a page asked for something beyond this Mac.
-    @ObservationIgnored var withheld: Set<UUID> = []
+    /// What Block Internet kept from the page of each tab, by chat and tab. See `BrowserMissing`.
+    var missing: [UUID: [String: BrowserMissing]] = [:]
+    /// The sites of those that the person sent away in a chat: the line doesn't name them again.
+    var quieted: [UUID: Set<String>] = [:]
     /// What the pane says about tabs it could not open, per chat, such as at the most tabs. The pane clears it.
     var tabProblems: [UUID: String] = [:]
     /// Of those, what the next page takes away: that one did not open, or what it was missing.
@@ -395,7 +397,8 @@ struct BrowserDoing: Sendable, Equatable {
         tabProblems[chat] = nil
         savedNotes[chat] = nil
         finds[chat] = nil
-        withheld.remove(chat)
+        missing[chat] = nil
+        quieted[chat] = nil
         addressFocus[chat] = nil
         notes[chat] = nil
         concludeClear(chat, false)
@@ -896,7 +899,8 @@ struct BrowserDoing: Sendable, Equatable {
         if !status, let record, (groups[chat]?.order.count ?? 0) >= 2 { head.append("Tab \(record.name).") }
         head += news(chat)
         // What happened meanwhile elsewhere, such as a clear in another chat, comes last.
-        return (head + lines + dialogNews(chat) + (notes.removeValue(forKey: chat) ?? [])).joined(separator: "\n")
+        let lacks = status ? [] : record.map(missingWords) ?? []
+        return (head + lines + lacks + dialogNews(chat) + (notes.removeValue(forKey: chat) ?? [])).joined(separator: "\n")
     }
     /// What a call is, to tell the same one sent again.
     nonisolated static func signature(_ request: BrowserRequest) -> String {

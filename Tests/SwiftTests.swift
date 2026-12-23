@@ -1915,13 +1915,13 @@ struct Tests {
                "Enter Full Screen"]
             .allSatisfy { title in items.contains { $0.title == title } }, "Window commands have menu items")
         let projectMenu = menus.bar.items.first { $0.title == "Project" }?.submenu?.items.map(\.title) ?? []
-        check(projectMenu.prefix(3) == ["Harness, Model and Engine…", "Change Model…", "Load Model"] && shortcut("Load Model") == "⌘L"
-              && shortcut("Harness, Model and Engine…") == "⌥⌘K" && shortcut("Open in Editor") == "", "The panel of all three comes first, then Load Model follows Change Model, with Command-L: \(projectMenu.prefix(3))")
+        check(projectMenu.prefix(4) == ["Harness…", "Model and Engine…", "Change Model…", "Load Model"] && shortcut("Load Model") == "⌘L"
+              && shortcut("Harness…") == "⌃⌘K" && shortcut("Model and Engine…") == "⌥⌘K" && shortcut("Open in Editor") == "", "The field's two panels come first, then Load Model follows Change Model, with Command-L: \(projectMenu.prefix(4))")
         let chatMenu = menus.bar.items.first { $0.title == "Chat" }?.submenu?.items.map(\.title) ?? []
         check(chatMenu == ["Run Later", "", "Commit…", "Merge Back…", "Remove Worktree…", "", "Run Check", "Keep as Benchmark Task…", "", "Go On in a Project…"], "The Chat menu has what comes of a chat: a new one onto the list for the night, its changes home, a check of them, or the chat into a project: \(chatMenu)")
         let fileMenu = menus.bar.items.first { $0.title == "File" }?.submenu?.items.map(\.title) ?? []
         check(fileMenu.prefix(2) == ["New Chat", "New Chat in a New Worktree"] && shortcut("New Chat in a New Worktree") == "⌥⌘N"
-              && projectMenu.prefix(4).last == "Launch Options…" && shortcut("Launch Options…") == "",
+              && projectMenu.prefix(5).last == "Launch Options…" && shortcut("Launch Options…") == "",
               "A chat in a worktree follows New Chat, and a project's launch options follow its model")
 
         picker.select(Project(path: project.path))

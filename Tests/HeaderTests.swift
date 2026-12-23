@@ -677,7 +677,7 @@ extension Tests {
         try await settled()
         found = elements(window)
         // A menu button has its name as its title, which these elements don't give: its value tells it.
-        check(found.filter { $0.role == "AXMenuButton" && $0.value == "Ask First" }.count == 1 && found.filter { $0.text == "Harness, model and engine" }.count == 1,
+        check(found.filter { $0.role == "AXMenuButton" && $0.value == "Ask First" }.count == 1 && ["Harness", "Model"].allSatisfy { name in found.filter { $0.text == name }.count == 1 },
               "VoiceOver finds each choice in the page's field once, not once for each part of its label: \(found.map { $0.role + " " + $0.text })")
         check(terminals.chats.isEmpty, "The header's checks leave no chat behind")
     }

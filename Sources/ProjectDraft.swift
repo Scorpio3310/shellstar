@@ -123,7 +123,7 @@ extension PickerState {
             Task { if await ChatAdding.done(conversation) { begin(chat) } }
             return
         }
-        // Asked here, over the field: in the chat it would stand between the words and their answer.
+        // Asked here, under the field: in the chat it would stand between the words and their answer.
         if inChat, place == .here, conversation.asksTrust() { return }
         // The words wait for the engine. One that is stopped is started for them.
         let stopped = catalog.state == .offline && !absent && engine.has(.start)

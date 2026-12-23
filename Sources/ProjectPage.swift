@@ -74,9 +74,11 @@ struct ProjectPage: View {
         GeometryReader { room in
             ScrollView {
                 VStack(spacing: 0) {
-                    if state.available(project.path) { opening } else { ProjectGone(state: state, project: project).frame(maxWidth: .infinity, alignment: .leading) }
-                    chats.padding(.top, 30)
-                    if state.screen == .projects { Feedback(state: state).padding(.top, 18) }
+                    if state.available(project.path) { opening } else {
+                        ProjectGone(state: state, project: project).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 30)
+                    }
+                    chats
+                    if state.screen == .projects, !state.available(project.path) { Feedback(state: state).padding(.top, 18) }
                 }
                 .frame(maxWidth: Self.width)
                 .padding(.horizontal, ChatColumn.margin).padding(.top, Self.over(room.size.height)).padding(.bottom, Self.under)
@@ -120,16 +122,12 @@ struct ProjectPage: View {
 
     @ViewBuilder private var opening: some View {
         let field = ProjectField(loose: loose, terminal: state.opensInTerminal, choosing: Binding { state.drafts.choosing } set: { state.drafts.choosing = $0 }) { if let draft = state.draft { state.begin(draft) } }
-        if let merge = state.git.pending(in: project.path) {
-            GitPendingCard(merge: merge) { state.git.lookAgain(project.path) }.padding(.bottom, 18)
-        }
         VStack(spacing: 18) {
             ChatOpening.Title(folder: project.path)
             VStack(alignment: .leading, spacing: 12) {
                 if !state.takesWords || state.draft == nil {
                     ProjectTerminalField(state: state, field: field)
                 } else if let draft = state.draft, let conversation = draft.conversation {
-                    if conversation.folderTrust != nil { ChatFolderTrustCard(conversation: conversation) }
                     ChatComposer(state: state, chat: draft, conversation: conversation, page: field, high: true)
                         // The person asks for it, also before the field is there: then the field hears of it once it is.
                         .onChange(of: state.drafts.focus, initial: true) { _, wanted in
@@ -141,13 +139,16 @@ struct ProjectPage: View {
                         .onChange(of: state.drafts.choosing) { _, open in if !open, state.screen == .projects, !state.searching { ChatAttachments.focus(conversation) } }
                         // Another project's page, in the same place.
                         .onChange(of: project.path) { if state.asksForKeyboard(project.path) { ChatAttachments.focus(conversation) } }
+                    // Under the field, which stays where it is.
+                    if conversation.folderTrust != nil { ChatFolderTrustCard(conversation: conversation) }
                 }
             }
         }
         // Over the line and the chats under it: the lists of commands and files hang down from the field.
         .zIndex(1)
         line.padding(.top, 12)
-        notes.padding(.top, 8)
+        // A note has its place in the room over the chats, so that they stay where they are.
+        notes.padding(.top, 8).padding(.bottom, 10).frame(minHeight: 38, alignment: .top)
     }
 
     /// Where the next chat works, how its model is, how the project's check went, and the way to what each chat is given.
@@ -173,7 +174,7 @@ struct ProjectPage: View {
     private func choose() { state.drafts.panel = state.harness.unavailable.isEmpty ? .model : .harness }
 
     /// What there is to say besides, a line each, and none without it: what would keep the chat from beginning, what became of
-    /// its worktree, and an update of the harness.
+    /// its worktree, what the app says of the last step, an update of the harness, and a merge that git was stopped in.
     @ViewBuilder private var notes: some View {
         let word = ProjectWord.of(state)
         VStack(spacing: 7) {
@@ -184,6 +185,7 @@ struct ProjectPage: View {
                 Label(state.worktreeFault, systemImage: "exclamationmark.triangle.fill").foregroundStyle(ChatInk.warning).textSelection(.enabled)
                     .lineLimit(4).fixedSize(horizontal: false, vertical: true)
             }
+            if state.screen == .projects { Feedback(state: state) }
             if let note = state.harnessNote(state.upgrade), !note.warns {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Image(systemName: "arrow.down.circle").accessibilityHidden(true)
@@ -191,6 +193,7 @@ struct ProjectPage: View {
                     Button(note.button) { state.act(on: note) }.controlSize(.small).fixedSize().padding(.vertical, -3).help(state.harnessNoteButtonHelp(note))
                 }
             }
+            if let merge = state.git.pending(in: project.path) { GitPendingCard(merge: merge) { state.git.lookAgain(project.path) }.padding(.top, 5) }
         }
         .font(.system(size: ProjectLineType.size)).foregroundStyle(ChatInk.secondary).padding(.horizontal, Self.inset)
     }

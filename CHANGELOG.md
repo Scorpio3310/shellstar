@@ -5,6 +5,7 @@
 ### New
 
 - **One page to begin a chat.** A click on a project, its **+** and **New Chat** all bring "New chat in" the project, with the field in the middle of the window. There are no empty chats in the sidebar any more: a chat has its row from its first message on.
+- **Harness, model and mode are three buttons** in the field, the same on a project's page and in every chat. The model says which engine it runs on, and its panel has the engines, their models with what each can do, the effort and Ultracode.
 - **Choose where a chat works, under the field.** This folder, a new worktree, or one that is there, each with the chat in it. A new worktree is named after your message and made only when you send it. **Change Branch** and **Commit…** are there too.
 - **Chats that say more.** On a project's page each chat has a second line: what it asks, what it does now, or the last thing said.
 - **Allow single sites with Block Internet on.** Click **Allow…** at a site the chat was kept from, or use **Add Site…**: for this chat, or always in its project. It counts at once. The app tries the site first and tells you when its provider would let other sites through with it.

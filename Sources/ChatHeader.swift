@@ -234,8 +234,8 @@ struct EngineDot: View {
 /// The status bar's first item: the engine with its dot, and the chat's model, as one pop-up. Its menu says how the
 /// engine is and offers what can be done about it here: Start, Reload, going on with another model where the chat
 /// offers that, Check Setup and the engine's settings. The engine is the chat's, also where the window's is another one.
-/// The model for the next message is the composer's, and a project's own model is changed on its page (Project › Change
-/// Model…).
+/// Another engine and the model for the next message are the composer's to choose, in a panel that opens from here as well.
+/// A project's own are changed on its page.
 struct EngineStatusMenu: View {
     let state: PickerState
     let chat: OpenChat
@@ -265,6 +265,9 @@ struct EngineStatusMenu: View {
                 }
             }
             Divider()
+            if chat.conversation != nil {
+                Button("Change Engine or Model…") { state.show(chat, focus: false); chat.conversation?.panels.open = .model }
+            }
             Button(CheckSetupWindow.menuTitle) { state.checkSetup(of: chat) }
             Button("Engine Settings…") { state.openSettings(pane: .engine) }
         } label: {

@@ -172,26 +172,35 @@ final class ChatSessionController {
     /// The reasoning efforts the engine offers for the model, least first, and the one chosen. Empty while it offers none.
     private(set) var efforts: [String] = []
     private(set) var effort: String?
+    /// The panels of the field: the model's, with its engine and the efforts.
+    let panels = ChoicePanels()
     /// What the harness says of its effort now (`ChatEffort.choices`).
     private(set) var effortStanding = ChatEffort.Standing()
-    /// Before the program has said which efforts there are, as after a quit, the one it will begin with stands alone.
+    /// Before the program has said which efforts there are, they are the ones it said last for the model. Where it never did, as
+    /// in a chat from before the app kept them, the one it will begin with stands alone.
     var effortChoices: [ChatEffort.Choice] {
+        if efforts.isEmpty, engine == nil, let known = owns.levels(harness, model) {
+            return ChatEffort.choices(known, chosen: effort ?? owns.own(harness, model), standing: .init(own: owns.own(harness, model), returns: true))
+        }
         if efforts.isEmpty, engine == nil, let effort {
             return [ChatEffort.Choice(id: effort, title: ChatEffort.title(effort) + (effort == effortStanding.own ? " · default" : ""), on: true)]
         }
         return ChatEffort.choices(efforts, chosen: effort, standing: effortStanding)
     }
     /// The effort where it isn't the harness's own, for the composer's button.
-    var effortNamed: String? { capabilities.effort ? ChatEffort.named(effortChoices, standing: effortStanding) : nil }
+    var effortNamed: String? {
+        guard capabilities.effort else { return nil }
+        return ChatEffort.named(effortChoices, standing: .init(own: effortStanding.own ?? (engine == nil ? owns.own(harness, model) : nil)))
+    }
     /// What the harnesses said their own efforts are.
     private let owns: ChatEffort.Owns
     /// Ultracode as the harness says it now (`ChatEngine.ultracode`).
     private var ultracodeSaid: Bool?
     /// As it was turned on or off in this chat, in the menu or by a command. Each start of the program begins so. Nil: never.
     private(set) var ultracodeChosen: Bool?
-    /// Whether it is on, for the menu and the button. Nil where it is not to be had, and until the program has said that it is;
-    /// a chat that will begin with it says so before, as after a quit.
-    var ultracode: Bool? { ultracodeSaid ?? (engine == nil && ultracodeChosen == true ? true : nil) }
+    /// Whether it is on, for the panel and the button. Nil where it is not to be had, and until a program has said that it is: this
+    /// chat's, or before that one runs an earlier one's with the model. A chat that will begin with it says so before, as after a quit.
+    var ultracode: Bool? { ultracodeSaid ?? (engine != nil ? nil : ultracodeChosen == true ? true : owns.splits(harness, model) ? false : nil) }
     /// The modes the harness offers in its own words, and its models on the chat's engine, as the engine said them last
     /// (see ChatOptions.swift). No modes for a harness the app has its own words for.
     private(set) var modes: [ChatModeOption] = []
@@ -1054,6 +1063,11 @@ final class ChatSessionController {
     /// The reasoning effort for the next turns, while the program runs. Nil, or the harness's own level by its name, is the
     /// harness's own again: the chat then starts without one, as before any was chosen.
     func setEffort(_ next: String?) async throws {
+        // A chat that has not begun, on a project's page or after a quit, begins with it.
+        if engine == nil, owns.levels(harness, model) != nil {
+            effort = next == owns.own(harness, model) ? nil : next
+            return
+        }
         let engine = try live(), chosen = next == effortStanding.own ? nil : next, said = engine.effortStanding
         // One that says no level of its own in this chat, and has no other way back to it, is asked for it by its name.
         try await engine.setEffort(chosen == nil && said.own == nil && !said.returns ? next : chosen)
@@ -1169,6 +1183,12 @@ final class ChatSessionController {
         guard engine == nil else { return }
         permission = mode
     }
+    /// The same for the effort and Ultracode, as far as the model of this one takes them.
+    func take(effort next: String?, ultracode on: Bool?) {
+        guard engine == nil else { return }
+        if let next, owns.levels(harness, model)?.contains(next) == true { effort = next }
+        if on == true, owns.splits(harness, model) { ultracodeChosen = true }
+    }
     /// The modes for the composer's menu: the harness's own, or the app's words for its modes.
     var permissionModes: [ChatPermissionMode] {
         var all = modes.isEmpty ? ChatPermissionMode.modes(harness) : modes.map(ChatPermissionMode.init)
@@ -1250,6 +1270,8 @@ final class ChatSessionController {
         var standing = engine.effortStanding
         if let own = standing.own { owns.keep(own, harness, model) } else if (standing.now ?? effort) != nil { standing.own = owns.own(harness, model) }
         effortStanding = standing
+        if said, !efforts.isEmpty { owns.keep(levels: efforts, harness, model) }
+        if engine.ultracode != nil { owns.keepSplits(harness, model) }
         if said, let effort, !efforts.contains(effort) { self.effort = nil }
         ultracodeSaid = engine.ultracode
         // Turned on or off by a command, or on by the person's settings: the chat stays so.

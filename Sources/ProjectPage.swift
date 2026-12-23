@@ -279,7 +279,7 @@ struct ProjectTerminalField: View {
                 .font(.system(size: 14)).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
                 .frame(minHeight: 51, alignment: .topLeading)
             HStack(spacing: 2) {
-                ProjectRunsButton(state: state, open: field.$choosing, names: ProjectRunsButton.names(state))
+                ChatChoices(state: state, chat: nil, conversation: nil, page: field)
                 Spacer(minLength: 8)
                 Button("Open in Terminal") { state.beginInTerminal() }
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!ready)

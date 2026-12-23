@@ -876,6 +876,18 @@ final class PickerState {
         watch.find(state, of: target.identity)
         return state
     }
+    /// Whether the other engines answer, for the model's panel, which asks each once as it opens.
+    private(set) var engineLooks: [EngineKind: Catalog.State] = [:]
+    /// Only those on this Mac, and those that are there: to look at a list sends nothing to another computer.
+    func lookAtEngines() async {
+        for kind in EngineKind.allCases where kind != engine.kind && !(kind == .endpoint && endpoint == nil) {
+            let other = engines(kind, store)
+            guard other.local else { continue }
+            let found = await services.health(other)
+            guard !Task.isCancelled else { return }
+            if engineLooks[kind] != found { engineLooks[kind] = found }
+        }
+    }
     /// What engines other than the window's last answered when they were asked for their models, for the chats that run on
     /// them, by the engine's identity.
     private(set) var lists: [String: Catalog] = [:]
@@ -888,7 +900,11 @@ final class PickerState {
     /// Asks the engine of a chat on another one than the window's for its models.
     func list(for chat: OpenChat) async {
         guard let other = otherEngine(of: chat) else { return }
-        let id = other.identity, answer = await fetch(other, chat.tool)
+        await list(other, for: chat.tool)
+    }
+    /// The same of any engine but the window's, as the model's panel asks one that is only looked at.
+    func list(_ other: any Engine, for tool: String) async {
+        let id = other.identity, answer = await fetch(other, tool)
         let found = enginesFound[id], says = answer.state == .empty ? .ready : answer.state
         // A server busy with a long prompt answers late: what it listed before still stands, as in the window.
         if answer.state != .timeout || lists[id]?.models.isEmpty ?? true { lists[id] = answer }
@@ -2803,7 +2819,7 @@ final class PickerState {
                 let replaced = terminals.chats.first { $0.id == replacing }
                 // Resume with Another Model in the Chat view goes on there, with the same conversation.
                 if let replaced, replaced.conversation != nil, mode == "resume", let chat, chat == replaced.conversationID {
-                    resumeInChat(replaced, on: model)
+                    resumeInChat(replaced, on: model, engine)
                     return
                 }
                 // The page's chat is made again for the model, and has the words then.
@@ -3257,6 +3273,8 @@ final class PickerState {
     }
     /// Start under a chat: the engine the chat runs on.
     func startServer(of chat: OpenChat) { startServer(chat.engine ?? engine, asked: true) }
+    /// Start in the model's panel, of an engine that the chat could go on on.
+    func start(_ target: any Engine, under chat: OpenChat) { startServer(target, asked: true) }
     /// Engines other than the window's that are being started, from a notice or under a chat that runs on one.
     private(set) var startingElsewhere: Set<String> = []
     /// `asked`: from the window, which then says when it did not work, also of another engine than its own.
@@ -3722,7 +3740,7 @@ final class PickerState {
     /// Resume with Another Model for a chat in Chat mode: its program starts again in the Chat view on the same
     /// conversation, on the model chosen, once the one that runs has gone. One whose program does not run starts on it
     /// with the next message.
-    private func resumeInChat(_ chat: OpenChat, on model: Model) {
+    private func resumeInChat(_ chat: OpenChat, on model: Model, _ runs: any Engine) {
         let harness = harness(chat.tool)
         // The models were checked against the project's harness. Another one may need a larger context window.
         if harness.id != tool, let floor = harness.minimum, let limit = model.limit, limit < floor {
@@ -3734,8 +3752,21 @@ final class PickerState {
         chatContext[chat.id] = nil
         carriedContext[chat.id] = nil
         chat.limit = model.limit
-        let runs = engine
         Task { await chat.restartChat(model: model.id, engine: runs) }
+    }
+    /// A chat in the Chat view goes on on another engine, with a model of that one: its program starts again on the same
+    /// conversation, and one that doesn't run starts there with the next message. The project keeps its engine. What is in
+    /// the way is said, and the chat stays as it is.
+    func move(_ chat: OpenChat, to id: String, on target: any Engine) async -> String? {
+        guard settled(chat) else { return OpenChat.stillMoving }
+        if let refusal = moveRefusal(chat, to: target) { return refusal }
+        guard let model = catalog(of: target, for: chat.tool).model(id), !model.blocked else { return "\(id) is not on \(target.name) any more." }
+        // A chat kept off the internet, or with its sites chosen, may not run there. Asked before anything ends.
+        await networks.ready()
+        if let problem = await startProblem(chat.tool, network.next(chat.id), target, [model.id], for: chat) { return problem }
+        if let refusal = moveRefusal(chat, to: target) { return refusal }
+        resumeInChat(chat, on: model, target)
+        return nil
     }
     /// The models a chat runs on, by oMLX's names: the one it was started with, the one that gave its newest
     /// reply, and for Claude Code the tier models oMLX sets for it.
@@ -3919,7 +3950,8 @@ final class PickerState {
         case .continueChat: return usable && continues(in: target)
         // The list of earlier chats, or the harness's own when the launcher cannot read its chats.
         case .resume: return usable && (harness(in: target).lists || (chat == nil && !chats.isEmpty))
-        case .changeRuns: return selected != nil && chat == nil && screen == .projects && available(path)
+        case .changeRuns: return screen == .projects && (chat.map { $0.conversation != nil } ?? (selected != nil && available(path)))
+        case .changeHarness: return selected != nil && chat == nil && screen == .projects && available(path)
         case .changeModel, .remove, .launchOptions: return selected != nil && chat == nil
         // The chats without a project have their place, first in the list.
         case .pin: return selected != nil && chat == nil && !LooseChats.is(path)
@@ -3995,7 +4027,8 @@ final class PickerState {
         case .runLater: show(.later)
         case .sendLater: if let chat = laterChat { runLater(chat) }
         case .changeModel: show(.models)
-        case .changeRuns: drafts.choosing = true
+        case .changeRuns: if let chat { chat.conversation?.panels.open = .model } else { drafts.panel = .model }
+        case .changeHarness: drafts.panel = .harness
         case .launchOptions: show(.options)
         case .worktreeChat:
             // A chat's project may not have been looked at yet, so the repository's own files are asked here.
@@ -4126,8 +4159,8 @@ final class PickerState {
     /// The window's own keys. A project's page is there to write on, so a letter is never a command of the window's: each
     /// command is in the menu bar. The menu bar handles everything with Command, and returns false here.
     func key(_ event: NSEvent, focus: KeyFocus = .window, voiceOver: Bool = false) -> Bool {
-        // The page's panel is open over its field, which may still have the keyboard.
-        if drafts.choosing, screen == .projects, focus != .composing, event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+        // A panel is open over its field, which may still have the keyboard.
+        if openPanels != nil, focus != .composing, event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
            runsKey(event.keyCode) { return true }
         // Until an input method commits its text, Return, Escape and the arrows belong to it.
         // The question before an unload answers to Return and Escape itself.

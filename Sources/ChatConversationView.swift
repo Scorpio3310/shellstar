@@ -220,7 +220,7 @@ struct ChatConversationView: View {
             if opens {
                 ChatDock(state: state, chat: chat, conversation: conversation, opens: true)
                     .frame(maxWidth: ChatColumn.width)
-                    .padding(.horizontal, ChatColumn.margin).padding(.top, ProjectPage.top)
+                    .padding(.horizontal, ChatColumn.margin).padding(.top, ProjectPage.least)
             }
         }
         .animation(ChatMotion.snappy, value: conversation.find.shown)

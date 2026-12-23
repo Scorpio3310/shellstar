@@ -48,7 +48,7 @@ enum Command: Int, CaseIterable {
         case .statusBar: "Hide Status Bar"
         case .updateHarness: "Update Harness…"
         case .launchOptions: "Launch Options…"
-        case .worktreeChat: "New Chat in Worktree…"
+        case .worktreeChat: "New Chat in a New Worktree"
         case .newTab: "New Tab"
         case .reopenTab: "Reopen Closed Tab"
         case .previousTab: "Show Previous Tab"

@@ -26,11 +26,6 @@ extension PickerState {
         show(chat, focus: true)
     }
 
-    /// Starts a chat in a project, whatever is shown now.
-    func newChat(in project: Project) {
-        select(project)
-        launch("new")
-    }
     /// Where New Chat begins one: where the chat that is shown runs, else in the project that is selected. Nil without a
     /// project, and among the chats that have none.
     var newChatPlace: Project? {
@@ -124,7 +119,7 @@ struct SidebarBell: View {
     }
 }
 
-/// New Chat. A click begins one where the person is; its menu, on a longer press, asks where.
+/// New Chat. A click goes to the page of the project where the person is; its menu, on a longer press, asks which.
 struct SidebarNewChat: View {
     let state: PickerState
 
@@ -132,7 +127,7 @@ struct SidebarNewChat: View {
         Menu {
             if let place = state.newChatPlace {
                 Button("In \(place.name)", systemImage: "folder") { state.perform(.newChat) }.disabled(!state.enabled(.newChat))
-                Button("In a New Worktree…", systemImage: "arrow.triangle.branch") { state.perform(.worktreeChat) }
+                Button("In a New Worktree", systemImage: ProjectPlaceMenu.tree) { state.perform(.worktreeChat) }
                     .disabled(!state.enabled(.worktreeChat))
             }
             Button("Without a Project", systemImage: LooseChats.symbol) { state.perform(.looseChat) }.disabled(!state.enabled(.looseChat))

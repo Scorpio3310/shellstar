@@ -232,7 +232,7 @@ struct Tests {
         load: { _, _ in fatalError("Unexpected load") }, unload: { _, _ in fatalError("Unexpected unload") },
         activity: { _ in fatalError("Unexpected status request") }, repository: { _ in nil },
         worktree: { _ in fatalError("Unexpected git worktree") }, plan: { try Git.plan(for: $0, branch: $1) },
-        history: { _, _ in [] }, changes: { _ in nil },
+        history: { _, _ in [] }, changes: { _ in nil }, trees: { _ in [] }, branches: { _ in [] }, change: { _, _, _ in fatalError("Unexpected git switch") },
         editor: { _ in nil }, open: { _, _ in fatalError("Unexpected editor") }, speeds: { _ in [:] }, recent: { _ in [:] },
         pace: { _ in nil }, session: { _ in nil }, identify: { _, _, _ in nil }, figures: { _, _ in nil }, context: { _, _, _, _ in nil },
         present: { _ in true }, version: { _, _ in nil },
@@ -268,9 +268,9 @@ struct Tests {
     nonisolated static let ownFound = Mutex<[Harness]?>(nil)
     nonisolated static let sample = [
         Chat(id: "11111111-1111-4111-8111-111111111111", title: "Fix the login redirect loop",
-             time: now.addingTimeInterval(-900), model: large, branch: "main", tokens: 300100),
+             time: now.addingTimeInterval(-900), model: large, branch: "main", tokens: 300100, said: "The guard ran before the session was there. It waits for it now."),
         Chat(id: "22222222-2222-4222-8222-222222222222", title: "Add dark mode to the settings page",
-             time: now.addingTimeInterval(-10800), model: medium, branch: "dark-mode", tokens: 86000),
+             time: now.addingTimeInterval(-10800), model: medium, branch: "dark-mode", tokens: 86000, said: "Every colour of the page has a dark one now."),
         Chat(id: "33333333-3333-4333-8333-333333333333", title: "Explain the build script",
              time: now.addingTimeInterval(-90000), model: large, branch: "main", tokens: 21500),
         Chat(id: "44444444-4444-4444-8444-444444444444", title: "Write tests for the model catalog",
@@ -1733,8 +1733,11 @@ struct Tests {
               && picker.projects.prefix(3).map(\.path) == [inner.path, drops.path, link.path] && commands.count == 6
               && picker.screen == .projects && !picker.pendingLaunch,
               "Several dropped items are all listed, the first is selected, and none is started")
-        check(picker.open([package], launch: true) && picker.path == drops.path && picker.screen == .models && picker.pendingLaunch,
-              "One item dropped on the icon goes on to launch")
+        picker.drafts.focus = nil
+        check(picker.open([package], launch: true) && picker.path == drops.path && picker.screen == .projects && !picker.pendingLaunch && picker.drafts.focus == drops.path,
+              "One item dropped on the icon is there to begin a chat in: its page, with the cursor in the field")
+        picker.launch("new")
+        check(picker.screen == .models && picker.pendingLaunch, "where a first chat asks for a model")
         picker.show(.projects)
 
         // A digit selects.
@@ -1912,13 +1915,13 @@ struct Tests {
                "Enter Full Screen"]
             .allSatisfy { title in items.contains { $0.title == title } }, "Window commands have menu items")
         let projectMenu = menus.bar.items.first { $0.title == "Project" }?.submenu?.items.map(\.title) ?? []
-        check(projectMenu.prefix(3) == ["Harness, Model and Engine…", "Change Model…", "Load Model"] && shortcut("Load Model") == "⌘L"
-              && shortcut("Harness, Model and Engine…") == "⌥⌘K" && shortcut("Open in Editor") == "", "The panel of all three comes first, then Load Model follows Change Model, with Command-L: \(projectMenu.prefix(3))")
+        check(projectMenu.prefix(4) == ["Harness…", "Model and Engine…", "Change Model…", "Load Model"] && shortcut("Load Model") == "⌘L"
+              && shortcut("Harness…") == "⌃⌘K" && shortcut("Model and Engine…") == "⌥⌘K" && shortcut("Open in Editor") == "", "The field's two panels come first, then Load Model follows Change Model, with Command-L: \(projectMenu.prefix(4))")
         let chatMenu = menus.bar.items.first { $0.title == "Chat" }?.submenu?.items.map(\.title) ?? []
         check(chatMenu == ["Run Later", "", "Commit…", "Merge Back…", "Remove Worktree…", "", "Run Check", "Keep as Benchmark Task…", "", "Go On in a Project…"], "The Chat menu has what comes of a chat: a new one onto the list for the night, its changes home, a check of them, or the chat into a project: \(chatMenu)")
         let fileMenu = menus.bar.items.first { $0.title == "File" }?.submenu?.items.map(\.title) ?? []
-        check(fileMenu.prefix(2) == ["New Chat", "New Chat in Worktree…"] && shortcut("New Chat in Worktree…") == "⌥⌘N"
-              && projectMenu.prefix(4).last == "Launch Options…" && shortcut("Launch Options…") == "",
+        check(fileMenu.prefix(2) == ["New Chat", "New Chat in a New Worktree"] && shortcut("New Chat in a New Worktree") == "⌥⌘N"
+              && projectMenu.prefix(5).last == "Launch Options…" && shortcut("Launch Options…") == "",
               "A chat in a worktree follows New Chat, and a project's launch options follow its model")
 
         picker.select(Project(path: project.path))
@@ -1938,7 +1941,7 @@ struct Tests {
         check(picker.modelSearching && commands.count == 7, "Find goes to the sheet's search, and a disabled command does nothing")
         picker.show(.projects)
         picker.apply(Catalog(state: .offline))
-        check(!([.newChat, .continueChat, .resume] as [Command]).contains(where: picker.enabled) && picker.enabled(.changeModel)
+        check(!([.continueChat, .resume] as [Command]).contains(where: picker.enabled) && picker.enabled(.newChat) && picker.enabled(.changeModel)
               && picker.enabled(.openFolder), "Without oMLX no chat can start")
         picker.notice = ""
         for command in [Command.resume, .continueChat] { await menu(command) }
@@ -1978,10 +1981,14 @@ struct Tests {
         picker.openSettings = { settingsOpened += 1 }
         picker.perform(.settings)
         check(settingsOpened == 1, "Settings opens from the menu")
+        picker.drafts.focus = nil
         picker.perform(.newChat)
+        await picker.settled()
+        check(picker.drafts.focus == project.path && commands.count == 7 && !picker.launching, "New Chat from the menu goes to the project's page, with the cursor in its field, and starts nothing")
+        picker.launch("new")
         picker.perform(.continueChat)
         await picker.settled()
-        check(commands.last == ["--native","new",project.path,large, "claude"] && commands.count == 8, "New Chat from the menu launches once")
+        check(commands.last == ["--native","new",project.path,large, "claude"] && commands.count == 8, "While a chat is on its way another command starts none")
         picker.perform(.resume)
         check(picker.screen == .chats, "Resume from the menu lists the chats")
         picker.show(.projects)
@@ -2646,7 +2653,7 @@ struct Tests {
         check(await until { third.chatsRestored } && third.terminals.chats.map(\.folder) == [two.path, two.path],
               "A kept chat whose folder is gone is not listed")
         let plain = third.terminals.chats[0], other = third.terminals.chats[1]
-        check(plain.subtitle == "From last time" && !third.resumes(plain) && other.tool == "codex" && third.resumes(other) && third.goesOn(plain),
+        check(plain.subtitle == "Claude Code chat" && !third.resumes(plain) && other.tool == "codex" && third.resumes(other) && third.goesOn(plain),
               "Without a known conversation it is only a chat from last time. One of another harness than the project has now goes on in its own")
         third.resume(in: plain)
         await third.settled()
@@ -2721,25 +2728,29 @@ struct Tests {
         await fourth.settled()
         check(fourth.repository == Repository(branch: "main") && fourth.can(.worktreeChat), "One in a repository is")
         fourth.perform(.worktreeChat)
-        check(fourth.screen == .worktree && fourth.worktreeDraft.hasPrefix("chat-") && fourth.worktreePlan?.folder == base + "shop-" + fourth.worktreeDraft
-              && fourth.worktreeProblem.isEmpty && fourth.worktreeFault.isEmpty && !fourth.worktreeBusy,
-              "The sheet opens with a name for the branch and says where the worktree goes")
+        check(fourth.place.isNew && fourth.screen == .projects && fourth.branchToCome?.hasPrefix("chat-") == true && fourth.drafts.focus == shop.path
+              && !fourth.worktreeBusy && made.get().isEmpty, "New Chat in a New Worktree is the project's page with one to be made, and nothing is made yet")
+        fourth.show(.worktree)
+        check(fourth.worktreeDraft == fourth.branchToCome && fourth.worktreePlan?.folder == base + "shop-" + fourth.worktreeDraft && fourth.worktreeProblem.isEmpty,
+              "The sheet has the branch's name and says where the worktree goes")
         fourth.worktreeDraft = "a b"
-        fourth.createWorktree()
-        check(fourth.worktreePlan == nil && fourth.worktreeProblem == "git does not take this as a branch name." && made.get().isEmpty && !fourth.worktreeBusy,
-              "A name that cannot be used makes nothing")
+        fourth.nameWorktree()
+        check(fourth.worktreePlan == nil && fourth.worktreeProblem == "git does not take this as a branch name." && fourth.screen == .worktree,
+              "A name that cannot be used is not taken")
         fourth.worktreeDraft = "fix-login"
+        fourth.nameWorktree()
+        check(fourth.screen == .projects && fourth.branchToCome == "fix-login" && made.get().isEmpty, "One that can holds for the worktree to come")
+        fourth.settleDraft()
         answer.set("git: fatal: nope")
         gate.set(false)
-        fourth.createWorktree()
-        check(fourth.worktreeBusy && !fourth.can(.worktreeChat) && fourth.key(pressed(53, "\u{1B}")) && fourth.screen == .worktree,
-              "While git works the sheet waits: Escape does not close it, and no second worktree is asked for")
-        fourth.createWorktree()
+        fourth.begin(fourth.draft!)
+        check(fourth.worktreeBusy && !fourth.can(.worktreeChat), "While git works no second worktree is asked for")
+        fourth.begin(fourth.draft!)
         gate.set(true)
-        check(await until { !fourth.worktreeBusy } && made.get().count == 1 && fourth.worktreeFault == "git: fatal: nope" && fourth.screen == .worktree
-              && fourth.terminals.chats.isEmpty && fourth.path == shop.path, "What git says when it fails is shown in the sheet, and nothing starts")
+        check(await until { !fourth.worktreeBusy } && made.get().count == 1 && fourth.worktreeFault == "git: fatal: nope"
+              && fourth.terminals.chats.isEmpty && fourth.path == shop.path, "What git says when it fails is said on the page, and nothing starts")
         answer.set(nil)
-        fourth.createWorktree()
+        fourth.begin(fourth.draft!)
         check(await until { fourth.terminals.chats.count == 1 } && fourth.worktreeFault.isEmpty, "When git has made the worktree, a chat opens")
         await fourth.settled()
         let tree = base + "shop-fix-login"
@@ -2754,14 +2765,17 @@ struct Tests {
         fourth.select(Project(path: shop.path))
         await fourth.settled()
         fourth.perform(.worktreeChat)
+        fourth.show(.worktree)
         fourth.worktreeDraft = "later"
+        fourth.nameWorktree()
+        fourth.settleDraft()
         gate.set(false)
-        fourth.createWorktree()
-        fourth.show(.projects)
+        fourth.begin(fourth.draft!)
+        fourth.select(Project(path: one.path))
         gate.set(true)
         check(await until { !fourth.worktreeBusy && fourth.notice == "The worktree shop-later is ready." } && fourth.terminals.chats.count == 1
-              && fourth.projects.contains { $0.path == base + "shop-later" } && fourth.path == shop.path,
-              "A worktree that is ready after its sheet was left joins the list, and no chat starts behind anyone's back")
+              && fourth.projects.contains { $0.path == base + "shop-later" } && fourth.path == one.path,
+              "A worktree that is ready after its page was left joins the list, and no chat starts behind anyone's back")
         fourth.terminals.endAll()
         _ = await until { !fourth.terminals.busy }
 
@@ -2799,6 +2813,26 @@ struct Tests {
         check(sibling?.folder == root.path + "/depot-worktrees/depot-next" && sibling?.project == root.path + "/depot-worktrees/depot-next/docs"
               && (try? Git.plan(for: depot.path, branch: "side/quest")) == nil,
               "From the real worktree the next one goes beside it, and the branch that was just made is known to be there")
+        // The worktrees and the branches as the project's page has them, and a branch that the folder changes to.
+        let there = await Git.trees(depot.appendingPathComponent("docs").path), real1 = SidebarWorktree.realPath(side)
+        check(there.map(\.branch) == ["side/quest"] && there.first?.path == real1 + "/docs", "The project's folder in each of the repository's other worktrees: \(there)")
+        let back = await Git.trees(asked.project), outside = await Git.trees(root.path)
+        check(back.map(\.branch) == ["trunk"] && outside.isEmpty, "and from a worktree the repository's own folder")
+        guard git(depot, "branch", "topic"), git(depot, "branch", "other") else { fatalError("FAILED: git branch") }
+        let free = await Git.branches(depot.path)
+        check(Set(free) == ["topic", "other"], "The branches it can change to are not its own and not one that a worktree has: \(free)")
+        let work = GitWork(tool: real, shell: shell, environment: quiet)
+        check(await Git.change(depot.path, to: "topic", work: work) == nil && Git.repository(depot.path)?.branch == "topic"
+              && (try? String(contentsOf: depot.appendingPathComponent("a.txt"), encoding: .utf8)) == "changed", "The folder changes its branch, and what is not committed goes along")
+        guard git(depot, "commit", "-q", "-am", "two") else { fatalError("FAILED: git commit") }
+        try "mine".write(to: depot.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        let lost = await Git.change(depot.path, to: "trunk", work: work)
+        check(lost == "Changes that are not committed are in the way of trunk. Commit them first." && Git.repository(depot.path)?.branch == "topic"
+              && (try? String(contentsOf: depot.appendingPathComponent("a.txt"), encoding: .utf8)) == "mine", "and stays where a change would be lost: \(lost ?? "-")")
+        let taken = await Git.change(depot.path, to: "side/quest", work: work), none = await Git.change(depot.path, to: "nowhere", work: work)
+        check(taken?.hasPrefix("git: fatal:") == true && none?.hasPrefix("git: fatal:") == true && Git.repository(depot.path)?.branch == "topic", "A branch that a worktree has, or that is not there, is refused in git's words: \(taken ?? "-") \(none ?? "-")")
+        guard git(depot, "checkout", "-q", "-f", "trunk") else { fatalError("FAILED: git checkout") }
+        try "changed".write(to: depot.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         // Programs that a repository names for git to run. Nobody has said yet that the folder is to be trusted.
         let hooks = depot.appendingPathComponent(".git/hooks"), ran = root.appendingPathComponent("hook-ran")
         try fm.createDirectory(at: hooks, withIntermediateDirectories: true)
@@ -3908,10 +3942,10 @@ struct Tests {
         await window.settled()
         check(store.harnesses() == [one: "codex"] && window.tool == "codex" && window.catalog.tool == "codex"
               && window.enabled(.newChat) && window.enabled(.continueChat) && window.enabled(.resume), "A choice is saved for the selected project")
-        for command in [Command.continueChat, .newChat] {
-            window.perform(command)
-            await window.settled()
-        }
+        window.perform(.continueChat)
+        await window.settled()
+        window.launch("new")
+        await window.settled()
         check(commands == [["--native", "continue", one, large, "codex"], ["--native", "new", one, large, "codex"]] && window.screen == .projects,
               "Its chats start with that harness")
         window.perform(.resume)
@@ -3966,19 +4000,19 @@ struct Tests {
         window.select(project(three))
         check(window.harnesses.first?.id == "newcomer" && window.harnesses.count == 7 && window.enabled(.newChat) && !window.enabled(.continueChat),
               "A project's harness that oMLX does not list is still its choice")
-        window.perform(.newChat)
+        window.launch("new")
         await window.settled()
         check(commands.last == ["--native", "new", three, large, "newcomer"], "and is started as oMLX starts it")
 
         // Block Internet is a sandbox only the window's chats start in, and these go to Terminal.
         let handed = commands.count
         window.setNetworkPolicy(NetworkPolicy(quietNewChats: true, blockNewChats: true))
-        window.perform(.newChat)
+        window.launch("new")
         await window.settled()
         check(commands.count == handed && window.notice == PickerState.unblocked && window.notice.contains("Choose This Window for chats"),
               "A chat that is to be kept off the internet is not handed to Terminal, and the window says why")
         window.setNetworkPolicy(NetworkPolicy(quietNewChats: true))
-        window.perform(.newChat)
+        window.launch("new")
         await window.settled()
         check(commands.count == handed + 1, "With Quiet, which protects nothing, it goes")
         window.setNetworkPolicy(NetworkPolicy())
@@ -6986,8 +7020,11 @@ extension Tests {
         let beforeNew = terminals.chats.count
         picker.perform(.newChat)
         await picker.settled()
-        check(terminals.chats.count == beforeNew + 1 && terminals.shown?.folder == quiet.path && picker.projects.contains { $0.path == quiet.path }
-              && picker.selected?.path == quiet.path, "Command-N in a shown chat starts another chat in that chat's project, and lists the project again")
+        check(terminals.chats.count == beforeNew && terminals.shown == nil && picker.projects.contains { $0.path == quiet.path }
+              && picker.selected?.path == quiet.path && picker.drafts.focus == quiet.path, "Command-N in a shown chat goes to that chat's project, and lists it again")
+        picker.launch("new")
+        await picker.settled()
+        check(terminals.chats.count == beforeNew + 1 && terminals.shown?.folder == quiet.path, "where another chat begins")
         terminals.shown?.begin()
 
         // A folder dropped on the window, or handed over by another copy of the app, while a chat is shown.
@@ -6998,8 +7035,11 @@ extension Tests {
         let opened = terminals.chats.count
         picker.open([first], launch: true)
         await picker.settled()
-        check(terminals.chats.count == opened + 1 && terminals.shown?.folder == first.path && commands.isEmpty,
-              "A folder opened with the app while chats run starts one more chat in the window")
+        check(terminals.chats.count == opened && terminals.shown == nil && picker.path == first.path && picker.drafts.focus == first.path && twin.running && commands.isEmpty,
+              "A folder opened with the app while chats run shows its page, to write in, and leaves them running")
+        picker.launch("new")
+        await picker.settled()
+        check(terminals.chats.count == opened + 1 && terminals.shown?.folder == first.path && commands.isEmpty, "where one more chat begins in the window")
         terminals.shown?.begin()
 
         // MARK: The launcher script itself, with a pretend chat
@@ -8962,10 +9002,12 @@ extension Tests {
         state.select(Project(path: coffee.path))
         await state.settled()
         state.perform(.worktreeChat)
+        state.show(.worktree)
         state.worktreeDraft = "checkout-flow"
-        state.createWorktree()
+        state.nameWorktree()
+        state.makeWorktree(try! state.plannedWorktree().get())
         check(await until { !state.worktreeBusy && state.projects.contains { $0.path.hasSuffix("/coffee-store-checkout-flow") } } && state.worktreeFault.isEmpty,
-              "git makes the worktree from the sheet, and its folder joins the projects")
+              "git makes the worktree, and its folder joins the projects")
         await state.settled()
         guard let tree = state.projects.first(where: { $0.path.hasSuffix("/coffee-store-checkout-flow") })?.path else { return }
         if coffee.path.hasPrefix("/private/") {
@@ -9257,7 +9299,10 @@ extension Tests {
         state.select(bravo)
         state.newChat(in: alpha)
         await state.settled()
-        check(commands.last?.contains(at("alpha")) == true && state.path == at("alpha"), "A project chosen there gets the chat")
+        check(state.path == at("alpha") && state.terminals.shown == nil && state.drafts.focus == at("alpha"), "A project chosen there shows its page, to write on")
+        state.launch("new")
+        await state.settled()
+        check(commands.last?.contains(at("alpha")) == true, "and gets the chat")
         for chat in state.terminals.chats { state.terminals.close(chat) }
 
         let loose = OpenChat.still(folder: LooseChats.folder, model: large, phase: .running, title: "Plan a tasting night")

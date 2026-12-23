@@ -74,7 +74,7 @@ extension Tests {
         model.model = large
         model.listing = .init(tasks: tasks + [task("own-3", "Sort the orders by date", -5), task("own-4", "Say why a card was refused", -9)])
         model.suiteChoice = .own
-        try draw("window-setup", width: 620, BenchSetupView(model: model).frame(height: 1_010))
+        try draw("window-setup", width: 620, BenchSetupView(model: model).frame(height: 1_640))
         var four = core
         four.suite = .init(id: "own", version: 1, title: "My Tasks", tasks: ["own-1", "own-2", "own-3", "own-4"])
         four.runs = core.runs.compactMap { run in
@@ -83,6 +83,10 @@ extension Tests {
             run.task = "own-\(number)"
             return run
         }
+        // Every choice of tasks with what it is for, as the window opens, on three harnesses.
+        model.suiteChoice = .quick
+        model.chosen = ["claude", "opencode", "pi"]
+        try render(AnyView(BenchmarkView(model: model)), "Benchmark-Choices-" + suffix, CGSize(width: BenchWindow.size.width, height: 1_320))
         try draw("window-result", width: 900, BenchTasksView(result: four, tasks: model.tasks, origins: OwnNote.origins(model.listing.tasks)).frame(height: 620))
         try draw("new-again", width: 540, VStack(alignment: .leading, spacing: 16) {
             Text("Round the total to cents").font(.title2.bold())

@@ -114,20 +114,19 @@ extension Tests {
         await desk.click(SidebarRow.tag(first.id))
         sees(await desk.soon { desk.writes }, "also when it was on show: \(desk.focus)")
 
-        // From the page to a chat with nothing in it yet, each way there is, and typed at once and after a while.
+        // New Chat, each way there is, from the page and from a chat, typed at once and after a while: it is the page's field.
         let ways: [(String, () -> Void)] = [("⌘N", { state.perform(.newChat) }), ("the row's plus", { state.newChat(in: state.projects.first { $0.path == shop }!) }),
                                             ("⌘N again", { state.perform(.newChat) })]
         for (index, way) in ways.enumerated() {
-            await desk.click(shop)
-            sees(await desk.soon { desk.writes && state.terminals.shown == nil }, "The page has the keyboard before \(way.0)")
+            await desk.click(index == 0 ? shop : SidebarRow.tag(first.id))
+            sees(await desk.soon { desk.writes && (state.terminals.shown == nil) == (index == 0) }, "The keyboard is there before \(way.0)")
             let count = state.terminals.chats.count
             way.1()
-            _ = await desk.soon { state.terminals.chats.count == count + 1 && state.terminals.shown != nil }
-            if index > 0 { _ = await desk.soon(.milliseconds(700)) { false }; sees(desk.writes, "By \(way.0) from the page the new chat's composer has the cursor: \(desk.focus)") }
+            if index > 0 { _ = await desk.soon(.milliseconds(700)) { false }; sees(desk.writes, "By \(way.0) the page's field has the cursor: \(desk.focus)") }
             desk.type("First words")
-            sees(await desk.soon { state.terminals.shown?.conversation?.draft == "First words" } && state.drafts.chats[shop]?.conversation?.draft.isEmpty != false,
-                  "and what is typed is written there: \(state.terminals.shown?.conversation?.draft ?? "-"), \(desk.focus)")
-            state.terminals.shown?.conversation?.draft = ""
+            sees(await desk.soon { state.drafts.chats[shop]?.conversation?.draft == "First words" } && state.terminals.shown == nil && state.terminals.chats.count == count
+                 && first.conversation?.draft.isEmpty == true, "and what is typed is written there, in no chat yet: \(state.drafts.chats[shop]?.conversation?.draft ?? "-"), \(desk.focus)")
+            state.drafts.chats[shop]?.conversation?.draft = ""
         }
 
         // Find in the chat, and out of it by Escape.

@@ -15,6 +15,8 @@ struct Chat: Identifiable, Equatable {
     var harness = Harness.standard
     /// It was in the Chat view, as the app's own record says (`ViewChat`): it goes on there.
     var inView = false
+    /// The last thing its harness said, in a line, where its records have that near their end.
+    var said: String?
 
     /// What tells it apart in a list of several harnesses' chats, where two harnesses could use the same id.
     var key: String { harness + "/" + id }
@@ -154,7 +156,24 @@ enum Sessions {
             chat.tokens = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"]
                 .reduce(0) { $0 + ((usage[$1] as? NSNumber)?.intValue ?? 0) }
         }
+        chat.said = said(message) ?? record("assistant", in: data, range: recent, newest: true) { $0["isSidechain"] as? Bool != true && said($0["message"] as? [String: Any]) != nil }
+            .flatMap { said($0["message"] as? [String: Any]) }
         return chat
+    }
+    /// The words of a reply, in a line. Nil for one that only calls a tool.
+    private static func said(_ message: [String: Any]?) -> String? {
+        guard let parts = message?["content"] as? [[String: Any]] else { return nil }
+        return line(parts.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n"))
+    }
+    /// The first line of a reply that has words, without the marks that Markdown makes a heading, a list or a stress with.
+    static func line(_ reply: String) -> String? {
+        for row in reply.split(whereSeparator: \.isNewline) {
+            var words = row.trimmingCharacters(in: .whitespaces)
+            if words.hasPrefix("```") || words.allSatisfy({ "-*_=#|: ".contains($0) }) { continue }
+            words = String(words.trimmingPrefix(/(?:#{1,6}|[-*+>]|[0-9]+[.)])\s+/)).replacing("**", with: "").replacing("`", with: "")
+            if let line = tidy(words) { return line }
+        }
+        return nil
     }
 
     /// Finds one top-level record of a type without decoding the whole transcript, which can be tens of megabytes.

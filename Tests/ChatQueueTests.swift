@@ -104,13 +104,15 @@ extension Tests {
               && back.contains { $0.composer == nil } && back.allSatisfy { $0.session == chat.session },
               "A list too long for its size leaves out the largest composers, and keeps every chat: \(written) bytes, \(back.count) chats")
 
-        // More chats than the list takes: the newest stay, and of the older ones those that hold something unsent.
+        // More chats than the list takes: the newest stay, and of the others those that hold something unsent, whenever they began.
         let row = Array(0 ..< 30)
-        check(PickerState.mostKept(row, most: 24, spare: { _ in true }) == Array(6 ..< 30)
-              && PickerState.mostKept(row, most: 24, spare: { $0 > 2 }) == [0, 1, 2] + Array(9 ..< 30)
-              && PickerState.mostKept(row, most: 24, spare: { _ in false }) == Array(6 ..< 30)
-              && PickerState.mostKept(Array(row.prefix(24)), most: 24, spare: { _ in true }) == Array(0 ..< 24),
-              "Of more chats than are kept, the oldest without anything unsent are left out, never the newest")
+        check(PickerState.mostKept(row, most: 24, worth: { _ in 0 }) == Array(6 ..< 30)
+              && PickerState.mostKept(row, most: 24, worth: { $0 < 3 ? 2 : 0 }) == [0, 1, 2] + Array(9 ..< 30)
+              && PickerState.mostKept(row, most: 24, worth: { $0 == 3 ? 2 : 1 }) == [3] + Array(7 ..< 30)
+              && PickerState.mostKept(row, most: 24, worth: { $0 < 4 ? 1 : 0 }) == [0, 1, 2, 3] + Array(10 ..< 30)
+              && PickerState.mostKept(row, most: 24, worth: { _ in 2 }) == Array(6 ..< 30)
+              && PickerState.mostKept(Array(row.prefix(24)), most: 24, worth: { _ in 0 }) == Array(0 ..< 24),
+              "Of more chats than are kept, those without anything unsent are left out, the oldest first and those from last time before the others")
 
         // A list from before there was a size, longer than the old 1 MiB, is read back whole.
         var older = long

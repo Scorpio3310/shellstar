@@ -115,7 +115,15 @@ final class ChatSessionController {
     @ObservationIgnored private var beforeShell: String?
     /// What the person is writing. The browser's Point at Element adds to it, as it types into a terminal.
     var draft = "" {
-        didSet { if draft.isEmpty, !oldValue.isEmpty { ChatComposerKeys.emptied(of: oldValue) } }
+        didSet { if draft.isEmpty, !oldValue.isEmpty, !handing { ChatComposerKeys.emptied(of: oldValue) } }
+    }
+    @ObservationIgnored private var handing = false
+    /// What is written goes to another conversation, which has the same field on the project's page: the words stay in it. Taken
+    /// out of the field here, they would be gone from the other one too.
+    func handOver() -> String {
+        handing = true
+        defer { draft = ""; handing = false }
+        return draft
     }
     /// The files to send with it.
     var attachments: [ChatAttachment] = []

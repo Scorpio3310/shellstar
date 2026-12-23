@@ -35,7 +35,7 @@ struct ProjectChats: View {
         func record(_ chat: OpenChat) -> Chat? { chat.conversationID.flatMap { known[chat.tool + "\u{0}" + $0] } }
         let there = Set(open.compactMap { chat in chat.conversationID.map { chat.tool + "\u{0}" + $0 } })
         // One that is open and that nobody has a record of was begun just now, or is from last time: those come last.
-        var rows = open.map { chat in (rank: rank(chat), time: record(chat)?.time ?? (chat.dormant ? .distantPast : chat.began ?? .now), entry: Entry.open(chat, record(chat))) }
+        var rows = open.map { chat in (rank: rank(chat), time: used(chat, record(chat)) ?? (chat.dormant ? .distantPast : chat.began ?? .now), entry: Entry.open(chat, record(chat))) }
         rows += earlier.filter { !there.contains($0.harness + "\u{0}" + $0.id) }.map { (3, $0.time, .earlier($0)) }
         let sorted = rows.enumerated().sorted { a, b in
             if a.element.rank != b.element.rank { return a.element.rank < b.element.rank }
@@ -81,6 +81,13 @@ struct ProjectChats: View {
             .disabled(state.catalog.state != .ready || !state.available(state.path) || blocker != nil)
     }
 
+    /// When an open chat was last used: by its record, or by its own last turn, where that is later or the record is another
+    /// folder's, as a worktree's is.
+    @MainActor static func used(_ chat: OpenChat, _ record: Chat?) -> Date? {
+        let turn = chat.conversation?.turns.last
+        return [record?.time, turn?.ended ?? turn?.began].compactMap { $0 }.max()
+    }
+
     /// What stands under a chat's title: what it asks or why it stopped, in the sidebar's words; what it does now; else the last
     /// thing said, and how many files it changed. Nil where nothing of it is known.
     @MainActor static func note(_ chat: OpenChat, _ record: Chat? = nil) -> ProjectChatNote? {
@@ -119,7 +126,7 @@ private struct ProjectOpenChatRow: View {
     var body: some View {
         let mood = SidebarMood.of(chat), title = SidebarWords.own(chat) ?? record?.title ?? SidebarWords.title(chat)
         ProjectChatRow(title: title, harness: chat.tool == state.tool ? nil : chat.harness.short, tree: SidebarWorktree.of(chat.folder)?.branch,
-                       time: record.map { ProjectAge.words($0.time) } ?? "", note: ProjectChats.note(chat, record), since: mood.calls ? state.terminals.waits.since[chat.id] : nil,
+                       time: ProjectChats.used(chat, record).map { ProjectAge.words($0) } ?? "", note: ProjectChats.note(chat, record), since: mood.calls ? state.terminals.waits.since[chat.id] : nil,
                        wakeful: chat.wakeful, mark: { SidebarMark(chat: chat) }, help: mood.calls || mood == .held ? SidebarWords.words(chat) : nil,
                        words: SidebarWords.words(chat)) { state.show(chat, focus: true) }
     }

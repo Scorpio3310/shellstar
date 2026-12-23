@@ -570,7 +570,7 @@ Under the field of a project's page stand the current branch and the number of u
 ~/Sites/shop-worktrees/shop-fix-login its worktree for the branch fix-login
 ```
 
-- **A worktree that is there** can be chosen in the same menu: the chat works in it, with the harness and the model the page shows.
+- **A worktree that is there** can be chosen in the same menu: the chat works in it, with the harness and the model the page shows. New Chat from a chat in a worktree has that worktree chosen.
 - **Change Branch**, in the same menu, has the project's folder change to another branch, while no chat is at work in it. What is not committed goes along; where git would lose some of it, the folder stays where it is and the page says so. No hook of the repository runs for it.
 - **Commit…** in that menu commits what is in the project's folder, whoever changed it. No file is ticked beforehand.
 - The new folder is a project of its own from then on, with the model, the harness and the launch options of the project it came from. Its chats are listed under the repository, each with the branch on its second line, and the folder itself is found by the search and in **File › Open Recent**.

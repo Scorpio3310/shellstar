@@ -258,17 +258,17 @@ struct ProjectPlaceMenu: View {
             case .here:
                 Image(systemName: Self.branch).imageScale(.small)
                 Text(repository.branch).lineLimit(1).truncationMode(.middle).frame(maxWidth: Self.widest).fixedSize()
-                if let changes = repository.changes, changes > 0 { Text("· " + Self.changes(changes)) }
+                if let changes = repository.changes, changes > 0 { count(changes) }
             case .new:
                 Image(systemName: Self.tree).imageScale(.small).foregroundStyle(.tint)
                 Text("New worktree").foregroundStyle(.tint)
                 Text(state.branchToCome ?? "").foregroundStyle(.primary).lineLimit(1).truncationMode(.middle).frame(maxWidth: Self.widest).fixedSize()
-                Text("from \(repository.branch)").lineLimit(1).truncationMode(.middle).frame(maxWidth: 110).fixedSize()
+                Text("from \(repository.branch)").lineLimit(1).truncationMode(.middle).frame(maxWidth: Self.widest).fixedSize()
             case .tree(let path):
                 let tree = trees.first { $0.path == path }
                 Image(systemName: Self.tree).imageScale(.small)
                 Text(tree?.name ?? (path as NSString).lastPathComponent).foregroundStyle(.primary).lineLimit(1).truncationMode(.middle).frame(maxWidth: Self.widest).fixedSize()
-                if let changes = tree?.changes, changes > 0 { Text("· " + Self.changes(changes)) }
+                if let changes = tree?.changes, changes > 0 { count(changes) }
             }
             Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
         }
@@ -276,6 +276,8 @@ struct ProjectPlaceMenu: View {
         .padding(.horizontal, 6).padding(.vertical, 3).contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
+    /// As one word with the branch, "main · 2 changes", though the branch alone gives way.
+    private func count(_ changes: Int) -> some View { Text("· " + Self.changes(changes)).padding(.leading, -1.5) }
     static let widest: CGFloat = 170, mostBranches = 40
 
     private static func origin(_ state: PickerState) -> String { ((SidebarWorktree.of(state.path)?.origin ?? state.path) as NSString).lastPathComponent }

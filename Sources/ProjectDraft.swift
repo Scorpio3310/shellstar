@@ -69,9 +69,8 @@ extension PickerState {
     /// name one of its modes. A picture that is still being made ready comes a moment later.
     private func carry(from left: ChatSessionController, to next: ChatSessionController) {
         if left.harness == next.harness { next.take(mode: left.permission); next.take(effort: left.effort, ultracode: left.ultracodeChosen) }
-        next.draft = [left.draft, next.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        next.draft = [left.handOver(), next.draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
         next.attachments = left.attachments + next.attachments
-        left.draft = ""
         left.attachments = []
         guard ChatAdding.busy(left) else { return }
         ChatAdding.add(to: next) {

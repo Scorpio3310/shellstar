@@ -94,7 +94,7 @@ extension Tests {
         plan.models = [.init(id: "qwen3.5:9b"), .init(id: "Qwen4-35B-A3B")]
         let warned = plan.small
         plan.models = [.init(id: "Qwen4-35B-A3B"), .init(id: "gemma-4-26b-a4b-it-4bit")]
-        check(warned == "qwen3.5:9b is a small model for these tasks: in our own tests a 4B solved none of Quick or Classic." && plan.small == nil,
+        check(warned == "qwen3.5:9b is a small model for these tasks: in our own tests a 4B solved none of Quick's." && plan.small == nil,
               "A small model is told of before the start, a larger one not")
 
         var result = benchSample()

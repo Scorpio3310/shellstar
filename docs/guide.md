@@ -739,10 +739,9 @@ When a result names a best harness, as Likely or Clear, **Use *harness* for *pro
   - **Standard** has eleven: Quick's and seven more.
   - **Full** has twenty: Standard's and nine more, for a night. Its Go and Rust tasks need Go 1.22 or later and Rust's `cargo`.
   - **Hard** is a suite of its own: six tasks meant to be harder, to tell harnesses apart by what they solve. How hard they are is not yet measured.
-  - **Classic** has the eight tasks of earlier versions. Choose it to compare with a result from then. It stays for one release.
   - **My Tasks** are your own, kept from your chats ([My Tasks](#my-tasks)).
 
-  A task this Mac lacks a program for, or has it only in an older version than the task needs, is left out, and the window says so before the start: "Needs Node.js 22.18 or later (this Mac has 20.11.1)". Quick, Standard and Full are tiers of the Work suite. Its tasks are mostly tickets, a symptom and what was expected without a file's name, in repositories too large to read whole: four codebases of our own, in TypeScript, Python, Go and Rust, and four tasks from Classic. [The tasks](how-it-works.md#the-tasks) lists them.
+  A task this Mac lacks a program for, or has it only in an older version than the task needs, is left out, and the window says so before the start: "Needs Node.js 22.18 or later (this Mac has 20.11.1)". Quick, Standard and Full are tiers of the Work suite. Its tasks are mostly tickets, a symptom and what was expected without a file's name, in repositories too large to read whole: four codebases of our own, in TypeScript, Python, Go and Rust, and four smaller ones. [The tasks](how-it-works.md#the-tasks) lists them. A result made with **Classic**, the small tasks of earlier versions, stays in the history. **Run Again** on it sets up Quick.
 - **Models.**
   - Choose the model. Only the models on this Mac are offered: a cloud model that Ollama lists would send every task out and measure another computer.
   - Add others under **Compare With** to run the same harnesses and tasks on each.
@@ -892,7 +891,7 @@ A harness that suits one model may suit another less well. So a result is always
 #### What happens in a run?
 
 1. The app makes a fresh copy of a small project.
-2. The harness gets an instruction written like a real ticket: what goes wrong, and what was expected. It names no file, so the harness has to find the fault itself. Four tasks carried over from Classic do name the file. The instruction ends by saying that no one will answer questions.
+2. The harness gets an instruction written like a real ticket: what goes wrong, and what was expected. It names no file, so the harness has to find the fault itself. Four of the tasks do name the file. The instruction ends by saying that no one will answer questions.
 3. The harness works alone, with every permission, inside a sandbox: a limit macOS puts on what a program may do. It can write only in its copy, and it has no network. The one address it can reach is the app's proxy, a small server on this Mac that passes its requests on to the model and refuses everything else.
 4. The run ends when the harness stops, at the task's time limit of 10 to 30 minutes, which **Patience** multiplies, or at its limit of turns: 150 requests to the model on the Work suite. The app's proxy keeps that limit, the same for every harness, and answers no request past it.
 5. The app then runs hidden tests on what the harness left. The harness never saw them. On the Work suite they come in two groups:
@@ -924,7 +923,7 @@ Results from different Macs compare only roughly. Speed depends on the chip, on 
 #### What does a model need?
 
 - **Enough context.** Context is how much text a model can hold at once: the harness's prompt, the files read and the work so far. Claude Code needs a context of at least 48K tokens; a token is about three-quarters of a word. The other harnesses set no minimum. The window greys out a harness that needs more than a chosen model has, and says why. About half the runs of the Work suite grow past 64K, so it also warns of a model that holds less.
-- **Enough size.** A small model may solve nothing: in our own tests a 4B model solved none of Quick or Classic. The window says so before the start for a model under 15B.
+- **Enough size.** A small model may solve nothing: in our own tests a 4B model solved none of Quick's tasks. The window says so before the start for a model under 15B.
 - **Tool calls that come through the engine.** A tool call is the model's request to read a file, edit it or run a command, which the harness carries out. The engine has to turn the model's output into calls the harness understands. When that goes wrong, it shows in **Tool Errors**. A failed run with three or more of them is put down to "tool errors" in the tooltip of **Solved**, unless a crash, the time limit or a broken test explains it first.
 
 #### What do the figures mean?
@@ -955,7 +954,7 @@ Before a Work task ships, a check runs it with several solutions:
 - plausible half fixes must fail, so tests that are too loose show;
 - the untouched project must fail every target test and pass every keep test, so that doing nothing never scores;
 - each hidden test is tied to the words of the ticket that ask for it;
-- the instruction must name no file, unless it is one of the four from Classic;
+- the instruction must name no file, unless it is one of the four that do so on purpose;
 - the hidden tests must run offline, in the sandbox, in a third of the time they are given.
 
 A reviewer who did not write the tasks then checked each test against its ticket. Every hidden test also carries a canary: a unique string that asks for the file to be kept out of the data models are trained on. A model that can repeat it has seen the tests.
@@ -981,7 +980,7 @@ Expect 1.5 to 2 times as long on a Pro-class Mac, and 2 to 3 times with a dense 
 
 #### What doesn't it tell you?
 
-- How a harness does on a large project. The projects here have about 3,000 to 18,000 lines, and the four from Classic are smaller.
+- How a harness does on a large project. The projects here have about 3,000 to 18,000 lines, and four are smaller.
 - How it does with a vague request. The tickets are more exact than real ones, because fair scoring needs one right answer.
 - How it does in a conversation with a person, on work of hours, or on a user interface.
 - One fixed answer. Models aren't deterministic: the same harness can solve a task once and fail it the next time. That is what repeats are for, and pass^k says how often it does.

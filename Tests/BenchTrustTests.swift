@@ -111,12 +111,14 @@ extension Tests {
         for choice in model.choices { if let suite = model.suite(choice) { reached[suite.id, default: []].formUnion(suite.tasks.map(\.id)) } }
         let all = Dictionary(uniqueKeysWithValues: shipped.map { ($0.id, Set($0.tasks.map(\.id))) })
         let folders = try fm.contentsOfDirectory(atPath: folder.path).filter { fm.fileExists(atPath: folder.appendingPathComponent($0 + "/suite.json").path) }
-        check(reached == all && all.count == folders.count && all.count >= 3,
-              "Every suite that comes with the app, and every task of it, can be chosen in the window"
-              + (reached == all ? "" : ": out of reach are \(all.filter { reached[$0.key] != $0.value }.keys.sorted())"))
+        // The suite of before is there for the results made with it, and no choice.
+        let offered = all.filter { $0.key != BenchResult.Suite.classic }
+        check(reached == offered && all.count == folders.count && all.count >= 3,
+              "Every suite that comes with the app, and every task of it, can be chosen in the window, but for the one of before"
+              + (reached == offered ? "" : ": \(reached.mapValues(\.count)), and there are \(offered.mapValues(\.count))"))
         let choices = model.choices.map(model.name)
-        check(choices == ["Quick", "Standard", "Full", "Hard", "Classic"] && Set(choices).count == model.choices.count && model.suiteChoice == .quick,
-              "The choices have names of their own, Hard between the tiers and Classic, and Quick is still the one chosen first")
+        check(choices == ["Quick", "Standard", "Full", "Hard"] && Set(choices).count == model.choices.count && model.suiteChoice == .quick,
+              "The choices have names of their own, Hard after the tiers, and Quick is still the one chosen first")
         model.suiteChoice = .hard
         check(model.suite?.id == "hard" && model.suite?.tasks.count == 6 && model.detail(.hard).hasPrefix("6 tasks · about 1 h ") && model.detail(.hard).hasSuffix(" · Preview")
               && model.preview.contains("meant to be harder") && model.preview.contains("not yet measured") && !model.preview.contains("Work suite") && model.title(.hard) == "Hard (6 tasks)",

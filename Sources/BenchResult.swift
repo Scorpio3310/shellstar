@@ -110,7 +110,8 @@ struct BenchResult: Equatable, Sendable, Codable, Identifiable {
         /// Nil in a result from before it was recorded: `isPreview` then asks the suites on this Mac.
         var preview: Bool? = nil
 
-        /// The suite of before, kept for one release as Classic so that its results stay comparable.
+        /// The suite of before 1.0.1, called Classic. No run begins with it any more. It stays in the app for its results: to say
+        /// what their tasks are, whether these are still the same, and to go on with one that was stopped.
         static let classic = "core"
         /// The suite of tasks meant to be harder, which nobody has measured yet.
         static let hard = "hard"

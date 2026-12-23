@@ -19,6 +19,14 @@ struct NetworkKeychain: NetworkVault {
     var service = (Bundle.main.bundleIdentifier ?? appName) + ".network"
     /// The account's home folder, as macOS has it and not as the environment says.
     var home = Self.account
+    /// Only what this app wrote for certain is read, and macOS never asks the person about anything else: it counts as another program's,
+    /// and gives way when the app writes.
+    var strict = false
+    var label = "\(appName) network settings of projects"
+    /// Where the custom endpoint may be (`EndpointYes`).
+    static var endpoint: NetworkKeychain {
+        NetworkKeychain(service: (Bundle.main.bundleIdentifier ?? appName) + ".endpoint", strict: true, label: "\(appName) where the custom endpoint may be")
+    }
     private static let item = "projects"
     static let account: String = {
         guard let entry = getpwuid(getuid()), let folder = entry.pointee.pw_dir else { return NSHomeDirectory() }
@@ -36,7 +44,7 @@ struct NetworkKeychain: NetworkVault {
         case .unknown: return .refused
         case .item(let item):
             let writer = login.writer(of: item)
-            guard writer != .other else { return .replaced }
+            guard writer != .other, !strict || writer == .app else { return .replaced }
             // macOS asks the person only about an item of which nobody knows whether the app wrote it.
             guard let data = login.data(of: item, asking: writer == .unknown) else { return login.unlocked == false ? .locked : .refused }
             // Nor one that was changed while it was read.
@@ -50,6 +58,8 @@ struct NetworkKeychain: NetworkVault {
         guard login.unlocked == true else { return false }
         switch login.find(service, Self.item) {
         case .unknown: return false
+        case .item(let item) where strict && login.writer(of: item) != .app:
+            guard login.delete(item) else { return false }
         case .item(let item):
             guard login.writer(of: item) != .other else { return false }
             guard let data else { return login.delete(item) }
@@ -57,7 +67,7 @@ struct NetworkKeychain: NetworkVault {
         case .none: break
         }
         guard let data else { return true }
-        guard login.add(data, service, Self.item, label: "\(appName) network settings of projects"), case .item(let made) = login.find(service, Self.item) else { return false }
+        guard login.add(data, service, Self.item, label: label), case .item(let made) = login.find(service, Self.item) else { return false }
         return login.writer(of: made) != .other
     }
 }

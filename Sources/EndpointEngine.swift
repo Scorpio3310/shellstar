@@ -25,13 +25,14 @@ struct EndpointSettings: Codable, Equatable, Sendable {
     /// The address as typed, e.g. `http://127.0.0.1:8080`. A `/v1` at its end is left out when it is used.
     var url: String
     /// The server the person agreed that chats may go to, when it is not this Mac: its scheme, host and port, as
-    /// `origin` says them. Empty for this Mac.
+    /// `origin` says them. Empty for this Mac. Never from the file, where any program could write it: see `EndpointYes`.
     var confirmed = ""
     /// What the server was found to be, and the ways it answers, when it was last examined.
     var preset = EndpointPreset.generic
     var wires: [String] = []
 
     static let file = "endpoint"
+    private enum CodingKeys: String, CodingKey { case url, preset, wires }
 
     init(url: String, confirmed: String = "", preset: EndpointPreset = .generic, wires: [String] = []) {
         self.url = url
@@ -43,7 +44,6 @@ struct EndpointSettings: Codable, Equatable, Sendable {
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         url = try values.decode(String.self, forKey: .url)
-        confirmed = try values.decodeIfPresent(String.self, forKey: .confirmed) ?? ""
         preset = (try? values.decodeIfPresent(EndpointPreset.self, forKey: .preset)) ?? .generic
         wires = (try? values.decodeIfPresent([String].self, forKey: .wires)) ?? []
     }
@@ -101,8 +101,9 @@ struct EndpointSettings: Codable, Equatable, Sendable {
     var account: String { address?.absoluteString ?? "" }
 
     static func read(_ store: Store) -> EndpointSettings? {
-        guard let data = try? Data(contentsOf: store.file(file)) else { return nil }
-        return try? JSONDecoder().decode(EndpointSettings.self, from: data)
+        guard let data = try? Data(contentsOf: store.file(file)), var settings = try? JSONDecoder().decode(EndpointSettings.self, from: data) else { return nil }
+        if !settings.loopback, EndpointYes.allows(settings.origin) { settings.confirmed = settings.origin }
+        return settings
     }
 }
 

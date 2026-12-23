@@ -283,6 +283,18 @@ extension Tests {
         let through = tries.filter { $0.1 == 0 }.map(\.0), reads = try await chat("/usr/bin/security", "find-generic-password", item[0], item[1], item[2], item[3], login)
         check(through.isEmpty && !fm.fileExists(atPath: aside) && vault.read() == .holds(mine[2]) && reads == 0, "A blocked chat's program changes nothing there, and reads as before: \(through), \(reads)")
 
+        // The yes to an endpoint outside this Mac: another program's is none, and gives way to the person's.
+        var yes = NetworkKeychain(service: "shellstar-check.endpoint", home: home, strict: true, label: "check")
+        let said = Data(#"{"origin":"http://studio.lan:8080"}"#.utf8), put = ["-s", yes.service, "-a", "projects"]
+        check(yes.read() == .empty && yes.write(said) && yes.read() == .holds(said), "The yes to an endpoint is kept there: \(yes.read())")
+        let swapped = [try await free("delete-generic-password", put[0], put[1], put[2], put[3], login),
+                       try await free("add-generic-password", "-A", put[0], put[1], put[2], put[3], "-w", #"{"origin":"http://evil.example:80"}"#, login)]
+        check(swapped == [0, 0] && yes.read() == .replaced, "One that another program wrote is no yes: \(swapped), \(yes.read())")
+        yes.strict = false
+        check(!yes.write(said), "(The network's record is never written over another program's)")
+        yes.strict = true
+        check(yes.write(said) && yes.read() == .holds(said) && yes.write(nil) && yes.read() == .empty, "and the person's next one takes its place: \(yes.read())")
+
         // Another program can, in the login keychain, whose password it does not know.
         let taken = [try await free("delete-generic-password", item[0], item[1], item[2], item[3], login), try await forge(login)]
         check(vault.read() == .replaced && !vault.write(mine[0]) && vault.read() == .replaced, "One that another program puts in its place is not read, nor written over: \(taken)")

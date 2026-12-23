@@ -7437,13 +7437,13 @@ extension Tests {
                   .allSatisfy { $0.hasPrefix("A program running in Shellstar wants to ") && $0.hasSuffix(".") }
               && local.hasPrefix("Shellstar connects to a model server") && local.contains("programs running in its chats") && local.hasSuffix("."),
               "Info.plist says for each protected thing that a program in a chat asks, not the app itself, and for the local network both")
-        // 1.0.1 or a prerelease of it, such as 1.0.1-beta.1, as the updater reads a version. Shellstar.command repeats it.
+        // 1.0.2 or a prerelease of it, such as 1.0.2-beta.1, as the updater reads a version. Shellstar.command repeats it.
         let short = plist["CFBundleShortVersionString"] as? String ?? ""
         let menuScript = (try? String(contentsOfFile: "Shellstar.command", encoding: .utf8)) ?? ""
-        check(AppVersion(short).map { "\($0.major).\($0.minor).\($0.patch)" } == "1.0.1"
+        check(AppVersion(short).map { "\($0.major).\($0.minor).\($0.patch)" } == "1.0.2"
               && (plist["CFBundleVersion"] as? String).flatMap { Int($0) }.map { $0 > 0 } == true
               && menuScript.components(separatedBy: "\n").contains("VERSION=\"\(short)\""),
-              "This is version 1.0.1, or a prerelease of it, its build a whole number, and the Terminal menu says the same version")
+              "This is version 1.0.2, or a prerelease of it, its build a whole number, and the Terminal menu says the same version")
         check(plist["CFBundleName"] as? String == "Shellstar" && plist["CFBundleDisplayName"] as? String == "Shellstar"
               && plist["CFBundleIdentifier"] as? String == "io.github.scorpio3310.shellstar",
               "The app is Shellstar")

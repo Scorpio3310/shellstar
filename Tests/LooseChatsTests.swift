@@ -341,6 +341,8 @@ extension Tests {
         let state: PickerState, folder: String, root: URL
         var engines: [FakeChatEngine] = []
         let installed: Shared<[String]>
+        /// The engine doesn't answer.
+        let off = Shared(false)
 
         init(_ root: URL, _ name: String, installed ids: [String], projects: [String] = [], catalog: Catalog.State = .ready) throws {
             self.root = root.appendingPathComponent(name)
@@ -361,7 +363,7 @@ extension Tests {
             services.harnesses = { _, _ in Harness.known.map { var harness = $0; harness.installed = installed.get().contains($0.id); return harness } }
             let answer: @Sendable (String) -> Catalog = { tool in (try? Catalog.parse(list, tool: tool, settings: LocalSettings(), defaultID: large)) ?? Catalog(state: .invalid) }
             state = PickerState(store: Store(self.root.appendingPathComponent("settings")), handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in [] },
-                                fetch: { _, tool in answer(tool) }, services: services, setup: setup)
+                                fetch: { [off] _, tool in off.get() ? Catalog(state: .offline) : answer(tool) }, services: services, setup: setup)
             state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
             state.terminals.chatMode.engine = { [weak self] chat, _ in
                 let made = FakeChatEngine(harness: chat.tool)
@@ -983,11 +985,16 @@ extension Tests {
 
         // Nothing starts: the words stay.
         let working = mac.state.catalog
+        // Also when it is asked again, as it is at once: an answer would take the words back that say why.
+        mac.off.set(true)
         mac.state.catalog = Catalog(state: .offline)
         quick.send()
         check(await soon { !quick.sending } && !window.shown && summons == 1 && quick.composer.draft == "What goes well" && mac.state.terminals.chats.isEmpty && !mac.state.notice.isEmpty,
               "With the engine off, Return shows the main window, which says why, and the words are kept: \(mac.state.notice)")
+        mac.off.set(false)
+        await mac.state.settled()
         mac.state.catalog = working
+        mac.state.notice = ""
         window.toggle()
         quick.composer.draft = "What goes well with a light roast?\n"
         quick.send()

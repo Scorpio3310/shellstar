@@ -73,14 +73,14 @@ with tempfile.TemporaryDirectory() as temp:
                CLAUDE_CONFIG_DIR=str(root / "claude"), PATH=str(root / "bin") + ":/usr/bin:/bin:/usr/sbin:/sbin",
                LC_ALL="en_US.UTF-8", NO_COLOR="1")
     env.pop("TERM_PROGRAM", None)
-    # The helper asks the account's own login keychain whether chats begin blocked. That is for a virtual machine alone
-    # (`Tests.keychains`): elsewhere a sandbox keeps it from there, and it answers as where the Keychain says nothing.
-    if os.environ.get("SHELLSTAR_TEST_KEYCHAINS") != "1":
-        shut = ('(version 1)(allow default)(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))'
-                '(deny file-read* file-write* (subpath "%s/Library/Keychains"))' % os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir))
-        executable(root / "helper", 'case "$1" in --snapshot | --offline) exec /usr/bin/sandbox-exec -p %s %s "$@" ;; esac\nexec %s "$@"\n'
-                   % (shlex.quote(shut), shlex.quote(str(HELPER)), shlex.quote(str(HELPER))))
-        env["SHELLSTAR_TEST_HELPER"] = str(root / "helper")
+    # The helper asks the account's own login keychain whether chats begin blocked. No check may get there, on whatever Mac: a build
+    # that another signature left a record for has macOS ask the person at every start. A sandbox keeps it from there, and it
+    # answers as where the Keychain says nothing.
+    shut = ('(version 1)(allow default)(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))'
+            '(deny file-read* file-write* (subpath "%s/Library/Keychains"))' % os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir))
+    executable(root / "helper", 'case "$1" in --snapshot | --offline) exec /usr/bin/sandbox-exec -p %s %s "$@" ;; esac\nexec %s "$@"\n'
+               % (shlex.quote(shut), shlex.quote(str(HELPER)), shlex.quote(str(HELPER))))
+    env["SHELLSTAR_TEST_HELPER"] = str(root / "helper")
     script = root / "Contents/Resources/Shellstar.command"
     source = (APP / "Resources/Shellstar.command").read_bytes()
     assert source == (ROOT / "Shellstar.command").read_bytes(), "Stale build"

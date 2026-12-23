@@ -19,6 +19,7 @@
 - **A chat is at work until its agents are.** Claude Code's subagents and workflows go on in the background after its reply, and the chat looked finished meanwhile. Now it says how many agents work and how many are done, other chats wait their turn, Stop ends them all, and Undo takes back what they changed.
 - **After `/clear` a chat is idle.** Its row in the sidebar went on saying Working with nothing at work.
 - **An approval stays in view** when an agent asks for many at once, and the bell and **Waiting for You** lead to it.
+- **The newest chats come back.** With more than 24 open, a quit left out the newest ones instead of the oldest, and what you had written there but not sent.
 - **Earlier messages are always there.** When you wrote in a long chat right after the start, they could stay out of view.
 - **Undo** no longer writes over your own edit when two copies of Shellstar have the same project open.
 - The context's bar fills when only the total is known, a message sent into a running Claude Code turn is there when you open the chat again, the last lines of a long chat stay above the composer when you open a pane, and the welcome page says when an engine doesn't answer.

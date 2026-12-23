@@ -2387,8 +2387,8 @@ final class PickerState {
     /// Chat mode: its program ending is no end of the chat, which goes on with the next message, and for one between its two modes. One the launcher could
     /// not have written is left out: it would stop every save of the list (`Store.keep(chats:)`).
     private func keepable() -> [KeptChat] {
-        terminals.chats.filter { $0.mode != .update && (!$0.over || $0.dormant || $0.conversation != nil || $0.moving != nil) && !Self.untouched($0) && !Self.unstarted($0) }
-            .prefix(Store.mostChats).map {
+        let open = terminals.chats.filter { $0.mode != .update && (!$0.over || $0.dormant || $0.conversation != nil || $0.moving != nil) && !Self.untouched($0) && !Self.unstarted($0) }
+        return Self.mostKept(open, spare: { $0.dormant && ($0.surface == .chat ? KeptComposer($0.conversation) : $0.heldComposer) == nil }).map {
             // A Chat view's new conversation is kept there once its harness has named it, with what its composer held.
             KeptChat(folder: $0.folder, harness: $0.tool, model: $0.model, session: $0.session,
                      surface: $0.surface == .chat && $0.session != nil ? .chat : nil,
@@ -2400,6 +2400,19 @@ final class PickerState {
                      blocked: own(of: $0).blocked, quiet: own(of: $0).quiet, kept: own(of: $0).kept, sites: own(of: $0).sites, lan: own(of: $0).lan,
                      older: network.older.contains($0.id) ? true : nil).mended
         }.filter(\.sound)
+    }
+    /// Which of the open chats are kept where there are more than the list takes, in their order, the oldest first. What it leaves out
+    /// are the oldest to spare, those from last time that hold nothing unsent, and only then the oldest of the rest: never the chat
+    /// somebody has just worked in. All of them stand on their project's page.
+    static func mostKept<Chat>(_ chats: [Chat], most: Int = Store.mostChats, spare: (Chat) -> Bool) -> [Chat] {
+        var over = chats.count - most
+        guard over > 0 else { return chats }
+        let left = chats.filter { chat in
+            guard over > 0, spare(chat) else { return true }
+            over -= 1
+            return false
+        }
+        return Array(left.suffix(most))
     }
     /// What a quit keeps of a chat's turns in the Chat view (`KeptTurn`): from its conversation, else from what it was
     /// left with, as a chat from last time that has not been opened, or one in its terminal now, which has them again

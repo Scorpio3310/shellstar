@@ -2041,6 +2041,8 @@ extension Tests {
         check(withWork.preview.hasPrefix("Preview: the Work suite is new") && withWork.detail(.quick).hasSuffix(" · Preview")
               && !withWork.detail(.core).contains("Preview") && model.preview.isEmpty,
               "The Work suite's tiers say Preview until its tasks are checked against real models; Classic does not")
+        check(Set(withWork.choices.map(withWork.about)).count == withWork.choices.count && withWork.choices.allSatisfy { !withWork.about($0).isEmpty },
+              "Each choice of tasks says in a line of its own what it is for")
         model.suiteChoice = .quick
         model.repeats = 3
         check(model.plan?.suite.tasks.count == 3 && model.plan?.repeats == 3 && model.title(.quick) == "Quick (3 tasks)",

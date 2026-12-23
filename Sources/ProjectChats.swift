@@ -50,7 +50,7 @@ struct ProjectChats: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(list.shown) { entry in
                 switch entry {
-                case .open(let chat, let record): open(chat, record)
+                case .open(let chat, let record): ProjectOpenChatRow(state: state, chat: chat, record: record)
                 case .earlier(let chat): earlier(chat)
                 }
             }
@@ -71,13 +71,6 @@ struct ProjectChats: View {
         .accessibilityElement(children: .contain).accessibilityLabel("Chats")
     }
 
-    private func open(_ chat: OpenChat, _ record: Chat?) -> some View {
-        let mood = SidebarMood.of(chat), title = SidebarWords.own(chat) ?? record?.title ?? SidebarWords.title(chat)
-        return ProjectChatRow(title: title, harness: chat.tool == state.tool ? nil : chat.harness.short, tree: SidebarWorktree.of(chat.folder)?.branch,
-                              time: record.map { ProjectAge.words($0.time) } ?? "", note: Self.note(chat, record), since: mood.calls ? state.terminals.waits.since[chat.id] : nil,
-                              quiet: mood.over, wakeful: chat.wakeful, mark: { SidebarMark(chat: chat) }, help: mood.calls || mood == .held ? SidebarWords.words(chat) : nil,
-                              words: SidebarWords.words(chat)) { state.show(chat, focus: true) }
-    }
     private func earlier(_ chat: Chat) -> some View {
         let harness = state.harness(chat.harness), blocker = state.blocker(chat), long = state.oversized(chat)
         return ProjectChatRow(title: chat.title, harness: chat.harness == state.tool ? nil : harness.short, tree: nil, time: ProjectAge.words(chat.time), note: chat.said.map { .init(text: $0) },
@@ -117,6 +110,21 @@ struct ProjectChats: View {
     }
 }
 
+/// The row of an open chat. A view of its own: while its reply is written only this row is drawn anew, not the list.
+private struct ProjectOpenChatRow: View {
+    let state: PickerState
+    let chat: OpenChat
+    let record: Chat?
+
+    var body: some View {
+        let mood = SidebarMood.of(chat), title = SidebarWords.own(chat) ?? record?.title ?? SidebarWords.title(chat)
+        ProjectChatRow(title: title, harness: chat.tool == state.tool ? nil : chat.harness.short, tree: SidebarWorktree.of(chat.folder)?.branch,
+                       time: record.map { ProjectAge.words($0.time) } ?? "", note: ProjectChats.note(chat, record), since: mood.calls ? state.terminals.waits.since[chat.id] : nil,
+                       wakeful: chat.wakeful, mark: { SidebarMark(chat: chat) }, help: mood.calls || mood == .held ? SidebarWords.words(chat) : nil,
+                       words: SidebarWords.words(chat)) { state.show(chat, focus: true) }
+    }
+}
+
 /// What there is to say of a chat under its title.
 struct ProjectChatNote: Equatable { var text: String; var ink = ChatInk.secondary }
 
@@ -130,8 +138,6 @@ struct ProjectChatRow<Mark: View>: View {
     let note: ProjectChatNote?
     /// Since when it needs the person.
     var since: Date?
-    /// Its program runs no more: it is there to go on with.
-    var quiet = false
     var wakeful = false
     @ViewBuilder let mark: Mark
     let help: String?

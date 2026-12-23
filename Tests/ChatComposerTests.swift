@@ -56,11 +56,11 @@ extension Tests {
         }
         func room(_ width: CGFloat, _ parts: ChatChoicesRoom.Parts) -> ChatChoicesRoom { .of(width, parts) }
         check(room(700, parts()) == ChatChoicesRoom(), "With room for all of them the three buttons have all their words")
-        // What gives way, from wide to narrow: after the model's name, its engine, then the mode's name, the harness's, and the last word.
+        // What gives way, from wide to narrow: after the model's name, its engine, then the harness, the mode's name, and the last word.
         var steps: [ChatChoicesRoom] = []
         for width in stride(from: 700, through: 240, by: -1) { let now = room(CGFloat(width), parts()); if steps.last != now { steps.append(now) } }
-        check(steps == [.init(), .init(engine: false), .init(engine: false, mode: false), .init(engine: false, mode: false, harness: false), .init(engine: false, mode: false, harness: false, word: false)],
-              "In a narrow column the engine goes first, then the mode's name, then the harness, and the word at the end last: \(steps)")
+        check(steps == [.init(), .init(engine: false), .init(engine: false, harness: false), .init(engine: false, mode: false, harness: false), .init(engine: false, mode: false, harness: false, word: false)],
+              "In a narrow column the engine goes first, then the harness, then the mode's name, and the word at the end last: \(steps)")
         // The model's name is cut before any of that: whole it would take more than there is.
         let first = (240 ... 700).first { room(CGFloat($0), parts()).engine } ?? 0
         let left = CGFloat(first) - ChatChoicesRoom.adding - ChatChoicesRoom.ending - parts().model - parts().engine - parts().mode - parts().harness

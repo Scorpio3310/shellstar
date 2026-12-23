@@ -210,9 +210,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     }
     /// A chat from the last time the app ran: a row and an empty terminal, with no program behind
     /// them. It stays that way until someone asks for it to go on.
-    static func kept(_ item: KeptChat, font: NSFont, theme: TerminalTheme) -> OpenChat {
+    /// `engine`: the one it ran on, where that is not its project's.
+    static func kept(_ item: KeptChat, engine: (any Engine)? = nil, font: NSFont, theme: TerminalTheme) -> OpenChat {
         let chat = OpenChat(folder: item.folder, launch: nil, mode: item.session == nil ? .continue : .resume, model: item.model,
-                            tool: item.harness, engine: nil, font: font, theme: theme)
+                            tool: item.harness, engine: engine, font: font, theme: theme)
         chat.phase = .ended(nil)
         chat.dormant = true
         chat.session = item.session

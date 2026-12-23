@@ -65,14 +65,16 @@ struct ChatChoicesSaid: Equatable {
         guard let conversation else { return }
         after = ChatModelMenu.after(conversation)
         afterLeast = ChatModelMenu.after(conversation, least: true)
-        guard let chat, !conversation.model.isEmpty else { return }
-        badges = ChatModelMenu.telling(state.profile(of: chat, model: conversation.model).badges, counted: !page && state.statusBar(under: chat, says: .context),
+        // On a page the panel says it all in words, and the line under the field what is wrong.
+        guard !page, let chat, !conversation.model.isEmpty else { return }
+        badges = ChatModelMenu.telling(state.profile(of: chat, model: conversation.model).badges, counted: state.statusBar(under: chat, says: .context),
                                        small: state.contextGap(of: chat) != nil || state.contextShortfall(of: chat) != nil)
     }
 }
 
 /// How much of their words the buttons have room for. In a narrow column the model's name is cut in its middle first, then
-/// its engine goes, then the mode is its symbol, then the harness its own, and at the last the button at the end has no word.
+/// its engine goes. Then, on a page, the mode is its symbol and the harness its own; in a chat the harness, which is only said
+/// there, goes before the mode's name, and at the last the button at the end has no word.
 /// The effort always stays, and so do Stop, Send and a mode's mark.
 ///
 /// Worked out from the row's measured width, and not left to `ViewThatFits`: that made the whole row anew with every word that
@@ -90,7 +92,7 @@ struct ChatChoicesRoom: Equatable {
     /// first key that is typed.
     static let ending: CGFloat = 153, least: CGFloat = 68
     /// The least the model's name is cut to before its engine goes.
-    static let cut: CGFloat = 96
+    static let cut: CGFloat = 112
 
     /// How wide each part is. `model`: the button without the name in it.
     struct Parts: Equatable {
@@ -103,13 +105,13 @@ struct ChatChoicesRoom: Equatable {
     }
 
     static func of(_ width: CGFloat, _ parts: Parts) -> ChatChoicesRoom {
-        let steps = [ChatChoicesRoom(), .init(engine: false), .init(engine: false, mode: false), .init(engine: false, mode: false, harness: false),
+        let steps = [ChatChoicesRoom(), .init(engine: false), parts.words ? .init(engine: false, harness: false) : .init(engine: false, mode: false), .init(engine: false, mode: false, harness: false),
                      .init(engine: false, mode: false, harness: false, word: false)]
         return steps.first { step in
             let end = step.word && parts.words ? ending : least
             let left = width - adding - end - parts.model - (step.engine ? parts.engine : 0) - (step.mode ? parts.mode : parts.symbol) - (step.harness ? parts.harness : parts.sign)
             return left >= min(parts.name, cut)
-        } ?? steps[4]
+        } ?? steps[parts.words ? 4 : 3]
     }
 }
 

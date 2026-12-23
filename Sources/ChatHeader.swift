@@ -266,7 +266,7 @@ struct EngineStatusMenu: View {
             }
             Divider()
             if chat.conversation != nil {
-                Button("Change Engine or Model…") { state.show(chat, focus: false); chat.conversation?.panels.open = .model }
+                Button("Change Engine or Model…") { Self.change(state, chat) }
             }
             Button(CheckSetupWindow.menuTitle) { state.checkSetup(of: chat) }
             Button("Engine Settings…") { state.openSettings(pane: .engine) }
@@ -298,6 +298,11 @@ struct EngineStatusMenu: View {
         .help([.trouble, .unknown].contains(facts.engine) ? facts.help : model.map { "\(facts.name) runs \($0.text). \($0.help)" } ?? "\(facts.name) is running")
     }
 
+    /// The engine is changed where the model is: in the panel of the chat's composer.
+    static func change(_ state: PickerState, _ chat: OpenChat) {
+        state.show(chat, focus: false)
+        chat.conversation?.panels.open = .model
+    }
     /// The first line of the menu: how the engine is.
     static func state(_ facts: ChatHeader.Facts) -> String {
         switch facts.engine {

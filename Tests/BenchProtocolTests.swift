@@ -435,7 +435,8 @@ extension Tests {
                 esac
                 i=$((i + 1))
             done
-            [ "$STUB_KEEP" = 1 ] && /bin/sleep 60
+            # In the shell's own place: were it a child that is ended first, the shell would go on to an end of its own.
+            [ "$STUB_KEEP" = 1 ] && exec /bin/sleep 60
             exit 0
             """.write(to: stub, atomically: true, encoding: .utf8)
         let replay = try ReplayServer()

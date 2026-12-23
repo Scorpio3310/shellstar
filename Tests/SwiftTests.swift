@@ -7035,8 +7035,11 @@ extension Tests {
         let opened = terminals.chats.count
         picker.open([first], launch: true)
         await picker.settled()
-        check(terminals.chats.count == opened + 1 && terminals.shown?.folder == first.path && commands.isEmpty,
-              "A folder opened with the app while chats run starts one more chat in the window")
+        check(terminals.chats.count == opened && terminals.shown == nil && picker.path == first.path && picker.drafts.focus == first.path && twin.running && commands.isEmpty,
+              "A folder opened with the app while chats run shows its page, to write in, and leaves them running")
+        picker.launch("new")
+        await picker.settled()
+        check(terminals.chats.count == opened + 1 && terminals.shown?.folder == first.path && commands.isEmpty, "where one more chat begins in the window")
         terminals.shown?.begin()
 
         // MARK: The launcher script itself, with a pretend chat

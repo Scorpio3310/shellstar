@@ -155,7 +155,7 @@ struct ProjectPage: View {
         let word = ProjectWord.of(state)
         return ProjectLine {
             if !loose, let repository = state.repository { ProjectPlaceMenu(state: state, repository: repository) }
-            if word.inLine { ProjectWordView(state: state, word: word) { state.drafts.choosing = true } }
+            if word.inLine { ProjectWordView(state: state, word: word) { choose() } }
             if let check = state.checkWord { ProjectCheckView(state: state, word: check) }
             // What these chats write is in a folder of the app's that nobody would look for.
             if loose {
@@ -169,12 +169,15 @@ struct ProjectPage: View {
         .font(.system(size: ProjectLineType.size)).foregroundStyle(ChatInk.secondary)
     }
 
+    /// Opens the panel where what is wrong is chosen: the harness's or the model's.
+    private func choose() { state.drafts.panel = state.harness.unavailable.isEmpty ? .model : .harness }
+
     /// What there is to say besides, a line each, and none without it: what would keep the chat from beginning, what became of
     /// its worktree, and an update of the harness.
     @ViewBuilder private var notes: some View {
         let word = ProjectWord.of(state)
         VStack(spacing: 7) {
-            if !word.inLine { ProjectWordView(state: state, word: word) { state.drafts.choosing = true } }
+            if !word.inLine { ProjectWordView(state: state, word: word) { choose() } }
             if state.worktreeBusy {
                 HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("git is checking out the files…") }.accessibilityElement(children: .combine)
             } else if !state.worktreeFault.isEmpty {

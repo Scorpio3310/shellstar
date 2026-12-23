@@ -75,7 +75,7 @@ A project is a folder you work in. Choose it in the sidebar, press its **+**, or
 - **Harness, model and engine** stand in it by their names, such as `Claude Code · Qwen4-35B · oMLX`. Click them, or press ⌥⌘K, to change any of the three: the engine is at the top, the harnesses on the left, the models on the right. What doesn't fit is grey and says why, such as a model too small for the harness. The folder remembers your choice.
 - **The mode** beside them says how far the harness may go without asking.
 - **The line under the field** says how things stand:
-  - The branch, with how much is not committed. Its menu says where the chat works: in this folder, in a new worktree (⌥⌘N), or in one that is there, each with the chat in it. **Commit…** is there too ([Git, worktrees and your editor](#git-worktrees-and-your-editor)).
+  - The branch, with how much is not committed. Its menu says where the chat works: in this folder, in a new worktree (⌥⌘N), or in one that is there, each with the chat in it. **Change Branch** and **Commit…** are there too ([Git, worktrees and your editor](#git-worktrees-and-your-editor)).
   - The model: that it is loaded, that it loads first and for how long, or that it runs in the cloud. A message sent while the engine is stopped starts it, and goes once it answers.
   - With [Check After Each Turn](#check-after-each-turn), how the check went the last time, until files change again. Click it for the chat it ran in.
   - Anything in the way of the chat, and an update of the harness, has a line of its own under that, with the button that helps.
@@ -569,6 +569,7 @@ Under the field of a project's page stand the current branch and the number of u
 ```
 
 - **A worktree that is there** can be chosen in the same menu: the chat works in it, with the harness and the model the page shows.
+- **Change Branch**, in the same menu, has the project's folder change to another branch, while no chat is at work in it. What is not committed goes along; where git would lose some of it, the folder stays where it is and the page says so. No hook of the repository runs for it.
 - **Commit…** in that menu commits what is in the project's folder, whoever changed it. No file is ticked beforehand.
 - The new folder is a project of its own from then on, with the model, the harness and the launch options of the project it came from. Its chats are listed under the repository, each with the branch on its second line, and the folder itself is found by the search and in **File › Open Recent**.
 - Changes you have not committed stay in the project. The worktree starts from the last commit.

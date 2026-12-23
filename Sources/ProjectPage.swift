@@ -61,7 +61,7 @@ struct ProjectPage: View {
 
     /// The room over the title. It goes by the window's height alone, so that nothing moves when the chats have been read,
     /// when words wrap in the field or when a line comes under it.
-    static func over(_ height: CGFloat) -> CGFloat { max(least, min((height * 0.24).rounded(), (height - whole).rounded())) }
+    static func over(_ height: CGFloat) -> CGFloat { max(least, min((height * 0.26).rounded(), (height - whole).rounded())) }
 
     /// Whether the shown project has chats to list, open or earlier ones.
     static func lists(_ state: PickerState, _ path: String) -> Bool {

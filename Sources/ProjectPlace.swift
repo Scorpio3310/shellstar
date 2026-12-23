@@ -209,20 +209,20 @@ struct ProjectPlaceMenu: View {
     let state: PickerState
     let repository: Repository
 
-    static let tree = "square.on.square"
+    static let tree = "square.on.square", branch = "arrow.triangle.branch"
 
     var body: some View {
         let place = state.place, trees = state.drafts.trees[state.path] ?? [], held = state.git.pending(in: state.path) == nil ? nil : GitOffer.under(GitPending.reason)
         Menu {
             Section("This chat works in") {
-                MenuSwitch(title: "This folder", note: Self.words(repository.branch, repository.changes, detached: repository.detached), on: chosen(.here, place))
-                MenuSwitch(title: "A new worktree", note: held ?? "A copy with its own branch, so chats don’t collide",
+                MenuSwitch(title: "This folder", symbol: Self.branch, note: Self.words(repository.branch, repository.changes, detached: repository.detached), on: chosen(.here, place))
+                MenuSwitch(title: "A new worktree", symbol: Self.tree, note: held ?? "A copy with its own branch, so chats don’t collide",
                            on: Binding(get: { place.isNew }, set: { if $0 { state.placeInNewWorktree() } }), off: !state.enabled(.worktreeChat))
                 if place.isNew { Button("Name Its Branch…") { state.show(.worktree) } }
             }
             if !trees.isEmpty {
                 Section("Worktrees of \(Self.origin(state))") {
-                    ForEach(trees) { tree in MenuSwitch(title: tree.name, note: state.goesOn(in: tree), on: chosen(.tree(tree.path), place)) }
+                    ForEach(trees) { tree in MenuSwitch(title: tree.name, symbol: Self.tree, note: state.goesOn(in: tree), on: chosen(.tree(tree.path), place)) }
                 }
             }
             Section {
@@ -256,7 +256,7 @@ struct ProjectPlaceMenu: View {
         HStack(spacing: 5) {
             switch place {
             case .here:
-                Image(systemName: "arrow.triangle.branch").imageScale(.small)
+                Image(systemName: Self.branch).imageScale(.small)
                 Text(repository.branch).lineLimit(1).truncationMode(.middle).frame(maxWidth: Self.widest).fixedSize()
                 if let changes = repository.changes, changes > 0 { Text("· " + Self.changes(changes)) }
             case .new:

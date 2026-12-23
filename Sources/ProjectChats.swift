@@ -20,9 +20,9 @@ struct ProjectChats: View {
         }
     }
 
-    /// `open`: the project's open chats, newest first. An earlier chat that is open already is not listed twice. `count`: how
-    /// many there are of both.
-    @MainActor static func entries(open: [OpenChat], earlier: [Chat], most: Int = most) -> (shown: [Entry], count: Int) {
+    /// `open`: the project's open chats, newest first. An earlier chat that is open already is not listed twice. `more`:
+    /// whether the list of all of them has one that isn't here.
+    @MainActor static func entries(open: [OpenChat], earlier: [Chat], most: Int = most) -> (shown: [Entry], more: Bool) {
         func rank(_ chat: OpenChat) -> Int {
             switch SidebarMood.of(chat) {
             case .waiting: 0
@@ -41,7 +41,8 @@ struct ProjectChats: View {
             if a.element.rank != b.element.rank { return a.element.rank < b.element.rank }
             return a.element.time != b.element.time ? a.element.time > b.element.time : a.offset < b.offset
         }
-        return (sorted.prefix(most).map(\.element.entry), rows.count)
+        let shown = sorted.prefix(most).map(\.element.entry)
+        return (shown, earlier.count > shown.count { if case .open(_, nil) = $0 { false } else { true } })
     }
 
     var body: some View {
@@ -53,11 +54,11 @@ struct ProjectChats: View {
                 case .earlier(let chat): earlier(chat)
                 }
             }
-            if list.count > list.shown.count {
-                Button("Show All \(list.count)") { state.show(.chats) }
+            if list.more {
+                Button("Show All \(state.chats.count)") { state.show(.chats) }
                     .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
                     .padding(.leading, ProjectPage.inset + 25).padding(.top, 9)
-                    .help("Browse and search all \(list.count) chats (⇧⌘O)")
+                    .help("Browse and search all \(state.chats.count) chats (⇧⌘O)")
             }
             // OpenClaw keeps its chats per agent, and nothing says which folder one ran in.
             if !state.harness.keepsTranscripts {

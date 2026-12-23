@@ -2816,7 +2816,8 @@ struct Tests {
         // The worktrees and the branches as the project's page has them, and a branch that the folder changes to.
         let there = await Git.trees(depot.appendingPathComponent("docs").path), real1 = SidebarWorktree.realPath(side)
         check(there.map(\.branch) == ["side/quest"] && there.first?.path == real1 + "/docs", "The project's folder in each of the repository's other worktrees: \(there)")
-        check(await Git.trees(asked.project).map(\.branch) == ["trunk"] && Git.trees(root.path).isEmpty, "and from a worktree the repository's own folder")
+        let back = await Git.trees(asked.project), outside = await Git.trees(root.path)
+        check(back.map(\.branch) == ["trunk"] && outside.isEmpty, "and from a worktree the repository's own folder")
         guard git(depot, "branch", "topic"), git(depot, "branch", "other") else { fatalError("FAILED: git branch") }
         let free = await Git.branches(depot.path)
         check(Set(free) == ["topic", "other"], "The branches it can change to are not its own and not one that a worktree has: \(free)")

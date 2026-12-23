@@ -225,8 +225,11 @@ extension Tests {
         var engines: [FakeChatEngine] = []
         let answers: Shared<Catalog.State>
         let repositories = Shared<Set<String>>([])
-        /// What git counts in every folder, and how long it takes over it.
+        /// The repository's other worktrees.
         let trees = Shared<[ProjectTree]>([])
+        /// The branches that folders changed to. "stuck" is one that git refuses.
+        let moved = Shared<[String]>([])
+        /// What git counts in every folder, and how long it takes over it.
         let changes = Shared<Int?>(nil), slow = Shared(Duration.zero)
         let started = Shared(0)
         /// What the page hands to Terminal, where chats open there.
@@ -251,6 +254,8 @@ extension Tests {
             let repositories = repositories
             services.repository = { repositories.get().contains($0) ? Repository(branch: "main") : nil }
             services.trees = { [trees] _ in trees.get() }
+            services.branches = { _ in ["topic", "stuck"] }
+            services.change = { [moved] folder, branch, _ in moved.set(moved.get() + [folder + " " + branch]); return branch == "stuck" ? "git: fatal: stuck" : nil }
             services.changes = { [changes, slow] _ in
                 // As git: what it finds is from when it began.
                 let found = changes.get()
@@ -666,11 +671,11 @@ extension Tests {
             entries.map { switch $0 { case .open(let chat, _): SidebarWords.title(chat); case .earlier(let chat): chat.id } }
         }
         let shown = ProjectChats.entries(open: [idle, over, works, waits], earlier: sample, most: 6)
-        check(names(shown.shown).prefix(2) == ["Waits", "Works"] && shown.shown.count == 6 && shown.count == 4 + sample.count, "What asks stands first, then what is at work: \(names(shown.shown))")
+        check(names(shown.shown).prefix(2) == ["Waits", "Works"] && shown.shown.count == 6 && shown.more == (sample.count > 2), "What asks stands first, then what is at work: \(names(shown.shown))")
         let same = OpenChat.still(folder: "/tmp/shop", model: large, phase: .running, title: "Fix the login redirect loop")
         same.note(session: sample[1].id)
         let mixed = ProjectChats.entries(open: [same], earlier: sample)
-        check(names(mixed.shown).filter { $0 == "Fix the login redirect loop" }.count == 1 && !names(mixed.shown).contains(sample[1].id) && mixed.count == sample.count,
+        check(names(mixed.shown).filter { $0 == "Fix the login redirect loop" }.count == 1 && !names(mixed.shown).contains(sample[1].id) && mixed.more == (sample.count > 5) && !ProjectChats.entries(open: [same], earlier: [sample[1]]).more,
               "A chat that is open is not listed a second time among the earlier ones")
         check(names(mixed.shown).first == sample[0].id, "and stands by when it was last used: \(names(mixed.shown))")
         check(ProjectChats.entries(open: [], earlier: sample).shown.count == min(5, sample.count), "At most five are on the page")
@@ -727,12 +732,10 @@ extension Tests {
         state.place = .here
         check(state.place == .here && state.drafts.places.isEmpty, "This folder takes it back")
         // The folder's own branch.
-        let moved = Shared<[String]>([])
-        state.services.change = { folder, branch, _ in moved.set(moved.get() + [folder + " " + branch]); return branch == "stuck" ? "git: fatal: stuck" : nil }
         check(state.branchHeld == nil, "With nothing at work in the folder its branch can change")
         state.changeBranch("topic")
         check(state.worktreeBusy, "While git is at it nothing else begins")
-        check(await soon { !state.worktreeBusy } && moved.get() == [shop + " topic"] && state.worktreeFault.isEmpty, "The folder changes to the branch that was chosen")
+        check(await soon { !state.worktreeBusy } && mac.moved.get() == [shop + " topic"] && state.worktreeFault.isEmpty, "The folder changes to the branch that was chosen")
         state.changeBranch("stuck")
         check(await soon { !state.worktreeBusy } && state.worktreeFault == "git: fatal: stuck", "and what git refuses is said under the field")
         // Into one that is there: with the words, and with the harness and the model that the page says.
@@ -762,7 +765,7 @@ extension Tests {
 
     /// The page stands in the middle, a little above it, and moves for nothing.
     private static func pageStands(_ root: URL) async throws {
-        check(ProjectPage.over(1000) == 240 && ProjectPage.over(700) == 168 && ProjectPage.over(600) == 90 && ProjectPage.over(520) == ProjectPage.least && ProjectPage.over(300) == ProjectPage.least,
+        check(ProjectPage.over(1000) == 260 && ProjectPage.over(700) == 182 && ProjectPage.over(600) == 90 && ProjectPage.over(520) == ProjectPage.least && ProjectPage.over(300) == ProjectPage.least,
               "The room over the title is a share of the window, and gives way in a low one")
         let mac = try await PageMac(root, "page-stands", projects: ["shop"]), state = mac.state
         mac.repositories.set([mac.path("shop")])

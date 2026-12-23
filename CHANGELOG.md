@@ -5,7 +5,7 @@
 ### New
 
 - **One page to begin a chat.** A click on a project, its **+** and **New Chat** all bring "New chat in" the project, with the field in the middle of the window. There are no empty chats in the sidebar any more: a chat has its row from its first message on.
-- **Harness, model and mode are three buttons** in the field, the same on a project's page and in every chat. The model says which engine it runs on, and its panel has the engines, their models with what each can do, the effort and Ultracode.
+- **Harness, model and mode are three buttons** in the field, the same on a project's page and in every chat. The model says which engine it runs on, and its panel has the engines, their models with what each can do in words, the effort and Ultracode. An effort you chose yourself stands on the button after the model's name.
 - **A chat can go on on another engine.** Choose the engine and a model in the model's panel: the harness starts again there, and the conversation goes on.
 - **Choose where a chat works, under the field.** This folder, a new worktree, or one that is there, each with the chat in it. A new worktree is named after your message and made only when you send it. **Change Branch** and **Commit…** are there too.
 - **Chats that say more.** On a project's page each chat has a second line: what it asks, what it does now, or the last thing said.
@@ -13,9 +13,8 @@
 - **Your own local names just work.** With Block Internet on, a chat reaches `shop.test` and the like: the names in your `/etc/hosts`, and those of Laravel Valet, Herd or your own `dnsmasq`. The browser beside the chat opens them over http too.
 - **A clearer Network page.** Each part has a card of its own, a stopped site is allowed right in its row, and a row says who asked, such as Claude Code renewing its sign-in or a plugin's MCP server.
 - **Answer a question in your own words.** While a card waits, what you write in the composer answers it, and **Send Now** on a queued message does too. No need to press Skip first.
-- **Ultracode for Claude Code.** A switch in the model's menu has it split a big task among several agents by itself. It stays on for the chat, also when you change the effort, which turned it off before. On a Mac with one engine for all of them a workflow runs one to four agents at a time, by its memory.
+- **Ultracode for Claude Code.** A switch in the model's panel has it split a big task among several agents by itself. It stays on for the chat, also when you change the effort, which turned it off before. On a Mac with one engine for all of them a workflow runs one to four agents at a time, by its memory.
 - **The Harness Benchmark says what each set of tasks is for,** under its name. **Classic**, the tasks of earlier versions, is gone; results made with it stay.
-- **A model's menu in words.** It says what each model can do and which effort your next message goes with. One you chose yourself stands on the button beside the model's name.
 
 ### Mended
 

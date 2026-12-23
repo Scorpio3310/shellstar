@@ -68,7 +68,7 @@ A project is a folder you work in. Choose it in the sidebar, press its **+**, or
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/page-dark.png">
-  <img src="images/page-light.png" alt="A project's page: What should Claude Code do in design-system?, and the field with a task in it, Claude Code, Qwen3.8-27B and oMLX by their names, Ask First, the branch and Send; under it that the model is loaded, the project's AGENTS.md and Project Settings…, and two things to begin with, Explain this project and Run the tests" width="840">
+  <img src="images/page-light.png" alt="A project's page: New chat in coffee-store, and the field with a task in it, Claude Code, Gemma-4-12B-oQ8e on oMLX, Ask First and Send; under it main with 2 changes, Model loaded, npm test passed and Project Settings…, then the chats: one asks Run npm test -- cart?, one is at work in the worktree move-cart-signals, and two are done, each with the last thing said" width="840">
 </picture></p>
 
 - **The field** is the composer of [the Chat view](#the-chat-view). It takes files, pictures, `@` for the project's files and `/` for commands, and it keeps what you wrote while you look at another project or quit.
@@ -414,7 +414,7 @@ The status bar under a running chat says what the chat is running on and how bus
 
 ## Models and memory
 
-The line under a project's field says whether the model is loaded, or how long it takes to load, with **Load Now**. The panel of harness, model and engine has the memory it takes, with **Load** or **Unload**; how large a context window each model has stands beside its name:
+The line under a project's field says whether the model is loaded, or how long it takes to load, with **Load Now**. The model's panel has the memory it takes, with **Load** or **Unload**; how large a context window each model has stands beside its name:
 
 - **Loaded**, with the memory it uses out of the limit set in oMLX. **Unload** frees that memory. A model that Ollama runs partly on the processor says so: **40% on the processor, slow**.
 - **On disk**, with the memory it needs. **Load** asks the engine to load it now, so that the first reply does not wait for it, and shows roughly how many seconds are left.
@@ -428,11 +428,11 @@ A harness sends its own instructions and its tools before your first word: about
 
 ## Engines
 
-oMLX runs the models unless you choose otherwise. Ollama on this Mac and a custom endpoint, a server that lists its models at `/v1/models` such as llama-server or LM Studio, run them as well. **Engine** is at the top of the panel that opens from the field on every project's page, and chooses the engine of that project alone; **Settings › Engine › Default Engine** chooses the engine of new projects. Each engine keeps its own model for each project, so a project that goes back to oMLX finds its model again. The window lists the engine's models with their context window, loads and unloads them, and shows the memory they take, as far as the engine tells it.
+oMLX runs the models unless you choose otherwise. Ollama on this Mac and a custom endpoint, a server that lists its models at `/v1/models` such as llama-server or LM Studio, run them as well. The engines are at the top of the panel that the model's button opens in the field of every project's page, and the one you choose there is that project's alone; **Settings › Engine › Default Engine** chooses the engine of new projects. Each engine keeps its own model for each project, so a project that goes back to oMLX finds its model again. The window lists the engine's models with their context window, loads and unloads them, and shows the memory they take, as far as the engine tells it.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/engine-dark.png">
-  <img src="images/engine-light.png" alt="A project's page with the panel of harness, model and engine open from the names in its field: oMLX, Ollama and Custom Endpoint at the top, the harnesses on the left, the models on the right" width="840">
+  <img src="images/engine-light.png" alt="The model's panel, open from its button in the field of a project's page: oMLX, Ollama and Custom Endpoint at the top, the models with their context, whether they are loaded and what they can do, one grey as too small for Claude Code, then Effort and Ultracode, and at the foot the memory with Unload, Browse Models…, Compare and Engine Settings…" width="840">
 </picture></p>
 
 The Terminal menu runs each folder on the same engine as the window. An engine that cannot run yet says so by its name, there and in **Settings › Engine › Default Engine**: **Ollama (Not Installed)** while Ollama is neither installed nor answering, **Custom Endpoint (No Address)** until **Settings › Engine › Address** has one.
@@ -569,6 +569,11 @@ Under the field of a project's page stand the current branch and the number of u
 ~/Sites/shop                          the project
 ~/Sites/shop-worktrees/shop-fix-login its worktree for the branch fix-login
 ```
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/place-dark.png">
+  <img src="images/place-light.png" alt="The branch's menu under the field of a project's page: This chat works in This folder, on main with 2 changes not committed, or in A new worktree, a copy with its own branch, so chats don't collide; under Worktrees of coffee-store is move-cart-signals with the chat at work in it" width="840">
+</picture></p>
 
 - **A worktree that is there** can be chosen in the same menu: the chat works in it, with the harness and the model the page shows. New Chat from a chat in a worktree has that worktree chosen.
 - **Change Branch**, in the same menu, has the project's folder change to another branch, while no chat is at work in it. What is not committed goes along; where git would lose some of it, the folder stays where it is and the page says so. No hook of the repository runs for it.
@@ -733,7 +738,7 @@ Claude Code, Codex, OpenCode, Pi, Qwen Code, Oh My Pi, Goose, Mistral Vibe, Copi
 
 ### Asking from a project
 
-**Compare**, at the foot of a project's panel of harness, model and engine, opens the window already set up for a question, with the **Quick** tier and one repeat:
+**Compare**, at the foot of the model's panel, opens the window already set up for a question, with the **Quick** tier and one repeat:
 
 - **Harnesses on *model*…** runs every harness that can on the project's model.
 - **Models for *harness*…** runs the project's harness on its model and on up to two more that it can use, your favourites first, then those nearest in size. It is there when the project's harness is one the benchmark runs.

@@ -557,8 +557,8 @@ extension Tests {
         check(state.terminals.chats.contains { $0 === chat }, "and that chat stays")
         await mac.end()
 
-        // Where new chats begin in a terminal the page has its field too. A harness that takes no words has none: there New
-        // Chat opens its terminal, where they are written.
+        // Where new chats begin in a terminal the page has its field too. A harness that takes no words has a button there that
+        // opens its terminal, where they are written.
         state.pickHarness("claude")
         await state.settled()
         state.setNewChats(.terminal)
@@ -567,8 +567,9 @@ extension Tests {
         state.pickHarness("openclaw")
         await state.settled()
         let count = state.terminals.chats.count
-        state.perform(.newChat)
-        check(await soon { state.terminals.chats.count == count + 1 } && state.terminals.shown?.tool == "openclaw", "OpenClaw has no field on the page, so New Chat opens its terminal: \(state.notice)")
+        await comes("With a harness that takes no words") { state.perform(.newChat) }
+        state.beginInTerminal()
+        check(await soon { state.terminals.chats.count == count + 1 } && state.terminals.shown?.tool == "openclaw", "Open in Terminal on the page opens OpenClaw's: \(state.notice)")
         await mac.end()
 
         // Words that were written before the engine had said what there is go along to the harness and the model chosen then.

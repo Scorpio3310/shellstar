@@ -301,7 +301,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         if !title.isEmpty && !OpenChat.namesOnly(name, title) { return title }
         if !topic.isEmpty { return topic }
         if dormant && !title.isEmpty { return title }
-        if dormant { return "From last time" }
+        if dormant { return "\(harness.name) chat" }
         return mode == .update ? (over ? "\(harness.name) update" : "Updating \(harness.name)") : mode.label
     }
     /// What the bar under an ended chat says.

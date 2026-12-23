@@ -106,7 +106,8 @@ enum ChatHeader {
             guard let project = state.selected else { return "" }
             if LooseChats.is(project.path) { return "Chats without a project" }
             guard state.available(project.path) else { return "The folder isn’t there" }
-            return [shortened(project.path), state.repository?.summary].compactMap { $0 }.joined(separator: " · ")
+            // Its branch and its changes stand under the field, where the chat's place is chosen.
+            return shortened(project.path)
         }
         return state.headerLine(chat).words
     }

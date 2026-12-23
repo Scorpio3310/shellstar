@@ -109,27 +109,24 @@ struct ChatOpening: View {
             }
     }
 
-    /// What it is for, over the composer.
-    struct Question: View {
-        let chat: OpenChat
-        var body: some View { QuestionText(words: ChatOpening.question(chat.harness.name, folder: chat.folder)) }
-    }
-    static func question(_ harness: String, folder: String) -> String {
-        LooseChats.is(folder) ? "What do you want to ask?" : "What should \(harness) do in \(Project(path: folder).name)?"
-    }
-    struct QuestionText: View {
-        let words: String
+    /// What this is, over the field: "New chat in coffee-store".
+    struct Title: View {
+        let folder: String
         @Environment(\.chatType) private var type
         var body: some View {
-            Text(words)
-                .font(.system(size: type.words + 6, weight: .semibold))
+            Text(ChatOpening.title(folder))
+                .font(.system(size: type.words + 9, weight: .semibold))
                 // Two lines at most: with no limit it wraps letter by letter at the least width, and the window takes
                 // that for its least height.
-                .lineLimit(2).truncationMode(.middle)
+                .lineLimit(2).truncationMode(.middle).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
                 .padding(.horizontal, ProjectPage.inset)
                 .accessibilityAddTraits(.isHeader)
         }
+    }
+    static func title(_ folder: String) -> String {
+        LooseChats.is(folder) ? "New chat" : "New chat in \(Project(path: folder).name)"
     }
 }
 

@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// The one line under the field of a project's page: how its next chat would begin. What is wrong comes first, the worst
-/// of it, with the button that helps. A model that is loaded is only named as that.
+/// How a project's next chat would begin, under the field of its page. What is wrong comes first, the worst of it, with the
+/// button that helps. How the model or the engine is stands in the line with where the chat works; anything else that is
+/// wrong has a line of its own below (`inLine`).
 struct ProjectWord: Equatable {
     enum Tone: Equatable { case warning, quiet }
     enum Sign: Equatable {
@@ -18,6 +19,7 @@ struct ProjectWord: Equatable {
     var button: String?
     var act: Act?
     var help = ""
+    var inLine: Bool { tone == .quiet || act == .start || act == .reload }
 
     private static func warning(_ text: String, _ button: String? = nil, _ act: Act? = nil, help: String = "") -> ProjectWord {
         ProjectWord(text: text, sign: .symbol("exclamationmark.triangle.fill"), tone: .warning, button: button, act: act, help: help)
@@ -63,7 +65,7 @@ struct ProjectWord: Equatable {
         }
         if state.loading(model) { return ProjectWord(text: "", sign: .busy, help: ModelStatus.help(state, model)) }
         if state.unloading(model) { return ProjectWord(text: "Unloading…", sign: .busy) }
-        if model.loaded { return ProjectWord(text: "Loaded", sign: .ready, help: ModelStatus.help(state, model)) }
+        if model.loaded { return ProjectWord(text: "Model loaded", sign: .ready, help: ModelStatus.help(state, model)) }
         // An engine of one model that says nothing of loading has it ready.
         guard state.loadable else { return ProjectWord(text: model.availability, sign: .ready, help: ModelStatus.help(state, model)) }
         if !catalog.fits(model) { return warning("\(model.id) is too large for this Mac's memory", "Choose…", .choose, help: state.explanation(model)) }
@@ -135,8 +137,14 @@ struct ProjectWordView: View {
         .accessibilityElement(children: .contain)
     }
 
-    @ViewBuilder private var sign: some View {
-        switch word.sign {
+    @ViewBuilder private var sign: some View { ProjectSignView(sign: word.sign) }
+}
+
+/// The dot, the spinner or the symbol before a word under the field.
+struct ProjectSignView: View {
+    let sign: ProjectWord.Sign
+    var body: some View {
+        switch sign {
         case .ready: dot(.green)
         case .asleep: dot(Color.secondary.opacity(0.6))
         case .busy: ProgressView().controlSize(.mini).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
@@ -146,4 +154,61 @@ struct ProjectWordView: View {
     private func dot(_ colour: Color) -> some View {
         Circle().fill(colour).frame(width: 7, height: 7).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }.accessibilityHidden(true)
     }
+}
+
+/// How the project's check went the last time one of its open chats ran it, as long as no file has changed since.
+struct ProjectCheckWord: Equatable {
+    enum State: Equatable { case running, passed, failed }
+    var command: String
+    var state: State
+    /// The chat after whose turn it ran.
+    var chat: OpenChat.ID
+    var text: String {
+        switch state {
+        case .running: "\(command) is running"
+        case .passed: "\(command) passed"
+        case .failed: "\(command) failed"
+        }
+    }
+}
+
+extension PickerState {
+    /// Nil in a project without a check, and while nothing is known of how its files do now.
+    var checkWord: ProjectCheckWord? {
+        guard let check = check(for: path), check.on, check.sound else { return nil }
+        let runs = terminals.chats.filter { $0.folder == path }.compactMap { chat in chat.conversation?.checker?.last.map { (chat: chat.id, run: $0.run, stale: $0.stale) } }
+        if let now = runs.first(where: { $0.run.running }) { return .init(command: check.command, state: .running, chat: now.chat) }
+        guard let last = runs.max(by: { ($0.run.began ?? .distantPast) < ($1.run.began ?? .distantPast) }), !last.stale, last.run.check.command == check.command else { return nil }
+        if last.run.clean { return .init(command: check.command, state: .passed, chat: last.chat) }
+        return last.run.failed || last.run.contradicted ? .init(command: check.command, state: .failed, chat: last.chat) : nil
+    }
+}
+
+struct ProjectCheckView: View {
+    let state: PickerState
+    let word: ProjectCheckWord
+    /// A long command keeps its end, which says how it went.
+    static let widest: CGFloat = 220
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Button(action: show) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    switch word.state {
+                    case .running: ProjectSignView(sign: .busy)
+                    case .passed: Image(systemName: "checkmark").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.green)
+                    case .failed: Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(ChatInk.warning)
+                    }
+                    Text(word.text).lineLimit(1).truncationMode(.head).frame(maxWidth: Self.widest).fixedSize()
+                        .foregroundStyle(word.state == .failed ? ChatInk.warning : ChatInk.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if word.state == .failed { Button("Show", action: show).controlSize(.small).fixedSize().padding(.vertical, -3) }
+        }
+        .help("Shows the chat after whose turn it ran")
+        .accessibilityElement(children: .combine)
+    }
+    private func show() { if let chat = state.terminals.chats.first(where: { $0.id == word.chat }) { state.show(chat, focus: true) } }
 }

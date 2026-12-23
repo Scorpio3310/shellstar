@@ -51,7 +51,7 @@ extension Tests {
         await picker.survey()
         await picker.refresh()
         let word = ProjectWord.of(picker)
-        check(word.text == "Loaded" && word.button == nil, "The page doesn't say of a model in memory that it loads first, nor offers to load it: \(word.text), \(word.button ?? "-")")
+        check(word.text == "Model loaded" && word.button == nil, "The page doesn't say of a model in memory that it loads first, nor offers to load it: \(word.text), \(word.button ?? "-")")
         check(picker.chosen.map { picker.explanation($0) } == "Its weights take 493 MB of memory, and its context more", "Nor that 493 MB is all it takes: \(picker.chosen.map { picker.explanation($0) } ?? "-")")
         check(picker.chosen.map { !picker.loadable($0) && !picker.canChange($0) } == true, "It has neither Load nor Unload: its server has no way to do either")
 

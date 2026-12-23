@@ -113,7 +113,7 @@ extension Tests {
         let asking = OpenChat.still(folder: LooseChats.folder, model: "m", tool: "pi", mode: .new, phase: .running)
         let empty = ChatSessionController(harness: "pi", folder: asking.folder, model: "m") { _ in FakeChatEngine(harness: "pi") }
         empty.load(nil)
-        check(ChatDock.opens(empty, empty: true) && ChatOpening.question("Pi", folder: asking.folder) == "What do you want to ask?", "A new chat without a project begins with a question")
+        check(ChatDock.opens(empty, empty: true) && ChatOpening.title(asking.folder) == "New chat", "A new chat without a project begins with a question")
         try draw("opening", page(ChatDock(state: state, chat: asking, conversation: empty, opens: true)))
 
         // The sheet.

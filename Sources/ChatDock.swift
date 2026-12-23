@@ -56,7 +56,7 @@ struct ChatDock: View {
     let state: PickerState
     let chat: OpenChat
     let conversation: ChatSessionController
-    /// The chat has no message yet (see `opens`): it looks as its project's page does, with the question and the composer
+    /// The chat has no message yet (see `opens`): it looks as its project's page does, with the title and the composer
     /// at the top, and things to begin with under them.
     let opens: Bool
     /// `empty`: nothing stands in the conversation yet. A first message that waits has answered the question a new chat asks.
@@ -71,7 +71,7 @@ struct ChatDock: View {
         let notice = Self.notice(state, chat, conversation, putAway: conversation.contextPutAway)
         let shape = RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous)
         VStack(alignment: .leading, spacing: 8) {
-            if opens { ChatOpening.Question(chat: chat).padding(.bottom, 4) }
+            if opens { ChatOpening.Title(folder: chat.folder).padding(.bottom, 8) }
             if todos != nil || !changed.isEmpty || notice != nil {
                 VStack(spacing: 0) {
                     if let todos { ChatPlanStrip(conversation: conversation, todos: todos) }

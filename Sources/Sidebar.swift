@@ -128,7 +128,8 @@ enum SidebarWords {
     @MainActor static func title(_ chat: OpenChat) -> String {
         if let own = own(chat) { return own }
         if chat.mode == .update { return chat.over ? "\(chat.harness.name) update" : "Updating \(chat.harness.name)" }
-        return chat.dormant ? "From last time" : chat.mode.label
+        // Listed again after a quit, and its harness has no title for it: which harness it is says more than that.
+        return chat.dormant ? "\(chat.harness.name) chat" : chat.mode.label
     }
     /// The chat's own title, without its program's mark: nil while it has none, and the row says what kind of chat it is.
     @MainActor static func own(_ chat: OpenChat) -> String? {

@@ -195,7 +195,7 @@ extension Tests {
         mac.slow.set(.milliseconds(400))
         mac.changes.set(0)
         state.gitChat(first).note(.committed("4a1b2c3", subject: "Again", linked: false))
-        state.perform(.newChat)
+        state.launch("new")
         _ = await until { state.terminals.shown !== first && state.terminals.shown != nil }
         let second = state.terminals.shown!
         var heard: Set<Int> = []

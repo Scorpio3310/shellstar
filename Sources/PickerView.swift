@@ -40,8 +40,7 @@ struct PickerView: View {
 
     private func presented(_ screen: Screen) -> Binding<Bool> {
         Binding(get: { state.screen == screen }, set: { shown in
-            // The sheet that waits for git stays until git is done.
-            if !shown && state.screen == screen && !(screen == .worktree && state.worktreeBusy) { state.show(.projects) }
+            if !shown && state.screen == screen { state.show(.projects) }
         })
     }
 

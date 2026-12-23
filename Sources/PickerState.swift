@@ -52,6 +52,11 @@ struct Services: Sendable {
     /// The earlier conversations of a harness other than Claude Code in a folder, from that harness's own records.
     var history: @Sendable (_ tool: String, _ path: String) -> [Chat] = { Histories.list($0, for: $1) }
     var changes: @Sendable (String) async -> Int? = { await Git.changes($0) }
+    /// The other worktrees of a folder's repository.
+    var trees: @Sendable (String) async -> [ProjectTree] = { await Git.trees($0) }
+    /// The branches that a folder could change to, and the change. Nil when it worked, else what went wrong.
+    var branches: @Sendable (String) async -> [String] = { await Git.branches($0) }
+    var change: @Sendable (_ folder: String, _ branch: String, _ fence: GitWork.Fence?) async -> String? = { await Git.change($0, to: $1, fence: $2) }
     /// The editor to use, given `EDITOR_APP` from the config.
     var editor: @Sendable (String?) -> String? = { Editor.choose($0) }
     var open: @Sendable (_ path: String, _ editor: String) async -> Bool = { await Editor.open($0, with: $1) }
@@ -401,17 +406,17 @@ final class PickerState {
     let drafts = ProjectDrafts()
     /// The Instructions sheet's drafts, and what the project page says of each project's instructions.
     let instructions = InstructionsEditor()
-    /// The name of the new branch in the worktree sheet. What it leads to is worked out as it is typed.
+    /// The name of the new branch in the sheet that names it. What it leads to is worked out as it is typed.
     var worktreeDraft = "" {
         didSet { if worktreeDraft != oldValue { planWorktree() } }
     }
     /// Where the worktree would go. Nil when the name cannot be used, and then `worktreeProblem` says why.
     private(set) var worktreePlan: WorktreePlan?
     private(set) var worktreeProblem = ""
-    /// What git said when it could not make the worktree.
-    private(set) var worktreeFault = ""
-    /// git is at work on a worktree. The sheet waits for it.
-    private(set) var worktreeBusy = false
+    /// Why the worktree could not be made, in git's words where it said: under the field, until the next try.
+    var worktreeFault = ""
+    /// git is at work on a worktree for the words on the page.
+    var worktreeBusy = false
     var path = "" {
         didSet { if path != oldValue { adoptEngine(); fit(); loadChats(); readClaudeSettings(); inspect(); versionSoon() } }
     }
@@ -1567,7 +1572,12 @@ final class PickerState {
         if let dropped = pendingPath, dropped == path, result.state == .ready {
             let draft = pendingDraft
             pendingPath = nil
-            launch("new", draft: draft)
+            pendingDraft = nil
+            if draft == nil { launch("new") } else {
+                // The page's chat may have been made again for the model that is known now, and has the words then.
+                settleDraft()
+                if let draft = self.draft { begin(draft) }
+            }
         }
         if screen == .models && !options.contains(where: { $0.id == highlightedModel && !$0.blocked }) {
             highlightedModel = options.first(where: { !$0.blocked })?.id ?? ""
@@ -1592,8 +1602,7 @@ final class PickerState {
         screen = next
         if next == .options { optionsDraft = optionsText }
         if next == .worktree {
-            worktreeFault = ""
-            worktreeDraft = Git.suggestion()
+            worktreeDraft = branchToCome ?? Git.suggestion()
             planWorktree()
         }
         if next == .chats { highlightedChat = offered }
@@ -1653,7 +1662,9 @@ final class PickerState {
         bringForward(fresh)
         path = paths[0]
         if launch {
-            if catalog.state == .ready { self.launch("new") }
+            // To start a chat is to say something: the page is there for that. A harness that takes no words begins at once.
+            if takesWords { drafts.focus = path }
+            else if catalog.state == .ready { self.launch("new") }
             else if [.loading,.checking].contains(catalog.state) { pendingPath = path }
         }
     }
@@ -2307,45 +2318,51 @@ final class PickerState {
             worktreeProblem = (error as? WorktreePlan.Fault)?.text ?? "This worktree cannot be made."
         }
     }
-    /// Makes the branch and its worktree, hands the new folder what this project has chosen, and
-    /// starts a chat there. The folder is a project of its own from then on.
-    func createWorktree() {
-        guard screen == .worktree, !worktreeBusy, selected != nil else { return }
+    /// The name in the sheet is the branch's from now on: the worktree is made with the message.
+    func nameWorktree() {
+        guard screen == .worktree, selected != nil else { return }
         planWorktree()
         guard let plan = worktreePlan else { return }
-        let services = services, origin = path, asked = touched
+        place = .new(name: plan.branch, spare: Git.suggestion())
+        worktreeFault = ""
+        show(.projects)
+        drafts.focus = path
+    }
+    /// Makes the branch and its worktree, hands the new folder what this project has chosen, and begins the chat there. The
+    /// folder is a project of its own from then on.
+    func makeWorktree(_ plan: WorktreePlan) {
+        let services = services, origin = path
+        worktreeBusy = true
+        Task {
+            let said = await services.worktree(plan)
+            if let said {
+                worktreeBusy = false
+                if path == origin { worktreeFault = said } else { notice = said }
+                return
+            }
+            await handOver(origin, to: plan.project)
+            worktreeBusy = false
+            goThere(plan.project, from: origin)
+        }
+    }
+    /// What the project starts with is what its worktree starts with. A choice that cannot be saved costs nothing but the
+    /// choice: the worktree is there and uses what any new folder does.
+    func handOver(_ origin: String, to folder: String) async {
         // The model is the engine's that the project runs on, and the worktree runs on the same engine.
         let model = saved[origin], tool = uses[origin], kind = engine.kind, own = engineChoices[origin]
         let marks = Harness.known.map(\.id).compactMap { id in extras[Store.optionsKey(origin, id)].map { (id, $0) } }
-        worktreeBusy = true
-        worktreeFault = ""
-        Task {
-            let said = await services.worktree(plan)
-            worktreeBusy = false
-            let waiting = screen == .worktree && touched == asked && path == origin
-            if let said {
-                if waiting { worktreeFault = said } else { notice = said }
-                return
-            }
-            // What the project starts with is what its worktree starts with. A choice that cannot be
-            // saved costs nothing but the choice: the worktree is there and uses what any new folder does.
-            try? await save { store in
-                if let own { try store.assign(plan.project, engine: own) }
-                if let model { try store.assign(plan.project, model: model, engine: kind) }
-                if let tool { try store.assign(plan.project, harness: tool) }
-                for (id, text) in marks { try store.assign(plan.project, options: text, harness: id) }
-            }
-            // Someone has moved on since. The new folder joins the list, and nothing starts behind their back.
-            guard waiting else {
-                staged = [Project(path: plan.project)]
-                reload()
-                notice = "The worktree \(Project(path: plan.project).name) is ready."
-                return
-            }
-            show(.projects)
-            // What was written on the project's page is for this chat.
-            if drafted(origin) { choose(plan.project); beginInWorktree(of: origin) } else { choose(plan.project, launch: true) }
+        try? await save { store in
+            if let own { try store.assign(folder, engine: own) }
+            if let model { try store.assign(folder, model: model, engine: kind) }
+            if let tool { try store.assign(folder, harness: tool) }
+            for (id, text) in marks { try store.assign(folder, options: text, harness: id) }
         }
+    }
+    /// The worktree is there, and nobody waits for it on the page any more.
+    func worktreeReady(_ folder: String) {
+        staged = [Project(path: folder)]
+        reload()
+        notice = "The worktree \(Project(path: folder).name) is ready."
     }
 
     // MARK: Chats from the last run
@@ -2435,7 +2452,7 @@ final class PickerState {
     }
     /// A chat in the Chat view whose program never started, and whose conversation its harness never wrote down, with
     /// nothing to bring back: without the conversation's id nothing of it is kept, its composer neither, and with one
-    /// only what is typed would be. It came back as an empty "From last time" row (QA round 6, S7).
+    /// only what is typed would be. It came back as an empty row (QA round 6, S7).
     static func unstarted(_ chat: OpenChat) -> Bool {
         guard chat.surface == .chat, let conversation = chat.conversation, !conversation.everStarted, !conversation.recorded else { return false }
         guard chat.session != nil else { return true }
@@ -2793,8 +2810,11 @@ final class PickerState {
                     return
                 }
                 // The page's chat is made again for the model, and has the words then.
-                if written { settleDraft() }
-                launch(mode, chat: chat, tool: tool, replacing: replaced, draft: written ? draft : nil)
+                if written {
+                    settleDraft()
+                    if let draft { return begin(draft) }
+                }
+                launch(mode, chat: chat, tool: tool, replacing: replaced)
             } catch {
                 if touched == asked && screen == .models {
                     requestedMode = mode; requestedChat = chat; requestedTool = tool; requestedReplacing = replacing; requestedWritten = written
@@ -3894,7 +3914,8 @@ final class PickerState {
         let target = chat?.folder ?? path, present = chat != nil || selected != nil
         let usable = present && available(target) && catalog.state == .ready && !launching
         switch command {
-        case .newChat: return usable
+        // The page is there to write on, whatever the engine does.
+        case .newChat: return present && available(target)
         case .commit, .mergeBack, .removeWorktree: return gitCan(command)
         case .sendLater: return laterChat.map(canRunLater) == true
         // What the project's harness can be asked for. A chat's project is the one that would start.
@@ -3966,7 +3987,7 @@ final class PickerState {
         // A chat's project may be another one than the list has selected, or may have left the list.
         if let chat, [.newChat, .continueChat, .resume, .showInFinder, .editor, .worktreeChat].contains(command), !adopt(chat) { return }
         switch command {
-        case .newChat: launch("new")
+        case .newChat: if let selected { newChat(in: selected) }
         case .looseChat: chatWithoutProject()
         case .goOn: if let chat { askGoOn(chat) }
         case .continueChat: continueLast()
@@ -3982,7 +4003,11 @@ final class PickerState {
         case .worktreeChat:
             // A chat's project may not have been looked at yet, so the repository's own files are asked here.
             if services.repository(path) == nil { notice = "This folder is not in a git repository." }
-            else { show(.worktree) }
+            else if let selected {
+                // A chat in a worktree begins the next one from the project's own folder.
+                visit(projects.first { $0.path == sidebarPlace(of: selected.path) } ?? selected, click: true)
+                placeInNewWorktree()
+            }
         case .updateHarness: requestUpdate()
         case .load: if let chosen { toggleLoaded(chosen.id) }
         case .pin: if let selected { edit(selected, remove: false) }
@@ -4149,8 +4174,7 @@ final class PickerState {
             return true
         }
         if event.keyCode == 53 {
-            // git cannot be called back, so the sheet that waits for it stays.
-            if held || (screen == .worktree && worktreeBusy) { return true }
+            if held { return true }
             // In a sheet, an empty search field has nothing to give up: Escape closes the sheet.
             if screen == .models && !modelSearch.isEmpty {
                 modelSearching = false; modelSearch = ""

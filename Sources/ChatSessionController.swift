@@ -309,6 +309,10 @@ final class ChatSessionController {
     /// How long `end` waits for a program and what it says last. The program itself is killed after two seconds.
     @ObservationIgnored var patience = Duration.seconds(8)
     @ObservationIgnored private var runs = 0
+    /// When the first of them began, and whether the conversation was cleared since: which of the turns that are read only then
+    /// come before it (`late`).
+    @ObservationIgnored private var firstRun: Date?
+    @ObservationIgnored private var cleared = false
     /// Whether a program of the conversation has started since the app did. One whose every start failed has not.
     @ObservationIgnored private(set) var everStarted = false
     @ObservationIgnored private var state = ChatRunState()
@@ -450,12 +454,12 @@ final class ChatSessionController {
 
     // MARK: What the Chat view asks
 
-    /// Shows the turns read from the harness's records, before any run. A run that has begun meanwhile has its own
-    /// turns, which the records may hold too, and they are left as they are.
+    /// Shows the turns read from the harness's records, before any run. A run that has begun meanwhile keeps its own
+    /// turns, and the ones from before it come in before them.
     func load(_ history: ChatHistory?) {
         defer { loaded = true; kept = []; undo.open(turns) }
         unread = history == nil
-        guard runs == 0 else { return }
+        guard runs == 0 else { return late(history) }
         guard let history else {
             // Records the app does not read: the turns the chat showed before it went to its terminal, until the harness
             // says them again.
@@ -473,6 +477,31 @@ final class ChatSessionController {
             effort = chosen
             if engine == nil { effortStanding = ChatEffort.Standing(own: owns.own(harness, model)) }
         }
+    }
+    /// Turns that were read only after a run had begun, as from long records on a busy Mac. Not those of a harness that
+    /// says them again itself, nor of a conversation that was cleared since. The run goes on in its own mode and effort.
+    private func late(_ history: ChatHistory?) {
+        guard let history, let firstRun, !cleared, !capabilities.replays else { return }
+        let past = carry(marks, into: carry(kept, into: Self.past(history.turns, before: firstRun, own: turns)))
+        guard !past.isEmpty else { return }
+        earlier = Self.joined(past, earlier)
+        restored = true
+        seam = past.last?.id
+        if before == nil { before = history.usage }
+    }
+    /// The turns of the records from before a run that began at `run` and has said `own`. The records name the time of a turn
+    /// only once it has ended: one without is the run's when its words are.
+    static func past(_ said: [ChatTurn], before run: Date, own: [ChatTurn]) -> [ChatTurn] {
+        func words(_ turn: ChatTurn) -> String? {
+            for item in turn.items where item.parent == nil { if case .user(let message) = item.content { return message.text.trimmingCharacters(in: .whitespacesAndNewlines) } }
+            return nil
+        }
+        var turns = Array(said.prefix { $0.began.map { $0 < run } ?? true }), mine = own.compactMap(words)
+        while let last = turns.last, last.began == nil, let asked = words(last), let place = mine.lastIndex(of: asked) {
+            turns.removeLast()
+            mine.removeSubrange(place...)
+        }
+        return turns
     }
     /// What the column showed of the conversation before the chat went to its terminal, and when each part came. The
     /// records, or the harness as it goes on, say the turns again, and may leave out some of it (see `carried`).
@@ -694,6 +723,7 @@ final class ChatSessionController {
         folderTrust = nil
         refusal = nil
         runs += 1
+        firstRun = firstRun ?? Date()
         opening = false
         // A message the last run had has the conversation written down.
         if !recorded, transcript.turns.contains(where: Self.prompted) { recorded = true }
@@ -1371,6 +1401,7 @@ final class ChatSessionController {
             if compaction.done, !replaying, transcript.usage?.context == nil { heard(.compacted) }
         case .cleared(let id):
             // A new conversation in the same program: the turns from before go, and the chat follows its id.
+            cleared = true
             earlier = []
             before = nil
             folds = ChatFolds()

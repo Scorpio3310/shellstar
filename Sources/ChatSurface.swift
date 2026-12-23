@@ -150,6 +150,8 @@ struct ChatModeHost {
     var history: @Sendable (_ harness: String, _ folder: String, _ session: String) -> ChatHistory? = {
         ChatHistory.read(harness: $0, folder: $1, session: $2)
     }
+    /// How long a message sent after a start of the app waits for them, at the most.
+    var longestReading = Duration.seconds(10)
     /// Whether the harness has written the conversation down, so that a program can go on with it by its id (see
     /// `ChatSurface.recorded`). It runs away from the main actor.
     var recorded: @Sendable (_ harness: String, _ folder: String, _ session: String) -> Bool = {

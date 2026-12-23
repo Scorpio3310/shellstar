@@ -58,6 +58,8 @@ extension Tests {
         let result = try Catalog.parse(list, tool: "claude", settings: LocalSettings(), defaultID: large)
         var services = inert
         services.recorded = { _, _, _ in true }
+        // Chats Take Turns asks the engine as soon as several chats are at work: this one says nothing of itself.
+        services.activity = { _ in nil }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected hand-off") }, chats: { _ in [] }, fetch: { _, _ in result },
                                 services: services, setup: setup)
         state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })

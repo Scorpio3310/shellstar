@@ -138,7 +138,7 @@ extension OpenChat {
         guard conversation == nil, ChatSurface.offered(tool), mode != .update, let id = session else { return }
         let controller = conversation(id)
         enterChat(controller, resting: true)
-        Task {
+        let arrival = Task {
             if await !recorded(id) { controller.recorded = false }
             else if await chatMode.unsaid?(self, id) == true { controller.recorded = false }
             await readHistory(into: controller)
@@ -147,6 +147,12 @@ extension OpenChat {
                 controller.note(ChatPermissionMode.stillNeverAsk)
             }
         }
+        // A message sent meanwhile waits in the queue for the turns so far, as after a move from the terminal, but never for good:
+        // read later than this, they come in before its turn (`ChatSessionController.load`).
+        let limit = chatMode.longestReading, (over, ends) = AsyncStream<Never>.makeStream()
+        Task { await arrival.value; ends.finish() }
+        Task { try? await Task.sleep(for: limit); ends.finish() }
+        controller.arrive(Task { for await _ in over {} })
     }
 
     /// Begins the program of a chat from last time whose turns only its program says, as an ACP agent's, once the chat

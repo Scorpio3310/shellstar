@@ -551,6 +551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
         }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if let self, self.state.cancelsOutside(event) { return nil }
             guard let self, let main = self.window, let source = event.window else { return event }
             // Escape is the innermost popover's before it is a terminal's, a field's or the window's.
             if PopoverEscape.takes(event, in: source) { return nil }

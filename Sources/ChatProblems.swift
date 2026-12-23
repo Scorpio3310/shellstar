@@ -388,6 +388,7 @@ struct ChatProblemCard: View {
                 : "Go on in \(name)’s terminal, which can compact the conversation, or begin a new chat."
         case .refused, .stopped: return nil
         case .signIn: return newest ? ChatProblem.signInAdvice(chat.harness.id) : nil
+        case .exited where state.endpointUnsaid(of: chat): return "Allow it, then restart \(name) here."
         case .exited: return "Restart it to go on here, or open the conversation in \(name)’s terminal."
         // The app's own words, as prose rather than a program's output, and how to put it right.
         case .setup(let setup): return setup.words + " " + setup.advice
@@ -457,8 +458,11 @@ struct ChatProblemCard: View {
             EmptyView()
         case .exited:
             Button("Open in Terminal") { Task { await state.move(chat, to: .terminal) } }
-            Button("Restart") { conversation.begin() }
-                .buttonStyle(.borderedProminent)
+            if state.endpointUnsaid(of: chat) {
+                Button("Allow…") { state.askEndpoint() }.buttonStyle(.borderedProminent)
+            } else {
+                Button("Restart") { conversation.begin() }.buttonStyle(.borderedProminent)
+            }
         case .unread:
             Button(SoftwareUpdate.menuTitle) { NSApp.sendAction(#selector(AppDelegate.checkForUpdates(_:)), to: nil, from: nil) }
                 .help("Asks GitHub for a newer \(appName)")

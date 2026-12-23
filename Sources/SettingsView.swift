@@ -333,7 +333,7 @@ struct SettingsRow: View {
             toggle(Binding(get: { state.takesTurns(state.defaultEngine) }, set: { state.setTakesTurns(state.defaultEngine, $0) }))
         case EndpointSettings.file:
             // Once there is an address, the line is the address, and under it what the server was found to be.
-            let found = state.endpoint.map { !state.endpointFinding.isEmpty ? state.endpointFinding : $0.wires.isEmpty ? "" : $0.preset.name } ?? ""
+            let found = state.endpoint.map { state.endpointUnsaid ? EndpointControl.unsaid : !state.endpointFinding.isEmpty ? state.endpointFinding : $0.wires.isEmpty ? "" : $0.preset.name } ?? ""
             SettingLine(text: text, detail: state.endpoint.map { Text($0.url) }, finding: found, explainsControl: false) { EndpointControl(state: state) }
                 .help(state.endpointHarnesses.isEmpty ? "" : "Starts \(Phrase.list(state.endpointHarnesses)) on it")
         default:
@@ -537,6 +537,9 @@ struct EndpointControl: View {
         HStack(spacing: 8) {
             if state.examining {
                 ProgressView().controlSize(.small).accessibilityLabel("Checking the endpoint")
+            } else if state.endpointUnsaid {
+                Button("Allow…") { state.askEndpoint(settings: true) }
+                    .help("Asks you whether chats may go to this computer")
             } else if state.endpoint != nil {
                 Button("Check") { state.checkEndpoint() }
                     .help("Asks the server again which harnesses it can serve")
@@ -545,7 +548,9 @@ struct EndpointControl: View {
                 .help("The endpoint's address, and its key if it needs one")
         }
         .sheet(isPresented: $editing) { EndpointSheet(state: state, done: { editing = false }) }
+        .modifier(OutsideConfirmation(state: state, settings: true))
     }
+    static let unsaid = "Not allowed yet. Nothing is sent there."
 }
 
 /// The trailing end of the API Key row. The key is never shown again: the row says only whether there is one.

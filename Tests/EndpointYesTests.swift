@@ -136,6 +136,33 @@ extension Tests {
         state.readEngines()
         await state.refresh()
         check(state.outsideRequest == nil && state.catalog.state == .localOnly && vault.now.writes == 0 && stub.asked.withLock { $0 }.isEmpty, "A no stays one: nothing is asked again, sent or kept")
+        // The way back to the question: at the page's field, on a chat's card, and in Settings.
+        let word = ProjectWord.of(state)
+        check(word.text == "The endpoint's address isn't confirmed" && word.button == "Allow…" && word.inLine, "The page's field says it, with the button that helps: \(word)")
+        state.act(on: word) {}
+        check(state.outsideRequest == question, "Allow… asks again, also after a no")
+        let stuck = OpenChat.still(folder: project.path, model: "served-model", tool: "claude", phase: .running, engine: state.engine)
+        let near = OpenChat.still(folder: project.path, model: "local", tool: "claude", phase: .running, engine: FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .ready) }))
+        for chat in [stuck, near] { state.network.set(chat.id, NetSwitches()); state.terminals.add(chat) }
+        check(state.endpointUnsaid(of: stuck) && !state.endpointUnsaid(of: near), "A chat on that endpoint has the button in place of Restart, and one on another engine doesn't")
+
+        // The keys. Return stays with the question's own Cancel.
+        func key(_ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = [], repeats: Bool = false) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: repeats, keyCode: code)!
+        }
+        check(!state.cancelsOutside(key(36, "\r")) && !state.cancelsOutside(key(47, ".")) && state.outsideRequest != nil, "Return and a full stop are not taken from the question")
+        check(state.cancelsOutside(key(53, "\u{1B}")) && state.outsideRequest == nil && stub.asked.withLock { $0 }.isEmpty && vault.now.writes == 0, "Escape cancels")
+        check(state.cancelsOutside(key(53, "\u{1B}", repeats: true)) && !state.cancelsOutside(key(53, "\u{1B}")), "What it repeats while it is held goes to nobody, and the next one is the window's again")
+        state.askEndpoint()
+        check(state.cancelsOutside(key(47, ".", .command)) && state.outsideRequest == nil && !state.cancelsOutside(key(47, ".", .command)), "So does Command-period")
+        state.askEndpoint()
+        state.show(.models)
+        check(state.screen == .models && !state.asksOutside && !state.cancelsOutside(key(53, "\u{1B}")) && state.outsideRequest != nil, "While a sheet is in front the question waits behind it, and Escape is the sheet's")
+        state.outsideRequest = nil
+        state.askEndpoint(settings: true)
+        check(state.outsideRequest?.settings == true && state.asksOutside && state.cancelsOutside(key(53, "\u{1B}")) && state.outsideRequest == nil, "Asked in Settings, it is answered there, whatever the main window shows")
+        state.show(.projects)
+        check(EndpointControl.unsaid == "Not allowed yet. Nothing is sent there." && state.endpointUnsaid, "Settings says how it stands")
         // From Settings, as at first.
         check(!state.setEndpoint(address: url, key: "") && state.endpointQuestion?.origin == origin, "In Settings the same address waits for the yes")
         state.endpointQuestion = nil
@@ -147,6 +174,9 @@ extension Tests {
         await state.refresh()
         check(state.catalog.models.map(\.id) == ["served-model"] && vault.now.word == .holds(yesData(origin)) && !stub.asked.withLock { $0 }.isEmpty && state.outsideRequest == nil,
               "After the yes its models are there, and the yes is kept: \(state.catalog.state), \(vault.now.word)")
+        check(!state.endpointUnsaid && !state.endpointUnsaid(of: stuck) && (stuck.engine as? EndpointEngine)?.settings.allowed == true && state.otherEngine(of: stuck) == nil && near.engine?.kind == .omlx
+              && ProjectWord.of(state).act != .allow, "and nothing offers to allow it any more: the chat that waited can start there")
+        for chat in state.terminals.chats { state.terminals.close(chat) }
         // Started again, and the file changed by a program meanwhile.
         EndpointYes.vault = vault
         let next = try await window()

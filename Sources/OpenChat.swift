@@ -652,6 +652,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// Starts the program in Chat mode again on the same conversation, once the one that runs has gone: after Block
     /// Internet or Quiet was switched, which its next engine is made with, or on another model, which the chat runs on
     /// from then on. A chat whose program does not run takes them with its next message.
+    /// The same engine, made anew once the person agreed to where it is. Nothing runs on it before that.
+    func renew(engine next: any Engine) { engine = next }
     /// `keepsQueue`: no reply was cut off, and what is queued goes on after the start.
     func restartChat(model next: String? = nil, engine runs: (any Engine)? = nil, keepsQueue: Bool = false) async {
         guard let controller = conversation else { return }

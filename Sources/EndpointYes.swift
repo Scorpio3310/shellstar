@@ -126,6 +126,8 @@ struct OutsideRequest: Equatable {
     }
     let what: What
     let host: String
+    /// Asked in the Settings window, and answered there.
+    var settings = false
 
     var title: String {
         switch what {
@@ -147,13 +149,15 @@ struct OutsideRequest: Equatable {
     }
 }
 
-/// Return takes Cancel: nothing leaves this Mac because of a key that was meant for something else.
+/// Return takes Cancel: nothing leaves this Mac because of a key that was meant for something else. The window then has no key left
+/// for Escape and Command-period, so the app takes those itself (`PickerState.cancelsOutside`).
 struct OutsideConfirmation: ViewModifier {
     let state: PickerState
+    var settings = false
 
     func body(content: Content) -> some View {
         content.alert(state.outsideRequest?.title ?? "Send this to another computer?", isPresented: Binding(
-            get: { state.outsideRequest != nil && state.screen == .projects },
+            get: { state.outsideRequest?.settings == settings && state.asksOutside },
             set: { if !$0 { state.outsideRequest = nil } }), presenting: state.outsideRequest) { request in
             Button(request.button) { state.confirmOutside(request) }
             Button("Cancel", role: .cancel) { state.outsideRequest = nil }.keyboardShortcut(.defaultAction)

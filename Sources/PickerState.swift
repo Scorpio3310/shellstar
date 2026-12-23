@@ -517,6 +517,7 @@ final class PickerState {
     /// The servers it asked about by itself in this run. A no isn't asked again, but in Settings.
     @ObservationIgnored private var outsideAsked: Set<String> = []
     @ObservationIgnored private var yesAwaited = false
+    @ObservationIgnored private var outsideHeld = false
     /// The question whether Block Internet was on in a chat that an older version left, and what goes on with the answer.
     var olderRequest: OlderRequest?
     /// The question whether a harness's gateway is to be stopped.
@@ -2097,6 +2098,29 @@ final class PickerState {
         guard outsideRequest == nil, endpointQuestion == nil, outsideAsked.insert(endpoint.origin).inserted else { return }
         outsideRequest = OutsideRequest(what: .endpoint(endpoint), host: endpoint.host)
     }
+    /// The endpoint in the settings is outside this Mac, and the person hasn't agreed to it: nothing is sent there.
+    var endpointUnsaid: Bool { endpoint.map { $0.address != nil && !$0.allowed } ?? false }
+    /// The same of the one a chat runs on.
+    func endpointUnsaid(of chat: OpenChat) -> Bool {
+        guard endpointUnsaid, let own = (chat.engine ?? engine) as? EndpointEngine else { return false }
+        return own.settings.origin == endpoint?.origin
+    }
+    /// Allow…: asks, also after a no.
+    func askEndpoint(settings: Bool = false) {
+        guard endpointUnsaid, let endpoint, outsideRequest == nil else { return }
+        outsideRequest = OutsideRequest(what: .endpoint(endpoint), host: endpoint.host, settings: settings)
+    }
+    /// The question is on screen.
+    var asksOutside: Bool { outsideRequest.map { $0.settings || screen == .projects } ?? false }
+    /// Escape and Command-period are the question's Cancel, whichever window has the keyboard. What the key repeats while it is held is
+    /// for nobody else: Escape would stop a reply behind it.
+    func cancelsOutside(_ event: NSEvent) -> Bool {
+        guard event.keyCode == 53 || event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "." else { outsideHeld = false; return false }
+        if event.isARepeat { return outsideHeld }
+        outsideHeld = asksOutside
+        if outsideHeld { outsideRequest = nil }
+        return outsideHeld
+    }
     func confirmOutside(_ request: OutsideRequest) {
         outsideRequest = nil
         switch request.what {
@@ -2354,6 +2378,12 @@ final class PickerState {
             } catch { settingsNotice = explain(error, "Could not save the address.") }
             examining = false
             adoptEngine()
+            // The chats that couldn't start there go on with it as it is now.
+            guard saved.allowed, !saved.loopback else { return }
+            for chat in terminals.chats {
+                guard let own = chat.engine as? EndpointEngine, !own.settings.allowed, own.settings.origin == saved.origin else { continue }
+                chat.renew(engine: engine.kind == .endpoint ? engine : engines(.endpoint, store))
+            }
         }
     }
 

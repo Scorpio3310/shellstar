@@ -11,7 +11,7 @@ struct ProjectWord: Equatable {
         case symbol(String)
     }
     enum Act: Equatable {
-        case start, reload, useOllama, source, choose, install, load, overrides, note(HarnessNote)
+        case start, reload, allow, useOllama, source, choose, install, load, overrides, note(HarnessNote)
     }
     var text: String
     var sign: Sign
@@ -19,7 +19,7 @@ struct ProjectWord: Equatable {
     var button: String?
     var act: Act?
     var help = ""
-    var inLine: Bool { tone == .quiet || act == .start || act == .reload }
+    var inLine: Bool { tone == .quiet || act == .start || act == .reload || act == .allow }
 
     private static func warning(_ text: String, _ button: String? = nil, _ act: Act? = nil, help: String = "") -> ProjectWord {
         ProjectWord(text: text, sign: .symbol("exclamationmark.triangle.fill"), tone: .warning, button: button, act: act, help: help)
@@ -36,6 +36,7 @@ struct ProjectWord: Equatable {
         if facts.engine == .trouble {
             return switch facts.action {
             case .start: warning("\(engine) is stopped", "Start \(engine)", .start, help: facts.help)
+            case .reload where catalog.state == .localOnly && state.endpointUnsaid: warning("The endpoint's address isn't confirmed", "Allow…", .allow, help: "Asks you whether chats may go to this computer")
             case .reload: warning(facts.words, "Reload", .reload, help: facts.help)
             case nil: warning(facts.words, help: facts.help)
             }
@@ -107,6 +108,7 @@ extension PickerState {
         switch word.act {
         case .start: startServer()
         case .reload: perform(.reload)
+        case .allow: askEndpoint()
         case .useOllama: pickEngine(.ollama)
         case .source, nil: break
         case .choose: choose()

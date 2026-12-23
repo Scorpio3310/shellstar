@@ -2388,7 +2388,7 @@ final class PickerState {
     /// not have written is left out: it would stop every save of the list (`Store.keep(chats:)`).
     private func keepable() -> [KeptChat] {
         let open = terminals.chats.filter { $0.mode != .update && (!$0.over || $0.dormant || $0.conversation != nil || $0.moving != nil) && !Self.untouched($0) && !Self.unstarted($0) }
-        return Self.mostKept(open, spare: { $0.dormant && ($0.surface == .chat ? KeptComposer($0.conversation) : $0.heldComposer) == nil }).map {
+        return Self.mostKept(open, worth: { ($0.surface == .chat ? KeptComposer($0.conversation) : $0.heldComposer) != nil ? 2 : $0.dormant ? 0 : 1 }).map {
             // A Chat view's new conversation is kept there once its harness has named it, with what its composer held.
             KeptChat(folder: $0.folder, harness: $0.tool, model: $0.model, session: $0.session,
                      surface: $0.surface == .chat && $0.session != nil ? .chat : nil,
@@ -2401,18 +2401,15 @@ final class PickerState {
                      older: network.older.contains($0.id) ? true : nil).mended
         }.filter(\.sound)
     }
-    /// Which of the open chats are kept where there are more than the list takes, in their order, the oldest first. What it leaves out
-    /// are the oldest to spare, those from last time that hold nothing unsent, and only then the oldest of the rest: never the chat
-    /// somebody has just worked in. All of them stand on their project's page.
-    static func mostKept<Chat>(_ chats: [Chat], most: Int = Store.mostChats, spare: (Chat) -> Bool) -> [Chat] {
-        var over = chats.count - most
-        guard over > 0 else { return chats }
-        let left = chats.filter { chat in
-            guard over > 0, spare(chat) else { return true }
-            over -= 1
-            return false
-        }
-        return Array(left.suffix(most))
+    /// Which of the open chats are kept where there are more than the list takes, in their order, the oldest first. Those worth least are
+    /// left out, and of them the oldest: first a chat from last time that nobody went on with, then one worked in since, and one that
+    /// holds words not sent only where nothing else is left. All of them stand on their project's page.
+    static func mostKept<Chat>(_ chats: [Chat], most: Int = Store.mostChats, worth: (Chat) -> Int) -> [Chat] {
+        guard chats.count > most else { return chats }
+        let worths = chats.map(worth)
+        let order = chats.indices.sorted { worths[$0] == worths[$1] ? $0 < $1 : worths[$0] < worths[$1] }
+        let out = Set(order.prefix(chats.count - most))
+        return chats.indices.filter { !out.contains($0) }.map { chats[$0] }
     }
     /// What a quit keeps of a chat's turns in the Chat view (`KeptTurn`): from its conversation, else from what it was
     /// left with, as a chat from last time that has not been opened, or one in its terminal now, which has them again

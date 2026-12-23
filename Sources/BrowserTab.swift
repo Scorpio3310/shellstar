@@ -664,6 +664,8 @@ private struct Unchecked: @unchecked Sendable {
     private var inputs = 0
     /// The document in which keyups did not come back, so that keys there do not wait for them again.
     private var keylessGeneration: Int?
+    /// The document that has sent one back.
+    private var keyedGeneration: Int?
     private var eventNumber = 0
     private var lastCrash: ContinuousClock.Instant?
     /// The tab is ending the page's process itself.
@@ -1284,17 +1286,37 @@ private struct Unchecked: @unchecked Sendable {
         return true
     }
     /// Inserts text at once where the keys go. The page gets `beforeinput` and `input` for it, as for any other entry.
-    /// False when it took none of it.
+    /// False when it took none of it: only a page that has answered since can say so. One that is busy still has it before it,
+    /// and would have the text twice, as would an editor that puts it in by itself, of which no `input` tells.
     private func insert(_ text: String, after keys: Int) async -> Bool {
         await caughtUp(keys)
         // The keys before may still tell of theirs.
-        let told = inputs
+        let held = await focusedLength(), told = inputs
         guard !closed else { return true }
         surface.insertText(text)
         stepped()
         await until(.milliseconds(500)) { self.inputs > told }
-        return inputs > told
+        if inputs > told { return true }
+        guard let now = await focusedLength() else { return true }
+        return inputs > told || held.map { $0 >= 0 && now - $0 >= text.utf16.count } == true
     }
+    /// How much text the field with the focus has: -1 for none. Nil when the page's scripts do not answer, as while a dialog is open.
+    private func focusedLength() async -> Int? { (try? await evaluate(Self.focusedLengthScript, in: Self.engineWorld)) as? Int }
+    private static let focusedLengthScript = """
+        let at = document.activeElement;
+        while (at) {
+          let inner = at.shadowRoot && at.shadowRoot.activeElement;
+          try { inner = inner || at.contentDocument && at.contentDocument.activeElement } catch (_) {}
+          if (!inner) break;
+          at = inner;
+        }
+        if (!at) return -1;
+        if (at.isContentEditable) return at.textContent.length;
+        return typeof at.value === 'string' ? at.value.length : -1;
+        """
+    /// Whether the page's scripts run: it has then done all that was inserted before this was asked, but not the keys, which wait
+    /// in WebKit's queue for one another. False when none answers, as while a dialog is open.
+    private func answers() async -> Bool { (try? await evaluate("return true", in: Self.engineWorld)) as? Bool == true }
 
     /// One key or combination such as `Enter`, `Shift+Tab`, `Meta+a`.
     func press(_ key: String) async throws {
@@ -1780,14 +1802,29 @@ private struct Unchecked: @unchecked Sendable {
         while !closed, !done(), clock.now < deadline { try? await Task.sleep(for: .milliseconds(4)) }
     }
 
-    /// Waits until the page has seen the keys sent so far. A document that sends no keyups back, such as a
-    /// picture shown on its own, is not waited on again.
+    /// Waits until the page has seen the keys sent so far. A page that is busy, or on a busy Mac, has the time it takes: a script
+    /// passes the keys that wait, so whoever read the page now would miss the end of the text. A document that answers
+    /// and sends no keyups back, such as a picture shown on its own, is not waited on again.
     private func caughtUp(_ count: Int) async {
         guard keyups < count, keylessGeneration != generation else { return }
-        let before = keyups
-        await until(.seconds(2)) { self.keyups >= count }
-        if keyups == before, keyups < count { keylessGeneration = generation }
+        let page = generation, clock = ContinuousClock(), deadline = clock.now + Self.keysLimit
+        var asked = false
+        while !closed, !Task.isCancelled, clock.now < deadline {
+            let before = keyups
+            await until(.seconds(1)) { self.keyups >= count || self.generation != page }
+            guard keyups < count, generation == page else { return }
+            // Some have come, so the others are on their way.
+            if keyups > before { asked = false; continue }
+            if asked {
+                if keyedGeneration != page { keylessGeneration = page }
+                return
+            }
+            guard dialogWords == nil, await answers() else { return }
+            asked = true
+        }
     }
+    /// The longest wait for them, of a page that stands still for seconds at each.
+    static let keysLimit = Duration.seconds(30)
 
     private var zoom: CGFloat { max(0.05, webView.pageZoom * webView.magnification) }
     /// The viewport in CSS pixels.
@@ -1857,7 +1894,10 @@ private struct Unchecked: @unchecked Sendable {
         guard !closed else { return }
         if message.name == "shellstarEngine" {
             switch message.body as? String {
-            case "keyup": keyups += 1
+            case "keyup":
+                keyups += 1
+                // It does send them, even if one is lost later.
+                (keyedGeneration, keylessGeneration) = (generation, nil)
             case "input": inputs += 1
             case "mousedown": mousedowns += 1
             case "mouseup": mouseups += 1

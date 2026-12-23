@@ -43,6 +43,7 @@ extension Tests {
         try await waitsForWords(temp)
         try await waitsForHands(temp)
         try await waitsForLongText(temp)
+        try await waitsForBusyPages(temp)
         try await waitsForGuesses(temp)
     }
 
@@ -467,7 +468,8 @@ extension Tests {
             });
             // An editor that takes one character at a time.
             document.getElementById('stern').addEventListener('beforeinput', (event) => { if (event.data && Array.from(event.data).length > 1) event.preventDefault() });
-            window.struck = '';
+            window.struck = ''; window.heard = [];
+            for (const kind of ['keydown', 'beforeinput']) document.getElementById('stern').addEventListener(kind, (event) => heard.push(event.key || event.data || event.inputType), true);
             </script>
             """)
         let opened = await bench.open("/entry")
@@ -506,7 +508,8 @@ extension Tests {
               == letter.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "|"), "And in an editor: \(reply.text.prefix(120))")
         reply = await fill("Stern", long)
         let stern = await engineValue(tab, "document.getElementById('stern').innerText.replace(/\\u00a0/g, ' ')")
-        check(stern == long, "An editor that takes no text whole gets it by key: \(stern)")
+        let last = await engineValue(tab, "heard.slice(-12).join(' ')")
+        check(stern == long, "An editor that takes no text whole gets it by key: \(stern.count) of \(long.count) characters, ending in \(stern.suffix(24).debugDescription); the last it heard: \(last); the reply: \(reply.text.prefix(120))")
 
         // Nothing there takes text: a page that listens to the keys themselves gets each one.
         _ = try await tab.evaluate("document.activeElement.blur(); addEventListener('keydown', (event) => { struck += event.key })", in: .page)
@@ -514,6 +517,50 @@ extension Tests {
         _ = await bench.send(.type, BrowserArguments(text: plain))
         let heard = await engineValue(tab, "struck")
         check(heard == plain, "A page that listens to keys hears every one of a long text: \(heard)")
+    }
+
+    /// A page that stands still while it is typed into, for longer than keys usually take: the text is all there once the command
+    /// is through, in its order and once.
+    static func waitsForBusyPages(_ temp: URL) async throws {
+        let long = String(repeating: "All work and no play makes a long text. ", count: 5) + "Čez cesto 🙂 gre."
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/busy", title: "Busy", """
+            <div id="late" role="textbox" aria-label="Late" contenteditable="true"></div>
+            <div id="slow" role="textbox" aria-label="Slow" contenteditable="true"></div>
+            <div id="after" role="textbox" aria-label="After" contenteditable="true"></div>
+            <div id="own" role="textbox" aria-label="Own" contenteditable="true"></div>
+            <script>
+            const hold = (time) => { const end = performance.now() + time; while (performance.now() < end) {} };
+            const late = document.getElementById('late');
+            late.addEventListener('beforeinput', (event) => { if (event.data && Array.from(event.data).length > 1) event.preventDefault() });
+            // One key is in the page then, and those behind it wait in WebKit's queue, which a script passes.
+            late.addEventListener('keydown', (event) => { if (late.innerText.includes('🙂')) hold(event.key === ' ' ? 2600 : 700) });
+            document.getElementById('slow').addEventListener('beforeinput', (event) => { if (event.data && event.data.length > 20) hold(900) });
+            // The first key there is the one that selects what the field holds.
+            let first = true;
+            document.getElementById('after').addEventListener('keydown', () => { if (first) { first = false; hold(2600) } });
+            const own = document.getElementById('own');
+            own.addEventListener('beforeinput', (event) => {
+              if (event.inputType !== 'insertText') return;
+              event.preventDefault(); own.textContent += event.data; getSelection().selectAllChildren(own); getSelection().collapseToEnd();
+            });
+            </script>
+            """)
+        let opened = await bench.open("/busy")
+        guard let tab = bench.hub.tabs[bench.chat.id] else { fatalError("FAILED: the tab is there") }
+        for (id, name, text, what) in [("after", "After", "abc🙂defČghi", "A page that stands still at the first key is waited for at the next ones all the same"),
+                                       ("late", "Late", String(long.dropLast()), "One that stands still for seconds at a key has the rest of the text too, once it is typed"),
+                                       ("slow", "Slow", long, "A page that takes its time over a text inserted whole has it once"),
+                                       ("own", "Own", long, "And so has an editor that puts it in by itself")] {
+            // As `fill` does it, but looked at as soon as the last key is said to be there: what a reply asks of the page takes time,
+            // in which some more get through.
+            let reply = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(opened, "textbox \"\(name)\"")))
+            try await tab.press("Meta+a")
+            await tab.type(text)
+            let now = await engineValue(tab, "document.getElementById('\(id)').innerText.replace(/\\u00a0/g, ' ')")
+            check(now == text && reply.ok, "\(what): \(now.count) of \(text.count) characters, ending in \(now.suffix(24).debugDescription)")
+        }
     }
 
     /// A text that was guessed, on a page that has done its work and says something else: the wait ends, with what it says.

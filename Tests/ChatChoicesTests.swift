@@ -87,6 +87,18 @@ extension Tests {
               "The program starts again there, on the same conversation: \(chat.engine?.name ?? "-") \(talk.model) \(made.get() - before)")
         check(state.projectEngine == .omlx && ChatChoicesSaid(state, chat: chat, conversation: talk, page: false).engine == "Ollama", "The button says the new engine, and the project keeps its own")
         check(ModelChoices(state, chat: chat, conversation: talk, looked: nil).rows.first?.chosen == true, "Its model is the one that is chosen now")
+        // Its start says so to the launcher script, which goes by the folder's engine otherwise, and so does what a quit keeps.
+        var setup = ChatSetup()
+        setup.script = { "/usr/bin/true" }
+        setup.browser = { nil }
+        setup.hooks = { nil }
+        setup.network = { nil }
+        let start = try ChatLaunch.make(mode: .new, path: folder.path, model: "only-ollama", engine: chat.engine, setup: setup)
+        check(start.environment.contains("SHELLSTAR_CHAT_ENGINE=ollama"), "The script that starts it is told the engine")
+        let kept = state.keepable().first
+        check(kept?.engine == "ollama" && kept?.model == "only-ollama", "A quit keeps it with the chat: \(kept?.engine ?? "nothing")")
+        let read = try JSONDecoder().decode(KeptChat.self, from: JSONEncoder().encode(kept))
+        check(OpenChat.kept(read, engine: fakes[.ollama], font: .systemFont(ofSize: 12), theme: .dark).engine?.kind == .ollama, "and it is on it again after")
         // One that went away meanwhile.
         let gone = await state.move(chat, to: "only-nowhere", on: fakes[.omlx]!)
         check(gone == "only-nowhere is not on oMLX any more." && chat.engine?.kind == .ollama, "A model that has gone is not gone to: \(gone ?? "nothing")")

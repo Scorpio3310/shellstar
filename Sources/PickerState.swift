@@ -2402,11 +2402,11 @@ final class PickerState {
     /// nobody has continued or closed yet. An update run is no conversation, and an ended chat was left, but for one in
     /// Chat mode: its program ending is no end of the chat, which goes on with the next message, and for one between its two modes. One the launcher could
     /// not have written is left out: it would stop every save of the list (`Store.keep(chats:)`).
-    private func keepable() -> [KeptChat] {
+    func keepable() -> [KeptChat] {
         let open = terminals.chats.filter { $0.mode != .update && (!$0.over || $0.dormant || $0.conversation != nil || $0.moving != nil) && !Self.untouched($0) && !Self.unstarted($0) }
         return Self.mostKept(open, spare: { $0.dormant && ($0.surface == .chat ? KeptComposer($0.conversation) : $0.heldComposer) == nil }).map {
             // A Chat view's new conversation is kept there once its harness has named it, with what its composer held.
-            KeptChat(folder: $0.folder, harness: $0.tool, model: $0.model, session: $0.session,
+            KeptChat(folder: $0.folder, harness: $0.tool, model: $0.model, session: $0.session, engine: elsewhere($0),
                      surface: $0.surface == .chat && $0.session != nil ? .chat : nil,
                      composer: $0.surface == .chat ? $0.session != nil ? KeptComposer($0.conversation) : nil : $0.heldComposer,
                      title: SidebarWords.own($0).map { TerminalText.plain($0, limit: 300) },
@@ -2416,6 +2416,11 @@ final class PickerState {
                      blocked: own(of: $0).blocked, quiet: own(of: $0).quiet, kept: own(of: $0).kept, sites: own(of: $0).sites, lan: own(of: $0).lan,
                      older: network.older.contains($0.id) ? true : nil).mended
         }.filter(\.sound)
+    }
+    /// The engine of a chat in the Chat view, where it isn't its project's.
+    private func elsewhere(_ chat: OpenChat) -> String? {
+        guard chat.surface == .chat, let kind = chat.engine?.kind, kind != engineChoices[chat.folder] ?? defaultEngine else { return nil }
+        return kind.rawValue
     }
     /// Which of the open chats are kept where there are more than the list takes, in their order, the oldest first. What it leaves out
     /// are the oldest to spare, those from last time that hold nothing unsent, and only then the oldest of the rest: never the chat

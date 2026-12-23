@@ -72,6 +72,8 @@ struct KeptChat: Codable, Equatable, Sendable {
     var model: String
     /// The conversation, by its harness's own name for it. Nil when that is not known.
     var session: String?
+    /// The engine of a chat in the Chat view that runs on another one than its project ("ollama"). Nil: the project's.
+    var engine: String? = nil
     /// Where the chat showed its conversation. Nil is its terminal, as for a chat kept before there was a Chat view.
     var surface: ChatSurface? = nil
     /// What its composer in the Chat view held: the words not sent yet and the queued messages.
@@ -121,6 +123,7 @@ struct KeptChat: Codable, Equatable, Sendable {
             chat.title = plain.isEmpty ? nil : plain
         }
         if chat.composer?.sound == false { chat.composer = nil }
+        if chat.engine.flatMap(EngineKind.init(rawValue:)) == nil { chat.engine = nil }
         if let turns = chat.turns, !(turns.count <= KeptTurn.most && turns.allSatisfy(\.sound)) { chat.turns = nil }
         return chat
     }

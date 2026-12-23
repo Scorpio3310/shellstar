@@ -211,7 +211,7 @@ def main():
         # Settings pane or appearance while it runs. Hard links, so the program is on the disk once.
         for old in ROOT.glob("build/SwiftTests-*"):
             old.unlink()
-        for group in order:
+        for group in list(order) + ["settings-usual", "settings-tall", "sheetroom-usual", "sheetroom-tall"]:
             os.link(CHECKS, ROOT / ("build/SwiftTests-" + group))
 
     # Every group waits for the checks, and only two of them and the Terminal menu for the app, so the app is built
@@ -224,6 +224,13 @@ def main():
         after = ["app", "checks and demo"] if group in NEEDS_APP else ["checks and demo"]
         steps.append(Step("checks: " + group, "checks-" + group, ["./build/SwiftTests-" + group], after=after,
                           env={"SHELLSTAR_TEST_ONLY": group}))
+    # What has just the room for its lines of text, once as on a Mac in English alone and once with a language for which macOS
+    # makes every line taller, whatever this Mac's own list of languages has.
+    for group in ("settings", "sheetroom"):
+        for lines, languages in (("usual lines", "(en)"), ("tall lines", "(en, th)")):
+            name = group + "-" + lines.split()[0]
+            steps.append(Step("checks: %s, %s" % (group, lines), "checks-" + name, ["./build/SwiftTests-" + name, "-AppleLanguages", languages],
+                              after=["checks and demo"], env={"SHELLSTAR_TEST_ONLY": group}))
     # What release.sh asks before it builds and the line it ends with, in repositories made for it. No release is made.
     steps.append(Step("release steps", "release", ["./Tests/release-steps.sh"]))
     steps.append(Step("Terminal menu", "terminal-menu", ["/usr/bin/python3", "-u", "Tests/terminal.py"],

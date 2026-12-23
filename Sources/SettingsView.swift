@@ -31,7 +31,7 @@ enum SettingsWindow {
     static let autosave = "ShellstarSettings"
 
     static func make(state: PickerState) -> NSWindow {
-        let window = LauncherWindow.make(root: SettingsView(state: state), size: LauncherLayout.settings,
+        let window = LauncherWindow.make(root: SettingsView(state: state), size: LauncherLayout.settingsNow,
                                          minimum: LauncherLayout.settingsMinimum)
         // A window beside the app's own, never a full screen of its own. As Apple's guidelines ask of a settings
         // window, its minimize and zoom buttons are dimmed: ⌘, brings it back, so it needs no place in the Dock,

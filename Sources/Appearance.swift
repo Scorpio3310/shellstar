@@ -1,6 +1,14 @@
 import SwiftUI
 import AppKit
 
+/// macOS gives every line of text more height where the Mac's list of languages has one with tall signs, such as Arabic, Hindi,
+/// Thai or Vietnamese, in whatever place and also in an app in English: 2 or 3 points for a line of 16. What has just the
+/// room for its lines asks here how much that is.
+@MainActor enum TextLines {
+    /// How much taller a line of body text is than its 16 points. Zero on most Macs. It is the same for as long as the app runs.
+    static let extra = max(0, NSHostingView(rootView: Text("Ag").font(.body)).fittingSize.height - 16)
+}
+
 enum LauncherLayout {
     /// The smallest window still shows a project's rows whole above its buttons, and the standard
     /// one its three recent chats too. With a chat shown, the toolbar has room for the capsule with the model's name
@@ -10,6 +18,8 @@ enum LauncherLayout {
     /// The Settings window: room for each pane's rows beside the sidebar, with every row's line on one line. Browser for
     /// Agents, with nine rows in two sections, is the tallest pane that has to fit; Status Bar scrolls.
     static let settings = CGSize(width: 760, height: 640)
+    /// The size it opens at: where lines are taller, that pane still shows all of its rows.
+    @MainActor static var settingsNow: CGSize { CGSize(width: settings.width, height: settings.height + TextLines.extra * 5) }
     static let settingsMinimum = CGSize(width: 640, height: 420)
     /// The Settings window's sidebar keeps this width.
     static let settingsSidebar: CGFloat = 210

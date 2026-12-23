@@ -115,8 +115,10 @@ extension Tests {
         UserDefaults.standard.set("nonsense", forKey: SettingsNavigation.key)
         check(SettingsNavigation().pane == .general, "A pane the app does not know is General")
 
-        let window = LauncherWindow.make(root: SettingsView(state: picker), size: LauncherLayout.settings, minimum: LauncherLayout.settingsMinimum)
+        let window = LauncherWindow.make(root: SettingsView(state: picker), size: LauncherLayout.settingsNow, minimum: LauncherLayout.settingsMinimum)
         defer { window.contentViewController = nil; window.close() }
+        check(LauncherLayout.settingsNow.height - LauncherLayout.settings.height == TextLines.extra * 5 && TextLines.extra < 6,
+              "Settings opens taller only where macOS gives lines of text more height: \(TextLines.extra) points a line")
         check(window.contentMinSize == LauncherLayout.settingsMinimum && window.styleMask.contains(.resizable)
               && LauncherLayout.settings.width >= 740 && LauncherLayout.settings.height <= 640,
               "The Settings window is about 760 by 640 points, can be made larger, and no smaller than 640 by 420")

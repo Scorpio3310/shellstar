@@ -945,13 +945,16 @@ extension Tests {
         page.onKey = nil
         page.elements[0].states = []
         _ = await bench.send(.snapshot)
-        bench.hub.expecting = .milliseconds(400)
+        // The text comes after 0.15 seconds, on a busy Mac later: within the second that the reply has to name, and not by the
+        // end of a wait as short as the one that is to run out below.
+        bench.hub.expecting = .seconds(3)
         page.onClick = { [unowned page] _ in
             Task { try? await Task.sleep(for: .milliseconds(150)); page.shows = ["Saved"] }
         }
         reply = await bench.send(.click, BrowserArguments(ref: "e1", waitFor: "saved"))
         check(reply.ok && reply.text.contains(#"The page shows the text "saved" (after 0."#) && !reply.text.contains("still"),
-              "wait_for on a click waits for the text before the reply")
+              "wait_for on a click waits for the text before the reply: \(reply.text)")
+        bench.hub.expecting = .milliseconds(400)
         // A wait_for text the page showed before the click, such as a link in the navigation, says nothing of the click.
         page.shows = ["Account"]
         page.onClick = { [unowned page] _ in page.elements[0].states = ["disabled"] }

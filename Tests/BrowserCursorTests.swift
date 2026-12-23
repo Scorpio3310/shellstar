@@ -258,7 +258,7 @@ extension Tests {
         next?.path?.applyWithBlock { element in if element.pointee.type == .moveToPoint { start = element.pointee.points[0] } }
         check(cursor.spot == second && start == first && abs((next?.duration ?? 0) - expected) < 0.001
               && again >= .seconds(expected) * 0.9 && prompt,
-              "The next glide starts where the pointer is and takes as long as its distance asks")
+              "The next glide starts where the pointer is and takes as long as its distance asks: from \(start) to \(cursor.spot ?? .zero) in \(next?.duration ?? 0), back after \(again) of \(expected) seconds, in time \(prompt)")
         check(AgentCursorView.duration(for: 0) == 0.08 && AgentCursorView.duration(for: 5) < 0.1
               && AgentCursorView.duration(for: 300) > AgentCursorView.duration(for: 100)
               && abs(AgentCursorView.duration(for: 900) - 0.25) < 1e-9 && abs(AgentCursorView.duration(for: 5000) - 0.25) < 1e-9,

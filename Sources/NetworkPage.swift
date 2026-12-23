@@ -205,6 +205,8 @@ struct NetworkPage: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(ChatMarks.shown(answer.title)).font(.title2.weight(.semibold)).foregroundStyle(answer.looks ? AnyShapeStyle(NetTone.orange) : AnyShapeStyle(.primary))
                         .accessibilityAddTraits(.isHeader)
+                        // Its middle stays on the browser's first row where lines are taller.
+                        .padding(.top, -TextLines.extra * 0.75)
                     Text(ChatMarks.shown(asking != nil ? still.kept?.line ?? answer.line : answer.line)).font(.system(size: 13)).monospacedDigit().foregroundStyle(ChatInk.secondary)
                 }
                 .fixedSize(horizontal: false, vertical: true)

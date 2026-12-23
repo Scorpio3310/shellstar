@@ -326,6 +326,11 @@ extension Tests {
         check(odd.isEmpty, "Each is a command's, by its name: \(odd.prefix(3).map { "\($0.chain) \($0.cause)" })")
         let gone = NetChain.origin(99_999_999, leader: getpid(), table: [], tool: "claude", called: "curl")
         check(gone.chain == ["claude", "curl"] && gone.command == nil, "One that is over and was never seen is known by its name alone, and not taken for one that was left running: \(gone.chain)")
+        func cause(_ called: String, _ host: String) -> NetCause {
+            NetCauses.cause(tool: "claude", host: host, port: 443, origin: NetChain.origin(99_999_999, leader: getpid(), table: [], tool: "claude", called: called), engine: nil)
+        }
+        check(cause("curl", "example.com") == .command("curl") && cause("node", "example.com") == .unknown && cause("claude", "example.com") == .unknown
+              && cause("curl", "downloads.claude.ai") == .harness("update"), "It is a command, unless the harness is known to go there by itself, or its name says only what ran it")
     }
 
     // MARK: A model that the engine on this Mac passes on

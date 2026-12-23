@@ -45,7 +45,7 @@ struct NetworkAnswer: Equatable {
         if let place = summary.modelHost ?? place {
             title = "Your prompts leave this Mac"
             line = "The model runs at \(place). What the chat reads and writes goes there"
-                + (summary.modelSent > 0 ? ": \(NetBytes.text(summary.modelSent)) so far." : ".")
+                + (summary.modelHostSent > 0 ? ": \(NetBytes.text(summary.modelHostSent)) so far." : ".")
             looks = true
         } else if blocked || shut > 0, !outside.isEmpty {
             let sure = outside.filter { !$0.unclear }, unclear = outside.count - sure.count

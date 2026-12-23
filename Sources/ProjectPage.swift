@@ -156,7 +156,7 @@ struct ProjectPage: View {
         let word = ProjectWord.of(state)
         return ProjectLine {
             if !loose, let repository = state.repository { ProjectPlaceMenu(state: state, repository: repository) }
-            if word.inLine { ProjectWordView(state: state, word: word) { choose() } }
+            if let said = word.inLine ? word : ProjectWord.leaves(state) { ProjectWordView(state: state, word: said) { choose() } }
             if let check = state.checkWord { ProjectCheckView(state: state, word: check) }
             // What these chats write is in a folder of the app's that nobody would look for.
             if loose {

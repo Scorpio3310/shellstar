@@ -60,9 +60,7 @@ struct ProjectWord: Equatable {
         if let note = state.harnessNote(nil), note.warns {
             return warning("\(harness.name) " + note.lowered, note.button, .note(note), help: state.harnessNoteHelp(note))
         }
-        if let host = model.remote {
-            return ProjectWord(text: "In the cloud: what you write leaves this Mac", sign: .symbol("cloud"), help: "Runs at \(host): every prompt, file and reply of a chat goes there")
-        }
+        if let leaves = leaves(state) { return leaves }
         if state.loading(model) { return ProjectWord(text: "", sign: .busy, help: ModelStatus.help(state, model)) }
         if state.unloading(model) { return ProjectWord(text: "Unloading…", sign: .busy) }
         if model.loaded { return ProjectWord(text: "Model loaded", sign: .ready, help: ModelStatus.help(state, model)) }
@@ -73,6 +71,18 @@ struct ProjectWord: Equatable {
         if !catalog.fits(model) { return warning("\(model.id) is too large for this Mac's memory", "Choose…", .choose, help: state.explanation(model)) }
         let wait = catalog.loadTime(model).flatMap { $0 >= 1 ? ", about \(PickerState.seconds($0))" : nil } ?? ""
         return ProjectWord(text: "Loads first" + wait, sign: .asleep, button: "Load Now", act: .load, help: ModelStatus.help(state, model))
+    }
+
+    /// That what is written goes to another computer: where the engine passes the model's requests on to, or where the engine
+    /// itself is. Nil for a model on this Mac. It stands in the line also where something else is said below.
+    @MainActor static func leaves(_ state: PickerState) -> ProjectWord? {
+        guard let model = state.chosen else { return nil }
+        if let host = model.remote {
+            return ProjectWord(text: "In the cloud: what you write leaves this Mac", sign: .symbol("cloud"), help: "Runs at \(host): every prompt, file and reply of a chat goes there")
+        }
+        return NetEngine.elsewhere(state.engine).map {
+            ProjectWord(text: "On another computer: what you write leaves this Mac", sign: .symbol("network"), help: "Runs at \($0): every prompt, file and reply of a chat goes there")
+        }
     }
 
     /// "Claude Code needs 48K, Qwen3-4B has 32K", where that is what keeps the model from being used.

@@ -8,6 +8,7 @@ extension Tests {
     static func networkPlaces(_ temp: URL) async throws {
         networkHere()
         networkModelElsewhere()
+        networkModelMoved()
         try await networkNamedModel()
         try await networkUpstreamAsked()
         networkRuns(temp)
@@ -38,6 +39,36 @@ extension Tests {
     }
 
     // MARK: A model on another computer
+
+    /// A chat that went to an engine on another computer and back, and on to a third: the engine it is on now says where its model
+    /// is, and only what went there counts for it.
+    private static func networkModelMoved() {
+        let chat = UUID(), hub = NetworkHub()
+        var now: NetworkHub.ModelNow? = .elsewhere("192.168.1.20")
+        hub.modelNow = { _ in now }
+        func sent(_ id: Int64, _ host: String, _ bytes: Int64) {
+            hub.record(NetFlow(id: id, chat: chat, started: Date(), host: host, address: host + ":8000", port: 8000, seenBy: .socket, chain: ["claude"], cause: .model, sent: bytes, received: 10,
+                               outcome: .closed))
+        }
+        sent(1, "192.168.1.20", 879_000)
+        let there = hub.summary(chat)
+        check(there.modelHost == "192.168.1.20" && NetworkAnswer(there, blocked: false).line.hasSuffix("goes there: 879 KB so far."), "On that engine the page says what went there: \(NetworkAnswer(there, blocked: false).line)")
+        now = .here
+        sent(2, "127.0.0.1", 400_000)
+        let back = hub.summary(chat), free = NetworkAnswer(back, blocked: false), shut = NetworkAnswer(back, blocked: true)
+        check(back.modelHost == nil && back.modelLeft && !free.looks && shut.title == "Nothing leaves this Mac" && NetworkStatus(summary: back, blocked: true, watched: true).mode == .offline,
+              "Back on this Mac, the prompts no longer leave it, and Block Internet holds: \(free.title), \(shut.title)")
+        check(back.modelSent == 1_279_000 && back.hosts == 1 && back.sent == 879_000 && NetPlace.list(hub.flows[chat] ?? [], harness: "Claude Code").contains { $0.name == "192.168.1.20" },
+              "What went there before stays in the list under its host")
+        now = .elsewhere("gpu.example.net")
+        let next = NetworkAnswer(hub.summary(chat), blocked: false, place: "gpu.example.net")
+        check(next.title == "Your prompts leave this Mac" && next.line == "The model runs at gpu.example.net. What the chat reads and writes goes there.", "On a third, nothing went there yet: \(next.line)")
+        sent(3, "gpu.example.net", 5_000)
+        check(hub.summary(chat).modelHostSent == 5_000 && hub.summary(chat).modelHost == "gpu.example.net", "and then only what did: \(hub.summary(chat).modelHostSent)")
+        // Of a chat that has closed nobody knows the engine: its connections say it.
+        now = nil
+        check(hub.summary(chat).modelHost == "gpu.example.net", "Where nobody knows its engine, its newest connection says it")
+    }
 
     private static func networkModelElsewhere() {
         let engine = NetEngine(host: "gpu.example.net", port: 8000, name: "Custom Endpoint"), chat = UUID(), hub = NetworkHub()

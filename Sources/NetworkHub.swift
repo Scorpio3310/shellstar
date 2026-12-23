@@ -167,6 +167,8 @@ struct NetSummary: Sendable, Equatable {
     var modelReceived: Int64 = 0
     /// Where the model is, when it is not on this Mac: then it is among the hosts and the bytes above as well.
     var modelHost: String? = nil
+    /// Of what went to a model, what went there. A chat may have been on another engine before.
+    var modelHostSent: Int64 = 0
     /// Some of what went to a model left this Mac, also when the chat's model is on it by now.
     var modelLeft = false
     /// Connections that went around the proxy.
@@ -201,6 +203,10 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     /// Where a chat's model runs when the engine on this Mac only passes its requests on, as Ollama does with its cloud
     /// models: that host, and the engine's name. Nil for a model that runs where the engine is. Set by the window.
     @ObservationIgnored var modelPlace: (@MainActor (UUID) -> (host: String, engine: String)?)?
+    /// Where a chat's model runs now, by the engine it is on. Nil where that is not known, as for a chat that has closed: then
+    /// its connections say it.
+    @ObservationIgnored var modelNow: (@MainActor (UUID) -> ModelNow?)?
+    enum ModelNow: Equatable { case here, elsewhere(String) }
     /// What a chat started that runs outside its sandbox now, such as a server from before Block Internet was switched on: it
     /// can still reach what the chat can't. Only for the chats that are to be kept off something, and those whose page is open
     /// (see `noticeStrays`). Nil for one that nobody has looked for yet.
@@ -350,8 +356,9 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
 
     func summary(_ chat: UUID) -> NetSummary {
         var result = NetSummary()
-        var hosts = Set<String>(), near = Set<String>()
+        var hosts = Set<String>(), near = Set<String>(), there: [String: Int64] = [:]
         lazy var still = modelPlace.map { $0(chat) != nil } ?? true
+        let now = modelNow?(chat)
         for flow in flows[chat] ?? [] {
             // A service on this Mac that is shut was no attempt to go online.
             if flow.service != nil { continue }
@@ -363,8 +370,15 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
                 result.modelReceived += flow.received
                 if flow.online {
                     result.modelLeft = true
-                    // What the engine here passed on says where the model was. The chat may have gone on with one on this Mac.
-                    if !flow.passedOn || still { result.modelHost = NetworkHistory.hostOnly(flow.name) }
+                    let host = NetworkHistory.hostOnly(flow.name)
+                    there[NetEngine.bare(host), default: 0] += flow.sent
+                    // A connection says where the model was. The chat may have gone on with one on this Mac, or on another engine.
+                    let stands = switch now {
+                    case .here: false
+                    case .elsewhere(let place): NetEngine.bare(place) == NetEngine.bare(host)
+                    case nil: !flow.passedOn || still
+                    }
+                    if stands { result.modelHost = host }
                 }
             }
             guard flow.online else { continue }
@@ -375,6 +389,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         }
         result.hosts = hosts.count
         result.near = near.count
+        result.modelHostSent = result.modelHost.flatMap { there[NetEngine.bare($0)] } ?? 0
         return result
     }
 

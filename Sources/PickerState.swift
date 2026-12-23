@@ -349,6 +349,10 @@ final class PickerState {
         // What the person lets through beside Block Internet opens there as well.
         network.doors = { [browsers] in browsers.passes = $0 }
         network.modelPlace = { [weak self] in self?.modelPlace($0) }
+        network.modelNow = { [weak self] id in
+            guard let self, let chat = self.terminals.chats.first(where: { $0.id == id }) else { return nil }
+            return self.modelElsewhere(chat).map { .elsewhere($0) } ?? .here
+        }
         network.serves = { [weak self] chat, run, began in
             guard let self else { return }
             // Only for a chat that is held: macOS's log is read by one program while there is one.
@@ -2153,6 +2157,31 @@ final class PickerState {
             } catch { notice = explain(error, "Could not save this engine.") }
         }
     }
+    /// Another engine for the shown project together with a model of it, in one step: the page is never left without a model in
+    /// between. `id` is nil for an engine that lists none to choose.
+    func take(_ kind: EngineKind, model id: String?) {
+        guard selected != nil else { return }
+        let target = path
+        enqueue { [self] in
+            do {
+                try await save {
+                    if let id { try $0.assign(target, model: id, engine: kind) }
+                    try $0.assign(target, engine: kind)
+                }
+                engineChoices[target] = kind
+                guard path == target else { return }
+                notice = ""
+                adoptEngine()
+                // What it listed while it was looked at stands until it is asked again.
+                if let known = lists[engine.identity], known.state == .ready { catalog = known.adapted(to: tool) }
+            } catch { notice = explain(error, "Could not save this engine.") }
+        }
+    }
+    /// The model a project had last on an engine, whichever it is on now.
+    func last(on kind: EngineKind) -> String? {
+        let id = store.savedModels(kind)?[path] ?? (kind == .omlx ? store.config["MODEL"] : nil)
+        return id?.isEmpty == false ? id : nil
+    }
     /// The endpoint's address and key as typed in Settings. An empty address forgets the endpoint, but not its key,
     /// which stays with its address in the Keychain; an empty key keeps the one there is. An address on another
     /// computer is asked about first, and its key waits for the answer. False while the address waits for one, or
@@ -3279,7 +3308,7 @@ final class PickerState {
     /// Start under a chat: the engine the chat runs on.
     func startServer(of chat: OpenChat) { startServer(chat.engine ?? engine, asked: true) }
     /// Start in the model's panel, of an engine that the chat could go on on.
-    func start(_ target: any Engine, under chat: OpenChat) { startServer(target, asked: true) }
+    func start(_ target: any Engine) { startServer(target, asked: true) }
     /// Engines other than the window's that are being started, from a notice or under a chat that runs on one.
     private(set) var startingElsewhere: Set<String> = []
     /// `asked`: from the window, which then says when it did not work, also of another engine than its own.

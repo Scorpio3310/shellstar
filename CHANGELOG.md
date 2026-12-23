@@ -2,14 +2,27 @@
 
 ## 1.0.1
 
-- **Block Internet closes more.** A chat with it no longer reaches a name server on this Mac, such as the one Laravel Valet and Herd install, nor your own proxy here, and its Network page lists it when a program tries. What it shuts on this Mac, such as SSH and Docker, is now shut in every way a chat can ask for it, and so it is for a chat that is kept to its folder.
+### New
+
 - **Allow single sites with Block Internet on.** Click **Allow…** at a site the chat was kept from, or use **Add Site…**: for this chat, or always in its project. It counts at once. The app tries the site first and tells you when its provider would let other sites through with it.
-- **Your own local names just work.** With Block Internet on, a chat reaches `shop.test` and the like: the names in your `/etc/hosts`, and those of Laravel Valet, Herd or your own `dnsmasq`.
-- **The Network page says more:** that Claude Code renews its sign-in, and which plugin an MCP server comes from.
+- **Your own local names just work.** With Block Internet on, a chat reaches `shop.test` and the like: the names in your `/etc/hosts`, and those of Laravel Valet, Herd or your own `dnsmasq`. The browser beside the chat opens them over http too.
+- **A clearer Network page.** Each part has a card of its own, a stopped site is allowed right in its row, and a row says who asked, such as Claude Code renewing its sign-in or a plugin's MCP server.
+- **Answer a question in your own words.** While a card waits, what you write in the composer answers it, and **Send Now** on a queued message does too. No need to press Skip first.
 - **Ultracode for Claude Code.** A switch in the model's menu has it split a big task among several agents by itself. It stays on for the chat, also when you change the effort, which turned it off before. On a Mac with one engine for all of them a workflow runs one to four agents at a time, by its memory.
+- **A model's menu in words.** It says what each model can do and which effort your next message goes with. One you chose yourself stands on the button beside the model's name.
+
+### Mended
+
+- **Block Internet holds in more cases.** If you use it, please update. Its record on this Mac is also safer: it is no longer lost when the app writes while the Mac is locked.
+- **Slash commands answer at once,** also while a chat works: `/status`, `/context`, `/model`, `/effort`, `/usage` and `/cost`. `/compact` and `/clear` say that they wait for the end of the turn, and **Send Now** doesn't wait. All of them run at the first Return, and what you typed wins over what the pointer rests on.
+- **Changes in This Chat** scrolls without stopping, and **Review** lists every file, also those a command changed, says why when it can't show one, and puts all of them back.
 - **A chat is at work until its agents are.** Claude Code's subagents and workflows go on in the background after its reply, and the chat looked finished meanwhile. Now it says how many agents work and how many are done, other chats wait their turn, Stop ends them all, and Undo takes back what they changed.
-- **Commands while a turn runs.** `/status`, `/context`, `/usage`, `/cost`, `/model` and `/effort` answer at once in the Chat view. What only the harness can do, such as `/compact` or `/clear`, says that it waits for the end of the turn, and **Send Now** stops the turn for it. Before, some of them seemed to do nothing. The `/` menu runs what you typed, also with the pointer resting on another row. What you type fast and send no longer stays in the field.
 - **After `/clear` a chat is idle.** Its row in the sidebar went on saying Working with nothing at work.
+- **An approval stays in view** when an agent asks for many at once, and the bell and **Waiting for You** lead to it.
+- **Earlier messages are always there.** When you wrote in a long chat right after the start, they could stay out of view.
+- **Undo** no longer writes over your own edit when two copies of Shellstar have the same project open.
+- The context's bar fills when only the total is known, a message sent into a running Claude Code turn is there when you open the chat again, the last lines of a long chat stay above the composer when you open a pane, and the welcome page says when an engine doesn't answer.
+- A program in a chat could end the app with a broken request.
 
 ## 1.0.0
 

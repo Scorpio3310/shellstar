@@ -134,7 +134,7 @@ struct ChatComposer: View {
                 // As wide as the column, whatever the hint says: the hint is chosen by this width.
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // In steps, so that a column that is dragged wider does not make the composer again for each point.
-                .onGeometryChange(for: CGFloat.self) { ($0.size.width / 8).rounded(.down) * 8 } action: { fieldWidth = $0 }
+                .background { GeometryReader { place in Color.clear.onChange(of: (place.size.width / 8).rounded(.down) * 8, initial: true) { fieldWidth = $1 } } }
                 .focused($focused)
                 .background { WritingSpot(state: state, chat: chat, row: row) }
                 // Return sends, and queues while a turn runs; Shift-Return and Option-Return start a new line. Keys
@@ -534,7 +534,6 @@ struct ChatComposerFoot: View, @MainActor Equatable {
     let attach: () -> Void
     let send: () -> Void
     var runLater: () -> Void = {}
-    @State private var width: CGFloat?
 
     static func == (one: ChatComposerFoot, other: ChatComposerFoot) -> Bool {
         one.state === other.state && one.chat === other.chat && one.conversation === other.conversation
@@ -544,7 +543,19 @@ struct ChatComposerFoot: View, @MainActor Equatable {
 
     var body: some View {
         let parts = ChatChoices.parts(ChatChoicesSaid(state, chat: chat, conversation: conversation, page: page != nil), mode: mode)
-        let room = width.map { ChatChoicesRoom.of($0, parts) } ?? ChatChoicesRoom()
+        // How wide it is is read as the row is laid out, and it takes what it is offered, whatever is in it. A width that was
+        // measured after the layout stayed what it had been for a moment while the smallest window was made.
+        GeometryReader { place in
+            row(ChatChoicesRoom.of(place.size.width.rounded(), parts)).frame(width: place.size.width, height: place.size.height)
+        }
+        .frame(height: ChatMenuLabel.height)
+        .foregroundStyle(ChatInk.secondary)
+        .font(.system(size: ChatMenuLabel.size))
+        // The plus stands under the text's first letter, its ground around it.
+        .padding(.leading, -7)
+    }
+
+    private func row(_ room: ChatChoicesRoom) -> some View {
         HStack(spacing: 2) {
             Button(action: attach) {
                 Image(systemName: "plus").font(.system(size: 13)).frame(width: 26, height: ChatMenuLabel.height)
@@ -565,14 +576,6 @@ struct ChatComposerFoot: View, @MainActor Equatable {
             }
             .layoutPriority(1)
         }
-        // As wide as it is offered, whatever is in it: a foot that could not get smaller would push the composer out of
-        // the column, and be measured as wide as it had made itself.
-        .frame(minWidth: 0, maxWidth: .infinity)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width = $0 }
-        .foregroundStyle(ChatInk.secondary)
-        .font(.system(size: ChatMenuLabel.size))
-        // The plus stands under the text's first letter, its ground around it.
-        .padding(.leading, -7)
     }
 }
 

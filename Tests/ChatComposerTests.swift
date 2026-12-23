@@ -70,6 +70,14 @@ extension Tests {
         check(low > 40 && Label.width(after: nil) == 0 && (240 ... 700).allSatisfy { room(CGFloat($0), parts()) == room(CGFloat($0) + low, parts(effort: "Medium")) }, "The effort always keeps its room: \(low)")
         // A page has no word at the end, and its harness stays as its symbol, which opens the panel.
         check(room(332, parts(page: true)) == .init(engine: false, mode: false, harness: false) && room(640, parts(page: true)) == .init(), "On a page the harness is still there to choose: \(room(332, parts(page: true)))")
+        // In the smallest window, whose field is 487 points wide, 459 of them for the row.
+        let smallest = room(459, parts(page: true))
+        check(smallest.harness && !smallest.engine, "In the smallest window a page still says the harness: \(smallest)")
+        // And in a chat of a window 1000 points wide an engine with a long name is still said.
+        var long = parts()
+        long.engine = Label.width(engine: "Custom Endpoint")
+        long.name = Label.wide("Muse-Glimmer-1.5-30B")
+        check(room(650, long) == .init(), "In a chat beside the sidebar the engine is said: \(room(650, long))")
         let words = [ChatComposerSend.queue, .deny, .revise, .answer].compactMap(\.word)
         let longest = words.map { ($0 as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: ChatMenuLabel.size)]).width }.max() ?? 0
         check(26 + 8 + longest + 7 + 26 <= ChatChoicesRoom.ending && 26 + 8 + 26 + 8 <= ChatChoicesRoom.least, "The room kept for Stop and Send holds the longest word: \(longest)")

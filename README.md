@@ -48,7 +48,7 @@ A coding harness is the program that lets a model work in your project: read the
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-harnesses-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-harnesses-light.png">
-  <img src="docs/images/why-harnesses-light.png" alt="The panel of harness, model and engine: the engines at the top, the harnesses on the left, and on the right the models with their context windows, one grey because Claude Code needs more" width="400">
+  <img src="docs/images/why-harnesses-light.png" alt="The panel of harness, model and engine: the engines at the top, the harnesses on the left, and on the right the models with their context windows and whether they see no pictures, one grey because Claude Code needs more" width="400">
 </picture><br><b>Eleven harnesses, one click</b><br>Each folder remembers its engine, harness and model. Write your task and press Return, with no launch command to type.</td>
 </tr></tbody>
 <tbody><tr>
@@ -72,7 +72,7 @@ A coding harness is the program that lets a model work in your project: read the
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-network-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-network-light.png">
-  <img src="docs/images/why-network-light.png" alt="The Network page: 3 sites were reached and 1 is blocked, the switches Block Internet and Skip Statistics and Updates, and Your Sites with a switch for each" width="400">
+  <img src="docs/images/why-network-light.png" alt="The Network page: Only registry.npmjs.org can be reached, with the switches Block Internet, which is on, and Local Network, and Your Sites, where registry.npmjs.org is allowed" width="400">
 </picture><br><b>See what goes online</b><br>Each chat says whether anything leaves your Mac, and lists the sites it reaches and why. Block Internet keeps a harness and what it runs to your Mac.</td>
 </tr></tbody>
 <tbody><tr>
@@ -194,7 +194,7 @@ The arrows beside the globe open the Network page: whether anything leaves your 
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/network-dark.png">
-  <img src="docs/images/network-light.png" alt="A Claude Code chat beside its Network page: 3 sites were reached and 1 is blocked, the switches Block Internet and Skip Statistics and Updates, Your Sites with youtube.com blocked, and under them who went where, with how much went each way" width="840">
+  <img src="docs/images/network-light.png" alt="A Claude Code chat beside its Network page: Only registry.npmjs.org can be reached. Block Internet is on, Your Sites has the one site that is allowed, under Stopped are zod.dev and github.com, each with Allow…, and under Went Out is what npm view fetched" width="840">
 </picture></p>
 
 ### Harness Benchmark

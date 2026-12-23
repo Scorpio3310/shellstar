@@ -116,8 +116,8 @@ struct ProjectPage: View {
     }
     /// What a look at the worktrees follows.
     private struct Trees: Equatable {
-        let path: String, branch: String?, chats, round: Int
-        @MainActor init(_ state: PickerState) { (path, branch, chats, round) = (state.path, state.repository?.branch, state.terminals.chats.count, state.places.round) }
+        let path: String, branch: String?, chats, round: Int, saysFolder: Bool
+        @MainActor init(_ state: PickerState) { (path, branch, chats, round, saysFolder) = (state.path, state.repository?.branch, state.terminals.chats.count, state.places.round, state.place.saysFolder) }
     }
 
     @ViewBuilder private var opening: some View {

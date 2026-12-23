@@ -762,6 +762,8 @@ extension Tests {
         check(await soon { !state.worktreeBusy } && state.worktreeFault == "git: fatal: stuck", "and what git refuses is said under the field")
         // Into one that is there: with the words, and with the harness and the model that the page says.
         state.place = .tree(tree)
+        state.changeBranch("topic")
+        check(!state.worktreeBusy && mac.moved.get().count == 2 && state.gitHere == nil, "With another worktree chosen neither the branch nor a commit of the project's own folder is offered: \(mac.moved.get())")
         mac.words = "Go on with the totals"
         state.begin(state.draft!)
         check(await soon { await mac.engines.first?.asked.contains("send Go on with the totals") == true } && state.terminals.shown?.folder == tree && state.terminals.chats.count == 1,

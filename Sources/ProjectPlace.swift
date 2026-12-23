@@ -13,6 +13,9 @@ enum ProjectPlace: Equatable {
     case tree(String)
 
     var isNew: Bool { if case .new = self { true } else { false } }
+    /// The line says the branch of the project's own folder and what is not committed in it, so Change Branch and Commit… are
+    /// that folder's. With another worktree chosen they would move a folder that nobody looks at.
+    var saysFolder: Bool { if case .tree = self { false } else { true } }
 }
 
 /// Another worktree of the project's repository, and the repository's own folder where the project is a worktree itself.
@@ -202,7 +205,7 @@ extension PickerState {
     /// the page knows.
     func commitHere() { if let git = gitHere { self.git.commit(git) } }
     var gitHere: GitChat? {
-        guard selected != nil, !LooseChats.is(path) else { return nil }
+        guard selected != nil, !LooseChats.is(path), place.saysFolder else { return nil }
         return gitChat(in: path, source: draft)
     }
 }
@@ -231,7 +234,7 @@ struct ProjectPlaceMenu: View {
             }
             Section {
                 let branches = state.drafts.branches[state.path] ?? []
-                if !branches.isEmpty {
+                if !branches.isEmpty, place.saysFolder {
                     if let why = state.branchHeld { MenuButton(title: "Change Branch", note: GitOffer.under(why), off: true) {} } else {
                         Menu("Change Branch") {
                             ForEach(branches.prefix(Self.mostBranches), id: \.self) { branch in Button(branch) { state.changeBranch(branch) } }

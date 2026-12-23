@@ -226,7 +226,11 @@ extension Tests {
 
         // MARK: The name that Pi's folder had in the fence before
 
-        let shop = sites + "/k shop", twin = sites + "/k-shop", old = "4c1f7a52-3b8e-4d61-9a0e-0000000000a1", other = "4c1f7a52-3b8e-4d61-9a0e-0000000000a2"
+        // The two projects' names meet only in a path without other signs, and the checks' own folder may have one: /var/folders/_8.
+        let plain = URL(fileURLWithPath: "/private/tmp/shellstar-names-" + UUID().uuidString.prefix(8))
+        scratch.append(plain)
+        defer { try? fm.removeItem(at: plain) }
+        let shop = plain.path + "/k shop", twin = plain.path + "/k-shop", old = "4c1f7a52-3b8e-4d61-9a0e-0000000000a1", other = "4c1f7a52-3b8e-4d61-9a0e-0000000000a2"
         let before = places.pi.appendingPathComponent(PiStore.keptNameBefore(shop), isDirectory: true)
         for folder in [shop, twin] { try fm.createDirectory(atPath: folder, withIntermediateDirectories: true) }
         try write(piSaid(old, shop), before.appendingPathComponent("2026-12-21T02-04-57-447Z_\(old).jsonl"))

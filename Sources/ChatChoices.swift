@@ -92,7 +92,7 @@ struct ChatChoicesRoom: Equatable {
     /// first key that is typed.
     static let ending: CGFloat = 153, least: CGFloat = 68
     /// The least the model's name is cut to before its engine goes.
-    static let cut: CGFloat = 112
+    static let cut: CGFloat = 88
 
     /// How wide each part is. `model`: the button without the name in it.
     struct Parts: Equatable {

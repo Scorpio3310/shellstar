@@ -593,7 +593,8 @@ struct Tests {
             while name.hasPrefix("ChatView"), !barInView(window), Date() < late { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05)) }
             // The benchmark's sidebar makes its list a turn after the window's first layout, and the toolbar's capsule
             // takes the room it has a turn after it.
-            if name.hasPrefix("Benchmark") || name.hasPrefix("Header") || name.hasPrefix("ChatView") {
+            // So do the words under a page's field.
+            if name.hasPrefix("Benchmark") || name.hasPrefix("Header") || name.hasPrefix("ChatView") || name.hasPrefix("Page-") {
                 window.displayIfNeeded()
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
             }

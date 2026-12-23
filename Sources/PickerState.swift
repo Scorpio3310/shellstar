@@ -508,6 +508,11 @@ final class PickerState {
     var moveRequest: MoveRequest?
     /// Block Internet switched on while the chat replies: whether to stop the reply. See `BlockRequest`.
     var blockRequest: BlockRequest?
+    /// Something of the person's is to go to a computer other than this Mac. See `OutsideRequest`.
+    var outsideRequest: OutsideRequest?
+    /// The servers it asked about by itself in this run. A no isn't asked again, but in Settings.
+    @ObservationIgnored private var outsideAsked: Set<String> = []
+    @ObservationIgnored private var yesAwaited = false
     /// The question whether Block Internet was on in a chat that an older version left, and what goes on with the answer.
     var olderRequest: OlderRequest?
     /// The question whether a harness's gateway is to be stopped.
@@ -1924,6 +1929,7 @@ final class PickerState {
     /// Takes the engine of the selected project, or of new projects while none is. Another engine's models,
     /// harnesses and figures say nothing of this one's, so they go, and the new engine is asked at once.
     private func adoptEngine(refreshing: Bool = true) {
+        defer { askAboutEndpoint() }
         let next = engines(store.engine(for: path), store)
         guard next.identity != engine.identity else { return }
         engine = next
@@ -2054,6 +2060,7 @@ final class PickerState {
         engineChoices = store.engines()
         let endpoint = EndpointSettings.read(store)
         if endpoint != self.endpoint { self.endpoint = endpoint }
+        askAboutEndpoint()
         readEndpointKey()
         if !ollamaThere && lookingForOllama == nil {
             let ollama = engines(.ollama, store), find = services.ollama
@@ -2065,6 +2072,45 @@ final class PickerState {
                 if there { await goByWhatIsThere() }
             }
         }
+    }
+    /// The project on show runs on an endpoint outside this Mac that the person hasn't agreed to, as far as the app itself knows: its
+    /// address was written into the settings, or an earlier version kept the yes there. Nothing is asked of it before they do.
+    private func askAboutEndpoint() {
+        guard let endpoint, endpoint.address != nil, !endpoint.allowed, engine.kind == .endpoint else { return }
+        // Nobody can say yet, as with a locked Keychain: it is no yes and no question.
+        if EndpointYes.waiting {
+            guard !yesAwaited else { return }
+            yesAwaited = true
+            Task { [weak self] in
+                await EndpointYes.answered()
+                guard let self else { return }
+                yesAwaited = false
+                readEngines()
+                adoptEngine()
+            }
+            return
+        }
+        guard outsideRequest == nil, endpointQuestion == nil, outsideAsked.insert(endpoint.origin).inserted else { return }
+        outsideRequest = OutsideRequest(what: .endpoint(endpoint), host: endpoint.host)
+    }
+    func confirmOutside(_ request: OutsideRequest) {
+        outsideRequest = nil
+        switch request.what {
+        case .endpoint(var settings):
+            settings.confirmed = settings.origin
+            EndpointYes.say(settings.origin)
+            // Saved as it was asked about, whatever the file says by now.
+            examine(settings)
+        case .move(let id, let model, let kind):
+            guard let chat = terminals.chats.first(where: { $0.id == id }) else { return }
+            let target = engine(kind, under: chat), same = outsideHost(of: target, model: model) == request.host
+            Task { if let problem = await move(chat, to: model, on: target, agreed: same) { chat.conversation?.refuse(problem) } }
+        }
+    }
+    /// Where a model on an engine runs, when that is not this Mac: the engine's own computer, or the cloud behind it.
+    func outsideHost(of engine: any Engine, model: String) -> String? {
+        if NetEngine.outside(engine) != nil { return NetEngine.of(engine)?.host }
+        return modelHost([model], on: engine)
     }
     /// What is known of the endpoint's key, at once. When the Keychain is only now asked, its answer comes in later: until
     /// then the engine asks its server without one, as a server that needs none answers all the same.
@@ -2161,6 +2207,7 @@ final class PickerState {
     func setEndpoint(address text: String, key: String) -> Bool {
         let typed = text.trimmingCharacters(in: .whitespacesAndNewlines), key = key.trimmingCharacters(in: .whitespacesAndNewlines)
         if typed.isEmpty {
+            if endpoint?.loopback == false { EndpointYes.say(nil) }
             enqueue { [self] in
                 do {
                     try await save { try $0.saveEndpoint(nil) }
@@ -2190,6 +2237,8 @@ final class PickerState {
             pendingKey = key
             return false
         }
+        // The yes was for the one before.
+        if next.loopback, endpoint?.loopback == false { EndpointYes.say(nil) }
         keep(key, for: next) { [weak self, next] in self?.examine(next) }
         return true
     }
@@ -2200,6 +2249,7 @@ final class PickerState {
         let key = pendingKey
         endpointQuestion = nil
         next.confirmed = next.origin
+        EndpointYes.say(next.origin)
         keep(key, for: next) { [weak self, next] in self?.examine(next) }
     }
     /// A key typed for an address goes into the Keychain under it, and then it goes on. Nothing typed keeps what is there.
@@ -3762,7 +3812,8 @@ final class PickerState {
     /// A chat in the Chat view goes on on another engine, with a model of that one: its program starts again on the same
     /// conversation, and one that doesn't run starts there with the next message. The project keeps its engine. What is in
     /// the way is said, and the chat stays as it is.
-    func move(_ chat: OpenChat, to id: String, on target: any Engine) async -> String? {
+    /// To another computer it goes only once the person `agreed`: all that was said in it goes along.
+    func move(_ chat: OpenChat, to id: String, on target: any Engine, agreed: Bool = false) async -> String? {
         guard settled(chat) else { return OpenChat.stillMoving }
         if let refusal = moveRefusal(chat, to: target) { return refusal }
         guard let model = catalog(of: target, for: chat.tool).model(id), !model.blocked else { return "\(id) is not on \(target.name) any more." }
@@ -3770,6 +3821,10 @@ final class PickerState {
         await networks.ready()
         if let problem = await startProblem(chat.tool, network.next(chat.id), target, [model.id], for: chat) { return problem }
         if let refusal = moveRefusal(chat, to: target) { return refusal }
+        if !agreed, chat.conversation?.fresh == false, let host = outsideHost(of: target, model: id), host != outsideHost(of: chat.engine ?? engine, model: chat.model) {
+            outsideRequest = OutsideRequest(what: .move(chat: chat.id, model: id, engine: target.kind), host: host)
+            return nil
+        }
         resumeInChat(chat, on: model, target)
         return nil
     }
@@ -3997,7 +4052,7 @@ final class PickerState {
     /// The menu bar's answer. A sheet takes over the window, so only what works with one stays enabled.
     func enabled(_ command: Command) -> Bool {
         // A question about ending a chat is answered before anything else is started.
-        closeRequest == nil && moveRequest == nil && blockRequest == nil && olderRequest == nil && gatewayRequest == nil && (screen == .projects && !git.open && keeping == nil || [.find, .reload, .settings].contains(command)) && can(command)
+        closeRequest == nil && moveRequest == nil && blockRequest == nil && outsideRequest == nil && olderRequest == nil && gatewayRequest == nil && (screen == .projects && !git.open && keeping == nil || [.find, .reload, .settings].contains(command)) && can(command)
     }
     func title(_ command: Command) -> String {
         if let title = browserTitle(command) { return title }
@@ -4170,7 +4225,7 @@ final class PickerState {
         // Until an input method commits its text, Return, Escape and the arrows belong to it.
         // The question before an unload answers to Return and Escape itself.
         // In the terminal every key belongs to the program that runs there.
-        guard focus != .composing, focus != .terminal, unloadRequest == nil, closeRequest == nil, moveRequest == nil, blockRequest == nil, olderRequest == nil, gatewayRequest == nil else { return false }
+        guard focus != .composing, focus != .terminal, unloadRequest == nil, closeRequest == nil, moveRequest == nil, blockRequest == nil, outsideRequest == nil, olderRequest == nil, gatewayRequest == nil else { return false }
         // A field in the window that is no search, such as the message under a chat in the Chat view, keeps every key:
         // Return sends from it, the arrows move in it, Escape is its own. While the sidebar's search has the keyboard it is
         // that search, whatever kind of field the system made for it. In a sheet a field is as its search is.

@@ -202,6 +202,7 @@ struct ChatLaunch: Equatable, Sendable {
         let port = HarnessPort.harnesses.contains(tool) ? HarnessPort.take() : nil
         if let port { values[HarnessPort.variable] = String(port) }
         values[engineVariable] = engine?.kind.rawValue
+        values[EndpointYes.variable] = (engine as? EndpointEngine).flatMap { $0.settings.loopback || !$0.settings.allowed ? nil : $0.settings.origin }
         // What of this Mac's ports the chat always reaches: that one, and its engine's.
         let place = engine.flatMap(NetEngine.of), own = Set([port, place.flatMap { ChatNetwork.here($0.host) ? $0.port : nil }].compactMap { $0 })
         let home = values["HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? homeURL.path

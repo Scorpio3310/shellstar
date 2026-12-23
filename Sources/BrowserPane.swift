@@ -358,6 +358,8 @@ struct BrowserPane: View {
                         hub.savedNotes[chat.id] = nil
                     }
                         .modifier(BrowserBannerPlace())
+                } else {
+                    BrowserMissingBar(state: state, chat: chat)
                 }
                 Group {
                     if parts.page, let tab {

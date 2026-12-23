@@ -292,10 +292,6 @@ import WebKit
         if url.host(percentEncoded: false).map({ allowed.contains($0.lowercased()) }) == true { return unsecured(url) }
         return "\(BrowserHub.site(url)) did not open. " + (!near && device(url) ? unreached : reason(near: near, some: !allowed.isEmpty))
     }
-    /// In the pane, when a page on this Mac asked for something elsewhere.
-    nonisolated static func withheld(_ url: URL, near: Bool = false) -> String {
-        (!near && device(url) ? "Local Network is off" : "Block Internet is on") + " for this chat, so this page can't load from \(BrowserHub.site(url))."
-    }
     /// In the pane, when Block Internet was switched on with pages open that are not of this Mac.
     nonisolated static func emptied(_ sites: [String], near: Bool = false, some: Bool = false) -> String {
         "\(BrowserSettings.listed(sites)) closed. " + reason(near: near, some: some)
@@ -395,7 +391,7 @@ extension BrowserHub {
             if let record = groups[chat]?.record(approval.tab) { conclude(record, .deny, .internet) }
         }
         if let offer = offers[chat], barred(chat, offer) { offers[chat] = nil }
-        withheld.remove(chat)
+        quieted[chat] = nil
         stopDownloads(chat)
         var gone: [String] = []
         for record in records(chat) {
@@ -417,7 +413,6 @@ extension BrowserHub {
             if let record = groups[chat]?.record(approval.tab) { conclude(record, .deny, .internet) }
         }
         if let offer = offers[chat], barred(chat, offer) { offers[chat] = nil }
-        withheld.remove(chat)
         stopDownloads(chat)
         var gone: [String] = []
         for record in records(chat) {
@@ -448,13 +443,7 @@ extension BrowserHub {
     func release(_ chat: UUID) {
         for record in records(chat) { record.tab.setWall(fences[chat]) }
         if let line = tabProblems[chat], line.contains("Block Internet is on") || line.contains("Local Network is off") { tabProblems[chat] = nil }
-        withheld.remove(chat)
+        quieted[chat] = nil
         tell(chat, "Block Internet is off for this chat: sites beyond this Mac can open again.", replacing: BrowserWall.blocks)
-    }
-    /// A page asked for something beyond this Mac. The pane says so once, since a page may ask for a hundred things;
-    /// the console names each.
-    func keptOut(_ record: Record, _ url: URL) {
-        guard offline.contains(record.chat), tabProblems[record.chat] == nil, withheld.insert(record.chat).inserted else { return }
-        say(unopened: BrowserWall.withheld(url, near: near.contains(record.chat)), record.chat)
     }
 }

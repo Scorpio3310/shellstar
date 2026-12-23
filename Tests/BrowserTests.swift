@@ -20,6 +20,7 @@ extension Tests {
         try await browserReach(root)
         try await browserNames(root)
         try await browserAllowed(root)
+        try await browserMissing(root)
         try await browserFiles(root)
         try await browserKeys(root)
         try await browserNetwork(root)

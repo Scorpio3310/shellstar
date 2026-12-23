@@ -347,6 +347,7 @@ struct NetworkPage: View {
     /// What was said for this chat is said for the whole project.
     private func always(_ stand: SiteStand, _ hub: NetworkHub) {
         switch stand.word {
+        case .allowed(let whom) where whom.isEmpty: state.allowInBrowser([stand.name], in: chat, always: true, shares: stand.shares)
         case .allowed(let whom): state.allow(whom, in: chat, always: true, shares: stand.shares, on: hub)
         case .blocked: state.say(stand.name, on: false, in: chat, always: true, on: hub)
         case .unsaid: break

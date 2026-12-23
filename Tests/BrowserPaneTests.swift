@@ -802,7 +802,10 @@ extension Tests {
             hub.finds[chat.id] = nil
             let lines = VStack(spacing: 0) {
                 BrowserProblem(text: BrowserWall.refused(URL(string: "https://beans.example/")!)) {}.modifier(BrowserBannerPlace())
-                BrowserProblem(text: BrowserWall.withheld(URL(string: "https://fonts.example/a.css")!)) {}.modifier(BrowserBannerPlace())
+                BrowserMissingLine(sites: [.init(host: "fonts.googleapis.com")], asks: [["fonts.googleapis.com", "fonts.gstatic.com"]]).modifier(BrowserBannerPlace())
+                BrowserMissingLine(sites: ["fonts.googleapis.com", "cdn.jsdelivr.net", "unpkg.com"].map { .init(host: $0) }, asks: [["fonts.googleapis.com"], ["cdn.jsdelivr.net"], ["unpkg.com"]]).modifier(BrowserBannerPlace())
+                BrowserMissingLine(sites: [.init(host: "beans.example", secure: false)], why: NetworkWords.onlySecure).modifier(BrowserBannerPlace())
+                BrowserMissingLine(sites: [.init(host: "fonts.googleapis.com")], open: true).modifier(BrowserBannerPlace())
                 BrowserProblem(text: "localhost:5173 did not open. Could not connect to the server.") {}.modifier(BrowserBannerPlace())
                 BrowserNotice(text: "Saved report.zip in Downloads.") {}.modifier(BrowserBannerPlace())
             }

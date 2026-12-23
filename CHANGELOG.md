@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.2
+
+### Mended
+
+- **A page beside a chat with Block Internet says what it is without,** such as a web font, for as long as it is open. Until now the line came only once in a chat. **Allow…** in the line lets the site through for the browser alone, and the page loads again with it.
+
 ## 1.0.1
 
 ### New

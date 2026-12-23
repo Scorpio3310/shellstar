@@ -78,6 +78,8 @@ extension BrowserHub {
         var known: Known?
         /// The page, by its generation, whose agent has heard that a form can be filled in one call.
         var told: Int?
+        /// The page, by its generation, whose agent has heard what Block Internet kept out of it.
+        var lacks: Int?
         /// The agent's last view of the page: what the replies to actions tell the changes against.
         var view: View?
         /// A site allowed once: it stays allowed while the tab stays on it.
@@ -333,7 +335,10 @@ extension BrowserHub {
             self.keptOut(record, address)
         }
         tab.landed = { [weak self, weak record] _ in
-            guard let self, let record, self.groups[record.chat]?.frontRecord === record else { return }
+            guard let self, let record else { return }
+            // What the page before it was without.
+            self.missing[record.chat]?[record.name] = nil
+            guard self.groups[record.chat]?.frontRecord === record else { return }
             self.landed(record.chat)
         }
         tab.held = { [weak self] url in

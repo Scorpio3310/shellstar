@@ -91,7 +91,7 @@ extension Tests {
         // Whether Claude Code has written no conversation down yet.
         let unsaid = Mutex(false)
         // The conversations of Claude Code in the folder, and what its other harnesses' gateway waits for.
-        let histories = Mutex<[String: [Chat]]>([:]), known = Mutex<[Chat]>([]), waits = Mutex(false), asking = Mutex(0)
+        let histories = Mutex<[String: [Chat]]>([:]), known = Mutex<[Chat]>([]), waits = Mutex(false), asking = Mutex(0), slow = Mutex(false)
         var services = inert
         services.recorded = { _, _, _ in unsaid.withLock { !$0 } }
         services.history = { tool, _ in histories.withLock { $0[tool] ?? [] } }
@@ -107,7 +107,11 @@ extension Tests {
                                     services: given, setup: setup)
             state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
             var host = state.terminals.chatMode
-            host.history = { _, _, _ in ChatHistory(turns: [ChatTurn(id: "u-1", items: [ChatItem(id: "u-1", content: .user(ChatUserMessage(text: "Hello")))])]) }
+            host.history = { _, _, _ in
+                // Longer than the program takes to come and go.
+                if slow.withLock({ $0 }) { Thread.sleep(forTimeInterval: 2) }
+                return ChatHistory(turns: [ChatTurn(id: "u-1", items: [ChatItem(id: "u-1", content: .user(ChatUserMessage(text: "Hello")))])])
+            }
             host.recorded = { _, _, _ in true }
             host.trust = nil
             state.terminals.chatMode = host
@@ -186,18 +190,21 @@ extension Tests {
         _ = await start { await state.move(row, to: .chat) }
         await crash(state)
 
-        // The Chat view after a quit: what the live check found. The first message starts the program.
+        // The Chat view after a quit: what the live check found. The first message starts the program, once its earlier turns are read.
+        slow.withLock { $0 = true }
         state = await window()
         guard let kept = state.terminals.chats.first, kept.surface == .chat else { return check(false, "The chat comes back in the Chat view") }
+        let early = kept.conversation?.loaded == false
         let sent = await start { send(kept) }
+        slow.withLock { $0 = false }
         check(sent.hasSuffix(":chat:blocked"), "A chat of the Chat view that the app was quit with starts in the sandbox with its next message: \(sent)")
         // Its program has gone: the next message starts it again.
         await over(kept)
         let next = await start { send(kept) }
         check(next.hasSuffix(":chat:blocked"), "and again after its program has ended: \(next), \(how(kept))")
         await over(kept)
-        // On a busy Mac both programs can have come and gone before its turns are read.
-        check(await until(.seconds(30), { kept.conversation?.loaded == true && kept.conversation?.turns.isEmpty == false }), "Its earlier turns are there: \(how(kept))")
+        let there = await until(.seconds(30)) { kept.conversation?.loaded == true && kept.conversation?.turns.contains { $0.id == "u-1" } == true }
+        check(early && there, "Its earlier turns are there, though the message was sent before they were read: \(early), \(how(kept))")
         let summary = await start { state.newChatFromSummary(kept); await state.settled() }
         check(summary.hasSuffix(":chat:blocked"), "So does a new chat from its summary: \(summary), \(how(state.terminals.chats.last ?? kept))")
         await crash(state)

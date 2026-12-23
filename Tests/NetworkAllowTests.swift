@@ -224,15 +224,17 @@ extension Tests {
     /// The record's keychain, attacked by a blocked chat's program. In a program of its own, whose HOME has throwaway keychains: there macOS
     /// reads and keeps the list of keychains, and this Mac's own is not touched.
     private static func networkAllowKeychain(_ root: URL) async throws {
+        guard keychains("the app's record in a keychain of its own") else { return }
         let home = root.appendingPathComponent("keychain-home")
         for folder in ["Library/Keychains", "Library/Preferences"] { try fm.createDirectory(at: home.appendingPathComponent(folder), withIntermediateDirectories: true) }
-        let (code, said) = try await netRun("/bin/sh", ["-c", "exec \"$0\" 2>&1", URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path], environment: ["HOME": home.path, "CFFIXED_USER_HOME": home.path, "TMPDIR": root.path + "/", "PATH": "/usr/bin:/bin", "SHELLSTAR_TEST_ONLY": "keychainrecord"])
+        let (code, said) = try await netRun("/bin/sh", ["-c", "exec \"$0\" 2>&1", URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path], environment: ["HOME": home.path, "CFFIXED_USER_HOME": home.path, "TMPDIR": root.path + "/", "PATH": "/usr/bin:/bin", "SHELLSTAR_TEST_ONLY": "keychainrecord", "SHELLSTAR_TEST_KEYCHAINS": "1"])
         for line in said.split(separator: "\n") where line.hasPrefix("PASS") { check(true, String(line.dropFirst(6))) }
         check(code == 0 && said.contains("KEYCHAIN done"), "The record is taken only from where the app keeps it: \(code), \(said.suffix(600))")
     }
     /// `SHELLSTAR_TEST_ONLY=keychainrecord`, as `networkAllowKeychain` starts it. No question of macOS's is ever shown: the app's own calls are told
     /// not to ask, and `security` is never asked for what an item says.
     static func keychainRecord(_ root: URL) async throws {
+        guard keychains("the app's record in a keychain of its own") else { return }
         let home = ProcessInfo.processInfo.environment["HOME"] ?? ""
         guard home.hasSuffix("/keychain-home"), let entry = getpwuid(getuid()), home != String(cString: entry.pointee.pw_dir) else { return check(false, "Only with a HOME of its own") }
         let vault = NetworkKeychain(service: "shellstar-check.network", home: home), login = home + "/Library/Keychains/login.keychain-db", theirs = home + "/Library/Keychains/theirs.keychain-db"

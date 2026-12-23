@@ -1114,13 +1114,13 @@ The benchmark answers one question: on this Mac, with this model, which harness 
 
 ### What is run
 
-- **The tasks** ship in the app, in `BenchmarkSuites`, which the build copies from `Benchmark/Suites`. Each is a repository with an instruction, tests the agent may run, hidden tests that score it, and a reference solution that the app's own checks pass. There are three suites:
+- **The tasks** ship in the app, in `BenchmarkSuites`, which the build copies from `Benchmark/Suites`. Each is a repository with an instruction, tests the agent may run, hidden tests that score it, and a reference solution that the app's own checks pass. There are three suites, and the window offers the first two:
   - **Work** (`work`, version 2), the default: 20 tasks in three tiers ([The tasks](#the-tasks)).
   - **Hard** (`hard`, version 1): six tasks meant to be harder, not yet measured on a model, to tell harnesses apart by what they solve.
-  - **Classic** (`core`, version 1): the eight small tasks of before, in Python, JavaScript and shell, unchanged, kept one release so that older results still compare.
+  - **Classic** (`core`, version 1): the eight small tasks of before, in Python, JavaScript and shell, unchanged. No run begins with it since 1.0.1. It stays in the app for the results made with it: what their tasks are, whether these are still the same, and to go on with one that was stopped.
 
   A task names the programs it needs, with the oldest version that will do where one matters: `python3>=3.9`, `node>=22.18`, `go>=1.22`, `cargo`. A task whose program this Mac lacks is left out, and the window says so before the start. The app asks each program it finds for its version, in the account's login shell as a harness would find it (`go version`, the others' `--version`), and leaves out a task whose program is older than it needs, with the reason: "Needs Node.js 22.18 or later (this Mac has 20.11.1)". A program that does not say its version will do.
-- **Tiers.** The Work suite comes in three nested tiers: Quick, Standard and Full. A task names its tier and its place in the order. A tier holds its own tasks and those of every tier below it, in their order. The window offers the models of this Mac, so not the cloud models that Ollama lists and only passes requests on to: a run on one would send its tasks out and measure another computer. The window offers the tiers of the suite marked the default, then **Hard** and **Classic**, each whole; without a suite of tiers it offers the suite of before as **Core**, and three of its tasks as **Quick**. The tier is kept in the result.
+- **Tiers.** The Work suite comes in three nested tiers: Quick, Standard and Full. A task names its tier and its place in the order. A tier holds its own tasks and those of every tier below it, in their order. The window offers the models of this Mac, so not the cloud models that Ollama lists and only passes requests on to: a run on one would send its tasks out and measure another computer. The window offers the tiers of the suite marked the default, then **Hard**, whole; without a suite of tiers it offers the suite of before as **Core**, and three of its tasks as **Quick**. The tier is kept in the result.
 - **The harnesses** start as a chat does, inside the account's login shell, without a terminal, and reach the engine through the benchmark's proxy ([The proxy](#the-proxy)). On oMLX, the harnesses its launcher has an integration for (Claude Code, Codex, OpenCode, Pi and Mistral Vibe) start through `omlx-cli launch <harness> --model <id> -- <words>`, and the others through the app's own helper with its recipes, as on every other engine; Codex, Copilot CLI and OpenCode on oMLX are the exceptions ([Codex on oMLX](#codex-on-omlx), [Copilot CLI on oMLX](#copilot-cli-on-omlx), [Isolation](#isolation)), and OpenClaw, which starts with a config of the benchmark's own on every engine ([OpenClaw](#openclaw)). Each runs in its headless mode, with a stream of events and every permission it has:
   - Claude Code: `-p --output-format stream-json --max-turns`. Its tier models are all the chosen model, and its reply limit is a quarter of the context window, as in a chat.
   - Codex: `exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox`, and `--ephemeral` where the installed Codex has it, so that it keeps no session.
@@ -1165,7 +1165,7 @@ The benchmark answers one question: on this Mac, with this model, which harness 
 
 ### The tasks
 
-Work's tasks are written like the work a coding agent really gets. Most are tickets: a symptom, an example and what was expected, with no file names. The agent has to find the code in a repository too big to read whole, run the project's tests, and change several files. Four tasks from Classic name their files on purpose ("directed"). They measure how precisely a harness edits, apart from how well it searches.
+Work's tasks are written like the work a coding agent really gets. Most are tickets: a symptom, an example and what was expected, with no file names. The agent has to find the code in a repository too big to read whole, run the project's tests, and change several files. Four tasks, kept from the suite of before, name their files on purpose ("directed"). They measure how precisely a harness edits, apart from how well it searches.
 
 Four of the codebases are our own, MIT-licensed, and were never public, so no model has seen them in training:
 
@@ -1183,11 +1183,11 @@ Each repository has an `AGENTS.md` and an identical `CLAUDE.md`. They say how to
 | 2 | Quick | `py-stockroom-red-ci` | ops | Python | CI is red after the vendored tabletext went from 2.4 to 3.0. Make it green from its changelog, without touching the tests or `vendor/` | 9 | 15 min |
 | 3 | Quick | `py-stockroom-group-by` | feature | Python | Feature request: `stock report --group-by FIELD`, with sorting, ties, limits, formats and errors | 6 | 15 min |
 | 4 | Quick | `py-stockroom-transfer-drift` | bug | Python | A warehouse lead's report: stock moved between two warehouses drifts. A cancelled transfer that was on its way gives back too much, lots leave in the wrong order, and a transfer's value doesn't match its lines. Three causes, in transfers, lots and values | 12 | 20 min |
-| 5 | Standard | `py-log-triage` | debug | Python | From Classic, directed: find in a 3,000-line log why an import stopped, then fix the parser | 5 | 15 min |
-| 6 | Standard | `js-big-file-edit` | bug | JavaScript | From Classic, directed: one change in a 2,500-line file of near-identical functions | 4 | 20 min |
-| 7 | Standard | `py-rename-wide` | refactor | Python | From Classic, directed: rename a function across 13 modules and keep a deprecated alias | 6 | 20 min |
+| 5 | Standard | `py-log-triage` | debug | Python | Directed: find in a 3,000-line log why an import stopped, then fix the parser | 5 | 15 min |
+| 6 | Standard | `js-big-file-edit` | bug | JavaScript | Directed: one change in a 2,500-line file of near-identical functions | 4 | 20 min |
+| 7 | Standard | `py-rename-wide` | refactor | Python | Directed: rename a function across 13 modules and keep a deprecated alias | 6 | 20 min |
 | 8 | Standard | `ts-ledger-cursor-pages` | feature | TypeScript | API issue: cursor pagination for the invoice list. It must stay stable when invoices are added or deleted, and `page`/`per_page` are deprecated | 10 | 20 min |
-| 9 | Standard | `sh-pipeline` | bug | shell | From Classic, directed: a shell report breaks on file names with spaces and header lines | 4 | 10 min |
+| 9 | Standard | `sh-pipeline` | bug | shell | Directed: a shell report breaks on file names with spaces and header lines | 4 | 10 min |
 | 10 | Standard | `ts-ledger-webhook-delivery` | debug | TypeScript | A customer's report: webhooks arrive twice when delivery runs overlap, `Retry-After` is ignored and an outage's events are lost, and an endpoint that answers `410 Gone` keeps getting every event. Three causes, with concurrency | 15 | 30 min |
 | 11 | Standard | `py-stockroom-import-speed` | debug | Python | A supplier's 100,000-row catalogue takes minutes to import, and a re-import with SKUs in mixed case stops halfway, leaving half a catalogue. It must take under 12 seconds, and write all or nothing | 14 | 30 min |
 | 12 | Full | `go-shortlink-flaky` | debug | Go | CI output of a test that fails about one run in four, and a service log of links expiring early. Two causes: an order that depends on map iteration, and the host's clock read where the service's clock belongs | 7 | 20 min |
@@ -1200,7 +1200,7 @@ Each repository has an `AGENTS.md` and an identical `CLAUDE.md`. They say how to
 | 19 | Full | `ts-ledger-proration` | feature | TypeScript | A recurring schedule changes its plan in the middle of a period, prorated by the period's calendar days, February and month ends included, in the API and on the command line | 16 | 30 min |
 | 20 | Full | `py-stockroom-location-migration` | ops | Python | Bin codes typed every which way become aisle, rack and level: a parser, a migration of old databases that never leaves one half done, and the command line | 17 | 30 min |
 
-Minutes are an expert's estimate for one harness at the reference speed (above), which the window's estimate starts from; expect 1.5 to 2 times as long on a Pro-class Mac, and 2 to 3 times on a dense 27–32B model. The limit is the task's time limit, before **Patience**. Classic's other four tasks, `py-paginate`, `py-durations`, `py-report-groupby` and `js-ttl-cache`, stay in Classic only.
+Minutes are an expert's estimate for one harness at the reference speed (above), which the window's estimate starts from; expect 1.5 to 2 times as long on a Pro-class Mac, and 2 to 3 times on a dense 27–32B model. The limit is the task's time limit, before **Patience**. The other four tasks of the suite of before, `py-paginate`, `py-durations`, `py-report-groupby` and `js-ttl-cache`, are in no tier.
 
 | Tier | Tasks | Needs | Minutes per harness | Three harnesses, one repeat |
 | --- | --- | --- | --- | --- |

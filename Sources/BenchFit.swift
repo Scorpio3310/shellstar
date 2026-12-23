@@ -111,7 +111,7 @@ extension BenchPlan {
         return "\(names) \(small.count == 1 ? "has" : "have") a context under 64K. About half the runs of these tasks grow past that, so a harness "
             + "has to shorten its conversation on the way, or fails. The result then says as much of the context as of the model."
     }
-    /// What to expect of a small model, said before the start: a 4B solved none of Quick's and Classic's tasks in our own
+    /// What to expect of a small model, said before the start: a 4B solved none of Quick's tasks, nor of Classic's, in our own
     /// checks (22 December 2026, Qwen3 4B in Pi and OpenCode, 20 runs, six of them ended by the engine's memory guard), and
     /// no model from 5B to 26B has been tried. Nil for a larger one, for one whose size nothing says, and for the
     /// person's own tasks.
@@ -119,7 +119,7 @@ extension BenchPlan {
         guard suite.id != BenchOwn.suite else { return nil }
         let little = lineup.filter { (Self.billions($0) ?? .infinity) < 15 }.map(\.id)
         guard !little.isEmpty else { return nil }
-        return "\(BenchAdvisor.list(little)) \(little.count == 1 ? "is a small model" : "are small models") for these tasks: in our own tests a 4B solved none of Quick or Classic."
+        return "\(BenchAdvisor.list(little)) \(little.count == 1 ? "is a small model" : "are small models") for these tasks: in our own tests a 4B solved none of Quick's."
     }
     /// A model's size in billions of parameters: as its name says it ("qwen3.5:9b", "Qwen4-35B-A3B", "gemma-4-e4b"), else
     /// reckoned from its file, as if at 4 bits. The active part of a mixture of experts, "A3B", is not its size.

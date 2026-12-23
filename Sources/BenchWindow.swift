@@ -29,7 +29,7 @@ final class BenchWindowModel {
         case quick, standard, full
         /// The suite of tasks meant to be harder, to tell harnesses apart by what they solve.
         case hard
-        /// The suite of before, kept for one release as Classic. Without a suite of tiers, Quick is three of its tasks.
+        /// A suite without tiers, run whole: only where there is no suite of work. Quick is three of its tasks then.
         case core
         /// The person's own tasks (BenchOwn.swift).
         case own
@@ -176,15 +176,15 @@ final class BenchWindowModel {
 
     /// The suite of work, with its tiers: the one marked the default, else the first with tiers.
     var work: BenchSuite? { suites.first { $0.default && !$0.tiers.isEmpty } ?? suites.first { !$0.tiers.isEmpty } }
-    /// The suite of before. Without a suite of work, whatever suite there is.
+    /// The suite of before, for the results made with it. Without a suite of work, whatever suite there is.
     var core: BenchSuite? { suites.first { $0.id == BenchResult.Suite.classic } ?? (work == nil ? suites.first : nil) }
     /// The suite of hard tasks, where the app has it.
     var hard: BenchSuite? { suites.first { $0.id == BenchResult.Suite.hard } }
-    /// The choices of tasks the window offers: the suite of work's tiers, Hard, then Classic.
+    /// The choices of tasks the window offers: the suite of work's tiers, then Hard. Without a suite of work, the one there is.
     var choices: [SuiteChoice] {
         let tiers = work?.tiers.map(SuiteChoice.init) ?? [], hard: [SuiteChoice] = hard == nil ? [] : [.hard]
-        guard core != nil else { return tiers + hard }
-        return (tiers.isEmpty ? [.quick] : tiers) + hard + [.core]
+        guard work == nil, core != nil else { return tiers + hard }
+        return [.quick] + hard + [.core]
     }
     /// Quick, where there is a suite of work. The suite of before alone, as a Mac without the new tasks has it, is run whole.
     var defaultChoice: SuiteChoice {
@@ -204,11 +204,11 @@ final class BenchWindowModel {
         return choice == .quick ? core.quick() : core
     }
     var suite: BenchSuite? { suite(suiteChoice) }
-    /// A choice's name: "Quick", "Hard", "Classic".
+    /// A choice's name: "Quick", "Hard".
     func name(_ choice: SuiteChoice) -> String {
         if choice == .own { return BenchOwn.title }
         if choice == .hard { return hard?.title ?? "Hard" }
-        if choice == .core { return work == nil ? "Core" : "Classic" }
+        if choice == .core { return "Core" }
         return choice.tier?.title ?? "Quick"
     }
     /// A choice's name and its count of tasks: "Quick (4 tasks)".
@@ -226,14 +226,15 @@ final class BenchWindowModel {
         if previewed(choice) { text += " · Preview" }
         return text
     }
-    /// What a choice is for, in a line under it.
+    /// What a choice is for, in a line under it. No word of how long it takes, which the line above reckons for what is chosen, and
+    /// none that promises more than `BenchStats.power` does.
     func about(_ choice: SuiteChoice) -> String {
         switch choice {
         case .quick: work == nil ? "" : "A first look: does it work here, and how fast. Too few tasks to say which is better."
-        case .standard: "Quick's tasks and more: bugs and changes in larger projects. Enough to compare."
-        case .full: "Standard's tasks and more, also in Go and Rust. For a night."
+        case .standard: "Quick's tasks, with debugging and a refactor too. Enough to tell a large difference."
+        case .full: "Standard's tasks and more, also in Go and Rust. Tells smaller differences, and takes the longest."
         case .hard: "A set of its own, meant to be harder: which harness and model still solve it?"
-        case .core: work == nil ? "" : "The small tasks of earlier versions, to compare with a result from then."
+        case .core: ""
         case .own: "Turns from your own chats that you kept as tasks."
         }
     }
@@ -248,7 +249,7 @@ final class BenchWindowModel {
         }
         guard let work else { return "" }
         return "Preview: the \(work.title) suite is new, and how hard its tasks are is still being checked against real models. "
-            + "Read its results as a first look. Classic has the tasks of earlier versions, to compare with a result from then."
+            + "Read its results as a first look."
     }
     /// What the engine measured of each model's speed, for the estimates.
     var speeds: [String: Speed] { state?.speeds ?? [:] }
@@ -450,14 +451,13 @@ final class BenchWindowModel {
         patience = result.bySpeed ? nil : result.settings.patience
         selection = .new
     }
-    /// The choice of tasks a result ran: its tier, or the suite of before, whose Quick is offered only without a suite of tiers.
+    /// The choice of tasks a result ran, where the window still offers it: a result of Classic, the suite of before, runs again
+    /// with Quick.
     func choice(for result: BenchResult) -> SuiteChoice {
         if result.suite.own, own != nil { return .own }
         if let tier = result.suite.tier, work?.id == result.suite.id, work?.tiers.contains(tier) == true { return SuiteChoice(tier) }
         if result.suite.id == hard?.id { return .hard }
-        if result.suite.id == core?.id {
-            return work == nil && result.suite.tasks.count < (core?.tasks.count ?? 8) ? .quick : .core
-        }
+        if work == nil, result.suite.id == core?.id { return result.suite.tasks.count < (core?.tasks.count ?? 8) ? .quick : .core }
         return defaultChoice
     }
     /// Sets the window up for a question asked from a project's rows: its models, its harnesses, the tier, once each.
@@ -902,7 +902,7 @@ struct BenchSetupView: View {
                 }
                 .pickerStyle(.radioGroup)
                 .labelsHidden()
-                .help("The tiers are nested: Standard has Quick's tasks and more, Full has Standard's. Hard is a suite of its own, of tasks meant to be harder. Classic has the tasks of earlier versions, to compare with a result from then.")
+                .help("The tiers are nested: Standard has Quick's tasks and more, Full has Standard's. Hard is a suite of its own, of tasks meant to be harder.")
                 if model.own != nil { OwnTasksRows(model: model) }
                 if !model.preview.isEmpty {
                     Label(model.preview, systemImage: "flask")

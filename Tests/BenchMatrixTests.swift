@@ -561,11 +561,11 @@ extension Tests {
         let model = BenchWindowModel(coordinator: coordinator, archive: archive, suites: [core, work], state: picker)
         await model.look()
 
-        // The tiers, Quick first and chosen, then Classic.
-        check(model.choices == [.quick, .standard, .full, .core] && model.suiteChoice == .quick && model.title(.quick) == "Quick (4 tasks)"
-              && model.title(.standard) == "Standard (8 tasks)" && model.title(.full) == "Full (12 tasks)" && model.title(.core) == "Classic (8 tasks)"
+        // The tiers, Quick first and chosen. The suite of before is there for its results alone.
+        check(model.choices == [.quick, .standard, .full] && model.suiteChoice == .quick && model.title(.quick) == "Quick (4 tasks)"
+              && model.title(.standard) == "Standard (8 tasks)" && model.title(.full) == "Full (12 tasks)"
               && model.detail(.quick).hasPrefix("4 tasks · about "),
-              "The tiers are offered with their tasks and time, Quick chosen, and the suite of before as Classic")
+              "The tiers are offered with their tasks and time, Quick chosen, and the suite of before no more")
         model.model = large
         let quick = model.plan
         check(quick?.tier == .quick && quick?.suite.id == "work" && quick?.suite.title == "Work" && quick?.suite.tasks.count == 4
@@ -589,8 +589,6 @@ extension Tests {
         model.repeats = 3
         check(model.power.hasPrefix("With 8 tasks run 3 times, only gaps in success of about 55 points or more"), "Three runs of each narrow it")
         model.repeats = 1
-        model.suiteChoice = .core
-        check(model.plan?.tier == nil && model.plan?.suite.id == "core" && model.plan?.suite.tasks.count == 8, "Classic runs the suite of before")
         model.suiteChoice = .quick
 
         // A second model: the window runs both, one after another.
@@ -618,8 +616,13 @@ extension Tests {
         var classic = benchShippedSample(core, model: large)
         classic.suite.title = "Quick"
         classic.suite.tasks = Array(classic.suite.tasks.prefix(3))
+        model.suiteChoice = .full
         model.runAgain(classic)
-        check(model.suiteChoice == .core && model.lineup.map(\.id) == [large], "A Classic result runs again as Classic")
+        check(model.suiteChoice == .quick && model.plan?.suite.id == "work" && model.lineup.map(\.id) == [large], "A result of Classic runs again with Quick")
+        var whole = benchShippedSample(core, model: large)
+        whole.state = .paused
+        whole.runs.removeLast(2)
+        check(classic.suite.label == "Classic Quick" && whole.suite.label == "Classic" && model.resumable(whole), "It keeps its name, and one that was paused goes on")
 
         // The questions from a project's rows.
         let harnesses = picker.harnessesQuestion, models = picker.modelsQuestion

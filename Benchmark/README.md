@@ -5,7 +5,7 @@ The suites the Harness Benchmark runs, and what makes and checks them. [The Harn
 | Path | Contents |
 | --- | --- |
 | `Suites/work/` | The Work suite, the default, in three tiers. The build copies `Suites/` into the app |
-| `Suites/core/` | Classic, the eight tasks of before |
+| `Suites/core/` | Classic, the eight tasks of before. No choice in the window since 1.0.1; the results made with it need it |
 | `Suites/hard/` | Hard, a preview without tiers: tasks meant to be harder, not yet measured |
 | `bases/` | The codebases of our own that Work's tasks are made from: `ledger`, `ledger-full`, `stockroom`, `shortlink`, `verspec` |
 | `tasks/` | For each task made from a base, its `make.json` and patches |

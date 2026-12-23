@@ -88,8 +88,10 @@ struct ProjectChats: View {
     /// When an open chat was last used: by its record, or by its own last turn, where that is later or the record is another
     /// folder's, as a worktree's is.
     @MainActor static func used(_ chat: OpenChat, _ record: Chat?) -> Date? {
-        let turn = chat.conversation?.turns.last
-        return [record?.time, turn?.ended ?? turn?.began].compactMap { $0 }.max()
+        guard let conversation = chat.conversation, let turn = conversation.turns.last else { return record?.time }
+        // Of the app's own run the turn has no time itself, but the conversation has when it saw it and how long it took.
+        let began = turn.began ?? conversation.seen[turn.id]
+        return [record?.time, turn.ended ?? began?.addingTimeInterval(conversation.took[turn.id] ?? 0)].compactMap { $0 }.max()
     }
 
     /// What stands under a chat's title: what it asks or why it stopped, in the sidebar's words; what it does now; else the last

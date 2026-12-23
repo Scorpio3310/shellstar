@@ -730,6 +730,10 @@ extension Tests {
         await state.settled()
         _ = await soon { state.repository?.changes == 2 }
         check(state.place == .here && state.branchToCome == nil, "A chat works in the project's folder unless something else is chosen")
+        // A chat whose first message waits for its harness to start is called by that.
+        state.draft?.conversation?.queued = [ChatQueuedMessage(text: "\nRound the total once\nand test it")]
+        check(state.draft.map(SidebarWords.title) == "Round the total once", "A chat that waits for its harness is called by its first message: \(state.draft.map(SidebarWords.title) ?? "-")")
+        state.draft?.conversation?.queued = []
         await state.lookAtTrees()
         check(state.drafts.trees[shop] == [ProjectTree(path: tree, branch: "totals", changes: 2)] && state.goesOn(in: state.drafts.trees[shop]![0]) == "No open chat · 2 changes",
               "The worktrees that are there are known, and what is not committed in each: \(state.drafts.trees)")
@@ -765,6 +769,7 @@ extension Tests {
         // New Chat from that chat is the project's page too, and stays in the worktree.
         await mac.engines.first?.say(.turnEnded(.endTurn, usage: nil))
         _ = await soon { state.terminals.shown?.conversation?.busy == false }
+        check(state.terminals.shown.flatMap { ProjectChats.used($0, nil) }.map { abs($0.timeIntervalSinceNow) < 60 } == true, "A chat of a worktree, of which this folder has no record, says when it was used all the same")
         state.newChat(in: Project(path: tree))
         check(state.terminals.shown == nil && state.terminals.chats.count == 1, "New Chat begins none by itself")
         // One whose folder went while it was chosen.

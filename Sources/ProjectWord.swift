@@ -66,8 +66,10 @@ struct ProjectWord: Equatable {
         if state.loading(model) { return ProjectWord(text: "", sign: .busy, help: ModelStatus.help(state, model)) }
         if state.unloading(model) { return ProjectWord(text: "Unloading…", sign: .busy) }
         if model.loaded { return ProjectWord(text: "Model loaded", sign: .ready, help: ModelStatus.help(state, model)) }
-        // An engine of one model that says nothing of loading has it ready.
-        guard state.loadable else { return ProjectWord(text: model.availability, sign: .ready, help: ModelStatus.help(state, model)) }
+        // An engine that loads a model by itself, once it is asked for it, and one of one model, which has it ready.
+        guard state.loadable else {
+            return ProjectWord(text: model.served ? model.availability : "Loads first", sign: model.served ? .ready : .asleep, help: ModelStatus.help(state, model))
+        }
         if !catalog.fits(model) { return warning("\(model.id) is too large for this Mac's memory", "Choose…", .choose, help: state.explanation(model)) }
         let wait = catalog.loadTime(model).flatMap { $0 >= 1 ? ", about \(PickerState.seconds($0))" : nil } ?? ""
         return ProjectWord(text: "Loads first" + wait, sign: .asleep, button: "Load Now", act: .load, help: ModelStatus.help(state, model))

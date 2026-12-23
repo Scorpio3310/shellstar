@@ -128,6 +128,8 @@ enum SidebarWords {
     @MainActor static func title(_ chat: OpenChat) -> String {
         if let own = own(chat) { return own }
         if chat.mode == .update { return chat.over ? "\(chat.harness.name) update" : "Updating \(chat.harness.name)" }
+        // Its first message waits for the harness to start: it is about that already.
+        if let first = chat.conversation?.queued.first?.text, let line = OpenChat.firstLine(first) { return TerminalText.plain(line) }
         // Listed again after a quit, and its harness has no title for it: which harness it is says more than that.
         return chat.dormant ? "\(chat.harness.name) chat" : chat.mode.label
     }

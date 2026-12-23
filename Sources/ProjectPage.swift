@@ -167,7 +167,8 @@ struct ProjectPage: View {
                 .panel(isPresented: $setting, arrowEdge: .bottom) { ProjectSettingsPanel(state: state, open: open) }
                 .help(loose ? "Keep to This Folder and Launch Options" : "Instructions, Keep to This Folder, Network, Check After Each Turn and Launch Options")
         }
-        .font(.system(size: ProjectLineType.size)).foregroundStyle(ChatInk.secondary)
+        // As tall with the place's menu as without it.
+        .font(.system(size: ProjectLineType.size)).foregroundStyle(ChatInk.secondary).frame(minHeight: 21)
     }
 
     /// Opens the panel where what is wrong is chosen: the harness's or the model's.

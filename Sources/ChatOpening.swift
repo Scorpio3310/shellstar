@@ -125,8 +125,9 @@ struct ChatOpening: View {
                 .accessibilityAddTraits(.isHeader)
         }
     }
-    static func title(_ folder: String) -> String {
-        LooseChats.is(folder) ? "New chat" : "New chat in \(Project(path: folder).name)"
+    /// A worktree is named after its project, as over its chats: which one it is the line under the field says.
+    @MainActor static func title(_ folder: String) -> String {
+        LooseChats.is(folder) ? "New chat" : "New chat in \(Project(path: SidebarWorktree.of(folder)?.origin ?? folder).name)"
     }
 }
 

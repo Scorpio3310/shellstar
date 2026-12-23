@@ -8,6 +8,7 @@ extension Tests {
     static func windowKeyboard(_ root: URL) async throws {
         try await keyboardWays(root)
         try await keyboardEarly(root)
+        try await keyboardCarried(root)
         try keyboardSource()
     }
 
@@ -114,20 +115,19 @@ extension Tests {
         await desk.click(SidebarRow.tag(first.id))
         sees(await desk.soon { desk.writes }, "also when it was on show: \(desk.focus)")
 
-        // From the page to a chat with nothing in it yet, each way there is, and typed at once and after a while.
+        // New Chat, each way there is, from the page and from a chat, typed at once and after a while: it is the page's field.
         let ways: [(String, () -> Void)] = [("⌘N", { state.perform(.newChat) }), ("the row's plus", { state.newChat(in: state.projects.first { $0.path == shop }!) }),
                                             ("⌘N again", { state.perform(.newChat) })]
         for (index, way) in ways.enumerated() {
-            await desk.click(shop)
-            sees(await desk.soon { desk.writes && state.terminals.shown == nil }, "The page has the keyboard before \(way.0)")
+            await desk.click(index == 0 ? shop : SidebarRow.tag(first.id))
+            sees(await desk.soon { desk.writes && (state.terminals.shown == nil) == (index == 0) }, "The keyboard is there before \(way.0)")
             let count = state.terminals.chats.count
             way.1()
-            _ = await desk.soon { state.terminals.chats.count == count + 1 && state.terminals.shown != nil }
-            if index > 0 { _ = await desk.soon(.milliseconds(700)) { false }; sees(desk.writes, "By \(way.0) from the page the new chat's composer has the cursor: \(desk.focus)") }
+            if index > 0 { _ = await desk.soon(.milliseconds(700)) { false }; sees(desk.writes, "By \(way.0) the page's field has the cursor: \(desk.focus)") }
             desk.type("First words")
-            sees(await desk.soon { state.terminals.shown?.conversation?.draft == "First words" } && state.drafts.chats[shop]?.conversation?.draft.isEmpty != false,
-                  "and what is typed is written there: \(state.terminals.shown?.conversation?.draft ?? "-"), \(desk.focus)")
-            state.terminals.shown?.conversation?.draft = ""
+            sees(await desk.soon { state.drafts.chats[shop]?.conversation?.draft == "First words" } && state.terminals.shown == nil && state.terminals.chats.count == count
+                 && first.conversation?.draft.isEmpty == true, "and what is typed is written there, in no chat yet: \(state.drafts.chats[shop]?.conversation?.draft ?? "-"), \(desk.focus)")
+            state.drafts.chats[shop]?.conversation?.draft = ""
         }
 
         // Find in the chat, and out of it by Escape.
@@ -250,6 +250,36 @@ extension Tests {
         sees(later.writes, "where the keyboard stays: \(later.focus)")
         await later.rest()
         for chat in state.terminals.chats { state.terminals.close(chat) }
+    }
+
+    /// Words that go from one of the page's chats to another, whose field is the same one: another model, and a worktree.
+    private static func keyboardCarried(_ root: URL) async throws {
+        let mac = try await PageMac(root, "keyboard-carried", projects: ["shop"]), state = mac.state, desk = Desk(mac)
+        // As in the app, where the window is the key one: the field that has the keyboard is known by it.
+        let before = ChatComposerKeys.writing
+        ChatComposerKeys.writing = { [weak window = desk.window] in window?.firstResponder as? NSTextView }
+        defer { ChatComposerKeys.writing = before; desk.close() }
+        let shop = mac.path("shop"), tree = mac.path("shop-totals")
+        try fm.createDirectory(atPath: tree, withIntermediateDirectories: true)
+        mac.repositories.set([shop, tree])
+        mac.trees.set([ProjectTree(path: tree, branch: "totals")])
+        state.terminals.chatMode.trust = ChatFolderGate(ask: { harness, folder in folder == tree ? ChatFolderTrust(harness: harness, folder: folder) : nil }, keep: { _ in })
+        await desk.click(shop)
+        _ = await desk.soon { desk.writes }
+        desk.type("Fix the total")
+        sees(await desk.soon { state.draft?.conversation?.draft == "Fix the total" }, "Something is written: \(desk.focus)")
+        let first = state.draft
+        state.pickModel(medium)
+        await state.settled()
+        state.settleDraft()
+        _ = await desk.soon(.milliseconds(500)) { false }
+        sees(state.draft !== first && state.draft?.conversation?.draft == "Fix the total", "For another model the page's chat is made again, and the words stay in the field: \(state.draft?.conversation?.draft ?? "-")")
+        state.place = .tree(tree)
+        desk.key(36, "\r")
+        _ = await desk.soon { state.path == tree && state.draft?.conversation?.folderTrust != nil }
+        _ = await desk.soon(.milliseconds(500)) { false }
+        sees(state.path == tree && state.draft?.conversation?.draft == "Fix the total" && state.drafts.chats[shop]?.conversation?.draft.isEmpty != false,
+             "In a worktree that is not trusted yet the words wait in the field for the answer: \(state.draft?.conversation?.draft ?? "-"), \(state.path == tree)")
     }
 
     /// Words that are typed before there is a field.

@@ -59,7 +59,7 @@ enum ChatEnvironment {
         "TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TERMINFO", "TERMINFO_DIRS",
         "TERMCAP", "ITERM_SESSION_ID", "ITERM_PROFILE", "LC_TERMINAL", "LC_TERMINAL_VERSION", "VTE_VERSION",
         "WINDOWID", "TMUX", "TMUX_PANE", "STY", "COLUMNS", "LINES", "SHELLSTAR_EMBEDDED", "SHELLSTAR_PIPE_WORDS", "SHELLSTAR_PIPE_READY",
-        "SHELLSTAR_MOVE_WORDS", OpenCodeSearch.variable, "SHELLSTAR_FIRST_MESSAGE", Fence.Ask.variable, InstructionWiring.wordsVariable,
+        "SHELLSTAR_MOVE_WORDS", OpenCodeSearch.variable, "SHELLSTAR_FIRST_MESSAGE", "SHELLSTAR_CHAT_ENGINE", Fence.Ask.variable, InstructionWiring.wordsVariable,
         // A chat gets the browser's values from this app's own browser, or none while it is off.
         "SHELLSTAR_BROWSER_SOCKET", "SHELLSTAR_BROWSER_HELPER", "SHELLSTAR_BROWSER_WORDS", "SHELLSTAR_BROWSER_PASS",
         "SHELLSTAR_BROWSER_PATH", BrowserWiring.qwenVariable,
@@ -166,6 +166,9 @@ struct ChatLaunch: Equatable, Sendable {
     /// The first message of a new conversation that begins in a terminal: what stands before it (`Harness.first`) on the
     /// first line, and the message as it was written after that. It is of this start alone, unlike `moveWords`.
     static let firstVariable = "SHELLSTAR_FIRST_MESSAGE"
+    /// The engine the chat runs on, for the launcher script, which goes by the folder's own otherwise: a chat stays on its
+    /// engine when its project takes another, and goes on on another one alone (`PickerState.move`).
+    static let engineVariable = "SHELLSTAR_CHAT_ENGINE"
     /// The longest one, in bytes. macOS gives a program 1 MB for its words and its environment together, and the message
     /// passes through both.
     static let longestFirst = 100_000
@@ -198,6 +201,7 @@ struct ChatLaunch: Equatable, Sendable {
         let run = UUID()
         let port = HarnessPort.harnesses.contains(tool) ? HarnessPort.take() : nil
         if let port { values[HarnessPort.variable] = String(port) }
+        values[engineVariable] = engine?.kind.rawValue
         // What of this Mac's ports the chat always reaches: that one, and its engine's.
         let place = engine.flatMap(NetEngine.of), own = Set([port, place.flatMap { ChatNetwork.here($0.host) ? $0.port : nil }].compactMap { $0 })
         let home = values["HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? homeURL.path

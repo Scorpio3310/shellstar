@@ -36,6 +36,11 @@ enum ChatInk {
     static let critical = Color(nsColor: criticalColor)
     static let criticalColor = ChatColumn.shade(NSColor(srgbRed: 0.8, green: 0.13, blue: 0.1, alpha: 1), NSColor(srgbRed: 1, green: 0.42, blue: 0.39, alpha: 1),
                                                 contrast: (NSColor(srgbRed: 0.65, green: 0.08, blue: 0.06, alpha: 1), NSColor(srgbRed: 1, green: 0.55, blue: 0.52, alpha: 1)))
+    /// Words that say what was chosen otherwise than usual, such as a new worktree: a deeper blue than the system's in light
+    /// and a paler one in dark, as its own has 4:1 on either page.
+    static let chosen = Color(nsColor: chosenColor)
+    static let chosenColor = ChatColumn.shade(NSColor(srgbRed: 0, green: 0.38, blue: 0.86, alpha: 1), NSColor(srgbRed: 0.36, green: 0.66, blue: 1, alpha: 1),
+                                              contrast: (NSColor(srgbRed: 0, green: 0.28, blue: 0.68, alpha: 1), NSColor(srgbRed: 0.56, green: 0.78, blue: 1, alpha: 1)))
     /// The numbers beside a diff's lines, which are looked up and not read: 3:1, as a sign.
     static let number = Color(nsColor: numberColor)
     static let numberColor = ChatColumn.shade(NSColor(white: 0, alpha: 0.48), NSColor(white: 1, alpha: 0.45),

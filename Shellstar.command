@@ -44,8 +44,9 @@ LEGACY_MODEL=""
 SAVED_PATHS=(); SAVED_IDS=()
 # The harness is what oMLX starts in a folder: claude, codex, opencode… TOOL is the one the model
 # list was last read for and the next chat starts with. A folder uses the one saved for it
-# (USES_*), else DEFAULT_TOOL from the config. NATIVE_TOOL is the app's word, which overrides both.
-DEFAULT_TOOL="claude"; NATIVE_TOOL=""; WANT="claude"; USES_SIG=""
+# (USES_*), else DEFAULT_TOOL from the config. NATIVE_TOOL is the app's word, which overrides both. NATIVE_ENGINE is
+# its word for the chat's engine, which may be another one than the folder's.
+DEFAULT_TOOL="claude"; NATIVE_TOOL=""; NATIVE_ENGINE=""; WANT="claude"; USES_SIG=""
 USES_PATHS=(); USES_IDS=()
 # The engine that serves the models: of new projects, of the models last read, and of a folder that has its
 # own (ON_*). RUNNER is the command with omlx-cli's interface for ENGINE: omlx-cli itself for oMLX, and
@@ -670,6 +671,7 @@ resolve_tool() {  # PATH → WANT WANT_ENGINE
   for ((i=0; i<${#ON_PATHS[@]}; i++)); do
     if [ "${ON_PATHS[i]}" = "$p" ]; then WANT_ENGINE=${ON_IDS[i]}; break; fi
   done
+  [ -z "$NATIVE_ENGINE" ] || WANT_ENGINE=$NATIVE_ENGINE
 }
 
 # The extra words the folder starts this harness with, as the window keeps them: oMLX's own options
@@ -2505,6 +2507,8 @@ main() {
   local target=""
   if [ "${1:-}" = --native ]; then
     NATIVE_TOOL=$5
+    case ${SHELLSTAR_CHAT_ENGINE:-} in omlx|ollama|endpoint) NATIVE_ENGINE=$SHELLSTAR_CHAT_ENGINE ;; esac
+    unset SHELLSTAR_CHAT_ENGINE
     if ! start_session "$3" "$2" "$4" "${6:-}" && [ -n "$TOAST" ]; then
       # Nothing was started and nothing said why yet. Say it before the window goes back to the app.
       printf '\n  %s%s%s\n' "$WARN" "$TOAST" "$RST"; any_key "to go back"

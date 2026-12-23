@@ -118,7 +118,7 @@ It needs:
 
 ### A project's page
 
-A project is a folder, and its page is where a chat begins: write the task, choose the harness, the model and the engine in the field, and press Return.
+A project is a folder, and its page is where a chat begins, also with **+** and **New Chat**: write the task, choose the harness, the model and how freely it works in the field, and press Return. The line under it says on which branch, or in which worktree.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/page-dark.png">

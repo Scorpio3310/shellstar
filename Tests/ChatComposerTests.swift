@@ -47,24 +47,40 @@ extension Tests {
 
     /// The narrowest column beside the browser is 360 points, 291 of them the foot's.
     private static func composerRoom() {
-        func room(_ width: CGFloat, _ title: String, _ mark: String? = nil) -> ChatComposerFoot.Room {
-            .of(width, mode: ChatMenuLabel.width(title, mark: mark), short: ChatMenuLabel.width(nil, mark: mark))
+        typealias Label = ChatMenuLabel
+        let name = "Qwen4-35B-A3B-oQ6e-mtp"
+        /// The parts of a chat's foot, and of a page's (`page`), as `ChatChoices.parts` has them.
+        func parts(_ mode: String = "Ask First", _ mark: String? = nil, effort: String? = nil, page: Bool = false) -> ChatChoicesRoom.Parts {
+            .init(name: Label.wide(name), model: Label.width(nil) + 5 + Label.width(after: effort), engine: Label.width(engine: "oMLX"), mode: Label.width(mode, mark: mark), symbol: Label.width(nil, mark: mark),
+                  harness: Label.width("Claude Code", opens: page), sign: page ? Label.width(nil) : 0, words: !page)
         }
-        let long = "Don't Ask in This Folder"
-        check(room(291, "Ask First") == .least && room(291, long, "lock.fill") == .least
-              && room(371, "Accept Edits") == .narrow && room(371, long, "lock.fill") == .narrow
-              && room(471, "Accept Edits") == .whole && room(471, long, "lock.fill") == .narrow
-              && room(651, long, "lock.fill") == .whole && ChatComposerFoot.Room.of(371, mode: 0, short: 0) == .whole,
-              "The foot gives up the mode's name first, sooner for a long one, then the button's word")
-        // An effort beside the model's name takes its width off the rest: the name is no shorter for it before the mode is.
-        let low = ChatMenuLabel.width(after: "Medium")
-        check(low > 40 && ChatMenuLabel.width(after: nil) == 0
-              && ChatComposerFoot.Room.of(471, mode: ChatMenuLabel.width("Accept Edits"), short: ChatMenuLabel.width(nil), effort: low) == .narrow
-              && ChatComposerFoot.Room.of(471 + low, mode: ChatMenuLabel.width("Accept Edits"), short: ChatMenuLabel.width(nil), effort: low) == .whole,
-              "The foot keeps room for the effort: \(low)")
+        func room(_ width: CGFloat, _ parts: ChatChoicesRoom.Parts) -> ChatChoicesRoom { .of(width, parts) }
+        check(room(700, parts()) == ChatChoicesRoom(), "With room for all of them the three buttons have all their words")
+        // What gives way, from wide to narrow: after the model's name, its engine, then the harness, the mode's name, and the last word.
+        var steps: [ChatChoicesRoom] = []
+        for width in stride(from: 700, through: 240, by: -1) { let now = room(CGFloat(width), parts()); if steps.last != now { steps.append(now) } }
+        check(steps == [.init(), .init(engine: false), .init(engine: false, harness: false), .init(engine: false, mode: false, harness: false), .init(engine: false, mode: false, harness: false, word: false)],
+              "In a narrow column the engine goes first, then the harness, then the mode's name, and the word at the end last: \(steps)")
+        // The model's name is cut before any of that: whole it would take more than there is.
+        let first = (240 ... 700).first { room(CGFloat($0), parts()).engine } ?? 0
+        let left = CGFloat(first) - ChatChoicesRoom.adding - ChatChoicesRoom.ending - parts().model - parts().engine - parts().mode - parts().harness
+        check(left >= ChatChoicesRoom.cut && left < Label.wide(name), "The model's name gives way before its engine does: \(left)")
+        check(room(291, parts()).word == false && !room(291, parts("Don't Ask in This Folder", "lock.fill")).mode, "The narrowest column beside the browser has all that must stay")
+        let low = Label.width(after: "Medium")
+        check(low > 40 && Label.width(after: nil) == 0 && (240 ... 700).allSatisfy { room(CGFloat($0), parts()) == room(CGFloat($0) + low, parts(effort: "Medium")) }, "The effort always keeps its room: \(low)")
+        // A page has no word at the end, and its harness stays as its symbol, which opens the panel.
+        check(room(332, parts(page: true)) == .init(engine: false, mode: false, harness: false) && room(640, parts(page: true)) == .init(), "On a page the harness is still there to choose: \(room(332, parts(page: true)))")
+        // In the smallest window, whose field is 487 points wide, 459 of them for the row.
+        let smallest = room(459, parts(page: true))
+        check(smallest.harness && !smallest.engine, "In the smallest window a page still says the harness: \(smallest)")
+        // And in a chat of a window 1000 points wide an engine with a long name is still said.
+        var long = parts()
+        long.engine = Label.width(engine: "Custom Endpoint")
+        long.name = Label.wide("Muse-Glimmer-1.5-30B")
+        check(room(650, long) == .init(), "In a chat beside the sidebar the engine is said: \(room(650, long))")
         let words = [ChatComposerSend.queue, .deny, .revise, .answer].compactMap(\.word)
         let longest = words.map { ($0 as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: ChatMenuLabel.size)]).width }.max() ?? 0
-        check(26 + 8 + longest + 7 + 26 <= ChatComposerFoot.Room.ending, "The room kept for Stop and Send holds the longest word: \(longest)")
+        check(26 + 8 + longest + 7 + 26 <= ChatChoicesRoom.ending && 26 + 8 + 26 + 8 <= ChatChoicesRoom.least, "The room kept for Stop and Send holds the longest word: \(longest)")
     }
 
     private static func composerNotices() {

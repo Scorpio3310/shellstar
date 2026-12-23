@@ -134,7 +134,7 @@ struct ChatComposer: View {
                 // As wide as the column, whatever the hint says: the hint is chosen by this width.
                 .frame(maxWidth: .infinity, alignment: .leading)
                 // In steps, so that a column that is dragged wider does not make the composer again for each point.
-                .onGeometryChange(for: CGFloat.self) { ($0.size.width / 8).rounded(.down) * 8 } action: { fieldWidth = $0 }
+                .background { GeometryReader { place in Color.clear.onChange(of: (place.size.width / 8).rounded(.down) * 8, initial: true) { fieldWidth = $1 } } }
                 .focused($focused)
                 .background { WritingSpot(state: state, chat: chat, row: row) }
                 // Return sends, and queues while a turn runs; Shift-Return and Option-Return start a new line. Keys
@@ -216,7 +216,10 @@ struct ChatComposer: View {
                 }
                 .accessibilityLabel("Message to \(chat.harness.name)")
             if let page {
-                ProjectFieldFoot(state: state, chat: chat, conversation: conversation, field: page, attach: attach, send: enter)
+                ChatComposerFoot(state: state, chat: chat, conversation: conversation, mode: conversation.capabilities.modes && !page.terminal ? conversation.permissionMode : nil,
+                                 running: false, sending: conversation.sending, page: page, later: state.canRunLater(chat), attach: attach, send: enter,
+                                 runLater: { state.runLater(chat) })
+                    .equatable()
             } else {
                 // Over the mode, whose name gives way in a narrow column.
                 if conversation.capabilities.modes, let asks = conversation.permissionMode.asks { ChatAsksLine(why: asks) }
@@ -303,6 +306,10 @@ struct ChatComposer: View {
         }
         .onChange(of: conversation.editing?.message) { _, now in
             if now != nil { focused = true }
+        }
+        // The harness's and the model's panel give the keyboard back. A page does that for its field.
+        .onChange(of: conversation.panels.open) { _, open in
+            if page == nil, open == nil, state.screen == .projects, !state.searching { ChatAttachments.focus(conversation) }
         }
         .onChange(of: conversation.draft) { _, now in
             if closedAt != nil, closedAt != now { closedAt = nil }
@@ -508,7 +515,8 @@ struct ChatComposer: View {
     }
 }
 
-/// The composer's foot: Add Files, the model and the mode on the left; Stop and Send on the right. It is drawn again
+/// The composer's foot, on a project's page and in every chat: Add Files, what the chat runs on (`ChatChoices`) and its mode on
+/// the left; Stop and Send on the right. It is drawn again
 /// only when what it shows changes, not with every key typed or word that comes in. Its text stays the size it is while
 /// the conversation's grows: it is a row of controls.
 struct ChatComposerFoot: View, @MainActor Equatable {
@@ -519,50 +527,35 @@ struct ChatComposerFoot: View, @MainActor Equatable {
     let mode: ChatPermissionMode?
     let running: Bool
     let sending: ChatComposerSend?
+    /// On a project's page, where the harness and the engine are the project's own to choose.
+    var page: ProjectField?
     /// It is a new chat's first message, which can go on the list Run Later instead.
     var later = false
     let attach: () -> Void
     let send: () -> Void
     var runLater: () -> Void = {}
-    @State private var width: CGFloat?
 
     static func == (one: ChatComposerFoot, other: ChatComposerFoot) -> Bool {
         one.state === other.state && one.chat === other.chat && one.conversation === other.conversation
             && one.mode == other.mode && one.running == other.running && one.sending == other.sending && one.later == other.later
-    }
-
-    /// How much of its words the foot has room for. Beside the browser the column can be 360 points wide: the mode gives
-    /// up its name first, then the button at the end its word, and the model's name is cut in its middle, as short as it
-    /// must be. Stop, Send and a mode's mark always show whole.
-    ///
-    /// Worked out from the foot's measured width, and not left to `ViewThatFits`: that made the whole foot anew with every
-    /// word that came in while a reply streamed.
-    enum Room: Equatable {
-        case whole
-        /// The mode is its symbol.
-        case narrow
-        /// The button to send has no word either.
-        case least
-
-        /// What the buttons take, the gaps with them: Add Files and what stands between; Stop, the longest word and Send.
-        /// The longest, whatever stands there now: the mode does not lose its name with the first key that is typed.
-        static let adding: CGFloat = 38, ending: CGFloat = 153
-        /// The least the model's name is cut to before something else gives way.
-        static let name: CGFloat = 150, cut: CGFloat = 110
-
-        /// `mode` and `short`: how wide the mode's menu is with its name, and without. Nothing for a harness that has none.
-        /// `effort`: how much the effort takes after the model's name. It stays whole, and the name gives way.
-        static func of(_ width: CGFloat, mode: CGFloat, short: CGFloat, effort: CGFloat = 0) -> Room {
-            let left = width - adding - ending - effort
-            return left - mode >= name ? .whole : left - short >= cut ? .narrow : .least
-        }
+            && (one.page == nil) == (other.page == nil) && one.page?.terminal == other.page?.terminal
     }
 
     var body: some View {
-        let room = width.map {
-            Room.of($0, mode: mode.map { ChatMenuLabel.width($0.title, mark: $0.mark) } ?? 0, short: mode.map { ChatMenuLabel.width(nil, mark: $0.mark) } ?? 0,
-                    effort: ChatMenuLabel.width(after: ChatModelMenu.after(conversation)))
-        } ?? .whole
+        let parts = ChatChoices.parts(ChatChoicesSaid(state, chat: chat, conversation: conversation, page: page != nil), mode: mode)
+        // How wide it is is read as the row is laid out, and it takes what it is offered, whatever is in it. A width that was
+        // measured after the layout stayed what it had been for a moment while the smallest window was made.
+        GeometryReader { place in
+            row(ChatChoicesRoom.of(place.size.width.rounded(), parts)).frame(width: place.size.width, height: place.size.height)
+        }
+        .frame(height: ChatMenuLabel.height)
+        .foregroundStyle(ChatInk.secondary)
+        .font(.system(size: ChatMenuLabel.size))
+        // The plus stands under the text's first letter, its ground around it.
+        .padding(.leading, -7)
+    }
+
+    private func row(_ room: ChatChoicesRoom) -> some View {
         HStack(spacing: 2) {
             Button(action: attach) {
                 Image(systemName: "plus").font(.system(size: 13)).frame(width: 26, height: ChatMenuLabel.height)
@@ -570,28 +563,19 @@ struct ChatComposerFoot: View, @MainActor Equatable {
             .buttonStyle(ChatActionStyle())
             .help("Add files or pictures to the message")
             .accessibilityLabel("Add Files…")
-            ChatModelMenu(state: state, chat: chat, conversation: conversation, least: room == .least)
-            if let mode { ChatModeMenu(state: state, conversation: conversation, current: mode, short: room != .whole).layoutPriority(1) }
+            ChatChoices(state: state, chat: chat, conversation: conversation, page: page, mode: mode, room: room)
             Spacer(minLength: 8)
             HStack(spacing: 8) {
                 // Words in the field take the place at the end: a click there by habit then sends them, and never stops
                 // the turn they are for.
                 if running { ChatStopButton(quiet: sending != nil) { chat.interrupt() } }
                 if sending != nil || !running {
-                    ChatSendButton(sending: sending, name: chat.harness.name, short: room == .least, later: later ? runLater : nil,
+                    ChatSendButton(sending: sending, name: chat.harness.name, short: page != nil || !room.word, later: later ? runLater : nil,
                                    queue: sending?.answers == true ? { conversation.queue() } : nil, action: send)
                 }
             }
             .layoutPriority(1)
         }
-        // As wide as it is offered, whatever is in it: a foot that could not get smaller would push the composer out of
-        // the column, and be measured as wide as it had made itself.
-        .frame(minWidth: 0, maxWidth: .infinity)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { width = $0 }
-        .foregroundStyle(ChatInk.secondary)
-        .font(.system(size: ChatMenuLabel.size))
-        // The plus stands under the text's first letter, its ground around it.
-        .padding(.leading, -7)
     }
 }
 
@@ -862,37 +846,14 @@ enum ChatComposerKeys {
     }
 }
 
-/// The model for the next message: the engine's models, each with its context and whether it is loaded, also one that
-/// the harness doesn't list: most are started with the chat's model alone, and start again on another (`setModel`).
-struct ChatModelMenu: View {
-    let state: PickerState
-    let chat: OpenChat
-    let conversation: ChatSessionController
-    /// The column is so narrow that the button has room for one word after the model's name.
-    var least = false
-
-    var body: some View {
+/// What the model's button and its panel say of a chat's model (`ChatChoices`, `ModelPanel`), and the `/model` panel with them.
+@MainActor enum ChatModelMenu {
+    /// The button's value, read out: the model, what it can do, its window, and how hard it thinks.
+    static func spoken(_ state: PickerState, _ chat: OpenChat?, _ conversation: ChatSessionController) -> String {
         let current = conversation.model, effort = conversation.capabilities.effort ? conversation.effortChoices.first(where: \.on) : nil
-        let profile: ModelProfile? = current.isEmpty ? nil : state.profile(of: chat, model: current), badges = profile?.badges ?? []
-        let said: [String?] = [current, profile?.words, profile?.context.map(StatusItem.window), effort.map { "effort " + $0.title },
-                               conversation.ultracode == true ? "Ultracode" : nil]
-        let telling = Self.telling(badges, counted: state.statusBar(under: chat, says: .context),
-                                   small: state.contextGap(of: chat) != nil || state.contextShortfall(of: chat) != nil)
-        // A harness that cannot change its model while it runs changes it with its next start.
-        let fixed = !conversation.capabilities.modelSwitch && conversation.runningEngine != nil
-        // The effort only while it isn't the harness's own: that one goes without saying.
-        let named = conversation.effortNamed, splits = conversation.ultracode == true
-        Menu { ChatModelItems(state: state, chat: chat, conversation: conversation) } label: {
-            ChatMenuLabel(title: current.isEmpty ? "Model" : current, after: Self.after(conversation, least: least), symbol: "cube", badges: telling)
-        }
-        .menuStyle(.button).buttonStyle(ChatActionStyle()).menuIndicator(.hidden)
-        .fixedSize(horizontal: false, vertical: true)
-        .disabled(fixed)
-        .help((fixed ? "\(state.harness(conversation.harness).name) changes its model when it starts again" : "The model for the next message" + (named.map { ", at the effort " + $0 } ?? "") + (splits ? ", with Ultracode on" : ""))
-              + (telling.contains { $0.kind == .blind } ? ". This one can’t see pictures" : ""))
-        .accessibilityLabel("Model")
-        .accessibilityValue(said.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
-        .task(id: state.listing(chat)) { await state.keepList(for: chat) }
+        let profile: ModelProfile? = current.isEmpty ? nil : chat.map { state.profile(of: $0, model: current) }
+        let said: [String?] = [current, profile?.words, profile?.context.map(StatusItem.window), effort.map { "effort " + $0.title }, conversation.ultracode == true ? "Ultracode" : nil]
+        return said.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     /// The badges beside the name, only what tells: a model that can't see pictures. Its window too where the status bar
@@ -921,9 +882,9 @@ struct ChatModelMenu: View {
     /// answered yet (`PickerState.catalog(of:)`). With Block Internet on, only this Mac's: the engine, which no block of the
     /// chat's holds back, would send a cloud model's prompts out, and a change here needs no new start that could refuse it.
     static func models(_ state: PickerState, _ chat: OpenChat) -> [Model] {
-        let fenced = state.network.switches(of: chat.id).blocked
-        return state.catalog(of: chat).models.filter { !$0.blocked && !($0.cloud && fenced) }
+        models(state.catalog(of: chat), fenced: state.network.switches(of: chat.id).blocked)
     }
+    static func models(_ catalog: Catalog, fenced: Bool) -> [Model] { catalog.models.filter { !$0.blocked && !($0.cloud && fenced) } }
 
     /// What the button says after the model's name: the effort where it isn't the harness's own, and that Ultracode is on. In
     /// the narrowest column one of them, and the menu and the tooltip say the other.
@@ -941,58 +902,6 @@ struct ChatModelMenu: View {
         let theirs = conversation?.models.first { $0.engineModel == model.id && $0.name != model.id }?.name
         return [theirs, model.limit.map(Catalog.size), model.cloud ? Model.elsewhere : model.loading ? "loading" : model.loaded ? "loaded" : nil].compactMap { $0 }
             .joined(separator: " · ")
-    }
-}
-
-/// The menu's items: the models of the chat's engine, and the efforts of the one the chat is on.
-struct ChatModelItems: View {
-    let state: PickerState
-    let chat: OpenChat
-    let conversation: ChatSessionController
-
-    var body: some View {
-        let current = conversation.model, models = ChatModelMenu.models(state, chat), engine = chat.engine ?? state.engine
-        Section(engine.name) {
-            // Until the chat's engine has said what it has, the chat's own model alone, which stays as it is.
-            if let words = ChatModelMenu.unlisted(state, chat, models) {
-                if !current.isEmpty { Toggle(current, isOn: .constant(true)) }
-                Text(words).foregroundStyle(.secondary)
-            }
-            ForEach(models) { model in
-                MenuSwitch(title: model.id, note: ChatModelMenu.line(model, conversation, in: state.catalog(of: chat)),
-                           on: Binding(get: { model.id == current }, set: { if $0 { choose(model.id) } }))
-            }
-        }
-        // As far as the harness takes one here: the engine says which. In the menu itself, not a submenu of it, so
-        // that one click chooses.
-        let efforts = conversation.capabilities.effort ? conversation.effortChoices : []
-        if !efforts.isEmpty {
-            // What another one costs is under the one that is on, where one looks. A heading is too pale to be read.
-            let note = efforts.count == 1 ? "The others are here once \(state.harness(conversation.harness).name) runs"
-                : ChatEffort.again(turns: conversation.turns.count, local: engine.local)
-            Section("Effort") {
-                ForEach(efforts) { effort in
-                    MenuSwitch(title: effort.title, note: effort.on ? note : nil,
-                               on: Binding(get: { effort.on }, set: { if $0 { choose(effort: effort.id) } }))
-                }
-            }
-        }
-        // A switch and no level: it is on at any of them. The divider before it says so, and it is not there for a harness that
-        // doesn't have it.
-        if let on = conversation.ultracode {
-            Section {
-                MenuSwitch(title: ChatEffort.ultracode, note: ChatEffort.splits(here: engine.local && models.first { $0.id == current }?.cloud != true),
-                           on: Binding(get: { on }, set: { next in Task { await conversation.asked { try await conversation.setUltracode(next) } } }))
-            }
-        }
-    }
-
-    private func choose(effort: String?) {
-        Task { await conversation.asked { try await conversation.setEffort(effort) } }
-    }
-
-    private func choose(_ model: String) {
-        Task { await conversation.asked { try await conversation.setModel(model) } }
     }
 }
 
@@ -1046,7 +955,7 @@ struct ChatModeMenu: View {
                 FenceToggle(state: state, chat: chat, on: kept)
             }
         } label: {
-            ChatMenuLabel(title: short ? nil : current.title, symbol: current.symbol, mark: current.mark)
+            ChatMenuLabel(title: short ? nil : current.title, symbol: current.symbol, mark: current.mark, ink: .primary)
         }
         .menuStyle(.button).buttonStyle(ChatActionStyle()).menuIndicator(.hidden)
         .fixedSize()
@@ -1078,6 +987,8 @@ struct ChatModeMenu: View {
 struct ChatMenuLabel: View {
     /// Nil leaves the symbol alone, in a narrow column.
     let title: String?
+    /// The engine, after its model: "on oMLX".
+    var engine: String? = nil
     /// What stands whole after a title that gives way: the effort.
     var after: String? = nil
     let symbol: String
@@ -1085,6 +996,8 @@ struct ChatMenuLabel: View {
     var badges: [ModelProfile.Badge] = []
     /// A symbol that stays when the title gives way: what the person must not lose sight of, such as a mode's lock.
     var mark: String?
+    /// The ink of what is chosen, in the field. Nil: all of it is as quiet as what stands around it.
+    var ink: Color?
 
     static let size: CGFloat = 12, height: CGFloat = 26
 
@@ -1092,8 +1005,9 @@ struct ChatMenuLabel: View {
         HStack(spacing: 5) {
             Image(systemName: symbol).imageScale(.small)
             // A long name keeps its start and its end: models of one family differ there.
-            if let title { Text(title).lineLimit(1).truncationMode(.middle) }
-            if let after { Text("· " + after).lineLimit(1).fixedSize().padding(.leading, -1) }
+            if let title { inked(Text(title).lineLimit(1).truncationMode(.middle)) }
+            if let engine { Text("on " + engine).lineLimit(1).fixedSize().padding(.leading, -1) }
+            if let after { inked(Text("· " + after).lineLimit(1).fixedSize()).padding(.leading, -1) }
             if let mark { Image(systemName: mark).font(.system(size: 10, weight: .medium)) }
             if !badges.isEmpty { ChatModelBadges(badges: badges) }
             Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
@@ -1104,17 +1018,19 @@ struct ChatMenuLabel: View {
         // One element: VoiceOver would read a menu's name once for its symbol, once for its title and once for the arrows.
         .accessibilityElement(children: .combine)
     }
+    @ViewBuilder private func inked(_ words: some View) -> some View { if let ink { words.foregroundStyle(ink) } else { words } }
 
-    /// How wide the label is with its title whole, or without one.
-    static func width(_ title: String?, mark: String? = nil) -> CGFloat {
+    /// How wide the label is with its title whole, or without one. `opens`: it has the arrows of a pop-up.
+    static func width(_ title: String?, mark: String? = nil, opens: Bool = true) -> CGFloat {
         // The padding, the symbol, the chevrons and the gap between them, and the mark with its gap.
-        let around: CGFloat = 12 + 15 + 5 + 9 + (mark == nil ? 0 : 15)
+        let around: CGFloat = 12 + 15 + (opens ? 5 + 9 : 0) + (mark == nil ? 0 : 15)
         guard let title else { return around }
         return around + 5 + wide(title)
     }
     /// What `after` adds to it, with its gap.
     static func width(after: String?) -> CGFloat { after.map { 4 + wide("· " + $0) } ?? 0 }
-    private static func wide(_ words: String) -> CGFloat { ceil((words as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width) }
+    static func width(engine: String) -> CGFloat { 4 + wide("on " + engine) }
+    static func wide(_ words: String) -> CGFloat { ceil((words as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width) }
 }
 
 /// A model's badges (`ModelProfile.badges`): eye, eye with a slash, brain and hammer, then its window ("32K"), each

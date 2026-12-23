@@ -410,7 +410,7 @@ extension Tests {
 
             // The composer's menu asks for the list as it shows. The panel of /model says the same.
             let size = CGSize(width: 640, height: 420)
-            let menu = LauncherWindow.make(root: ChatModelMenu(state: state, chat: chat, conversation: talk), size: size, minimum: size)
+            let menu = LauncherWindow.make(root: ChatChoices(state: state, chat: chat, conversation: talk), size: size, minimum: size)
             let drawn = LauncherWindow.make(root: ChatModelPanel(state: state, chat: chat, conversation: talk, close: {}), size: size, minimum: size)
             defer { for each in [menu, drawn] { each.contentViewController = nil; each.close() } }
             func panel() -> String {

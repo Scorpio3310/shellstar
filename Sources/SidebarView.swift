@@ -68,7 +68,7 @@ struct SidebarList: View {
                 } else if row.task != nil {
                     state.show(.later)
                 } else if !row.group.unlisted {
-                    state.newChat(in: row.group.project)
+                    state.visit(row.group.project, click: true)
                 }
             }
             .task(id: state.path) {
@@ -357,7 +357,7 @@ struct SidebarChatRow: View {
                         // The branch is named after the title, and would say it twice.
                         Text(result.head).fontWeight(.regular).foregroundStyle(quiet).font(small).lineLimit(1).truncationMode(.tail).help(help)
                     } else if let branch {
-                        Text("\(Image(systemName: "arrow.triangle.branch")) \(branch)").fontWeight(.regular).foregroundStyle(quiet)
+                        Text("\(Image(systemName: ProjectPlaceMenu.tree)) \(branch)").fontWeight(.regular).foregroundStyle(quiet)
                             .font(small).lineLimit(1).truncationMode(.tail).help(help)
                     }
                 }
@@ -432,11 +432,13 @@ struct SidebarAsk: View {
 /// minute, as the card in the conversation does (`ChatAskedAgo`), so that the two say the same.
 struct SidebarAge: View {
     let since: Date
+    /// The room before it, which goes with it: in the first minute there is nothing to say.
+    var before: CGFloat = 0
 
     var body: some View {
         TimelineView(.periodic(from: since, by: 30)) { context in
             if let words = Self.words(context.date.timeIntervalSince(since)) {
-                Text(words).fontWeight(.regular).monospacedDigit().lineLimit(1).fixedSize()
+                Text(words).fontWeight(.regular).monospacedDigit().lineLimit(1).fixedSize().padding(.leading, before)
             }
         }
     }

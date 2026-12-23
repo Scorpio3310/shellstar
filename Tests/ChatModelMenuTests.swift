@@ -21,15 +21,11 @@ extension Tests {
         state.catalog = catalog
         let chat = OpenChat.still(folder: folder, model: sees, tool: "claude", phase: .running)
 
-        /// The menu's items as AppKit has them: the title, the line under it, and whether it is marked.
+        /// What the panel lists, from the top: each model, then the efforts under their heading, then Ultracode.
         func items(_ conversation: ChatSessionController) -> [(title: String, line: String?, on: Bool, drawn: Bool)] {
-            let menu = NSHostingMenu(rootView: ChatModelItems(state: state, chat: chat, conversation: conversation))
-            menu.update()
-            return menu.items.filter { !$0.isSeparatorItem && !$0.title.isEmpty }.map { item in
-                let words = item.title.split(separator: "\n", maxSplits: 1).map(String.init)
-                // macOS leaves the subtitle out of an item whose title has a style of its own.
-                return (words[0], words.count > 1 ? words[1] : item.subtitle, item.state == .on, item.subtitle == nil || item.attributedTitle == nil)
-            }
+            let choices = ModelChoices(state, chat: chat, conversation: conversation, looked: nil)
+            return choices.rows.map { ($0.id, $0.line, $0.chosen, true) } + (choices.efforts.isEmpty ? [] : [("Effort", nil, false, true)])
+                + choices.efforts.map { ($0.title, $0.on ? choices.cost : nil, $0.on, true) } + (choices.ultracode.map { [(ChatEffort.ultracode, choices.splits, $0, true)] } ?? [])
         }
         func efforts(_ conversation: ChatSessionController) -> [(title: String, line: String?, on: Bool, drawn: Bool)] {
             let all = items(conversation)
@@ -82,6 +78,24 @@ extension Tests {
         // After a quit nothing runs, and which efforts there are isn't known: the one of the records stands alone.
         let resting = ChatSessionController(harness: "claude", folder: folder, model: sees, owns: ChatEffort.Owns()) { _ in FakeChatEngine(efforts: levels) }
         check(said(resting).isEmpty, "Before a new chat's program has said its efforts, there are none")
+        // Said once by another chat, they can be chosen on a project's page, before anything runs.
+        let heard = ChatEffort.Owns()
+        heard.keep(levels: levels, "claude", sees)
+        heard.keep("high", "claude", sees)
+        let fresh = ChatSessionController(harness: "claude", folder: folder, model: sees, owns: heard) { _ in FakeChatEngine(efforts: levels) }
+        check(said(fresh) == ["Low", "Medium", "✓ High · default", "XHigh", "Max"] && fresh.effortNamed == nil, "A chat that has not begun lists what the harness said last: \(said(fresh))")
+        try await fresh.setEffort("max")
+        check(said(fresh).last == "✓ Max" && fresh.effortNamed == "Max", "One chosen there is the one it begins with: \(said(fresh))")
+        let again = ChatSessionController(harness: "claude", folder: folder, model: sees, owns: heard) { _ in FakeChatEngine(efforts: levels) }
+        again.take(effort: fresh.effort, ultracode: true)
+        check(again.effort == "max" && again.ultracode == nil, "It goes along when the page's chat is made again, as after a change of model")
+        try await fresh.setEffort("high")
+        check(fresh.effort == nil, "And the harness's own is none")
+        heard.keepSplits("claude", sees)
+        check(fresh.ultracode == false && items(fresh).last?.title == "Ultracode", "Ultracode as well, once the harness said that it has it")
+        try await fresh.setUltracode(true)
+        again.take(effort: nil, ultracode: fresh.ultracodeChosen)
+        check(fresh.ultracode == true && again.ultracode == true, "and it goes along too")
         resting.load(ChatHistory(turns: [], effort: "low"))
         check(said(resting) == ["✓ Low"] && efforts(resting)[0].line?.hasSuffix("once Claude Code runs") == true, "A chat from last time says the one it goes on with: \(said(resting))")
         check(resting.effortNamed == "Low", "And so does the composer's button")
@@ -92,7 +106,7 @@ extension Tests {
             let late = FakeChatEngine(efforts: levels, standing: .init(now: level, own: nil, returns: returns))
             let back = ChatSessionController(harness: "claude", folder: folder, model: sees, owns: owns) { _ in late }
             back.load(ChatHistory(turns: [], effort: level))
-            check(said(back) == [level == "high" ? "✓ High · default" : "✓ Low"] && back.effortNamed == (level == "high" ? nil : "Low"),
+            check(said(back) == (level == "high" ? ["Low", "Medium", "✓ High · default", "XHigh", "Max"] : ["✓ Low", "Medium", "High · default", "XHigh", "Max"]) && back.effortNamed == (level == "high" ? nil : "Low"),
                   "After a quit the button names an effort only where it isn't the harness's own: \(said(back)) \(back.effortNamed ?? "-")")
             back.begin()
             check(await chatModelSoon { back.running && said(back) == (level == "high" ? ["Low", "Medium", "✓ High · default", "XHigh", "Max"] : ["✓ Low", "Medium", "High · default", "XHigh", "Max"]) },
@@ -118,14 +132,9 @@ extension Tests {
         await talk.end()
 
         // Ultracode: a switch of its own under the efforts, only where the harness has it.
-        /// The menu's items after the efforts, the divider first.
+        /// The last thing in the panel.
         func last(_ conversation: ChatSessionController) -> [String] {
-            let menu = NSHostingMenu(rootView: ChatModelItems(state: state, chat: chat, conversation: conversation))
-            menu.update()
-            // SwiftUI ends a section with a divider, which AppKit leaves out at the menu's end.
-            return Array(menu.items.reversed().drop(while: \.isSeparatorItem).prefix(2).reversed()).map { item in
-                item.isSeparatorItem ? "—" : (item.state == .on ? "✓ " : "") + item.title.replacing("\n", with: " / ") + (item.subtitle.map { " / " + $0 } ?? "")
-            }
+            items(conversation).suffix(1).map { ($0.on ? "✓ " : "") + $0.title + ($0.line.map { " / " + $0 } ?? "") }
         }
         let words = "Ultracode / Splits big tasks among agents. Slow on this Mac"
         // A program of its own for each start.
@@ -136,9 +145,9 @@ extension Tests {
         _ = await chatModelSoon { task.running }
         check(last(task).last?.contains("Max") == true && task.ultracode == nil && ChatModelMenu.after(task) == nil, "A harness without it has no switch for it: \(last(task))")
         await splitting.splits(false)
-        check(await chatModelSoon { task.ultracode == false } && last(task) == ["—", words], "One that has it has the switch after a divider, off at first, with what it does and costs: \(last(task))")
+        check(await chatModelSoon { task.ultracode == false } && last(task) == [words], "One that has it has the switch under them, off at first, with what it does and costs: \(last(task))")
         try await task.setUltracode(true)
-        check(last(task) == ["—", "✓ " + words] && ChatModelMenu.after(task) == "Ultracode" && task.effortNamed == nil && said(task).filter { $0.hasPrefix("✓") } == ["✓ High · default", "✓ Ultracode"],
+        check(last(task) == ["✓ " + words] && ChatModelMenu.after(task) == "Ultracode" && task.effortNamed == nil && said(task).filter { $0.hasPrefix("✓") } == ["✓ High · default", "✓ Ultracode"],
               "On, it is marked beside the effort, which stays: \(last(task)) \(said(task))")
         try await task.setEffort("low")
         check(task.ultracode == true && ChatModelMenu.after(task) == "Low · Ultracode" && ChatModelMenu.after(task, least: true) == "Low"

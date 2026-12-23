@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 import Synchronization
 
-/// A project's page: the panel of harness, model and engine, the one line under the field, the chat that is written there
+/// A project's page: the panels of the harness and of the model, the one line under the field, the chat that is written there
 /// before it begins, and the list of chats. SHELLSTAR_TEST_ONLY=page runs these alone, and SHELLSTAR_RENDER_ONLY=page draws
 /// the page in its states.
 extension Tests {
@@ -12,6 +12,7 @@ extension Tests {
         try pageWords()
         try pageKept(root)
         pageRoom()
+        try await pageModels(root)
         try await pageCursor(root)
         try await pageDrafts(root)
         try await pageWaits(root)
@@ -20,6 +21,8 @@ extension Tests {
         try await pageTerminal(root)
         try await pageLoose(root)
         try await pageChats(root)
+        try await pagePlace(root)
+        try await pageStands(root)
     }
 
     private static func soon(_ limit: Duration = .seconds(20), _ done: () async -> Bool) async -> Bool {
@@ -94,54 +97,59 @@ extension Tests {
         var known = Harness.known
         for index in known.indices { known[index].installed = !["goose", "omp"].contains(known[index].id) }
         known[known.firstIndex { $0.id == "openclaw" }!].unavailable = "OpenClaw needs its gateway."
-        var catalog = Catalog(state: .ready)
-        catalog.models = [model("Qwen4-35B-A3B-oQ6e-mtp", 1024, loaded: true), model("Qwen3-4B", 32, blocked: "Requires 48K"), model("kimi-k3:cloud", 256, remote: "ollama.com")]
-        let claude = ProjectRuns(harnesses: known, chosen: "claude", used: ["pi"], model: catalog.models[0], catalog: catalog, engine: "oMLX")
-        check(claude.harnesses.map(\.title) == ["Used Here", "Others", "Not Installed", "Not Available on oMLX"]
-              && claude.harnesses[0].rows.map(\.id) == ["claude", "pi"] && claude.harnesses[0].rows[0].chosen,
-              "The harnesses used in the project come first, then the others, then what is not installed or can't run on the engine")
-        check(claude.harnesses.flatMap(\.rows).count == known.count, "and none is left out")
-        let goose = claude.harnesses[2].rows.first { $0.id == "goose" }
+        let large = model("Qwen4-35B-A3B-oQ6e-mtp", 1024, loaded: true), small = model("Qwen3-4B", 32)
+        let claude = HarnessChoices(harnesses: known, chosen: "claude", used: ["pi"], model: large, engine: "oMLX")
+        check(claude.groups.map(\.title) == ["Used Here", "Others"] && claude.groups[0].rows.map(\.id) == ["claude", "pi"] && claude.groups[0].rows[0].chosen,
+              "The harnesses used in the project come first, then the others")
+        check(claude.more.map(\.title) == ["Not Installed", "Not Available on oMLX"] && claude.count == "2 to install", "Behind More Harnesses… is what is not installed or can't run on the engine: \(claude.count)")
+        check((claude.groups + claude.more).flatMap(\.rows).count == known.count, "and none is left out")
+        let goose = claude.row("goose")
         check(goose?.installs == true && goose?.refusal == nil && goose?.grey == true && goose?.note == "Install…", "One that is not installed is grey and can be chosen: that shows how it is installed")
-        check(claude.harnesses[3].rows.first?.refusal == "OpenClaw needs its gateway.", "One the engine can't set up says why")
-        check(claude.models[1].refusal == "Claude Code needs 48K, Qwen3-4B has 32K" && claude.models[1].note == "32K, Claude Code needs 48K" && claude.models[0].note == "1M",
-              "A model that is too small for the harness is grey and says who needs what")
-        check(claude.models[2].cloud && claude.models[2].note == "in the cloud" && !claude.models[2].loaded, "A model in the cloud says so in the list")
-
-        catalog.models[0].traits.vision = false
-        let blind = ProjectRuns(harnesses: known, chosen: "claude", used: [], model: catalog.models[0], catalog: catalog, engine: "oMLX")
-        check(blind.models[0].blind && blind.models[0].about.contains("Can't see pictures") && !claude.models[0].blind, "A model that can't see pictures is known as one")
-        check(blind.models[0].line == "no pictures · 1M" && claude.models[0].line == "1M" && blind.models[1].line == blind.models[1].note,
-              "And the list says so in words before its window, but not where it says why a model can't be had: \(blind.models.map(\.line))")
-        catalog.models[1].blocked = false
-        let pi = ProjectRuns(harnesses: known, chosen: "pi", used: [], model: catalog.models[1], catalog: catalog, engine: "oMLX")
-        let rows = pi.harnesses.flatMap(\.rows)
-        check(rows.first { $0.id == "hermes" }?.note == "needs 64K" && rows.first { $0.id == "hermes" }?.refusal?.contains("Qwen3-4B has 32K") == true
-              && rows.first { $0.id == "codex" }?.refusal == nil && rows.first { $0.id == "pi" }?.refusal == nil,
+        check(claude.row("openclaw")?.refusal == "OpenClaw needs its gateway." && claude.row("openclaw")?.line == "OpenClaw needs its gateway.", "One the engine can't set up says why, where it can be read")
+        let pi = HarnessChoices(harnesses: known, chosen: "pi", used: [], model: small, engine: "oMLX")
+        check(pi.row("hermes")?.note == "needs 64K" && pi.row("hermes")?.refusal?.contains("Qwen3-4B has 32K") == true && pi.row("codex")?.refusal == nil && pi.row("pi")?.refusal == nil,
               "Beside a small model a harness that needs more is grey, with the reason")
-        check(pi.harnesses[0].title == "Harness", "With one harness used, the list needs no heading for it")
+        check(pi.groups.map(\.title) == ["Harness"], "With one harness used, the list needs no heading for it")
+        var gone = known
+        gone[gone.firstIndex { $0.id == "claude" }!].installed = false
+        check(HarnessChoices(harnesses: gone, chosen: "claude", used: [], model: large, engine: "oMLX").groups[0].rows.first { $0.chosen }?.installs == true, "The one that is chosen is in the list, also where it is missing")
+        for index in known.indices { (known[index].installed, known[index].unavailable) = (true, "") }
+        check(HarnessChoices(harnesses: known, chosen: "claude", used: [], model: large, engine: "oMLX").more.isEmpty, "With all of them there, nothing stands behind it")
 
         // The arrow keys.
-        let start = claude.moved(nil)
-        check(start == .init(column: 0, id: "claude"), "The arrows begin at the harness that is chosen")
-        check(claude.moved(start, down: 1)?.id == "pi" && claude.moved(start, down: -1) == start, "They go to the next row and stop at the end")
-        check(claude.moved(start, across: 1) == .init(column: 1, id: "Qwen4-35B-A3B-oQ6e-mtp") && claude.moved(claude.moved(start, across: 1), down: 1)?.id == "kimi-k3:cloud",
-              "Across to the model that is chosen, and past one that can't be")
-        check(claude.moved(.init(column: 1, id: "gone"), down: 1)?.id == "Qwen4-35B-A3B-oQ6e-mtp", "A row that has gone meanwhile leads back to the chosen one")
+        let start = claude.moved(nil, down: 1, open: false)
+        check(start == .init(area: .harness, id: "claude"), "The arrows begin at the harness that is chosen")
+        check(claude.moved(start, down: 1, open: false)?.id == "pi" && claude.moved(start, down: -1, open: false) == start, "They go to the next row and stop at the end")
+        var spot = start
+        for _ in 0 ..< known.count { spot = claude.moved(spot, down: 1, open: false) }
+        check(spot?.area == .more && claude.moved(spot, down: 1, open: true)?.id == claude.more[0].rows[0].id, "The last is More Harnesses…, and once it is open they go on into it")
+    }
 
-        // The engines are one step up from the top of either list.
-        var wide = claude
-        wide.engines = [.init(id: "omlx", name: "oMLX", chosen: true), .init(id: "ollama", name: "Ollama")]
-        let up = wide.moved(start, down: -1)
-        check(up == .init(column: 2, id: "omlx") && wide.moved(up, across: 1)?.id == "ollama" && wide.moved(wide.moved(up, across: 1), across: 1)?.id == "ollama"
-              && wide.moved(up, down: 1) == start && wide.moved(start, down: 1)?.id == "pi", "and up from the top to the engines, across them, and down again")
-
-        let ids = ["Qwen4-35B-A3B-oQ6e-mtp", "Qwen3-4B", "mlx-community/gpt-oss-20b-MXFP4", "Nemotron-3-Nano-30B", "llama3.3"]
-        check(ProjectRuns.short(ids[0], among: ids) == "Qwen4-35B" && ProjectRuns.short(ids[2], among: ids) == "gpt-oss-20b"
-              && ProjectRuns.short(ids[1], among: ids) == "Qwen3-4B" && ProjectRuns.short(ids[4], among: ids) == "llama3.3",
-              "The field has a model's name as far as its size")
-        check(ProjectRuns.short(ids[0], among: ids + ["Qwen4-35B-A3B-Dflash2"]) == ids[0], "and the whole name where another build of it is there")
-        check(ProjectRuns.short("Mixtral-8x7Bold", among: []) == "Mixtral-8x7Bold", "A B that goes on in a word is no size")
+    /// The panel of the model on a page: the engines, the models with what is known of them, and what else can be done there.
+    private static func pageModels(_ temp: URL) async throws {
+        let mac = try await PageMac(temp, "page-models", projects: ["shop"]), state = mac.state
+        var catalog = Catalog(state: .ready)
+        catalog.models = [model("Qwen4-35B-A3B-oQ6e-mtp", 1024, loaded: true), model("Qwen3-4B", 32, blocked: "Requires 48K"), model("kimi-k3:cloud", 256, remote: "ollama.com")]
+        catalog.models[0].traits.vision = false
+        mac.open("shop")
+        state.catalog = catalog
+        let list = ModelChoices(state, conversation: nil)
+        check(list.engines.map(\.kind) == EngineKind.allCases && list.engines.filter(\.on).map(\.kind) == [state.projectEngine] && list.engines.first(where: \.on)?.state == .ready,
+              "The engines are at the top, the project's marked, and how it is is known: \(list.engines)")
+        check(list.rows.map(\.id) == catalog.models.map(\.id), "Every model of the engine is there")
+        check(list.rows[0].line?.hasPrefix("1M · loaded") == true && list.rows[0].line?.contains("can’t see pictures") == true, "with what is known of it in words: \(list.rows[0].line ?? "nothing")")
+        check(list.rows[1].refusal == "Claude Code needs 48K, Qwen3-4B has 32K" && list.rows[1].line == list.rows[1].refusal, "One that is too small for the harness is grey and says who needs what")
+        check(list.rows[2].cloud && list.rows[2].line?.contains("in the cloud") == true && list.rows[2].refusal == nil, "One in the cloud says so")
+        // The arrow keys: from the engines through the models, past one that can't be had.
+        let first = ChoiceSpot(area: .model, id: catalog.models[0].id)
+        check(list.moved(first, down: 1) == .init(area: .model, id: "kimi-k3:cloud") && list.moved(first, down: -1) == .init(area: .engine, id: state.projectEngine.rawValue), "They pass over one that can't be had, and the engines are above: \(list.moved(first, down: 1)?.id ?? "-")")
+        check(list.moved(.init(area: .engine, id: "omlx"), across: 1) == .init(area: .engine, id: "ollama") && list.moved(.init(area: .engine, id: "omlx"), across: -1) == .init(area: .engine, id: "omlx")
+              && list.moved(first, across: 1) == first, "Sideways goes among the engines alone")
+        check(list.moved(.init(area: .model, id: "gone"), down: 1) != nil, "A row that has gone meanwhile leads back into the list")
+        // The buttons say it.
+        let said = ChatChoicesSaid(state, chat: nil, conversation: nil, page: true)
+        check(said.harness == state.harness.name && said.engine == state.projectEngine.name && said.chooses, "The field has the harness, and the model with its engine: \(said)")
+        check(HarnessPanel.holds(mac.path("shop")) == "The next new chat in shop begins with it too.", "The harness's panel says that the choice is the project's")
     }
 
     // MARK: The line under the field
@@ -177,14 +185,12 @@ extension Tests {
         let asleep = word(.ready, [big, cold], chosen: "cold-30B")
         check(asleep.text.hasPrefix("Loads first") && asleep.act == .load && asleep.sign == .asleep, "One that is not loaded says that it loads first, with Load Now")
         let ready = word(.ready, [big], chosen: "big-30B")
-        check(ready.text == "Loaded" && ready.sign == .ready && ready.button == nil && ready.tone == .quiet, "And one that is loaded says no more than that")
+        check(ready.text == "Model loaded" && ready.inLine && ready.sign == .ready && ready.button == nil && ready.tone == .quiet, "And one that is loaded says no more than that")
         check(HarnessNote.unfollowed("9.9").lowered == "opens in the terminal: the Chat view can't follow 9.9", "What is said of a harness goes on after its name")
         check(PickerState.seconds(18) == "20 s" && PickerState.seconds(200) == "3 min", "A wait is said in steps of five seconds, or in minutes")
     }
 
     private static func pageRoom() {
-        func room(_ width: CGFloat) -> ProjectFieldFoot.Room { .of(width, runs: 240, mode: 110, symbol: 42, branch: 70) }
-        check(room(700) == .whole && room(480) == .short && room(380) == .least, "In a narrow field the mode gives up its name first, then the engine its own")
         check(ChatSlashMenuView.tall(900, in: .infinity) == ChatSlashMenuView.tallest && ChatSlashMenuView.tall(100, in: .infinity) == 100
               && ChatSlashMenuView.tall(900, in: 270) == 238 && ChatSlashMenuView.tall(900, in: 40) == 90, "A list that hangs down from the field ends with the page, and shows three rows at least")
         let ages: [(TimeInterval, String)] = [(30, "now"), (240, "4 min"), (10_800, "3 h"), (172_800, "2 d"), (3_456_000, "5 wk"), (69_120_000, "2 y")]
@@ -223,6 +229,10 @@ extension Tests {
         var engines: [FakeChatEngine] = []
         let answers: Shared<Catalog.State>
         let repositories = Shared<Set<String>>([])
+        /// The repository's other worktrees.
+        let trees = Shared<[ProjectTree]>([])
+        /// The branches that folders changed to. "stuck" is one that git refuses.
+        let moved = Shared<[String]>([])
         /// What git counts in every folder, and how long it takes over it.
         let changes = Shared<Int?>(nil), slow = Shared(Duration.zero)
         let started = Shared(0)
@@ -247,6 +257,9 @@ extension Tests {
             var services = inert
             let repositories = repositories
             services.repository = { repositories.get().contains($0) ? Repository(branch: "main") : nil }
+            services.trees = { [trees] _ in trees.get() }
+            services.branches = { _ in ["topic", "stuck"] }
+            services.change = { [moved] folder, branch, _ in moved.set(moved.get() + [folder + " " + branch]); return branch == "stuck" ? "git: fatal: stuck" : nil }
             services.changes = { [changes, slow] _ in
                 // As git: what it finds is from when it began.
                 let found = changes.get()
@@ -345,8 +358,11 @@ extension Tests {
         state.begin(empty)
         state.begin(empty)
         await state.settled()
-        check(state.terminals.chats.count == 2 && state.terminals.shown === empty && empty.conversation?.turns.isEmpty == true, "Return with nothing written begins one empty chat, also when it is pressed twice")
-        // A chat without a message has the page's things to begin with, once its folder was read.
+        check(state.terminals.chats.count == 1 && state.terminals.shown == nil && state.draft === empty, "Return with nothing written begins nothing: a chat has its row from its first message on")
+        // A chat without a message, as one that starts again before anything was said, has the page's things to begin with, once
+        // its folder was read.
+        state.launch("new", draft: empty)
+        await state.settled()
         try #"{"scripts":{"test":"vitest"}}"#.write(toFile: mac.path("shop") + "/package.json", atomically: true, encoding: .utf8)
         _ = await soon { empty.conversation?.active == true }
         check(ChatDock.opens(empty.conversation!, empty: true) && !ChatDock.opens(conversation, empty: false), "A new chat looks as the page does, until something stands in it")
@@ -361,9 +377,7 @@ extension Tests {
         mac.open("site")
         state.perform(.newChat)
         await state.settled()
-        check(state.terminals.shown?.conversation?.draft.isEmpty == true && state.terminals.shown?.folder == mac.path("site"), "New Chat begins an empty chat beside something written")
-        mac.open("site")
-        check(mac.words == "Fix the header", "and what was written stays in the project's field")
+        check(state.terminals.shown == nil && state.path == mac.path("site") && mac.words == "Fix the header", "New Chat is the page, with what was written there")
 
         // A command goes as a command.
         mac.open("shop")
@@ -445,8 +459,8 @@ extension Tests {
         left.answers.set(.ready)
         await left.state.refresh()
         await left.state.settled()
-        check(await soon { left.state.terminals.chats.count == 1 } && left.state.terminals.shown?.folder == left.path("site")
-              && left.state.terminals.shown?.conversation?.draft.isEmpty == true, "A folder dropped on the app begins its own chat, not the one that waited")
+        check(left.state.path == left.path("site") && left.state.drafts.focus == left.path("site") && left.state.terminals.chats.isEmpty,
+              "A folder dropped on the app shows its own page, and the chat that waited doesn't begin behind it")
         left.open("shop")
         check(left.words == "Run the tests", "whose words stay in their project")
         await left.end()
@@ -482,22 +496,26 @@ extension Tests {
         check(state.terminals.chats.isEmpty && state.drafts.focus == mac.path("shop"), "and when nothing is: an empty chat begins from the field or with New Chat alone")
         mac.open("shop")
         state.perform(.changeRuns)
-        check(state.drafts.choosing && state.drafts.spot == nil, "The panel of harness, model and engine has a key as well")
+        check(state.drafts.panel == .model && state.drafts.choosing && state.drafts.panels.spot == nil, "The model's panel has a key as well")
+        state.perform(.changeHarness)
+        check(state.drafts.panel == .harness && state.can(.changeHarness), "and so has the harness's, which takes its place")
         // Its popover is not the window that has the keyboard: the page's window gives it the keys.
         let project = state.path
         _ = await press(125)
-        let first = state.drafts.spot
+        let first = state.drafts.panels.spot
         _ = await press(125)
-        check(first == .init(column: 0, id: "claude") && state.drafts.spot?.column == 0 && state.drafts.spot?.id != "claude" && state.path == project && state.terminals.shown == nil,
-              "While it is open the arrows go through its lists, and not through the projects")
-        let next = state.drafts.spot!.id
+        check(first == .init(area: .harness, id: "claude") && state.drafts.panels.spot?.area == .harness && state.drafts.panels.spot?.id != "claude" && state.path == project && state.terminals.shown == nil,
+              "While it is open the arrows go through its list, and not through the projects")
+        let next = state.drafts.panels.spot!.id
         _ = await press(36, "\r")
-        check(state.tool == next && state.drafts.choosing, "Return chooses there and leaves it open")
+        check(state.tool == next && state.drafts.panel == nil && state.drafts.panels.spot == nil, "Return chooses there and closes it, as a menu does")
+        state.perform(.changeRuns)
+        _ = await press(125)
         _ = await press(36, "\r")
-        check(!state.drafts.choosing && state.drafts.spot == nil, "and on what is chosen it closes it")
+        check(!state.drafts.choosing, "In the model's, Return on what is chosen closes it: \(String(describing: state.drafts.panels.spot))")
         state.perform(.changeRuns)
         _ = await press(53)
-        check(!state.drafts.choosing && quits == 0, "Escape closes the panel, and not the app")
+        check(state.drafts.panel == nil && quits == 0, "Escape closes the panel, and not the app")
         state.pickHarness("claude")
         await state.settled()
         check([Command.changeModel, .changeRuns, .load, .continueChat, .resume, .openFolder, .pin, .find].allSatisfy { $0.shortcut?.modifiers.contains(.command) == true },
@@ -517,8 +535,10 @@ extension Tests {
         mac.words = "Round the total"
         check(state.enabled(.worktreeChat), "In a repository the field offers a new worktree")
         state.perform(.worktreeChat)
+        state.show(.worktree)
         state.worktreeDraft = "totals"
-        state.createWorktree()
+        state.nameWorktree()
+        state.begin(state.draft!)
         check(await soon { await mac.engines.first?.asked.contains("send Round the total") == true }, "What was written goes along to the worktree, and its chat begins there")
         check(state.terminals.shown?.folder == mac.path("shop-totals") && state.terminals.chats.count == 1, "in the new folder")
         mac.open("shop")
@@ -631,7 +651,7 @@ extension Tests {
         state.choose(folder)
         await state.settled()
         state.settleDraft()
-        check(state.draft?.folder == folder && state.draft?.conversation?.hint("Claude Code") == "Ask anything" && ChatOpening.question("Claude Code", folder: folder) == "What do you want to ask?",
+        check(state.draft?.folder == folder && state.draft?.conversation?.hint("Claude Code") == "Ask anything" && ChatOpening.title(folder) == "New chat" && ChatOpening.title("/tmp/shop") == "New chat in shop",
               "The page of the chats without a project asks for a question, not for a task")
         check(ProjectSetting.all(state).map(\.kind) == [.fence, .options], "Its settings have no instructions: there is no project for them to be about")
         check(!ProjectPage.lists(state, folder), "Without a chat there is no heading over nothing")
@@ -655,14 +675,171 @@ extension Tests {
             OpenChat.still(folder: "/tmp/shop", model: large, phase: phase, title: title, attention: call != nil, call: call, activity: activity, trouble: trouble)
         }
         let idle = chat("Idle"), works = chat("Works", activity: .working), over = chat("Over", .ended(0)), waits = chat("Waits", call: ChatCall(headline: "Claude Code asks for permission", text: "npm install"))
+        func names(_ entries: [ProjectChats.Entry]) -> [String] {
+            entries.map { switch $0 { case .open(let chat, _): SidebarWords.title(chat); case .earlier(let chat): chat.id } }
+        }
         let shown = ProjectChats.entries(open: [idle, over, works, waits], earlier: sample, most: 6)
-        check(shown.open.map { SidebarWords.title($0) } == ["Waits", "Works", "Idle", "Over"], "What needs the person stands first, then what works, then the rest")
-        check(shown.earlier.count == 3 && shown.earlier.map(\.id) == sample.prefix(3).map(\.id), "Then the earlier ones, newest first, and always a few of them")
+        check(names(shown.shown).prefix(2) == ["Waits", "Works"] && shown.shown.count == 6 && shown.more == (sample.count > 2), "What asks stands first, then what is at work: \(names(shown.shown))")
         let same = OpenChat.still(folder: "/tmp/shop", model: large, phase: .running, title: "Fix the login redirect loop")
-        same.note(session: sample[0].id)
-        check(!ProjectChats.entries(open: [same], earlier: [sample[0]]).more && ProjectChats.entries(open: [], earlier: sample, most: 3).more == (sample.count > 3),
-              "Show All is there only where there are others than the page shows")
-        check(!ProjectChats.entries(open: [same], earlier: sample).earlier.contains { $0.id == sample[0].id }, "A chat that is open is not listed a second time among the earlier ones")
+        same.note(session: sample[1].id)
+        let mixed = ProjectChats.entries(open: [same], earlier: sample)
+        check(names(mixed.shown).filter { $0 == "Fix the login redirect loop" }.count == 1 && !names(mixed.shown).contains(sample[1].id) && mixed.more == (sample.count > 5) && !ProjectChats.entries(open: [same], earlier: [sample[1]]).more,
+              "A chat that is open is not listed a second time among the earlier ones")
+        check(names(mixed.shown).first == sample[0].id, "and stands by when it was last used: \(names(mixed.shown))")
+        check(ProjectChats.entries(open: [], earlier: sample).shown.count == min(5, sample.count), "At most five are on the page")
+        check(ProjectChats.all(24, shown: 5) == "Show All 24" && ProjectChats.all(4, shown: 5) == "Show Earlier Chats" && ProjectChats.all(5, shown: 5) == "Show Earlier Chats",
+              "The way to the list says how many are in it, unless the page shows as many besides")
+
+        // The second line.
+        check(ProjectChats.note(waits)?.text == SidebarWords.ask(waits) && ProjectChats.note(works)?.text == "Working", "Under the title stands what it asks, or that it is at work")
+        check(ProjectChats.note(idle) == nil, "and nothing where nothing is known")
+        var said = sample[0]
+        said.said = "Added the field and its check."
+        check(ProjectChats.note(idle, said)?.text == "Added the field and its check.", "else the last thing its harness said")
+        check(Sessions.line("\n```swift\n## **Done**: `total.ts` rounds once.\nMore") == "swift" || Sessions.line("## **Done**: `total.ts` rounds once.\nMore") == "Done: total.ts rounds once.", "in a line without Markdown's marks")
+        check(Sessions.line("- one\n- two") == "one" && Sessions.line("---\n") == nil && Sessions.line("") == nil, "A list's first item, and nothing for a rule alone")
+    }
+
+    // MARK: Where the chat works, and where the page stands
+
+    private static func pagePlace(_ root: URL) async throws {
+        for (words, name) in [("Fix the total when two codes are used.", "fix-total-two-codes"), ("Please add a discount code", "add-discount-code"), ("/review the cart", "review-cart"),
+                              ("Look at @src/cart/total.ts and round once", "look-total-round-once"), ("Popravi košarico, če sta dve kodi", "popravi-kosarico-ce-sta"),
+                              ("Don't show it", "dont-show"), ("the", "the")] {
+            let found = BranchWords.name(words)
+            check(found == (words.hasPrefix("/review") ? "cart" : name), "A branch named after the words: \(words) is \(found ?? "nothing")")
+        }
+        // What is chosen otherwise than usual is said in a blue that can be read on either page.
+        for (look, page) in [(NSAppearance.Name.aqua, UInt32(0xFFFFFF)), (.darkAqua, 0x1E1E1E)] {
+            var ink = NSColor.black
+            NSAppearance(named: look)!.performAsCurrentDrawingAppearance { ink = ChatInk.chosenColor.usingColorSpace(.sRGB)! }
+            let drawn = [ink.redComponent, ink.greenComponent, ink.blueComponent].reduce(UInt32(0)) { $0 << 8 | UInt32(($1 * 255).rounded()) }
+            check(TerminalTheme.contrast(drawn, page) >= 4.5, "New worktree reads at 4.5 to 1 or more: \(look.rawValue) \(TerminalTheme.contrast(drawn, page))")
+        }
+        check(BranchWords.name("") == nil && BranchWords.name("?!") == nil && BranchWords.name("\n\n  ") == nil, "and none where there are no words to go by")
+        check(BranchWords.name(String(repeating: "internationalisation ", count: 9)).map { $0.count <= BranchWords.longest && Git.names(branch: $0) } == true, "It stays short, and git takes it")
+
+        let mac = try await PageMac(root, "page-place", projects: ["shop"]), state = mac.state
+        let shop = mac.path("shop"), tree = mac.path("shop-totals")
+        try fm.createDirectory(atPath: tree, withIntermediateDirectories: true)
+        mac.repositories.set([shop, tree])
+        mac.trees.set([ProjectTree(path: tree, branch: "totals")])
+        mac.changes.set(2)
+        mac.open("shop")
+        state.inspect()
+        await state.settled()
+        _ = await soon { state.repository?.changes == 2 }
+        check(state.place == .here && state.branchToCome == nil, "A chat works in the project's folder unless something else is chosen")
+        // A chat whose first message waits for its harness to start is called by that.
+        state.draft?.conversation?.queued = [ChatQueuedMessage(text: "\nRound the total once\nand test it")]
+        check(state.draft.map(SidebarWords.title) == "Round the total once", "A chat that waits for its harness is called by its first message: \(state.draft.map(SidebarWords.title) ?? "-")")
+        state.draft?.conversation?.queued = []
+        await state.lookAtTrees()
+        check(state.drafts.trees[shop] == [ProjectTree(path: tree, branch: "totals", changes: 2)] && state.goesOn(in: state.drafts.trees[shop]![0]) == "No open chat · 2 changes",
+              "The worktrees that are there are known, and what is not committed in each: \(state.drafts.trees)")
+        // A new one, named from the words, and nothing made before the message goes.
+        mac.words = "Fix the total when two codes are used."
+        state.perform(.worktreeChat)
+        check(state.place.isNew && state.screen == .projects && state.branchToCome == "fix-total-two-codes" && mac.started.get() == 0 && !state.worktreeBusy,
+              "New Chat in a New Worktree names it after what is written, and makes nothing yet")
+        mac.words = "Round the total once"
+        check(state.branchToCome == "round-total-once", "The name follows the words")
+        state.show(.worktree)
+        check(state.worktreeDraft == "round-total-once" && state.worktreePlan != nil, "The sheet begins with that name")
+        state.worktreeDraft = "rounding"
+        state.nameWorktree()
+        mac.words = "Something else"
+        check(state.branchToCome == "rounding" && state.place == .new(name: "rounding", spare: Git.suggestion()) || state.branchToCome == "rounding", "and one of the person's own stays")
+        state.place = .here
+        check(state.place == .here && state.drafts.places.isEmpty, "This folder takes it back")
+        // The folder's own branch.
+        check(state.branchHeld == nil, "With nothing at work in the folder its branch can change")
+        state.changeBranch("topic")
+        state.begin(state.draft!)
+        check(state.worktreeBusy && state.terminals.chats.isEmpty && mac.words == "Something else", "While git is at it nothing else begins")
+        check(await soon { !state.worktreeBusy } && mac.moved.get() == [shop + " topic"] && state.worktreeFault.isEmpty, "The folder changes to the branch that was chosen")
+        state.changeBranch("stuck")
+        check(await soon { !state.worktreeBusy } && state.worktreeFault == "git: fatal: stuck", "and what git refuses is said under the field")
+        // Into one that is there: with the words, and with the harness and the model that the page says.
+        state.place = .tree(tree)
+        mac.words = "Go on with the totals"
+        state.begin(state.draft!)
+        check(await soon { await mac.engines.first?.asked.contains("send Go on with the totals") == true } && state.terminals.shown?.folder == tree && state.terminals.chats.count == 1,
+              "A chat in a worktree that is there begins in it: \(state.terminals.shown?.folder ?? "-")")
+        check(state.store.assignments()[tree] == large && state.drafts.places.isEmpty, "on the page's model, and the next one works in the project's folder again")
+        // New Chat from that chat is the project's page too, and stays in the worktree.
+        await mac.engines.first?.say(.turnEnded(.endTurn, usage: nil))
+        _ = await soon { state.terminals.shown?.conversation?.busy == false }
+        check(state.terminals.shown.flatMap { ProjectChats.used($0, nil) }.map { abs($0.timeIntervalSinceNow) < 60 } == true, "A chat of a worktree, of which this folder has no record, says when it was used all the same")
+        state.newChat(in: Project(path: tree))
+        check(state.terminals.shown == nil && state.terminals.chats.count == 1, "New Chat begins none by itself")
+        // git names a worktree by its real path, and the list here by the one it was opened with.
+        mac.open("shop")
+        state.place = .tree(tree)
+        mac.trees.set([ProjectTree(path: SidebarWorktree.realPath(tree), branch: "totals")])
+        await state.lookAtTrees()
+        check(SidebarWorktree.realPath(tree) != tree && state.drafts.trees[shop]?.map(\.path) == [tree] && state.place == .tree(tree) && state.goesOn(in: state.drafts.trees[shop]![0]).hasPrefix("Go on with the totals"),
+              "A worktree is known again by whichever path it has here: \(state.drafts.trees[shop] ?? [])")
+        // One whose folder went while it was chosen.
+        mac.open("shop")
+        state.place = .tree(mac.path("gone"))
+        mac.words = "Stay"
+        state.begin(state.draft!)
+        await state.settled()
+        check(!state.worktreeFault.isEmpty && mac.words == "Stay" && state.terminals.chats.count == 1, "Where the worktree has gone that is said, and the words stay: \(state.worktreeFault)")
+        mac.trees.set([])
+        await state.lookAtTrees()
+        check(state.place == .here, "and the next look takes the choice back")
+        await mac.end()
+    }
+
+    /// The page stands in the middle, a little above it, and moves for nothing.
+    private static func pageStands(_ root: URL) async throws {
+        check(ProjectPage.over(1000) == 260 && ProjectPage.over(700) == 182 && ProjectPage.over(600) == 90 && ProjectPage.over(520) == ProjectPage.least && ProjectPage.over(300) == ProjectPage.least,
+              "The room over the title is a share of the window, and gives way in a low one")
+        let mac = try await PageMac(root, "page-stands", projects: ["shop"]), state = mac.state
+        mac.repositories.set([mac.path("shop")])
+        mac.open("shop")
+        let host = NSHostingView(rootView: ProjectDetail(state: state))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 900), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        func field() -> NSRect? {
+            func look(_ view: NSView) -> NSTextField? { (view as? NSTextField).flatMap { $0.isEditable ? $0 : nil } ?? view.subviews.lazy.compactMap(look).first }
+            host.layoutSubtreeIfNeeded()
+            return look(host).map { $0.convert($0.bounds, to: host) }
+        }
+        func settle() async { for _ in 0 ..< 12 { host.layoutSubtreeIfNeeded(); try? await Task.sleep(for: .milliseconds(25)) } }
+        _ = await soon { field() != nil }
+        await settle()
+        guard let first = field() else { return check(false, "The page has its field") }
+        check(abs(first.midX - 600) < 1 && first.width > 740 && first.width <= ProjectPage.width, "The field is in the middle, as wide as it may be: \(first)")
+        // Chats that have been read, a worktree that failed, more chats, an update: nothing moves the field.
+        state.chats = sample
+        await settle()
+        let read = field()
+        state.worktreeFault = "git: fatal: nope"
+        await settle()
+        let fault = field()
+        state.worktreeFault = ""
+        state.place = .new(name: nil, spare: "chat-1")
+        await settle()
+        let placed = field()
+        check([read, fault, placed].allSatisfy { $0.map { abs($0.minY - first.minY) < 0.5 && abs($0.minX - first.minX) < 0.5 } == true }, "Nothing that comes under it moves it: \([read, fault, placed].map { $0?.minY ?? -1 }) from \(first.minY)")
+        // Words that wrap make it taller, downwards.
+        mac.words = String(repeating: "round the total once and not each line of the cart ", count: 9)
+        await settle()
+        let grown = field()
+        check(grown.map { abs($0.minY - first.minY) < 0.5 && $0.height > first.height + 10 } == true, "Words that wrap make it grow downwards: \(grown?.height ?? 0) from \(first.height)")
+        // A narrow window and a low one.
+        for size in [CGSize(width: 440, height: 420), CGSize(width: 640, height: 500)] {
+            window.setContentSize(size)
+            await settle()
+            let now = field()
+            check(now.map { $0.minX >= 24 && $0.maxX <= size.width - 24 } == true, "At \(Int(size.width)) points nothing is cut at the sides: \(now ?? .zero)")
+        }
+        await mac.end()
     }
 }
 
@@ -685,26 +862,51 @@ extension Tests {
                    phase: OpenChat.Phase = .running) -> OpenChat {
             OpenChat.still(folder: folder ?? shop, model: large, tool: tool, mode: .resume, phase: phase, title: title, attention: attention, call: call, activity: activity, trouble: trouble)
         }
-        let open = [still("Write tests for the cart", "pi", activity: .working),
-                    still("Add dark mode to the settings page", "codex", trouble: ChatCall(headline: "Codex stopped", text: "exit code 1"), phase: .ended(1)),
+        // A worktree as git leaves one: its folder names its data, and that the repository's.
+        let tree = shop + "-worktrees/coffee-store-cart-signals", data = shop + "/.git/worktrees/cart-signals"
+        for folder in [tree, data] { try fm.createDirectory(atPath: folder, withIntermediateDirectories: true) }
+        defer { for path in [shop + "-worktrees", shop + "/.git"] { try? fm.removeItem(atPath: path) } }
+        for (path, text) in [(tree + "/.git", "gitdir: " + data), (data + "/HEAD", "ref: refs/heads/cart-signals"), (data + "/commondir", "../.."), (data + "/gitdir", tree + "/.git"),
+                             (shop + "/.git/HEAD", "ref: refs/heads/main")] { try (text + "\n").write(toFile: path, atomically: true, encoding: .utf8) }
+        let open = [still("Move the cart to signals", "pi", in: tree, activity: .working),
+                    still("Write tests for the cart", "codex", trouble: ChatCall(headline: "Codex stopped", text: "exit code 1"), phase: .ended(1)),
                     still("An expired code still takes money off", attention: true, call: ChatCall(headline: "Claude Code asks for permission", text: "approve Bash: npm install"))]
-        let earlier = [("Fix the login redirect loop", "claude", 10_900.0), ("Explain the build script", "pi", 90_000), ("Sort the menu by price", "claude", 180_000),
-                       ("Write tests for the model catalog", "codex", 270_000), ("Why is the cart slow on phones?", "claude", 350_000), ("Rename the shop’s routes", "qwen", 520_000)].map {
-            Chat(id: UUID().uuidString.lowercased(), title: $0.0, time: Date(timeIntervalSinceNow: -$0.2), model: large, branch: "", tokens: 9000, harness: $0.1)
+        let kept: [(title: String, tool: String, ago: Double, said: String?)] = [
+            ("Fix the login redirect loop", "claude", 10_900, "The guard ran before the session was there. It waits for it now."), ("Explain the build script", "pi", 90_000, nil),
+            ("Sort the menu by price", "claude", 180_000, "The menu goes by price, and by name within one."), ("Write tests for the model catalog", "codex", 270_000, nil),
+            ("Why is the cart slow on phones?", "claude", 350_000, nil), ("Rename the shop’s routes", "qwen", 520_000, nil)]
+        let earlier = kept.map {
+            Chat(id: UUID().uuidString.lowercased(), title: $0.title, time: Date(timeIntervalSinceNow: -$0.ago), model: large, branch: "", tokens: 9000, harness: $0.tool, said: $0.said)
         }
         let more = (0 ..< 18).map { Chat(id: UUID().uuidString.lowercased(), title: "Older \($0)", time: Date(timeIntervalSinceNow: -900_000), model: large, branch: "", tokens: 100) }
         let root = AnyView(PickerView(state: state).environment(\.appearsActive, true))
+        var listed: [Chat] = [] { didSet { pageRecords.set(listed); state.chats = listed } }
+        defer { pageRecords.set(nil) }
         func page(_ name: String, _ size: CGSize = LauncherLayout.standard) throws {
             settle()
+            // Not what the window has read meanwhile for a chat that went.
+            state.chats = listed
             try render(root, "Page-" + name + "-" + suffix, size)
         }
 
         for chat in open { state.terminals.add(chat) }
         state.terminals.show(nil)
-        state.chats = earlier + more
+        listed = earlier + more
+        state.drafts.trees[shop] = [ProjectTree(path: tree, branch: "cart-signals", changes: 3)]
         try page("Full")
         try page("Smallest", LauncherLayout.minimum)
-        try page("Wide", CGSize(width: 1500, height: 760))
+        try page("Narrow", CGSize(width: 640, height: 700))
+        try page("1000", CGSize(width: 1000, height: 760))
+        try page("Wide", CGSize(width: 1720, height: 1080))
+        state.settleDraft()
+        state.draft?.conversation?.draft = "Fix the total when two codes are used."
+        state.place = .new(name: nil, spare: "chat")
+        try page("Worktree")
+        try page("Worktree1000", CGSize(width: 1000, height: 760))
+        state.place = .here
+        state.worktreeFault = "git: fatal: a branch named fix-total-two-codes is there already"
+        try page("WorktreeFault")
+        state.worktreeFault = ""
         state.settleDraft()
         state.draft?.conversation?.draft = "The cart rounds each line. Round the total instead, and add a test."
         try page("Written")
@@ -729,7 +931,7 @@ extension Tests {
         settle()
         for chat in open { state.terminals.close(chat) }
         settle()
-        state.chats = []
+        listed = []
         try page("New")
 
         // The panels, which macOS does not draw off screen where they hang.
@@ -740,7 +942,11 @@ extension Tests {
             try render(AnyView(whole), "PagePanel-" + name + "-" + suffix, NSHostingView(rootView: whole).fittingSize)
         }
         state.chats = earlier
-        try alone("Runs", ProjectRunsPanel(state: state) {})
+        try alone("Harness", HarnessPanel(state: state, panels: state.drafts.panels))
+        state.drafts.panels.more = true
+        try alone("Harness-More", HarnessPanel(state: state, panels: state.drafts.panels))
+        state.drafts.panels.more = false
+        try alone("Model", ModelPanel(state: state, chat: nil, conversation: state.draft?.conversation, panels: state.drafts.panels))
         try alone("Settings", ProjectSettingsPanel(state: state) { _ in })
         state.chats = []
     }

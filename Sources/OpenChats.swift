@@ -254,9 +254,10 @@ final class OpenChats {
     }
     /// Lists the chats of the last run again, under the ones that are open. None of them is shown
     /// and nothing is started: each waits until it is asked to go on. `listed` hears of each before anything can start.
-    func restore(_ kept: [KeptChat], listed: (OpenChat, KeptChat) -> Void = { _, _ in }) {
+    /// `engine`: what a chat ran on that wasn't its project's.
+    func restore(_ kept: [KeptChat], engine: (KeptChat) -> (any Engine)? = { _ in nil }, listed: (OpenChat, KeptChat) -> Void = { _, _ in }) {
         for item in kept.prefix(Store.mostChats) {
-            let chat = OpenChat.kept(item, font: font, theme: theme)
+            let chat = OpenChat.kept(item, engine: engine(item), font: font, theme: theme)
             add(chat)
             listed(chat, item)
             // One that was in the Chat view shows its conversation there again.

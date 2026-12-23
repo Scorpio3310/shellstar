@@ -106,7 +106,8 @@ enum ChatHeader {
             guard let project = state.selected else { return "" }
             if LooseChats.is(project.path) { return "Chats without a project" }
             guard state.available(project.path) else { return "The folder isn’t there" }
-            return [shortened(project.path), state.repository?.summary].compactMap { $0 }.joined(separator: " · ")
+            // Its branch and its changes stand under the field, where the chat's place is chosen.
+            return shortened(project.path)
         }
         return state.headerLine(chat).words
     }
@@ -233,8 +234,8 @@ struct EngineDot: View {
 /// The status bar's first item: the engine with its dot, and the chat's model, as one pop-up. Its menu says how the
 /// engine is and offers what can be done about it here: Start, Reload, going on with another model where the chat
 /// offers that, Check Setup and the engine's settings. The engine is the chat's, also where the window's is another one.
-/// The model for the next message is the composer's, and a project's own model is changed on its page (Project › Change
-/// Model…).
+/// Another engine and the model for the next message are the composer's to choose, in a panel that opens from here as well.
+/// A project's own are changed on its page.
 struct EngineStatusMenu: View {
     let state: PickerState
     let chat: OpenChat
@@ -264,6 +265,9 @@ struct EngineStatusMenu: View {
                 }
             }
             Divider()
+            if chat.conversation != nil {
+                Button("Change Engine or Model…") { Self.change(state, chat) }
+            }
             Button(CheckSetupWindow.menuTitle) { state.checkSetup(of: chat) }
             Button("Engine Settings…") { state.openSettings(pane: .engine) }
         } label: {
@@ -294,6 +298,11 @@ struct EngineStatusMenu: View {
         .help([.trouble, .unknown].contains(facts.engine) ? facts.help : model.map { "\(facts.name) runs \($0.text). \($0.help)" } ?? "\(facts.name) is running")
     }
 
+    /// The engine is changed where the model is: in the panel of the chat's composer.
+    static func change(_ state: PickerState, _ chat: OpenChat) {
+        state.show(chat, focus: false)
+        chat.conversation?.panels.open = .model
+    }
     /// The first line of the menu: how the engine is.
     static func state(_ facts: ChatHeader.Facts) -> String {
         switch facts.engine {

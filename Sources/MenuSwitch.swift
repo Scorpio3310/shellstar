@@ -32,13 +32,14 @@ struct MenuLines: View {
 /// A switch or a choice.
 struct MenuSwitch: View {
     let title: String
+    var symbol: String?
     let note: String?
     @Binding var on: Bool
     var off = false
     var joined = HeaderRoom.wide
 
     var body: some View {
-        Toggle(isOn: $on) { MenuLines(title: title, note: note, joined: joined) }.disabled(off)
+        Toggle(isOn: $on) { MenuLines(title: title, note: note, symbol: symbol, joined: joined) }.disabled(off)
     }
 }
 

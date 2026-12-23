@@ -14,7 +14,7 @@ enum Command: Int, CaseIterable {
     case findNext, findPrevious
     case looseChat, goOn
     case commit, mergeBack, removeWorktree
-    case changeRuns
+    case changeRuns, changeHarness
     case runLater, sendLater
 
     var title: String {
@@ -25,7 +25,8 @@ enum Command: Int, CaseIterable {
         case .openFolder: "Open Folder…"
         case .terminal: "Open Terminal Menu"
         case .changeModel: "Change Model…"
-        case .changeRuns: "Harness, Model and Engine…"
+        case .changeRuns: "Model and Engine…"
+        case .changeHarness: "Harness…"
         case .load: "Load Model"
         case .editor: "Open in Editor"
         case .pin: "Pin"
@@ -47,7 +48,7 @@ enum Command: Int, CaseIterable {
         case .statusBar: "Hide Status Bar"
         case .updateHarness: "Update Harness…"
         case .launchOptions: "Launch Options…"
-        case .worktreeChat: "New Chat in Worktree…"
+        case .worktreeChat: "New Chat in a New Worktree"
         case .newTab: "New Tab"
         case .reopenTab: "Reopen Closed Tab"
         case .previousTab: "Show Previous Tab"
@@ -76,8 +77,9 @@ enum Command: Int, CaseIterable {
         case .resume: ("o", [.command, .shift])
         case .openFolder: ("o", .command)
         case .changeModel: ("k", .command)
-        // The panel under a project's field. Tab leads there only with macOS's Keyboard Navigation on.
+        // The panels of the field. Tab leads there only with macOS's Keyboard Navigation on.
         case .changeRuns: ("k", [.command, .option])
+        case .changeHarness: ("k", [.command, .control])
         case .load: ("l", .command)
         case .pin: ("d", .command)
         case .find: ("f", .command)
@@ -356,7 +358,7 @@ enum MainMenu {
         add(.reload, to: view)
 
         let project = menu("Project")
-        add(.changeRuns, .changeModel, .load, .launchOptions, to: project)
+        add(.changeHarness, .changeRuns, .changeModel, .load, .launchOptions, to: project)
         project.addItem(.separator())
         // Named after the shown project's harness.
         add(.updateHarness, to: project)

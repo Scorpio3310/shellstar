@@ -716,6 +716,18 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
     press("\r")
     stop()
     assert reply_limit() == "2000"
+    # A chat that runs on another engine than its folder says so, and the harness never hears the word. One that is no engine is none.
+    for word in ("ollama", "elsewhere"):
+        (root/"probed").unlink()
+        start("--native", "new", str(two), "Qwen3.8", "claude", SHELLSTAR_OMLX_CLI=str(root/"probe"), SHELLSTAR_CHAT_ENGINE=word)
+        wait_for("session ended")
+        press("\r")
+        stop()
+        probed = json.loads((root/"probed").read_text())
+        ran = (root/"engine-run").read_text() if (root/"engine-run").exists() else ""
+        assert ran == ("ollama\n" if word == "ollama" else "") and probed["args"] == ["launch", "claude", "--model", "Qwen3.8"], (word, ran, probed["args"])
+        assert "SHELLSTAR_CHAT_ENGINE" not in probed["environment"], word
+        (root/"engine-run").unlink(missing_ok=True)
     # A project with an engine of its own runs on it, while new projects stay on oMLX.
     (config/"project-engines.json").write_text(json.dumps({str(two): "ollama"}))
     start("--native", "new", str(two), "Qwen3.8", "claude", SHELLSTAR_OMLX_CLI=str(root/"probe"))

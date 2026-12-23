@@ -88,6 +88,24 @@ extension PickerState {
         }
     }
 
+    /// The same for a project's folder, where the page asks and no chat: what is not committed there is everybody's, and what git
+    /// says goes to no conversation. `source`: the page's chat, whose model drafts the message.
+    func gitChat(in folder: String, source: OpenChat?) -> GitChat {
+        var git = GitChat(folder: folder)
+        git.fence = { [weak self] in
+            guard let setting = self?.fence(for: folder), setting.on else { return nil }
+            return Self.gitFence(folder, also: setting.also, offline: false)
+        }
+        git.chats = { [weak self] in self?.chats(within: $0).map { GitChat.Other(title: SidebarWords.title($0), harness: $0.harness.name) } ?? [] }
+        git.working = { [weak self] in self?.chats(within: $0).contains(where: Self.atWork) ?? true }
+        git.silent = { [weak self] in self?.chats(within: $0).first { $0.running && $0.conversation == nil && $0.activity == nil }?.harness.name }
+        git.listed = { [weak self] folder in self?.projects.contains { $0.path == folder } ?? false }
+        git.source = { [weak self, weak source] in source.flatMap { self?.draftSource($0) } }
+        git.reveal = { NSWorkspace.shared.activateFileViewerSelecting($0) }
+        git.note = { [weak self] _ in self?.filesMoved() }
+        return git
+    }
+
     /// Looks at the folders of the open chats for what the menus say of them, one after another.
     func lookAtGit(_ chats: [OpenChat]? = nil) {
         var seen: Set<String> = []

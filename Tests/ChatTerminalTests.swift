@@ -148,10 +148,12 @@ extension Tests {
         await keys("A new chat from the project's page")
         let first = terminals.shown
         picker.perform(.newChat)
+        picker.launch("new")
         await picker.settled()
         check(terminals.chats.count == 2 && terminals.shown !== first, "New Chat from a running chat opens another")
         await keys("New Chat (⌘N) from a running chat")
         picker.perform(.newChat)
+        picker.launch("new")
         await picker.settled()
         await keys("and once more")
         picker.perform(.previousChat)

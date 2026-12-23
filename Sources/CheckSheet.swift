@@ -113,6 +113,8 @@ struct CheckSheet: View {
     var save: @MainActor (ProjectCheck) -> Void = { _ in }
 
     static let title = "Check After Each Turn", width: CGFloat = 540
+    /// Between its parts. Taller lines bring air of their own, and the smallest window has no room for both.
+    private var gap: CGFloat { room.isFinite && TextLines.extra > 0 ? 9 : 14 }
 
     var body: some View {
         SheetRoom(height: room) { content }
@@ -128,7 +130,7 @@ struct CheckSheet: View {
                 Text(project).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
             }
             .padding([.top, .horizontal], 18)
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: gap) {
                 Text("Runs this command in the project's folder when a turn has changed files, and says whether it passed. It runs code the chat has written, with your rights"
                      + (editor.kept ? ", kept to this folder." : "."))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -137,7 +139,7 @@ struct CheckSheet: View {
                 Text("Runs after turns in the Chat view, not in the terminal.").font(.callout).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 16)
+            .padding(.horizontal, 18).padding(.top, gap).padding(.bottom, gap + 2)
             Divider()
             HStack(spacing: 8) {
                 if editor.saved != nil || !editor.empty {

@@ -574,7 +574,7 @@ extension Tests {
 
         // Settings › Browser for Agents, in a window of the size Settings opens at.
         state.settingsNavigation.show(.browser)
-        let window = LauncherWindow.make(root: SettingsView(state: state), size: LauncherLayout.settings, minimum: LauncherLayout.settingsMinimum)
+        let window = LauncherWindow.make(root: SettingsView(state: state), size: LauncherLayout.settingsNow, minimum: LauncherLayout.settingsMinimum)
         defer { window.contentViewController = nil; window.close() }
         try await settle(window)
         var found = elements(window)
@@ -619,7 +619,7 @@ extension Tests {
         let fits = scrolls.allSatisfy { ($0.documentView?.frame.height ?? 0) <= $0.contentView.bounds.height + 1 }
         // The window with its title bar. A screen 900 points high, as 13-inch MacBooks of a few years ago have,
         // leaves 876 under its menu bar.
-        let outside = NSWindow.frameRect(forContentRect: NSRect(origin: .zero, size: LauncherLayout.settings), styleMask: window.styleMask).height
+        let outside = NSWindow.frameRect(forContentRect: NSRect(origin: .zero, size: LauncherLayout.settingsNow), styleMask: window.styleMask).height
         check(!scrolls.isEmpty && fits && outside <= 900 - 24,
               "The pane shows all of its rows without scrolling, in a window that fits a screen 900 points high: \(Int(outside)) points with its title bar"
               + (fits ? "" : ": \(scrolls.map { "\($0.documentView?.frame.height ?? 0) in \($0.contentView.bounds.height)" })"))

@@ -149,6 +149,11 @@ final class AgentCursorView: NSView, BrowserPointer {
 
     // MARK: The pointer's commands
 
+    #if TESTING
+    /// The last glide, for the checks. The layer has it no longer once it is over, and on a busy Mac that is before anybody can look.
+    private(set) var glided: CAKeyframeAnimation?
+    #endif
+
     /// Glides from where the pointer is, along a slight curve, and returns once it is there. A pointer that is
     /// not up fades in on the way: from where it rested, or from a little way off the first time. A glide away from
     /// the outlined element takes the outline away.
@@ -168,6 +173,9 @@ final class AgentCursorView: NSView, BrowserPointer {
                 move.timingFunction = Self.glideTiming
                 move.duration = duration
                 pointer.add(move, forKey: "glide")
+                #if TESTING
+                glided = move
+                #endif
             } else {
                 pointer.removeAnimation(forKey: "glide")
             }

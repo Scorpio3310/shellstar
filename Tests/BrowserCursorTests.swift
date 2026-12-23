@@ -203,7 +203,7 @@ extension Tests {
         let clock = ContinuousClock()
         var took = Duration.zero
         let soon = await within(.seconds(1)) { took = await clock.measure { await cursor.glide(to: first) } }
-        let glide = cursor.pointer.animation(forKey: "glide") as? CAKeyframeAnimation
+        let glide = cursor.glided
         let fade = cursor.pointer.animation(forKey: "fade") as? CABasicAnimation
         check(cursor.spot == first && cursor.pointer.position == first && cursor.showing && cursor.pointer.opacity == 1,
               "A glide ends at the target, in the page's points from the top left")
@@ -253,7 +253,7 @@ extension Tests {
         check(await until(.seconds(3)) { (cursor.pointer.presentation() ?? cursor.pointer).position == first }, "The pointer is seen at the target")
         var again = Duration.zero
         let prompt = await within(.seconds(expected + 0.4)) { again = await clock.measure { await cursor.glide(to: second) } }
-        let next = cursor.pointer.animation(forKey: "glide") as? CAKeyframeAnimation
+        let next = cursor.glided
         var start = CGPoint.zero
         next?.path?.applyWithBlock { element in if element.pointee.type == .moveToPoint { start = element.pointee.points[0] } }
         check(cursor.spot == second && start == first && abs((next?.duration ?? 0) - expected) < 0.001
@@ -304,7 +304,7 @@ extension Tests {
         let rested = CGPoint(x: 320, y: 210)
         await cursor.glide(to: CGPoint(x: 60, y: 40))
         var back = CGPoint.zero
-        (cursor.pointer.animation(forKey: "glide") as? CAKeyframeAnimation)?.path?.applyWithBlock { element in
+        cursor.glided?.path?.applyWithBlock { element in
             if element.pointee.type == .moveToPoint { back = element.pointee.points[0] }
         }
         check(cursor.showing && back == rested && (cursor.pointer.animation(forKey: "fade") as? CABasicAnimation)?.toValue as? Float == 1,

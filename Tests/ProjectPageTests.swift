@@ -755,7 +755,8 @@ extension Tests {
         // The folder's own branch.
         check(state.branchHeld == nil, "With nothing at work in the folder its branch can change")
         state.changeBranch("topic")
-        check(state.worktreeBusy, "While git is at it nothing else begins")
+        state.begin(state.draft!)
+        check(state.worktreeBusy && state.terminals.chats.isEmpty && mac.words == "Something else", "While git is at it nothing else begins")
         check(await soon { !state.worktreeBusy } && mac.moved.get() == [shop + " topic"] && state.worktreeFault.isEmpty, "The folder changes to the branch that was chosen")
         state.changeBranch("stuck")
         check(await soon { !state.worktreeBusy } && state.worktreeFault == "git: fatal: stuck", "and what git refuses is said under the field")
@@ -772,6 +773,13 @@ extension Tests {
         check(state.terminals.shown.flatMap { ProjectChats.used($0, nil) }.map { abs($0.timeIntervalSinceNow) < 60 } == true, "A chat of a worktree, of which this folder has no record, says when it was used all the same")
         state.newChat(in: Project(path: tree))
         check(state.terminals.shown == nil && state.terminals.chats.count == 1, "New Chat begins none by itself")
+        // git names a worktree by its real path, and the list here by the one it was opened with.
+        mac.open("shop")
+        state.place = .tree(tree)
+        mac.trees.set([ProjectTree(path: SidebarWorktree.realPath(tree), branch: "totals")])
+        await state.lookAtTrees()
+        check(SidebarWorktree.realPath(tree) != tree && state.drafts.trees[shop]?.map(\.path) == [tree] && state.place == .tree(tree) && state.goesOn(in: state.drafts.trees[shop]![0]).hasPrefix("Go on with the totals"),
+              "A worktree is known again by whichever path it has here: \(state.drafts.trees[shop] ?? [])")
         // One whose folder went while it was chosen.
         mac.open("shop")
         state.place = .tree(mac.path("gone"))

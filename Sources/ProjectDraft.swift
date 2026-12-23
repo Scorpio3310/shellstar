@@ -114,7 +114,7 @@ extension PickerState {
     /// written there is nothing to begin with, but a terminal opens empty: the first message is as well written there. What
     /// stands in the way is said, and the words stay in the field.
     func begin(_ chat: OpenChat) {
-        guard drafts.chats[chat.folder] === chat, chat.folder == path, !launchPending, let conversation = chat.conversation else { return }
+        guard drafts.chats[chat.folder] === chat, chat.folder == path, !launchPending, !worktreeBusy, let conversation = chat.conversation else { return }
         let inChat = place(of: chat.tool, option: optionHeld()) == .chat && chatPlace == .window
         if inChat || LooseChats.is(chat.folder), !drafted(chat.folder) { return }
         // A picture just pasted goes with it.

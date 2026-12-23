@@ -127,6 +127,9 @@ extension PickerState {
         let branches = await services.branches(folder)
         if drafts.branches[folder] != branches { drafts.branches[folder] = branches }
         var trees = await services.trees(folder)
+        // git gives real paths. A worktree that is listed already goes by the path it has here, which may lead over a link.
+        let known = Dictionary((projects.map(\.path) + terminals.chats.map(\.folder)).map { (SidebarWorktree.realPath($0), $0) }, uniquingKeysWith: { first, _ in first })
+        for index in trees.indices { trees[index].path = known[SidebarWorktree.realPath(trees[index].path)] ?? trees[index].path }
         for index in trees.indices { trees[index].changes = drafts.trees[folder]?.first { $0.path == trees[index].path }?.changes }
         if drafts.trees[folder] != trees { drafts.trees[folder] = trees }
         // One that was chosen and is gone leaves the chat where it would have been.

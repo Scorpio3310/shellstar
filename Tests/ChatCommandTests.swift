@@ -38,6 +38,7 @@ extension Tests {
         try await chatCommandWays(root)
         try await chatModelItems()
         try await chatChoices(root)
+        try await chatLooks(root)
         await chatContextNoteChoice(root)
     }
 

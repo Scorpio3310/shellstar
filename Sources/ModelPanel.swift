@@ -37,11 +37,21 @@ struct ModelChoices: Equatable {
     var cost: String?
     var ultracode: Bool?
     var splits = ""
+    /// On a page, of an engine that is looked at: takes it with the model the project had last there, or without one where it lists
+    /// none to choose.
+    struct Take: Equatable {
+        var title: String
+        var model: String?
+    }
+    var take: Take?
 
-    /// On a project's page: its engine, and every model of that, also those that its harness can't use, with the reason.
-    @MainActor init(_ state: PickerState, conversation: ChatSessionController?) {
-        let catalog = state.catalog, harness = state.harness, chosen = state.chosen?.id
-        engines = state.tabs(on: state.projectEngine, of: state.engine)
+    /// On a project's page: its engine, and every model of that, also those that its harness can't use, with the reason. `looked`:
+    /// another engine, which the project has only once a model of it is chosen. `last`: the one it had there last.
+    @MainActor init(_ state: PickerState, conversation: ChatSessionController?, looked: EngineKind? = nil, last: String? = nil) {
+        let kind = looked ?? state.projectEngine, target = looked.map { state.engine($0) } ?? state.engine, moves = kind != state.projectEngine
+        self.moves = moves
+        let catalog = moves ? state.catalog(of: target, for: state.tool) : state.catalog, harness = state.harness, chosen = moves ? nil : state.chosen?.id
+        engines = state.tabs(on: kind, of: target)
         rows = catalog.models.map { model in
             let small = ProjectWord.tooSmall(model, for: harness)
             let row = Self.row(model, conversation, in: catalog, chosen: model.id == chosen)
@@ -49,9 +59,17 @@ struct ModelChoices: Equatable {
             return Self.said(row, small ?? model.reason, refusal: small ?? model.reason)
         }
         if rows.isEmpty {
-            if !state.modelID.isEmpty { rows = [Row(id: state.modelID, line: "Chosen last. \(state.engine.name) does not list it now", chosen: true, refusal: "\(state.engine.name) does not list it now")] }
-            word = state.engineTitle(state.projectEngine) == "Custom Endpoint (No Address)" ? "It has no address yet. Engine Settings… takes one."
-                : [.checking, .loading].contains(catalog.state) ? "Asking \(state.engine.name)…" : catalog.need.isEmpty ? "\(state.engine.name) lists no model" : catalog.need
+            if !moves, !state.modelID.isEmpty { rows = [Row(id: state.modelID, line: "Chosen last. \(target.name) does not list it now", chosen: true, refusal: "\(target.name) does not list it now")] }
+            word = state.engineTitle(kind) == "Custom Endpoint (No Address)" ? "It has no address yet. Engine Settings… takes one."
+                : [.checking, .loading].contains(catalog.state) ? "Asking \(target.name)…" : !catalog.need.isEmpty ? catalog.need
+                : moves && catalog.state != .ready && !catalog.message.isEmpty ? catalog.message : "\(target.name) lists no model"
+        }
+        if moves {
+            let free = rows.filter { $0.refusal == nil }.map(\.id)
+            if !free.isEmpty { word = Self.takes(target.name, state.path) }
+            if let last, free.contains(last) { take = Take(title: "Use \(last)", model: last) }
+            else if free.isEmpty, ![.checking, .loading].contains(catalog.state) { take = Take(title: "Use \(target.name)") }
+            return
         }
         think(conversation, local: state.engine.local && state.chosen?.cloud != true)
     }
@@ -79,6 +97,11 @@ struct ModelChoices: Equatable {
         }
         // How hard the chat's own model thinks says nothing of another engine's.
         if !moves { think(conversation, local: own.local && catalog.models.first { $0.id == current }?.cloud != true) }
+    }
+
+    /// What a model does that is chosen while another engine is looked at on a page.
+    static func takes(_ engine: String, _ folder: String) -> String {
+        "Once you choose a model here, new chats" + (LooseChats.is(folder) ? "" : " in " + Project(path: folder).name) + " run on \(engine)."
     }
 
     @MainActor private mutating func think(_ conversation: ChatSessionController?, local: Bool) {
@@ -131,10 +154,10 @@ struct ModelPanel: View {
     let panels: ChoicePanels
     static let width: CGFloat = 460, tallest: CGFloat = 286
 
-    private var target: any Engine { chat.map { chat in panels.looked.map { state.engine($0, under: chat) } ?? chat.engine ?? state.engine } ?? state.engine }
+    private var target: any Engine { panels.looked.map { state.engine($0, under: chat) } ?? chat?.engine ?? state.engine }
 
     var body: some View {
-        let choices = chat.flatMap { chat in conversation.map { ModelChoices(state, chat: chat, conversation: $0, looked: panels.looked) } } ?? ModelChoices(state, conversation: conversation)
+        let choices = chat.flatMap { chat in conversation.map { ModelChoices(state, chat: chat, conversation: $0, looked: panels.looked) } } ?? ModelChoices(state, conversation: conversation, looked: panels.looked, last: panels.last)
         VStack(alignment: .leading, spacing: 0) {
             engines(choices)
             ChoiceLook.line
@@ -144,20 +167,22 @@ struct ModelPanel: View {
                 thinking(choices)
             }
             ChoiceLook.line
-            foot
+            foot(choices)
         }
         .font(.system(size: 13))
         .frame(width: Self.width)
         .task { await state.lookAtEngines() }
         // The list of an engine that is only looked at is kept while it is.
         .task(id: panels.looked) {
-            guard let chat, panels.looked != nil else { return }
-            await state.keepList(of: target, for: chat.tool)
+            guard panels.looked != nil else { return }
+            await state.keepList(of: target, for: tool)
         }
     }
 
+    private var tool: String { chat?.tool ?? state.tool }
+
     private func engines(_ choices: ModelChoices) -> some View {
-        let facts = chat.map { choices.moves ? state.facts(looking: target, for: $0) : ChatHeader.Facts(state, of: $0) } ?? ChatHeader.Facts(state)
+        let facts = choices.moves ? state.facts(looking: target, for: tool) : chat.map { ChatHeader.Facts(state, of: $0) } ?? ChatHeader.Facts(state)
         return HStack(spacing: 2) {
             ForEach(choices.engines) { tab in
                 ChoiceTab(title: tab.kind.name, on: tab.on, dot: Self.dot(tab.state), marked: panels.spot == .init(area: .engine, id: tab.id)) { state.choose(engine: tab.kind, chat, panels) }
@@ -169,9 +194,9 @@ struct ModelPanel: View {
             case .waiting: ProgressView().controlSize(.mini)
             case .trouble, .unknown:
                 Text(facts.action == .start ? "Stopped" : facts.short == facts.name ? facts.status : facts.short).foregroundStyle(ChatInk.warning).help(facts.help)
-                if facts.action == .start { Button("Start") { if let chat { state.start(target, under: chat) } else { state.startServer() } }.controlSize(.small) }
+                if facts.action == .start { Button("Start") { if chat == nil, !choices.moves { state.startServer() } else { state.start(target) } }.controlSize(.small) }
                 else if facts.action == .reload {
-                    Button("Reload") { if let chat { if choices.moves { state.listNow(target, for: chat.tool) } else { state.reload(of: chat) } } else { state.perform(.reload) } }.controlSize(.small)
+                    Button("Reload") { if choices.moves { state.listNow(target, for: tool) } else if let chat { state.reload(of: chat) } else { state.perform(.reload) } }.controlSize(.small)
                 }
             }
         }
@@ -244,11 +269,18 @@ struct ModelPanel: View {
 
     /// The chosen model's memory with Load or Unload, and under it where more is to be had. A chat on another engine than the
     /// window's has no memory to say: the window knows only its own.
-    @ViewBuilder private var foot: some View {
+    private func foot(_ choices: ModelChoices) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let take = choices.take {
+                HStack(spacing: 8) {
+                    if take.model != nil { Text("Used here last").foregroundStyle(ChatInk.secondary) }
+                    Spacer(minLength: 6)
+                    Button(take.title) { state.take(take, panels) }.controlSize(.small).lineLimit(1).truncationMode(.middle)
+                }
+            }
             if let model = chat == nil ? state.chosen : chat.flatMap({ state.otherEngine(of: $0) == nil ? state.catalog.model(conversation?.model ?? $0.model) : nil }), panels.looked == nil {
                 HStack(spacing: 8) {
-                    Text(state.loading(model) ? "Loading…" : state.unloading(model) ? "Unloading…" : ([model.cloud ? "What you write leaves this Mac" : model.availability]
+                    Text(state.loading(model) ? "Loading…" : state.unloading(model) ? "Unloading…" : ([model.cloud || NetEngine.elsewhere(state.engine) != nil ? "What you write leaves this Mac" : model.availability]
                          + (model.cloud || !model.loaded ? [] : [state.catalog.memory(model), model.slowness])).filter { !$0.isEmpty }.joined(separator: ", "))
                         .foregroundStyle(ChatInk.secondary).lineLimit(1).help(ModelStatus.help(state, model))
                     Spacer(minLength: 6)
@@ -259,7 +291,8 @@ struct ModelPanel: View {
                 }
             }
             HStack(spacing: 14) {
-                if chat == nil {
+                // Both are of the project's own engine, and not of one that is looked at.
+                if chat == nil, !choices.moves {
                     link("Browse Models…") { state.show(.models) }
                     // The Harness Benchmark, set up for this project's model or harness.
                     if let question = state.harnessesQuestion {
@@ -285,11 +318,11 @@ struct ModelPanel: View {
 extension PickerState {
     // MARK: Engines, for the panel
 
-    /// How an engine is that a chat only looks at: as its list came back.
-    func facts(looking target: any Engine, for chat: OpenChat) -> ChatHeader.Facts {
+    /// How an engine is that is only looked at: as its list came back.
+    func facts(looking target: any Engine, for tool: String) -> ChatHeader.Facts {
         if target.identity == engine.identity { return ChatHeader.Facts(self) }
-        let found = catalog(of: target, for: chat.tool).state, starting = startingElsewhere.contains(target.identity), catalog = Catalog(state: found, engine: target.name)
-        return ChatHeader.Facts(harness: chat.harness.name, model: chat.model, engine: target.name, startable: target.has(.start), catalog: catalog, starting: starting,
+        let found = catalog(of: target, for: tool).state, starting = startingElsewhere.contains(target.identity), catalog = Catalog(state: found, engine: target.name)
+        return ChatHeader.Facts(harness: harness(tool).name, model: "", engine: target.name, startable: target.has(.start), catalog: catalog, starting: starting,
                                 unresponsive: false, absent: found == .offline && !present(target), status: starting ? "Starting…" : catalog.message)
     }
 
@@ -301,9 +334,9 @@ extension PickerState {
             return .init(kind: each, on: each == kind, state: title == each.name ? known : nil, help: title == each.name ? "The models of \(each.name)" : title)
         }
     }
-    /// The engine of this kind for a chat: its own, the window's, or as the settings have it.
-    func engine(_ kind: EngineKind, under chat: OpenChat) -> any Engine {
-        if let own = chat.engine, own.kind == kind { return own }
+    /// The engine of this kind for a chat or the page: the chat's own, the window's, or as the settings have it.
+    func engine(_ kind: EngineKind, under chat: OpenChat? = nil) -> any Engine {
+        if let own = chat?.engine, own.kind == kind { return own }
         return engine.kind == kind ? engine : engines(kind, store)
     }
     /// What any engine lists for a harness: the window's own, or what the engine said last.
@@ -336,14 +369,24 @@ extension PickerState {
     // MARK: What a click or a key in the panel does
 
     func choose(engine kind: EngineKind, _ chat: OpenChat?, _ panels: ChoicePanels) {
-        guard let chat else { pickEngine(kind); return }
-        panels.looked = kind == (chat.engine ?? engine).kind ? nil : kind
+        // A look alone: a chat goes on there with a model of it, and so does a project.
+        panels.looked = kind == (chat.map { ($0.engine ?? engine).kind } ?? projectEngine) ? nil : kind
+        panels.last = chat == nil && panels.looked != nil ? last(on: kind) : nil
+    }
+    /// On a page: the engine that is looked at becomes the project's.
+    func take(_ take: ModelChoices.Take, _ panels: ChoicePanels) {
+        guard let kind = panels.looked else { return }
+        (panels.looked, panels.last) = (nil, nil)
+        self.take(kind, model: take.model)
     }
     /// A model that is chosen already closes the panel.
     func choose(model row: ModelChoices.Row, _ chat: OpenChat?, _ conversation: ChatSessionController?, _ panels: ChoicePanels) {
         guard row.refusal == nil else { return }
         guard !row.chosen else { panels.open = nil; return }
-        guard let chat, let conversation else { pickModel(row.id); return }
+        guard let chat, let conversation else {
+            if panels.looked == nil { pickModel(row.id) } else { take(.init(title: "", model: row.id), panels) }
+            return
+        }
         guard let looked = panels.looked else { Task { await conversation.asked { try await conversation.setModel(row.id) } }; return }
         let target = engine(looked, under: chat)
         panels.looked = nil
@@ -382,11 +425,15 @@ extension PickerState {
             return true
         }
         let chat = terminals.shown, conversation = chat?.conversation ?? (chat == nil ? draft?.conversation : nil)
-        let choices = chat.flatMap { chat in conversation.map { ModelChoices(self, chat: chat, conversation: $0, looked: panels.looked) } } ?? ModelChoices(self, conversation: conversation)
+        let choices = chat.flatMap { chat in conversation.map { ModelChoices(self, chat: chat, conversation: $0, looked: panels.looked) } } ?? ModelChoices(self, conversation: conversation, looked: panels.looked, last: panels.last)
         guard enter else { panels.spot = choices.moved(panels.spot, down: down, across: across); return true }
         switch panels.spot?.area {
         case .engine:
-            guard let tab = choices.engines.first(where: { $0.id == panels.spot?.id }), !tab.on else { panels.open = nil; break }
+            guard let tab = choices.engines.first(where: { $0.id == panels.spot?.id }), !tab.on else {
+                // Once more on one that is looked at: with what the project had there last.
+                if let take = choices.take { self.take(take, panels) } else { panels.open = nil }
+                break
+            }
             choose(engine: tab.kind, chat, panels)
         case .model:
             guard let row = choices.rows.first(where: { $0.id == panels.spot?.id }) else { panels.open = nil; break }

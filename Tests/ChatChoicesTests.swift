@@ -108,7 +108,7 @@ extension Tests {
         check(gone == "only-nowhere is not on oMLX any more." && chat.engine?.kind == .ollama, "A model that has gone is not gone to: \(gone ?? "nothing")")
         silent.set(true)
         await state.list(fakes[.ollama]!, for: "claude")
-        let quiet = state.facts(looking: fakes[.ollama]!, for: chat)
+        let quiet = state.facts(looking: fakes[.ollama]!, for: chat.tool)
         check(quiet.engine == .trouble, "An engine that is looked at says when it doesn't answer: \(quiet.words)")
         silent.set(false)
 
@@ -140,6 +140,86 @@ extension Tests {
         check(shut.rows.allSatisfy { $0.refusal != nil } && why?.isEmpty == false && shut.word == why && copilot.engine?.kind == .omlx, "What can't run there says why: \(why ?? "nothing")")
         for each in state.terminals.chats { state.terminals.close(each) }
         for each in other.terminals.chats { other.terminals.close(each) }
+    }
+
+    /// The model's panel on a project's page: a click on another engine only looks, a model of it takes it. And an engine on another
+    /// computer, which the page says before a word is written.
+    @MainActor static func chatLooks(_ root: URL) async throws {
+        func model(_ id: String) -> Model { Model(id: id, alias: "", loaded: true, loading: false, favorite: false, limit: 131_072, reason: "", blocked: false, estimated: false, served: true) }
+        let folder = root.appendingPathComponent("looks/shop", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let first = [model("only-omlx"), model("second-omlx")], second = [model("only-ollama"), model("other-ollama")], third = [model("far-30B")]
+        let far = EndpointEngine(settings: EndpointSettings(url: "http://192.168.1.20:8000", confirmed: "http://192.168.1.20:8000"), key: "", helper: "/nowhere", live: EndpointLive())
+        let fakes: [EngineKind: any Engine] = [.omlx: FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .ready, models: first) }), .ollama: FakeEngine(kind: .ollama, answer: { _ in Catalog(state: .ready, models: second) }),
+                                               .endpoint: far]
+        var services = inert
+        services.present = { _ in true }
+        services.ollama = { _ in true }
+        let store = Store(root.appendingPathComponent("looks-config")), silent = Shared(false)
+        let state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] },
+                                fetch: { engine, tool in engine.kind == .endpoint ? silent.get() ? Catalog(state: .offline, engine: engine.name) : Catalog(state: .ready, models: third) : await engine.catalog(for: tool) },
+                                services: services, engines: { kind, _ in fakes[kind]! })
+        state.projects = [Project(path: folder.path)]
+        state.path = folder.path
+        state.catalog = Catalog(state: .ready, models: first)
+        state.pickModel("only-omlx")
+        await state.settled()
+        let panels = state.drafts.panels
+        func choices() -> ModelChoices { ModelChoices(state, conversation: nil, looked: panels.looked, last: panels.last) }
+        func choose(_ id: String) async {
+            if let row = choices().rows.first(where: { $0.id == id }) { state.choose(model: row, nil, nil, panels) } else { check(false, "\(id) is there to choose") }
+            await state.settled()
+        }
+
+        panels.open = .model
+        state.choose(engine: .ollama, nil, panels)
+        check(choices().word == "Asking Ollama…" && choices().engines.map(\.on) == [false, true, false] && choices().take == nil, "A click on another engine asks it for its models")
+        await state.list(fakes[.ollama]!, for: state.tool)
+        await state.settled()
+        let looked = choices()
+        check(looked.moves && looked.rows.map(\.id) == ["only-ollama", "other-ollama"] && looked.rows.allSatisfy { !$0.chosen && $0.refusal == nil } && looked.take == nil
+              && looked.word == "Once you choose a model here, new chats in shop run on Ollama.", "It lists them, and says what one of them does: \(looked.word ?? "nothing")")
+        check(state.projectEngine == .omlx && state.engine.kind == .omlx && state.modelID == "only-omlx" && store.engines().isEmpty, "The project has its engine and its model meanwhile")
+        panels.open = nil
+        check(panels.looked == nil && state.projectEngine == .omlx && ProjectWord.of(state).text != "Choose a model first", "and still has them after Escape: \(ProjectWord.of(state).text)")
+
+        panels.open = .model
+        state.choose(engine: .ollama, nil, panels)
+        await choose("other-ollama")
+        check(state.projectEngine == .ollama && state.engine.kind == .ollama && state.modelID == "other-ollama" && state.chosen?.id == "other-ollama" && panels.looked == nil && panels.open == .model,
+              "A model takes the engine with it, in one step: \(state.projectEngine) \(state.modelID)")
+
+        // The one that was used there last is a button away, and one more Return for the keys.
+        state.choose(engine: .omlx, nil, panels)
+        await state.list(fakes[.omlx]!, for: state.tool)
+        check(choices().take == .init(title: "Use only-omlx", model: "only-omlx") && state.projectEngine == .ollama, "Back there, the model it had is offered: \(String(describing: choices().take))")
+        panels.spot = .init(area: .engine, id: "omlx")
+        check(state.runsKey(36), "Return is the panel's")
+        await state.settled()
+        check(state.projectEngine == .omlx && state.modelID == "only-omlx", "It takes the engine with that model")
+
+        // An engine that lists nothing can still be chosen, without a model: the page then says what is wrong.
+        silent.set(true)
+        state.choose(engine: .endpoint, nil, panels)
+        await state.list(far, for: state.tool)
+        check(choices().take == .init(title: "Use Custom Endpoint") && choices().rows.isEmpty && choices().word == "It has no address yet. Engine Settings… takes one.", "One without a model says why: \(choices().word ?? "nothing")")
+        silent.set(false)
+        await state.list(far, for: state.tool)
+        await choose("far-30B")
+        let word = ProjectWord.of(state)
+        check(word.text == "On another computer: what you write leaves this Mac" && word.sign == .symbol("network") && word.inLine && word.help == "Runs at 192.168.1.20: every prompt, file and reply of a chat goes there",
+              "An engine on another computer is said before anything is written: \(word)")
+        panels.open = nil
+
+        // The same for the chats that run: the engine each is on now says where its model is.
+        let away = OpenChat.still(folder: folder.path, model: "far-30B", tool: "claude", phase: .running, engine: far), near = OpenChat.still(folder: folder.path, model: "only-omlx", tool: "claude", phase: .running, engine: fakes[.omlx]!)
+        for chat in [away, near] { state.terminals.add(chat); state.network.set(chat.id, NetSwitches()) }
+        check(state.network.modelNow?(away.id) == .elsewhere("192.168.1.20") && state.network.modelNow?(near.id) == .here && state.network.modelNow?(UUID()) == nil, "The network's page asks the chat's own engine")
+        for chat in [away, near] { state.terminals.close(chat) }
+        check(ProjectWord.leaves(state) != nil, "It stands in the line whatever else is said under it")
+        state.take(.omlx, model: "only-omlx")
+        await state.settled()
+        check(ProjectWord.leaves(state) == nil, "and not for a model on this Mac")
     }
 
     private static func choicesSoon(_ limit: Duration = .seconds(10), _ done: () -> Bool) async -> Bool {

@@ -23,6 +23,10 @@ struct NetEngine: Sendable, Equatable {
         guard let place = engine.flatMap(of), !ChatNetwork.here(place.host) else { return nil }
         return outside(host: place.host, running: running)
     }
+    /// The host an engine answers at when that is not this Mac.
+    static func elsewhere(_ engine: any Engine) -> String? {
+        of(engine).flatMap { ChatNetwork.here($0.host) ? nil : $0.host }
+    }
     static func outside(host: String, running: Bool = false) -> String {
         "Block Internet lets a chat reach only this Mac, and this chat's model is at \(host), "
             + (running ? "so it was not switched on. Choose a model on this Mac first."

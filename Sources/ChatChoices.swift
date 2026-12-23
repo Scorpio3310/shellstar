@@ -7,11 +7,13 @@ import SwiftUI
 /// Which panel of a field is open, and where the arrow keys are in it. The page has one, and each conversation has its own.
 @MainActor @Observable final class ChoicePanels {
     enum Panel: Equatable { case harness, model }
-    var open: Panel? { didSet { if open != oldValue { (spot, looked, more) = (nil, nil, false) } } }
+    var open: Panel? { didSet { if open != oldValue { (spot, looked, last, more) = (nil, nil, nil, false) } } }
     /// Where the arrow keys are.
     var spot: ChoiceSpot?
-    /// In a chat: the engine whose models are looked at, which the chat doesn't run on. It moves there with a model.
+    /// The engine whose models are looked at, which the chat or the project isn't on. It goes there with a model.
     var looked: EngineKind?
+    /// On a page: the model the project had last on that one.
+    var last: String?
     /// More Harnesses… is open.
     var more = false
 

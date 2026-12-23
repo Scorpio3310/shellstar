@@ -321,7 +321,9 @@ extension Tests {
             while held.get() { try? await Task.sleep(for: .milliseconds(2)) }
             return engine.identity == runs.identity ? answer.get() : .ready
         }
-        let (state, chat, talk, program) = try windowed(root, "pi", services: services, catalog: known, window: window, runs: runs)
+        let (state, chat, talk, program) = try windowed(root, "pi", services: services, catalog: known, window: window, runs: runs, lists: { engine, _ in
+            Catalog(state: engine.identity == runs.identity ? answer.get() : .ready, engine: engine.name)
+        })
         func facts() -> ChatHeader.Facts { ChatHeader.Facts(state, of: chat) }
         func says() -> String { "\(facts().words), \(facts().engine), \(EngineStatusMenu.state(facts()))" }
         check(facts().name == "oMLX" && facts().engine == .unknown && state.engine.name == "Ollama" && EngineStatusMenu.state(facts()) == "Not asked yet",
@@ -356,12 +358,17 @@ extension Tests {
 
         // Start is the chat's engine's.
         func started() -> Int { (try? String(contentsOfFile: note, encoding: .utf8))?.split(separator: "\n").count ?? 0 }
+        // The model's panel looked at it, and asks again only in half a minute.
+        func panel() -> Catalog.State { state.catalog(of: runs, for: "pi").state }
+        await state.list(runs, for: "pi")
+        check(panel() == .offline, "The panel has it stopped: \(panel())")
         state.startServer(of: chat)
         check(facts().engine == .waiting && !state.starting && EngineStatusMenu.state(facts()) == "Starting…", "Start starts it, and not the window's: \(says())")
         check(await until { started() == 1 }, "Its own tool ran")
         answer.set(.ready)
         fm.createFile(atPath: go, contents: nil)
         check(await until { facts().engine == .running } && state.notice.isEmpty, "Once started it is asked, and runs: \(says())")
+        check(panel() == .ready, "and its panel has what it lists by the time it says so, with no round between: \(panel())")
         answer.set(.offline)
         fm.createFile(atPath: fails, contents: nil)
         state.startServer(of: chat)

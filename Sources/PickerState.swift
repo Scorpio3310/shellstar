@@ -3426,6 +3426,8 @@ final class PickerState {
                 // Another engine is asked by itself. From a notice it is not the window's to tell about.
                 guard own else {
                     let state = await self.ask(target)
+                    // A panel that shows its models would say Stopped until it asks again, which is half a minute.
+                    if state != .offline, self.lists[id] != nil { await self.list(target, for: self.tool) }
                     self.startingElsewhere.remove(id)
                     if asked, failed, state == .offline { self.notice = "Start \(name) in Applications, then retry." }
                     return

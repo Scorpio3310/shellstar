@@ -6,6 +6,7 @@
 
 - **Stop in a Codex chat ends its subagents too.** Until now it ended only the main turn: the chat said Stopped, and the subagents went on, ran more commands and changed files. If you use Codex with subagents, please update. Now Stop ends every one of them, those they started and what they run, and the chat says Stopped only once nothing runs any more. What can't be ended is named.
 - **A Codex chat is at work until its subagents are,** as with Claude Code. It said Done while they worked on. Now it says how many work, other chats wait their turn, a finished one has its report in its row, one that failed says why, **Stop** beside one ends that one, and what they changed is in the turn's changes and in **Undo**.
+- **Stop in a Mistral Vibe chat ends its subagents too.** They worked on after Stop, for minutes, and their questions came up under a turn that was over. Now they end with it, which takes a few seconds, as Vibe is started again on the same conversation. The chat is at work until they are through, and each has its report.
 
 ## 1.0.2
 

@@ -419,6 +419,7 @@ extension Tests {
         try await acpEmptySession()
         try await acpNarrowest()
         try await acpWithdrawn()
+        try await vibeCrew()
     }
 
     /// Reading and writing the protocol's lines.

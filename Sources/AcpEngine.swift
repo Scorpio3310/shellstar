@@ -170,6 +170,16 @@ actor AcpEngine: ChatEngine {
     }
     private var asking = 0
     private var given: Set<String> = []
+    /// Mistral Vibe's subagents, which work on when its reply is over and when it is told to stop.
+    private var crew = VibeCrew()
+    /// How the turn ends once they are through: its reply is over.
+    private var held: ChatTurn.Stop?
+    private var crewTold: ChatCrew?
+    private var watching = false
+    /// The person stopped them, and their program is being started again without them.
+    private var endsCrew = false
+    /// The call whose subagent asks.
+    private var nesting: String?
     private var usage = ChatUsage()
     private var errors: [String] = []
     private var stopping = false, ended = false
@@ -189,7 +199,7 @@ actor AcpEngine: ChatEngine {
     /// own requests wait instead, for an agent that fetches something first (see `AcpHarness.fetching`).
     init(harness: String, messages: String? = nil, patience: Duration = .seconds(120), grace: Duration = .seconds(5), lull: Duration = .seconds(30),
          aliases: @escaping @Sendable () async -> [String: String] = { [:] }, cut: @escaping @Sendable (String, String) -> Bool = { _, _ in false },
-         first: @escaping @Sendable (ChatStart) -> Duration? = { _ in nil }, connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
+         first: @escaping @Sendable (ChatStart) -> Duration? = { _ in nil }, vibe: URL? = nil, connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
         self.harness = harness
         names = aliases
         self.cut = cut
@@ -198,6 +208,7 @@ actor AcpEngine: ChatEngine {
         self.first = first
         self.grace = grace
         self.lull = lull
+        if let vibe { crew.root = vibe }
         tag = messages ?? "acp-" + UUID().uuidString.prefix(8).lowercased()
         offered = Mutex(Offered(modes: AcpHarness.modes(harness), capabilities: .standard(harness)))
         (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
@@ -372,6 +383,8 @@ actor AcpEngine: ChatEngine {
         guard let connection, !ended, let session else { throw ChatEngineError.notRunning }
         let prompt = try Self.prompt(message, agent: agent)
         let turn = self.turn ?? open()
+        held = nil
+        tellCrew()
         // What the agent asks from now on may be about this message.
         stopped = nil
         messages += 1
@@ -393,6 +406,7 @@ actor AcpEngine: ChatEngine {
         cancelApprovals()
         cancelQuestions()
         write(Acp.notification("session/cancel", .object(["sessionId": .string(session)])))
+        if !crew.left.isEmpty { return endCrew(turn) }
         let grace = grace, again = AcpHarness.cancelsAgain(harness) ? grace / 3 : nil
         Task {
             if let again {
@@ -658,8 +672,11 @@ actor AcpEngine: ChatEngine {
     /// Starts the program again on the same session with another model of the chat's engine, which its recipe then
     /// registers: what it says of the session's turns again is not said, the chat has them.
     private func relaunch(model next: String) async throws {
+        guard turn == nil, prompts.isEmpty, !endsCrew else { throw ChatEngineError.refused("The model changes once the turn has ended.") }
+        try await restart(on: next)
+    }
+    private func restart(on next: String) async throws {
         guard var start = begun, let session else { throw ChatEngineError.notRunning }
-        guard turn == nil, prompts.isEmpty else { throw ChatEngineError.refused("The model changes once the turn has ended.") }
         start.model = next
         start.resume = session
         start.permission = mode.map(ChatPermission.init(rawValue:)) ?? start.permission
@@ -880,7 +897,96 @@ actor AcpEngine: ChatEngine {
             stop = said == .endTurn && session.map { cut($0, begun?.folder ?? "") } == true ? .maxTokens : said
         case .failure(let failure): stop = .error(failure.code == Acp.authRequired ? failure.said : failure.words)
         }
+        guard !holds(stop) else { return }
         close(stop)
+    }
+
+    // MARK: Mistral Vibe's subagents
+
+    /// A subagent has begun. For Vibe the call is over with that; in the chat it goes on for as long as the agent is known to
+    /// work. False for any other call.
+    private func began(_ id: String, _ update: AcpJSON) -> Bool {
+        guard harness == "vibe", !loading, let said = update["_meta"], said["effect_kind"]?.string == "subagent", let child = said["child_session_id"]?.string else { return false }
+        tools[id]?.done = true
+        crew.began(child, call: id, task: said["task"]?.string ?? tools[id]?.title ?? "")
+        watchCrew()
+        return true
+    }
+
+    /// Reads what the subagents' own records say, once a second while one may work.
+    private func watchCrew() {
+        guard !watching else { return }
+        watching = true
+        Task {
+            while !ended, !endsCrew, crew.fresh() || !crew.working.isEmpty || held != nil {
+                heardOfCrew()
+                try? await Task.sleep(for: Self.look)
+            }
+            watching = false
+        }
+    }
+    /// How often the records are looked at. They are read only where they grew.
+    static let look = Duration.seconds(1)
+
+    private func heardOfCrew() {
+        for agent in crew.look() where agent.state.ended {
+            let why: String? = if case .failed(let why) = agent.state { why } else { agent.says }
+            emit(.toolFinished(id: agent.call, output: why, failed: { if case .failed = agent.state { true } else { false } }()))
+            if agent.state == .stopped { emit(.toolUpdated(id: agent.call, ChatToolUpdate(status: .cancelled))) }
+        }
+        // Of these nobody will hear any more: the call is over, as Vibe says.
+        for agent in crew.forgo() { emit(.toolFinished(id: agent.call, output: nil, failed: false)) }
+        tellCrew()
+        // Vibe may go on by itself with what they came back with: the turn is over once it says nothing more.
+        if let held, crew.working.isEmpty, !crew.fresh(), approvals.isEmpty, ContinuousClock.now - heardAt >= Self.look * 2 {
+            self.held = nil
+            close(held)
+        }
+    }
+
+    /// Whether the turn stays open though its reply is over: subagents of it work on.
+    private func holds(_ stop: ChatTurn.Stop) -> Bool {
+        if endsCrew { return true }
+        guard harness == "vibe", !crew.left.isEmpty else { return false }
+        heardOfCrew()
+        guard !crew.working.isEmpty || crew.fresh() else { return false }
+        held = stop
+        endSegment()
+        watchCrew()
+        tellCrew()
+        return true
+    }
+    private func tellCrew() {
+        let news = endsCrew ? ChatCrew(stopping: true) : held != nil && !crew.working.isEmpty ? crew.roll : nil
+        guard news != crewTold else { return }
+        crewTold = news
+        emit(.crew(news))
+    }
+
+    /// A Stop while subagents are at work, or may be. Nothing that Vibe takes over ACP ends them but the end of its program,
+    /// so that is started again, on the same conversation. The chat has stopped once they are gone, and takes the next
+    /// message then.
+    private func endCrew(_ stopping: String) {
+        guard !endsCrew else { return }
+        endsCrew = true
+        held = nil
+        tellCrew()
+        let grace = grace
+        Task {
+            // The reply's own end first, which Vibe writes down with the conversation.
+            let clock = ContinuousClock(), limit = clock.now + grace
+            while !ended, prompts.values.contains(stopping), clock.now < limit { try? await Task.sleep(for: .milliseconds(30)) }
+            guard !ended, turn == stopping else { return }
+            endSegment()
+            prompts = [:]
+            (replayed, turn) = (nil, nil)
+            // A failure is said as the chat's end.
+            guard let model = begun?.model, (try? await restart(on: model)) != nil else { return }
+            crew.leave()
+            endsCrew = false
+            crewTold = nil
+            emit(.turnEnded(.cancelled, usage: usage == ChatUsage() ? nil : usage))
+        }
     }
 
     private func update(_ update: AcpJSON) {
@@ -1051,6 +1157,10 @@ actor AcpEngine: ChatEngine {
         var title = update["title"]?.string.flatMap {
             AcpHarness.title($0, harness: harness, tool: name ?? tools[id]?.name, input: update["rawInput"] ?? tools[id]?.input)
         }
+        // Mistral Vibe calls the start of a subagent by the name the model gave it; the row says what it is to do.
+        if harness == "vibe", let said = update["_meta"], said["effect_kind"]?.string == "subagent", let task = said["task"]?.string, !task.isEmpty {
+            title = TerminalText.plain(task, limit: 200)
+        }
         var kind = Acp.kind(update["kind"]?.string)
         // A program that the model wrote runs commands and calls tools: OpenCode 2's "execute", which it calls `other`.
         if Self.program(update["rawInput"]) != nil, kind == nil || kind == .other {
@@ -1125,6 +1235,7 @@ actor AcpEngine: ChatEngine {
             tools[id]?.output = text
             emit(.toolOutputDelta(id: id, String(text.dropFirst(said.count))))
         }
+        if status == .done, began(id, update) { return }
         if status == .done || status == .failed {
             tools[id]?.done = true
             let output = text ?? Acp.output(update["rawOutput"])
@@ -1172,7 +1283,7 @@ actor AcpEngine: ChatEngine {
         // One that was on its way as the person stopped the turn, or comes once it is over about a call of it: nobody is
         // asked, and the call is not allowed.
         let about = params["toolCall"]?["toolCallId"]?.string.flatMap { tools[$0]?.turn }
-        if let stopped, turn == stopped || about == stopped {
+        if endsCrew || stopped != nil && (turn == stopped || about == stopped) {
             write(Acp.result(request, .object(["outcome": .object(["outcome": .string("cancelled")])])))
             return
         }
@@ -1180,6 +1291,9 @@ actor AcpEngine: ChatEngine {
         let call = params["toolCall"] ?? .object([:])
         let toolID = call["toolCallId"]?.string ?? "permission-\(asking + 1)"
         if turn == nil { open() }
+        // Mistral Vibe asks for a subagent as if the main conversation asked: the card goes under the call that started it.
+        if harness == "vibe", tools[toolID] == nil { nesting = crew.owner(of: toolID)?.call }
+        defer { nesting = nil }
         if tools[toolID] == nil {
             // A request about no call the agent said: its card shows what the request does, as Hermes Agent's diff.
             var said = call
@@ -1403,6 +1517,8 @@ actor AcpEngine: ChatEngine {
         let id = "\(tag)-turn-\(turns)"
         turn = id
         failedRequests = 0
+        crewTold = nil
+        crew.begin()
         emit(.turnStarted(id: id))
         if !loading, !ends { attend(id) }
         return id
@@ -1419,7 +1535,7 @@ actor AcpEngine: ChatEngine {
     }
     private func goesOn(_ id: String) -> Bool {
         guard turn == id, !ended, !prompts.values.contains(id) else { return false }
-        if busy(id) || ContinuousClock.now - heardAt < lull { return true }
+        if busy(id) || held != nil || endsCrew || !crew.working.isEmpty || ContinuousClock.now - heardAt < lull { return true }
         close(id == stopped ? .cancelled : .endTurn)
         return false
     }
@@ -1439,6 +1555,8 @@ actor AcpEngine: ChatEngine {
         }
         failedRequests = 0
         turn = nil
+        held = nil
+        crewTold = nil
         tools = tools.filter { !$0.value.done }
         emit(.turnEnded(stop, usage: loading || usage == ChatUsage() ? nil : usage))
     }
@@ -1475,7 +1593,7 @@ actor AcpEngine: ChatEngine {
 
     private func emit(_ event: ChatEvent) {
         if quiet, !Self.kept(event) { return }
-        continuation.yield(event)
+        continuation.yield(nesting.map { .child(of: $0, event) } ?? event)
     }
     /// What a program started again on the same session still says: what it asks, and how it ends.
     private static func kept(_ event: ChatEvent) -> Bool {

@@ -282,7 +282,10 @@ private final class LiveLaunch: Sendable {
                 let pipe = try start(words, begun.folder)
                 return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() })
             }
-            default: return AcpEngine(harness: harness) { begun, words in
+            default:
+                // The checks' program leads the app's own places away from the person's: the harness writes in the run's home.
+                let records = harness == "vibe" ? ProcessInfo.processInfo.environment["HOME"].map { URL(fileURLWithPath: $0 + "/.vibe/logs/session/unified", isDirectory: true) } : nil
+                return AcpEngine(harness: harness, vibe: records) { begun, words in
                 let pipe = try start(words, begun.folder)
                 return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() }, browser: .init(servers: launched == nil ? servers : []))
             }

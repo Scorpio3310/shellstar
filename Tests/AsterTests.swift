@@ -47,6 +47,7 @@ extension Tests {
         try await asterRecorded(temp)
         try await asterView()
         try await asterMenu()
+        try asterMotion()                       // AsterMotionTests.swift
         try await asterPlace(temp)              // AsterPlaceTests.swift
     }
 

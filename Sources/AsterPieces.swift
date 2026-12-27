@@ -65,6 +65,27 @@ enum AsterPieces {
         MMMMMMm...
         MMMMMm....
         """
+    /// Between those a hand has two places more: a little under the uppermost, and a little over the foremost.
+    static let rightUpper: AsterPiece = """
+        ......hhM..
+        .....hHhMM.
+        ...hhMMMMMm
+        ..hhMMMMMMm
+        hMMMMMMMMMm
+        MMMMMMMMMm.
+        MMMMMMMMm..
+        MMMMMMMm...
+        MMMMMMm....
+        """
+    static let rightLower: AsterPiece = """
+        .......hhM..
+        ...hhhhMMMm.
+        MMMMMMMMMMMm x3
+        MMMMMMMMMMm.
+        MMMMMMMMmm..
+        MMMMMmmm....
+        MMmmm.......
+        """
     static let rightReach: AsterPiece = """
         ......hhhhM..
         MMMMMMhMMMMm.
@@ -92,6 +113,28 @@ enum AsterPieces {
         ..mMMMMMMM
         ...mMMMMMM
         ....mMMMMM
+        """
+    static let leftUpper: AsterPiece = """
+        ..hHh......
+        .hHhhM.....
+        hHhMMMMM...
+        hhMMMMMMM..
+        hMMMMMMMMMM
+        .mMMMMMMMMM
+        ..mMMMMMMMM
+        ...mMMMMMMM
+        ....mMMMMMM
+        """
+    static let leftLower: AsterPiece = """
+        ..hHh.......
+        .hHhhMMMM...
+        hHhMMMMMMMMM
+        hhMMMMMMMMMM
+        hMMMMMMMMMMM
+        .mMMMMMMMMMM
+        ..mmMMMMMMMM
+        ....mmmMMMMM
+        .......mmmMM
         """
     static let leftReach: AsterPiece = """
         ..hhhhh......
@@ -122,6 +165,11 @@ enum AsterPieces {
         .mMMMmm....
         ..mmm......
         """
+    /// The trunk's last two rows once more, on the feet: when the body rises from them, there is no gap.
+    static let ankles: AsterPiece = """
+        ..mMMMMmm..
+        ..mmmmmmm..
+        """
     static let feet: AsterPiece = """
         ..fff.fff..
         mffff.mffff
@@ -137,6 +185,11 @@ enum AsterPieces {
         .KK.
         KwwK
         KwKK
+        KKKK
+        .KK.
+        """
+    static let eyesHalf: AsterPiece = """
+        KKKK
         KKKK
         .KK.
         """

@@ -94,6 +94,15 @@ struct AsterCells: Hashable, Sendable {
             }
         }
     }
+    /// Only the cells of the piece that `shows` lets through.
+    mutating func put(_ piece: AsterPiece, _ x: Int, _ y: Int, _ swap: AsterSwap? = nil, where shows: (Int, Int) -> Bool) {
+        for row in 0 ..< piece.high {
+            for column in 0 ..< piece.wide where shows(column, row) {
+                let letter = piece.cells[row * piece.wide + column]
+                set(x + column, y + row, swap.map { $0.table[Int(letter)] } ?? letter)
+            }
+        }
+    }
     /// The rows of another picture from one on.
     mutating func put(_ other: AsterCells, _ x: Int, _ y: Int, from first: Int, rows: Int) {
         for row in 0 ..< rows where first + row < other.high { for column in 0 ..< other.wide { set(x + column, y + row, other.cells[(first + row) * other.wide + column]) } }
@@ -175,8 +184,17 @@ enum AsterArt {
         /// It taps with one foot.
         var taps = false
     }
-    private static let dimmed: AsterSwap = "H1h1M2m3f4"
+    static let dimmed: AsterSwap = "H1h1M2m3f4"
 
+    static func mouth(_ mouth: Mouth) -> AsterPiece {
+        switch mouth {
+        case .small: P.mouthSmall
+        case .flat: P.mouthFlat
+        case .round: P.mouthRound
+        case .talks: P.mouthTalks
+        case .laugh: P.mouthLaugh
+        }
+    }
     private static func star(_ pose: Pose) -> AsterCells {
         var all = AsterCells(wide, high)
         let ground = high - starHigh - pose.up, y = ground - pose.lift, swap = pose.dim ? dimmed : nil
@@ -211,13 +229,7 @@ enum AsterArt {
         case .happy: eyes(0, 11, P.eyesHappy)
         case .winces: eyes(0, 10, P.winceLeft, P.winceRight)
         }
-        let mouth = switch pose.mouth {
-        case .small: P.mouthSmall
-        case .flat: P.mouthFlat
-        case .round: P.mouthRound
-        case .talks: P.mouthTalks
-        case .laugh: P.mouthLaugh
-        }
+        let mouth = mouth(pose.mouth)
         all.put(mouth, 14 - (mouth.wide - 1) / 2, y + (pose.mouth == .laugh ? 15 : 17))
         return all
     }
@@ -263,7 +275,7 @@ enum AsterArt {
     private static func blink(_ t: Int, _ at: Int, _ look: Look) -> Look { t == at || t == at + 1 ? .shut : look }
 
     /// Small stars light up in a bubble and join to a picture in the sky: two of them in turn.
-    private static let skies: [(at: [(x: Int, y: Int)], lines: [(Int, Int)])] = [
+    static let skies: [(at: [(x: Int, y: Int)], lines: [(Int, Int)])] = [
         ([(6, 9), (12, 5), (17, 10), (23, 5), (28, 9)], [(0, 1), (1, 2), (2, 3), (3, 4)]),
         ([(7, 7), (14, 3), (21, 7), (14, 11), (28, 8)], [(0, 1), (1, 2), (2, 3), (3, 0), (2, 4)])]
     private static func thinks(_ t: Int, _ sunk: Int, _ stands: Stands) -> AsterCells {
@@ -286,7 +298,7 @@ enum AsterArt {
 
     /// It holds a magnifier and moves it down three lines; then there is a new page. Once it is calm its hand holds the glass still, and
     /// the lines go by under it.
-    private static let lines = [(6, 4), (9, 7), (5, 11), (12, 4), (8, 8), (10, 5), (4, 12), (7, 6), (11, 5)]
+    static let lines = [(6, 4), (9, 7), (5, 11), (12, 4), (8, 8), (10, 5), (4, 12), (7, 6), (11, 5)]
     private static func reads(_ t: Int, _ sunk: Int, _ calm: Bool, _ stands: Stands) -> AsterCells {
         let u = t % 54, k = calm ? 1 : u % 18 / 6, first = calm ? u / 6 : u / 18 * 3
         var all = stands(Pose(look: blink(u, 26, [.upRight, .right, .downRight][k]), right: [.up, .rest, .reach][k]), Pose(look: .right))
@@ -303,7 +315,7 @@ enum AsterArt {
     }
 
     /// It points at a line: that stands there in red, a green one is written under it, and the red one goes.
-    private static let code: [Words] = [[(6, "n"), (9, "l")], [(4, "l"), (7, "C"), (3, "l")], [(8, "l"), (5, "l")], [(3, "n"), (11, "l")], [(6, "l"), (4, "C")], [(9, "l")]]
+    static let code: [Words] = [[(6, "n"), (9, "l")], [(4, "l"), (7, "C"), (3, "l")], [(8, "l"), (5, "l")], [(3, "n"), (11, "l")], [(6, "l"), (4, "C")], [(9, "l")]]
     private static func edits(_ t: Int, _ sunk: Int, _ stands: Stands) -> AsterCells {
         let u = t % 40, s = u / 2, red = s > 1 && s < 15, green = s > 4, fresh = green && s < 18, written = max(0, min(17, (s - 5) * 3)), writing = s > 5 && s < 11
         let points = s == 2 || s == 3 || s == 14 || writing && s % 2 == 1
@@ -343,7 +355,7 @@ enum AsterArt {
     }
 
     /// It types a command, a tap for each word. Then lines come and scroll by, and its eyes follow.
-    private static let output: [Words] = [[(2, "E"), (9, "l"), (5, "c")], [(6, "l"), (4, "Y"), (7, "l")], [(7, "C"), (6, "l")], [(2, "E"), (12, "l")], [(5, "l"), (8, "c")], [(2, "E"), (6, "l"), (7, "Y")]]
+    static let output: [Words] = [[(2, "E"), (9, "l"), (5, "c")], [(6, "l"), (4, "Y"), (7, "l")], [(7, "C"), (6, "l")], [(2, "E"), (12, "l")], [(5, "l"), (8, "c")], [(2, "E"), (6, "l"), (7, "Y")]]
     private static func runs(_ t: Int, _ sunk: Int, _ stands: Stands) -> AsterCells {
         let u = t % 64, s = u % 32 / 2, typed = s < 8 ? [0, 3, 3, 6, 6, 10, 10, 13][s] : 13, come = max(0, min(6, s - 7)), rows = 5
         var all = stands(Pose(look: blink(u, 60, u % 32 > 17 ? .downRight : .right), right: s < 8 && s % 2 == 1 ? .reach : .rest), Pose(look: .right))
@@ -360,7 +372,7 @@ enum AsterArt {
     }
 
     /// The bar, the title, a picture, words; and its hand scrolls the page.
-    private static let web: AsterCells = {
+    static let web: AsterCells = {
         var all = AsterCells(26, 40)
         all.line(0, 0, 26, "W", rows: 40)
         all.words(2, 2, [(7, "n"), (5, "n")])
@@ -390,7 +402,7 @@ enum AsterArt {
     }
 
     /// It talks, and its left hand goes up at every second line. `first`: from an empty bubble; else lines stand over the first one.
-    private static let talk = [[8, 5, 9, 3], [4, 9, 6, 6], [6, 6, 4, 9], [9, 4, 8, 4], [5, 8, 5, 7], [7, 7, 6, 5]]
+    static let talk = [[8, 5, 9, 3], [4, 9, 6, 6], [6, 6, 4, 9], [9, 4, 8, 4], [5, 8, 5, 7], [7, 7, 6, 5]]
     private static func writes(_ t: Int, _ sunk: Int, first: Bool, _ stands: Stands) -> AsterCells {
         let s = t / 2, row = s / 4, word = s % 4
         var all = stands(Pose(look: blink(t % 48, 28, .ahead), mouth: word % 2 == 1 ? .small : .talks, left: row % 2 == 0 && word < 2 ? .up : .rest), Pose())
@@ -408,7 +420,7 @@ enum AsterArt {
     }
 
     /// Its hand and its knees press the lines to one block.
-    private static let stack = [26, 19, 23, 16, 24, 20]
+    static let stack = [26, 19, 23, 16, 24, 20]
     private static func compacts(_ t: Int, _ sunk: Int, _ stands: Stands) -> AsterCells {
         let u = t % 36, s = u / 2, k = s < 3 ? 0 : s < 4 ? 1 : s < 5 ? 2 : s < 9 ? 3 : s < 10 ? 2 : s < 11 ? 1 : 0, press = k == 3 && s < 7
         let block = s > 6 && s < 15, count = s > 14 ? (s - 15) * 3 : 6, tall = [24, 20, 16, 13][k]
@@ -434,7 +446,7 @@ enum AsterArt {
     }
 
     /// The thing of the step that failed, with a red frame and a cross. It winces, and looks at it.
-    private static let reddened: AsterSwap = "iRbRjrqx", reddenedBar: AsterSwap = "iRbRjrYRER"
+    static let reddened: AsterSwap = "iRbRjrqx", reddenedBar: AsterSwap = "iRbRjrYRER"
     private static func fails(_ thing: AsterThing, _ t: Int, _ sunk: Int, _ stands: Stands) -> AsterCells {
         var all = stands(t < AsterFilm.winces ? Pose(look: .winces, mouth: .flat, lift: -1, left: .up) : Pose(look: .downRight, mouth: .flat), nil)
         switch thing {

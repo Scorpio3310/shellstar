@@ -1,0 +1,165 @@
+import Foundation
+
+// How Aster moves (AsterMotion.swift): the same as on the page it is translated from (aster4.html), every part of every scene, sixty
+// times a second; and the rules that hold whatever the page says. Part of SHELLSTAR_TEST_ONLY=aster. The page's numbers are written by
+// a script of its own and given by SHELLSTAR_ASTER_MOTION.
+
+extension AsterScene {
+    static let all: [AsterScene] = [.rest, .thinks, .reads, .edits, .runs, .browses, .writes, .compacts, .waits, .asks, .wave, .done] + AsterThing.allCases.map(fails) + [.wrong, .round, .stretch, .shooting, .sleeps]
+    /// At work, and for as long as the chat is.
+    static let atWork: [AsterScene] = [.thinks, .reads, .edits, .runs, .browses, .writes, .compacts, .waits]
+    /// As the page calls it: "runs", or "fails reads".
+    init?(page words: [Substring]) {
+        let things: [Substring: AsterThing] = ["runs": .command, "reads": .reading, "edits": .editing, "browses": .browser]
+        if words.first == "fails" { self = .fails(things[words.last ?? ""] ?? .command); return }
+        guard let one = Self.all.first(where: { "\($0)" == words.first ?? "" }) else { return nil }
+        self = one
+    }
+}
+
+extension Tests {
+    static func asterMotion() throws {
+        asterMotionRules()
+        guard let path = ProcessInfo.processInfo.environment["SHELLSTAR_ASTER_MOTION"], let text = try? String(contentsOfFile: path + ".txt", encoding: .utf8),
+              let data = FileManager.default.contents(atPath: path + ".bin") else { return print("NOTE  How Aster moves on the page was not given (SHELLSTAR_ASTER_MOTION)") }
+        let numbers = data.withUnsafeBytes { Array($0.bindMemory(to: Double.self)) }
+        var names: [String] = [], pictures: [String: Int] = [:], runs: [(name: String, begin: Int, frames: Int)] = [], waits: [String: [String]] = [:]
+        for line in text.split(separator: "\n") {
+            let words = line.split(separator: " ", maxSplits: 3)
+            switch words[0] {
+            case "N": names.append(String(words[2]))
+            case "P": pictures["\(words[2]) \(words[3])"] = Int(words[1])
+            case "R": runs.append((String(words[3]), Int(words[1]) ?? 0, Int(words[2]) ?? 0))
+            default: waits[String(words[1])] = line.split(separator: " ").dropFirst(2).map(String.init)
+            }
+        }
+        var known: [AsterPicture: Int] = [:], drawn: Set<Int> = [], apart: [String] = [], wrong = 0, frames = 0, parts = 0
+        for run in runs {
+            let words = run.name.split(separator: " ")
+            guard let at = asterRun(words) else { apart.append("\(run.name): no such scene"); continue }
+            var here = run.begin, bad = 0
+            for frame in 0 ..< run.frames {
+                let s = Double(frame) / 60, mine = at(s), count = Int(numbers[here])
+                here += 1
+                frames += 1
+                var off: String? = mine.count == count ? nil : "\(mine.map(\.name.rawValue)) and not \(count)"
+                for index in 0 ..< count {
+                    let of = Array(numbers[here ..< here + 6]), clipped = of[5] == 1, clip = clipped ? Array(numbers[here + 6 ..< here + 10]) : []
+                    here += clipped ? 10 : 6
+                    guard off == nil else { continue }
+                    let part = mine[index]
+                    parts += 1
+                    if known[part.picture] == nil { let cells = AsterArt.cells(part.picture); known[part.picture] = pictures["\(cells.wide) \(cells.letters)"] ?? -1 }
+                    drawn.insert(known[part.picture]!)
+                    let edge = part.clip.map { [$0.x, $0.y, $0.wide, $0.high] } ?? []
+                    if part.name.rawValue != names[Int(of[0])] { off = "\(part.name.rawValue) and not \(names[Int(of[0])])" }
+                    else if known[part.picture] != Int(of[1]) { off = "\(part.name.rawValue) looks another way: \(part.picture)" }
+                    else if abs(part.x - of[2]) > 1e-9 || abs(part.y - of[3]) > 1e-9 { off = "\(part.name.rawValue) at \(part.x), \(part.y) and not \(of[2]), \(of[3])" }
+                    else if part.behind != (of[4] == 1) || edge.count != clip.count || zip(edge, clip).contains(where: { abs($0 - $1) > 1e-9 }) { off = "\(part.name.rawValue) is cut off at \(edge) and not \(clip)" }
+                }
+                if let off {
+                    bad += 1
+                    if bad == 1 { apart.append("\(run.name) at \(String(format: "%.3f", s)): \(off)") }
+                }
+            }
+            wrong += bad
+        }
+        for (name, list) in waits {
+            guard let scene = AsterScene(page: [Substring(name)]) else { continue }
+            let mine = list.indices.map { String(format: "%.3f", AsterMotion.waits(scene, Double($0) / 10)) }
+            if mine != list { apart.append("\(name) waits another time") }
+        }
+        let missed = pictures.values.filter { !drawn.contains($0) }.count
+        check(apart.isEmpty && missed == 0 && runs.count > 200 && !waits.isEmpty, "Aster in the app moves as on the page: \(runs.count) runs, \(frames) moments, \(parts) parts at their places, \(pictures.count) pictures; \(wrong) moments are another: \(apart.prefix(12)), \(missed) pictures were never seen")
+    }
+
+    /// What a run of the page's is in the app.
+    private static func asterRun(_ words: [Substring]) -> ((Double) -> [AsterPart])? {
+        let rest = Array(words.dropFirst())
+        switch words[0] {
+        case "act":
+            guard let scene = AsterScene(page: rest.last == "later" ? [rest[0]] : rest) else { return nil }
+            let later = rest.last == "later" ? 57.0 : 0
+            return { AsterMotion.parts(scene, later + $0, calms: true) }
+        case "lively":
+            guard let scene = AsterScene(page: rest) else { return nil }
+            return { AsterMotion.parts(scene, $0 + scene.times.lively - 1, calms: false) }
+        case "still":
+            guard let scene = AsterScene(page: rest) else { return nil }
+            return { _ in AsterMotion.still(scene) }
+        case "from":
+            guard let last = AsterScene(page: [rest[0]]), let at = Double(rest[1]), let scene = AsterScene(page: Array(rest.dropFirst(2))) else { return nil }
+            return { AsterMotion.parts(scene, $0, after: last, at, calms: true) }
+        case "small":
+            guard let place = Int(rest[0]) else { return nil }
+            let states: [Substring: AsterCrew.State] = ["asks": .asks, "through": .through, "failed": .failed]
+            guard let state = states[rest[1]] else { return { [AsterMotion.small(place, $0)].compactMap { $0 } } }
+            return { [AsterMotion.small(place, 5 + $0, state, since: $0)].compactMap { $0 } }
+        default: return nil
+        }
+    }
+
+    /// What holds whatever the page says.
+    private static func asterMotionRules() {
+        /// Where everything is on the screen, in pixels.
+        func seen(_ parts: [AsterPart], _ pixels: Double = 3) -> [String] {
+            parts.map { "\($0.name.rawValue) \($0.picture) \(AsterMotion.near($0.x * pixels)) \(AsterMotion.near($0.y * pixels)) \($0.clip.map { "\(AsterMotion.near($0.y * pixels))" } ?? "")" }
+        }
+        /// When something changes in a stretch of time.
+        func changes(_ scene: AsterScene, _ from: Double, _ to: Double) -> [Double] {
+            var last: [String] = [], all: [Double] = []
+            for frame in Int(from * 60) ... Int(to * 60) {
+                let now = seen(AsterMotion.parts(scene, Double(frame) / 60, calms: true))
+                if frame > Int(from * 60), now != last { all.append(Double(frame) / 60) }
+                last = now
+            }
+            return all
+        }
+        var busy: [String] = [], restless: [String] = [], often: [String] = []
+        for scene in AsterScene.atWork {
+            let times = scene.times, from = times.lively + 1, all = changes(scene, from, from + times.calmLong), rate = Double(all.count) / times.calmLong
+            often.append("\(scene) \(String(format: "%.1f", rate))")
+            if rate > 7 { busy.append("\(scene): \(rate)") }
+            if (zip(all, all.dropFirst()).map { $1 - $0 }.max() ?? 0) < 0.8 { restless.append("\(scene)") }
+        }
+        check(busy.isEmpty && restless.isEmpty, "After 20 seconds no scene at work changes more than 7 times a second, and each stands still for 0.8 seconds or more in every round: \(often.joined(separator: ", ")) \(busy) \(restless)")
+        check(changes(.rest, 60.5, 75).isEmpty && changes(.sleeps, 60.5, 75).isEmpty, "A minute after an act nothing moves at rest, and a minute after it has fallen asleep nothing moves in its sleep")
+        check([AsterScene.asks, .wave, .done, .wrong].allSatisfy { changes($0, $0.times.once ?? 0, 8).isEmpty || $0 == .wave }, "What came once stands still after that")
+
+        // At work it never leaves the ground, and in no scene does it leave its box, but for what the card's edge cuts off.
+        var hops: [AsterScene] = [], out: [String] = []
+        for scene in AsterScene.all {
+            let long = (scene.times.once ?? scene.times.lively) + scene.times.calmLong
+            for frame in 0 ... Int(long * 30) {
+                let s = Double(frame) / 30
+                if AsterScene.atWork.contains(scene), AsterMotion.stance(scene, s, calms: true).up != 0 { hops.append(scene) }
+                for part in AsterMotion.parts(scene, s, calms: true) where part.clip == nil {
+                    if part.y < 0 || part.x < 0 || part.x + Double(AsterArt.cells(part.picture).wide) > 60.34 { out.append("\(scene) \(part.name.rawValue) \(part.x) \(part.y)") }
+                }
+            }
+        }
+        check(hops.isEmpty, "At work it never hops: \(Set(hops))")
+        check(out.isEmpty, "Nothing leaves its box: \(out.prefix(6))")
+
+        // Where it may not move everything stands on whole cells.
+        let between = AsterScene.all.filter { ![.wave, .round, .stretch, .shooting].contains($0) }.filter { scene in AsterMotion.still(scene).contains { $0.x != $0.x.rounded() || $0.y != $0.y.rounded() } }
+        check(between.isEmpty, "Every still picture stands on whole cells: \(between)")
+
+        // Each act cut off by the next at any moment: the star goes on from where it is, and jumps nowhere.
+        var jumps: [String] = []
+        for last in [AsterScene.runs, .compacts, .done, .asks, .reads, .sleeps] {
+            for scene in AsterScene.atWork + [.rest, .fails(.command)] {
+                for at in stride(from: 0.0, through: 6, by: 0.37) {
+                    let from = AsterMotion.stance(last, at, calms: true), now = AsterMotion.passing(from, scene, 0, calms: true)
+                    if AsterStance.glides.contains(where: { abs(from[keyPath: $0] - now[keyPath: $0]) > 0.001 }) { jumps.append("\(last) \(at) \(scene)") }
+                }
+            }
+        }
+        check(jumps.isEmpty, "Another act takes the star over as it stands: \(jumps.prefix(6))")
+
+        let began = ContinuousClock.now
+        var parts = 0
+        for frame in 0 ..< 1200 { parts += AsterMotion.parts(.runs, Double(frame) / 60, calms: true).count }
+        print(String(format: "NOTE  Twenty seconds of an act, looked at 60 times a second, take %.1f ms (%d parts)", began.duration(to: .now) / .milliseconds(1), parts))
+    }
+}

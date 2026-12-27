@@ -843,7 +843,7 @@ extension Tests {
         func up(_ name: String) -> Bool { run.file("up-" + name) != nil }
         let word = run.harness == "claude" ? "bash" : "cmd", kinds = ["codex", "vibe"].contains(run.harness) ? ["plain", "agents"] : run.harness == "goose" ? ["plain", "unasked"] : ["plain"]
         // Goose goes on with what a kill cut off, and nothing keeps it from that yet.
-        let ways: [(String, String?)] = app == nil ? [("closed", nil)] + (run.harness == "goose" ? [] : [("killed", nil)]) : [("closed", "open"), ("closed", "kept"), ("closed", "blocked")]
+        let ways: [(String, String?)] = app == nil ? [("closed", nil)] + (run.harness == "goose" ? [] : [("killed", nil)]) : [("closed", "open"), ("closed", "kept"), ("closed", "blocked")].filter { way in given["SHELLSTAR_LIVE_WAY"].map { $0 == way.1 } ?? true }
         for (number, one) in kinds.flatMap({ kind in ways.map { ($0.0, kind, $0.1) } }).enumerated() {
             let (end, kind, way) = one, names = (kind == "agents" ? ["a", "b"] : ["a"]).map { "\(run.harness)-\(number)\($0).txt" }
             let first = chat(way, nil, kind == "plain" ? .ask : run.harness == "codex" ? .auto : .bypass), each = names.map { "\(word) echo up > up-\($0); sleep \(50 + number); echo x > \($0)" }.joined(separator: " | ")
@@ -868,9 +868,12 @@ extension Tests {
             let more = run.calls - requests, busy = again.busy, asks = again.pendingApproval != nil, sent = ContinuousClock.now
             let went = await run.turn(again, "Say hello", within: .seconds(run.harness == "hermes" ? 60 : 15))
             // Goose runs a command that was cut off again, with the next message.
+            // What was ended is never said to be done, neither now nor in the records.
+            let agents = kind == "agents" ? ChatAgents.of(again.turns.first, told: again.agents, folder: run.project).map(\.state) : []
+            let ended = run.harness != "vibe" || kind != "agents" || agents == [.stopped, .stopped]
             let anew = names.contains(where: up), took = ContinuousClock.now - sent, notes = again.transcript.acpNotices.map(\.text)
-            run.say("\(end) with \(kind == "agents" ? "agents" : kind == "unasked" ? "a command without asking" : "a command") at work\(way.map { ", \($0) by the app" } ?? "")", began && gone && session != nil && more == 0 && !busy && !asks && !anew && went.ended && took < .seconds(5) && run.last(again).contains("Hello"),
-                    "began \(began) gone \(gone) kept \(session != nil), by itself \(more) calls, the command again \(anew), busy \(busy) asks \(asks), opened after \(opened), answered \(went.ended) after \(took), \(run.last(again)) \(notes)")
+            run.say("\(end) with \(kind == "agents" ? "agents" : kind == "unasked" ? "a command without asking" : "a command") at work\(way.map { ", \($0) by the app" } ?? "")", began && gone && session != nil && more == 0 && !busy && !asks && !anew && ended && went.ended && took < .seconds(5) && run.last(again).contains("Hello"),
+                    "began \(began) gone \(gone) kept \(session != nil), by itself \(more) calls, the command again \(anew), agents \(agents), busy \(busy) asks \(asks), opened after \(opened), answered \(went.ended) after \(took), \(run.last(again)) \(notes)")
             await run.end(again)
         }
     }

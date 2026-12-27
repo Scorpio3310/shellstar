@@ -8,20 +8,7 @@ extension AcpHistory {
     /// (`createdAt`, `updatedAt`, in milliseconds). What came after the snapshot is in its journal, as what each step did to
     /// those entries: all of a conversation whose program ended right after an answer, as when its chat was closed.
     static func vibe(_ session: String, in root: URL) -> [ChatEvent]? {
-        guard UUID(uuidString: session) != nil else { return nil }
-        let folder = root.appendingPathComponent("unified/\(session)", isDirectory: true)
-        guard let current = Histories.object(at: folder.appendingPathComponent("CURRENT")),
-              (current["session_id"] as? String).map({ $0 == session }) ?? true,
-              let generation = current["generation"] as? String, ChatHistory.plain(generation),
-              let manifest = Histories.object(at: folder.appendingPathComponent("generations/\(generation)/manifest.json")),
-              let chunks = (manifest["projection_state"] as? [String: Any])?["chunks"] as? [String] else { return nil }
-        var entries: [[String: Any]] = []
-        for chunk in chunks {
-            guard chunk.count == 64, chunk.unicodeScalars.allSatisfy({ ("0" ... "9").contains($0) || ("a" ... "f").contains($0) }),
-                  let list = list(at: folder.appendingPathComponent("chunks/\(chunk).json")) else { return nil }
-            entries += list
-        }
-        journal(folder.appendingPathComponent("journal", isDirectory: true), after: current["snapshot_sequence"] as? Int ?? .max, onto: &entries)
+        guard UUID(uuidString: session) != nil, let entries = Self.entries(root.appendingPathComponent("unified/\(session)", isDirectory: true), of: session) else { return nil }
         var built = Builder("vibe")
         for entry in entries {
             defer {
@@ -62,25 +49,40 @@ extension AcpHistory {
         return built.end()
     }
 
+    /// The last words of a session, a subagent's report.
+    static func vibeReport(_ folder: URL, of session: String) -> String? {
+        entries(folder, of: session)?.last { $0["type"] as? String == "message" && $0["role"] as? String == "assistant" }.flatMap { texts($0["content"]) }
+    }
+
+    /// The entries of a session in its folder.
+    private static func entries(_ folder: URL, of session: String) -> [[String: Any]]? {
+        guard let current = Histories.object(at: folder.appendingPathComponent("CURRENT")),
+              (current["session_id"] as? String).map({ $0 == session }) ?? true,
+              let generation = current["generation"] as? String, ChatHistory.plain(generation),
+              let manifest = Histories.object(at: folder.appendingPathComponent("generations/\(generation)/manifest.json")),
+              let chunks = (manifest["projection_state"] as? [String: Any])?["chunks"] as? [String] else { return nil }
+        var entries: [[String: Any]] = []
+        for chunk in chunks {
+            guard chunk.count == 64, chunk.unicodeScalars.allSatisfy({ ("0" ... "9").contains($0) || ("a" ... "f").contains($0) }),
+                  let list = list(at: folder.appendingPathComponent("chunks/\(chunk).json")) else { return nil }
+            entries += list
+        }
+        journal(folder.appendingPathComponent("journal", isDirectory: true), after: current["snapshot_sequence"] as? Int ?? .max, onto: &entries)
+        return entries
+    }
+
     /// A subagent of the conversation's: what it was to do, and how it ended and with what words, which its own journal says.
     /// Vibe's call was over as soon as it began.
     private static func agent(_ id: String, _ detail: [String: Any], _ entry: [String: Any], in root: URL, onto built: inout Builder) {
         built.call(id, name: detail["toolName"] as? String ?? "agents.spawn", input: detail["input"])
         let status = (entry["state"] as? [String: Any])?["status"] as? String
         guard status == "completed", let child = detail["childSessionId"] as? String else { return built.result(id, output: nil, failed: status == "failed") }
-        var crew = VibeCrew(root: root.appendingPathComponent("unified", isDirectory: true))
-        crew.began(child, call: id, task: "")
-        _ = crew.look()
-        let agent = crew.agents.first
-        var words = agent?.says, failed = false
-        if case .failed(let why)? = agent?.state { (words, failed) = (why, true) }
+        let past = VibeCrew.past(child, in: root.appendingPathComponent("unified", isDirectory: true))
+        var words = past.says, failed = false
+        if case .failed(let why)? = past.state { (words, failed) = (why, true) }
         built.result(id, output: words, failed: failed)
         // One that Vibe left at work is over with its program, and one of which nothing is written down is not known to be.
-        switch agent?.state {
-        case .stopped?: built.became(id, .cancelled)
-        case .working?, .begun?: built.became(id, .ranOn)
-        default: break
-        }
+        if let status = past.left { built.became(id, status) }
     }
 
     /// The files of a conversation's journal, oldest first: each is named after the number of its first record.

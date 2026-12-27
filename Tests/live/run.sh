@@ -25,7 +25,8 @@
 #   Codex a server from an earlier turn has to survive it. "quit", for each, ends a chat while it asks whether a command may
 #   run, and reads what its records say of the call. "left", for each, closes and kills a chat with a command at work, for
 #   codex and vibe with subagents too, goes on with it, and counts what asks the model by itself: started directly, or with
-#   SHELLSTAR_LIVE_APP by the app's own launcher, as on a custom endpoint, or as on oMLX with SHELLSTAR_LIVE_OMLX=1. "speed", for each, asks a real model on a real server, whose
+#   SHELLSTAR_LIVE_APP by the app's own launcher, as on a custom endpoint, or as on oMLX with SHELLSTAR_LIVE_OMLX=1;
+#   SHELLSTAR_LIVE_WAY=<open, kept or blocked> takes only one of its three ways. "speed", for each, asks a real model on a real server, whose
 #   address is in SHELLSTAR_LIVE_SERVER and which calls the model demo-model, and holds the speed that the app counts
 #   while a reply comes against what the server sent in the same seconds.
 #

@@ -178,6 +178,8 @@ actor AcpEngine: ChatEngine {
     private var watching = false
     /// The person stopped them, and their program is being started again without them.
     private var endsCrew = false
+    /// How the subagents of the conversation that is being opened were left, by their sessions.
+    private var before: [String: VibeCrew.Said] = [:]
     /// The calls of OpenCode's whose agents may wait for an answer.
     private var watched: Set<String> = []
     /// The call whose subagent asks.
@@ -261,8 +263,13 @@ actor AcpEngine: ChatEngine {
         let result: AcpJSON
         if let id = start.resume {
             if agent.load {
+                if harness == "vibe", !quiet {
+                    let root = crew.root
+                    before = await VibeCrew.away { VibeLeft.ends(of: id, in: root) }
+                    if ended { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
+                }
                 loading = true
-                defer { loading = false }
+                defer { (loading, before) = (false, [:]) }
                 do {
                     result = try await request("session/load", .object(["sessionId": .string(id), "cwd": cwd, "mcpServers": servers]))
                     session = id
@@ -951,8 +958,17 @@ actor AcpEngine: ChatEngine {
     /// A subagent has begun. For Vibe the call is over with that; in the chat it goes on for as long as the agent is known to
     /// work. False for any other call.
     private func began(_ id: String, _ update: AcpJSON) -> Bool {
-        guard harness == "vibe", !loading, let said = update["_meta"], said["effect_kind"]?.string == "subagent", let child = said["child_session_id"]?.string else { return false }
+        guard harness == "vibe", let said = update["_meta"], said["effect_kind"]?.string == "subagent", let child = said["child_session_id"]?.string else { return false }
         tools[id]?.done = true
+        guard !loading else {
+            // An earlier one, said again as the session is opened. That its call is over doesn't mean that it was ever done.
+            let past = before[child] ?? VibeCrew.Said()
+            var words = past.says, failed = false
+            if case .failed(let why)? = past.state { (words, failed) = (why, true) }
+            emit(.toolFinished(id: id, output: words, failed: failed))
+            if let status = past.left { emit(.toolUpdated(id: id, ChatToolUpdate(status: status))) }
+            return true
+        }
         crew.began(child, call: id, task: said["task"]?.string ?? tools[id]?.title ?? "", since: unnamed.removeValue(forKey: id)?.since)
         if let agent = crew.agents.last, agent.id == child { show(agent) }
         watchCrew()

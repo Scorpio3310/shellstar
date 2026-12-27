@@ -149,14 +149,25 @@ struct VibeCrew: Sendable {
         var step: Step?
         var says: String?
         var ended: Date?
+
+        /// What the call that started it reads, once its program has gone, where that isn't what came of it: it was ended, or it was
+        /// left at work, or nothing is known of its end.
+        var left: ChatToolCall.Status? {
+            switch state {
+            case .done?, .failed?: nil
+            case .stopped?: .cancelled
+            case .working?, .begun?, nil: .ranOn
+            }
+        }
     }
-    /// The records of a journal's end, one a line: the first and the last may be cut off, and are no records then.
-    static func read(_ data: Data) -> Said {
+    /// The records of a journal's end, one a line: the first and the last may be cut off, and are no records then. `after`: only
+    /// those with a higher number.
+    static func read(_ data: Data, after last: Int = -1) -> Said {
         var said = Said()
         let mark = Data("projection_delta".utf8)
         for line in data.split(separator: UInt8(ascii: "\n")) where line.range(of: mark) != nil {
             guard let record = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any], record["type"] as? String == "projection_delta",
-                  let steps = (record["payload"] as? [String: Any])?["delta"] as? [[String: Any]] else { continue }
+                  record["sequence"] as? Int ?? .max > last, let steps = (record["payload"] as? [String: Any])?["delta"] as? [[String: Any]] else { continue }
             for step in steps {
                 if let state = step["state"] as? [String: Any], step["op"] as? String == "set_envelope", (state["format"] as? String)?.hasPrefix("harness.public-session-state/v1") == true { said.take(state) }
                 guard let entry = step["entry"] as? [String: Any], ["append_entry", "replace_entry"].contains(step["op"] as? String) else { continue }
@@ -172,6 +183,41 @@ struct VibeCrew: Sendable {
             }
         }
         return said
+    }
+
+    // MARK: How one was left
+
+    /// How a subagent was left, and its last words, once its program has gone. Its journal may say neither: with each picture of
+    /// the session Vibe begins a new one and lets the older go, and one that was ended before the conversation was opened again
+    /// (`VibeLeft`) is "interrupted" in the picture alone. What the journal says after the picture counts more. Without a word
+    /// of its end nobody knows of one. It waits for the disk.
+    static func past(_ session: String, in root: URL) -> Said {
+        guard named(session) else { return Said() }
+        let folder = root.path + "/" + session
+        func object(_ path: String) -> [String: Any]? { plain(folder + "/" + path, limit: 8 << 20).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } }
+        var said = Said(), last = -1
+        if let current = object("CURRENT"), current["session_id"] as? String == session, let generation = current["generation"] as? String, named(generation),
+           let picture = object("generations/\(generation)/projection-state.json")?["snapshot"] as? [String: Any] {
+            said.take(picture)
+            last = current["snapshot_sequence"] as? Int ?? -1
+        }
+        if let journal = Journal(session, in: root), !journal.parts.isEmpty {
+            let end = Data(journal.ends().joined(separator: Data("\n".utf8))), later = read(end, after: last)
+            if let state = later.state { (said.state, said.asks, said.ended) = (state, later.asks, later.ended) }
+            said.says = read(end).says
+        }
+        if said.says == nil, said.state == .done { said.says = AcpHistory.vibeReport(URL(fileURLWithPath: folder, isDirectory: true), of: session) }
+        return said
+    }
+
+    /// A plain file of the store: no link is followed, and a pipe keeps nobody waiting.
+    static func plain(_ path: String, limit: Int) -> Data? {
+        let file = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard file >= 0 else { return nil }
+        defer { close(file) }
+        var info = stat()
+        guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size > 0, info.st_size < limit else { return nil }
+        return try? FileHandle(fileDescriptor: file, closeOnDealloc: false).read(upToCount: Int(info.st_size))
     }
 }
 

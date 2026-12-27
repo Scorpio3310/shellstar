@@ -54,7 +54,7 @@ struct VibeLeft: Equatable, Sendable {
         /// Nil where the session has no journal.
         init?(_ session: String, in root: URL) {
             guard let journal = VibeCrew.newest(session, in: root) else { return nil }
-            guard let data = Self.read(root.path + "/" + session + "/listing-summary.json"),
+            guard let data = VibeCrew.plain(root.path + "/" + session + "/listing-summary.json", limit: 1 << 20),
                   let entry = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["entry"] as? [String: Any],
                   let said = entry["session"] as? [String: Any], said["id"] as? String == session else { return }
             family = said["rootSessionId"] as? String
@@ -64,16 +64,13 @@ struct VibeLeft: Equatable, Sendable {
             works = status == "running" || status == "blocked"
             rests = ["idle", "failed", "archived"].contains(status) && key?["journal_path"] as? String == "journal/" + journal.name && key?["journal_size"] as? Int == journal.size
         }
+    }
 
-        /// A plain file, and a short one: no link is followed, and a pipe keeps nobody waiting.
-        private static func read(_ path: String) -> Data? {
-            let file = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-            guard file >= 0 else { return nil }
-            defer { close(file) }
-            var info = stat()
-            guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size > 0, info.st_size < 1 << 20 else { return nil }
-            return try? FileHandle(fileDescriptor: file, closeOnDealloc: false).read(upToCount: Int(info.st_size))
-        }
+    /// How each subagent of the conversation was left, by its session.
+    static func ends(of session: String, in root: URL) -> [String: VibeCrew.Said] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+        return names.filter { $0.hasPrefix("child-") && Listing($0, in: root).map { $0.family ?? session } == session }
+            .reduce(into: [:]) { $0[$1] = VibeCrew.past($1, in: root) }
     }
 
     // MARK: Its end

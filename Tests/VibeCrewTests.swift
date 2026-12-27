@@ -32,6 +32,18 @@ private final class VibeRecords: Sendable {
         data.append(Data(line.utf8))
         try? data.write(to: file)
     }
+    /// Vibe takes a picture of the session as it is now, and begins a new journal, which stays empty.
+    func picture(_ session: String, _ status: String, says text: String? = nil) {
+        let folder = root.appendingPathComponent(session, isDirectory: true), generation = "0000000000000014", chunk = String(repeating: "a", count: 64)
+        try? fm.removeItem(at: folder.appendingPathComponent("journal"))
+        for place in ["journal", "chunks", "generations/" + generation] { try? fm.createDirectory(at: folder.appendingPathComponent(place), withIntermediateDirectories: true) }
+        let said = text.map { #"[{"content":[{"text":"\#($0)","type":"text"}],"id":"assistant-1","role":"assistant","type":"message"}]"# } ?? "[]"
+        for (path, text) in [("CURRENT", #"{"generation":"\#(generation)","session_id":"\#(session)","snapshot_sequence":13}"#), ("journal/0000000000000014.jsonl", ""), ("chunks/\(chunk).json", said),
+                             ("generations/\(generation)/manifest.json", #"{"projection_state":{"chunks":["\#(chunk)"]}}"#),
+                             ("generations/\(generation)/projection-state.json", #"{"projection_state_version":1,"snapshot":{"format":"harness.public-session-state/v1","latestTurn":{"completedAt":1798382146920,"id":"c:turn:1","reason":"Interrupted after the app server restarted","status":"\#(status)"},"session":{"id":"c","status":{"type":"idle"}}}}"#)] {
+            try? Data(text.utf8).write(to: folder.appendingPathComponent(path))
+        }
+    }
     /// The listing Vibe keeps beside a journal, of the journal as it is now. One is begun where there is none.
     func list(_ session: String, of family: String? = nil, _ status: String = "idle", _ preview: String = "Do it") {
         let folder = root.appendingPathComponent(session + "/journal", isDirectory: true)
@@ -63,6 +75,7 @@ extension Tests {
         try await vibeCrewTraps()
         try await vibeCrewLeft()
         try await vibeCrewLeftByStop()
+        try await vibeCrewEnds()
     }
 
     /// The journals are another program's files: what stands in a journal's place and isn't a plain file keeps nobody waiting.
@@ -477,5 +490,51 @@ extension Tests {
             }
             await engine.stop()
         }
+    }
+
+    /// A subagent that was ended is never done: not as the conversation is opened again, where Vibe says of each call that it is over,
+    /// and not in the records, where the end stands in the picture alone. One that was done before stays done.
+    static func vibeCrewEnds() async throws {
+        let records = VibeRecords(), session = "823e920b-215b-3a2c-d7be-5afe4469956e"
+        defer { records.gone() }
+        records.list(session)
+        records.picture("child-1", "interrupted")
+        records.picture("child-2", "completed", says: "Report: fine")
+        records.write("child-3", VibeRecords.says("Report: early"), VibeRecords.done)
+        records.write("child-4", VibeRecords.running)
+        for child in ["child-1", "child-2", "child-3", "child-4"] { records.list(child, of: session) }
+        let past = ["child-1", "child-2", "child-3", "child-4", "child-5"].map { VibeCrew.past($0, in: records.root) }
+        check(past.map(\.state) == [.stopped, .done, .done, .working, nil] && past.map(\.says) == [nil, "Report: fine", "Report: early", nil, nil] && past.map(\.left) == [.cancelled, nil, nil, .ranOn, .ranOn],
+              "Vibe's subagents: how each was left, by its picture and its journal: \(past.map { "\($0.state.map { "\($0)" } ?? "-") \($0.says ?? "-")" })")
+        // What was said after the picture counts more.
+        records.write("child-1", VibeRecords.says("Report: late"), VibeRecords.done)
+        check(VibeCrew.past("child-1", in: records.root).state == .stopped, "Vibe's subagents: a record from before the picture doesn't count")
+        let journal = records.root.appendingPathComponent("child-1/journal/0000000000000014.jsonl")
+        try Data((VibeRecords.record([VibeRecords.says("Report: late"), VibeRecords.done], 20) + "\n").utf8).write(to: journal)
+        check(VibeCrew.past("child-1", in: records.root).state == .done, "Vibe's subagents: and one from after it does")
+        records.picture("child-1", "interrupted")
+
+        let program = MadeProgram.acp(AcpScript.asking("vibe")) { program, method, asked in
+            switch method {
+            case "session/load":
+                program.update(#"{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Go"}}"#)
+                for child in ["1", "2", "3", "4"] {
+                    program.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"spawn-\#(child)","status":"completed","title":"Starting one","kind":"think","content":[{"type":"content","content":{"type":"text","text":"Started one"}}],"rawInput":{"agent":"generic","task":"Task \#(child)"},"_meta":{"tool_name":"agents.spawn","effect_kind":"subagent","agent":"generic","task":"Task \#(child)","child_session_id":"child-\#(child)"}}"#)
+                }
+                return false
+            case "session/prompt": program.words("Hello"); program.reply(asked, #"{"stopReason":"end_turn"}"#); return true
+            default: return false
+            }
+        }
+        let other = ending(), engine = AcpEngine(harness: "vibe", vibe: records.root) { _, words in words == VibeLeft.words ? other.agent : program.agent }, watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask, resume: session))
+        await watch.quiet()
+        func agents(_ chat: ChatTranscript) -> [ChatAgent] { ChatAgents.of(chat.turns.first, told: chat.agents, folder: "/p") }
+        let opened = agents(watch.chat)
+        check(opened.map(\.state) == [.stopped, .done, .done, .left] && opened.map(\.says) == [nil, "Report: fine", "Report: early", nil], "acp: a conversation opened again says how each of Vibe's subagents was left: \(opened.map { "\($0.state) \($0.says ?? "-")" })")
+        try await engine.send(ChatUserMessage(text: "Say hello"))
+        let chat = await watch.wait { $0.turns.last?.stop == .endTurn && $0.acpTexts.last == "Hello" }
+        check(agents(chat).map(\.state) == [.stopped, .done, .done, .left], "acp: and still does after the next message: \(agents(chat).map { "\($0.state)" })")
+        await engine.stop()
     }
 }

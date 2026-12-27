@@ -529,6 +529,9 @@ extension Tests {
         check(AcpHarness.todos(tool: "todowrite", input: .object(["todos": .array([.object(["content": .string("A"), "status": .string("completed")])])]))
               == [ChatTodo(text: "A", status: .done)], "acp: OpenCode's to-do list")
         check(AcpHarness.todos(tool: "todo", input: .object(["op": .string("init")])) == nil, "acp: a to-do tool without a list")
+        check(AcpHarness.todos(tool: "vibe.todo", input: .object(["todos": .string(#"[{"content":"A","status":"completed"},{"content":"B"}]"#)]))
+              == [ChatTodo(text: "A", status: .done), ChatTodo(text: "B", status: .pending)] && AcpHarness.todos(tool: "vibe.todo", input: .object(["todos": .string("A, then B")])) == nil,
+              "acp: a list that the model wrote as a text is read, and words that are none are not")
         let asked = AcpHarness.question(.object(["_meta": .object(["qwenInteractionKind": .string("user_question")]),
                                                  "rawInput": .object(["questions": .array([.object([
                                                      "question": .string("Which?"), "header": .string("Colour"),

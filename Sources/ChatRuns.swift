@@ -57,7 +57,11 @@ enum ChatRuns {
     }
 
     /// What the steps of a line have in common.
-    enum Sort: String { case run, failed, stopped, denied, allowed }
+    enum Sort: String { case run, failed, stopped, denied, allowed
+        /// A to-do list that the harness did not take. Nothing is lost by it, and nothing is there for the person to do: it says so
+        /// quietly, and goes in with the others once a list was taken.
+        case list
+    }
 
     /// What a line tells of.
     struct Line {
@@ -82,7 +86,7 @@ enum ChatRuns {
     }
 
     static func rows(_ items: [ChatItem], _ look: Look) -> [Row] {
-        let steps = ChatSteps.of(items), stand = look.live ? [] : Set(ChatFolds.failures(items).map(\.id))
+        let steps = ChatSteps.of(items), stand = look.live ? [] : Set(ChatFolds.failures(items).map(\.id)), mended = replaced(steps)
         var rows: [Row] = [], part = Part()
         /// `after`: what was thought and said after the last step.
         func close(after: [ChatItem] = [], notes: [ChatItem] = []) {
@@ -102,7 +106,7 @@ enum ChatRuns {
                 close(notes: step.notes)
                 rows.append(Row(id: step.id, kind: .step(step)))
             } else {
-                part.steps.append((step, sort(step, failures: stand, look)))
+                part.steps.append((step, mended.contains(step.id) ? .run : sort(step, failures: stand, look)))
                 part.open = part.open || look.folds.runs(step.id)
             }
         }
@@ -116,7 +120,7 @@ enum ChatRuns {
         // What runs now is said at the turn's foot, and comes in here once it is over.
         let there = part.steps.filter { !look.going || !works($0.step.call) }, first = part.steps[0].step.id
         func line(_ steps: [ChatSteps.Step], _ sort: Sort = .run, run: [String], now: Bool = false, open: Bool) -> Row {
-            let failed = sort == .run ? steps.filter { $0.call.status == .failed && !$0.call.denied } : []
+            let failed = sort == .run ? steps.filter { $0.call.status == .failed && !$0.call.denied && !ChatToolWords.lists.contains($0.call.name) } : []
             return Row(id: (now ? "now" : sort.rawValue) + ":" + first, kind: .line(Line(sort: sort, steps: steps, run: run, now: now, open: open, failed: failed.count,
                                                                                          stands: failed.contains { look.live || failures.contains($0.id) })))
         }
@@ -176,6 +180,12 @@ enum ChatRuns {
         return ChatSteps.tucks(thinking, seconds: look.thought[item.id], opened: look.folds.shows(item.id, standard: false))
     }
 
+    /// The to-do lists that were not taken and that a later one was in place of.
+    private static func replaced(_ steps: [ChatSteps.Step]) -> Set<String> {
+        let lists = steps.filter { ChatToolWords.lists.contains($0.call.name) }
+        guard let last = lists.lastIndex(where: { $0.call.status == .done }) else { return [] }
+        return Set(lists[..<last].filter { $0.call.status == .failed && !$0.call.denied }.map(\.id))
+    }
     /// Which line a step is in. Nil for one that has a row of its own.
     private static func sort(_ step: ChatSteps.Step, failures: Set<String>, _ look: Look) -> Sort? {
         let call = step.call
@@ -187,7 +197,7 @@ enum ChatRuns {
         return switch call.status {
         case .failed where call.denied: .denied
         // What failed and still stands. Put right by a later step of its kind it is no more than that it ran, once the person has moved on.
-        case .failed: look.live || failures.contains(step.id) ? .failed : .run
+        case .failed: look.live || failures.contains(step.id) ? ChatToolWords.lists.contains(call.name) ? .list : .failed : .run
         case .cancelled: .stopped
         // It still runs after its turn, and has its Stop.
         case .runsOn: nil
@@ -401,6 +411,8 @@ struct ChatRunLine: View {
         switch line.sort {
         case .run: steps
         case .failed: several("failed", "xmark.circle", under: line.steps.last.flatMap { ChatToolWords.why($0.call) })
+        case .list: several("", "xmark.circle", words: line.steps.last.map { ChatToolWords.unlisted($0.call) + ", \(line.steps.count) times" },
+                            under: line.steps.last.flatMap { ChatToolWords.why($0.call, plan: conversation.pinnedPlan?.todos) })
         case .stopped: several("stopped", "stop.circle")
         case .denied: several("denied", "hand.raised")
         case .allowed: several(allowed, "checkmark.circle")
@@ -428,8 +440,8 @@ struct ChatRunLine: View {
         .accessibilityLabel([words + failed, time, lines.map { ChatCounts.said($0.added, $0.removed) }].compactMap { $0 }.joined(separator: ", "))
     }
     /// Several that didn't: a row for all of them, with the newest one's last word where they failed.
-    private func several(_ word: String, _ symbol: String, under: String? = nil) -> some View {
-        let words = "\(line.steps.count) steps \(word)"
+    private func several(_ word: String, _ symbol: String, words: String? = nil, under: String? = nil) -> some View {
+        let words = words ?? "\(line.steps.count) steps \(word)"
         return button(copies: true) {
             ChatStepLine(symbol: symbol, open: line.open, holds: true, under: line.open ? nil : under) {
                 Text(words).fontWeight(.medium).monospacedDigit().lineLimit(1).foregroundStyle(line.sort == .failed ? AnyShapeStyle(ChatColumn.removed) : AnyShapeStyle(ChatInk.secondary))

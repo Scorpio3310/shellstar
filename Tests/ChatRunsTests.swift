@@ -8,6 +8,7 @@ extension Tests {
     @MainActor static func chatRuns() async {
         chatRunsGrow()
         chatRunsStand()
+        chatRunsLists()
         chatRunsThoughts()
         chatRunsOpen()
         chatRunsWords()
@@ -72,6 +73,46 @@ extension Tests {
         check(shape(before + reads([.pending, .pending]), live) == ["Ran 2 commands"], "Written and not begun yet is as good as running, while more may come")
         check(shape(before + reads([.pending, .pending]), over) == ["Ran 2 commands", "r0", "r1"] && shape(before + reads([.running, .running]), over) == ["Ran 2 commands", "Reading 2 files"],
               "With a card after them they wait for the person, each in its row, and what runs meanwhile is one: \(shape(before + reads([.running, .running]), over))")
+    }
+
+    /// A to-do list that the harness did not take: one quiet row in plain words, gone once a list was taken.
+    @MainActor private static func chatRunsLists() {
+        let schema = "tool arguments do not satisfy the declared input schema: "
+        func list(_ id: String, _ todos: String, _ status: ChatToolCall.Status = .failed, action: Bool = true, output: String? = nil) -> ChatItem {
+            call(id, .other, "vibe.todo", status, name: "vibe.todo", input: "{" + (action ? #""action":"write","# : "") + #""todos":"# + todos + "}",
+                 output: output ?? (status == .failed ? schema + "at /todos: [{…}] is not valid under any of the schemas listed in the 'anyOf' keyword" : "Updated 2 todos"))
+        }
+        func tool(_ item: ChatItem) -> ChatToolCall { if case .tool(let call) = item.content { call } else { ChatToolCall(name: "", kind: .other, title: "") } }
+        let bare = #"[{"content":"Open the page","status":"in_progress"},{"content":"Fix it","status":"pending"}]"#
+        let a = call("a"), one = list("l1", bare), two = list("l2", bare), taken = list("l3", #"[{"id":"1","content":"Open the page","status":"in_progress"}]"#, .done)
+        let live = ChatRuns.Look(live: true)
+        check(shape([a, one, two], live) == ["a", "2 steps list"] && shape([one, a], live) == ["l1", "a"], "Two that were not taken are one row: \(shape([a, one, two], live))")
+        check(shape([a, one, two, taken], live) == ["Ran a command, updated the to-do list"], "Once one was taken they are in the line, which counts no failure: \(shape([a, one, two, taken], live))")
+        check(shape([a, taken, one], live) == ["Ran a command, updated the to-do list", "l1"], "One after that stands again: \(shape([a, taken, one], live))")
+        check(shape([a, one, call("x", .execute, "make", .failed, output: "no rule")], live) == ["a", "l1", "x"], "Beside another failure it is a row of its own")
+        let refused = tool(one), plan = [ChatTodo(text: "Open the page", status: .active), ChatTodo(text: "Fix it", status: .pending)]
+        check(ChatToolWords.verb(refused, folder: "/p") == "To-do list in the wrong form" && ChatToolWords.title(refused, folder: "/p").isEmpty && ChatToolSummary.of(refused) == nil, "It says so in place of the tool's name and Failed")
+        check(ChatToolWords.why(refused) == "Its items have no id." && ChatToolWords.why(refused, plan: plan) == "Its items have no id. The plan below shows it all the same."
+              && ChatToolWords.why(refused, plan: Array(plan.prefix(1))) == "Its items have no id.", "Why, and that the plan over the composer has it, only while it does: \(ChatToolWords.why(refused, plan: plan) ?? "nothing")")
+        let text = tool(list("t", String(decoding: (try? JSONEncoder().encode(bare)) ?? Data(), as: UTF8.self)))
+        check(ChatToolWords.why(text, plan: plan) == "It came as a text. The plan below shows it all the same.", "A list written as a text is read too: \(ChatToolWords.why(text, plan: plan) ?? "nothing")")
+        for (todos, says) in [(#"[{"id":1,"content":"A"}]"#, "Its items have a number for an id."), (#"[{"id":"1","content":"A","status":"done"}]"#, "“done” is no state that it knows."),
+                              (#"["A","B"]"#, "It is no list of steps."), ("null", "The model gave todos in the wrong form.")] {
+            check(ChatToolWords.why(tool(list("w", todos))) == says, "\(todos): \(ChatToolWords.why(tool(list("w", todos))) ?? "nothing")")
+        }
+        let twice = tool(list("d", #"[{"id":"1","content":"A"},{"id":"1","content":"B"}]"#, output: "Todo IDs must be unique"))
+        check(ChatToolWords.verb(twice, folder: "/p") == "To-do list not updated" && ChatToolWords.why(twice) == "Todo IDs must be unique", "Another failure keeps the harness's reason")
+        // Other tools that the model filled in wrongly.
+        for (kind, name, output, row, why) in [(ChatToolCall.Kind.edit, "edit", #""file_path" is a required property"#, "Edit a file", "The model left out file_path."),
+                                              (.execute, "bash", "Additional properties are not allowed ('cmd' was unexpected). Allowed fields: command, timeout_seconds, description.", "Run a command", "The model gave cmd, which the tool does not take."),
+                                              (.read, "read_file", #"at /offset: "ten" is not of type "integer""#, "Read a file", "The model gave offset in the wrong form.")] {
+            var wrong = ChatToolCall(name: name, kind: kind, title: "", input: "{}", inputState: .whole, status: .failed)
+            wrong.output = schema + output
+            let got = ChatToolWords.verb(wrong, folder: "/p") + " " + ChatToolWords.title(wrong, folder: "/p")
+            check(got == row && ChatToolWords.why(wrong) == why, "\(name): \(got), \(ChatToolWords.why(wrong) ?? "nothing")")
+        }
+        check(AcpHarness.bare("file_system.edit", tool: "edit", kind: .edit) && AcpHarness.bare("file_system.bash", tool: "bash", kind: .execute) && !AcpHarness.bare("notes.edit.md", tool: "edit", kind: .edit)
+              && !AcpHarness.bare("vibe.todo", tool: "vibe.todo", kind: .other), "Mistral Vibe's own name for a tool is no title")
     }
 
     /// What the person has to see keeps its row, and parts no line in two.

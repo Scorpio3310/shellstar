@@ -240,6 +240,18 @@ extension Tests {
         let feet = [ChatWork.Shown.whole, .folded].map { shown in ChatBlock.placed(chat.turns, kept: kept) { _ in shown }.last?.headed }
         check(feet == [false, true] && kept.made == 3 + 1, "The turn's time is said once, and folding makes nothing again: \(kept.made)")
 
+        // A to-do list that the harness did not take is told quietly while the turn runs, and is no failure afterwards.
+        var listed = readingTranscript()
+        for id in ["a", "b", "c"] { listed.call(id, .read, "/p/a.ts") }
+        for id in ["l", "m"] {
+            listed.apply(.toolStarted(id: id, name: "vibe.todo", kind: .other, title: "vibe.todo"))
+            listed.apply(.toolFinished(id: id, output: "tool arguments do not satisfy the declared input schema", failed: true))
+        }
+        listed.apply(.text(id: "answer", "Done."))
+        listed.apply(.turnEnded(.endTurn, usage: nil))
+        let quiet = ChatBlock.placed(listed.turns, kept: ChatBlock.Kept()) { _ in .folded }.lazy.compactMap { if case .work(_, let work) = $0.block { work } else { nil } }.first
+        check(quiet?.steps == 5 && quiet?.failed == 0, "To-do lists that were not taken are no failure on the line: \(String(describing: quiet))")
+
         // Which turns fold, and up to where.
         func turn(_ fill: (inout ChatTranscript) -> Void, _ stop: ChatTurn.Stop = .endTurn) -> [String] {
             var chat = readingTranscript()

@@ -506,6 +506,8 @@ struct ChatToolSummary: Equatable, Sendable {
         let failed = call.status == .failed
         // Refused is not broken: it says so quietly.
         if failed, call.denied { return ChatToolSummary(text: "Denied", tone: .plain) }
+        // A to-do list that was not taken says so in its own words.
+        if failed, ChatToolWords.lists.contains(call.name) { return nil }
         if call.kind == .edit, !call.diffs.isEmpty, !failed { return nil }
         // What a page says is no test's word.
         if call.kind == .execute || call.kind == .other, let tests = tests(call.output), ChatMCPTool.steps(call).isEmpty { return tests }
@@ -557,7 +559,7 @@ struct ChatToolSummary: Equatable, Sendable {
 enum ChatToolWords {
     /// The second line of a call that started a subagent: its newest step while it works, and what it came back with, by
     /// its first words, once it is done. Of a step in the browser, what came of it. Nil for any other call.
-    static func under(_ step: ChatSteps.Step, folder: String) -> String? {
+    static func under(_ step: ChatSteps.Step, folder: String, plan: [ChatTodo]? = nil) -> String? {
         // A step in the browser is done by no one else: under it stands what came of it, where that says more.
         let browser = step.inner.isEmpty ? ChatMCPTool.steps(step.call, folder: folder) : []
         if let only = browser.first {
@@ -565,7 +567,7 @@ enum ChatToolWords {
                   ChatMCPTool.words(step.call, folder: folder)?.title.contains(news) != true else { return nil }
             return ChatMarks.shown(news)
         }
-        guard delegated(step.call) || !step.inner.isEmpty else { return why(step.call) }
+        guard delegated(step.call) || !step.inner.isEmpty else { return why(step.call, plan: plan) }
         switch step.call.status {
         case .pending, .running:
             return step.inner.last.map { verb($0, folder: folder) + " " + title($0, folder: folder) } ?? (step.call.status == .running ? "Starting" : nil)
@@ -577,8 +579,15 @@ enum ChatToolWords {
 
     /// Why a call failed, for the line under its row: the last thing that it printed. Of tests, whose count stands in the
     /// row, the name of one that failed. Nil for a call that went well or was refused, and for tests that name none.
-    static func why(_ call: ChatToolCall) -> String? {
+    /// `plan`: the one that shows over the composer. A list that the harness did not take is in it all the same, as the app reads
+    /// the call itself.
+    static func why(_ call: ChatToolCall, plan: [ChatTodo]?) -> String? {
         guard call.status == .failed, !call.denied else { return nil }
+        if let wrong = misfilled(call) {
+            guard lists.contains(call.name) else { return wrong }
+            let shown = plan != nil && (try? JSONDecoder().decode(AcpJSON.self, from: Data(call.input.utf8))).flatMap { AcpHarness.todos(tool: call.name, input: $0) } == plan
+            return listFault(call) + (shown ? " The plan below shows it all the same." : "")
+        }
         let lines = String(decoding: call.output.utf8.suffix(4_000), as: UTF8.self).replacing(/\u{1B}\[[0-9;?]*[A-Za-z]/, with: "").split(whereSeparator: \.isNewline)
         let said = fell(call) != nil ? lines.last { failing($0) } : lines.last { $0.contains { $0.isLetter || $0.isNumber } }
         return said.flatMap { line in
@@ -586,6 +595,35 @@ enum ChatToolWords {
             return words.isEmpty ? nil : ChatMarks.shown(words)
         }
     }
+    static func why(_ call: ChatToolCall) -> String? { why(call, plan: nil) }
+    /// What was wrong with a call that the harness did not run, as the model had not filled in the tool as it wants it: in plain
+    /// words, by what the harness says of it (Mistral Vibe's "tool arguments do not satisfy the declared input schema"). Nil for
+    /// any other failure.
+    static func misfilled(_ call: ChatToolCall) -> String? {
+        guard call.status == .failed, let at = call.output.range(of: "do not satisfy the declared input schema") else { return nil }
+        let said = String(call.output[at.upperBound...].prefix(2_000))
+        if let field = said.firstMatch(of: /"([A-Za-z0-9_\-]{1,40})" is a required property/) { return "The model left out \(field.1)." }
+        if let field = said.firstMatch(of: /\('([A-Za-z0-9_\-]{1,40})' was unexpected\)/) { return "The model gave \(field.1), which the tool does not take." }
+        if let field = said.firstMatch(of: /at \/([A-Za-z0-9_\-]{1,40})/) { return "The model gave \(field.1) in the wrong form." }
+        return "The model did not fill in the tool as it should."
+    }
+    /// The same of a to-do list, whose harness says only that it fits none of its forms: by the list itself.
+    private static func listFault(_ call: ChatToolCall) -> String {
+        guard let input = call.arguments, let given = input["todos"], !(given is NSNull) else { return misfilled(call) ?? "" }
+        if given is String { return "It came as a text." }
+        guard let items = given as? [[String: Any]] else { return "It is no list of steps." }
+        if items.contains(where: { $0["id"] == nil }) { return "Its items have no id." }
+        if items.contains(where: { !($0["id"] is String) }) { return "Its items have a number for an id." }
+        if let status = items.lazy.compactMap({ $0["status"] as? String }).first(where: { !["pending", "in_progress", "completed", "cancelled"].contains($0) }) {
+            return "“\(ChatMarks.shown(TerminalText.plain(status, limit: 30)))” is no state that it knows."
+        }
+        return input["action"] == nil ? "It does not say whether to read or to write." : "It is not in the form that the harness takes."
+    }
+    /// A to-do list that the harness did not take. Only of such a call is the plan over the composer asked for: that is another with
+    /// each word that comes, and the rows of what is over are not drawn again for it.
+    static func missed(_ call: ChatToolCall) -> Bool { call.status == .failed && !call.denied && lists.contains(call.name) }
+    /// What a to-do list that was not taken says of itself.
+    static func unlisted(_ call: ChatToolCall) -> String { misfilled(call) != nil ? "To-do list in the wrong form" : "To-do list not updated" }
     /// How many tests failed in a call that did, as its row says it: "1 failed".
     static func fell(_ call: ChatToolCall) -> String? { ChatToolSummary.of(call).map(\.text).flatMap { call.status == .failed && $0.hasSuffix(" failed") ? $0 : nil } }
     /// Whether a test runner names a failed test here: Vitest, Jest, Mocha, Playwright, pytest, Go, TAP and cargo.
@@ -601,7 +639,10 @@ enum ChatToolWords {
     static func verb(_ call: ChatToolCall, folder: String?) -> String {
         // An MCP server's tool, the app's own browser among them, whatever kind its harness gives it.
         if let words = ChatMCPTool.words(call, folder: folder) { return words.verb }
+        if missed(call) { return unlisted(call) }
         if guessed(call) { return call.name == call.title ? "Tool" : named(call.name) }
+        // It never ran.
+        if call.kind == .execute, misfilled(call) != nil { return "Run" }
         // One that waits to be allowed has not started.
         if call.status == .pending, call.kind == .execute || call.kind == .edit { return call.kind == .execute ? "Run" : change(call) }
         // Nor did one the person denied, or never answered: it says what it would have done, as a card asks it.
@@ -700,7 +741,7 @@ enum ChatToolWords {
     /// Whether the call's line is said in words rather than a command or a path: what a subagent was set to do, or a step in
     /// the browser.
     static func prose(_ call: ChatToolCall) -> Bool { prose(call, folder: nil) }
-    static func prose(_ call: ChatToolCall, folder: String?) -> Bool { delegated(call) || call.name == "Workflow" || !ChatMCPTool.steps(call, folder: folder).isEmpty }
+    static func prose(_ call: ChatToolCall, folder: String?) -> Bool { misfilled(call) != nil || delegated(call) || call.name == "Workflow" || !ChatMCPTool.steps(call, folder: folder).isEmpty }
 
     /// What a change does to its files: makes them ("Add"), deletes them ("Delete"), or else changes them ("Edit").
     static func change(_ call: ChatToolCall) -> String {
@@ -713,6 +754,9 @@ enum ChatToolWords {
     /// command, what goes without saying is left out (`ChatShellWords`).
     static func title(_ call: ChatToolCall, folder: String) -> String {
         if let words = ChatMCPTool.words(call, folder: folder) { return ChatMarks.shown(short(words.title, folder: folder)) }
+        if missed(call) { return "" }
+        // The harness gives such a call no title, as what it is about was not in it.
+        if call.title.isEmpty, call.locations.isEmpty, misfilled(call) != nil { return call.kind == .execute ? "a command" : [.read, .edit].contains(call.kind) ? "a file" : "" }
         let title = call.title.isEmpty ? (call.locations.first?.path ?? "") : runs(call) ? ChatShellWords.row(call.title, tool: call.name, folder: folder) : told(call)
         return ChatMarks.shown(short(title, folder: folder))
     }

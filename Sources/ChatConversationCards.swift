@@ -43,7 +43,7 @@ struct ChatToolGroup: View {
             case .step(let step):
                 let open = look.folds.opens(step.id)
                 ChatToolRow(conversation: conversation, id: step.id, call: step.call, open: open, thoughts: step.thoughts, children: step.inner.count,
-                            under: row.newest ? nil : ChatToolWords.under(step, folder: look.folder), answers: step.answers,
+                            under: row.newest ? nil : ChatToolWords.under(step, folder: look.folder, plan: ChatToolWords.missed(step.call) ? conversation.pinnedPlan?.todos : nil), answers: step.answers,
                             brief: step.call.kind == .execute && step.call.status == .running,
                             mark: mark, first: firsts[step.id] ?? 0) {
                     scroll.fold(opens: !open) {

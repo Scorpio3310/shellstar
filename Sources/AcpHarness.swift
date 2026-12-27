@@ -266,6 +266,8 @@ enum AcpHarness {
     /// Qwen Code's first "Edit" and Goose's "edit". Its file says more, once the agent names it.
     static func bare(_ title: String, tool: String?, kind: ChatToolCall.Kind?) -> Bool {
         let said = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // Mistral Vibe calls a tool whose call it refused by its own name for it: "file_system.edit".
+        if let tool = tool?.lowercased(), !tool.isEmpty, tool.wholeMatch(of: /[a-z_]+/) != nil, said.wholeMatch(of: /[a-z_]+\.[a-z_]+/) != nil, said.hasSuffix("." + tool) { return true }
         let words: [String] = switch kind {
         case .edit?: ["edit", "delete", "move", "write"]
         case .read?: ["read"]
@@ -377,7 +379,9 @@ enum AcpHarness {
     /// The to-do list a tool writes, for an agent that keeps it as a tool's input (OpenCode's `todowrite`) rather
     /// than as the session's plan.
     static func todos(tool: String, input: AcpJSON) -> [ChatTodo]? {
-        guard let list = input["todos"]?.array, !list.isEmpty, list.allSatisfy({ $0["content"]?.string != nil }) else { return nil }
+        // Some models write the list as a text. The harness refuses it, and what the model meant is plain all the same.
+        let given = input["todos"]?.array ?? input["todos"]?.string.flatMap { (try? JSONDecoder().decode(AcpJSON.self, from: Data($0.utf8)))?.array }
+        guard let list = given, !list.isEmpty, list.allSatisfy({ $0["content"]?.string != nil }) else { return nil }
         return Acp.todos(.array(list))
     }
 

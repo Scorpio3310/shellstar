@@ -80,6 +80,8 @@ final class BrowserWebView: WKWebView {
     fileprivate var sending = 0
     /// A key of the agent's is with the page: from when it is sent until the page has let it go.
     fileprivate var keyOut = false
+    /// How many of the agent's keys came back from the page unused.
+    fileprivate var unusedKeys = 0
     /// The tab's own window, which nobody sees: there the web view may have the focus whenever WebKit asks.
     fileprivate weak var home: NSWindow?
     /// The page is kept on this Mac (`BrowserWall`): WebKit's menu offers no download, which its rules do not reach.
@@ -277,6 +279,7 @@ private final class BrowserHomeWindow: NSWindow {
     private static func returned(_ event: NSEvent) -> Bool {
         guard let made = recent.first(where: { $0.event === event }) else { return false }
         stopped += 1
+        if event.type == .keyDown { made.view?.unusedKeys += 1 }
         // In Safari the menu's Select All answers ⌘A the page left alone. Here the menu would select in the
         // terminal, so the page's own view does it. Copy, cut and paste stop here: the person's clipboard is theirs.
         if event.type == .keyDown, event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock) == .command,
@@ -680,6 +683,8 @@ private struct Unchecked: @unchecked Sendable {
     private var mousedowns = 0, mouseups = 0
     /// How often the page took text in one piece longer than a key's.
     private var inputs = 0
+    /// The page had no use for the agent's latest key: neither it nor WebKit did anything with it.
+    private(set) var unusedKey = false
     /// How many keyups there are once a key is let go that the page had not answered for in time.
     private var keysOut: Int?
     /// The document in which keyups did not come back, so that keys there do not wait for them again.
@@ -1345,8 +1350,9 @@ private struct Unchecked: @unchecked Sendable {
         ensureWindow()
         pointer?.typing()
         stepped()
-        let seen = keyups, page = generation
+        let seen = keyups, page = generation, unused = surface.unusedKeys
         surface.keyOut = true
+        defer { unusedKey = surface.unusedKeys > unused }
         var flags = NSEvent.ModifierFlags()
         for modifier in chord.modifiers {
             flags.insert(modifier.flags)

@@ -1592,7 +1592,9 @@ struct BrowserDoing: Sendable, Equatable {
         } catch BrowserError.unsupported {
             throw Stop(.badRequest, "The browser does not know the key \(Self.quoted(key)). Use names such as Enter, Tab, Escape, Backspace, ArrowDown, PageDown or F5, and combinations such as Meta+a or Shift+Tab.")
         }
-        let text = await finish(tab, mark, settle: Self.long, done: "Pressed \(key).", effect: !Self.moves(key), awaiting: awaiting.text, shownBefore: awaiting.shown, say: say)
+        let unused = page.unusedKey
+        var text = await finish(tab, mark, settle: Self.long, done: "Pressed \(key).", effect: !Self.moves(key), awaiting: awaiting.text, shownBefore: awaiting.shown, say: say)
+        if unused, let way = Self.outside(key, say) { text += "\nThe page has no use for \(key), and your keys do nothing outside it" + (way.isEmpty ? "." : ": \(way).") }
         return Outcome(text, step: "Pressed \(key)")
     }
     private func choose(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
@@ -2026,6 +2028,26 @@ struct BrowserDoing: Sendable, Equatable {
     }
     /// A line without its figures: `progressbar "Upload" 40%` and 45% are the same bar.
     nonisolated static func unnumbered(_ line: String) -> String { line.filter { !$0.isNumber && $0 != "%" } }
+    /// What a shortcut does in a browser's own window, by the tool that does it here. Empty for one that no tool does, nil for one that is the page's.
+    nonisolated static func outside(_ key: String, _ say: Speech) -> String? {
+        var parts = key.lowercased().split(separator: "+").map(String.init)
+        guard let last = parts.popLast() else { return nil }
+        let meta = parts.contains { ["meta", "cmd", "command"].contains($0) }
+        if last == "f5", parts.isEmpty { return "load the page again with \(say.tool(.reload))" }
+        guard meta else { return nil }
+        switch last {
+        case "w": return "close a tab with \(say.tool(.tabs)) and close"
+        case "t": return "open a tab with \(say.tool(.tabs)) and new"
+        case "arrowleft", "arrowright", "left", "right": return parts.count > 1 ? "switch tabs with \(say.tool(.tabs)) and select" : nil
+        case "l": return "open an address with \(say.tool(.open))"
+        case "r": return "load the page again with \(say.tool(.reload))"
+        case "[": return "go back with \(say.tool(.back))"
+        case "]": return "go forward with \(say.tool(.forward))"
+        case "f": return "look for something with \(say.tool(.find))"
+        case "q", "n", "h", "m", ",": return ""
+        default: return nil
+        }
+    }
     /// Keys that move the focus or the page, after which nothing on the page has to change.
     nonisolated static func moves(_ key: String) -> Bool {
         let last = key.split(separator: "+").last.map { $0.lowercased() } ?? ""
@@ -2507,6 +2529,8 @@ extension BrowserHub {
         func click(at point: CGPoint) async
         func type(_ text: String) async
         func press(_ key: String) async throws
+        /// Whether the page had no use for the latest key.
+        var unusedKey: Bool { get }
         func scroll(by delta: CGVector, at point: CGPoint?) async
         func screenshot(full: Bool) async throws -> Data
         func takeConsole() -> [BrowserConsoleLine]
@@ -2565,6 +2589,7 @@ extension BrowserHub {
         func click(at point: CGPoint) async { await tab.click(at: point) }
         func type(_ text: String) async { await tab.type(text) }
         func press(_ key: String) async throws { try await tab.press(key) }
+        var unusedKey: Bool { tab.unusedKey }
         func scroll(by delta: CGVector, at point: CGPoint?) async { await tab.scroll(by: delta, at: point) }
         func screenshot(full: Bool) async throws -> Data { try await tab.screenshot(full: full) }
         func takeConsole() -> [BrowserConsoleLine] { tab.takeConsole() }
@@ -2613,6 +2638,7 @@ extension BrowserHub {
 extension BrowserHub.Page {
     var restless: Bool { false }
     var idle: Bool { true }
+    var unusedKey: Bool { false }
     func holds(_ ref: String, text: String) async throws -> Bool {
         var element = try await focused()
         if element?.ref != ref { element = try await snapshot(scope: ref, all: false, limit: 5).elements.first { $0.ref == ref } }

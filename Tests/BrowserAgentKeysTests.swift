@@ -122,6 +122,46 @@ extension Tests {
             check(side.take() == "asked 1", "The page \(place): the person's own Escape right after the agent's is asked about")
         }
 
+        // The page says whether it had a use for a key, for the reply.
+        await focus("button")
+        try await tab.press("Meta+w")
+        let unused = tab.unusedKey
+        await focus("field")
+        try await tab.press("x")
+        check(unused && !tab.unusedKey, "The page has no use for ⌘W, and one for a letter in its field")
+        _ = try? await tab.evaluate("addEventListener('keydown', (event) => { if (event.metaKey && event.key === 'w') event.preventDefault() })", in: .page)
+        try await tab.press("Meta+w")
+        check(!tab.unusedKey && side.take().isEmpty, "A page that takes ⌘W for itself has it")
+        let say = BrowserHub.Speech("codex"), cli = BrowserHub.Speech("shellstar-browser")
+        check(BrowserHub.outside("Meta+w", say) == "close a tab with browser_tabs and close" && BrowserHub.outside("cmd+T", cli) == "open a tab with shellstar-browser tabs and new"
+              && BrowserHub.outside("F5", say) == "load the page again with browser_reload" && BrowserHub.outside("Meta+q", say) == ""
+              && ["Meta+a", "Meta+c", "Escape", "Enter", "w", "Meta+ArrowLeft", "Meta+s"].allSatisfy { BrowserHub.outside($0, say) == nil }, "A shortcut of a browser's own window names the tool for it, one of the page's nothing")
+
+        // Text, clicks and the wheel stay in the page too: over the edge there are the composer, the buttons and what the pane stands in.
+        for place in [composer, tab.webView] as [NSView] {
+            window.makeFirstResponder(place)
+            _ = try? await tab.evaluate("document.activeElement.blur()", in: .page)
+            await tab.type("nowhere\n")
+            for point in [CGPoint(x: 700, y: 590), CGPoint(x: 700, y: 400), CGPoint(x: 599, y: 699), CGPoint(x: -20, y: 20)] { await tab.click(at: point) }
+            check(composer.stringValue.isEmpty && composer.currentEditor()?.string.isEmpty != false && side.take().isEmpty,
+                  "Text typed with nothing focused in the page, and clicks past its edge, reach nothing beside it: \(composer.stringValue)")
+        }
+        container.release()
+        let outer = NSScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 700)), tall = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 4000))
+        outer.documentView = tall
+        outer.hasVerticalScroller = true
+        container.frame = NSRect(x: 0, y: 1500, width: 600, height: 600)
+        tall.addSubview(container)
+        window.contentView?.addSubview(outer)
+        container.show(tab, label: "Codex")
+        outer.contentView.scroll(to: NSPoint(x: 0, y: 1500))
+        for step in [-3000.0, 3000, 3000] { await tab.scroll(by: CGVector(dx: 0, dy: step)); await tab.settle(timeout: .milliseconds(300)) }
+        check(outer.contentView.bounds.origin.y == 1500, "The wheel over the end of the page moves nothing around it: \(outer.contentView.bounds.origin.y)")
+        container.removeFromSuperview()
+        outer.removeFromSuperview()
+        window.contentView?.addSubview(container)
+        container.frame = NSRect(x: 0, y: 0, width: 600, height: 700)
+
         // The person's keys do all they did, with the page in the pane: Escape the page has no use for presses the card's No, and ⌘W is the menu's.
         window.makeFirstResponder(tab.webView)
         web.holdsBack = { _ in false }

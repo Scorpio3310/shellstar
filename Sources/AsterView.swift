@@ -50,9 +50,8 @@ final class AsterView: NSView {
     }
     /// How long after a change the chat is read: a transcript changes up to 25 times a second.
     static let pause = Duration.milliseconds(400)
-    /// The animations' names: what is shown once; under it the act's first rounds, in which hands play along; and under those the round
-    /// that goes on.
-    static let once = "once", hands = "hands", round = "round"
+    /// How the animations' names begin: what is shown once, and under it the round that goes on.
+    static let once = "once", round = "round"
 
     var wishes: @MainActor () -> Wishes = { Wishes.now }
     var clock: @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now }
@@ -74,6 +73,7 @@ final class AsterView: NSView {
         didSet {
             guard size != oldValue else { return }
             arrange()
+            play()
             if visible, yields != yielded { stand(from: nil) }
             tell()
         }
@@ -93,9 +93,15 @@ final class AsterView: NSView {
     var opens: @MainActor (NSMenu) -> NSMenu? = { $0 }
     #endif
 
-    /// The big star, the small ones from it to the left, and the number.
+    /// The big star with its thing, in parts: each is a layer of its own in this one, which cuts them off at the card's edge. Then the
+    /// small ones from it to the left, and the number.
     let star = CALayer(), small = (0 ..< AsterRow.places).map { _ in CALayer() }, number = CALayer()
     private(set) var act: AsterAct?
+    /// The act as it goes on: where each part of it is at any moment.
+    private(set) var run: AsterRun?
+    /// A part on the screen. `inner` is the part itself, and `outer` the place it is cut off at, where there is one.
+    struct Part { let outer: CALayer, inner: CALayer }
+    private(set) var parts: [AsterPart.Name: Part] = [:]
     private(set) var row = AsterRow()
     /// How often the chat was read, for the checks.
     private(set) var looks = 0
@@ -106,8 +112,7 @@ final class AsterView: NSView {
     private var past = AsterPast(), tick = AsterTick()
     private var wish = Wishes(), ink = AsterInk(dark: false)
     private var visible = true
-    /// When the act's first round began, and the moment all the figures count their pictures from.
-    private var begun: CFTimeInterval = 0
+    /// The moment the small ones count their pictures from.
     private let start = CACurrentMediaTime()
     private var waking: Task<Void, Never>?
     private var changing: Task<Void, Never>?
@@ -115,7 +120,7 @@ final class AsterView: NSView {
     private var watching = 0
     private var watchers: [(NotificationCenter, NSObjectProtocol)] = []
     /// The pictures of this act and of the one before it, each made as it is first needed, and those of the small ones and the number.
-    private var made: [AsterCells: CGImage] = [:], last: [AsterCells: CGImage] = [:], little: [AsterCells: CGImage] = [:]
+    private var made: [AsterPicture: CGImage] = [:], last: [AsterPicture: CGImage] = [:], little: [AsterCells: CGImage] = [:]
 
     init() {
         super.init(frame: CGRect(origin: .zero, size: size.box))
@@ -130,6 +135,7 @@ final class AsterView: NSView {
             one.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "hidden": NSNull()]
             layer?.addSublayer(one)
         }
+        star.masksToBounds = true
         number.anchorPoint = .zero
         arrange()
     }
@@ -212,7 +218,10 @@ final class AsterView: NSView {
         visible = true
         settle()
         let show = asterAct(look.mood, look.turn, look.crew, moves: !wish.still, now: now, &past)
-        if back || show.way != .stays { self.show(show.act, show.way) } else if let extra = show.extra { add(AsterFilm.extra(extra), to: star, from: moment()) }
+        if back || show.way != .stays { self.show(show.act, show.way) } else if let extra = show.extra {
+            run?.extra = (extra.scene, CACurrentMediaTime())
+            play()
+        }
         let before = row, next = row.look(agents ? look.crew : AsterCrew(), waves: !wish.still, now: now)
         if back || before != row { stand(from: back ? nil : before) }
         tell()
@@ -269,12 +278,15 @@ final class AsterView: NSView {
     /// The Mac's wishes or the look have changed: the same acts in the new ones, at the picture they were at, and nothing comes or hops
     /// for it. `reads`: whether it may move decides when it wakes, so the chat is looked at as well.
     func redraw(reads: Bool = false) {
-        guard dress(), visible, let act else { return }
-        star.removeAllAnimations()
-        star.contents = image(AsterFilm.still(act))
-        play(act)
+        guard dress(), visible, act != nil else { return }
+        play()
         stand(from: nil)
         if reads { read() }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        play()
     }
 
     /// Takes the wishes and the look as they are now. Returns whether anything is another than before.
@@ -291,12 +303,12 @@ final class AsterView: NSView {
     // MARK: What the layers show
 
     private func image(_ cells: AsterCells) -> CGImage? {
-        if cells.wide != AsterArt.wide {
-            if little[cells] == nil { little[cells] = cells.image(ink) }
-            return little[cells]
-        }
-        if made[cells] == nil { made[cells] = last[cells] ?? cells.image(ink) }
-        return made[cells]
+        if little[cells] == nil { little[cells] = cells.image(ink) }
+        return little[cells]
+    }
+    func image(_ picture: AsterPicture) -> CGImage? {
+        if made[picture] == nil { made[picture] = last[picture] ?? AsterArt.cells(picture).image(ink) }
+        return made[picture]
     }
     /// What is left of this isn't Aster's now: the button to the column's end is there. The small ones and the number give way where
     /// they would reach into it, all of them, and are back as it goes. The big star stays.
@@ -334,58 +346,133 @@ final class AsterView: NSView {
     /// How many pictures it has made, for the checks.
     var pictures: Int { made.count + last.count + little.count }
     /// Of these, how many bytes. For the checks as well.
-    var weight: Int { [made, last, little].flatMap(\.values).reduce(0) { $0 + $1.bytesPerRow * $1.height } }
+    var weight: Int { (Array(made.values) + Array(last.values) + Array(little.values)).reduce(0) { $0 + $1.bytesPerRow * $1.height } }
 
+    /// Every layer that may move.
+    var layers: [CALayer] { parts.values.flatMap { $0.outer === $0.inner ? [$0.inner] : [$0.outer, $0.inner] } + small + [number] }
     /// Everything stands as it is.
     private func still() {
-        for one in [star, number] + small { one.removeAllAnimations() }
+        for one in layers { one.removeAllAnimations() }
     }
     /// What was shown once and is over stays on no layer. Core Animation takes it away by itself where the window is on a display, so
     /// nothing wakes for this.
     private func settle() {
-        for one in [star] + small { for key in [Self.once, Self.hands] where one.animation(forKey: key) != nil && !plays(key, on: one) { one.removeAnimation(forKey: key) } }
+        for one in layers { for key in one.animationKeys() ?? [] where key.hasPrefix(Self.once) && !plays(key, on: one) { one.removeAnimation(forKey: key) } }
     }
-    /// Whether an animation goes on, on the big star or on another layer: one that is over may still be there.
-    func plays(_ key: String, on layer: CALayer? = nil) -> Bool {
-        guard let one = (layer ?? star).animation(forKey: key) else { return false }
+    /// Whether an animation goes on, on a layer: one that is over may still be there.
+    func plays(_ key: String, on layer: CALayer) -> Bool {
+        guard let one = layer.animation(forKey: key) else { return false }
         return one.repeatCount == .infinity || one.beginTime + one.duration > CACurrentMediaTime()
     }
     private func add(_ once: [AsterCells], to layer: CALayer, from begin: CFTimeInterval) {
         if let film = Self.film(once.map(image), from: begin, again: false) { layer.add(film, forKey: Self.once) }
     }
 
-    /// How the act before stands now, with its thing so many rows behind the edge.
-    private func sinking(_ act: AsterAct) -> (Int) -> AsterCells {
-        guard act.moves, star.animation(forKey: Self.round) != nil else { return { AsterArt.big(act, AsterFilm.stands(act), sunk: $0) } }
-        let t = max(0, Int((CACurrentMediaTime() - begun) / AsterFilm.picture)), calm = t >= AsterFilm.round(act) * AsterFilm.rounds(act)
-        return { AsterArt.big(act, t, sunk: $0, calm: calm) }
-    }
-
     func show(_ next: AsterAct, _ way: AsterShow.Way) {
-        let before = act, sinks = before.map(sinking)
-        act = next
+        let scene = AsterScene(next), now = CACurrentMediaTime()
         // Only this act's pictures are kept, and those of the one before, which may be back at once.
-        if next != before { (last, made) = (made, [:]) }
-        star.removeAllAnimations()
-        star.contents = image(AsterFilm.still(next))
-        // Every figure changes at the same moments: counted from one, a whole number of pictures on.
-        let now = moment(), comes = way == .comes || way == .hops
-        begun = now
-        guard !wish.still else { return }
-        let entrance = comes ? AsterFilm.entrance(next, from: before, hops: way == .hops) { sinks?($0) ?? AsterFilm.still(next) } : []
-        begun = now + Double(entrance.count) * AsterFilm.picture
-        play(next)
-        add(entrance, to: star, from: now)
+        if next != act { (last, made) = (made, [:]) }
+        switch way {
+        case .comes, .hops:
+            // It asks again soon after it has hopped for a question: then its arm goes up, and it stays on the ground.
+            let skips = next == .asks && way == .comes ? scene.times.once ?? 0 : 0
+            run = run.map { AsterRun(scene, after: $0, now: now, skips: skips) } ?? AsterRun(scene, begun: now, skips: skips)
+        case .straight, .stays:
+            // Back in view the same act goes on at its own time. Another one stands there as if it had come long ago.
+            if next == act, run != nil { (run!.before, run!.extra) = (nil, nil) } else { run = AsterRun(scene, begun: now, skips: scene.goesOn ? 0 : scene.times.once ?? 60.5) }
+        }
+        act = next
+        play()
     }
-    /// Gives Core Animation an act's rounds, from the moment it began: once with hands, for about 20 seconds, and under them the calm one that
-    /// goes on. So nothing wakes for the change, and a long command is quiet.
-    private func play(_ act: AsterAct) {
-        guard act.moves, !wish.still else { return }
-        // The calm one begins a whole round before, under what comes: no moment is without it.
-        let long = Double(AsterFilm.round(act)) * AsterFilm.picture
-        if let round = Self.film(AsterFilm.calm(act).map(image), from: begun - long, again: true) { star.add(round, forKey: Self.round) }
-        guard CACurrentMediaTime() < begun + long * Double(AsterFilm.rounds(act)), let hands = Self.film(AsterFilm.hands(act).map(image), from: begun, again: false) else { return }
-        star.add(hands, forKey: Self.hands)
+    /// How many pixels of the screen a cell is wide.
+    var pixels: Int { max(1, Int((size.cell * dense).rounded())) }
+    private var dense: CGFloat { window?.backingScaleFactor ?? 2 }
+
+    /// Gives Core Animation the act as it goes on from now: all of it once until it is calm, and under that the calm round, for ever. So
+    /// nothing wakes for a step or for the change, and a long command is quiet.
+    private func play() {
+        guard let run, let act else { return }
+        guard !wish.still else { return lay([], AsterFilm.tracks(from: 0, to: 0, pixels: pixels) { _ in AsterMotion.still(AsterScene(act)) }.map { ($0, 0) }, run.begun) }
+        let now = CACurrentMediaTime(), ends = max(run.ends, run.begun), scene = run.scene
+        let once = now < ends ? AsterFilm.tracks(from: now, to: ends, pixels: pixels, run.parts) : []
+        guard scene.goesOn else { return lay(once, AsterFilm.tracks(from: ends, to: ends, pixels: pixels, run.parts).map { ($0, 0) }, ends) }
+        let long = scene.times.calmLong, round = AsterFilm.tracks(from: ends, to: ends + long, pixels: pixels, run.parts)
+        lay(once, round.map { track in
+            let own = AsterFilm.round(track.name, scene)
+            guard own != long, let alone = AsterFilm.tracks(from: ends, to: ends + own, pixels: pixels, { run.parts($0).filter { $0.name == track.name } }).first else { return (track, long) }
+            return (alone, own)
+        }, ends)
+    }
+    /// Puts the parts there. `once`: what is played until `ends`; `after`: how each stands or goes on from then, and how long its round is.
+    private func lay(_ once: [AsterTrack], _ after: [(track: AsterTrack, long: Double)], _ ends: Double) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let first = Dictionary(once.map { ($0.name, $0) }) { $1 }, then = Dictionary(after.map { ($0.track.name, $0) }) { $1 }
+        // The ones behind first. What comes only later stands where the round has it.
+        var order = once.map(\.name)
+        for (index, one) in after.enumerated() where first[one.track.name] == nil { order.insert(one.track.name, at: index == 0 ? 0 : (order.firstIndex(of: after[index - 1].track.name) ?? -1) + 1) }
+        var parts: [AsterPart.Name: Part] = [:]
+        for name in order {
+            let clip = first[name]?.clip ?? then[name]?.track.clip
+            var part = self.parts[name] ?? Self.part(clipped: clip != nil)
+            if (part.outer !== part.inner) != (clip != nil) { part = Self.part(clipped: clip != nil) }
+            for one in [part.outer, part.inner] { one.removeAllAnimations() }
+            parts[name] = part
+            func drawn(_ pictures: [(at: Double, picture: AsterPicture)]) -> [(Double, CGImage)] { pictures.compactMap { one in image(one.picture).map { (one.at, $0) } } }
+            let before = first[name].map { drawn($0.pictures) }, later = then[name].map { drawn($0.track.pictures) }, pictures = ((before ?? []) + (later ?? [])).map(\.1)
+            part.inner.contentsScale = 1 / size.cell
+            part.inner.bounds.size = CGSize(width: CGFloat(pictures.map(\.width).max() ?? 0) * size.cell, height: CGFloat(pictures.map(\.height).max() ?? 0) * size.cell)
+            let high = CGFloat(clip?.high ?? AsterArt.high) * size.cell
+            film("contents", part.inner, before, later.map { ($0, then[name]?.long ?? 0) }, ends)
+            let away = [(at: ends, x: AsterTrack.away.x, y: AsterTrack.away.y)]
+            func points(_ places: [(at: Double, x: Int, y: Int)], _ high: CGFloat) -> [(Double, Any)] { places.map { ($0.at, NSValue(point: CGPoint(x: CGFloat($0.x) / dense, y: high - CGFloat($0.y) / dense))) } }
+            film("position", part.inner, first[name].map { points($0.places, high) }, (points(then[name]?.track.places ?? away, high), then[name]?.long ?? 0), ends)
+            guard let clip else { continue }
+            part.outer.bounds.size = CGSize(width: CGFloat(clip.wide) * size.cell, height: high)
+            let box = CGFloat(AsterArt.high) * size.cell
+            film("position", part.outer, first[name].map { points($0.clips, box) }, then[name].map { (points($0.track.clips, box), $0.long) }, ends)
+        }
+        self.parts = parts
+        star.sublayers = order.compactMap { parts[$0]?.outer }
+    }
+    private static func part(clipped: Bool) -> Part {
+        let inner = CALayer(), outer = clipped ? CALayer() : inner
+        for one in clipped ? [outer, inner] : [inner] {
+            one.anchorPoint = CGPoint(x: 0, y: 1)
+            // A cell is as many whole pixels everywhere, and a new picture is there at once.
+            (one.magnificationFilter, one.minificationFilter, one.contentsGravity) = (.nearest, .nearest, .topLeft)
+            one.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "sublayers": NSNull()]
+        }
+        if clipped {
+            outer.masksToBounds = true
+            outer.addSublayer(inner)
+        }
+        return Part(outer: outer, inner: inner)
+    }
+    /// One property of a layer: how it goes once until `ends`, and from then on, round after round where it is long. The steps are whole pixels:
+    /// a way that Core Animation worked out itself would stand between them, and a cell of three pixels would have two or four.
+    private func film(_ path: String, _ layer: CALayer, _ once: [(Double, Any)]?, _ then: ([(Double, Any)], Double)?, _ ends: Double) {
+        guard let last = then?.0.first?.1 ?? once?.last?.1 else { return }
+        layer.setValue(last, forKey: path)
+        func film(_ values: [(Double, Any)], from: Double, long: Double, again: Bool) -> CAKeyframeAnimation {
+            let film = CAKeyframeAnimation(keyPath: path)
+            film.values = values.map(\.1)
+            film.keyTimes = values.map { NSNumber(value: ($0.0 - from) / long) } + [1]
+            film.calculationMode = .discrete
+            film.duration = long
+            // The round begins a whole one before, under what is played once: no moment is without it.
+            film.beginTime = again ? from - long : from
+            film.repeatCount = again ? .infinity : 1
+            film.isRemovedOnCompletion = !again
+            film.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            return film
+        }
+        let goes = then.map { $0.1 > 0 && $0.0.count > 1 } ?? false
+        if goes, let then { layer.add(film(then.0, from: ends, long: then.1, again: true), forKey: Self.round + " " + path) }
+        if let once, let from = once.first?.0, from < ends, goes || once.count > 1 || !(once[0].1 as AnyObject).isEqual(last) {
+            layer.add(film(once, from: from, long: ends - from, again: false), forKey: Self.once + " " + path)
+        }
     }
     private func moment() -> CFTimeInterval {
         start + ((CACurrentMediaTime() - start) / AsterFilm.picture).rounded(.down) * AsterFilm.picture

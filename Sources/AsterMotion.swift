@@ -84,6 +84,8 @@ struct AsterStance: Equatable, Sendable {
 /// What goes on for a while: an act of the chat, or something that comes once in between.
 enum AsterScene: Hashable, Sendable {
     case rest, thinks, reads, edits, runs, browses, writes, compacts, waits, asks, wave, done, fails(AsterThing), wrong, round, stretch, shooting, sleeps
+    /// It waits for its agents, and looks at them.
+    case watches
 
     enum Bubble: Sendable { case cloud, speech }
     struct Times: Sendable {
@@ -120,6 +122,7 @@ enum AsterScene: Hashable, Sendable {
         case .writes: Times(round: 7.2, lively: 21.6, rests: (1 ... 6).map { (Double($0) * 1.2 - 0.1, 2) }, calm: AsterStance(), holds: true, bubble: .speech)
         case .compacts: Times(round: 5.4, lively: 21.6, rests: [(0.2, 4), (1.99, 1.2), (3.3, 7)], calm: Self.looking(1), holds: true)
         case .waits: Times(round: 9.6, lively: 19.2, calm: Self.looking(1, mouth: .flat), holds: true)
+        case .watches: Times(round: 24, lively: 24, calm: Self.looking(-1, 0.67))
         case .asks: Times(once: 1.6, urgent: true)
         case .wave: Times(once: 2.4)
         case .done: Times(once: 1.9, holds: true, urgent: true)
@@ -136,6 +139,8 @@ enum AsterMotion {
     /// A thing comes up in front in this time, and goes down behind the one that comes in that; and the star glides from one stance to
     /// the next.
     static let rises = 0.46, goes = 0.3, turns = 0.3
+    /// By then all of that is over.
+    static let passes = 0.5
     /// After the first 20 seconds it is calm. The one place that decides it: false, and hands and eyes play for as long as an act lasts.
     static let calms = true
 
@@ -296,6 +301,10 @@ enum AsterMotion {
             one.lid = lid(s, 13)
             one.dip = -breath(s, 19.2)
 
+        case .watches:
+            (one.lookX, one.lookY, one.lid) = (-1, 0.67, lid(s, 2))
+            one.dip = -breath(s, 24)
+
         case .asks:
             one = hop(s, 7)
             one.right = track(s, [.init(0.1, 2), .init(0.32, 0, .quick)])
@@ -392,7 +401,7 @@ enum AsterMotion {
     /// nought only what it grows from; `stance`: how the star stands, for what it holds.
     private static func things(_ scene: AsterScene, _ s: Double, _ down: Double, _ size: Int, _ stance: AsterStance, calm: Bool) -> [AsterPart] {
         switch scene {
-        case .rest, .round, .stretch: return []
+        case .rest, .round, .stretch, .watches: return []
         case .thinks: return thinks(s, size, calm)
         case .reads: return reads(s, down, stance, calm)
         case .edits: return edits(s, down)
@@ -555,7 +564,7 @@ enum AsterMotion {
         case .done: 1.9
         case .fails: 0.9
         case .wrong: 0.5
-        case .rest, .reads, .waits, .wave, .round, .stretch, .shooting, .sleeps: 0.0
+        case .rest, .reads, .waits, .wave, .round, .stretch, .shooting, .sleeps, .watches: 0.0
         }
         var stance = scene.times.calm ?? plays(scene, at)
         stance.lid = 0
@@ -572,30 +581,35 @@ enum AsterMotion {
         }
         return 0
     }
-    /// How the star stands in a scene that began so long ago while it stood as `from`: it glides from there, and its hand pulls up what comes.
-    static func passing(_ from: AsterStance, _ scene: AsterScene, _ s: Double, calms: Bool = calms) -> AsterStance {
+    /// How the star stands in a scene that began so long ago while it stood as `from`: it glides from there, and its hand pulls up what
+    /// comes. `skips`: the scene itself is so much further on.
+    static func passing(_ from: AsterStance, _ scene: AsterScene, _ s: Double, skips: Double = 0, pulls: Bool = true, calms: Bool = calms) -> AsterStance {
         let times = scene.times
-        var now = stance(scene, s, calms: calms)
+        var now = stance(scene, s + skips, calms: calms)
         if s < turns { now = from.gliding(to: now, Curve.soft(s / turns)) }
-        if times.holds, times.bubble == nil, !times.urgent, s < rises { now.right = track(s, [.init(0, from.right), .init(0.1, 4), .init(rises, stance(scene, rises, calms: calms).right)]) }
+        if pulls, times.holds, times.bubble == nil, !times.urgent, s < rises { now.right = track(s, [.init(0, from.right), .init(0.1, 4), .init(rises, stance(scene, rises, calms: calms).right)]) }
         return now
     }
-    /// What is left of a scene's thing so long after the next scene began. `at`: how long that one had gone on; `from`: how the star stood then.
-    static func leaves(_ scene: AsterScene, _ at: Double, _ from: AsterStance, _ s: Double, calms: Bool = calms) -> [AsterPart] {
+    /// How far a scene's thing is still under its place as it comes up.
+    static func under(_ scene: AsterScene, _ s: Double) -> Double { scene.times.holds && scene.times.bubble == nil && !scene.times.urgent ? 32 * (1 - Curve.settle(s / rises)) : 0 }
+    /// What is left of a scene's thing so long after the next scene began. `at`: how long that one had gone on; `from`: how the star stood
+    /// then; `down`: how far under its place the thing was.
+    static func leaves(_ scene: AsterScene, _ at: Double, _ from: AsterStance, _ s: Double, down: Double = 0, calms: Bool = calms) -> [AsterPart] {
         guard s < goes else { return [] }
         if scene.times.bubble != nil { return s < 0.16 ? things(scene, at, 0, s < 0.06 ? 1 : s < 0.11 ? 0 : -1, from, calm: false) : [] }
-        return things(scene, thingTime(scene, at, calms: calms), 44 * Curve.heavy(s / goes), 2, from, calm: isCalm(scene, at, calms: calms)).filter { !AsterPart.Name.sparks.contains($0.name) }
+        return things(scene, thingTime(scene, at, calms: calms), down + (44 - down) * Curve.heavy(s / goes), 2, from, calm: isCalm(scene, at, calms: calms)).filter { !AsterPart.Name.sparks.contains($0.name) }
     }
     /// A scene's thing as it comes: up from behind the card's edge, or a bubble as it grows.
-    static func comes(_ scene: AsterScene, _ s: Double, _ stance: AsterStance, calms: Bool = calms) -> [AsterPart] {
-        let times = scene.times, calm = isCalm(scene, s, calms: calms), at = thingTime(scene, s, calms: calms)
+    static func comes(_ scene: AsterScene, _ s: Double, _ stance: AsterStance, skips: Double = 0, calms: Bool = calms) -> [AsterPart] {
+        let times = scene.times, calm = isCalm(scene, s + skips, calms: calms), at = thingTime(scene, s + skips, calms: calms)
         if times.bubble != nil { return things(scene, at, 0, s < 0.1 ? -1 : s < 0.17 ? 0 : s < 0.24 ? 1 : 2, stance, calm: calm) }
-        return things(scene, at, times.holds && !times.urgent ? 32 * (1 - Curve.settle(s / rises)) : 0, 2, stance, calm: calm)
+        return things(scene, at, under(scene, s), 2, stance, calm: calm)
     }
     /// A scene as it takes the place of another, so long after it began.
-    static func parts(_ scene: AsterScene, _ s: Double, after last: AsterScene, _ at: Double, calms: Bool = calms) -> [AsterPart] {
-        let from = stance(last, at, calms: calms), now = passing(from, scene, s, calms: calms)
-        return ordered(now.parts + leaves(last, at, from, s, calms: calms) + comes(scene, s, now, calms: calms))
+    static func parts(_ scene: AsterScene, _ s: Double, skips: Double = 0, from: AsterStance, after last: AsterScene, _ at: Double, down: Double = 0, stays: Bool = false, calms: Bool = calms) -> [AsterPart] {
+        let now = passing(from, scene, s, skips: skips, pulls: !stays, calms: calms)
+        if stays { return ordered(now.parts + things(scene, thingTime(scene, s + skips, calms: calms), 0, 2, now, calm: isCalm(scene, s + skips, calms: calms))) }
+        return ordered(now.parts + leaves(last, at, from, s, down: down, calms: calms) + comes(scene, s, now, skips: skips, calms: calms))
     }
 
     // MARK: The small ones

@@ -60,6 +60,14 @@ extension AsterArt {
         return all
     }
 
+    /// Parts put together to one picture of the box, each at its nearest whole cell.
+    static func flat(_ parts: [AsterPart]) -> AsterCells {
+        var all = AsterCells(wide, high)
+        func near(_ value: Double) -> Int { Int(AsterMotion.near(value)) }
+        for part in parts { all.put(cells(part.picture), near(part.x), near(part.y), inside: part.clip.map { (near($0.x), near($0.y), Int($0.wide), Int($0.high)) }) }
+        return all
+    }
+
     static func cells(_ picture: AsterPicture) -> AsterCells {
         switch picture {
         case .body(let mouth, let dim):

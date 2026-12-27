@@ -33,13 +33,13 @@ extension Tests {
         }
         guard let view = bench.aster else { return check(false, "Aster stands there") }
         func little() -> Int { view.small.count { $0.contents != nil } }
-        func still() -> Bool { ([view.star, view.number] + view.small).allSatisfy { $0.animationKeys() == nil } }
+        func still() -> Bool { ([view.star] + view.layers).allSatisfy { $0.animationKeys() == nil } }
         check(await until(.seconds(12)) { little() == 5 && view.row.more == 5 } && view.act == .waitsForCrew, "Ten agents work: five small ones and +5")
         await bench.settle()
 
         state.setAsterAgents(false)
         await bench.rest(40)
-        check(little() == 0 && view.number.contents == nil && view.figures.count == 1 && bench.aster === view && !view.isHidden && view.act == .waitsForCrew && still(),
+        check(little() == 0 && view.number.contents == nil && view.figures.count == 1 && bench.aster === view && !view.isHidden && view.act == .waitsForCrew && view.small.allSatisfy { $0.animationKeys() == nil },
               "Without small stars all of them and the number are gone at once, and Aster still waits for the agents: \(little()), \(String(describing: view.act))")
         await bench.engine.say(.toolFinished(id: "a0", output: "", failed: true))
         try? await Task.sleep(for: .milliseconds(1500))
@@ -54,14 +54,14 @@ extension Tests {
         // What it does next: a picture each, and the mark as well.
         for part in 1 ..< 10 { await bench.engine.say(.toolFinished(id: "a\(part)", output: "", failed: false)) }
         await bench.engine.say(.textDelta(id: "w", "The total"))
-        check(await until(.seconds(12)) { view.act == .writes } && still() && view.star.contents != nil, "As it writes it stands still")
+        check(await until(.seconds(12)) { view.act == .writes } && still() && view.drawn, "As it writes it stands still")
         await bench.engine.say(.toolStarted(id: "b", name: "Bash", kind: .execute, title: "npm test"), .toolInput(id: "b", "{\"command\":\"npm test\"}"), .approval(id: "q", ChatApproval(tool: "b", kind: .execute, summary: "Run npm test", options: [.once, .deny])))
         check(await until(.seconds(12)) { view.act == .asks } && still(), "Asking it has its mark and doesn't hop")
         await bench.engine.say(.toolFinished(id: "b", output: "", failed: false), .turnEnded(.endTurn, usage: nil))
         check(await until(.seconds(12)) { view.act == .finished } && still(), "Finished it has its tick and doesn't hop")
         state.setAsterMoves(true)
         Task { try? await bench.conversation.send("Go on") }
-        check(await until(.seconds(12)) { view.act == .dots && view.star.animation(forKey: AsterView.round) != nil }, "Let to move again, it moves with what comes next")
+        check(await until(.seconds(12)) { view.act == .dots && view.goes(AsterView.round) != nil }, "Let to move again, it moves with what comes next")
 
         state.setAsterAgents(false)
         state.setAster(false)
@@ -77,7 +77,7 @@ extension Tests {
         state.setAster(true)
         await bench.rest(100)
         let next = bench.aster
-        check(await until(.seconds(12)) { next?.act == .dots } && next?.star.animationKeys() == nil, "One that comes while it may not move stands still from the first")
+        check(await until(.seconds(12)) { next?.act == .dots } && next?.goes("") == nil, "One that comes while it may not move stands still from the first")
         await state.settled()
         await bench.close()
     }

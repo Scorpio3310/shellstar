@@ -40,6 +40,49 @@ final class AsterStage {
     }
 }
 
+extension AsterView {
+    /// The layers of the big star's parts.
+    private var own: [CALayer] { parts.values.flatMap { $0.outer === $0.inner ? [$0.inner] : [$0.outer, $0.inner] } }
+    /// The longest animation of the big star's parts whose name begins so.
+    func goes(_ key: String) -> CAKeyframeAnimation? {
+        own.flatMap { layer in (layer.animationKeys() ?? []).filter { $0.hasPrefix(key) }.compactMap { layer.animation(forKey: $0) as? CAKeyframeAnimation } }.max { $0.duration < $1.duration }
+    }
+    /// Whether a part of the big star plays one that begins so.
+    func plays(_ key: String) -> Bool { own.contains { layer in (layer.animationKeys() ?? []).contains { $0.hasPrefix(key) && plays($0, on: layer) } } }
+    /// An act is taking the place of another just now.
+    var comes: Bool { run.map { CACurrentMediaTime() < $0.begun + AsterMotion.passes } ?? false }
+    /// It stands there: every part has its picture.
+    var drawn: Bool { !parts.isEmpty && parts.values.allSatisfy { $0.inner.contents != nil } }
+
+    /// What a layer shows at a moment by what it was given, as Core Animation plays it: what comes once over the round, and else its own.
+    private static func value(_ path: String, _ layer: CALayer, _ t: CFTimeInterval) -> Any? {
+        for key in [once, round] {
+            guard let film = layer.animation(forKey: key + " " + path) as? CAKeyframeAnimation, let values = film.values, let times = film.keyTimes, t >= film.beginTime else { continue }
+            let since = (t - film.beginTime) / film.duration
+            guard film.repeatCount == .infinity || since < 1 else { continue }
+            let part = since - since.rounded(.down)
+            return values[max(0, (times.lastIndex { $0.doubleValue <= part + 1e-9 } ?? 0)) % values.count]
+        }
+        return layer.value(forKey: path)
+    }
+    /// Every part that can be seen at a moment: its picture, and its upper left corner in pixels from the box's.
+    func shown(_ t: CFTimeInterval) -> [AsterPart.Name: (picture: CGImage, x: Int, y: Int, left: Int, top: Int)] {
+        let dense = CGFloat(pixels) / size.cell
+        func corner(_ layer: CALayer, _ high: CGFloat) -> (Int, Int)? {
+            guard let point = (Self.value("position", layer, t) as? NSValue)?.pointValue else { return nil }
+            return (Int((point.x * dense).rounded()), Int(((high - point.y) * dense).rounded()))
+        }
+        var all: [AsterPart.Name: (picture: CGImage, x: Int, y: Int, left: Int, top: Int)] = [:]
+        for (name, part) in parts {
+            let clipped = part.outer !== part.inner, high = CGFloat(AsterArt.high) * size.cell
+            guard let picture = Self.value("contents", part.inner, t), let (x, y) = corner(part.inner, clipped ? part.outer.bounds.height : high), x > AsterTrack.away.x / 2 else { continue }
+            let (left, top) = clipped ? corner(part.outer, high) ?? (0, 0) : (0, 0)
+            all[name] = (picture as! CGImage, x, y, left, top)
+        }
+        return all
+    }
+}
+
 /// The view in a window of its own, as a check has it.
 @MainActor
 final class AsterBench {
@@ -61,7 +104,8 @@ final class AsterBench {
     func end() { view.leave(); view.removeFromSuperview(); window.close() }
     /// Every animation that goes on, on any of its layers. One that is over may still be there, as no display shows this window.
     var moving: [String] {
-        ([view.star, view.number] + view.small).enumerated().flatMap { index, layer in (layer.animationKeys() ?? []).filter { view.plays($0, on: layer) }.map { "\(index) \($0)" } } + (view.layer?.animationKeys() ?? [])
+        let own = view.parts.flatMap { name, part in [part.outer, part.inner].flatMap { layer in (layer.animationKeys() ?? []).filter { view.plays($0, on: layer) }.map { "star \($0) \(name)" } } }
+        return own + view.small.enumerated().flatMap { index, layer in (layer.animationKeys() ?? []).filter { view.plays($0, on: layer) }.map { "\(index + 1) \($0)" } } + (view.star.animationKeys() ?? []) + (view.layer?.animationKeys() ?? [])
     }
     /// What it looks like, `scale` pixels to a point, on the ground of a chat.
     func picture(scale: Int = 2) -> NSBitmapImageRep {
@@ -95,6 +139,7 @@ extension Tests {
     static func asterView() async throws {
         asterFilm()
         await asterIdles()
+        asterGiven()
         try asterDrawing()
         // Colours: the outlines and the number with Increase Contrast, and every sign without it.
         for dark in [true, false] {
@@ -107,23 +152,19 @@ extension Tests {
         defer { bench.end() }
         check(view.hitTest(NSPoint(x: 200, y: 30)) == nil && !view.isAccessibilityElement() && view.accessibilityChildren()?.isEmpty != false, "Aster takes no click and is nothing to VoiceOver")
         bench.follow()
-        check(view.act == .rests && bench.moving.isEmpty && view.star.contents != nil, "A chat at rest comes into view: one still picture, and no animation on any layer: \(bench.moving)")
+        check(view.act == .rests && bench.moving.isEmpty && view.drawn, "A chat at rest comes into view: one still picture, and no animation on any layer: \(bench.moving)")
         let reads = stage.reads
         try await Task.sleep(for: .milliseconds(600))
         check(stage.reads == reads, "Nothing is read while nothing changes")
 
-        // At work: one animation, given once.
+        // At work: given once, and then it goes on by itself.
         stage.acts(.dots)
         check(await until { view.act == .dots }, "It begins to work")
-        let round = view.star.animation(forKey: AsterView.round) as? CAKeyframeAnimation
-        let hands = view.star.animation(forKey: AsterView.hands) as? CAKeyframeAnimation
-        check(round?.calculationMode == .discrete && round?.repeatCount == .infinity && abs((round?.duration ?? 0) - 9.6) < 0.001 && (round?.values?.count ?? 0) + 1 == round?.keyTimes?.count,
-              "Core Animation has its calm round, picture by picture: \(round?.values?.count ?? 0) of them")
-        check(hands?.calculationMode == .discrete && hands?.repeatCount == 1 && abs((hands?.duration ?? 0) - 19.2) < 0.001 && abs((hands?.beginTime ?? 0) - (round?.beginTime ?? 0) - 9.6) < 0.001,
-              "And over it the first two rounds with hands, for \(hands?.duration ?? 0) seconds: \(hands?.values?.count ?? 0) pictures")
-        let comes = view.star.animation(forKey: AsterView.once)
-        check(comes != nil && abs((comes?.beginTime ?? 0) + (comes?.duration ?? 0) - (hands?.beginTime ?? 0)) < 0.001, "They begin as what comes is over: \(comes?.duration ?? 0) seconds")
-        check(await until(.seconds(2)) { !view.plays(AsterView.once) }, "What came once is over")
+        let round = view.goes(AsterView.round), once = view.goes(AsterView.once), ends = view.run?.ends ?? 0
+        check(round?.calculationMode == .discrete && round?.repeatCount == .infinity && (round?.values?.count ?? 0) + 1 == round?.keyTimes?.count, "Core Animation has its calm round, step by step: \(round?.values?.count ?? 0) of them in \(round?.duration ?? 0) seconds")
+        check(once?.calculationMode == .discrete && once?.repeatCount == 1 && (19 ... 21).contains(once?.duration ?? 0) && abs((once?.beginTime ?? 0) + (once?.duration ?? 0) - ends) < 0.001,
+              "And over it what is played once until it is calm, for \(once?.duration ?? 0) seconds: \(once?.values?.count ?? 0) steps")
+        check(abs((round?.beginTime ?? 0) + (round?.duration ?? 0) - ends) < 0.001, "The round is there from a whole one before: no moment is without it")
         let (before, looks) = (view.pictures, view.looks)
         try await Task.sleep(for: .milliseconds(1500))
         check(view.pictures == before && view.looks == looks && view.wakes == 0, "While it goes round the app has nothing to do: \(view.looks - looks) looks, \(view.wakes) times awake")
@@ -131,15 +172,15 @@ extension Tests {
         // It asks: two hops, and then nothing moves.
         stage.acts(.asks)
         check(await until { view.act == .asks }, "It asks")
-        let hops = view.star.animation(forKey: AsterView.once) as? CAKeyframeAnimation
-        check(hops?.duration == 1.5 && view.star.animation(forKey: AsterView.round) == nil, "It hops for 1.5 seconds")
+        let hops = view.goes(AsterView.once)
+        check(abs((hops?.duration ?? 0) - 1.6) < 0.05 && view.goes(AsterView.round) == nil, "It hops for 1.6 seconds: \(hops?.duration ?? 0)")
         check(await until(.seconds(4)) { bench.moving.isEmpty }, "And then stands, with no animation on any layer: \(bench.moving)")
 
         // It has finished: the tick waits for the person, and is seen after four seconds.
         var seen: [String] = []
         view.seen = { seen.append($0); stage.acts(.rests) }
         stage.acts(.finished)
-        check(await until { view.act == .finished } && view.plays(AsterView.once) && abs((view.star.animation(forKey: AsterView.once)?.duration ?? 0) - 1.8) < 0.001, "It has finished, and hops with its sparks")
+        check(await until { view.act == .finished } && view.plays(AsterView.once) && abs((view.goes(AsterView.once)?.duration ?? 0) - 1.9) < 0.05, "It has finished, and hops with its sparks")
         check(await until(.seconds(4)) { bench.moving.isEmpty }, "The tick stands still: \(bench.moving)")
         try await Task.sleep(for: .seconds(3))
         check(seen.isEmpty && view.act == .finished, "With the app behind, it stays")
@@ -147,26 +188,25 @@ extension Tests {
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
         let since = ContinuousClock.now
         check(await until(.seconds(6)) { !seen.isEmpty } && seen == ["t"] && since.duration(to: .now) > .seconds(3.9) && since.duration(to: .now) < .seconds(5), "In front it is seen after four seconds: \(since.duration(to: .now))")
-        check(await until { view.act == .rests } && view.plays(AsterView.once), "Then it rests, and blinks once")
-        check(await until(.seconds(6)) { bench.moving.isEmpty }, "And stands still: \(bench.moving)")
+        check(await until { view.act == .rests } && (58 ... 62).contains(view.goes(AsterView.once)?.duration ?? 0) && view.goes(AsterView.round) == nil, "Then it rests, and breathes and blinks for a minute, and then no more: \(view.goes(AsterView.once)?.duration ?? 0)")
 
         // The other acts that stand still.
         var restless: [String] = []
-        for act in [AsterAct.wentWrong, .waitsForCrew] {
+        for act in [AsterAct.wentWrong] {
             stage.acts(act)
             _ = await until(.seconds(3)) { view.act == act }
             if await !until(.seconds(5), { bench.moving.isEmpty }) || view.act != act { restless.append("\(act): \(bench.moving)") }
         }
-        check(restless.isEmpty, "Gone wrong and waiting for its subagents: once they are there nothing moves: \(restless)")
+        check(restless.isEmpty, "Gone wrong: once it stands so nothing moves: \(restless)")
         stage.acts(.asleep)
         check(await until(.seconds(3)) { view.act == .asleep }, "It falls asleep")
-        let breath = view.star.animation(forKey: AsterView.once)
-        check(bench.moving == ["0 once"] && (60 ... 63).contains(breath?.duration ?? 0), "It breathes for a minute, by one animation that ends: \(breath?.duration ?? 0), \(bench.moving)")
+        let breath = view.goes(AsterView.once)
+        check(bench.moving.allSatisfy { $0.hasPrefix("star once") } && !bench.moving.isEmpty && (58 ... 62).contains(breath?.duration ?? 0), "It breathes for a minute, and that ends: \(breath?.duration ?? 0), \(bench.moving)")
 
         // The window is hidden: nothing runs, and nothing is read but whether it still is.
         stage.look?.crew = AsterCrew(agents: (0 ..< 7).map { .init(id: "a\($0)", state: .works) })
         stage.acts(.uses(.editing))
-        check(await until(.seconds(12)) { view.row.shown.allSatisfy { $0 != nil } } && view.row.more == 2 && bench.moving.contains("0 round") && bench.moving.contains("0 hands"), "At work with seven subagents: \(bench.moving) +\(view.row.more)")
+        check(await until(.seconds(12)) { view.row.shown.allSatisfy { $0 != nil } } && view.row.more == 2 && bench.moving.contains { $0.hasPrefix("star round") } && bench.moving.contains { $0.hasPrefix("star once") }, "At work with seven subagents: \(bench.moving) +\(view.row.more)")
         let kept = stage.look
         stage.look = nil
         check(await until { bench.moving.isEmpty }, "Behind another window nothing moves: \(bench.moving)")
@@ -178,7 +218,7 @@ extension Tests {
         stage.look = kept
         stage.acts(.asks)
         check(await until { view.act == .asks } && !view.plays(AsterView.once) && view.row.shown.allSatisfy { $0 != nil } && view.row.more == 2, "And all its subagents stand there at once")
-        check(view.star.animation(forKey: AsterView.round) == nil && bench.moving.allSatisfy { $0.hasSuffix("round") }, "The small ones stand there, and lift in turn: \(bench.moving)")
+        check(view.goes(AsterView.round) == nil && bench.moving.allSatisfy { $0.hasSuffix("round") }, "The small ones stand there, and lift in turn: \(bench.moving)")
 
         // Reduce Motion and Low Power Mode, live.
         stage.acts(.uses(.command))
@@ -196,88 +236,96 @@ extension Tests {
         view.redraw()
         var weights: [Int] = []
         for act in AsterAct.all { view.show(act, .hops); weights.append(view.weight) }
-        check((weights.max() ?? 0) < 1_200_000, "Through all acts the view keeps the pictures of two at a time: \((weights.max() ?? 0) / 1000) KB at the most")
+        check((weights.max() ?? 0) < 700_000, "Through all acts the view keeps the pictures of two at a time: \((weights.max() ?? 0) / 1000) KB at the most")
         print("NOTE  Aster's pictures in the view, act by act: \(weights.map { $0 / 1000 }) KB")
         bench.wishes.still = true
         view.redraw()
         view.show(.uses(.editing), .straight)
         bench.wishes.still = false
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
-        check(bench.moving.contains("0 round"), "And off again it moves: \(bench.moving)")
+        check(bench.moving.contains { $0.hasPrefix("star round") }, "And off again it moves: \(bench.moving)")
         // Another look: the same act in its colours, with no coming.
         stage.acts(.dots)
         _ = await until { view.act == .dots }
-        let night = view.star.contents as! CGImage
-        let phase = view.star.animation(forKey: AsterView.round)?.beginTime
+        func body() -> CGImage? { view.parts[.body].flatMap { $0.inner.contents }.map { $0 as! CGImage } }
+        let night = body(), phase = view.goes(AsterView.round)?.beginTime
         bench.window.appearance = NSAppearance(named: .aqua)
-        check(await until { (view.star.contents as! CGImage) !== night } && view.star.animation(forKey: AsterView.round)?.beginTime == phase && phase != nil, "In light it is drawn in light, and goes on where it was")
+        check(await until { body() !== night } && view.goes(AsterView.round)?.beginTime == phase && phase != nil, "In light it is drawn in light, and goes on where it was")
         // Out of the window, and in one of another look.
         view.removeFromSuperview()
         check(bench.moving.isEmpty, "Out of its window nothing is left: \(bench.moving)")
         let day = bench.picture().tiffRepresentation
         bench.window.appearance = NSAppearance(named: .darkAqua)
         bench.window.contentView?.addSubview(view)
-        view.star.removeAllAnimations()
-        check(view.act == .dots && bench.picture().tiffRepresentation != day && (view.star.contents as! CGImage).dataProvider?.data == night.dataProvider?.data, "Back in a window that is dark by now it is drawn in dark")
+        check(view.act == .dots && bench.picture().tiffRepresentation != day && body()?.dataProvider?.data == night?.dataProvider?.data && night != nil, "Back in a window that is dark by now it is drawn in dark")
 
     }
 
-    /// What the acts change, and how fast.
+    /// What the acts are made of, and what of it leaves the ground.
     private static func asterFilm() {
-        /// How many pictures lie between two changes, at the least. A round goes on from its end to its beginning.
-        func least(_ film: [AsterCells], round: Bool) -> Int {
-            let changes = film.indices.filter { film[$0] != film[($0 + film.count - 1) % film.count] && (round || $0 > 0) }
-            let gaps = zip(changes.dropFirst(), changes).map { $0 - $1 } + (round && changes.count > 1 ? [changes[0] + film.count - changes[changes.count - 1]] : [])
-            return gaps.min() ?? .max
-        }
-        /// How high the star stands on its feet, by its top. Nil where it isn't the star as it is drawn, looking ahead.
-        func lift(_ cells: AsterCells) -> Int? {
-            (-3 ... 1).first { lift in
-                (0 ..< 9).allSatisfy { row in (6 ..< 13).allSatisfy { column in
-                    let letter = Character(Unicode.Scalar(AsterPieces.trunk.cells[row * AsterPieces.trunk.wide + column])), y = AsterArt.high - AsterArt.starHigh - lift + row
-                    return cells[5 + column, y] == letter
-                } }
-            }
-        }
-        var fast: [String] = [], turned: [String] = [], hopped: [String] = [], restless: [String] = [], long: [String] = []
-        for act in AsterAct.all where act.moves {
-            let hands = AsterFilm.hands(act), calm = AsterFilm.calm(act)
-            if min(least(hands, round: false), least(calm, round: true)) < 2 { fast.append("\(act)") }
-            if !(hands + calm).allSatisfy({ lift($0) != nil }) { turned.append("\(act)") }
-            // Its left foot is on the card's edge in every picture: it doesn't hop.
-            if !(hands + calm).allSatisfy({ cells in (9 ..< 14).allSatisfy { cells[$0, AsterArt.high - 1] == "f" } }) { hopped.append("\(act)") }
-            // Left of what its thing covers.
-            let star = Set(calm.map { $0.part(0, AsterArt.high - AsterArt.starHigh, 19, AsterArt.starHigh) })
-            if star.count != 1 { restless.append("\(act) \(star.count)") }
-            let seconds = Double(hands.count) * AsterFilm.picture
-            if !(16 ... 24).contains(seconds) || hands.count % calm.count != 0 { long.append("\(act) \(seconds)") }
-        }
-        check(fast.isEmpty, "Nothing at work changes faster than every 0.3 seconds: \(fast)")
-        check(turned.isEmpty && hopped.isEmpty, "At work it never turns and never hops: \(turned) \(hopped)")
-        check(long.isEmpty, "Hands, mouth and knees play along for about 20 seconds, whole rounds of it: \(long)")
-        check(restless.isEmpty, "And then the star stands, and its thing alone goes on: \(restless)")
-        check(AsterAct.all.filter { !$0.moves }.allSatisfy { AsterFilm.calm($0).isEmpty && AsterFilm.hands($0).isEmpty } && AsterAct.waitsTurn.moves, "The other acts have no round")
         // It hops as it asks and as it has finished, and for nothing else.
-        let hops = AsterAct.all.filter { act in
-            let films = AsterFilm.entrance(act, from: .dots, hops: true) { _ in AsterFilm.still(.dots) }
-            return films.contains { cells in !(9 ..< 14).contains { cells[$0, AsterArt.high - 1] == "f" || cells[$0, AsterArt.high - 1] == "4" } }
-        }
+        let hops = AsterAct.all.filter { act in (0 ..< 400).contains { AsterMotion.stance(AsterScene(act), Double($0) / 20).up > 0 } }
         check(hops == [.asks, .finished], "It hops as it asks and as it has finished: \(hops)")
-        check([AsterExtra.wave, .idle(.round), .idle(.shooting), .idle(.stretch), .idle(.blink)].allSatisfy { extra in
-            let film = AsterFilm.extra(extra), base = AsterFilm.still(extra == .wave ? .asks : .rests)
-            return film.count > 1 && Double(film.count) * AsterFilm.picture < 4 && (extra == .idle(.blink) || film.last == base)
+        check(AsterAct.waitsTurn.moves && AsterAct.waitsForCrew.moves && ![AsterAct.asks, .wentWrong, .finished, .rests, .asleep].contains(where: \.moves), "What waits for the person, has ended or rests has no round that goes on")
+        check([AsterExtra.wave, .idle(.round), .idle(.shooting), .idle(.stretch)].allSatisfy { extra in
+            let once = extra.scene.times.once ?? 9
+            return once < 4 && AsterArt.flat(AsterMotion.parts(extra.scene, once)) == AsterFilm.still(extra == .wave ? .asks : .rests)
         }, "What it does of its own accord takes no more than four seconds, and ends as it stands")
-        check(AsterFilm.entrance(.asleep, from: .rests, hops: false) { _ in AsterFilm.still(.rests) }.last == AsterFilm.still(.asleep), "Its last breath leaves it as it sleeps on")
         // How many pictures there are, and what the largest act weighs.
-        var all: Set<AsterCells> = [], most = 0
+        var all: Set<AsterPicture> = [], most = 0
+        func weight(_ pictures: Set<AsterPicture>) -> Int { pictures.reduce(0) { let cells = AsterArt.cells($1); return $0 + cells.wide * cells.high * 4 } }
         for act in AsterAct.all {
-            let one = Set([AsterFilm.still(act)] + AsterFilm.hands(act) + AsterFilm.calm(act) + AsterFilm.entrance(act, from: nil, hops: true) { _ in AsterFilm.still(act) })
-            most = max(most, one.count)
+            let scene = AsterScene(act), run = AsterRun(scene, begun: 0)
+            let one = Set(AsterFilm.tracks(from: 0, to: run.ends + (scene.goesOn ? scene.times.calmLong : 0), pixels: 3, run.parts).flatMap { $0.pictures.map(\.picture) })
+            most = max(most, weight(one))
             all.formUnion(one)
         }
-        let weight = AsterArt.wide * AsterArt.high * 4
-        check(all.count < 420 && most * weight < 700_000, "All acts together are \(all.count) pictures, and one act \(most) at the most, \(most * weight / 1000) KB")
-        print("NOTE  All of Aster's pictures would weigh \(all.count * weight / 1000) KB in one look; the view keeps those of two acts")
+        check(all.count < 460 && most < 260_000, "All acts together are \(all.count) pictures of \(weight(all) / 1000) KB, and one act \(most / 1000) KB at the most")
+        let began = ContinuousClock.now, run = AsterRun(.writes, begun: 0)
+        let tracks = AsterFilm.tracks(from: 0, to: run.ends, pixels: 3, run.parts)
+        print(String(format: "NOTE  The lists of an act until it is calm take %.1f ms: %d parts, %d steps", began.duration(to: .now) / .milliseconds(1), tracks.count, tracks.reduce(0) { $0 + $1.places.count + $1.pictures.count }))
+    }
+
+    /// What Core Animation is given is what the motion says, at every step: from one act to the next, with hands, calm, and in the second
+    /// round of that, in both sizes.
+    private static func asterGiven() {
+        let bench = AsterBench(), view = bench.view
+        defer { bench.end() }
+        bench.follow()
+        var apart: [String] = [], looked = 0
+        let pairs: [(AsterAct, AsterAct)] = [(.rests, .dots), (.dots, .uses(.reading)), (.uses(.reading), .uses(.editing)), (.uses(.editing), .uses(.command)), (.uses(.command), .failed(.command)), (.failed(.command), .uses(.command)),
+                                             (.uses(.command), .uses(.browser)), (.uses(.browser), .compacts), (.compacts, .writes), (.writes, .asks), (.asks, .waitsTurn), (.waitsTurn, .waitsForCrew), (.waitsForCrew, .finished), (.finished, .rests),
+                                             (.rests, .asleep), (.asleep, .wentWrong), (.wentWrong, .dots)]
+        for size in AsterSize.allCases {
+            view.size = size
+            for (last, act) in pairs {
+                view.show(last, .straight)
+                view.show(act, .hops)
+                guard let run = view.run else { apart.append("\(act): no run"); continue }
+                let from = view.goes(AsterView.once)?.beginTime ?? run.begun, until = run.ends + (act.moves ? 40 : 1), pixels = Double(view.pixels)
+                func check(_ t: Double, at: Double) {
+                    let shown = view.shown(t)
+                    // Once it is calm each part plays its round again, and that is what its list says: the same step of the first one.
+                    func again(_ long: Double) -> [AsterPart] { run.parts(run.ends + Double(Int(((at - run.ends) * 60).rounded()) % Int((long * 60).rounded())) / 60) }
+                    let calm = at > run.ends && act.moves
+                    let parts = calm ? again(run.scene.times.calmLong).filter { $0.name != .eyes } + again(24).filter { $0.name == .eyes } : run.parts(at)
+                    looked += 1
+                    var off = Set(shown.keys) != Set(parts.map(\.name)) ? "\(shown.keys.map(\.rawValue).sorted()) and not \(parts.map(\.name.rawValue).sorted())" : ""
+                    for part in parts where off.isEmpty {
+                        guard let one = shown[part.name] else { continue }
+                        let left = part.clip.map { Int(AsterMotion.near($0.x * pixels)) } ?? 0, top = part.clip.map { Int(AsterMotion.near($0.y * pixels)) } ?? 0
+                        let x = Int(AsterMotion.near(part.x * pixels)), y = Int(AsterMotion.near(part.y * pixels))
+                        if one.picture !== view.image(part.picture) { off = "\(part.name.rawValue) has another picture" }
+                        else if one.x + one.left != x || one.y + one.top != y || one.left != left || one.top != top { off = "\(part.name.rawValue) at \(one.x + one.left), \(one.y + one.top) and not \(x), \(y)" }
+                    }
+                    if !off.isEmpty { apart.append("\(size) \(last) to \(act), \(String(format: "%.2f", at - run.begun)): \(off)") }
+                }
+                // A step holds until the next: looked at a little after each.
+                for step in stride(from: 0, to: Int((run.ends - from) * 60) - 1, by: 7) { check(from + Double(step) / 60 + 0.004, at: from + Double(step) / 60) }
+                for step in stride(from: 0, to: Int((until - run.ends) * 60), by: 11) { check(run.ends + Double(step) / 60 + 0.004, at: run.ends + Double(step) / 60) }
+            }
+        }
+        check(apart.isEmpty && looked > 5000, "What Core Animation plays is where the motion has every part, in \(looked) moments of \(pairs.count) changes in both sizes: \(apart.count) apart \(apart.prefix(8))")
     }
 
     /// The page of the drawing, as letters: `drawing.js` writes them.
@@ -298,21 +346,6 @@ extension Tests {
             seen.insert("\(name) \(n)")
             if asterPage["\(name) \(n)"] != cells.letters { apart.append("\(name) \(n)" + (asterPage["\(name) \(n)"] == nil ? " (none)" : "")) }
         }
-        let acts: [(String, AsterAct)] = [("dots", .dots), ("reading", .uses(.reading)), ("editing", .uses(.editing)), ("command", .uses(.command)), ("browser", .uses(.browser)), ("compacts", .compacts), ("waitsTurn", .waitsTurn)]
-        for (name, act) in acts {
-            for t in 0 ..< AsterFilm.round(act) { same(name, t, AsterFilm.hands(act)[t]) }
-            for (n, cells) in AsterFilm.entrance(act, from: nil, hops: false, sinks: { _ in AsterFilm.still(act) }).enumerated() { same(name + "-comes", n, cells) }
-            for (n, sunk) in AsterFilm.going.enumerated() { same(name + "-goes", n, AsterArt.big(act, 5, sunk: sunk)) }
-        }
-        for t in 0 ..< 64 { same("writes", t, AsterFilm.hands(.writes)[t]) }
-        same("writes-comes", 0, AsterArt.big(.writes, 0, sunk: 1))
-        for (name, thing) in [("command", AsterThing.command), ("reading", .reading), ("browser", .browser)] { for n in 0 ..< 10 { same("failed-" + name, n, AsterArt.big(.failed(thing), n)) } }
-        for t in 0 ..< 72 { same("asks", t, AsterArt.big(.asks, t)) }
-        for t in 0 ..< 40 { same("finished", t, AsterArt.big(.finished, t)) }
-        same("wentWrong", 0, AsterFilm.still(.wentWrong))
-        for t in 0 ..< 18 { same("rests", t, AsterArt.big(.rests, t)) }
-        for t in 0 ..< 128 { same("asleep", t, AsterArt.big(.asleep, t)) }
-        for idle in AsterIdle.allCases { for (n, cells) in AsterFilm.extra(.idle(idle)).enumerated() { same("idle-\(idle)", n, cells) } }
         same("small-works", 0, AsterFilm.stands(.works))
         same("small-works", 1, AsterArt.small(.works, 1))
         same("small-asks", 0, AsterFilm.stands(.asks))
@@ -330,8 +363,8 @@ extension Tests {
                 if AsterInk(dark: dark).colour(key.last!) != UInt32(colour, radix: 16) { apart.append(key) }
             }
         }
-        let missed = Set(asterPage.keys).subtracting(seen)
-        check(apart.isEmpty && missed.isEmpty && colours > 80, "Aster in the app is the page's drawing, cell by cell: \(seen.count - colours) pictures and \(colours) colours: \(Array(apart.prefix(12))) \(Array(missed.prefix(8)))")
+        let missed = Set(asterPage.keys.filter { $0.hasPrefix("small-") || $0.hasPrefix("count") || $0.hasPrefix("ink-") }).subtracting(seen)
+        check(apart.isEmpty && missed.isEmpty && colours > 80, "The small ones, the number and the colours are the page's, cell by cell: \(seen.count - colours) pictures and \(colours) colours: \(Array(apart.prefix(12))) \(Array(missed.prefix(8)))")
     }
 
     // MARK: Its menu
@@ -378,7 +411,7 @@ extension Tests {
             // Once that is over, the next look leaves nothing of it on the layer.
             _ = await until(.seconds(5)) { !view.plays(AsterView.once) }
             await look(.running, at: 45)
-            check(view.star.animation(forKey: AsterView.once) == nil && view.act == .rests, "What is over is on no layer after the next look")
+            check(view.goes(AsterView.once) == nil && view.act == .rests, "What is over is on no layer after the next look")
             await look(.waiting, at: 50)
             _ = await until(.seconds(5)) { !view.plays(AsterView.once) }
             await look(.waiting, at: 71)
@@ -524,13 +557,9 @@ extension Tests {
                 bench.view.redraw()
                 bench.view.show(act == .dots ? .rests : .dots, .straight)
                 bench.view.show(act, .hops)
-                func values(_ key: String) -> [Any] { (bench.view.star.animation(forKey: key) as? CAKeyframeAnimation)?.values ?? [] }
-                let some = values(AsterView.once).prefix(act.moves ? 5 : 16) + values(AsterView.hands).prefix(9) + values(AsterView.round).prefix(3)
-                bench.view.star.removeAllAnimations()
-                films.append(some.map { value in
-                    bench.view.star.contents = value
-                    return image(bench.picture())
-                })
+                let run = bench.view.run ?? AsterRun(.rest, begun: 0)
+                let times = [0.03, 0.08, 0.15, 0.22, 0.3, 0.38, 0.46] + (act.moves ? [1.2, 2, 2.9, 3.7, 4.6, 5.5, 24.5, 27, 29, 31] : [0.55, 0.65, 0.75, 0.9, 1, 1.15, 1.3, 1.5, 1.8, 2.5])
+                films.append(times.compactMap { asterPaint(run.parts(run.begun + $0), ink, 3) }.map { NSImage(cgImage: $0, size: CGSize(width: wide, height: high)) })
             }
             let line = high + 12, size = CGSize(width: 190 + 17 * (wide + 6), height: line * CGFloat(AsterAct.all.count) + 10)
             try write(asterSheet(size, dark) {
@@ -538,7 +567,7 @@ extension Tests {
                     let y = size.height - line * CGFloat(index + 1)
                     asterSay(asterName(act), 8, y + 14, dark)
                     stills[index].draw(in: NSRect(x: 112, y: y, width: wide, height: high), from: box, operation: .copy, fraction: 1)
-                    for (place, one) in films[index].enumerated() { one.draw(in: NSRect(x: 190 + CGFloat(place) * (wide + 6), y: y, width: wide, height: high), from: box, operation: .copy, fraction: 1) }
+                    for (place, one) in films[index].enumerated() { one.draw(in: NSRect(x: 190 + CGFloat(place) * (wide + 6), y: y, width: wide, height: high)) }
                 }
             }, "acts-" + name)
             // The row: from the view with so many subagents, one asking and one failed where there are five.
@@ -586,22 +615,37 @@ extension Tests {
             if !strong { try asterMoving(folder.appendingPathComponent("moving-\(name).gif"), dark: dark) }
         }
         check(off.isEmpty, "The view shows every act, small one and number cell by cell, in each look and in both sizes: \(off.prefix(10).joined(separator: ", "))")
-        try asterBeside(folder)
     }
 
-    /// The acts as they move, 27 seconds of them: 20 with hands, and then calm.
+    /// Parts at their places in whole pixels, as the layers have them.
+    static func asterPaint(_ parts: [AsterPart], _ ink: AsterInk, _ pixels: Int) -> CGImage? {
+        let (wide, high) = (AsterArt.wide * pixels, AsterArt.high * pixels)
+        guard let context = CGContext(data: nil, width: wide, height: high, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.interpolationQuality = .none
+        func near(_ cells: Double) -> Int { Int(AsterMotion.near(cells * Double(pixels))) }
+        for part in parts {
+            guard let picture = AsterArt.cells(part.picture).image(ink) else { continue }
+            context.saveGState()
+            if let clip = part.clip { context.clip(to: CGRect(x: near(clip.x), y: high - near(clip.y) - Int(clip.high) * pixels, width: Int(clip.wide) * pixels, height: Int(clip.high) * pixels)) }
+            context.draw(picture, in: CGRect(x: near(part.x), y: high - near(part.y) - picture.height * pixels, width: picture.width * pixels, height: picture.height * pixels))
+            context.restoreGState()
+        }
+        return context.makeImage()
+    }
+
+    /// The acts as they move, 12 seconds of them, 25 pictures a second: one after the other, as in a chat, and each by itself.
     private static func asterMoving(_ file: URL, dark: Bool) throws {
         let ink = AsterInk(dark: dark), acts: [AsterAct] = [.dots, .uses(.reading), .uses(.editing), .uses(.command), .uses(.browser), .writes, .compacts, .waitsTurn, .failed(.command), .asks, .finished, .wentWrong, .rests, .asleep, .waitsForCrew]
-        let films = acts.map { act -> [AsterCells] in
-            let comes = AsterFilm.entrance(act, from: nil, hops: true) { _ in AsterFilm.still(act) }
-            if act.moves { return comes + AsterFilm.hands(act) + AsterFilm.calm(act) + AsterFilm.calm(act) }
-            if act == .rests { return [AsterIdle.round, .stretch, .shooting].flatMap { Array(repeating: AsterFilm.still(.rests), count: 24) + AsterFilm.extra(.idle($0)) } }
-            return comes + Array(repeating: AsterFilm.still(act), count: 60) + (act == .asks ? AsterFilm.extra(.wave) : [])
+        let films = acts.map { act -> [CGImage?] in
+            let rests = AsterRun(.rest, begun: -100)
+            var run = AsterRun(AsterScene(act), after: rests, now: 0.6)
+            if act == .rests { run.extra = (.shooting, 4) }
+            return (0 ..< 300).map { let t = Double($0) / 25; return asterPaint(t < 0.6 ? rests.parts(t) : run.parts(t), ink, 3) }
         }
         let scale = 3, columns = 5, wide = AsterArt.wide * scale + 20, high = AsterArt.high * scale + 34, size = (wide * columns, high * ((acts.count + columns - 1) / columns))
-        guard let to = CGImageDestinationCreateWithURL(file as CFURL, "com.compuserve.gif" as CFString, 180, nil) else { return check(false, "The film can be written") }
+        guard let to = CGImageDestinationCreateWithURL(file as CFURL, "com.compuserve.gif" as CFString, 300, nil) else { return check(false, "The film can be written") }
         CGImageDestinationSetProperties(to, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
-        for t in 0 ..< 180 {
+        for t in 0 ..< 300 {
             let context = CGContext(data: nil, width: size.0, height: size.1, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
             context.setFillColor(asterColour(dark).cgColor)
             context.fill(CGRect(x: 0, y: 0, width: size.0, height: size.1))
@@ -610,55 +654,12 @@ extension Tests {
             NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
             for (index, act) in acts.enumerated() {
                 let x = index % columns * wide + 10, y = size.1 - (index / columns + 1) * high + 24, film = films[index]
-                if let one = film[t % film.count].image(ink) { context.draw(one, in: CGRect(x: x, y: y, width: AsterArt.wide * scale, height: AsterArt.high * scale)) }
+                if let one = film[t % film.count] { context.draw(one, in: CGRect(x: x, y: y, width: AsterArt.wide * scale, height: AsterArt.high * scale)) }
                 asterSay(asterName(act), CGFloat(x), CGFloat(y) - 18, dark)
             }
             NSGraphicsContext.restoreGraphicsState()
-            if let frame = context.makeImage() { CGImageDestinationAddImage(to, frame, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: AsterFilm.picture]] as CFDictionary) }
+            if let frame = context.makeImage() { CGImageDestinationAddImage(to, frame, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.04]] as CFDictionary) }
         }
         check(CGImageDestinationFinalize(to), "Drew the acts as they move: \(file.lastPathComponent)")
-    }
-
-    /// The page's still pictures and the app's, one beside the other.
-    private static func asterBeside(_ folder: URL) throws {
-        let acts: [(String, AsterAct)] = [("dots", .dots), ("reading", .uses(.reading)), ("editing", .uses(.editing)), ("command", .uses(.command)), ("browser", .uses(.browser)), ("writes", .writes), ("compacts", .compacts), ("failed-command", .failed(.command)),
-                                          ("asks", .asks), ("finished", .finished), ("wentWrong", .wentWrong), ("waitsTurn", .waitsTurn), ("rests", .rests), ("asleep", .asleep)]
-        guard !asterPage.isEmpty else { return print("NOTE  The page was not given (SHELLSTAR_ASTER_DRAWING): nothing to put beside it") }
-        for dark in [true, false] {
-            let ink = AsterInk(dark: dark), scale: CGFloat = 3, wide = CGFloat(AsterArt.wide) * scale, high = CGFloat(AsterArt.high) * scale, size = CGSize(width: (wide * 2 + 60) * 2, height: (high + 26) * 7 + 24)
-            let bench = AsterBench(dark: dark, still: true)
-            bench.follow()
-            let sheet = asterSheet(size, dark) {
-                for column in 0 ..< 2 {
-                    asterSay("The page", CGFloat(column) * (wide * 2 + 60) + 20, size.height - 18, dark)
-                    asterSay("The app", CGFloat(column) * (wide * 2 + 60) + wide + 30, size.height - 18, dark)
-                }
-                for (index, (name, act)) in acts.enumerated() {
-                    let x = CGFloat(index / 7) * (wide * 2 + 60) + 20, y = size.height - 24 - CGFloat(index % 7 + 1) * (high + 26) + 20
-                    if let letters = asterPage["\(name) \(AsterFilm.stands(act))"], let page = AsterCells(letters: letters, wide: AsterArt.wide)?.image(ink) {
-                        NSImage(cgImage: page, size: CGSize(width: wide, height: high)).draw(in: NSRect(x: x, y: y, width: wide, height: high))
-                    }
-                    bench.view.show(act, .straight)
-                    let picture = bench.picture(), app = NSImage(size: AsterSize.small.box)
-                    picture.size = AsterSize.small.box
-                    app.addRepresentation(picture)
-                    app.draw(in: NSRect(x: x + wide + 10, y: y, width: wide, height: high), from: NSRect(x: AsterSize.small.box.width - wide / scale, y: 0, width: wide / scale, height: high / scale), operation: .copy, fraction: 1)
-                    asterSay(asterName(act), x, y - 15, dark)
-                }
-            }
-            bench.end()
-            try sheet.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent("beside-\(dark ? "dark" : "light").png"))
-            check(true, "Drew the page and the app beside each other: \(dark ? "dark" : "light")")
-        }
-    }
-}
-
-private extension AsterCells {
-    /// From the page's letters.
-    init?(letters: String, wide: Int) {
-        let all = Array(letters.unicodeScalars)
-        guard all.count % wide == 0 else { return nil }
-        self.init(wide, all.count / wide)
-        for (index, letter) in all.enumerated() { dot(index % wide, index / wide, letter) }
     }
 }

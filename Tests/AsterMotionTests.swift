@@ -89,7 +89,8 @@ extension Tests {
             return { _ in AsterMotion.still(scene) }
         case "from":
             guard let last = AsterScene(page: [rest[0]]), let at = Double(rest[1]), let scene = AsterScene(page: Array(rest.dropFirst(2))) else { return nil }
-            return { AsterMotion.parts(scene, $0, after: last, at, calms: true) }
+            let stood = AsterMotion.stance(last, at, calms: true)
+            return { AsterMotion.parts(scene, $0, from: stood, after: last, at, calms: true) }
         case "small":
             guard let place = Int(rest[0]) else { return nil }
             let states: [Substring: AsterCrew.State] = ["asks": .asks, "through": .through, "failed": .failed]
@@ -126,6 +127,19 @@ extension Tests {
         check(changes(.rest, 60.5, 75).isEmpty && changes(.sleeps, 60.5, 75).isEmpty, "A minute after an act nothing moves at rest, and a minute after it has fallen asleep nothing moves in its sleep")
         check([AsterScene.asks, .wave, .done, .wrong].allSatisfy { changes($0, $0.times.once ?? 0, 8).isEmpty || $0 == .wave }, "What came once stands still after that")
 
+        // Every calm round is like the one before: looked at between the steps, where nothing lies on an edge.
+        var apart: [String] = []
+        for scene in AsterScene.atWork {
+            let from = scene.times.lively + AsterMotion.turns, long = scene.times.calmLong
+            for step in 0 ..< Int(long * 20) {
+                let s = from + Double(step) / 20 + 0.0031
+                func things(_ s: Double) -> [AsterPart] { AsterMotion.parts(scene, s, calms: true).filter { $0.name != .eyes } }
+                let one = things(s), next = things(s + long)
+                if one.map(\.picture) != next.map(\.picture) || zip(one, next).contains(where: { abs($0.x - $1.x) > 1e-6 || abs($0.y - $1.y) > 1e-6 }) { apart.append("\(scene) \(step)") }
+            }
+        }
+        check(apart.isEmpty, "Every calm round is like the one before: \(apart.prefix(6))")
+
         // At work it never leaves the ground, and in no scene does it leave its box, but for what the card's edge cuts off.
         var hops: [AsterScene] = [], out: [String] = []
         for scene in AsterScene.all {
@@ -156,6 +170,12 @@ extension Tests {
             }
         }
         check(jumps.isEmpty, "Another act takes the star over as it stands: \(jumps.prefix(6))")
+
+        // Shown at once while it still waited for the act before it: it begins, and asks for no time before that.
+        var run = AsterRun(.thinks, after: AsterRun(.runs, begun: 0), now: 1.72)
+        let waited = run.begun > 1.72 && run.begun <= 2.22
+        run.before = nil
+        check(waited && run.parts(1.72) == AsterMotion.parts(.thinks, 0), "An act that waits for the one before begins with its first picture where that one is gone")
 
         let began = ContinuousClock.now
         var parts = 0

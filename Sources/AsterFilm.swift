@@ -1,115 +1,189 @@
 import Foundation
 
-// How Aster's acts go in time. Every picture stands for `picture` seconds at least; what is the same as the one before it is no new
-// picture. At work nothing changes faster than every second one, and nothing turns.
+// Aster's motion as Core Animation gets it: each part's pictures and its places in whole pixels, with the moment each begins. The app
+// makes these lists once as an act begins, and sleeps while they are played.
 
 /// A small thing that Aster does while it rests.
-enum AsterIdle: CaseIterable, Sendable { case round, shooting, stretch, blink }
+enum AsterIdle: CaseIterable, Sendable { case round, shooting, stretch }
 
 /// What it does once in a while without anything new from the chat.
 enum AsterExtra: Hashable, Sendable {
     case idle(AsterIdle)
     /// It still waits for the person, and waves.
     case wave
+
+    var scene: AsterScene {
+        switch self {
+        case .idle(.round): .round
+        case .idle(.shooting): .shooting
+        case .idle(.stretch): .stretch
+        case .wave: .wave
+        }
+    }
+}
+
+extension AsterScene {
+    init(_ act: AsterAct) {
+        self = switch act {
+        case .asks: .asks
+        case .wentWrong: .wrong
+        case .waitsTurn: .waits
+        case .compacts: .compacts
+        case .failed(let thing): .fails(thing)
+        case .uses(.reading): .reads
+        case .uses(.editing): .edits
+        case .uses(.command): .runs
+        case .uses(.browser): .browses
+        case .writes: .writes
+        case .waitsForCrew: .watches
+        case .dots: .thinks
+        case .finished: .done
+        case .rests: .rest
+        case .asleep: .sleeps
+        }
+    }
+    /// It goes on for as long as the act holds. The others end, and stand still.
+    var goesOn: Bool { times.calm != nil && self != .rest && self != .sleeps }
+    /// What it has beside it. A step and its failure have the same.
+    fileprivate var thing: AsterThing? {
+        switch self {
+        case .reads: .reading
+        case .edits: .editing
+        case .runs: .command
+        case .browses: .browser
+        case .fails(let thing): thing
+        default: nil
+        }
+    }
+}
+
+/// An act from the moment it began: where everything is, whenever one asks.
+struct AsterRun: Sendable {
+    /// What it took the place of: how long that had gone on, how the star stood then, and how far its thing was still under its place.
+    struct Before: Sendable {
+        var scene: AsterScene, at: Double, stance: AsterStance, down = 0.0
+        /// The thing is the same and stays where it is.
+        var stays = false
+    }
+    let scene: AsterScene
+    /// On Core Animation's clock.
+    let begun: Double
+    /// It begins so far on: its hops are left out.
+    var skips = 0.0
+    var before: Before?
+    /// Something small once in between, and since when.
+    var extra: (scene: AsterScene, at: Double)?
+
+    init(_ scene: AsterScene, begun: Double, skips: Double = 0) { (self.scene, self.begun, self.skips) = (scene, begun, skips) }
+    /// The next act after another. It waits half a second at the most, until that one's hands and knees rest: no gesture is cut off. What
+    /// the person has to know doesn't wait.
+    init(_ scene: AsterScene, after last: AsterRun, now: Double, skips: Double = 0) {
+        let age = max(0, now - last.begun) + last.skips, wait = scene.times.urgent || age < AsterMotion.rises || last.extra != nil ? 0 : AsterMotion.waits(last.scene, age)
+        self.init(scene, begun: now + wait, skips: skips)
+        let stays = scene.thing != nil && scene.thing == last.scene.thing
+        before = Before(scene: last.scene, at: age + wait, stance: last.stance(now + wait), down: last.before.map { $0.stays ? 0 : AsterMotion.under(last.scene, age) } ?? 0, stays: stays)
+    }
+
+    private func plays(_ t: Double) -> (scene: AsterScene, at: Double)? {
+        extra.flatMap { t >= $0.at && t < $0.at + ($0.scene.times.once ?? 0) ? ($0.scene, t - $0.at) : nil }
+    }
+    func stance(_ t: Double) -> AsterStance {
+        // Where it took the place of nothing there is no time before it began.
+        let s = before == nil ? max(0, t - begun) : t - begun
+        if s < 0, let before { return AsterMotion.stance(before.scene, before.at + s) }
+        if let (scene, at) = plays(t) { return AsterMotion.stance(scene, at) }
+        guard let before, s < AsterMotion.passes else { return AsterMotion.stance(scene, s + skips) }
+        return AsterMotion.passing(before.stance, scene, s, skips: skips, pulls: !before.stays)
+    }
+    func parts(_ t: Double) -> [AsterPart] {
+        // Where it took the place of nothing there is no time before it began.
+        let s = before == nil ? max(0, t - begun) : t - begun
+        if s < 0, let before { return AsterMotion.parts(before.scene, before.at + s) }
+        if let (scene, at) = plays(t) { return AsterMotion.parts(scene, at) }
+        guard let before, s < AsterMotion.passes else { return AsterMotion.parts(scene, s + skips) }
+        return AsterMotion.parts(scene, s, skips: skips, from: before.stance, after: before.scene, before.at, down: before.down, stays: before.stays)
+    }
+    /// Until then all is played once. After it a calm round goes on for ever, or everything stands.
+    var ends: Double {
+        let times = scene.times, own = times.once ?? (scene.goesOn ? times.lively + AsterMotion.turns : 60.5)
+        return max(begun + max(own - skips, before == nil ? 0 : AsterMotion.passes), extra.map { $0.at + ($0.scene.times.once ?? 0) } ?? 0)
+    }
+}
+
+/// A part's pictures and places in a stretch of time, each from its moment on.
+struct AsterTrack: Sendable {
+    let name: AsterPart.Name
+    fileprivate(set) var pictures: [(at: Double, picture: AsterPicture)] = []
+    /// Its upper left corner in pixels from the box's, to the right and down; of what is cut off, from the corner of that place.
+    fileprivate(set) var places: [(at: Double, x: Int, y: Int)] = []
+    /// The place it is cut off at: how large that is, in cells, and where its corner is.
+    fileprivate(set) var clip: (wide: Int, high: Int)?
+    fileprivate(set) var clips: [(at: Double, x: Int, y: Int)] = []
+    /// Where a part is while it isn't there: far out of the box, which cuts it off.
+    static let away = (x: -4096, y: 0)
+
+    fileprivate init(_ name: AsterPart.Name) { self.name = name }
 }
 
 enum AsterFilm {
-    static let picture: TimeInterval = 0.15
+    /// How often a second something may move.
+    static let rate = 60.0
 
-    // MARK: An act at work
-
-    /// A round of an act, in pictures. Nought for one that stands still.
-    static func round(_ act: AsterAct) -> Int {
-        switch act {
-        case .dots, .uses(.command), .waitsTurn: 64
-        case .uses(.reading): 54
-        case .uses(.editing), .uses(.browser): 40
-        case .writes: 48
-        case .compacts: 36
-        case .asks, .wentWrong, .failed, .waitsForCrew, .finished, .rests, .asleep: 0
-        }
-    }
-    /// For about so long hands, mouth and knees play along. Then its thing alone goes on and the star stands there, until the act
-    /// changes: a long command or a long reply is quiet.
-    static let lively: TimeInterval = 20
-    static func rounds(_ act: AsterAct) -> Int { act.moves ? max(1, Int((lively / (Double(round(act)) * picture)).rounded())) : 0 }
-    static func hands(_ act: AsterAct) -> [AsterCells] { (0 ..< round(act) * rounds(act)).map { AsterArt.big(act, $0) } }
-    static func calm(_ act: AsterAct) -> [AsterCells] { (0 ..< round(act)).map { AsterArt.big(act, $0, calm: true) } }
-
-    /// The picture an act stands still in: with Reduce Motion, with Let Aster Move off, and once it has moved.
-    static func stands(_ act: AsterAct) -> Int {
-        switch act {
-        case .dots, .uses(.editing), .writes: 22
-        case .uses(.reading): 8
-        case .uses(.command): 28
-        case .uses(.browser): 16
-        case .compacts, .asks, .finished: 20
-        case .waitsTurn: 30
-        case .asleep: 40
-        case .failed: winces
-        case .wentWrong, .waitsForCrew, .rests: 0
-        }
-    }
-    static func still(_ act: AsterAct) -> AsterCells { AsterArt.big(act, stands(act)) }
-
-    // MARK: From one act to the next
-
-    /// The rows of a thing that are still behind the card's edge as it comes up, and as it goes back.
-    static let coming = [20, 10, 3], going = [9, 20]
-    /// It winces for so many pictures as a step fails, and hops with its sparks for so many as it has finished.
-    static let winces = 3, sparks = 12
-    /// It breathes for a minute as it has fallen asleep, and then no more.
-    static let breath = 405
-
-    /// Whether the thing of the act before goes back first. What the person has to know doesn't wait for it, and a step's thing
-    /// stays where it is as its frame turns red.
-    static func goes(_ before: AsterAct?, for act: AsterAct) -> Bool {
-        guard let before, before.holds, !act.urgent else { return false }
-        return before.thing == nil || before.thing != act.thing
-    }
-
-    /// What is shown once as an act takes the place of another, before it stands still or its round begins. `before`: how the act
-    /// before it stands now, with its thing so many rows behind the edge.
-    static func entrance(_ act: AsterAct, from before: AsterAct?, hops: Bool, sinks: (Int) -> AsterCells) -> [AsterCells] {
-        // What the person has to know is there at once.
-        if act == .asks { return hops ? AsterArt.hops.indices.map { AsterArt.big(act, $0) } : [] }
-        if act == .wentWrong { return [] }
-        var pictures = goes(before, for: act) ? going.map(sinks) : []
-        switch act {
-        case .finished: pictures += hops ? (0 ..< sparks).map { AsterArt.big(act, $0) } : []
-        // It winces at once, and the thing stands there in red.
-        case .failed: pictures += (0 ..< winces).map { AsterArt.big(act, $0) }
-        // A blink as it comes to rest.
-        case .rests: pictures += (0 ..< 18).map { AsterArt.big(act, $0) }
-        case .asleep: pictures += (0 ..< breath).map { AsterArt.big(act, $0) }
-        default:
-            // It pulls its thing up from behind the edge. A bubble grows from its tail.
-            guard act.holds, before?.thing == nil || before?.thing != act.thing else { break }
-            let bubble = act == .dots || act == .writes
-            for (number, sunk) in coming.enumerated() {
-                let hand: AsterArt.Hand = number < 2 ? .reach : .rest
-                pictures.append(AsterArt.big(act, 0, sunk: sunk, hand: bubble ? nil : hand))
+    /// Every part of a stretch of time, the ones behind first. `pixels`: how many a cell is wide.
+    static func tracks(from: Double, to: Double, pixels: Int, _ parts: (Double) -> [AsterPart]) -> [AsterTrack] {
+        var all: [AsterTrack] = [], order: [AsterPart.Name] = [], at: [AsterPart.Name: Int] = [:]
+        func pixel(_ cells: Double) -> Int { Int(AsterMotion.near(cells * Double(pixels))) }
+        let count = max(0, Int(((to - from) * rate).rounded(.up)))
+        for step in 0 ... count {
+            let t = min(to, from + Double(step) / rate), now = parts(t)
+            var before: AsterPart.Name?
+            var here: Set<AsterPart.Name> = []
+            for part in now {
+                let index = at[part.name] ?? all.count
+                if index == all.count {
+                    var track = AsterTrack(part.name)
+                    // It wasn't there until now.
+                    if step > 0 { (track.pictures, track.places) = ([(from, part.picture)], [(from, AsterTrack.away.x, AsterTrack.away.y)]) }
+                    all.append(track)
+                    at[part.name] = index
+                    order.insert(part.name, at: before.flatMap { name in order.firstIndex(of: name).map { $0 + 1 } } ?? 0)
+                }
+                before = part.name
+                here.insert(part.name)
+                var x = pixel(part.x), y = pixel(part.y)
+                if let clip = part.clip {
+                    let (left, top) = (pixel(clip.x), pixel(clip.y))
+                    (x, y) = (x - left, y - top)
+                    all[index].clip = (Int(clip.wide), Int(clip.high))
+                    if all[index].clips.last.map({ $0.x != left || $0.y != top }) ?? true { all[index].clips.append((all[index].clips.isEmpty ? from : t, left, top)) }
+                }
+                if all[index].pictures.last?.picture != part.picture { all[index].pictures.append((t, part.picture)) }
+                if all[index].places.last.map({ $0.x != x || $0.y != y }) ?? true { all[index].places.append((t, x, y)) }
             }
+            for index in all.indices where !here.contains(all[index].name) && all[index].places.last?.x != AsterTrack.away.x { all[index].places.append((t, AsterTrack.away.x, AsterTrack.away.y)) }
         }
-        return pictures
+        return order.compactMap { name in at[name].map { all[$0] } }
     }
+    /// After how long a part goes round again once its act is calm. It blinks in a round of its own.
+    static func round(_ name: AsterPart.Name, _ scene: AsterScene) -> Double { !AsterMotion.calms ? scene.times.lively : name == .eyes ? 24 : scene.times.calmLong }
 
-    static func extra(_ extra: AsterExtra) -> [AsterCells] {
-        switch extra {
-        case .idle(let idle):
-            let long = switch idle { case .blink: 2; case .round: 16; case .stretch: 12; case .shooting: 14 }
-            return (0 ..< long).map { AsterArt.idle(idle, $0) }
-        // Its hand goes down and up twice, and then it blinks.
-        case .wave: return (41 ..< 63).map { AsterArt.big(.asks, $0) }
-        }
-    }
+    // MARK: Standing still
+
+    /// The one picture of an act where it may not move, in cells.
+    static func still(_ act: AsterAct) -> AsterCells { AsterArt.flat(AsterMotion.still(AsterScene(act))) }
 
     /// Where an act has something once it is calm, all of its round together: hops and waves are not in it, they are over soon.
-    static func outline(_ act: AsterAct) -> AsterCells { calm(act).reduce(still(act).outline) { $0.with($1) } }
+    static func outline(_ act: AsterAct) -> AsterCells {
+        let scene = AsterScene(act), still = still(act).outline
+        guard scene.goesOn else { return still }
+        let from = scene.times.lively + AsterMotion.turns
+        return stride(from: from, to: from + scene.times.calmLong, by: 0.2).reduce(still) { $0.with(AsterArt.flat(AsterMotion.parts(scene, $1))) }
+    }
 
     // MARK: The small ones
 
-    /// The same for a small one as it comes and as it goes, and how long one that is through waves.
+    static let picture: TimeInterval = 0.15
+    /// A small one as it comes and as it goes, and how long one that is through waves.
     static let rises = [14, 8, 3], sinks = [6, 12], waving = 12
     /// The round in which one small star after the other lifts on its feet: this one at its place's turn.
     static let lifts = 96

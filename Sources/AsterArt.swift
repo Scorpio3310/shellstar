@@ -103,6 +103,12 @@ struct AsterCells: Hashable, Sendable {
             }
         }
     }
+    /// Another picture on this one, where `inside` lets it be seen.
+    mutating func put(_ other: AsterCells, _ x: Int, _ y: Int, inside: (x: Int, y: Int, wide: Int, high: Int)? = nil) {
+        for row in 0 ..< other.high where inside.map({ y + row >= $0.y && y + row < $0.y + $0.high }) ?? true {
+            for column in 0 ..< other.wide where inside.map({ x + column >= $0.x && x + column < $0.x + $0.wide }) ?? true { set(x + column, y + row, other.cells[row * other.wide + column]) }
+        }
+    }
     /// The rows of another picture from one on.
     mutating func put(_ other: AsterCells, _ x: Int, _ y: Int, from first: Int, rows: Int) {
         for row in 0 ..< rows where first + row < other.high { for column in 0 ..< other.wide { set(x + column, y + row, other.cells[(first + row) * other.wide + column]) } }
@@ -169,21 +175,7 @@ enum AsterArt {
 
     // MARK: The star
 
-    enum Look: Sendable { case ahead, right, downRight, upRight, left, shut, sleeps, happy, winces }
     enum Mouth: Sendable { case small, flat, round, talks, laugh }
-    enum Hand: Sendable { case rest, up, reach }
-    /// How the star stands. It never turns.
-    struct Pose: Sendable {
-        var look = Look.ahead, mouth = Mouth.small
-        /// It hops so many cells, feet and all.
-        var up = 0
-        /// It rises on its feet by so many cells, or bends its knees.
-        var lift = 0
-        var right = Hand.rest, left = Hand.rest
-        var dim = false
-        /// It taps with one foot.
-        var taps = false
-    }
     static let dimmed: AsterSwap = "H1h1M2m3f4"
 
     static func mouth(_ mouth: Mouth) -> AsterPiece {
@@ -195,183 +187,23 @@ enum AsterArt {
         case .laugh: P.mouthLaugh
         }
     }
-    private static func star(_ pose: Pose) -> AsterCells {
-        var all = AsterCells(wide, high)
-        let ground = high - starHigh - pose.up, y = ground - pose.lift, swap = pose.dim ? dimmed : nil
-        all.put(pose.taps ? P.tapping : P.feet, 9, ground + 27, swap)
-        if pose.lift > 0 { all.put(P.feet, 9, ground + 26, swap, rows: 0 ..< 1) }
-        all.put(P.trunk, 5, y, swap)
-        if pose.lift < 0 { all.put(P.feet, 9, ground + 27, swap, rows: 1 ..< 3) }
-        all.put(P.lowerLeft, 0, y + 15, swap)
-        all.put(P.lowerRight, 18, y + 15, swap)
-        switch pose.left {
-        case .rest: all.put(P.leftRest, 0, y + 4, swap)
-        case .up: all.put(P.leftUp, 1, y, swap)
-        case .reach: all.put(P.leftReach, 0, y + 8, swap)
-        }
-        switch pose.right {
-        case .rest: all.put(P.rightRest, 18, y + 4, swap)
-        case .up: all.put(P.rightUp, 18, y, swap)
-        case .reach: all.put(P.rightReach, 18, y + 8, swap)
-        }
-        func eyes(_ x: Int, _ down: Int, _ left: AsterPiece, _ right: AsterPiece? = nil) {
-            all.put(left, 7 + x, y + down)
-            all.put(right ?? left, 18 + x, y + down)
-        }
-        switch pose.look {
-        case .ahead: eyes(0, 10, P.eye)
-        case .right: eyes(1, 10, P.eye)
-        case .downRight: eyes(1, 11, P.eye)
-        case .upRight: eyes(1, 9, P.eye)
-        case .left: eyes(-1, 10, P.eye)
-        case .shut: eyes(0, 13, P.eyesShut)
-        case .sleeps: eyes(0, 13, P.eyesSleeps)
-        case .happy: eyes(0, 11, P.eyesHappy)
-        case .winces: eyes(0, 10, P.winceLeft, P.winceRight)
-        }
-        let mouth = mouth(pose.mouth)
-        all.put(mouth, 14 - (mouth.wide - 1) / 2, y + (pose.mouth == .laugh ? 15 : 17))
-        return all
-    }
+    // MARK: What its things show
 
-    // MARK: The acts
-
-    /// How high it stands in each picture of its two hops.
-    static let hops = [0, 4, 6, 4, 0, 0, 4, 6, 4, 0]
-
-    /// The big star in an act. `t` counts pictures of `AsterFilm.picture`. `sunk`: how many rows of its thing are still behind the
-    /// card's edge; of a bubble only the tail shows then. `calm`: its thing alone goes on, and it stands there and looks at it. `hand`: its
-    /// right hand is there, whatever the act wants of it.
-    static func big(_ act: AsterAct, _ t: Int, sunk: Int = 0, calm: Bool = false, hand: Hand? = nil) -> AsterCells {
-        /// `quiet`: how it stands once it is calm. The two are the same where it doesn't move in the act.
-        func stands(_ pose: Pose, calm quiet: Pose? = nil) -> AsterCells {
-            var pose = calm ? quiet ?? pose : pose
-            if let hand { pose.right = hand }
-            return star(pose)
-        }
-        switch act {
-        case .dots: return thinks(t, sunk, stands)
-        case .uses(.reading): return reads(t, sunk, calm, stands)
-        case .uses(.editing): return edits(t, sunk, stands)
-        case .uses(.command): return runs(t, sunk, stands)
-        case .uses(.browser): return browses(t, sunk, stands)
-        case .writes: return writes(t, sunk, first: !calm, stands)
-        case .compacts: return compacts(t, sunk, stands)
-        case .failed(let thing): return fails(thing, t, sunk, stands)
-        case .asks: return asks(t, stands)
-        case .finished: return finishes(t, sunk, stands)
-        case .wentWrong:
-            var all = stands(Pose(look: .downRight, mouth: .flat, lift: -2, right: .reach, left: .reach, dim: true))
-            all.put(P.sign, 38, 18)
-            all.put(P.cross, 43, 23, "Rw")
-            return all
-        case .waitsTurn: return waits(t, sunk, stands)
-        case .waitsForCrew: return stands(Pose(look: .left))
-        case .rests: return stands(Pose(look: blink(t, 16, .ahead)))
-        case .asleep: return sleeps(t, stands)
-        }
-    }
-    private typealias Stands = (_ pose: Pose, _ calm: Pose?) -> AsterCells
-    private static func blink(_ t: Int, _ at: Int, _ look: Look) -> Look { t == at || t == at + 1 ? .shut : look }
-
-    /// Small stars light up in a bubble and join to a picture in the sky: two of them in turn.
+    /// Two pictures in the sky, and which of their stars join.
     static let skies: [(at: [(x: Int, y: Int)], lines: [(Int, Int)])] = [
         ([(6, 9), (12, 5), (17, 10), (23, 5), (28, 9)], [(0, 1), (1, 2), (2, 3), (3, 4)]),
         ([(7, 7), (14, 3), (21, 7), (14, 11), (28, 8)], [(0, 1), (1, 2), (2, 3), (3, 0), (2, 4)])]
-    private static func thinks(_ t: Int, _ sunk: Int, _ stands: Stands) -> AsterCells {
-        let u = t % 64, sky = skies[u / 32], s = u % 32, on = min(5, s / 4 + 1), whole = s >= 20 && s < 28
-        var all = stands(Pose(look: blink(u, 14, .upRight), lift: whole ? 1 : 0), Pose(look: .upRight))
-        all.line(19, 16, 2, "a", rows: 2)
-        all.put(P.puff, 22, 12)
-        guard sunk == 0 else { return all }
-        all.put(P.cloud, 25, 0)
-        guard s < 28 else {
-            for (x, y) in sky.at { all.dot(25 + x, y, "d") }
-            return all
-        }
-        for (a, b) in sky.lines where max(a, b) < on { all.join((25 + sky.at[a].x, sky.at[a].y), (25 + sky.at[b].x, sky.at[b].y), "d") }
-        for (n, (x, y)) in sky.at.enumerated() {
-            if n >= on { all.dot(25 + x, y, "d") } else if whole, n % 2 == 0 { all.put(P.bright, 23 + x, y - 2) } else { all.put(P.lit, 24 + x, y - 1) }
-        }
-        return all
-    }
-
-    /// It holds a magnifier and moves it down three lines; then there is a new page. Once it is calm its hand holds the glass still, and
-    /// the lines go by under it.
+    /// How long the two words of each line on the page are.
     static let lines = [(6, 4), (9, 7), (5, 11), (12, 4), (8, 8), (10, 5), (4, 12), (7, 6), (11, 5)]
-    private static func reads(_ t: Int, _ sunk: Int, _ calm: Bool, _ stands: Stands) -> AsterCells {
-        let u = t % 54, k = calm ? 1 : u % 18 / 6, first = calm ? u / 6 : u / 18 * 3
-        var all = stands(Pose(look: blink(u, 26, [.upRight, .right, .downRight][k]), right: [.up, .rest, .reach][k]), Pose(look: .right))
-        let row = 17 + k * 4 + sunk, x = [26, 27, 29][k]
-        all.put(P.page, 37, 14 + sunk)
-        all.line(38, row - 1, k == 0 ? 15 : 20, "Z", rows: 4)
-        for n in 0 ..< 6 {
-            let (p, q) = lines[(first + n) % 9], ink: Unicode.Scalar = n == k ? "n" : "l"
-            all.words(40, 17 + n * 4 + sunk, n == 5 ? [(p, ink)] : [(p, ink), (min(q, (n == 0 ? 11 : 15) - p), ink)])
-        }
-        all.put(P.lens, x, row - 6)
-        all.words(x + 8, row - 1, [(3, "n"), (4, "n")], most: 8, rows: 3)
-        return all
-    }
-
-    /// It points at a line: that stands there in red, a green one is written under it, and the red one goes.
+    /// The lines of the sheet, what comes in the terminal, and what it says in its reply.
     static let code: [Words] = [[(6, "n"), (9, "l")], [(4, "l"), (7, "C"), (3, "l")], [(8, "l"), (5, "l")], [(3, "n"), (11, "l")], [(6, "l"), (4, "C")], [(9, "l")]]
-    private static func edits(_ t: Int, _ sunk: Int, _ stands: Stands) -> AsterCells {
-        let u = t % 40, s = u / 2, red = s > 1 && s < 15, green = s > 4, fresh = green && s < 18, written = max(0, min(17, (s - 5) * 3)), writing = s > 5 && s < 11
-        let points = s == 2 || s == 3 || s == 14 || writing && s % 2 == 1
-        var all = stands(Pose(look: blink(u, 24, .right), mouth: writing ? .flat : .small, lift: s == 17 ? 1 : 0, right: points ? .reach : .rest), Pose(look: .right))
-        let x = 32, y = 17 + sunk
-        all.put(P.sheet, x, y)
-        enum Row { case red, green, code(Words) }
-        // The lines as they stand now: the red one goes out as the green one has come.
-        var rows: [Row] = [.code(code[0])]
-        if red { rows.append(.red) } else if !green { rows.append(.code(code[1])) }
-        if green { rows.append(.green) }
-        rows += code.dropFirst(2).map { Row.code($0) }
-        for (n, row) in rows.prefix(6).enumerated() {
-            let at = y + 2 + n * 4
-            switch row {
-            case .red:
-                all.line(x + 1, at - 1, 26, "x", rows: 4)
-                all.line(x + 2, at, 3, "r")
-                all.words(x + 7, at, [(4, "r"), (7, "r"), (3, "r")])
-            case .green:
-                if fresh {
-                    all.line(x + 1, at - 1, 26, "u", rows: 4)
-                    all.line(x + 2, at, 3, "G")
-                    all.dot(x + 3, at - 1, "G")
-                    all.dot(x + 3, at + 1, "G")
-                } else {
-                    all.line(x + 2, at, 2, "l")
-                }
-                all.words(x + 7, at, fresh ? [(4, "G"), (6, "G"), (5, "G")] : [(4, "l"), (6, "C"), (5, "l")], most: written)
-                if writing { all.line(x + 8 + written, at - 1, 2, "G", rows: 4) }
-            case .code(let words):
-                all.line(x + 2, at, 2, "l")
-                all.words(x + 7, at, words)
-            }
-        }
-        return all
-    }
-
-    /// It types a command, a tap for each word. Then lines come and scroll by, and its eyes follow.
     static let output: [Words] = [[(2, "E"), (9, "l"), (5, "c")], [(6, "l"), (4, "Y"), (7, "l")], [(7, "C"), (6, "l")], [(2, "E"), (12, "l")], [(5, "l"), (8, "c")], [(2, "E"), (6, "l"), (7, "Y")]]
-    private static func runs(_ t: Int, _ sunk: Int, _ stands: Stands) -> AsterCells {
-        let u = t % 64, s = u % 32 / 2, typed = s < 8 ? [0, 3, 3, 6, 6, 10, 10, 13][s] : 13, come = max(0, min(6, s - 7)), rows = 5
-        var all = stands(Pose(look: blink(u, 60, u % 32 > 17 ? .downRight : .right), right: s < 8 && s % 2 == 1 ? .reach : .rest), Pose(look: .right))
-        let x = 32, y = 22 + sunk
-        all.put(P.screen, x, y)
-        if come < rows {
-            all.put(P.prompt, x + 3, y + 2)
-            all.words(x + 8, y + 3, [(6, "W"), (6, "W")], most: typed)
-            if s < 8 { all.line(x + 8 + typed + (typed > 0 ? 1 : 0), y + 2, 2, "E", rows: 5) }
-        }
-        let seen = come < rows ? output[max(0, come - 3) ..< come] : output[come - rows ..< come]
-        for (n, words) in seen.enumerated() { all.words(x + 3, y + (come < rows ? 9 : 2) + n * 3, words, most: 20) }
-        return all
-    }
-
-    /// The bar, the title, a picture, words; and its hand scrolls the page.
+    static let talk = [[8, 5, 9, 3], [4, 9, 6, 6], [6, 6, 4, 9], [9, 4, 8, 4], [5, 8, 5, 7], [7, 7, 6, 5]]
+    /// How wide the lines are that it presses to one block.
+    static let stack = [26, 19, 23, 16, 24, 20]
+    /// The outline of a thing whose step failed, and with the bar of a window.
+    static let reddened: AsterSwap = "iRbRjrqx", reddenedBar: AsterSwap = "iRbRjrYRER"
+    /// The page in the browser: a title, a picture, words.
     static let web: AsterCells = {
         var all = AsterCells(26, 40)
         all.line(0, 0, 26, "W", rows: 40)
@@ -388,155 +220,6 @@ enum AsterArt {
         all.line(8, 37, 10, "m", rows: 3)
         return all
     }()
-    private static func browses(_ t: Int, _ sunk: Int, _ stands: Stands) -> AsterCells {
-        let u = t % 40, s = u / 2, moved = s < 10 ? 0 : [4, 8, 8, 12, 16, 16, 21, 21, 21, 21][s - 10]
-        let hand: Hand = s > 8 && s < 17 ? [.rest, .up, .up, .rest, .up, .up, .rest, .up][s - 9] : .rest
-        var all = stands(Pose(look: blink(u, 36, s > 9 && s < 17 ? .downRight : .right), right: hand), Pose(look: .right))
-        let y = 19 + sunk
-        all.put(P.browser, 32, y)
-        all.line(46, y + 2, 7, "l", rows: 2)
-        if s > 3 { all.put(web, 33, y + 5, from: moved, rows: s < 5 ? 5 : s < 6 ? 17 : 19) }
-        if moved > 0 { all.line(57, y + 6 + (moved * 10 * 2 + 21) / 42, 1, "b", rows: 7) }
-        if s < 5 { all.line(33, y + 5, min(26, (s + 1) * 6), "m", rows: 2) }
-        return all
-    }
-
-    /// It talks, and its left hand goes up at every second line. `first`: from an empty bubble; else lines stand over the first one.
-    static let talk = [[8, 5, 9, 3], [4, 9, 6, 6], [6, 6, 4, 9], [9, 4, 8, 4], [5, 8, 5, 7], [7, 7, 6, 5]]
-    private static func writes(_ t: Int, _ sunk: Int, first: Bool, _ stands: Stands) -> AsterCells {
-        let s = t / 2, row = s / 4, word = s % 4
-        var all = stands(Pose(look: blink(t % 48, 28, .ahead), mouth: word % 2 == 1 ? .small : .talks, left: row % 2 == 0 && word < 2 ? .up : .rest), Pose())
-        all.put(P.tail, 20, 13)
-        guard sunk == 0 else { return all }
-        all.put(P.speech, 23, 0)
-        all.put(P.tail, 20, 13, rows: 0 ..< 1)
-        let from = first ? max(0, row - 2) : row - 2
-        for n in 0 ..< 3 where from + n <= row {
-            let at = (from + n + 6) % 6
-            let words: Words = talk[at].enumerated().map { ($1, $0 == 1 && at % 3 == 1 ? "m" : "v") }
-            all.words(27, 2 + n * 4, from + n < row ? words : Array(words.prefix(word + 1)))
-        }
-        return all
-    }
-
-    /// Its hand and its knees press the lines to one block.
-    static let stack = [26, 19, 23, 16, 24, 20]
-    private static func compacts(_ t: Int, _ sunk: Int, _ stands: Stands) -> AsterCells {
-        let u = t % 36, s = u / 2, k = s < 3 ? 0 : s < 4 ? 1 : s < 5 ? 2 : s < 9 ? 3 : s < 10 ? 2 : s < 11 ? 1 : 0, press = k == 3 && s < 7
-        let block = s > 6 && s < 15, count = s > 14 ? (s - 15) * 3 : 6, tall = [24, 20, 16, 13][k]
-        var all = stands(Pose(look: press ? .shut : blink(u, 26, k > 1 || block ? .downRight : .right), mouth: press ? .flat : .small, lift: k == 3 ? -3 : 0, right: [.up, .rest, .reach, .reach][k]), Pose(look: .right))
-        let plate = 44 - tall - 4 + sunk
-        if block {
-            let y = 32 + (s == 14 ? 7 : 0) + sunk
-            all.line(34, y, 24, "h")
-            all.line(33, y + 1, 26, "M", rows: 11)
-            all.line(33, y + 1, 1, "h", rows: 10)
-            all.line(58, y + 1, 1, "m", rows: 11)
-            all.words(36, y + 3, [(8, "h"), (11, "h")], rows: 1)
-            all.words(36, y + 6, [(12, "h"), (6, "h")], rows: 1)
-            all.words(36, y + 9, [(5, "h"), (9, "h")], rows: 1)
-        } else {
-            for n in 6 - count ..< 6 {
-                let ink: Unicode.Scalar = n % 2 == 1 ? "U" : "V"
-                all.words(33, plate + 4 + (n * (tall - 2) * 2 + 5) / 10, [(stack[n] - 6, ink), (5, ink)])
-            }
-        }
-        all.put(P.slab, 30, plate - 1)
-        return all
-    }
-
-    /// The thing of the step that failed, with a red frame and a cross. It winces, and looks at it.
-    static let reddened: AsterSwap = "iRbRjrqx", reddenedBar: AsterSwap = "iRbRjrYRER"
-    private static func fails(_ thing: AsterThing, _ t: Int, _ sunk: Int, _ stands: Stands) -> AsterCells {
-        var all = stands(t < AsterFilm.winces ? Pose(look: .winces, mouth: .flat, lift: -1, left: .up) : Pose(look: .downRight, mouth: .flat), nil)
-        switch thing {
-        case .reading:
-            all.put(P.page, 37, 14 + sunk, reddened)
-            all.put(P.cross, 43, 25 + sunk, "Rr")
-        case .editing:
-            all.put(P.sheet, 32, 17 + sunk, reddened)
-            all.put(P.cross, 43, 26 + sunk, "Rr")
-        case .browser:
-            all.put(P.browser, 32, 19 + sunk, reddenedBar)
-            all.put(P.cross, 41, 29 + sunk, "Rr")
-        case .command:
-            all.put(P.screen, 32, 22 + sunk, reddened)
-            all.put(P.cross, 41, 27 + sunk)
-        }
-        return all
-    }
-
-    /// Two hops, and its hand stays up. The wave it gives once in a while begins with picture `AsterFilm.waves`.
-    private static func asks(_ t: Int, _ stands: Stands) -> AsterCells {
-        let u = t % 72, up = u < hops.count ? hops[u] : 0, waves = u > 40 && u < 49 && (u - 41) / 2 % 2 == 0
-        var all = stands(Pose(look: blink(u, 60, blink(u, 30, .ahead)), up: up, right: waves ? .rest : .up), nil)
-        all.put(P.mark, 38, 14 - min(2, up))
-        return all
-    }
-
-    /// Two hops with sparks and a laugh, and the tick comes up.
-    private static let sparks = [(31, 12, false), (22, 3, true), (37, 5, true), (33, 22, true), (43, 13, true), (29, 2, false), (47, 5, false)]
-    private static func finishes(_ t: Int, _ sunk: Int, _ stands: Stands) -> AsterCells {
-        let hop = t < hops.count, hands: Hand = hop ? .up : .rest
-        var all = stands(Pose(look: hop ? .happy : .ahead, mouth: hop ? .laugh : .small, up: hop ? hops[t] : 0, right: hands, left: hands), nil)
-        all.put(P.tick, 34, 27 + (t < 3 ? [12, 6, 2][t] : 0) + sunk)
-        if t > 1, t < 12 {
-            for (n, (x, y, big)) in sparks.enumerated() {
-                let age = t - 2 - n % 3 * 2
-                guard age >= 0, age < 5 else { continue }
-                if big, age > 0, age < 4 { all.put(P.spark, x, y) } else { all.put(P.glint, x + 1, y + 1) }
-            }
-        }
-        return all
-    }
-
-    /// It looks at a clock, taps a foot three times and looks up.
-    private static func waits(_ t: Int, _ sunk: Int, _ stands: Stands) -> AsterCells {
-        let u = t % 64, x = 36, y = 21 + sunk
-        var all = stands(Pose(look: blink(u, 12, u > 34 && u < 52 ? .ahead : .right), mouth: .flat, taps: [18, 19, 22, 23, 26, 27].contains(u)), Pose(look: .right, mouth: .flat))
-        all.put(P.bell, x, y - 3)
-        all.put(P.bell, x + 14, y - 3)
-        all.line(x + 9, y - 2, 3, "j", rows: 2)
-        all.line(x + 2, y + 19, 3, "j", rows: 4)
-        all.line(x + 16, y + 19, 3, "j", rows: 4)
-        all.put(P.clock, x, y)
-        for (i, j) in [(10, 3), (17, 10), (10, 17), (3, 10)] { all.dot(x + i, y + j, "n") }
-        all.line(x + 10, y + 5, 2, "K", rows: 7)
-        all.line(x + 10, y + 10, 5, "K", rows: 2)
-        let (i, j) = [(0, -1), (1, 0), (0, 1), (-1, 0)][u / 16]
-        for n in 1 ..< 7 { all.dot(x + 10 + i * n, y + 10 + j * n, "R") }
-        all.line(x + 10, y + 10, 2, "R", rows: 2)
-        return all
-    }
-
-    /// It sits down, breathes, and the z come.
-    private static func sleeps(_ t: Int, _ stands: Stands) -> AsterCells {
-        guard t >= 5 else { return stands(Pose(look: t < 3 ? .ahead : .shut), nil) }
-        let breath = (t - 5) / 10 % 2
-        var all = stands(Pose(look: .sleeps, mouth: .round, lift: breath == 1 ? -2 : -3, right: .reach, left: .reach), nil)
-        if t > 12 { all.put(P.zSmall, 26, 14 - breath) }
-        if t > 20 { all.put(P.zBig, 35, 2 - breath) }
-        return all
-    }
-
-    /// A small thing that it does while it rests, picture by picture.
-    static func idle(_ idle: AsterIdle, _ n: Int) -> AsterCells {
-        switch idle {
-        case .blink: return star(Pose(look: .shut))
-        case .round: return star(Pose(look: n < 6 ? .left : n < 8 ? .ahead : n < 14 ? .right : .ahead))
-        case .stretch:
-            let long = n > 1 && n < 10, hands: Hand = n > 0 && n < 11 ? .up : .rest
-            return star(Pose(look: long ? .shut : .ahead, mouth: long ? .round : .small, lift: long ? 1 : 0, right: hands, left: hands))
-        case .shooting:
-            var all = star(Pose(look: n < 2 ? .ahead : n < 6 ? .upRight : n < 12 ? .right : .ahead, mouth: n > 2 && n < 12 ? .round : .small))
-            guard n > 0, n < 10 else { return all }
-            let x = 29 + n * 3, y = 1 + n * 2
-            // Its tail, a cell and a half to the left for each one up.
-            for i in 1 ..< 9 where Double(x) - Double(i) * 1.5 > 20 { all.dot(Int((Double(x + 1) - Double(i) * 1.5 + 0.5).rounded(.down)), y + 1 - i, i < 4 ? "Y" : "g") }
-            all.put(P.glint, x, y)
-            return all
-        }
-    }
 
     // MARK: The small ones, and the number
 

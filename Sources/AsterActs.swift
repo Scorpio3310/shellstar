@@ -42,8 +42,8 @@ enum AsterAct: Hashable, Sendable {
         case .asks, .wentWrong, .waitsTurn, .finished, .rests, .asleep: false
         }
     }
-    /// Its picture goes on changing for as long as it holds. The others stand still.
-    var moves: Bool { AsterFilm.round(self) > 0 }
+    /// Something of it goes on for as long as it holds. The others stand still.
+    var moves: Bool { AsterScene(self).goesOn }
     /// It has something at its right that comes up from behind the card's edge and goes back there.
     var holds: Bool {
         switch self {

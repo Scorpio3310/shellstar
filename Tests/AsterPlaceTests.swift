@@ -148,9 +148,9 @@ extension Tests {
         // At work: the same animations go on through a change of size.
         guard let view = bench.aster else { return check(false, "Aster stands there") }
         view.show(.uses(.command), .straight)
-        let before = view.star.animation(forKey: AsterView.round)?.beginTime
+        let before = view.goes(AsterView.round)?.beginTime
         await bench.resize(CGSize(width: 650, height: 620))
-        check(view === bench.aster && view.size == .small && view.star.animation(forKey: AsterView.round)?.beginTime == before && before != nil && view.act == .uses(.command), "What it does goes on as its size changes")
+        check(view === bench.aster && view.size == .small && view.goes(AsterView.round)?.beginTime == before && before != nil && view.act == .uses(.command), "What it does goes on as its size changes")
         await bench.close()
         // The size is the app's, so the next chat opens with it.
         let low = AsterChat(root, AsterChat.turns(3), size: CGSize(width: 360, height: 620))
@@ -226,19 +226,19 @@ extension Tests {
         var turned: Set<String> = []
         for act in AsterAct.all {
             one.show(act, .hops)
-            for layer in [one.star, one.number] + one.small {
+            for layer in [one.star] + one.layers {
                 if !CATransform3DIsIdentity(layer.transform) { turned.insert("\(act)") }
-                for key in layer.animationKeys() ?? [] where (layer.animation(forKey: key) as? CAKeyframeAnimation)?.keyPath != "contents" { turned.insert("\(act) \(key)") }
+                for key in layer.animationKeys() ?? [] where (layer.animation(forKey: key) as? CAKeyframeAnimation)?.keyPath.map({ $0 != "contents" && $0 != "position" }) != false { turned.insert("\(act) \(key)") }
             }
         }
-        check(turned.isEmpty, "In no act does any layer of it turn, slide or fade: only pictures change: \(turned)")
+        check(turned.isEmpty, "In no act does any layer of it turn, grow or fade: only pictures and places change: \(turned)")
         // Off in the middle of the work.
         crewed.state.setAster(false)
         await crewed.rest(60)
         let looks = one.looks
         await crewed.engine.say(.textDelta(id: "w", "More"))
         try? await Task.sleep(for: .milliseconds(700))
-        check(crewed.aster == nil && ([one.star, one.number] + one.small).allSatisfy { $0.animationKeys() == nil } && one.looks == looks, "Switched off while ten agents work it is gone at once, and nothing of it goes on")
+        check(crewed.aster == nil && ([one.star] + one.layers).allSatisfy { $0.animationKeys() == nil } && one.looks == looks, "Switched off while ten agents work it is gone at once, and nothing of it goes on")
         await crewed.close()
 
         // Off, at once: no view, and its room is the text's again. And on.
@@ -288,9 +288,9 @@ extension Tests {
         if let view = bench.aster {
             // Another window over this one.
             Task { try? await bench.conversation.send("Go on") }
-            check(await until { view.act == .dots && view.star.animation(forKey: AsterView.round) != nil }, "It works")
+            check(await until { view.act == .dots && view.goes(AsterView.round) != nil }, "It works")
             bench.state.onScreen = false
-            check(await until { view.star.animationKeys() == nil }, "With the window hidden nothing of it moves")
+            check(await until { view.goes("") == nil }, "With the window hidden nothing of it moves")
             try? await Task.sleep(for: .milliseconds(500))
             let looks = view.looks
             await bench.engine.say(.textDelta(id: "w", "More"))
@@ -332,13 +332,13 @@ extension Tests {
         await bench.settle()
         Task { try? await bench.conversation.send("Go on") }
         guard let view = bench.aster, let column = bench.column, let patch = bench.patch else { return check(false, "Aster stands there, with its ground") }
-        check(await until { view.act == .dots && view.star.animation(forKey: AsterView.round) != nil && !view.plays(AsterView.once) }, "It works")
+        check(await until { view.act == .dots && view.goes(AsterView.round) != nil && !view.comes }, "It works")
         await bench.settle()
-        let place = view.convert(view.bounds, to: nil), began = view.star.animation(forKey: AsterView.round)?.beginTime, end = ChatScrollEnd(column).offset
+        let place = view.convert(view.bounds, to: nil), began = view.goes(AsterView.round)?.beginTime, end = ChatScrollEnd(column).offset
         /// It stands as it stood, in the same round, and hasn't come anew.
         func same() -> Bool {
-            !view.isHidden && bench.aster === view && view.act == .dots && view.convert(view.bounds, to: nil) == place && view.star.contents != nil
-                && view.star.animation(forKey: AsterView.round)?.beginTime == began && !view.plays(AsterView.once)
+            !view.isHidden && bench.aster === view && view.act == .dots && view.convert(view.bounds, to: nil) == place && view.drawn
+                && view.goes(AsterView.round)?.beginTime == began && !view.comes
         }
         check(same() && patch.lies == 0, "At the end nothing lies behind it")
         check(patch.convert(patch.bounds, to: nil) == place, "What lies behind it has its place: \(patch.convert(patch.bounds, to: nil)) and \(place)")
@@ -370,7 +370,7 @@ extension Tests {
         // More comes in while they read above.
         for word in 0 ..< 30 { await bench.engine.say(.textDelta(id: "w", "word\(word) ")); await bench.rest(30) }
         check(await until { view.act == .writes } && !view.isHidden && patch.lies == 1 && ChatScrollEnd(column).offset < end - 1900, "While words stream in it writes, and the column stays up there")
-        check(await until { !view.plays(AsterView.once) }, "Its thing has come")
+        check(await until { !view.comes }, "Its thing has come")
         // A list over the composer, up there.
         bench.conversation.draft = "/"
         for _ in 0 ..< 4 { await bench.rest(100) }
@@ -382,11 +382,11 @@ extension Tests {
         bench.conversation.draft = ""
         for _ in 0 ..< 3 { await bench.rest(100) }
         check(!view.isHidden && patch.lies == 1, "And back with it")
-        check(await until { !view.plays(AsterView.once) }, "It has settled")
-        let writes = view.star.animation(forKey: AsterView.round)?.beginTime
+        check(await until { !view.comes }, "It has settled")
+        let writes = view.goes(AsterView.round)?.beginTime
         bench.scroll(to: .greatestFiniteMagnitude)
         for _ in 0 ..< 4 { await bench.rest(60) }
-        check(!view.isHidden && bench.aster === view && patch.lies == 0 && view.star.animation(forKey: AsterView.round)?.beginTime == writes && !view.plays(AsterView.once),
+        check(!view.isHidden && bench.aster === view && patch.lies == 0 && view.goes(AsterView.round)?.beginTime == writes && !view.comes,
               "Back at the end it writes on, and nothing lies behind it")
         await bench.close()
     }
@@ -511,7 +511,7 @@ extension Tests {
             guard let button = patch.ground?.button else { check(false, "Scrolled up there is the button"); continue }
             let nearest = view.figures.map(\.frame.minX).min().map { $0 + left } ?? 0, ground = patch.room.frame.minX + left
             let stand = view.small.allSatisfy { $0.contents != nil } && view.number.contents != nil
-            check(!view.isHidden && view.star.contents != nil && stand != gives && view.yielded == gives && view.figures.count == (gives ? 1 : 7),
+            check(!view.isHidden && view.drawn && stand != gives && view.yielded == gives && view.figures.count == (gives ? 1 : 7),
                   "In a window \(Int(width)) wide with ten agents the small ones \(gives ? "give way to" : "stand beside") the button, and Aster stays: \(view.figures.count) figures")
             check(nearest >= button + AsterPlace.air - 0.5 && (ground >= button + AsterPlace.air - 0.5 || nearest - ground <= AsterGroundView.fade) && ground >= button, "Neither they nor their ground reach the button: it ends at \(button), they begin at \(nearest) and their ground at \(ground)")
             check(patch.patches.count { !$0.isHidden } == view.figures.count && patch.lies == 1, "Each that stands there has its ground")

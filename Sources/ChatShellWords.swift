@@ -1,0 +1,184 @@
+import Foundation
+
+/// A command for a shell as its row says it, for the person who reads beside the model: without what goes without saying, and
+/// a call of the app's browser helper as the step it is.
+///
+/// Only the row's words. A card that asks, an opened row and Copy have the command as it was written, and Use Browser Tools
+/// Without Asking goes by `ChatMCPTool.certain`, which takes a great deal less. Whatever is not known for certain here stays
+/// the command: a line is read no further than its words, its joints and a few filters that change nothing.
+enum ChatShellWords {
+    /// The command without the tool's own name before it, as Mistral Vibe titles a call ("bash: ls"), and without a step into
+    /// the chat's folder, or one in it, before what is done there.
+    static func row(_ title: String, tool: String, folder: String) -> String {
+        inside(bare(title, tool: tool), folder: folder)
+    }
+
+    /// "bash: ls" is `ls`: the row says already that it ran.
+    static func bare(_ title: String, tool: String) -> String {
+        for name in [tool, "bash"] where !name.isEmpty && title.hasPrefix(name + ": ") {
+            let rest = title.dropFirst(name.count + 2).drop { $0 == " " }
+            if !rest.isEmpty { return String(rest) }
+        }
+        return title
+    }
+
+    /// `cd /p/src && ls` is `ls`, in a chat in `/p`. The place has to be written whole: one that the shell fills in, or that is
+    /// said from another folder, may be anywhere.
+    static func inside(_ line: String, folder: String) -> String {
+        guard folder.count > 1 else { return line }
+        var line = line
+        while let rest = entered(line, folder) { line = rest }
+        return line
+    }
+    private static func entered(_ line: String, _ folder: String) -> String? {
+        guard line.hasPrefix("cd ") else { return nil }
+        var rest = line.dropFirst(3).drop { $0 == " " }, place: Substring
+        if let quote = rest.first, quote == "\"" || quote == "'" {
+            rest = rest.dropFirst()
+            guard let end = rest.firstIndex(of: quote) else { return nil }
+            place = rest[..<end]
+            rest = rest[rest.index(after: end)...]
+            // The shell reads `~` only outside of quotes.
+            guard place.hasPrefix("/") else { return nil }
+        } else {
+            place = rest.prefix { $0 != " " }
+            rest = rest[place.endIndex...]
+        }
+        guard !place.contains(where: { "$`\\*?[]{}();&|<>#!\"'".contains($0) || $0.isNewline }) else { return nil }
+        let path = place == "~" || place.hasPrefix("~/") ? home + String(place.dropFirst()) : String(place)
+        rest = rest.drop { $0 == " " }
+        guard path.hasPrefix("/"), !path.components(separatedBy: "/").contains(".."), rest.hasPrefix("&&") else { return nil }
+        guard ChatFolderTrust.within(real(path), real(folder)) else { return nil }
+        rest = rest.dropFirst(2).drop { $0 == " " || $0.isNewline }
+        return rest.isEmpty || rest.first == "&" ? nil : String(rest)
+    }
+    /// macOS has `/tmp`, `/var` and `/etc` in `/private`, and programs say either.
+    private static func real(_ path: String) -> String {
+        let path = path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+        return path.hasPrefix("/private/") ? String(path.dropFirst("/private".count)) : path
+    }
+
+    // MARK: Steps in the browser
+
+    /// The steps in the app's browser that a command is made of, in their order. Nil for one that does anything besides, or
+    /// that may: only a wait, a word printed between two steps, and a filter that shortens a reply are passed over.
+    static func steps(_ line: String, folder: String?) -> [(command: BrowserCommand, input: [String: Any])]? {
+        guard line.count <= 20_000, line.contains(BrowserWire.helperVariable) || line.contains("shellstar"),
+              let pieces = pieces(folder.map { inside(line.trimmingCharacters(in: .whitespacesAndNewlines), folder: $0) } ?? line) else { return nil }
+        var steps: [(command: BrowserCommand, input: [String: Any])] = []
+        for piece in pieces {
+            guard let first = piece.parts.first, !first.isEmpty else { return nil }
+            if !piece.otherwise, let step = BrowserStepCommand.parse(first) {
+                guard piece.parts.dropFirst().allSatisfy(filters) else { return nil }
+                steps.append(step)
+            } else {
+                guard piece.parts.count == 1, idles(first) else { return nil }
+            }
+        }
+        return steps.isEmpty ? nil : steps
+    }
+
+    /// The commands of a line, each cut at its pipes. `otherwise`: it runs only where the one before it failed.
+    private struct Piece { var parts: [String]; var otherwise = false }
+
+    /// Nil for a line with anything that is not a plain command, a joint between two, a pipe, or output that is thrown away.
+    private static func pieces(_ line: String) -> [Piece]? {
+        var pieces: [Piece] = [], parts: [String] = [], word = String.UnicodeScalarView(), quote: Unicode.Scalar?, otherwise = false
+        var scalars = Array(line.unicodeScalars)[...]
+        func cut() {
+            parts.append(String(word).trimmingCharacters(in: .whitespaces))
+            word = String.UnicodeScalarView()
+        }
+        /// A joint: the command before it is whole. One of no words is none, as an empty line.
+        func end() {
+            cut()
+            if parts != [""] { pieces.append(Piece(parts: parts, otherwise: otherwise)) }
+            (parts, otherwise) = ([], false)
+        }
+        func takes(_ text: String) -> Bool {
+            guard scalars.starts(with: Array(text.unicodeScalars)) else { return false }
+            scalars = scalars.dropFirst(text.unicodeScalars.count)
+            return true
+        }
+        /// `>/dev/null`, `2> /dev/null` and `2>&1`: nothing is written anywhere.
+        func nowhere() -> Bool {
+            // The number of what is turned away stands right before it, as a word of its own.
+            let number = word.reversed().prefix { $0 != " " }
+            if !number.isEmpty, number.allSatisfy({ $0.properties.numericType != nil }) {
+                guard number.count == 1, word.last == "1" || word.last == "2" else { return false }
+                word.removeLast()
+            }
+            if takes("&1") || takes("&2") { return bounded() }
+            while takes(" ") {}
+            return takes("/dev/null") && bounded()
+        }
+        func bounded() -> Bool { scalars.first.map { " \t\n;|&".unicodeScalars.contains($0) } ?? true }
+        while let next = scalars.popFirst() {
+            if let open = quote {
+                word.append(next)
+                if next == "\\", open == "\"", let escaped = scalars.popFirst() { word.append(escaped) } else if next == open { quote = nil }
+                continue
+            }
+            switch next {
+            case "\"", "'":
+                quote = next
+                word.append(next)
+            case "\\":
+                guard let escaped = scalars.popFirst() else { return nil }
+                // A line that goes on in the next.
+                if escaped == "\n" { word.append(" ") } else { word.append(next); word.append(escaped) }
+            case "&":
+                if takes("&") { end() } else if takes(">") { guard nowhere() else { return nil } } else { return nil }
+            case ";", "\n": end()
+            case "|":
+                if takes("|") { end(); otherwise = true } else if scalars.first == "&" { return nil } else { cut() }
+            case ">": guard nowhere() else { return nil }
+            case "<", "(", ")", "`": return nil
+            default: word.append(next)
+            }
+        }
+        guard quote == nil else { return nil }
+        end()
+        return pieces
+    }
+
+    /// Does nothing that a row has to say: a wait, or words printed between two steps.
+    private static func idles(_ line: String) -> Bool {
+        guard let words = BrowserStepCommand.words(line), let first = words.first else { return false }
+        return switch first {
+        case "true", ":": words.count == 1
+        case "echo": true
+        case "sleep": words.count == 2 && words[1].wholeMatch(of: /[0-9.]{1,6}s?/) != nil
+        default: false
+        }
+    }
+    /// Only shortens what comes through it. One that names a file may read that instead, or write it.
+    private static func filters(_ line: String) -> Bool {
+        guard let words = BrowserStepCommand.words(line), let first = words.first else { return false }
+        var rest = words.dropFirst()
+        switch first {
+        case "cat": return rest.isEmpty
+        case "wc": return rest.allSatisfy { $0.wholeMatch(of: /-[lwcm]+/) != nil }
+        case "sed": return rest.count == 2 && rest.first == "-n" && rest.last!.wholeMatch(of: /[0-9]+(,([0-9]+|\$))?p/) != nil
+        case "head", "tail":
+            while let next = rest.popFirst() {
+                if next == "-n" || next == "-c" { guard rest.popFirst()?.wholeMatch(of: /[+\-]?[0-9]+/) != nil else { return false } }
+                else if next.wholeMatch(of: /-[nc]?\+?[0-9]+/) == nil { return false }
+            }
+            return true
+        case "grep", "egrep":
+            var pattern = false
+            while let next = rest.popFirst() {
+                if next.wholeMatch(of: /-[EFGHPchilnoqsvwx]+/) != nil { continue }
+                if next.wholeMatch(of: /-[EFGHPchilnoqsvwx]*[ABCm][0-9]*/) != nil {
+                    if next.last?.isNumber != true { guard rest.popFirst()?.allSatisfy(\.isNumber) == true else { return false } }
+                    continue
+                }
+                guard !pattern, !next.hasPrefix("-") else { return false }
+                pattern = true
+            }
+            return pattern
+        default: return false
+        }
+    }
+}

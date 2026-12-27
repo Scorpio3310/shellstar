@@ -2,6 +2,11 @@
 
 ## 1.0.3
 
+### New
+
+- **The agent's steps take less room.** Between two texts they are one line, "Ran 4 commands, read 2 files · 48 s", and while the agent works only the newest step stands under it. A click opens the line to every step. Edits, what failed, your answers and agents that were started keep a line of their own.
+- **Commands read as what they do.** The way into the project's folder is left out, and a step in the browser that the agent takes by a command says "Clicked Checkout". The opened step has the whole command. ⌘F finds the words of the steps too.
+
 ### Mended
 
 - **Stop in a Codex chat ends its subagents too.** Until now it ended only the main turn: the chat said Stopped, and the subagents went on, ran more commands and changed files. If you use Codex with subagents, please update. Now Stop ends every one of them, those they started and what they run, and the chat says Stopped only once nothing runs any more. What can't be ended is named.

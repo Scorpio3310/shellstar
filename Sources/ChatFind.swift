@@ -3,7 +3,8 @@ import AppKit
 
 // ⌘F in the Chat view: a find bar over the conversation, every match marked, the chosen one brighter, and ⌘G and ⇧⌘G
 // (or Return and ⇧Return in the field) to go from match to match. It looks through what is read: the person's
-// messages, the model's words with their code, and plans.
+// messages, the model's words with their code, plans, and what the steps' rows say. A line of several steps opens for the
+// match in it.
 
 /// The find bar's state, kept with the chat while it is in the Chat view.
 struct ChatFind: Equatable, Sendable {
@@ -61,26 +62,28 @@ enum ChatFinding {
     }
 
     /// The texts of a block that find looks through, in the order the block shows them, as it shows them.
-    static func texts(_ block: ChatBlock) -> [String] {
+    /// `folder`: the chat's, which the steps' rows leave out.
+    static func texts(_ block: ChatBlock, folder: String = "") -> [String] {
         switch block {
         case .user(_, let message): [ChatUndo.parted(message.text).text]
         case .text(_, let text), .planned(_, let text): ChatMarkdown.segments(text.text).compactMap(\.searchable)
         case .approval(_, let approval): approval.plan.map { ChatMarkdown.segments($0).compactMap(\.searchable) } ?? []
         case .proposal(_, let plan, _): ChatMarkdown.segments(plan).compactMap(\.searchable)
+        case .tools(let items): ChatRuns.texts(items, folder: folder)
         default: []
         }
     }
 
     /// Every match in the column, in its order. `kept` has how many each block had when it was last asked: the column asks
     /// at every word that comes, and only a block that is not as it was is gone through again.
-    static func matches(_ blocks: [ChatBlock], _ query: String, kept: Kept? = nil) -> [ChatFindMatch] {
+    static func matches(_ blocks: [ChatBlock], _ query: String, folder: String = "", kept: Kept? = nil) -> [ChatFindMatch] {
         guard !query.isEmpty else { return [] }
         if let kept, kept.query != query { (kept.query, kept.counts) = (query, [:]) }
         var all: [ChatFindMatch] = []
         for block in blocks {
             let count: Int
             if let known = kept?.counts[block.id], known.block == block { count = known.count } else {
-                count = texts(block).reduce(0) { $0 + ranges(of: query, in: $1).count }
+                count = texts(block, folder: folder).reduce(0) { $0 + ranges(of: query, in: $1).count }
                 kept?.counts[block.id] = (block, count)
                 kept?.made += 1
             }

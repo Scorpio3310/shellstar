@@ -135,7 +135,7 @@ extension Tests {
               "A turn the harness begins by itself is no message of the person's")
     }
 
-    /// A short thought between two steps is in the step after it; a longer one, and the last before the answer, have a line.
+    /// A thought is in the group of the steps around it. In the open line a short one is in the step after it, and a longer one has a line.
     @MainActor static func chatReadingThoughts() {
         var chat = readingTranscript()
         func think(_ id: String) { chat.apply(.thinking(id: id, text: "What about \(id)?", summary: nil)) }
@@ -143,16 +143,16 @@ extension Tests {
         think("t0")
         chat.call("a", .read, "/p/a.ts")
         think("t1")
-        check(blocks() == ["u", "t0", "tools:a", "t1"], "The first thought has a line, and so has one that nothing comes after yet: \(blocks())")
+        check(blocks() == ["u", "tools:t0", "t1"], "The first thought goes with its step, and one that nothing comes after yet has a line: \(blocks())")
         chat.apply(.plan(id: "todo", [ChatTodo(text: "Fix", status: .active)]))
         chat.call("b", .read, "/p/b.ts")
         think("t2"); think("t3")
         chat.call("c", .execute, "npm test")
         think("t4")
         chat.apply(.text(id: "say", "Done."))
-        check(blocks() == ["u", "t0", "tools:a", "todo", "tools:t1", "t4", "say"], "Between two steps it goes with the next, past a plan too; the last before words is a line: \(blocks())")
+        check(blocks() == ["u", "tools:t0", "todo", "say"], "Between two texts it goes with the steps, past a plan too, and so does the last before the words: \(blocks())")
         let steps = ChatBlock.of(chat.turns).flatMap { block -> [ChatSteps.Step] in if case .tools(let items) = block { ChatSteps.of(items) } else { [] } }
-        check(steps.map(\.id) == ["a", "b", "c"] && steps.map { $0.thoughts.map(\.id) } == [[], ["t1"], ["t2", "t3"]], "Each step has what was thought since the one before it")
+        check(steps.map(\.id) == ["a", "b", "c"] && steps.map { $0.thoughts.map(\.id) } == [["t0"], ["t1"], ["t2", "t3"]], "Each step has what was thought since the one before it")
         let over = ChatThinking(text: "Hm.", streaming: false)
         check(ChatSteps.tucks(over, seconds: 4.9, opened: false) && !ChatSteps.tucks(over, seconds: 5, opened: false) && !ChatSteps.tucks(over, seconds: nil, opened: false)
               && !ChatSteps.tucks(over, seconds: 1, opened: true) && !ChatSteps.tucks(ChatThinking(text: "", summary: "**Plan.**", streaming: false), seconds: 1, opened: false)
@@ -166,10 +166,12 @@ extension Tests {
         func height() -> CGFloat {
             NSHostingController(rootView: ChatToolGroup(conversation: conversation, items: items)).sizeThatFits(in: CGSize(width: 420, height: 9_000)).height
         }
+        let line = ChatStep.height(.standard), folded = height()
+        conversation.folds.run(["a"], open: true)
         let all = height()
         for id in ["t1", "t2", "t3"] { conversation.thought[id] = 2 }
-        let line = ChatStep.height(.standard), few = height()
-        check(abs(all - 5 * line) < 1 && abs(few - 2 * line) < 1, "Three short thoughts are three lines less: \(all), \(few)")
+        let few = height()
+        check(abs(folded - line) < 1 && abs(all - 9 * line) < 1 && abs(few - 6 * line) < 1, "All of it is one line; open, three steps and five thoughts stand under it, and three short thoughts are three lines less: \(folded), \(all), \(few)")
         conversation.folds.toggle("b", in: items)
         let open = height()
         conversation.folds.flip("in:t1")

@@ -15,6 +15,7 @@ extension Tests {
         try await networkViewMany(temp)
         try await networkViewLocked(temp)
         try await networkViewHistorySums()
+        try await networkViewCodex(temp)
         try await networkViewWindow(temp)
         try await networkViewHistoryWindow(temp)
     }
@@ -514,6 +515,37 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
             }
         } / 5
         check(took < .milliseconds(700), "An attempt more with 500 rows drawn takes \(took)")
+    }
+
+    /// Codex's single sites can't be blocked. One that was let through is let through no longer once its switch is off: the page says so,
+    /// and the proxies hear of it.
+    private static func networkViewCodex(_ temp: URL) async throws {
+        let state = PickerState(store: Store(temp.appendingPathComponent("network-codex")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .ready) }, services: inert)
+        let chat = OpenChat.still(folder: home + "/Sites/network-codex", model: large, tool: "codex", phase: .running), hub = NetworkHub(), site = "registry.npmjs.org"
+        state.terminals.add(chat)
+        hub.unruled = { state.unruled($0) }
+        var told: [Set<String>] = []
+        hub.allowances = { told.append(Set($0[chat.id]?.keys.map { $0 } ?? [])) }
+        hub.set(chat.id, NetSwitches(blocked: true))
+        state.allow(NetAllowance.both(site), in: chat, always: false, shares: false, on: hub)
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 600), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close(); state.terminals.close(chat) }
+        window.contentView = NSHostingView(rootView: NetworkPage(state: state, chat: chat).environment(\.networkHub, hub))
+        try await settle(window)
+        func control() -> Element? { elements(window).first { $0.text == site && $0.role == "AXCheckBox" } }
+        check(!hub.ruleable(chat.id) && control()?.value == "1" && hub.lets(chat.id, NetAllowance(host: site, commands: true)!), "In a Codex chat with Block Internet a site is let through, and its switch is on")
+        _ = control()?.press()
+        try await settle(window)
+        check(control()?.value == "0" && NetAllowance.both(site).allSatisfy { !hub.lets(chat.id, $0) } && told.last == [] && hub.list(chat.id) == ChatSites(on: [site]) && hub.said.contains(chat.id),
+              "Switched off it is let through no longer, though a Codex chat can have no site blocked, and it stays in the list: \(hub.list(chat.id))")
+        check(elements(window).contains { $0.text.contains("Blocked, as everything else is") || $0.help.contains("Blocked, as everything else is") } && elements(window).contains { $0.text == "Nothing leaves this Mac" }, "and the page says so")
+        // One that the project gave is this chat's own word from then on. The project keeps its own.
+        hub.arrange(chat.id, allowing: true) { $0.allow(site, SitePass(commands: true), given: true) }
+        state.say(site, on: false, in: chat, always: false, on: hub)
+        check(hub.list(chat.id) == ChatSites(on: [site]), "The same for one from its project's list: \(hub.list(chat.id))")
     }
 
     // MARK: History

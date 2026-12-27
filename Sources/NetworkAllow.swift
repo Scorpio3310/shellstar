@@ -135,6 +135,15 @@ extension NetworkHub {
     }
     /// The person took back what they said of a site: open connections to it end.
     func takeBack(_ chat: UUID, _ name: String) { arrange(chat, allowing: true) { $0.remove(name) } }
+    /// A site is let through no longer and stays in the list: with Block Internet it is as blocked as everything else. For a chat
+    /// whose single sites can't be blocked (`ruleable`), where switched off can mean no more.
+    func shutAgain(_ chat: UUID, _ name: String) {
+        arrange(chat, allowing: true) { list in
+            guard list.on.contains(name) else { return }
+            list.passes[name] = nil
+            list.given.remove(name)
+        }
+    }
     /// The sites let through for a chat, by name.
     func allowedHosts(_ chat: UUID) -> [String] { list(chat).passes.keys.sorted() }
 }

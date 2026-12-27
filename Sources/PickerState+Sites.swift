@@ -56,8 +56,11 @@ extension PickerState {
     /// `hub`: the page's, which the checks and the pictures have of their own.
     func say(_ site: String, on: Bool, in chat: OpenChat, always: Bool, on hub: NetworkHub? = nil) {
         guard let name = NetSite.listed(site) else { return }
+        let hub = hub ?? network
         if always { networks.save(chat.folder) { $0.set(name, on: on) } }
-        (hub ?? network).arrange(chat.id) { $0.set(name, on: on, given: always) }
+        // Codex's single sites can't be blocked, but one that was let through can be let through no longer: its switch did nothing.
+        guard on || hub.ruleable(chat.id) else { return hub.shutAgain(chat.id, name) }
+        hub.arrange(chat.id) { $0.set(name, on: on, given: always) }
     }
     /// Whether the next site that is blocked in a chat starts it again (see `NetSwitches.enclosed`).
     func startsAgain(_ chat: OpenChat, on hub: NetworkHub? = nil) -> Bool { !chat.over && !(hub ?? network).enclosed.contains(chat.id) }

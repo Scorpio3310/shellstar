@@ -248,6 +248,8 @@ struct UndoFile: Codable, Equatable, Identifiable, Sendable {
     var path: UndoPath
     /// Its path in the project.
     var shown: String
+    /// Its path since, where the turn changed only capitals and small letters in it and the disk takes both for one.
+    var renamed: String?
     var kind = Kind.changed
     /// The lines the turn added and removed. Nil for a file that is not text.
     var added: Int?
@@ -316,6 +318,8 @@ struct UndoTurn: Codable, Equatable, Identifiable, Sendable {
     var removed: Int?
     /// What it changed that is never copied, and so never undone.
     var aside: [UndoAside] = []
+    /// Files and folders that git ignores and that came with it, the first few: none of the lists has them.
+    var ignored: [String]?
     /// Why it can't be undone, though it changed files or may have: `files` are then what changed since the last picture
     /// there was before it, if there was one.
     var missing: UndoReason?
@@ -390,6 +394,7 @@ enum UndoLines: Equatable, Sendable {
     static let link = "A link to another file."
     static let perms = "Only its permissions changed."
     static let name = "Only its name changed."
+    static let both = "Its name changed as well as its lines, which don’t show here."
     static let empty = "An empty file."
     static let unread = "Its lines could not be read."
 }
@@ -838,11 +843,12 @@ actor TurnUndo {
                 let blobs = turn.files.flatMap { [before.files[$0.path], after.files[$0.path]].compactMap(\.self) }, sizes = try sizes(of: blobs.map(\.blob))
                 var lines: [UndoPath: UndoLines] = [:], open: [UndoPath] = [], left = UndoLines.most
                 for file in turn.files {
-                    let old = before.files[file.path], new = after.files[file.path]
+                    let since = file.renamed.map { name in turn.prefix.map { UndoPath($0.text + "/" + name) } ?? UndoPath(name) }
+                    let old = before.files[file.path], new = after.files[since ?? file.path]
                     let size = [old, new].compactMap { $0.flatMap { sizes[$0.blob] } }.reduce(0, +), rows = (file.added ?? 0) + (file.removed ?? 0)
                     if old?.kind == .link || new?.kind == .link { lines[file.path] = .words(UndoLines.link) } else if let old, let new, old.blob == new.blob {
                         lines[file.path] = .words(old.kind != new.kind || old.perms != new.perms ? UndoLines.perms : UndoLines.name)
-                    } else if file.added == nil { lines[file.path] = .words(UndoLines.binary) } else if rows == 0 { lines[file.path] = .words(UndoLines.empty) } else if size > UndoLines.large || rows > UndoLines.rows {
+                    } else if since != nil { lines[file.path] = .words(UndoLines.both) } else if file.added == nil { lines[file.path] = .words(UndoLines.binary) } else if rows == 0 { lines[file.path] = .words(UndoLines.empty) } else if size > UndoLines.large || rows > UndoLines.rows {
                         lines[file.path] = .words(UndoLines.long)
                     } else if left < size { lines[file.path] = .words(UndoLines.many) } else {
                         left -= size
@@ -1178,7 +1184,7 @@ actor TurnUndo {
     private static func file(_ move: Move, _ turn: UndoTurn, _ counts: [UndoPath: (Int?, Int?)]) -> UndoFile {
         var file = UndoFile(path: move.path, shown: turn.shown(move.path), kind: move.then == nil ? .new : move.now == nil ? .deleted : .changed)
         // The two names of one file would each count all of its lines.
-        if move.from == nil { (file.added, file.removed) = counts[move.path] ?? (nil, nil) }
+        if let from = move.from { file.renamed = turn.shown(from) } else { (file.added, file.removed) = counts[move.path] ?? (nil, nil) }
         return file
     }
 
@@ -1833,6 +1839,8 @@ actor TurnUndo {
             guard let mark = new[path] ?? old[path], old[path] != new[path] || mark.unsure == true else { return nil }
             return UndoAside(shown: named.shown(path), why: mark.why)
         }
+        let ignored = Set(after.notes.apart).subtracting(before.notes.apart).filter { new[$0] == nil }.sorted().prefix(20).map(named.shown)
+        turn.ignored = ignored.isEmpty ? nil : Array(ignored)
     }
 
     /// The lines added and removed in each file between two pictures. Files that are not text have none.

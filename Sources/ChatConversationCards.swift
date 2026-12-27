@@ -1397,8 +1397,8 @@ struct ChatQuestionCard: View {
 
 /// What a finished turn changed: how many files, the lines added and removed, and each file, one outside the project
 /// marked so (`ChatTurnCard`). The line opens to the diffs; Undo puts the turn's files back as they were before it;
-/// Review opens the chat's changes in the Review sheet, to take back what the person doesn't want. While the turn runs,
-/// the strip over the composer says this instead (`ChatChangesStrip`).
+/// Review opens the chat's changes in the Review sheet, to take back what the person doesn't want. What all the turns
+/// changed together, the strip over the composer says (`ChatChangesStrip`).
 struct ChatChangesCard: View {
     let state: PickerState
     let conversation: ChatSessionController

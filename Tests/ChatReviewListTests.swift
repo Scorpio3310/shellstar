@@ -38,6 +38,7 @@ extension Tests {
                 await engine.say(.toolStarted(id: id, name: "Edit", kind: .edit, title: edit.path), .toolUpdated(id: id, ChatToolUpdate(diffs: [edit])), .toolFinished(id: id, output: "", failed: false))
             }
             await engine.say(.toolStarted(id: "run-\(number)", name: "Bash", kind: .execute, title: "make"), .toolFinished(id: "run-\(number)", output: "", failed: false))
+            try await until { chat.items.contains { $0.id == "run-\(number)" } }
             try command()
             await engine.say(.turnEnded(.endTurn, usage: nil))
             try await until { !chat.busy }
@@ -60,6 +61,16 @@ extension Tests {
         func file(_ name: String) -> DiffModel? { chat.standing.first { ChatRevert.relative($0.path, folder: bench.project) == name } }
         func sum() -> (Int, Int, Int) { let all = chat.standing; return (all.count, all.reduce(0) { $0 + $1.added }, all.reduce(0) { $0 + $1.removed }) }
         func same(_ turn: String) -> Bool { let card = card(turn), all = sum(); return card.count == all.0 && card.added == all.1 && card.removed == all.2 }
+        /// What the strip over the composer has, by name.
+        var strip: [String] { ChatChangesStrip.files(of: chat).map { ChatRevert.relative($0.path, folder: bench.project) } }
+        /// The chat as the next start has it, once its turns are looked up.
+        func again() async throws -> ChatSessionController {
+            let again = ChatSessionController(harness: "claude", folder: bench.project, model: "m", session: chat.session, copies: UndoKeeper(keeper.base, limits: keeper.limits, tools: bench.tools)) { _ in FakeChatEngine() }
+            again.reverted = chat.reverted
+            again.load(ChatHistory(turns: chat.turns))
+            try await until { again.undo.known }
+            return again
+        }
         /// What git says is not as it was committed.
         func dirt() throws -> [String] { try bench.git(["status", "--porcelain", "--untracked-files=all"]).split(separator: "\n").map(String.init) }
     }
@@ -137,6 +148,8 @@ extension Tests {
         try await undoReviewOrder(root)
         try await undoReviewTurns(root)
         try await undoReviewMany(root)
+        try await undoReviewStrip(root)
+        try await undoReviewStripBlind(root)
     }
 
     /// Several turns, an undo, and a chat that was reviewed before there were pictures in it.
@@ -222,5 +235,159 @@ extension Tests {
         print("MEASURED Review's list of 2,001 files: made in \(ContinuousClock.now - anew), asked for again in \(kept)")
         check(await chat.takeBack(chat.standing).isEmpty && !bench.there("many") && chat.standing.isEmpty && !it.shows(turn), "And all go back at once")
         check(chat.reverted.count == 1, "Remembered as one turn, not as thousands of files: \(chat.reverted.count)")
+    }
+
+    /// The strip over the composer has what the whole chat changed, Review's list to the number: every turn since it began, what
+    /// commands made too, at rest and at work, and after a new start.
+    @MainActor private static func undoReviewStrip(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review strip"), bench = it.bench, chat = it.chat
+        try bench.repository()
+        for name in ["a.txt", "b.txt", "c.txt", "mine.txt"] { try bench.write(name, "1\n") }
+        try bench.write(".gitignore", "*.log\n.env\n")
+        try bench.write(".env", "KEY=made up\n")
+        try bench.git(["add", "-A"])
+        try bench.git(["commit", "-qm", "First"])
+        await it.keeper.store(bench.project).warm()
+        func edit(_ name: String, _ old: String, _ new: String) -> DiffModel { .replacing(old, with: new, path: bench.path(name), line: 1) }
+        func made(_ name: String, _ text: String) -> DiffModel { .writing(text, path: bench.path(name)) }
+        func same(_ chat: ChatSessionController) -> Bool {
+            let strip = ChatChangesStrip.files(of: chat)
+            return strip == chat.standing && !strip.isEmpty
+        }
+        func cards(_ turns: [String]) -> (Int, Int) { let all = turns.map(it.card); return (all.reduce(0) { $0 + $1.added }, all.reduce(0) { $0 + $1.removed }) }
+
+        // One turn that changed something, and its card says it.
+        var running: [String] = []
+        let one = try await it.turn([edit("a.txt", "1\n", "2\n")]) {
+            running = it.strip
+            try bench.write("a.txt", "2\n")
+            try bench.write("made.txt", "by a command\n")
+        }
+        check(running == ["a.txt"], "strip: while the first turn runs it has the turn's edit: \(running)")
+        check(it.names == ["a.txt", "made.txt"] && it.strip.isEmpty && it.shows(one), "strip: once it is over its card says all of that, and the strip is not there twice")
+
+        // What the person changes in between is not the chat's. The next turn's command changes, makes and deletes.
+        try bench.write("mine.txt", "the person's\n")
+        let two = try await it.turn {
+            running = it.strip
+            try bench.write("b.txt", "2\n")
+            try fm.removeItem(atPath: bench.path("c.txt"))
+            try bench.write("later.txt", "x\ny\n")
+        }
+        check(running == ["a.txt", "made.txt"], "strip: at the next turn it has what the chat changed before, from its first moment: \(running)")
+        check(it.strip == ["a.txt", "made.txt", "b.txt", "c.txt", "later.txt"] && same(chat), "strip: then what both turns changed, new and deleted files of a command too, and not what the person did: \(it.strip)")
+        check(it.sum() == (5, 5, 3) && cards([one, two]) == (5, 3), "strip: with the numbers of Review and of both cards together: \(it.sum()), \(cards([one, two]))")
+        check(ChatChangesStrip.words(5) == "5 files changed in this chat" && ChatChangesStrip.words(1) == "1 file changed in this chat", "strip: it says that it is the chat's")
+
+        // A turn that changes nothing, one that commits, and one whose files come and go.
+        try await it.turn()
+        check(it.strip.count == 5 && same(chat), "strip: a turn that changes nothing leaves it")
+        try await it.turn { try bench.git(["add", "a.txt"]); try bench.git(["commit", "-qm", "Second"]) }
+        check(it.strip.count == 5 && it.sum() == (5, 5, 3), "strip: and so does a commit: it is about the chat, not about git: \(it.sum())")
+        let four = try await it.turn([made("scratch.py", "print(1)\n")]) { try bench.write("scratch.py", "print(1)\n"); try fm.removeItem(atPath: bench.path("scratch.py")) }
+        check(it.strip.count == 5 && !it.names.contains("scratch.py") && !it.shows(four), "strip: a file made and deleted in a turn is on no list, and has no card: \(it.names) \(it.shows(four))")
+        let five = try await it.turn([made("scratch.py", "print(1)\n"), edit("b.txt", "2\n", "3\n")]) {
+            try bench.write("scratch.py", "print(1)\n")
+            try fm.removeItem(atPath: bench.path("scratch.py"))
+            try bench.write("b.txt", "3\n")
+            try fm.removeItem(atPath: bench.path("later.txt"))
+        }
+        check(it.names == ["a.txt", "made.txt", "b.txt", "c.txt"] && same(chat), "strip: nor is one that a turn made and a later one deleted: \(it.names)")
+        check(it.card(five).rows.map(\.path) == ["b.txt", "later.txt"], "strip: the card has what its own turn did, without the one that came and went: \(it.card(five).rows.map(\.path))")
+        // What git ignores and the harness wrote is there by its word. What a command did to a secret is named, without a copy.
+        try await it.turn([made("debug.log", "x\n")]) { try bench.write("debug.log", "x\n"); try bench.write(".env", "KEY=another one\n") }
+        check(it.names.contains("debug.log") && !it.names.contains(".env") && chat.asides.map(\.shown) == [".env"] && same(chat), "strip: an ignored file the harness wrote counts, and what is never copied is named apart: \(it.names) \(chat.asides.map(\.shown))")
+
+        // One that the harness says it moved is the old name gone and the new one there, on the card and in both lists.
+        try bench.write("mine.txt", "the person's\n")
+        let before = it.names.count, six = try await it.turn([DiffModel(path: bench.path("moved.txt"), oldPath: bench.path("mine.txt"))]) { try fm.moveItem(atPath: bench.path("mine.txt"), toPath: bench.path("moved.txt")) }
+        check(it.names.count == before + 2 && it.card(six).count == 2 && it.card(six).added == 1 && it.card(six).removed == 1 && same(chat), "strip: a file that the harness moved counts alike on the card and in the lists: \(it.names.count - before) and \(it.card(six).count) +\(it.card(six).added) −\(it.card(six).removed)")
+
+        // A name of which a command changed only the letters' size, on a disk that takes both for one, and files that git ignores.
+        try bench.write("readme.txt", "1\n")
+        check(!chat.allChanges.ignored, "strip: no word of ignored files where the commands made none")
+        let seven = try await it.turn { try fm.moveItem(atPath: bench.path("readme.txt"), toPath: bench.path("README.txt")); try bench.write("build.log", "x\n") }
+        let named = it.file("README.txt")
+        check(named?.words == UndoLines.name && named?.oldPath == bench.path("readme.txt") && it.card(seven).rows.map(\.path) == ["README.txt"] && it.card(seven).rows.first?.badge == "Renamed" && same(chat),
+              "strip: a file of which only the letters changed has its new name: \(it.names) \(it.card(seven).rows)")
+        check(chat.allChanges.ignored && !it.names.contains("build.log"), "strip: Review says that ignored files aren't listed where a command made one")
+
+        // The next start, before anything of it is read, and after.
+        let sum = it.sum(), again = try await it.again()
+        func total(_ chat: ChatSessionController) -> (Int, Int, Int) { (chat.standing.count, chat.allChanges.added, chat.allChanges.removed) }
+        check(total(again) == sum && same(again) && again.standing.map(\.path) == chat.standing.map(\.path), "strip: after a new start it is the same: \(total(again)) and \(sum)")
+        await again.undo.read()
+        check(total(again) == sum && same(again) && again.standing.contains { !$0.hunks.isEmpty }, "strip: and no other once Review has read the lines: \(total(again))")
+
+        // Taken back in Review it leaves the strip, and what is undone too.
+        check(await chat.takeBack([it.file("made.txt")!]).isEmpty && !it.strip.contains("made.txt") && same(chat), "strip: a file taken back in Review leaves it")
+        await chat.undo.undo(two, edits: [])
+        if chat.undo.asking != nil { await chat.undo.confirm(Set(chat.undo.asking!.plan.ticked)) }
+        check(!it.strip.contains("c.txt") && bench.there("c.txt") && same(chat), "strip: and what Undo put back: \(it.strip)")
+
+        // At every word of a turn the list is asked for, and only made again when what changed is another.
+        let long = try ReviewBench(root, "review strip long")
+        await long.keeper.store(long.bench.project).warm()
+        for number in 0 ..< 40 { try await long.turn { try long.bench.write("f\(number).txt", "\(number)\n") } }
+        try await long.turn { for number in 0 ..< 300 { try long.bench.write("many/\(number).txt", "\(number)\n") } }
+        check(long.strip.count == 340 && long.sum() == (340, 340, 0), "strip: a turn with more files than its card names counts whole: \(long.strip.count)")
+        let next = try await long.again()
+        check(ChatChangesStrip.files(of: next).count == 340 && next.allChanges.added == 340, "strip: after a new start too, at once: \(ChatChangesStrip.files(of: next).count)")
+        try await long.chat.send("On")
+        try await long.until { long.chat.openTurn != nil }
+        await long.engine.say(.toolStarted(id: "on-1", name: "Edit", kind: .edit, title: "x"), .toolUpdated(id: "on-1", ChatToolUpdate(diffs: [.replacing("0\n", with: "9\n", path: long.bench.path("f0.txt"), line: 1)])), .toolFinished(id: "on-1", output: "", failed: false))
+        try await long.until { long.chat.standing.first?.added == 2 }
+        let made = long.chat.changeList?.turns.last?.items.count
+        for number in 0 ..< 50 { await long.engine.say(.textDelta(id: "words", "word \(number) ")) }
+        try await long.until { long.chat.items.contains(where: { if case .assistant(let said) = $0.content { said.text.contains("word 49") } else { false } }) }
+        let began = ContinuousClock.now
+        for _ in 0 ..< 100 { _ = ChatChangesStrip.files(of: long.chat) }
+        print("MEASURED the strip of 41 turns with 340 files at a word: \((ContinuousClock.now - began) / 100)")
+        check(long.strip.count == 340 && long.chat.changeList?.turns.last?.items.count == made, "strip: a word of the turn that runs doesn't make the list again")
+        await long.engine.say(.turnEnded(.endTurn, usage: nil))
+        try await long.until { !long.chat.busy }
+    }
+
+    /// Without pictures only what the harness said is known, and the strip says so.
+    @MainActor private static func undoReviewStripBlind(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review strip blind"), bench = it.bench, chat = it.chat
+        for name in ["a.txt", "b.txt"] { try bench.write(name, "1\n") }
+        it.keeper.keeps = false
+        func edit(_ name: String) throws -> DiffModel { try bench.write(name, "2\n"); return .replacing("1\n", with: "2\n", path: bench.path(name), line: 1) }
+        try await it.turn([try edit("a.txt")]) { try bench.write("unknown.txt", "x\n") }
+        try await it.turn([try edit("b.txt")])
+        check(it.strip == ["a.txt", "b.txt"] && chat.blind == .off, "strip: with Keep Copies for Undo off it has the harness's edits, and says why no more: \(it.strip) \(String(describing: chat.blind))")
+        check(ChatChangesStrip.blind(.off) == "What some commands changed isn’t counted: Keep Copies for Undo is off in Settings › Chats.", "strip: in the words of the cards")
+        try bench.write("new.txt", "x\n")
+        try await it.turn([.writing("x\n", path: bench.path("new.txt"))])
+        check(it.strip == ["a.txt", "b.txt", "new.txt"], "strip: a file it made counts: \(it.strip)")
+        try await it.turn { try fm.removeItem(atPath: bench.path("new.txt")) }
+        try await it.until { !it.names.contains("new.txt") }
+        check(it.strip == ["a.txt", "b.txt"], "strip: until it is gone again, whoever says so: \(it.strip)")
+        let again = try await it.again()
+        check(ChatChangesStrip.files(of: again).map(\.path) == chat.standing.map(\.path), "strip: and after a new start it is the same: \(again.standing.map(\.path))")
+
+        let known = try ReviewBench(root, "review strip known")
+        try known.bench.write("a.txt", "1\n")
+        await known.keeper.store(known.bench.project).warm()
+        try await known.turn { try known.bench.write("a.txt", "2\n") }
+        try await known.turn()
+        check(known.strip == ["a.txt"] && known.chat.blind == nil, "strip: with pictures nothing is said, also of a command that changed nothing")
+        let later = try await known.again()
+        check(later.blind == nil, "strip: nor after a new start")
+
+        // Another chat in the folder meanwhile: whose a change is can't be told, and Review says that.
+        let shared = try ReviewBench(root, "review strip shared")
+        try shared.bench.write("a.txt", "1\n")
+        await shared.keeper.store(shared.bench.project).warm()
+        try await shared.turn { try shared.bench.write("a.txt", "2\n") }
+        check(shared.chat.others(shared.chat.standing).isEmpty, "strip: alone in the folder nobody else is named")
+        let company = UUID()
+        shared.keeper.company.began(company, folder: TurnUndo.real(shared.bench.project), chat: "other", name: "Fix the header")
+        try await shared.turn { try shared.bench.write("b.txt", "1\n") }
+        check(shared.chat.others(shared.chat.standing) == ["Fix the header"] && shared.chat.others(shared.chat.standing.filter { $0.path.hasSuffix("a.txt") }).isEmpty,
+              "strip: another chat that worked there is, for the files of that time: \(shared.chat.others(shared.chat.standing))")
+        check(ChatReviewSheet.others(["Fix the header"]) == "Fix the header worked here at the same time. Some of these changes may be its own."
+              && ChatReviewSheet.others(["A", "B"])?.hasSuffix("may be theirs.") == true && ChatReviewSheet.others([]) == nil, "strip: in Undo's words")
     }
 }

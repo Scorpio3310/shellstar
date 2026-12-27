@@ -91,12 +91,13 @@ enum ChatTurnPhase: Equatable, Sendable {
     /// asked with no word of its answer yet. The engine's word counts while the model is asked and nothing streams (not
     /// while a tool runs): it is loaded, queued or reads; without it, a model asked 2 seconds ago that has not answered
     /// reads its prompt.
-    /// `crew`: the agents that alone work for the turn. The engine's word is about them then, one or another.
-    static func of(doing: String, engine: EngineTurnActivity?, waiting: TimeInterval?, crew: ChatCrew? = nil) -> ChatTurnPhase {
+    /// `crew`: the agents that alone work for the turn. The engine's word is about them then, one or another. `framed`: how they
+    /// are stands in their frame in this turn, and is not said twice.
+    static func of(doing: String, engine: EngineTurnActivity?, waiting: TimeInterval?, crew: ChatCrew? = nil, framed: Bool = false) -> ChatTurnPhase {
         switch doing {
         case "Thinking": return .thinking
         case "Writing": return .writing
-        case "Working" where crew != nil: return .other(crew!.words)
+        case "Working" where crew != nil: return .other(framed && !crew!.stopping ? ChatAgentWords.waiting(crew!) : crew!.words)
         case "Working", "Starting": break
         default: return .other(doing)
         }
@@ -473,7 +474,7 @@ struct ChatPhaseLine: View {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     let meter = conversation.meter, turn = conversation.transcript.openTurn
                     let phase = ChatTurnPhase.of(doing: ChatProgress.doing(turn), engine: meter.engine, waiting: meter.waiting(at: context.date),
-                                                  crew: conversation.transcript.crew)
+                                                  crew: conversation.transcript.crew, framed: conversation.framed)
                     ChatStepLine(symbol: "sparkle", open: open, opens: thought != nil, holds: thought != nil, live: true) {
                         Text(Self.words(phase, turn: turn, left: meter.reads.end?.timeIntervalSince(context.date),
                                         elapsed: conversation.turnBegan.map { context.date.timeIntervalSince($0) }, folder: conversation.folder))

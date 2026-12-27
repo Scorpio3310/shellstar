@@ -419,6 +419,8 @@ extension Tests {
         try await acpEmptySession()
         try await acpNarrowest()
         try await acpWithdrawn()
+        try await vibeCrew()
+        try await openCodeAgentWaits()
     }
 
     /// Reading and writing the protocol's lines.
@@ -1435,34 +1437,50 @@ extension Tests {
             let first = OpenCodeReader.first(sources, agent, tool, pattern), second = OpenCodeReader.second(sources, agent, tool, pattern)
             return first == second ? first : "1: \(first), 2: \(second)"
         }
-        func made(_ existing: String?, folder: String = "/nowhere", home: String = "/nowhere") throws -> String? {
+        func made(_ existing: String?, folder: String = "/nowhere", home: String = "/nowhere", version: String? = "1.19.6") throws -> String? {
             var given = ["HOME": home]
             if let existing { given[variable] = existing }
-            return try AcpHarness.environment("opencode", existing: given, folder: folder)[variable]
+            return try AcpHarness.environment("opencode", existing: given, folder: folder, version: version)[variable]
         }
 
-        // Nothing of the person's: Build and General ask, Plan asks before commands and edits only its plans, Explore edits
+        // Nothing of the person's: Build asks, General and Explore, which can't, are refused, Plan asks before commands and edits only its plans, Explore edits
         // nothing, and an agent of the project's asks.
         let plain = try made(nil)
         let fresh: [(String, String, String, String)] = [
-            ("build", "bash", "ls", "ask"), ("build", "edit", "a.txt", "ask"), ("general", "bash", "ls", "ask"), ("general", "edit", "a.txt", "ask"),
+            ("build", "bash", "ls", "ask"), ("build", "edit", "a.txt", "ask"), ("general", "bash", "ls", "deny"), ("general", "edit", "a.txt", "deny"),
             ("plan", "edit", "src/a.swift", "deny"), ("plan", "edit", ".opencode/plans/p.md", "allow"),
             ("plan", "edit", "../../.local/share/opencode/plans/p.md", "allow"), ("plan", "bash", "ls", "ask"),
-            ("explore", "edit", "a.txt", "deny"), ("explore", "bash", "ls", "ask"), ("docs-writer", "bash", "ls", "ask"), ("docs-writer", "edit", "a.md", "ask"),
+            ("explore", "edit", "a.txt", "deny"), ("explore", "bash", "ls", "deny"), ("docs-writer", "bash", "ls", "ask"), ("docs-writer", "edit", "a.md", "ask"),
             // Version 2's name for a command, the model's own code there, and tools that nobody has heard of.
-            ("build", "shell", "ls", "ask"), ("general", "shell", "ls", "ask"), ("plan", "shell", "ls", "ask"), ("explore", "shell", "ls", "ask"),
+            ("build", "shell", "ls", "ask"), ("general", "shell", "ls", "deny"), ("plan", "shell", "ls", "ask"), ("explore", "shell", "ls", "deny"),
             ("docs-writer", "shell", "ls", "ask"), ("build", "execute", "*", "ask"), ("build", "terminal_run", "ls", "ask"),
-            ("general", "terminal_run", "ls", "ask"), ("plan", "terminal_run", "ls", "ask"), ("explore", "terminal_run", "ls", "deny"),
+            ("general", "terminal_run", "ls", "deny"), ("general", "read", ".env", "deny"), ("general", "read", "a.txt", "allow"), ("general", "grep", "x", "allow"), ("plan", "terminal_run", "ls", "ask"), ("explore", "terminal_run", "ls", "deny"),
             ("docs-writer", "terminal_run", "ls", "ask"), ("build", "generate_image", "*", "ask"), ("build", "my-server_delete", "*", "ask"),
             // What reads goes on without asking, but for a file of secrets and what is outside the project.
             ("build", "read", "src/a.swift", "allow"), ("build", "read", ".env", "ask"), ("docs-writer", "read", "web/.env.local", "ask"),
-            ("build", "grep", "x", "allow"), ("build", "webfetch", "https://example.com", "ask"), ("explore", "webfetch", "https://example.com", "ask"), ("build", "websearch", "*", "ask"), ("build", "task", "general", "allow"),
+            ("build", "grep", "x", "allow"), ("build", "webfetch", "https://example.com", "ask"), ("explore", "webfetch", "https://example.com", "deny"), ("build", "websearch", "*", "ask"), ("build", "task", "general", "allow"),
             ("build", "todowrite", "*", "allow"), ("explore", "grep", "x", "allow"), ("explore", "task", "general", "deny"),
-            ("build", "external_directory", "/etc/*", "ask"), ("general", "external_directory", "/etc/*", "ask"),
+            ("build", "external_directory", "/etc/*", "ask"), ("general", "external_directory", "/etc/*", "deny"),
             ("build", "external_directory", "/nowhere/.claude/skills/brew/*", "allow"), ("title", "bash", "ls", "deny"), ("title", "grep", "x", "deny"),
         ]
         let wrong = fresh.filter { decides([], plain, $0.0, $0.1, $0.2) != $0.3 }
         check(plain != nil && wrong.isEmpty, "acp: OpenCode's agents ask, and Plan and Explore still refuse edits: \(wrong) \(plain ?? "-")")
+        // The refusal has a word for the model, as the last rule: OpenCode offers no tool whose last rule refuses everything.
+        var last: [String: OrderedJSON.Member?] = [:]
+        if case .object(let config)? = plain.flatMap(OrderedJSON.parse), case .object(let agents)? = config[member: "agent"] {
+            for agent in ["general", "build"] {
+                guard case .object(let settings)? = agents[member: agent], case .object(let rules)? = settings[member: "permission"], case .object(let bash)? = rules[member: OpenCodeRules.key("bash")] else { continue }
+                last[agent] = bash.last
+            }
+        }
+        check(last["general"]??.key == OpenCodeRules.refused && last["general"]??.value == .string("deny") && last["build"]??.key == "*" && !OpenCodeRules.refused.contains("*") && !OpenCodeRules.refused.contains("?"),
+              "acp: a subagent's refusal tells the model what to do: \(last)")
+        // OpenCode 2, which was not tried, has its subagents ask as before, also through the helper.
+        let second = try made(nil, version: "2.6.6"), later = [("general", "bash", "ls", "ask"), ("explore", "bash", "ls", "ask"), ("general", "terminal_run", "ls", "ask")]
+        let two = try AcpHarness.environment("opencode", existing: ["HOME": "/nowhere"], folder: "/nowhere", version: "2.6.6")
+        let helped = OpenCodeRules.guarded(two, folder: "/nowhere")
+        check(later.filter { decides([], second, $0.0, $0.1, $0.2) != $0.3 }.isEmpty && later.filter { decides([], helped?[variable], $0.0, $0.1, $0.2) != $0.3 }.isEmpty && helped?[OpenCodeRules.asksVariable] == nil,
+              "acp: a later OpenCode's subagents ask as before")
 
         // The person's JSONC in the launch, with the browser's allow: their refusals and their allowed command stay.
         let browser = BrowserWiring.opencodeRule
@@ -1478,7 +1496,7 @@ extension Tests {
         let stays: [(String, String, String, String)] = [
             ("build", "bash", "rm -rf x", "deny"), ("build", "bash", "git status", "allow"), ("build", "bash", "ls", "ask"),
             ("build", "edit", "a.txt", "deny"), ("build", browser, browser, "allow"), ("docs-writer", "bash", "rm x", "deny"),
-            ("docs-writer", "bash", "ls", "ask"), ("general", "bash", "rm x", "deny"),
+            ("docs-writer", "bash", "ls", "ask"), ("general", "bash", "rm x", "deny"), ("general", "bash", "git status", "allow"), ("general", "bash", "ls", "deny"),
         ]
         let lost = stays.filter { decides([], kept, $0.0, $0.1, $0.2) != $0.3 }
         check(kept != nil && lost.isEmpty, "acp: the person's JSONC keeps its refusals and what it lets run, and the rest asks: \(lost)")
@@ -1504,7 +1522,7 @@ extension Tests {
         let fromFiles = try made(nil, folder: folder.path, home: home.path)
         let filed: [(String, String, String, String)] = [
             ("build", "bash", "git push origin", "deny"), ("build", "bash", "ls", "ask"), ("build", "edit", "a.txt", "deny"),
-            ("general", "bash", "ls", "ask"), ("docs", "bash", "ls", "ask"), ("docs", "bash", "git push x", "ask"), ("docs-writer", "bash", "git push x", "deny"),
+            ("general", "bash", "ls", "deny"), ("docs", "bash", "ls", "deny"), ("docs", "bash", "git push x", "deny"), ("docs-writer", "bash", "git push x", "deny"),
             ("docs-writer", "bash", "ls", "ask"), ("plan", "edit", ".opencode/plans/p.md", "deny"), ("plan", "bash", "ls", "ask"),
         ]
         let missed = filed.filter { decides(files, fromFiles, $0.0, $0.1, $0.2) != $0.3 }
@@ -1551,8 +1569,8 @@ extension Tests {
         let all = OpenCodeRules.files(folder: folder.path, environment: ["HOME": home.path])
         let every = try made(nil, folder: folder.path, home: home.path)
         let formed: [(String, String, String, String)] = [
-            ("team/review", "bash", "ls", "ask"), ("team/review", "bash", "git diff HEAD", "allow"), ("team/review", "shell", "rm -r x", "deny"),
-            ("team/review", "edit", "a.txt", "deny"), ("team/review", "docs_read", "*", "allow"), ("team/review", "unheard_of", "*", "ask"),
+            ("team/review", "bash", "ls", "deny"), ("team/review", "bash", "git diff HEAD", "allow"), ("team/review", "shell", "rm -r x", "deny"),
+            ("team/review", "edit", "a.txt", "deny"), ("team/review", "docs_read", "*", "allow"), ("team/review", "unheard_of", "*", "deny"),
             ("shipper", "shell", "gh pr create", "allow"), ("shipper", "bash", "ls", "ask"), ("shipper", "edit", "a.txt", "deny"),
             ("build", "shell", "npm test -- cart", "allow"), ("build", "bash", "npm test", "allow"), ("build", "shell", "npm publish", "ask"),
             ("build", "deploy", "*", "deny"), ("build", "docs_read", "*", "allow"), ("build", "notes_add", "*", "ask"),

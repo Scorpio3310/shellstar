@@ -68,7 +68,7 @@ enum ChatEnvironment {
         // And the proxy's from this app's own watch, or none.
         "SHELLSTAR_NET_PROXY", "SHELLSTAR_NET_NO_PROXY", HarnessPort.variable,
         // And OpenCode's configuration of the Chat view from this app, for its own chats on pipes.
-        OpenCodeRules.ownVariable,
+        OpenCodeRules.ownVariable, OpenCodeRules.asksVariable,
     ])
     // And Block Internet's profile and Quiet's switches, which a chat gets only when they are on for it.
     .union(NetworkQuiet.foreign)

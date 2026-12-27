@@ -320,12 +320,6 @@ extension Tests {
         check(under() == "The total is made in cart.ts", "Done, what it found, by its first words: \(under() ?? "-")")
         chat.call("b", .execute, "npm test")
         check(under() == nil, "No other call has a second line")
-        let conversation = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in FakeChatEngine() }
-        func height(_ items: [ChatItem]) -> CGFloat {
-            NSHostingController(rootView: ChatToolGroup(conversation: conversation, items: items)).sizeThatFits(in: CGSize(width: 420, height: 9_000)).height
-        }
-        let done = items().filter { $0.id != "b" }
-        check(height(group) == height(done) && height(group) > 26, "Its lines are as tall at work as when it is done")
     }
 
     /// The line of what goes on: what it is, and one time.

@@ -23,7 +23,8 @@ enum OpenCodePackage {
     static func note(_ version: String?) { current.withLock { $0 = version } }
     private static let current = Mutex<String?>(nil)
 
-    private static func later(_ version: String?) -> Bool {
+    /// Whether it is version 2 or later. One that is not known is taken for version 1.
+    static func later(_ version: String?) -> Bool {
         version.flatMap { Int($0.prefix { $0.isASCII && $0.isNumber }) }.map { $0 != 1 } ?? false
     }
 

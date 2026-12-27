@@ -1,0 +1,253 @@
+import Foundation
+
+/// An agent that a chat's model set to work, as its engine tells of it: who it is, what for, and how it gets on. The frame
+/// in the column shows these and nothing else (`ChatCrewFrame`), and so does whatever else tells how many are at work.
+struct ChatAgent: Equatable, Sendable, Identifiable {
+    enum State: Equatable, Sendable {
+        /// Set to work and not begun yet.
+        case waiting
+        case working
+        case done, failed, stopped
+        /// Its harness said that it began, and says no more of it: whether it still works is not known.
+        case begun
+        /// It worked when its program was last heard of, and nobody knows how it ended.
+        case left
+    }
+    /// The harness's own id of it, or that of the call that started it.
+    var id: String
+    /// The call of the main conversation that its work belongs to: the one that started it, or the agent above it.
+    var call: String
+    /// The agent that started it, where that wasn't the main conversation.
+    var by: String?
+    /// What it was set to do, in the model's words.
+    var task: String
+    var state: State
+    /// What it does now, in the app's words: "Reading cart.ts".
+    var step: String?
+    var began: Date?
+    var ended: Date?
+    /// It waits for the person.
+    var asks = false
+    /// What it came back with, or why it failed.
+    var says: String?
+    /// The harness can stop it and leave the rest at work.
+    var stops = false
+    /// A workflow's own agents, of which only the numbers are known.
+    var many: ChatCrew?
+
+    /// It is at work, or will be.
+    var live: Bool { state == .waiting || state == .working }
+}
+
+/// The agents of a chat, one list, kept by what its engine says.
+struct ChatAgents: Equatable, Sendable {
+    private(set) var all: [ChatAgent] = []
+
+    /// What an engine says of them. False where nothing is new.
+    mutating func hear(_ event: ChatEvent, at now: Date = Date()) -> Bool {
+        let before = self
+        switch event {
+        case .agent(let agent): take(agent)
+        case .ended(let error): leave(error == nil ? .stopped : .left, at: now)
+        case .cleared: all = []
+        default: return false
+        }
+        return self != before
+    }
+    /// The newest word on an agent, in its place; a new one comes last.
+    mutating func take(_ agent: ChatAgent) {
+        if let place = all.firstIndex(where: { $0.id == agent.id }) { all[place] = agent } else { all.append(agent) }
+    }
+    /// Their program has gone. What it ran ended with it, or, where it went by itself, may have.
+    mutating func leave(_ state: ChatAgent.State, at now: Date = Date()) {
+        for place in all.indices where all[place].live {
+            all[place].state = state
+            all[place].step = nil
+            all[place].asks = false
+            all[place].ended = now
+        }
+    }
+    func of(_ call: String) -> [ChatAgent] { all.filter { $0.call == call } }
+
+    // MARK: From the calls
+
+    /// The agents of some steps. An engine that tells of each has them in the list; of the others the calls that started
+    /// them say what is known. `times`: when a call began and how long it took.
+    static func of(_ steps: [ChatSteps.Step], told: ChatAgents, folder: String, times: (String) -> (began: Date?, took: TimeInterval?) = { _ in (nil, nil) }) -> [ChatAgent] {
+        steps.flatMap { step -> [ChatAgent] in
+            let known = told.of(step.id)
+            guard known.isEmpty else {
+                return known.map { agent in
+                    guard agent.step == nil, agent.live, agent.by == nil else { return agent }
+                    var agent = agent
+                    agent.step = step.inner.last.map { ChatAgentWords.step($0, folder: folder) }
+                    return agent
+                }
+            }
+            return [agent(step, folder: folder, times: times(step.id))]
+        }
+    }
+    /// The agents that a turn has set to work, for what isn't in the column.
+    static func of(_ turn: ChatTurn?, told: ChatAgents, folder: String) -> [ChatAgent] {
+        guard let turn else { return [] }
+        let calls = Set(turn.items.lazy.filter { $0.parent == nil && ChatAgentWords.starts($0) }.map(\.id))
+        guard !calls.isEmpty else { return [] }
+        return of(ChatSteps.of(turn.items.filter { calls.contains($0.id) || $0.parent.map(calls.contains) == true }), told: told, folder: folder)
+    }
+    private static func agent(_ step: ChatSteps.Step, folder: String, times: (began: Date?, took: TimeInterval?)) -> ChatAgent {
+        let call = step.call
+        let state: ChatAgent.State = switch call.status {
+        case .pending: .waiting
+        case .running, .runsOn: .working
+        // Mistral Vibe's call is over as soon as the agent has begun.
+        case .done: ChatAgentWords.onlyBegins(call) && call.output.isEmpty ? .begun : .done
+        case .failed: call.denied ? .stopped : .failed
+        case .cancelled: .stopped
+        case .ranOn: .left
+        }
+        return ChatAgent(id: step.id, call: step.id, task: ChatAgentWords.task(call), state: state,
+                         step: state == .working ? step.inner.last.map { ChatAgentWords.step($0, folder: folder) } : nil,
+                         began: times.began, ended: times.took.flatMap { took in times.began?.addingTimeInterval(took) },
+                         says: ChatAgentWords.report(call.output), stops: call.status == .runsOn)
+    }
+
+    // MARK: What the frame shows
+
+    /// How many agents stand in the frame before the rest go under one line.
+    static let limit = 5
+
+    /// The agents in view: those that ask or failed always, then those at work, in the order they were started. A line for
+    /// one alone would take the room of its row.
+    static func shown(_ agents: [ChatAgent], limit: Int = limit) -> [ChatAgent] {
+        guard agents.count > limit + 1 else { return agents }
+        var ids = Set(agents.filter { $0.asks || $0.state == .failed }.map(\.id))
+        for wanted in [agents.filter(\.live), agents] {
+            for agent in wanted where ids.count < limit { ids.insert(agent.id) }
+        }
+        return agents.filter { ids.contains($0.id) }
+    }
+    /// How they are, a workflow's agents with its own.
+    static func roll(_ agents: [ChatAgent]) -> ChatCrew {
+        agents.reduce(into: ChatCrew()) { roll, agent in
+            if let many = agent.many {
+                let asks = agent.asks ? min(1, many.working) : 0
+                roll.working += many.working - asks
+                roll.asking += asks
+                roll.waiting += many.waiting
+                roll.done += many.done
+                roll.failed += many.failed
+                return
+            }
+            switch agent.state {
+            case .waiting, .working: if agent.asks { roll.asking += 1 } else { roll.working += 1 }
+            case .done: roll.done += 1
+            case .failed: roll.failed += 1
+            case .stopped, .begun, .left: break
+            }
+        }
+    }
+    /// From the first one's start to the last one's end. Nil while one works, and where a time isn't known.
+    static func took(_ agents: [ChatAgent]) -> TimeInterval? {
+        guard !agents.contains(where: \.live), let began = agents.compactMap(\.began).min(), let ended = agents.compactMap(\.ended).max(), ended >= began else { return nil }
+        return ended.timeIntervalSince(began)
+    }
+}
+
+/// The words of the agents, in the frame, on its line and for VoiceOver.
+enum ChatAgentWords {
+    /// The line under the turn while only agents work. Their number and how each gets on is in the frame.
+    static func waiting(_ crew: ChatCrew) -> String { crew.working + crew.waiting == 1 ? "Waiting for its agent" : "Waiting for its agents" }
+    /// "2 agents at work, 1 done", "1 agent at work, 1 waiting for you".
+    static func working(_ agents: [ChatAgent]) -> String {
+        let roll = ChatAgents.roll(agents)
+        if roll != ChatCrew() { return roll.words }
+        return count(agents.count) + (agents.contains { $0.state == .begun } ? " started" : " starting")
+    }
+    /// "3 agents done", "2 agents done, 1 stopped". What failed is said apart, in its colour.
+    static func over(_ agents: [ChatAgent]) -> (words: String, failed: Int) {
+        let roll = ChatAgents.roll(agents)
+        let parts = [(roll.done, "done"), (agents.count { $0.state == .stopped }, "stopped"), (agents.count { $0.state == .begun }, "started"), (agents.count { $0.state == .left }, "still at work when the chat ended")]
+            .filter { $0.0 > 0 }
+        guard let first = parts.first else { return (count(max(roll.failed, 1)), roll.failed) }
+        return (([count(first.0) + " " + first.1] + parts.dropFirst().map { "\($0.0) \($0.1)" }).joined(separator: ", "), roll.failed)
+    }
+    /// The agents that are not in view: "4 more: 3 at work, 1 done".
+    static func more(_ agents: [ChatAgent]) -> String {
+        let asking = agents.count { $0.live && $0.asks }, working = agents.count(where: \.live) - asking, done = agents.count { $0.state == .done }
+        let said = [(working, "at work"), (asking, "waiting for you"), (done, "done")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+        return "\(agents.count) more" + (said.isEmpty ? "" : ": " + said.joined(separator: ", "))
+    }
+    static func count(_ number: Int) -> String { number == 1 ? "1 agent" : "\(number) agents" }
+
+    /// The second line of an agent's row: what it does, or how it ended and with what.
+    static func under(_ agent: ChatAgent) -> String {
+        if agent.asks { return "Waiting for you" }
+        switch agent.state {
+        case .waiting: return "Not begun yet"
+        case .working: return agent.many.map(\.words) ?? agent.step ?? "Starting"
+        case .done: return agent.says.flatMap(first) ?? "Done"
+        case .failed: return agent.says.flatMap(first).map { "Failed: " + $0 } ?? "Failed"
+        case .stopped: return "Stopped"
+        case .begun: return "Started. How it gets on is not known here"
+        case .left: return "Was still at work"
+        }
+    }
+    /// A report's first words.
+    static func first(_ says: String) -> String? {
+        says.prefix(2_000).split(whereSeparator: \.isNewline).first { $0.contains(where: \.isLetter) }
+            .map { ChatMarks.shown($0.trimmingCharacters(in: CharacterSet(charactersIn: " #*->")).replacing("**", with: "").replacing("`", with: "")) }
+    }
+    /// The row for VoiceOver.
+    static func spoken(_ agent: ChatAgent, at now: Date) -> String {
+        let time = agent.began.map { (agent.live ? now : agent.ended ?? now).timeIntervalSince($0) }.map(ChatTimes.length)
+        return [brief(agent.task), agent.live && !agent.asks ? "at work" : nil, under(agent), time].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    /// What an agent was set to do, short: the first sentence or line of a prompt.
+    static func brief(_ task: String) -> String {
+        let marks = CharacterSet(charactersIn: " \t#*->")
+        guard let line = task.prefix(4_000).split(whereSeparator: \.isNewline).lazy.map({ $0.trimmingCharacters(in: marks) }).first(where: { $0.contains(where: \.isLetter) }) else { return "An agent" }
+        var end = line.endIndex, place = line.startIndex
+        // A sentence ends with a space after it, and one as short as "Hi." or "e.g." is none.
+        while let stop = line[place...].firstIndex(where: { ".?!".contains($0) }) {
+            let next = line.index(after: stop)
+            if next < line.endIndex, line[next].isWhitespace, line.distance(from: line.startIndex, to: stop) >= 12 { end = next; break }
+            place = next
+            if place >= line.endIndex { break }
+        }
+        var words = TerminalText.plain(String(line[..<end]), limit: 120)
+        while words.last == "." || words.last == ":" { words.removeLast() }
+        return ChatMarks.shown(words)
+    }
+    /// What a call that starts an agent sets it to do.
+    static func task(_ call: ChatToolCall) -> String {
+        let input = call.arguments
+        for key in ["description", "task", "prompt", "message", "goal", "instructions"] {
+            if let said = input?[key] as? String, said.contains(where: \.isLetter) { return said }
+        }
+        return call.title
+    }
+    /// A step of an agent's as it is under way: "Running npm test", "Reading cart.ts".
+    static func step(_ call: ChatToolCall, folder: String) -> String {
+        var now = call
+        now.status = .running
+        let title = ChatToolWords.title(now, folder: folder), verb = now.kind == .read && ChatMCPTool.words(now) == nil ? "Reading" : ChatToolWords.verb(now)
+        return title.isEmpty ? verb : verb + " " + title
+    }
+
+    /// What a call gave back of its agent, as a person reads it: OpenCode puts the report into tags of its own. Nil for nothing.
+    static func report(_ output: String) -> String? {
+        var words = output[...]
+        if let start = words.range(of: "<task_result>") { words = words[start.upperBound...] }
+        if let end = words.range(of: "</task_result>") { words = words[..<end.lowerBound] }
+        var said = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Its question was refused, as nobody would have heard it (`OpenCodeRules.refused`).
+        if said.contains(OpenCodeRules.refused) { said = "OpenCode can’t pass its question on, so this was refused.\n\n" + said }
+        return said.isEmpty ? nil : said
+    }
+
+    /// Whether an item is a call that starts an agent.
+    static func starts(_ item: ChatItem) -> Bool { if case .tool(let call) = item.content { ChatToolWords.delegated(call) } else { false } }
+    /// The harness's call is over once the agent has begun, and nothing says how it ends: Mistral Vibe's.
+    static func onlyBegins(_ call: ChatToolCall) -> Bool { call.name == "agents.spawn" }
+}

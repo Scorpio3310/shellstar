@@ -26,6 +26,8 @@ struct ChatTranscript: Equatable, Sendable {
     private var retrying = false
     /// The agents the open turn waits for, while nothing else of it is at work (`ChatEvent.crew`).
     private(set) var crew: ChatCrew?
+    /// The agents the model set to work in this run, as the engine tells of each (`ChatEvent.agent`).
+    private(set) var agents = ChatAgents()
     /// The person stopped the open turn, which has not ended yet.
     private var stopping = false
     private var notes = 0
@@ -63,6 +65,7 @@ struct ChatTranscript: Equatable, Sendable {
     }
 
     private mutating func apply(_ event: ChatEvent, parent: String?) {
+        if parent == nil { _ = agents.hear(event) }
         switch event {
         case .session(let id, let model, let permission):
             guard parent == nil else { return }
@@ -268,8 +271,8 @@ struct ChatTranscript: Equatable, Sendable {
             }
         case .child(let of, let inner):
             apply(inner, parent: of)
-        // For the chat alone (`ChatFollowing`).
-        case .unread, .unfollowed:
+        // Heard above, and for the chat alone (`ChatFollowing`).
+        case .agent, .unread, .unfollowed:
             break
         }
     }

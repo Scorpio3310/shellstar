@@ -164,6 +164,13 @@ extension Tests {
         let events = child.watch.events, done = events.firstIndex { if case .child(_, .toolFinished) = $0 { true } else { false } }, end = events.firstIndex { if case .turnEnded = $0 { true } else { false } }
         check(child.chat.turns.count == 1 && child.chat.turns.last?.stop == .endTurn && (done ?? .max) < (end ?? 0),
               "Codex: the main turn, which had ended before, stays open until the subagent's command has: \(done ?? -1) \(end ?? -1)")
+
+        // Stop while two of them work, one started by the other's neighbour, and the reply is over.
+        let halted = try await codexReplayed("subagents-stopped.jsonl", permission: .auto)
+        let rows = halted.chat.codexItems.compactMap { if case .tool(let call) = $0.content, ChatToolWords.delegated(call) { call.status } else { nil } }
+        check(halted.faithful, "Codex: Stop ends every subagent as it ended the real ones: \(halted.problems)")
+        check(halted.chat.turns.map(\.stop) == [.cancelled, .endTurn] && rows == [.done, .cancelled] && halted.chat.codexItems.allSatisfy { $0.parent == nil },
+              "Codex: the turn is stopped with them, and the chat goes on: \(halted.chat.turns.map { "\($0.stop.map { "\($0)" } ?? "open")" }) \(rows)")
     }
 
     /// Messages close together: two sent before either's turn/start is answered, and one while a turn runs. Codex puts

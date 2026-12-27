@@ -451,6 +451,8 @@ struct Tests {
         if only == "undo" { try renderUndo(); return }
         if only == "commands" { try renderCommands(); return }
         // SHELLSTAR_RENDER_ONLY=runs draws several steps as one line, and a long turn whole, into build/runs.
+        // SHELLSTAR_RENDER_ONLY=crew draws the frame of the agents at work, and once they are through, into build/crew.
+        if only == "crew" { try renderCrew(Store(store.dir.appendingPathComponent("crew-pictures"))); return }
         if only == "runs" { try renderRuns(Store(store.dir.appendingPathComponent("runs-pictures"))); return }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
                                 chats: { _ in pageRecords.get() ?? sample }, fetch: { _, _ in fatalError("Unexpected request during render") },
@@ -1155,6 +1157,8 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=scrolling scrolls the Chat view's column through conversations of every shape alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "scrolling" { try await chatScrolling(temp); return }
         // SHELLSTAR_TEST_ONLY=runs runs the checks of several steps as one line, and of the words of a command, alone.
+        // SHELLSTAR_TEST_ONLY=crew runs the checks of the list of agents and of what their frame makes of it, alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "crew" { try await chatAgents(); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "runs" { chatRuns(); try await chatScrollRuns(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "menubar" { try await menuBarMark(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "diffs" { try await chatDiffs(temp); return }

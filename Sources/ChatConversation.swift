@@ -198,7 +198,7 @@ enum ChatBlock: Identifiable, Equatable {
                 continue
             }
             if case .tool(let call) = item.content {
-                if carded.contains(item.id) { continue }
+                if carded.contains(item.id) || ChatToolWords.asides.contains(call.name) { continue }
                 if call.name == proposing, let plan = (call.arguments?["plan"] as? String), !plan.isEmpty {
                     flush(); blocks.append(.proposal(item, plan: plan, call)); continue
                 }
@@ -625,7 +625,9 @@ enum ChatToolWords {
     }
     /// Tools that look something up on the web, and tools that start a subagent.
     static let searches: Set<String> = ["WebSearch", "web_search", "websearch"]
-    static let delegates: Set<String> = ["Task", "Agent", "task", "agent", "spawn_agent", "subagent"]
+    static let delegates: Set<String> = ["Task", "Agent", "task", "agent", "spawn_agent", "subagent", "agents.spawn", "delegate_task"]
+    /// Calls that only wait for agents, whose own lines say how they get on: they have no line.
+    static let asides: Set<String> = ["self.wait"]
 
     /// A tool of no kind the column knows by its own name, an MCP server's (`mcp__server__tool`) by the tool's: its
     /// line says the server.
@@ -1796,7 +1798,8 @@ extension ChatSessionController {
     /// total". Nil for the model's own.
     func asker(of id: String) -> String? {
         guard let parent = transcript.item(id)?.parent, case .tool(let call)? = transcript.item(parent)?.content else { return nil }
-        let title = ChatToolWords.title(call, folder: folder)
+        // One that this agent started may be the one that asks: the list knows.
+        let title = ChatAgentWords.brief(agents.of(parent).first(where: \.asks)?.task ?? ChatAgentWords.task(call))
         let kind = (call.arguments?["subagent_type"] as? String).flatMap { $0.isEmpty || $0 == "general-purpose" ? nil : $0 }
         return kind.map { "\($0) agent: \(title)" } ?? "Agent: \(title)"
     }

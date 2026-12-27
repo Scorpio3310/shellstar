@@ -8,7 +8,7 @@ extension ChatSessionController {
     /// The harness takes a command only once the turn has ended. While nothing of a turn but its agents in the background is at
     /// work, it takes one at once.
     var commandsWait: Bool {
-        held != nil || ChatComposerAction.of(status, draft: "") == .stop && transcript.crew == nil
+        held != nil || ChatComposerAction.of(status, draft: "") == .stop && transcript.crew?.awaited != false
     }
     /// Whether Return on the command queues it.
     func waits(_ command: ChatCommand) -> Bool {

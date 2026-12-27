@@ -83,6 +83,8 @@ extension BrowserHub {
         var lacks: Int?
         /// The agent's last view of the page: what the replies to actions tell the changes against.
         var view: View?
+        /// When the last reply to a step in it was made: what the page asks for between then and the next step, it asks for by itself.
+        var answered: ContinuousClock.Instant?
         /// A site allowed once: it stays allowed while the tab stays on it.
         var visit: String?
         /// Navigations the person started, still on their way.
@@ -199,6 +201,9 @@ extension BrowserHub {
         func screenshot(full: Bool) async throws -> Data { try await inner.screenshot(full: full) }
         func takeConsole() -> [BrowserConsoleLine] { inner.takeConsole() }
         func takeRequests() -> BrowserTraffic.Taken { inner.takeRequests() }
+        func requests(since time: ContinuousClock.Instant) -> [BrowserRequestLine] { inner.requests(since: time) }
+        func watch() async { await inner.watch() }
+        func pictures() async -> PagePictures { await inner.pictures() }
         func point(at point: CGPoint) async { await inner.point(at: point) }
         func rest() { inner.rest() }
         func say(_ words: String?) { inner.say(words) }

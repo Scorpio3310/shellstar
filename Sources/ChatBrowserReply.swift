@@ -41,6 +41,7 @@ enum ChatBrowserReply {
         }
         switch command {
         case .open, .back, .forward, .reload, .click, .press, .select, .fill, .type, .tabs:
+            if let unsent = after("The form was not sent: ") { return cut("The form was not sent: " + unsent) }
             if let said = after("Message: ") { return cut(said) }
             if command != .open, let new = after("New text: ") { return cut(new) }
             // Its title: the address is in the step's own line, or in the browser's field.
@@ -48,7 +49,12 @@ enum ChatBrowserReply {
                 let title = String(page[..<end.lowerBound])
                 return title.isEmpty || title == "(untitled)" ? nil : cut(title)
             }
-            return command == .click && lines.contains("Nothing changed on the page.") ? "Nothing changed on the page" : nil
+            guard command == .click else { return nil }
+            // What no list of the page shows. What the page sent says more than how it looks.
+            if let sent = after("The page sent "), let end = sent.range(of: ". ") { return cut("The page sent " + sent[..<end.lowerBound]) }
+            if after("The page looks different now: ") != nil { return "The page looks different" }
+            // As the app said it up to 1.0.3 in chats of before.
+            return lines.contains { $0 == "No change seen on the page." || $0 == "Nothing changed on the page." } ? "No change seen on the page" : nil
         case .resize:
             if let wide = after("Too wide: ") { return cut("Too wide: " + (wide.firstMatch(of: /"(.+)", (\d+ px)$/).map { "\($0.1), \($0.2)" } ?? wide)) }
             return lines.first { $0.hasPrefix("Nothing on the page is wider") }.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ".")) }

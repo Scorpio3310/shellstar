@@ -91,6 +91,9 @@ private func milliseconds(_ from: ContinuousClock.Instant, _ to: ContinuousClock
     func screenshot(full: Bool) async throws -> Data { try await clock.time("picture") { try await inner.screenshot(full: full) } }
     func takeConsole() -> [BrowserConsoleLine] { inner.takeConsole() }
     func takeRequests() -> BrowserTraffic.Taken { inner.takeRequests() }
+    func requests(since time: ContinuousClock.Instant) -> [BrowserRequestLine] { inner.requests(since: time) }
+    func watch() async { await clock.time("watch") { await inner.watch() } }
+    func pictures() async -> PagePictures { await clock.time("pictures") { await inner.pictures() } }
     func point(at point: CGPoint) async { await inner.point(at: point) }
     func rest() { inner.rest() }
     func say(_ words: String?) { inner.say(words) }

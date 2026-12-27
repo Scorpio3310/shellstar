@@ -159,6 +159,24 @@ struct PageNotices: Codable, Sendable, Equatable {
     var said: [String] = []
     /// `list "Products" (aria-busy)`, `progressbar "Uploading" 40%`.
     var busy: [String] = []
+    /// What a step changed that no list shows: `body got class "dark"`, `img "Lamp" shows another picture`. Not what moves by itself.
+    var looks: [String] = []
+    /// What has the focus since the step: `textbox "Email"`.
+    var focus: String? = nil
+    /// How far the page scrolled in the step, in CSS pixels: down when positive.
+    var scrolled = 0
+    /// The fields for which the page did not send its form, with the browser's own words: `textbox "Email": Fill out this field`.
+    var refused: [String] = []
+    /// How many canvases it shows, whose pictures `pictures` compares.
+    var canvases = 0
+}
+
+/// What the canvases of a page show since a step.
+struct PagePictures: Codable, Sendable, Equatable {
+    /// `canvas#map shows another picture`.
+    var other: [String] = []
+    /// One of them could not be read.
+    var unread = false
 }
 
 /// What a page has under a name that was given in place of a ref.
@@ -291,6 +309,10 @@ struct PageTarget: Codable, Sendable, Equatable {
     static func placed(_ tab: BrowserTab, ref: String) async throws -> PageTarget? { try await placed(evaluator(tab), ref: ref) }
     /// What the page tells the person without a control, and what says it is still busy: for the replies to actions.
     static func notices(_ tab: BrowserTab) async throws -> PageNotices { try await notices(evaluator(tab)) }
+    /// A step begins that has no element of its own, such as a key: `notices` tells what is seen since. `target` begins one too.
+    static func watch(_ tab: BrowserTab) async throws { _ = try await call(evaluator(tab), "watch", Arguments(), as: Bool.self) }
+    /// What the canvases show since the step. Slower than all else, and asked only when nothing else was seen.
+    static func pictures(_ tab: BrowserTab) async throws -> PagePictures { try await call(evaluator(tab), "pictures", Arguments(), as: PagePictures.self) }
     /// The element a name stands for, as a snapshot names it: `field`: only among what can be filled in.
     static func locate(_ tab: BrowserTab, name: String, field: Bool) async throws -> PageMatch { try await locate(evaluator(tab), name: name, field: field) }
     /// An option by its label or value: of a group of radio buttons, or of the list that a control of the page has opened.

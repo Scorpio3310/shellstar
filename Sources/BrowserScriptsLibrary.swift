@@ -1046,6 +1046,7 @@ extension PageScripts {
         }
         try { aim.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); }
         catch (e) { aim.scrollIntoView({ block: 'center', inline: 'center' }); }
+        look.begin(aim);
         const style = styleOf(aim), [dx, dy] = offsetOf(aim), width = innerWidth, height = innerHeight;
         const inside = (x, y) => x >= 0 && y >= 0 && x < width && y < height;
         let rect = null;
@@ -1439,6 +1440,123 @@ extension PageScripts {
         visit(root);
         return clean(out);
       }
+      // What a step changes that no list of the page shows: classes, styles, another picture, where the page stands, the field
+      // that has the focus, what a canvas shows, and a form that the page itself would not send. A step begins just before the
+      // mouse goes down or the key does (`target`, `watch`), and `notices` tells what was seen since.
+      // What moves by itself is not the step's doing: what changed again and again since the last reply, when nobody did
+      // anything, or does so within the step, as an animation that a script draws.
+      const look = (() => {
+        // What the lists show of an element, or what nobody sees.
+        const LISTED = /^(aria-.*|on.*|value|disabled|checked|selected|href|tabindex|role|id|open|name|type|for|placeholder|title|alt|readonly|required|maxlength|autocomplete|nonce)$/;
+        const MOST = 400, IDLE = 3000, OFTEN = 3;
+        let watcher = null, seen = new Map(), moving = new Map(), told = 0, begun = false, refused = [], sent = false, place = [0, 0], held = null, aimed = null, drawn = [], roots = [];
+        const moves = (el, key) => { const keys = moving.get(el); return !!keys && keys.has(key); };
+        const take = list => {
+          if (told && performance.now() - told > IDLE) { stop(); return; }
+          for (const m of list) {
+            const key = m.attributeName;
+            if (LISTED.test(key) && m.target.localName !== 'link') continue;
+            let keys = seen.get(m.target);
+            if (!keys) { if (seen.size >= MOST) continue; seen.set(m.target, keys = new Map()); }
+            const at = keys.get(key);
+            if (at) { at.times++; at.after++; } else keys.set(key, { old: m.oldValue, times: 1, after: 1 });
+          }
+        };
+        const stop = () => { if (watcher) watcher.disconnect(); watcher = null; };
+        const heed = root => { try { watcher.observe(root, { subtree: true, attributes: true, attributeOldValue: true }); } catch (e) {} };
+        // A small copy of each canvas. It is read only when nothing else was seen, as that takes the longest.
+        const copies = () => Array.from(document.getElementsByTagName('canvas')).filter(c => c.width && c.height && shows(c)).slice(0, 4).map(c => {
+          try { const copy = new OffscreenCanvas(24, 24); copy.getContext('2d').drawImage(c, 0, 0, 24, 24); return [c, copy]; } catch (e) { return [c, null]; }
+        });
+        // Its picture in short: null for one that cannot be read, or has nothing in it as WebGL's own has afterwards.
+        const read = copy => {
+          try {
+            const data = copy.getContext('2d').getImageData(0, 0, 24, 24).data;
+            let sum = 0, any = 0;
+            for (let i = 0; i < data.length; i++) { sum = (sum * 31 + data[i]) | 0; any |= data[i]; }
+            return any ? sum : null;
+          } catch (e) { return null; }
+        };
+        addEventListener('invalid', event => { if (begun && !told && refused.length < 3 && event.target instanceof Element) refused.push(event.target); }, true);
+        addEventListener('submit', () => { sent = true; }, true);
+        const what = el => {
+          if (el === document.body || el === document.documentElement) return el.localName;
+          const role = roleOf(el), listed = WIDGETS.has(role), name = cut(nameOf(el, role)[0] || attr(el, 'alt'), 40);
+          const first = typeof el.className === 'string' ? el.className.trim().split(/\s+/)[0] : '';
+          return (listed ? role : cut(el.localName + (el.id ? '#' + el.id : first ? '.' + first : ''), 60)) + (name ? ` "${name}"` : '');
+        };
+        const words = text => new Set((text || '').split(/\s+/).filter(Boolean));
+        const quoted = list => list.slice(0, 3).map(w => '"' + cut(clean(w), 40) + '"').join(', ') + (list.length > 3 ? ', …' : '');
+        const change = (el, key, old) => {
+          const now = el.getAttribute(key);
+          if (now === old) return '';
+          if (key === 'class') {
+            const was = words(old), is = words(now), got = [...is].filter(w => !was.has(w)), lost = [...was].filter(w => !is.has(w));
+            return [got.length ? 'got class ' + quoted(got) : '', lost.length ? 'lost class ' + quoted(lost) : ''].filter(Boolean).join(' and ');
+          }
+          // A script writes `width: 10px;` where the page had `width:10px`.
+          const plain = s => (s || '').replace(/\s+/g, '').replace(/;$/, '');
+          if (key === 'style') return plain(now) === plain(old) ? '' : 'has another style';
+          if (key === 'src' || key === 'srcset' || key === 'xlink:href' || key === 'poster') return 'shows another picture';
+          if (key === 'hidden') return now === null ? 'shows' : 'is hidden';
+          return now === null ? 'lost ' + cut(key, 40) : cut(key, 40) + ' is ' + quoted([now || 'on']);
+        };
+        return {
+          begin(aim) {
+            if (watcher) take(watcher.takeRecords());
+            if (told && performance.now() - told > 1000) moving = new Map();
+            if (told) for (const [el, keys] of seen) for (const [key, at] of keys) if (at.after > 1) moving.set(el, (moving.get(el) || new Set()).add(key));
+            seen = new Map(); told = 0; begun = true; refused = []; sent = false; place = [scrollX, scrollY]; held = deepActive(); aimed = aim || null;
+            if (!watcher) { watcher = new MutationObserver(take); heed(document); for (const root of roots) if (root.isConnected || root.nodeType === 9) heed(root); }
+            const now = copies();
+            // What changed since the last reply moves by itself.
+            drawn = now.map(([c, copy]) => { const last = drawn.find(d => d.canvas === c); return { canvas: c, last: last ? last.after : null, before: copy, after: null }; });
+          },
+          // The shadow roots and frames met on the way through the page.
+          meet(root) { if (!roots.includes(root) && roots.length < 40) { roots.push(root); if (watcher) heed(root); } },
+          end() {
+            if (!begun) return { looks: [], focus: null, scrolled: 0, refused: [], canvases: 0 };
+            if (watcher) take(watcher.takeRecords());
+            const looks = [];
+            for (const [el, keys] of seen) {
+              if (!el.isConnected) continue;
+              const sheet = el.localName === 'link', parts = [];
+              if (!sheet && !WHOLE_PAGE(el) && SKIP.has(el.localName)) continue;
+              for (const [key, at] of keys) {
+                if (at.times > OFTEN || moves(el, key)) continue;
+                const text = sheet ? (el.getAttribute(key) === at.old ? '' : 'is another') : change(el, key, at.old);
+                if (text && !parts.includes(text)) parts.push(text);
+              }
+              if (parts.length) looks.push([sheet ? 1 : aimed && within(aimed, el) && !WHOLE_PAGE(el) ? 0 : WHOLE_PAGE(el) ? 1 : 2, (sheet ? 'a style sheet' : what(el)) + ' ' + parts.join(' and ') + (sheet || shows(el) ? '' : ' (not visible)')]);
+              if (looks.length > 60) break;
+            }
+            looks.sort((a, b) => a[0] - b[0]);
+            for (const [el, keys] of seen) for (const at of keys.values()) at.after = 0;
+            told = performance.now();
+            const now = deepActive();
+            for (const d of drawn) if (d.canvas.isConnected) { const again = copies().find(([c]) => c === d.canvas); d.after = again ? again[1] : null; }
+            return {
+              looks: looks.length > 4 ? looks.slice(0, 3).map(l => l[1]).concat(`${looks.length - 3} more`) : looks.map(l => l[1]),
+              focus: now && now !== held && !WHOLE_PAGE(now) ? what(now) : null, scrolled: Math.round(scrollY - place[1]),
+              refused: sent ? [] : refused.map(el => what(el) + ': ' + cut(clean(el.validationMessage || 'not valid'), 120)), canvases: drawn.length
+            };
+          },
+          // Whether a canvas shows something else than before the step, and whether one could not be read.
+          pictures() {
+            const other = [];
+            let unread = false;
+            for (const d of drawn) {
+              const before = d.before && read(d.before), after = d.after && read(d.after), last = d.last && read(d.last);
+              if (before == null || after == null) { unread = true; continue; }
+              if (before !== after && (last == null || last === before)) other.push(what(d.canvas) + ' shows another picture');
+            }
+            return { other, unread };
+          }
+        };
+      })();
+      function WHOLE_PAGE(el) { return el === document.body || el === document.documentElement; }
+      function watch() { look.begin(); return true; }
+      function pictures() { return look.pictures(); }
       function notices() {
         const said = [], busy = [];
         const add = (list, text, most) => {
@@ -1476,12 +1594,12 @@ extension PageScripts {
               if (!value && tag === 'progress' && el.hasAttribute('value')) value = Math.round(el.position * 100) + '%';
               add(busy, 'progressbar' + (name ? ` "${name}"` : '') + (value ? ' ' + value : ''), BUSY);
             }
-            if (el.shadowRoot) walk(el.shadowRoot, depth + 1);
-            if (tag === 'iframe' || tag === 'frame') { const doc = frameDoc(el); if (doc) walk(doc, depth + 1); }
+            if (el.shadowRoot) { look.meet(el.shadowRoot); walk(el.shadowRoot, depth + 1); }
+            if (tag === 'iframe' || tag === 'frame') { const doc = frameDoc(el); if (doc) { look.meet(doc); walk(doc, depth + 1); } }
           }
         };
         walk(document, 0);
-        return { said, busy };
+        return Object.assign({ said, busy }, look.end());
       }
 
       // What makes the page wider than the screen, so that it scrolls sideways or is cut off: the page's width and the
@@ -1662,7 +1780,7 @@ extension PageScripts {
         return { element: item, text, selector: selector || null, url: location.href, title: cut(clean(document.title || ''), 100) };
       }
 
-      const api = { snapshot, find, target, setValue, holds, toEnd, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, wide, locate, option, scroller, scrolled: () => held(false), shift };
+      const api = { snapshot, find, target, setValue, holds, toEnd, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, watch, pictures, wide, locate, option, scroller, scrolled: () => held(false), shift };
       const tidy = (key, value) => typeof value === 'string' && value.toWellFormed ? value.toWellFormed() : value;
       // `base`: the last ref the tab's pages have given. A page that has given none yet goes on from it, so that a ref
       // names one element for as long as the tab lives, and an old one is known as old. Every answer says how far it got.

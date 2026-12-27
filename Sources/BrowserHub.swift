@@ -1263,6 +1263,7 @@ struct BrowserDoing: Sendable, Equatable {
         }
         page.mark(nil)
         let awaiting = await expectable(arguments.waitFor, page)
+        await page.watch()
         await page.click(at: CGPoint(x: x, y: y), how)
         let point = "\(Self.number(x)), \(Self.number(y))"
         let text = await finish(tab, mark, settle: Self.long, done: "\(how == .hover ? "Pointed" : how.done) at \(point).", effect: true, awaiting: awaiting.text, shownBefore: awaiting.shown, say: say)
@@ -1682,13 +1683,14 @@ struct BrowserDoing: Sendable, Equatable {
         }
         let mark = mark(tab)
         let awaiting = await expectable(arguments.waitFor, page)
+        await page.watch()
         do {
             try await page.press(key)
         } catch BrowserError.unsupported {
             throw Stop(.badRequest, "The browser does not know the key \(Self.quoted(key)). Use names such as Enter, Tab, Escape, Backspace, ArrowDown, PageDown or F5, and combinations such as Meta+a or Shift+Tab.")
         }
         let unused = page.unusedKey
-        var text = await finish(tab, mark, settle: Self.long, done: "Pressed \(key).", effect: !Self.moves(key), awaiting: awaiting.text, shownBefore: awaiting.shown, say: say)
+        var text = await finish(tab, mark, settle: Self.long, done: "Pressed \(key).", effect: !Self.moves(key), awaiting: awaiting.text, shownBefore: awaiting.shown, watched: true, say: say)
         if unused, let way = Self.outside(key, say) { text += "\nThe page has no use for \(key), and your keys do nothing outside it" + (way.isEmpty ? "." : ": \(way).") }
         return Outcome(await along(text, tab, mark, say), step: "Pressed \(key)")
     }
@@ -2088,9 +2090,10 @@ struct BrowserDoing: Sendable, Equatable {
     /// to tell when it is still busy. Without `report`, it only says that the page changed. `measure`: say whether the
     /// page is wider than its screen, as a page that loads at a fixed size always does.
     /// `effect`: the step ought to change something on the page, so a page that shows nothing of it yet is looked at again.
+    /// `watched`: the page was told that the step begins, so that what no list shows can be told of it. As `effect`, unless said.
     func finish(_ tab: Record, _ mark: Mark, settle: Duration?, done: String?, effect: Bool = false, facts: [String] = [],
                 whole: Bool = false, report: Bool = true, awaiting: String? = nil, shownBefore: Bool = false, acted: String? = nil,
-                follow: Bool = false, measure: Bool = false, say: Speech) async -> String {
+                follow: Bool = false, measure: Bool = false, watched: Bool? = nil, say: Speech) async -> String {
         let page = tab.page, begun = ContinuousClock.now
         if let settle { await page.settle(timeout: settle) }
         var after: [String] = []
@@ -2117,13 +2120,31 @@ struct BrowserDoing: Sendable, Equatable {
         if effect, !came, let first = seen, page.generation == mark.generation {
             seen = await again(tab, first, since: begun, against: earlier, acted: acted, settle: settle ?? Self.long)
         }
-        if let url = page.url, seen?.whole != true, url != mark.url || page.title != mark.title {
+        let went = page.url.map { $0 != mark.url || page.title != mark.title } ?? false
+        if let url = page.url, seen?.whole != true, went {
             facts.append(Self.pageLine(title: page.title, url: url))
         }
+        let written = absorb(tab)
+        // What the page asked for and the app does not do for the agent, in the app's own words.
+        var kept: [String] = []
+        for refusal in written.lazy.filter({ $0.time >= mark.time }).compactMap(\.refusal) where !kept.contains(refusal) && kept.count < 2 { kept.append(refusal) }
         if let seen {
+            if !seen.whole {
+                if !seen.notices.refused.isEmpty { facts.append("The form was not sent: " + seen.notices.refused.map { Self.clip(Self.line($0), 180) }.joined(separator: "; ")) }
+                let sent = asked(tab, mark, all: seen.quiet), opened = groups[tab.chat]?.order.contains { $0.opener == tab.name && $0.made >= mark.began } ?? false
+                var seldom = watched ?? effect ? seen.notices : PageNotices()
+                if seen.quiet, sent.isEmpty, seldom.looks.isEmpty, seldom.canvases > 0 {
+                    let pictures = await page.pictures()
+                    seldom.looks = pictures.other
+                    if pictures.other.isEmpty, pictures.unread { after.append("What a canvas on the page shows is not seen here: take a \(say.tool(.screenshot)) if it matters and you can read images.") }
+                }
+                if let words = Self.unlisted(seldom, sent: sent, quiet: seen.quiet, elsewhere: went || opened || !kept.isEmpty || !seldom.refused.isEmpty) { facts.append(words) }
+            }
             facts += seen.lines
             after += seen.left.map { $0.words(say) }
         }
+        after += kept
+        tab.answered = .now
         let fixed = tab.tab.layout.size != nil
         if measure || fixed && seen?.whole == true, let width = try? await page.wide() {
             facts += width.parts.map { "Too wide: \($0.what)" + ($0.name.isEmpty ? "" : " " + Self.quoted($0.name, 40)) + ", \($0.width) px" }
@@ -2134,7 +2155,7 @@ struct BrowserDoing: Sendable, Equatable {
                 after.append("Nothing on the page is wider than the screen (\(width.screen) px).")
             }
         }
-        let faults = absorb(tab).filter { $0.fault && $0.time >= mark.time }
+        let faults = written.filter { $0.fault && $0.time >= mark.time }
         for fault in faults.prefix(2) { facts.append("Console \(fault.level): " + Self.clip(Self.line(fault.text), 200)) }
         let busy = !came && page.generation == mark.generation ? seen?.working(on: acted) ?? [] : []
         if !busy.isEmpty { facts.append("Still busy: " + busy.prefix(2).joined(separator: "; ")) }
@@ -2156,6 +2177,47 @@ struct BrowserDoing: Sendable, Equatable {
         if more == 1 { lines.append("1 more new console error: read it with \(say.tool(.console)).") }
         if more > 1 { lines.append("\(more) more new console errors: read them with \(say.tool(.console)).") }
         return lines.joined(separator: "\n")
+    }
+    /// What a step did besides what the lists show: what the page sent, how it looks now, what has the focus, how far it scrolled. With
+    /// changes in the lists (`quiet` is false) only what it sent. Nil when there is nothing to say of it: the lists or something
+    /// `elsewhere` say what came of the step. That nothing was seen is said only when nothing was.
+    nonisolated static func unlisted(_ notices: PageNotices, sent: [String], quiet: Bool, elsewhere: Bool = false) -> String? {
+        let request = sent.isEmpty ? [] : ["The page sent " + sent.joined(separator: "; ") + "."]
+        guard quiet else { return request.first }
+        var said = request
+        let looks = notices.looks.map { clip(line($0), 160) }
+        if !looks.isEmpty { said.append("The page looks different now: " + looks.joined(separator: "; ") + ".") }
+        if let focus = notices.focus { said.append("The focus is in " + clip(line(focus), 80) + " now.") }
+        if abs(notices.scrolled) > 4 { said.append("The page scrolled \(notices.scrolled > 0 ? "down" : "up") by \(abs(notices.scrolled)) px.") }
+        if said.isEmpty { return elsewhere ? nil : "No change seen on the page." }
+        return (said + [looks.isEmpty ? "No text or control changed." : "Its text and controls are the same."]).joined(separator: " ")
+    }
+    /// What the page asked its own server for in a step, `POST /api/basket: 200`: what may have changed something there, and with
+    /// `all` what it only read too. Not what it also asks for when nobody does anything, as a page that looks for news does.
+    private func asked(_ tab: Record, _ mark: Mark, all: Bool) -> [String] {
+        guard let page = tab.page.url else { return [] }
+        func place(_ request: BrowserRequestLine) -> String { request.method + " " + request.url.prefix { $0 != "?" && $0 != "#" } }
+        let every = tab.page.requests(since: min(tab.answered ?? mark.began, mark.began))
+        let its = Set(every.filter { $0.begun < mark.began }.map(place))
+        let sent = every.filter { request in
+            guard request.begun >= mark.began, !request.cancelled, !its.contains(place(request)), let url = URL(string: request.url) else { return false }
+            let writes = !["GET", "HEAD", "OPTIONS"].contains(request.method.uppercased())
+            guard writes || all, ["fetch", "xhr", "beacon"].contains(request.kind) || writes else { return false }
+            return url.host == page.host || Self.local(url)
+        }
+        let words = sent.map { request in
+            let url = URL(string: request.url), own = url?.host == page.host && url?.port == page.port
+            let path = own ? url?.path(percentEncoded: true) ?? "/" : BrowserNetwork.shown(String(request.url.prefix { $0 != "?" && $0 != "#" }), most: 100)
+            return Self.clip(request.method.uppercased() + " " + (path.isEmpty ? "/" : path), 100) + ": "
+                + (request.failure.map { Self.clip(Self.line($0), 80) } ?? request.status.map(String.init) ?? "no answer yet")
+        }
+        return words.count > 3 ? Array(words.prefix(3)) + ["\(words.count - 3) more"] : words
+    }
+    /// A page of this Mac: the project's own, most likely.
+    nonisolated static func local(_ url: URL) -> Bool {
+        if url.isFileURL { return true }
+        if case .web(let host, _) = BrowserPolicy.Address(url) { return host.loopback }
+        return false
     }
     /// How long a step that changed nothing gets before the reply says so, and one the page is still at work on: a control
     /// that went disabled, which it may stay, and a page that says itself that it is busy.
@@ -2306,7 +2368,6 @@ struct BrowserDoing: Sendable, Equatable {
                 if text.new.count > 4 { lines.append("New text: … \(text.new.count - 4) more lines") }
                 if text.new.isEmpty { lines += text.gone.prefix(2).map { "Text gone: " + $0 } }
                 quiet = lines.isEmpty && unseen.isEmpty
-                if quiet { lines = ["Nothing changed on the page."] }
             }
         }
         var left: [Left] = []
@@ -2317,7 +2378,7 @@ struct BrowserDoing: Sendable, Equatable {
             guard let old, old.lines[element.ref] != nil, !old.disabled.contains(element.ref) else { return false }
             return element.role == "button" && element.states.contains("disabled")
         }.map(\.ref)
-        return Survey(lines: lines, whole: drawn, busy: notices.busy, elements: elements, stopped: stopped, left: left, quiet: quiet)
+        return Survey(lines: lines, whole: drawn, busy: notices.busy, elements: elements, stopped: stopped, left: left, quiet: quiet, notices: notices)
     }
     /// The lines of text that are new, and those that went, between two looks at a page. What a live region says comes
     /// as a message, not twice. `aged`: places in `now` of lines that were there before, past what was read then. `left`:
@@ -2714,6 +2775,12 @@ extension BrowserHub {
         func screenshot(full: Bool) async throws -> Data
         func takeConsole() -> [BrowserConsoleLine]
         func takeRequests() -> BrowserTraffic.Taken
+        /// The page's requests from a time on, which stay for `takeRequests`.
+        func requests(since time: ContinuousClock.Instant) -> [BrowserRequestLine]
+        /// A step begins that has no element of its own: `notices` tells what is seen since. `target` begins one too.
+        func watch() async
+        /// What the page's canvases show since the step.
+        func pictures() async -> PagePictures
         /// The agent's pointer goes to where the page library acts, without a click, so that the person sees where.
         func point(at point: CGPoint) async
         func rest()
@@ -2784,6 +2851,9 @@ extension BrowserHub {
         func screenshot(full: Bool) async throws -> Data { try await tab.screenshot(full: full) }
         func takeConsole() -> [BrowserConsoleLine] { tab.takeConsole() }
         func takeRequests() -> BrowserTraffic.Taken { tab.takeRequests() }
+        func requests(since time: ContinuousClock.Instant) -> [BrowserRequestLine] { tab.requests(since: time) }
+        func watch() async { try? await PageScripts.watch(tab) }
+        func pictures() async -> PagePictures { (try? await PageScripts.pictures(tab)) ?? PagePictures() }
         func point(at point: CGPoint) async { await tab.pointer?.glide(to: point, brisk: tab.brisk) }
         func rest() { tab.pointer?.rest() }
         func say(_ words: String?) { tab.pointer?.say(words) }
@@ -2844,6 +2914,9 @@ extension BrowserHub.Page {
     func scroller(_ ref: String?, way: CGVector) async throws -> PageScroller? { nil }
     func scrolled() async throws -> PageScroller? { nil }
     func shift(by delta: CGVector) async throws -> PageScroller? { nil }
+    func requests(since time: ContinuousClock.Instant) -> [BrowserRequestLine] { [] }
+    func watch() async {}
+    func pictures() async -> PagePictures { PagePictures() }
     func holds(_ ref: String, text: String) async throws -> Bool {
         var element = try await focused()
         if element?.ref != ref { element = try await snapshot(scope: ref, all: false, limit: 5).elements.first { $0.ref == ref } }
@@ -2902,6 +2975,7 @@ extension BrowserHub {
         let url: URL?
         let title: String
         let time: Date
+        let began = ContinuousClock.now
         /// The newest refusal before the command.
         let serial: Int
     }
@@ -3067,8 +3141,10 @@ extension BrowserHub {
         var stopped: [String] = []
         /// What the list of the whole page leaves out.
         var left: [Left] = []
-        /// Nothing at all changed since the view before: no control, no text, no message.
+        /// Nothing changed in what the lists show since the view before: no control, no text, no message.
         var quiet = false
+        /// What else was seen of the step, which no list shows.
+        var notices = PageNotices()
         /// What says that the page is still at work: the control that was acted on went disabled, or the page says
         /// it is busy. Empty when it is done.
         func working(on acted: String?) -> [String] {

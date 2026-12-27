@@ -64,6 +64,8 @@ struct BrowserConsoleLine: Codable, Sendable, Equatable {
     var resource: String? = nil
     /// The page it is of, by the tab's `generation`. Nil: the page that shows.
     var page: Int? = nil
+    /// The app did not do what the page asked for: why, in the app's own words alone, for the reply to the step that asked.
+    var refusal: String? = nil
 }
 
 /// The web view of a tab. It tells the person's own clicks and keys from the engine's, so that the person taking
@@ -1599,6 +1601,9 @@ private struct Unchecked: @unchecked Sendable {
         return taken
     }
 
+    /// The page's requests that began at this time or after it, as they are now. They stay for `takeRequests`.
+    func requests(since time: ContinuousClock.Instant) -> [BrowserRequestLine] { traffic.entries.filter { $0.begun >= time } }
+
     // MARK: The page's icon
 
     /// The side of the icon a tab shows, in pixels: the strip draws it at 14 points.
@@ -2108,8 +2113,8 @@ private struct Unchecked: @unchecked Sendable {
     private static func clipped(_ text: String) -> String {
         text.count > lineLimit ? String(text.prefix(lineLimit - 1)) + "…" : text
     }
-    private func record(_ level: String, _ text: String, resource: String? = nil) {
-        lines.append(BrowserConsoleLine(level: level, text: Self.clipped(text), time: Date(), resource: resource, page: generation))
+    private func record(_ level: String, _ text: String, resource: String? = nil, refusal: String? = nil) {
+        lines.append(BrowserConsoleLine(level: level, text: Self.clipped(text), time: Date(), resource: resource, page: generation, refusal: refusal))
         if lines.count > Self.consoleLimit {
             droppedLines += lines.count - Self.consoleLimit
             lines.removeFirst(lines.count - Self.consoleLimit)
@@ -2271,7 +2276,9 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         let main = action.targetFrame?.isMainFrame ?? true
         let scheme = url.scheme?.lowercased() ?? ""
         guard (main ? Self.pageSchemes : Self.frameSchemes).contains(scheme) else {
-            record("warn", "Refused to open \(Self.short(url)): this browser opens http, https and file pages only.")
+            record("warn", "Refused to open \(Self.short(url)): this browser opens http, https and file pages only.",
+                   refusal: ["mailto", "tel", "sms"].contains(scheme) ? "The link is for an app such as Mail or Phone, and was not opened: this browser opens http, https and file pages only."
+                       : "The link was not opened: this browser opens http, https and file pages only.")
             if main { for watch in watches { watch.refusal = Self.schemeWords(url) } }
             return .cancel
         }
@@ -2329,7 +2336,8 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
     }
     private func refuseDownload(_ name: String, main: Bool) {
         let name = BrowserDownload.name(name)
-        record("dialog", "Download of \(name) cancelled: only the person can download a file here, with a click in the page.")
+        record("dialog", "Download of \(name) cancelled: only the person can download a file here, with a click in the page.",
+               refusal: "It is a download, and only the person can download files here. Ask them to click it if you need it.")
         if main { for watch in watches { watch.download = "\(name) is a download, and only the person can download files here. Ask them to click it if you need it." } }
     }
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { take(download) }
@@ -2495,7 +2503,8 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         // The page's own site: another one, asked for a picture, would have the person type a password for it here.
         let own = !space.isProxy() && place == Self.place(webView.url)
         func refused() -> (URLSession.AuthChallengeDisposition, URLCredential?) {
-            record("dialog", "\(site) asked for a user name and password: cancelled.")
+            record("dialog", "\(site) asked for a user name and password: cancelled.",
+                   refusal: "The site asked for a user name and password in a dialog, which only the person can give. Ask them if you need it.")
             return (.cancelAuthenticationChallenge, nil)
         }
         guard own, let signs else { return refused() }
@@ -2536,7 +2545,8 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         // A new tab, which keeps its opener. At the most tabs the window opens here instead.
         if let made = opening?(configuration, action) { return made }
         if let url = action.request.url, url.absoluteString != "about:blank", !url.absoluteString.isEmpty {
-            if opening != nil { record("dialog", "A new tab was not opened: the chat has \(BrowserHub.mostTabs) tabs. The page opened here instead.") }
+            let full = "A new tab was not opened: the chat has \(BrowserHub.mostTabs) tabs. The page opened here instead."
+            if opening != nil { record("dialog", full, refusal: full) }
             webView.load(action.request)
         }
         return nil
@@ -2609,8 +2619,9 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo) async -> [URL]? {
         if let files = await chooses?(site(of: frame), parameters.allowsMultipleSelection, parameters.allowsDirectories), !closed { return files }
-        record("dialog", agents?() == false ? "File chooser closed: no file was chosen."
-                                            : "File chooser cancelled: only the person can choose a file. Ask them to click it if you need one.")
+        let mine = agents?() != false
+        record("dialog", mine ? "File chooser cancelled: only the person can choose a file. Ask them to click it if you need one." : "File chooser closed: no file was chosen.",
+               refusal: mine ? "It asks for a file, and only the person can choose one. Ask them to click it if you need it." : nil)
         return nil
     }
 
@@ -2620,7 +2631,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
             closing()
             return
         }
-        record("dialog", "The page asked to close its window: it stays open.")
+        record("dialog", "The page asked to close its window: it stays open.", refusal: "The page asked to close its window: it stays open.")
     }
 
     private static func quoted(_ text: String) -> String {

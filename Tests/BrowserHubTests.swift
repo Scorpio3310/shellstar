@@ -631,7 +631,7 @@ extension Tests {
         page.targets["e1"] = PageTarget(x: 120, y: 340, visible: true, enabled: true, editable: false, covered: false, tag: "button")
         var reply = await bench.send(.click, BrowserArguments(ref: "@e1"))
         check(reply.ok && page.clicks == [CGPoint(x: 120, y: 340)]
-              && reply.text == bench.wrapped(#"Clicked: button "Add to cart" [e1]"# + "\nNothing changed on the page.") && bench.steps.last == #"Clicked "Add to cart""#,
+              && reply.text == bench.wrapped(#"Clicked: button "Add to cart" [e1]"# + "\nNo change seen on the page.") && bench.steps.last == #"Clicked "Add to cart""#,
               "A click goes to the middle of the element, and the one line that names it is inside untrusted markers, with what changed")
         page.targets["e1"]?.role = "button"
         page.targets["e1"]?.name = "Add to cart (2)"
@@ -917,7 +917,7 @@ extension Tests {
               "After an action the reply lists the controls that changed (~), came (+) and went, and what the page said, against the last snapshot: \(reply.text)")
         page.onClick = { [unowned page] _ in page.elements[0].states = ["focused"] }
         reply = await bench.send(.click, BrowserArguments(ref: "e1"))
-        check(reply.ok && reply.text == bench.wrapped(#"Clicked: button "Add to cart" [e1]"# + "\nNothing changed on the page."),
+        check(reply.ok && reply.text == bench.wrapped(#"Clicked: button "Add to cart" [e1]"# + "\nNo change seen on the page."),
               "A message seen before is not said again, and the focus moving is no change")
         page.onClick = { [unowned page] _ in page.said = ["One", "Two", "Three", "Four", "Five"] }
         reply = await bench.send(.click, BrowserArguments(ref: "e1"))
@@ -1009,7 +1009,7 @@ extension Tests {
         _ = await bench.send(.snapshot)
         page.script = { _, _ in "1" }
         reply = await bench.send(.eval, BrowserArguments(expression: "1"))
-        check(!reply.text.contains("Nothing changed"), "A script's reply has no report")
+        check(!reply.text.contains("No change seen"), "A script's reply has no report")
     }
 
     static func hubOutputs(_ project: URL, _ root: URL) async throws {

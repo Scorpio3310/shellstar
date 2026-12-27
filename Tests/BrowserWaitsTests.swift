@@ -277,7 +277,7 @@ extension Tests {
         }
         page("")
         var reply = await click()
-        check(reply.text.contains("Nothing changed") && !reply.text.contains("still"), "A click that does nothing is said to have done nothing: \(reply.text)")
+        check(reply.text.contains("No change seen") && !reply.text.contains("still"), "A click that does nothing is said to have done nothing: \(reply.text)")
 
         // A page that asks its server for the same thing on and on is not at work for the step.
         page("done()", "setInterval(() => fetch('/quick?' + Date.now()), 100);")

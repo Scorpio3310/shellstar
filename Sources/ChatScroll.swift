@@ -397,7 +397,8 @@ import AppKit
         // While a chat opens, this moves the column. The person's hand on it says so itself (see `scrolled`).
         if opening { return }
         // The room over the column is another one, and moved it.
-        guard now.offset != old.offset, now.top == old.top, !bars || scrolling else { return }
+        // Less than a point is nobody's: AppKit puts the column on whole pixels, and rows that came out shorter move it by parts of one.
+        guard abs(now.offset - old.offset) >= 1, now.top == old.top, !bars || scrolling else { return }
         if let until = finding { finding = .now < until ? max(until, .now + .milliseconds(500)) : nil }
         if now.offset < old.offset, now.gap > 1 {
             // Up, and the end does not show. With a hand on the column, the first points are not yet away.

@@ -5,12 +5,15 @@ import AppKit
 // (`ChatShellWords`). Part of SHELLSTAR_TEST_ONLY=chatmodel, and all of SHELLSTAR_TEST_ONLY=runs. How the column keeps still
 // while a line grows, and Find in it, are in ChatScrollTests.swift.
 extension Tests {
-    @MainActor static func chatRuns() {
+    @MainActor static func chatRuns() async {
         chatRunsGrow()
         chatRunsStand()
         chatRunsThoughts()
         chatRunsOpen()
         chatRunsWords()
+        chatRunsChanges()
+        await chatRunsNow()
+        await chatRunsSideBySide()
         chatRunsTime()
         chatRunsHeights()
         chatShellWords()
@@ -21,6 +24,7 @@ extension Tests {
         chatRunsTitles()
         chatRunsForeign()
         chatRunsHarnesses()
+        await chatRunsAll()
     }
 
     private static func call(_ id: String, _ kind: ChatToolCall.Kind = .execute, _ title: String = "npm test", _ status: ChatToolCall.Status = .done,
@@ -40,79 +44,99 @@ extension Tests {
     private static func shape(_ items: [ChatItem], _ look: ChatRuns.Look = ChatRuns.Look()) -> [String] {
         ChatRuns.rows(items, look).map { row in
             let words: String = switch row.kind {
+            case .line(let line) where line.sort != .run: "\(line.steps.count) steps \(line.sort.rawValue)"
             case .line(let line): ChatRuns.Tally(line.steps, folder: look.folder).words(now: line.now) + (line.failed > 0 ? ", \(line.failed) failed" : "")
             case .step(let step): step.id + (step.thoughts.isEmpty ? "" : "(" + step.thoughts.map(\.id).joined(separator: " ") + ")")
-            case .thought(let item, _): item.id
+            case .thought(let item, _), .note(let item, _): item.id
             }
             return (row.inside ? "+" : "") + words
         }
     }
 
-    /// A turn that runs: one row under the line, whatever comes and goes.
+    /// A turn that runs: one line that counts on, and what runs now is said at the turn's foot alone.
     @MainActor private static func chatRunsGrow() {
         let live = ChatRuns.Look(live: true, going: true), over = ChatRuns.Look(live: true)
         func run(_ count: Int, _ last: ChatToolCall.Status) -> [ChatItem] { (1 ... count).map { call("c\($0)", .execute, "npm run \($0)", $0 == count ? last : .done) } }
-        check(shape(run(1, .running), live) == ["c1"] && shape(run(1, .done), live) == ["c1"] && shape(run(1, .done), over) == ["c1"], "One step is a row of its own")
-        check(shape(run(2, .running), live) == ["c1", "c2"] && shape(run(2, .done), live) == ["c1", "c2"], "Two are two rows while the second is the newest")
-        check(shape(run(3, .running), live) == ["Ran 2 commands", "c3"] && shape(run(3, .done), live) == ["Ran 2 commands", "c3"],
-              "The step that runs stands under the line, and keeps its place once it has ended: \(shape(run(3, .running), live)), \(shape(run(3, .done), live))")
-        check(shape(run(4, .running), live) == ["Ran 3 commands", "c4"], "The next one takes its place, and it goes into the line in the same moment")
-        check(shape(run(4, .done), over) == ["Ran 4 commands"] && shape(run(2, .done), over) == ["Ran 2 commands"], "Once the words come, all of them are one line")
+        check(shape(run(1, .running), live).isEmpty && shape(run(1, .done), live) == ["c1"] && shape(run(1, .done), over) == ["c1"], "What runs has no row, and one step that is over has its own words")
+        check(shape(run(2, .running), live) == ["c1"] && shape(run(2, .done), live) == ["Ran 2 commands"], "Two are a line: \(shape(run(2, .done), live))")
+        check(shape(run(3, .running), live) == ["Ran 2 commands"] && shape(run(3, .done), live) == ["Ran 3 commands"] && shape(run(3, .done), over) == ["Ran 3 commands"], "It counts on as each ends")
+        check(shape(run(3, .running), over) == ["Ran 2 commands", "c3"], "While a card asks nothing at the foot says what runs: it has its row")
         let ids = [run(3, .running), run(9, .running)].map { ChatRuns.rows($0, live)[0].id }
         check(ids[0] == ids[1], "It is the same line as it grows: \(ids)")
 
         // Several at once, as Claude Code reads: they never make more rows than one.
         func reads(_ states: [ChatToolCall.Status]) -> [ChatItem] { states.enumerated().map { call("r\($0)", .read, "src/\($0).ts", $1) } }
         let steps = [reads([.running, .running, .running]), reads([.running, .done, .running]), reads([.done, .done, .running]), reads([.done, .done, .done])].map { shape($0, live) }
-        check(steps == [["Reading 3 files"], ["r1", "Reading 2 files"], ["Read 2 files", "r2"], ["Read 2 files", "r2"]], "Read side by side, they are one row, and one more once some are done: \(steps)")
+        check(steps == [[], ["r1"], ["Read 2 files"], ["Read 3 files"]], "Read side by side: \(steps)")
         let before = [call("a"), call("b")]
-        check(shape(before + reads([.pending, .pending]), live) == ["Ran 2 commands", "Reading 2 files"], "Written and not begun yet is as good as running, while more may come")
-        check(shape(before + reads([.pending, .pending]), over) == ["Ran 2 commands", "r0", "r1"], "With a card after them they wait for the person, each in its row")
+        check(shape(before + reads([.pending, .pending]), live) == ["Ran 2 commands"], "Written and not begun yet is as good as running, while more may come")
+        check(shape(before + reads([.pending, .pending]), over) == ["Ran 2 commands", "r0", "r1"] && shape(before + reads([.running, .running]), over) == ["Ran 2 commands", "Reading 2 files"],
+              "With a card after them they wait for the person, each in its row, and what runs meanwhile is one: \(shape(before + reads([.running, .running]), over))")
     }
 
-    /// What the person has to see keeps its row, and parts the line in two.
+    /// What the person has to see keeps its row, and parts no line in two.
     @MainActor private static func chatRunsStand() {
         let a = call("a"), b = call("b", .read, "a.ts"), c = call("c", .search, "total"), d = call("d", .read, "b.ts")
         func around(_ item: ChatItem, live: Bool = false) -> [String] { shape([a, b, item, c, d], ChatRuns.Look(live: live)) }
-        let parted = ["Ran a command, read a file", "x", "Searched the project, read a file"]
+        let line = "Ran a command, read 2 files, searched the project"
+        let agent = call("x", .other, "Look")
+        check(around(agent) == ["Ran a command, read a file", "x", "Searched the project, read a file"] && around(agent, live: true) == around(agent), "Only an agent, whose frame stands where it began, parts the line: \(around(agent))")
         let made = DiffModel(path: "/p/a.ts", hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: [.init(kind: .added, text: "x")])])
-        for (name, item) in [("An edit", call("x", .edit, "a.ts") { $0.diffs = [made] }), ("A subagent", call("x", .other, "Look")), ("Another server's tool", call("x", .other, "x", name: "mcp__shop__order")),
-                             ("A command that was refused", call("x", .execute, "rm -r build", .failed) { $0.denied = true }), ("One that was stopped", call("x", .execute, "sleep 9", .cancelled)),
-                             ("One that runs on after its turn", call("x", .execute, "npm run dev", .runsOn)), ("One nobody knows the end of", call("x", .execute, "npm run dev", .ranOn))] {
-            check(around(item) == parted && around(item, live: true) == parted, "\(name) keeps its row: \(around(item))")
+        for (name, item, says) in [("An edit", call("x", .edit, "a.ts") { $0.diffs = [made] }, "Ran a command, read 2 files, edited a file, searched the project"), ("Another server's tool", call("x", .other, "x", name: "mcp__shop__order"), "Ran a command, read 2 files, used shop, searched the project"),
+                                   ("A command of long ago that nobody knows the end of", call("x", .execute, "npm run dev", .ranOn), "Ran 2 commands, read 2 files, searched the project")] {
+            check(around(item) == [says] && around(item, live: true) == [says], "\(name) that went well is in the line: \(around(item))")
+        }
+        for (name, item) in [("A command that was refused", call("x", .execute, "rm -r build", .failed) { $0.denied = true }), ("One that was stopped", call("x", .execute, "sleep 9", .cancelled)), ("One that runs on after its turn", call("x", .execute, "npm run dev", .runsOn))] {
+            check(around(item) == [line, "x"] && around(item, live: true) == [line, "x"], "\(name) has its row under the line: \(around(item))")
         }
         // A failure stands until a later step of its kind goes well, and before the person's eyes it stays all the same.
         let failed = call("x", .execute, "npm test", .failed, output: "boom"), again = call("y")
-        check(around(failed) == parted, "What failed keeps its row")
+        check(around(failed) == [line, "x"], "What failed keeps its row")
         check(shape([a, b, failed, c, again]) == ["Ran 3 commands, read a file, searched the project, 1 failed"], "Put right by a later one it goes into the line, which says so: \(shape([a, b, failed, c, again]))")
-        check(shape([a, b, failed, c, again], ChatRuns.Look(live: true)) == ["Ran a command, read a file", "x", "Searched the project, ran a command"], "but not while the person looks on")
+        check(shape([a, b, failed, c, again], ChatRuns.Look(live: true)) == ["Ran 2 commands, read a file, searched the project", "x"], "but not while the person looks on")
+
+        // Several of a sort are one row, which stands where the first came and opens to each.
+        let bad = (1 ... 3).map { call("f\($0)", .execute, "npm run \($0)", .failed, output: "one\nstep \($0) broke\n\n") }
+        check(shape([bad[0], a, bad[1], b, bad[2]], ChatRuns.Look(live: true)) == ["3 steps failed", "Ran a command, read a file"], "Failures between steps that went well make no ladder: \(shape([bad[0], a, bad[1], b, bad[2]], ChatRuns.Look(live: true)))")
+        var opened = ChatRuns.Look(live: true)
+        opened.folds.run(["f1", "f2", "f3"], open: true, .failed)
+        check(shape([a, b] + bad, opened) == ["Ran a command, read a file", "3 steps failed", "+f1", "+f2", "+f3"], "It opens to each of them, and the line over it stays closed: \(shape([a, b] + bad, opened))")
+        check(shape([a, call("s1", .execute, "sleep 9", .cancelled), call("s2", .read, "b.ts", .cancelled)]) == ["a", "2 steps stopped"] && shape([a, b] + (1 ... 2).map { call("n\($0)", .edit, "x", .failed) { $0.denied = true } }) == ["Ran a command, read a file", "2 steps denied"],
+              "What a Stop ended is one row, and so is what was refused")
+        if case .tool(let last) = bad[2].content {
+            check(ChatToolWords.why(last) == "step 3 broke" && ChatSteps.of([bad[2]]).first.flatMap { ChatToolWords.under($0, folder: "/p") } == "step 3 broke", "Under a failure stands the last line it printed")
+        }
+        check(["Exit code 1", "\u{1B}[31m× rounds each line\u{1B}[0m\n----\n", ""].map { output in ChatToolWords.why({ var call = ChatToolCall(name: "Bash", kind: .execute, title: "x", status: .failed); call.output = output; return call }()) } == ["Exit code 1", "× rounds each line", nil],
+              "in plain characters, and nothing where it printed none")
+        // Two dev servers run on, each with its Stop.
+        check(shape([a, call("r1", .execute, "npm run dev", .runsOn), b, call("r2", .execute, "npm run api", .runsOn)]) == ["Ran a command, read a file", "r1", "r2"], "Each that runs on has its own row")
 
         // Answers.
         func asked(_ option: ChatApproval.Option) -> [ChatItem] {
             [a, call("x"), ChatItem(id: "ask", content: .approval(ChatApproval(tool: "x", kind: .execute, summary: "x", resolution: .chosen(option)))), b]
         }
         check(shape(asked(.once)) == ["Ran 2 commands, read a file"], "Allowed once says nothing more than that it ran")
-        check(shape(asked(.session)) == ["a", "x", "b"] && shape(asked(.always)) == ["a", "x", "b"], "An answer that lasts stays in sight")
-        check(shape(asked(.once), ChatRuns.Look(feedback: ["ask": "Only this folder"])) == ["a", "x", "b"], "and so does what the person wrote with one")
+        check(shape(asked(.session)) == ["Ran a command, read a file", "x"] && shape(asked(.always)) == ["Ran a command, read a file", "x"], "An answer that lasts stays in sight")
+        let twice = asked(.session) + [call("z"), ChatItem(id: "ask-z", content: .approval(ChatApproval(tool: "z", kind: .execute, summary: "x", resolution: .chosen(.always))))]
+        check(shape(twice) == ["Ran a command, read a file", "2 steps allowed"], "Several of them are one row: \(shape(twice))")
+        let allowed = [a, b, call("x", .edit, "c.ts", .pending), ChatItem(id: "ask", content: .approval(ChatApproval(tool: "x", kind: .edit, summary: "x", resolution: .chosen(.once))))]
+        check(shape(allowed, ChatRuns.Look(live: true)) == ["Ran a command, read a file"], "One that was just allowed doesn't flash by as waiting while the next card asks: \(shape(allowed, ChatRuns.Look(live: true)))")
+        check(shape(asked(.once), ChatRuns.Look(feedback: ["ask": "Only this folder"])) == ["Ran a command, read a file", "x"], "and so does what the person wrote with one")
 
-        // A command that opened itself, as it runs long and prints.
-        let long = call("x", .execute, "npm run build", .running, output: "one"), built = call("x", .execute, "npm run build", output: "one")
-        var look = ChatRuns.Look(live: true, going: true, long: ["x"])
-        check(shape([a, b, long], look) == ["Ran a command, read a file", "x"] && shape([a, b, built, call("y", .execute, "ls", .running)], look) == ["Ran a command, read a file", "x", "y"],
-              "A command that opened by itself stays, also when the next one runs")
-        look.live = false; look.going = false
-        check(shape([a, b, built, d], look) == ["Ran 2 commands, read 2 files"], "Once the person has moved on, it goes in")
+        // A command that ran for long and printed is one as any other.
+        let built = call("x", .execute, "npm run build", output: "one")
+        check(shape([a, b, built, d], ChatRuns.Look(live: true)) == ["Ran 2 commands, read 2 files"], "However long it ran, it goes in")
 
         // What the person opened where it stood.
         var folds = ChatFolds()
         let items = [a, b, call("x"), call("y", .execute, "ls", .running)]
-        folds.keep("x"); folds.toggle("x", in: items, live: true)
-        look = ChatRuns.Look(folds: folds, live: true, going: true)
-        check(shape(items, look) == ["Ran a command, read a file", "x", "y"], "A step that the person opened does not go away under their eyes")
-        look.folds.toggle("x", in: items, live: true)
-        check(shape(items, look) == ["Ran a command, read a file", "x", "y"], "nor as they close it")
+        folds.keep("x"); folds.toggle("x")
+        var look = ChatRuns.Look(folds: folds, live: true, going: true)
+        check(shape(items, look) == ["Ran a command, read a file", "x"], "A step that the person opened does not go away under their eyes")
+        look.folds.toggle("x")
+        check(shape(items, look) == ["Ran a command, read a file", "x"], "nor as they close it")
         check(shape([a, b, call("x"), d], ChatRuns.Look(folds: look.folds)) == ["Ran 2 commands, read 2 files"], "Later it goes in, closed")
-        check(shape([a, b, call("x"), d], ChatRuns.Look(folds: folds)) == ["Ran a command, read a file", "x", "d"], "and stays for as long as it is open: \(shape([a, b, call("x"), d], ChatRuns.Look(folds: folds)))")
+        check(shape([a, b, call("x"), d], ChatRuns.Look(folds: folds)) == ["Ran a command, read 2 files", "x"], "and stays for as long as it is open: \(shape([a, b, call("x"), d], ChatRuns.Look(folds: folds)))")
 
         // The list of what is to do shows over the composer.
         check(shape([a, call("x", .other, "2 todos", name: "todowrite"), b]) == ["Ran a command, updated the to-do list, read a file"], "A call that only writes the to-do list goes in")
@@ -122,10 +146,14 @@ extension Tests {
     @MainActor private static func chatRunsThoughts() {
         let a = call("a"), b = call("b"), long = ["t0": 9.0, "t1": 12, "t2": 40]
         let look = ChatRuns.Look(live: true, going: true, thought: long)
-        check(shape([thought("t0"), a], look) == ["a(t0)"] && shape([thought("t0"), a, thought("t1"), b], look) == ["a(t0)", "b(t1)"], "The step takes the place of the line that said it thinks")
+        check(shape([thought("t0"), a], look) == ["a(t0)"] && shape([thought("t0"), a, thought("t1"), b], look) == ["Ran 2 commands"], "The step takes the place of the line that said it thinks")
         check(shape([thought("t0"), a, thought("t1"), b, thought("t2")], ChatRuns.Look(thought: long)) == ["Ran 2 commands"], "Thinking parts no line in two, and the last of it before the words is in it too")
         check(shape([a, thought("t2")], ChatRuns.Look(thought: long)) == ["a", "t2"], "After a single step it has its own")
-        check(shape([a, b, thought("s", summary: "**Plan.**"), call("c"), call("d")], look) == ["Ran 2 commands", "s", "c", "d"], "A summary is written to be read, and parts two lines as words do")
+        let summed = [a, b, thought("s", summary: "**Plan.**"), call("c"), call("d")]
+        check(shape(summed, look) == ["Ran 4 commands"], "A summary of what was thought goes with the steps too: Codex writes one before most: \(shape(summed, look))")
+        var read = look
+        read.folds.run(["a"], open: true)
+        check(shape(summed, read) == ["Ran 4 commands", "+a", "+b", "+s", "+c", "+d"], "Opened, it has its line there: \(shape(summed, read))")
         var folds = ChatFolds()
         folds.flip("t1")
         check(shape([a, b, thought("t1"), call("c"), call("d")], ChatRuns.Look(folds: folds, thought: long)) == ["Ran 2 commands", "t1", "Ran 2 commands"], "One that the person opened stays before their eyes")
@@ -156,10 +184,10 @@ extension Tests {
         let items = [call("a"), call("b", .read, "a.ts"), call("x", .execute, "npm test", .failed, output: "boom"), call("c", .execute, "ls", .running)]
         var look = ChatRuns.Look(live: true, going: true)
         look.folds.run(["a", "b"], open: true)
-        check(shape(items, look) == ["Ran 2 commands, read a file, 1 failed", "+a", "+b", "+x", "+c"], "Open, it has every row, and one that fails stays in it: \(shape(items, look))")
+        check(shape(items, look) == ["Ran 2 commands, read a file, 1 failed", "+a", "+b", "+x"], "Open, it has every row, and one that fails is in it, where it came: \(shape(items, look))")
         check(shape(items + [call("d")], look).last == "+d", "What comes next is in it too")
         look.folds.run(["a", "b", "x", "c"], open: false)
-        check(shape(items, look) == ["Ran a command, read a file", "x", "c"], "Closed, what has to be seen stands on its own again: \(shape(items, look))")
+        check(shape(items, look) == ["Ran a command, read a file", "x"], "Closed, what has to be seen stands on its own again: \(shape(items, look))")
         // Two lines that become one, as what parted them is put right: open before, open after.
         var later = ChatRuns.Look()
         later.folds.run(["c", "d"], open: true)
@@ -180,6 +208,126 @@ extension Tests {
         let steps = [call("a", .other, "x", name: open, input: #"{"url":"http://localhost:5173"}"#), call("b", .other, "x", name: click, input: #"{"ref":"e1"}"#),
                      call("c", .execute, "x", input: #"{"command":"\"$SHELLSTAR_BROWSER_HELPER\" click e1 && \"$SHELLSTAR_BROWSER_HELPER\" text"}"#)]
         check(words(steps) == "Used the browser: 4 steps" && words(steps + [call("d")]) == "Used the browser, ran a command", "The browser's steps are counted where they are alone, two in one command too: \(words(steps))")
+        let page = call("p", .execute, "x", input: #"{"command":"\"$SHELLSTAR_BROWSER_HELPER\" text"}"#)
+        check(words([call("a"), page]) == "Ran a command, read a page" && words([page, call("a"), page]) == "Read a page 2 times, ran a command" && words([page, page]) == "Used the browser: 2 steps" && words([page, call("a"), steps[1]]) == "Used the browser, ran a command",
+              "Only read, a page was read: \(words([call("a"), page])), \(words([page, call("a"), steps[1]]))")
+    }
+
+    /// Changes in the line: by files, each once, with the lines they added and removed. What the harness only tells goes with them.
+    @MainActor private static func chatRunsChanges() {
+        func diff(_ path: String, added: Int, removed: Int = 0, created: Bool = false, deleted: Bool = false) -> DiffModel {
+            var diff = DiffModel(path: "/p/" + path, hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: (0 ..< added).map { .init(kind: .added, text: "a\($0)") } + (0 ..< removed).map { .init(kind: .removed, text: "r\($0)") })])
+            (diff.created, diff.deleted) = (created, deleted)
+            return diff
+        }
+        func edit(_ id: String, _ diffs: [DiffModel], _ status: ChatToolCall.Status = .done) -> ChatItem { call(id, .edit, diffs.first?.path ?? "x", status, name: "Edit") { $0.diffs = diffs } }
+        func words(_ items: [ChatItem]) -> String { ChatRuns.Tally(ChatSteps.of(items), folder: "/p").words() }
+        let files = (9 ... 12).map { edit("e\($0)", [diff("src/total\($0).ts", added: 120, created: true)]) }
+        let owner = [call("r1", .read, "a.ts"), call("r2", .read, "b.ts")] + files + [call("c", .execute, "npm test")]
+        let lines = ChatRuns.lines(ChatSteps.of(owner))
+        check(shape(owner) == ["Read 2 files, added 4 files, ran a command"] && lines == (480, 0), "Two reads, four new files and a command are one line: \(shape(owner)), \(lines)")
+        check(shape([files[0]]) == ["e9"] && shape([files[0], call("x", .edit, "b.ts", .failed)], ChatRuns.Look(live: true)) == ["e9", "x"], "One edit alone has its own words, and one that failed its own row")
+        check(words([files[0], edit("again", [diff("src/total9.ts", added: 1, removed: 3)]), edit("other", [diff("a.ts", added: 1)]), edit("twice", [diff("a.ts", added: 2)])]) == "Added a file, edited a file", "A file that was made and then changed was made, and one changed twice is one: \(words([files[0], edit("again", [diff("src/total9.ts", added: 1, removed: 3)]), edit("other", [diff("a.ts", added: 1)])]))")
+        check(words([edit("many", [diff("a.ts", added: 1), diff("b.ts", added: 1, created: true), diff("c.ts", added: 0, removed: 4, deleted: true)])]) == "Edited a file, added a file, deleted a file", "Codex changes several files in one step")
+        check(ChatRuns.lines(ChatSteps.of([edit("a", [diff("a.ts", added: 3, removed: 1)]), edit("b", [diff("b.ts", added: 9)], .failed)])) == (3, 1), "What failed changed no line")
+        check(words([call("a", .edit, "a.ts", name: "edit"), call("b", .edit, "b.ts", name: "edit")]) == "Edited 2 files", "Where no harness says what changed, by the files' names")
+
+        // What the harness tells meanwhile.
+        func note(_ id: String, _ note: ChatNote) -> ChatItem { ChatItem(id: id, content: .notice(note)) }
+        let tells = note("n", ChatNote(level: .info, text: "Plan counts from your next message.")), tried = note("t", ChatNote(level: .warning, text: "502", retry: .init(attempt: 1, attempts: 10)))
+        check(shape([call("a"), tells, call("b"), tried, call("c")]) == ["Ran 3 commands"], "In a chat from before it is in the line: \(shape([call("a"), tells, call("b"), tried, call("c")]))")
+        check(shape([call("a"), tells, call("b")], ChatRuns.Look(live: true)) == ["Ran 2 commands", "n"], "Before the person's eyes it is seen, and parts nothing")
+        var open = ChatRuns.Look()
+        open.folds.run(["a"], open: true)
+        check(shape([call("a"), tells, call("b"), tried], open) == ["Ran 2 commands", "+a", "+n", "+b", "+t"], "Opened, it stands where it came")
+        check([ChatNote(level: .warning, text: "x"), ChatNote(level: .error, text: "x"), ChatNote(level: .info, text: "a\nb"), ChatNote(level: .info, text: "x", running: "c"), ChatNote(level: .error, text: "x", retry: .init(attempt: 1))].allSatisfy { !$0.tells }, "What is wrong, asks for something or is to be read keeps its row")
+        var chat = readingTranscript()
+        let events: [ChatEvent] = [.toolStarted(id: "a", name: "Bash", kind: .execute, title: "ls"), .toolFinished(id: "a", output: "", failed: false), .notice(id: "n", ChatNote(level: .info, text: "It counts from now.")),
+                                   .toolStarted(id: "b", name: "Bash", kind: .execute, title: "ls"), .toolFinished(id: "b", output: "", failed: false), .notice(id: "w", ChatNote(level: .warning, text: "Mind this.")), .toolStarted(id: "c", name: "Bash", kind: .execute, title: "ls"), .toolFinished(id: "c", output: "", failed: false)]
+        for event in events { chat.apply(event) }
+        let turn = chat.turns.last?.id, blocks = ChatRhythm.placed(ChatBlock.of(chat.turns), turn: turn ?? "")
+        check(blocks.map(\.id) == ["u", "tools:a", "w"] && ChatConversationView.next(blocks, in: turn) == "tools:a", "A warning stands under the steps, which stay one group that the next ones go into: \(blocks.map(\.id))")
+        chat.apply(.text(id: "say", "Done."))
+        check(ChatBlock.of(chat.turns).map(\.id) == ["u", "tools:a", "w", "say"] && ChatConversationView.next(ChatRhythm.placed(ChatBlock.of(chat.turns), turn: turn ?? ""), in: turn) == "say", "The column gives the group what is only told, and nothing else: \(ChatBlock.of(chat.turns).map(\.id))")
+        check(ChatRuns.texts([call("a", .execute, "ls"), tells, call("b", .execute, "pwd")], folder: "/p") == ["ls", "Plan counts from your next message.", "pwd"] && ChatRuns.found(0, "counts", in: [call("a", .execute, "ls"), tells, call("b", .execute, "pwd")], folder: "/p") == "n", "Find goes through it")
+        // Find opens the line that a match is in: that of the failures alone, or that of all.
+        let bad = [call("a"), call("b"), call("f1", .execute, "x", .failed), call("f2", .execute, "y", .failed)], live = ChatRuns.Look(live: true)
+        check(ChatRuns.hides("f2", in: bad, live).map { $0.sort == .failed && $0.run == ["f1", "f2"] } == true && ChatRuns.hides("b", in: bad, live).map { $0.sort == .run } == true && ChatRuns.hides("f1", in: Array(bad.prefix(3)), live) == nil,
+              "Find opens the line its match is in, and none where it has a row")
+
+        // A turn of two hundred edits.
+        let many = (0 ..< 200).map { edit("m\($0)", [diff("src/f\($0 % 150).ts", added: 40, removed: 2)]) }, clock = ContinuousClock(), began = clock.now
+        check(shape(many) == ["Edited 150 files"] && ChatRuns.lines(ChatSteps.of(many)) == (8_000, 400), "Two hundred edits of a hundred and fifty files: \(shape(many))")
+        for _ in 0 ..< 50 { _ = ChatRuns.lines(ChatSteps.of(many)); _ = shape(many) }
+        check(clock.now - began < .seconds(3), "in no time: \((clock.now - began) / 51) each")
+    }
+
+    /// What goes on now, once, at the turn's foot.
+    @MainActor private static func chatRunsNow() async {
+        func now(_ calls: [ChatItem]) -> String { ChatNow.of(ChatTurn(id: "t", items: calls), folder: "/p")?.text ?? "-" }
+        let click = "mcp__shellstar-browser__browser_click"
+        for (item, says) in [(call("a", .execute, "cd /p && npm test", .running), "Running npm test"), (call("a", .read, "/p/src/cart.ts", .running), "Reading src/cart.ts"), (call("a", .edit, "/p/src/cart.ts", .running), "Editing src/cart.ts"),
+                             (call("a", .search, "total", .running), "Searching total"), (call("a", .fetch, "https://a.test", .running), "Fetching https://a.test"), (call("a", .fetch, "swift regex", .running, name: "WebSearch"), "Searching the web for swift regex"),
+                             (call("a", .other, "x", .running, name: "mcp__mail__send"), "Using mail · send"), (call("a", .read, "mail-send", .running, name: "mail-send", input: "{}"), "Using mail-send"), (call("a", .other, "x", .running, name: "TodoWrite"), "Updating the to-do list"),
+                             (call("a", .other, "x", .running, name: click, input: #"{"ref":"e1"}"#) { $0.names = ["e1": "Pay"] }, "Clicking Pay"), (call("a", .other, "Look", .running), "Waiting for its agent"), (call("a", .execute, "npm test", .pending) { $0.inputState = .streaming }, "Writing a command"),
+                             (call("a", .edit, "/p/a.ts", .pending) { $0.inputState = .streaming }, "Editing a.ts"), (call("a", .execute, "npm test", .pending), "-"), (call("a"), "-")] {
+            check(now([item]) == says, "\(says): \(now([item]))")
+        }
+        let reads = (0 ..< 3).map { call("r\($0)", .read, "/p/\($0).ts", .running) }
+        check(now(reads) == "Reading 3 files" && now(reads + [call("a", .execute, "ls", .running)]) == "Reading 3 files, running a command", "Several at once by their kinds: \(now(reads))")
+        check(ChatNow.of(ChatTurn(id: "t", items: [call("a", .execute, "ls", .running)]))?.command == "a" && ChatNow.of(ChatTurn(id: "t", items: reads))?.command == nil && ChatNow.of(ChatTurn(id: "t", items: [reads[0]]))?.command == nil, "Only a command's output can be opened there")
+        func heading(_ summary: String?) -> String? { ChatNow.heading(ChatThinking(text: "", summary: summary, streaming: true)) }
+        check(heading("**Finding the total.** It works out\n\n**Planning the fix**\n\nSubtract") == "Planning the fix" && heading("Looking at it") == nil && heading(nil) == nil && heading("## Reading the cart\nIt") == "Reading the cart", "The newest heading of a summary: \(heading("**Finding the total.** It") ?? "-")")
+        let thinks = ChatThinking(text: "", summary: "**Planning the fix**", streaming: true)
+        check(ChatPhaseLine.words(.thinking, turn: nil, left: nil, elapsed: 41, thought: thinks) == "Planning the fix · 0:41" && ChatPhaseLine.words(.thinking, turn: nil, left: nil, elapsed: 41) == "Thinking · 0:41", "It stands in the place of Thinking")
+        let marks = [ChatTurnPhase.thinking, .writing, .loading(left: nil), .queued(1), .reading(nil), .other("Working"), .other("2 agents at work")].map { ChatPhaseLine.said($0, turn: nil, left: nil, elapsed: nil).now.symbol } + ["checklist", "hand.raised", "stop.circle", "xmark.circle"]
+        check(marks.allSatisfy { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil }, "Every mark is one the system has: \(marks)")
+        // VoiceOver hears of a step that goes on, and of a failure at once.
+        let (listens, says, patience) = (ChatSpoken.listens, ChatSpoken.says, ChatSpoken.patience)
+        defer { (ChatSpoken.listens, ChatSpoken.says, ChatSpoken.patience) = (listens, says, patience) }
+        var said: [String] = []
+        ChatSpoken.says = { said.append($0 + ($1 ? "!" : "")) }
+        ChatSpoken.patience = .milliseconds(40)
+        let spoken = ChatSpoken()
+        ChatSpoken.listens = { false }
+        spoken.now("Nothing")
+        try? await Task.sleep(for: .milliseconds(120))
+        ChatSpoken.listens = { true }
+        spoken.now("Reading a.ts"); spoken.now("Running npm test")
+        try? await Task.sleep(for: .milliseconds(250))
+        if case .tool(let bad) = call("a", .execute, "npm test", .failed, output: "ok\n1 failed").content { spoken.failed(bad, folder: "/p") }
+        check(said == ["Running npm test", "Ran npm test, failed. 1 failed!"], "VoiceOver hears of a step that goes on, not of each that flits by, and of a failure: \(said)")
+    }
+
+    /// Of two calls side by side one is through and the other runs: the turn's foot names that one for as long as it runs, and says that
+    /// the results are read only then (seen in Claude Code: "Reading the results" while `npm run contrast` ran).
+    @MainActor private static func chatRunsSideBySide() async {
+        let engine = FakeChatEngine(), conversation = ChatSessionController(harness: "claude", folder: "/p", model: large, session: nil) { _ in engine }
+        try? await conversation.send("Check it")
+        func wait(_ done: () -> Bool) async { for _ in 0 ..< 500 where !done() { try? await Task.sleep(for: .milliseconds(10)) } }
+        await wait { conversation.status == .working }
+        func say(_ events: [ChatEvent]) async {
+            let last = "mark-\(UUID().uuidString)"
+            for event in events + [.title(last)] { await engine.say(event) }
+            await wait { conversation.transcript.title == last }
+        }
+        /// What the line says ten seconds from now, when the model has long been asked.
+        func words() -> String {
+            let later = Date().addingTimeInterval(10)
+            return ChatPhaseLine.words(ChatPhaseLine.phase(conversation, at: later), turn: conversation.transcript.openTurn, left: nil, elapsed: nil, folder: "/p")
+        }
+        func begins(_ id: String, _ command: String) -> [ChatEvent] { [.toolStarted(id: id, name: "Bash", kind: .execute, title: command), .toolInput(id: id, "{\"command\":\"\(command)\"}"), .toolUpdated(id: id, ChatToolUpdate(status: .running))] }
+        await say(begins("a", "npm run contrast") + begins("b", "npm run lint"))
+        check(words() == "Running 2 commands", "Two at once: \(words())")
+        await say([.toolFinished(id: "b", output: "ok", failed: false)])
+        check(words() == "Running npm run contrast", "The one that still runs is named, though the other was through last: \(words())")
+        await say([.textDelta(id: "say", "Meanwhile")])
+        check(words() == "Running npm run contrast", "also while the model writes: \(words())")
+        await say([.toolFinished(id: "a", output: "ok", failed: false)])
+        check(words() == "Writing", "Over, it says what the model does: \(words())")
+        await say([.text(id: "say", "Meanwhile.")] + begins("c", "ls") + [.toolFinished(id: "c", output: "a", failed: false)])
+        check(words() == "Reading the results", "And that it reads the results only once nothing runs: \(words())")
+        await conversation.end()
     }
 
     /// How long the steps took: with the model's own time between them, and without the person's.
@@ -215,10 +363,14 @@ extension Tests {
         for count in 1 ... 12 {
             for status in [ChatToolCall.Status.running, .done] { heights.append(height((1 ... count).flatMap { step($0, $0 == count ? status : .done) })) }
         }
-        check(heights.prefix(2).allSatisfy { abs($0 - line) < 1 } && heights.dropFirst(2).allSatisfy { abs($0 - 2 * line) < 1 }, "Twelve steps are never more than two rows, and never fewer once there are two: \(heights)")
+        check(heights[0] < 1 && heights.dropFirst().allSatisfy { abs($0 - line) < 1 }, "Twelve steps are one row from the first that is over: \(heights)")
         let many = [call("a"), call("b", .read, "a.ts"), call("c", .search, "x"), call("d", .fetch, "http://a.test"), call("e", .read, "b.ts"), call("f", .search, "y")]
-        let widths: [CGFloat] = [366, 420, 680, 200], wide = widths.map { height(many, going: false, width: $0) }
-        check(wide.allSatisfy { abs($0 - line) < 1 }, "And one line at any width: \(wide)")
+        let widths: [CGFloat] = [680, 420, 366, 200], wide = widths.map { height(many, going: false, width: $0) }
+        check(abs(wide[0] - line) < 1 && wide.dropFirst().allSatisfy { $0 > line + 8 && $0 < 2 * line }, "One line where there is room, and in a narrow column two and no more: \(wide)")
+        // The counts of a change stay with the words.
+        let diff = DiffModel(path: "/p/a.ts", hunks: [DiffModel.Hunk(oldStart: 1, newStart: 1, lines: (0 ..< 1_480).map { .init(kind: .added, text: "\($0)") })])
+        let changed = many + [call("z", .edit, "a.ts") { $0.diffs = [diff] }]
+        check([420, 312].map { height(changed, going: false, width: $0) }.allSatisfy { $0 > line + 8 && $0 < 2 * line }, "With +1,480 too: \([420, 312].map { height(changed, going: false, width: $0) })")
     }
 
     // MARK: Commands
@@ -375,15 +527,18 @@ extension Tests {
         check(row("cd \(shop)/build/web && rm -rf *").hasPrefix("cd "), "Looked at each time: a folder that became a link leads out from then on")
     }
 
-    /// Another server's tool has its own row and its own name, whatever kind its harness takes it for (review of 1.0.3).
+    /// Another server's tool goes into the line under the server's name, whatever kind its harness takes it for, and has its own in its
+    /// row (review of 1.0.3).
     @MainActor private static func chatRunsForeign() {
         let a = call("a"), b = call("b", .read, "a.ts")
         func tool(_ id: String, _ kind: ChatToolCall.Kind, _ name: String, _ input: String = #"{"to":"ada@example.test"}"#, title: String? = nil) -> ChatItem { call(id, kind, title ?? name, name: name, input: input) }
-        for (name, kind) in [("asana-create_todo", ChatToolCall.Kind.other), ("asana_create_todo", .other), ("todoist", .other), ("my-todo", .other), ("mcp__mail__send", .read), ("mcp__mail__send", .execute), ("mcp__mail__find", .search), ("mcp__mail__get", .fetch), ("mail__send", .read),
-                             ("mail-send", .read), ("mail_read_all", .read), ("notes-search", .search)] {
-            let shown = shape([a, b, tool("x", kind, name), tool("y", kind, name), a, b])
-            check(shown.contains("x") && shown.contains("y"), "\(name), said to be of the kind \(kind), has a row of its own: \(shown)")
+        for (name, kind, says) in [("asana-create_todo", ChatToolCall.Kind.other, "2 other tools"), ("asana_create_todo", .other, "2 other tools"), ("todoist", .other, "2 other tools"), ("my-todo", .other, "2 other tools"), ("mcp__mail__send", .read, "mail 2 times"),
+                                   ("mcp__mail__send", .execute, "mail 2 times"), ("mcp__mail__find", .search, "mail 2 times"), ("mcp__mail__get", .fetch, "mail 2 times"), ("mcp__mail__write", .edit, "mail 2 times"), ("mail__send", .read, "mail 2 times"), ("mail-send", .read, "2 other tools"),
+                                   ("mail_read_all", .read, "2 other tools"), ("notes-search", .search, "2 other tools")] {
+            let shown = shape([a, b, tool("x", kind, name), tool("y", kind, name)])
+            check(shown == ["Ran a command, read a file, used " + says], "\(name), said to be of the kind \(kind), is no command and no file: \(shown)")
         }
+        check(shape([tool("x", .other, "Skill"), tool("y", .other, "mcp__mail__send")]) == ["Used another tool, used mail"] && shape([tool("x", .other, "Skill"), tool("y", .other, "Skill")]) == ["Used 2 tools"] && shape([tool("x", .read, "mcp__mail__send")]) == ["x"], "Alone it has its row")
         func row(_ item: ChatItem) -> String { if case .tool(let one) = item.content { ChatToolWords.verb(one, folder: "/p") + " " + ChatToolWords.title(one, folder: "/p") } else { "" } }
         let rows = [tool("x", .read, "mcp__mail__send"), tool("x", .read, "mail-send"), tool("x", .edit, "asana-create_todo", title: "Buy milk"), tool("x", .search, "notes-find_all", title: "Notes")].map(row)
         check(rows == ["send mail · ada@example.test", "Tool mail-send", "asana-create_todo Buy milk", "notes-find_all Notes"], "And says its own name, not that something was read or edited: \(rows)")
@@ -432,10 +587,10 @@ extension Tests {
         // The agents of the Agent Client Protocol, by the kinds that they and their tools' names say (`Acp.kind`).
         func deed(_ name: String) -> ChatRuns.Deed? {
             guard case .tool(let one) = call("a", Acp.kind(named: name), "x", name: name).content else { return nil }
-            return ChatRuns.deed(one, folder: "/p")
+            return ChatRuns.deeds(one, folder: "/p").first?.deed
         }
-        let kinds: [(String, ChatRuns.Deed?)] = [("shell", .command), ("run_shell_command", .command), ("bash", .command), ("terminal", .command), ("read_file", .file), ("view", .file), ("grep_search", .search),
-                                                  ("list_directory", .search), ("web_fetch", .page), ("todo_write", .list), ("edit_file", nil), ("write_file", nil), ("apply_patch", nil), ("delegate_task", nil), ("ask", nil)]
-        for (name, kind) in kinds { check(deed(name) == kind, "\(name) is \(kind.map { "\($0)" } ?? "a row of its own"): \(String(describing: deed(name)))") }
+        let kinds: [(String, ChatRuns.Deed)] = [("shell", .command), ("run_shell_command", .command), ("bash", .command), ("terminal", .command), ("read_file", .file), ("view", .file), ("grep_search", .search),
+                                                  ("list_directory", .search), ("web_fetch", .page), ("todo_write", .list), ("edit_file", .edited), ("write_file", .edited), ("apply_patch", .edited), ("skill", .tool), ("ask", .tool)]
+        for (name, kind) in kinds { check(deed(name) == kind, "\(name) is \(kind): \(String(describing: deed(name)))") }
     }
 }

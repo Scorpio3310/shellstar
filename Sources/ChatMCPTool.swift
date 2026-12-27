@@ -38,6 +38,15 @@ enum ChatMCPTool {
         return nil
     }
 
+    /// Another server's name, as a call's row says it, for the line of several steps: "used figma 6 times". Also in the spelling
+    /// `server__tool`, which Goose has. Nil for a harness's own tool, and where the name doesn't say.
+    static func server(_ name: String) -> String? {
+        guard !ChatToolWords.known(name) else { return nil }
+        if let server = parts(name)?.server { return line(server) }
+        guard let joint = name.range(of: "__"), joint.lowerBound > name.startIndex, name[..<joint.lowerBound] != "mcp" else { return nil }
+        return line(String(name[..<joint.lowerBound]))
+    }
+
     /// The names the app gives its own browser's server (see `BrowserWiring`).
     static let own = [BrowserWiring.server, BrowserWiring.identifier]
 

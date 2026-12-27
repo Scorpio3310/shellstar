@@ -130,7 +130,7 @@ extension Tests {
         chatReadingType()
         chatReadingSteps()
         chatReadingThoughts()
-        chatRuns()
+        await chatRuns()
         try await chatAgents()
         chatReadingAnswers()
         chatReadingWork()
@@ -184,15 +184,15 @@ extension Tests {
               "The column: the message, the thinking with the read and the test in one group, the words, the edit, and the approval, which holds the command that waits: \(kinds)")
         guard case .tools(let first) = blocks[1], case .tools(let second) = blocks[3] else { return check(false, "Two groups of tool calls") }
         var folds = ChatFolds()
-        check(folds.opens("bash-1", in: first) && !folds.opens("read-1", in: first) && !folds.opens("edit-1", in: second),
-              "The test that failed is open by itself; the read and the edit are a line each")
-        folds.toggle("read-1", in: first)
-        check(folds.opens("read-1", in: first) && folds.opens("bash-1", in: first), "Opening the read leaves the test beside it as it was: nothing else moves")
-        folds.toggle("read-1", in: first)
-        folds.toggle("bash-1", in: first)
-        check(!folds.opens("read-1", in: first) && !folds.opens("bash-1", in: first) && !folds.opens("bash-1", in: first, live: true), "Closed, they stay closed")
-        folds.toggle("edit-1", in: second)
-        check(folds.opens("edit-1", in: second), "An edit opens")
+        check(first.count > 0 && second.count > 0 && !folds.opens("bash-1") && !folds.opens("read-1") && !folds.opens("edit-1"), "Nothing is open by itself, the test that failed neither")
+        folds.toggle("bash-1")
+        folds.toggle("read-1")
+        check(folds.opens("read-1") && folds.opens("bash-1"), "Opening the read leaves the test beside it as it was: nothing else moves")
+        folds.toggle("read-1")
+        folds.toggle("bash-1")
+        check(!folds.opens("read-1") && !folds.opens("bash-1") && !folds.opens("bash-1"), "Closed, they stay closed")
+        folds.toggle("edit-1")
+        check(folds.opens("edit-1"), "An edit opens")
         check(folds.shows("think-1", standard: false) == false && { var f = folds; f.flip("think-1"); return f.shows("think-1", standard: false) }(),
               "Thinking starts closed and opens")
         check(!ChatFolds.opensThinking(ChatThinking(text: "…", streaming: false)) && ChatFolds.opensThinking(ChatThinking(text: "", summary: "**Plan.**", streaming: false)),
@@ -203,11 +203,9 @@ extension Tests {
         running.apply(.toolFinished(id: "a", output: "boom", failed: true))
         running.apply(.toolStarted(id: "b", name: "Bash", kind: .execute, title: "npm run build"))
         running.apply(.toolOutputDelta(id: "b", "compiling…"))
-        check(ChatFolds.standard(running.turns[0].items, live: true) == ["a"] && ChatFolds.standard(running.turns[0].items) == ["a"],
-              "A command that failed is open while the next one runs")
+        check(ChatFolds.failures(running.turns[0].items).map(\.id) == ["a"], "A command that failed stands while the next one runs")
         running.apply(.toolFinished(id: "b", output: "built", failed: false))
-        check(ChatFolds.standard(running.turns[0].items, live: true) == ["a"], "It stays open before the person's eyes once a later one goes well: nothing in view closes by itself")
-        check(ChatFolds.standard(running.turns[0].items).isEmpty, "And is closed when they have moved on, as it was put right")
+        check(ChatFolds.failures(running.turns[0].items).isEmpty, "A later one of its kind puts it right")
 
         let codex = cartTranscript(CartScript().codex, harness: "codex")
         let ends = ChatBlock.of(codex.turns)
@@ -491,7 +489,7 @@ extension Tests {
         let denied = call("bash-1", chat)
         check(denied.map { $0.status == .failed && $0.denied } == true && denied.flatMap(ChatToolSummary.of) == ChatToolSummary(text: "Denied", tone: .plain),
               "A call the person denied reads Denied, in quiet ink: \(String(describing: denied.flatMap(ChatToolSummary.of)))")
-        check(ChatFolds.standard(chat.turns[0].items, live: true).isEmpty && ChatFolds.standard(chat.turns[0].items).isEmpty, "A denied call does not open by itself as a failure does")
+        check(ChatFolds.failures(chat.turns[0].items).isEmpty && denied.flatMap(ChatToolWords.why) == nil, "A denied call is no failure, and has no line that says why")
         chat.apply(.toolStarted(id: "bash-2", name: "Bash", kind: .execute, title: "./build.sh"))
         chat.apply(.approval(id: "ask-2", ChatApproval(tool: "bash-2", kind: .execute, summary: "Run ./build.sh")))
         // The person stops the turn while it asks: the engine says so first, and Claude Code then gives the call back failed.
@@ -714,7 +712,7 @@ extension Tests {
         }
         let others = [kept("copilot", policy), kept("omp", "Permission request cancelled"), kept("copilot", policy, then: "Then I won't.")]
         check(others == [wanted, wanted, "Run touch new.txt, Denied: " + policy], "Copilot CLI's and Oh My Pi's records read the same: \(others)")
-        check(ChatFolds.standard(claude[0].turns.flatMap(\.items)).isEmpty, "and is no failure that stands open")
+        check(ChatFolds.failures(claude[0].turns.flatMap(\.items)).isEmpty, "and is no failure that stands")
     }
 
     /// QA round 5, R3 and R4: said again by the records or the harness, a turn keeps what the column showed of its calls:

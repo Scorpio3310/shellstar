@@ -106,8 +106,7 @@ struct ChatConversationView: View {
         // Where a turn ends that was kept out of something.
         let keptOut = conversation.keptOut, kept = keptOut.isEmpty ? [:]
             : Dictionary(keptOut.keys.compactMap { turn in placed.last { $0.turn == turn }.map { ($0.id, turn) } }) { $1 }
-        // The steps that may still come go into the last block of the turn that runs.
-        let next = placed.last.flatMap { $0.turn == conversation.openTurn ? $0.id : nil }
+        let next = shown.lined ? Self.next(placed, in: conversation.openTurn) : nil
         let rows = conversation.rows
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -291,6 +290,11 @@ struct ChatConversationView: View {
         /// The step whose row has the chosen match, and its group.
         var step: (id: String, group: [ChatItem])?
     }
+    /// The block that the next steps of the turn that runs go into: its last, but for a warning or a plan that stands under the steps.
+    /// Nil while a card asks: no line at the turn's foot says then what goes on, and the steps that run have their rows.
+    static func next(_ placed: [ChatBlock.Placed], in turn: String?) -> String? {
+        placed.last { switch $0.block { case .notice, .plan: false; default: true } }.flatMap { $0.turn == turn ? $0.id : nil }
+    }
     /// The turn with the newest card of changes.
     static func changed(_ placed: [ChatBlock.Placed]) -> String? { placed.last { if case .changes = $0.block { true } else { false } }?.turn }
     /// `plan`: the plan of steps that shows over the composer, which is not shown in the column too.
@@ -323,8 +327,7 @@ struct ChatConversationView: View {
             return turn == shown.found || folds.shows(ChatWork.id(turn), standard: false) ? .opened : .folded
         }
         // One that is over stays with it until it is known what comes after: with a step it has no line of its own.
-        if shown.lined, case .thinking(let item, let thinking)? = shown.placed.last?.block,
-           thinking.streaming || !ChatFolds.opensThinking(thinking) {
+        if shown.lined, case .thinking(let item, let thinking)? = shown.placed.last?.block {
             shown.thought = (item.id, thinking)
             shown.placed.removeLast()
         }
@@ -336,8 +339,9 @@ struct ChatConversationView: View {
         guard let step else { return scroll.find(match.block) }
         // An agent's task is in its frame, which opens to all of them.
         if let frame = ChatCrewPart.frame(of: step.id, in: step.group, told: conversation.agents), !conversation.folds.shows(frame, standard: false) { conversation.folds.flip(frame) }
-        if !conversation.folds.runs(step.id) { conversation.folds.run([step.id], open: true) }
-        scroll.find(match.block, part: ChatRuns.place(of: step.id, in: step.group, ChatRuns.Look(conversation, live: live, going: false)))
+        func look() -> ChatRuns.Look { ChatRuns.Look(conversation, live: live, going: false) }
+        if let hides = ChatRuns.hides(step.id, in: step.group, look()) { conversation.folds.run(hides.run, open: true, hides.sort) }
+        scroll.find(match.block, part: ChatRuns.place(of: step.id, in: step.group, look()))
     }
 
     /// Files open in the person's editor; a page of a server on this Mac in the browser beside the chat, where the
@@ -915,8 +919,8 @@ struct ChatStepLine<Words: View>: View {
     var open = false
     var opens = true
     var holds = false
-    /// Its mark is that of what goes on now, which breathes.
-    var live = false
+    /// Its words may go on two lines.
+    var wraps = false
     /// A second line under the words, never more than one: what is under it stays where it is as this changes.
     var under: String? = nil
     @ViewBuilder let words: () -> Words
@@ -925,18 +929,15 @@ struct ChatStepLine<Words: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: ChatStep.gap) {
-                if live {
-                    Image(systemName: symbol).foregroundStyle(.tint).breathing().frame(width: ChatStep.mark).accessibilityHidden(true)
-                } else {
-                    Image(systemName: symbol).frame(width: ChatStep.mark).accessibilityHidden(true)
-                }
+            HStack(alignment: wraps ? .firstTextBaseline : .center, spacing: ChatStep.gap) {
+                Image(systemName: symbol).frame(width: ChatStep.mark).accessibilityHidden(true)
                 words()
-                Image(systemName: "chevron.right").font(.system(size: type.step - 3, weight: .semibold))
+                Image(systemName: "chevron.right").font(.system(size: type.step - 3, weight: .semibold)).offset(y: wraps ? -1 : 0)
                     .rotationEffect(.degrees(open ? 90 : 0))
                     .opacity(opens && (open || over || holds) ? 1 : 0)
                     .accessibilityHidden(true)
             }
+            .padding(.vertical, wraps ? 5 : 0)
             .frame(minHeight: ChatStep.height(type))
             if let under {
                 Text(under).font(type.metaFont).lineLimit(1).truncationMode(.tail)

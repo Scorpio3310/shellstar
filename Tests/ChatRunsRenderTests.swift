@@ -42,7 +42,7 @@ extension Tests {
         try rep.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent(name + ".png"))
         window.contentView = nil
         window.close()
-        check(bench.conversation.items.count > 8, "Drew \(name)")
+        check(bench.conversation.items.count > (bench.scene.short ? 6 : 8), "Drew \(name)")
     }
 }
 
@@ -63,7 +63,13 @@ enum RunsScene: String, CaseIterable {
     case later
     /// As Claude Code and Codex, with a question on the way.
     case asking
+    /// A turn of Claude Code's that reads, makes four files, runs a long command and reads a page: while it reads that, once it is
+    /// over with its last step failed, the same with its line open, and with a failure that is the newest, one of three.
+    case atWork, over, overOpen, broken
+    /// A command runs, and what it prints is open under the line at the foot.
+    case printing
 
+    var short: Bool { [.atWork, .over, .overOpen, .broken, .printing].contains(self) }
     func height(_ wide: Bool) -> CGFloat {
         switch self {
         case .ended: wide ? 1_080 : 1_240
@@ -71,6 +77,10 @@ enum RunsScene: String, CaseIterable {
         case .opened: wide ? 1_240 : 1_400
         case .later: wide ? 1_020 : 1_180
         case .asking: wide ? 760 : 860
+        case .atWork, .broken: 420
+        case .over: wide ? 540 : 580
+        case .overOpen: wide ? 760 : 800
+        case .printing: 640
         }
     }
 }
@@ -85,7 +95,7 @@ enum RunsScene: String, CaseIterable {
         self.scene = scene
         let fake = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) }), folder = home + "/Sites/coffee-store"
         state = PickerState(store: store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .timeout) }, services: Tests.inert, engines: { _, _ in fake })
-        let harness = scene == .asking ? "claude" : "vibe"
+        let harness = scene == .asking || scene.short ? "claude" : "vibe"
         let engine = FakeChatEngine(harness: harness)
         self.engine = engine
         chat = OpenChat.still(folder: folder, model: Tests.large, tool: harness, mode: .resume, phase: .running, title: "Cart totals")
@@ -125,7 +135,38 @@ enum RunsScene: String, CaseIterable {
                 .toolFinished(id: id, output: "ok", failed: false)]
     }
 
+    /// The owner's turn of 27 December.
+    private func playShort() {
+        func made(_ number: Int) -> [ChatEvent] {
+            var diff = DiffModel(path: folder + "/src/checkout/total\(number).ts", hunks: [DiffModel.Hunk(oldStart: 0, newStart: 1, lines: (1 ... 120).map { .init(kind: .added, text: "export const price\($0) = \($0);") })])
+            diff.created = true
+            times.append(("w\(number)", 0.6))
+            return [.toolStarted(id: "w\(number)", name: "Write", kind: .edit, title: folder + "/src/checkout/total\(number).ts"), .toolInput(id: "w\(number)", "{\"file_path\":\"total\(number).ts\"}"), .toolUpdated(id: "w\(number)", ChatToolUpdate(status: .running)),
+                    .toolUpdated(id: "w\(number)", ChatToolUpdate(diffs: [diff])), .toolFinished(id: "w\(number)", output: "ok", failed: false)]
+        }
+        func read(_ id: String, _ path: String, _ took: TimeInterval) -> [ChatEvent] { call(id, "Read", .read, folder + "/" + path, ["file_path": folder + "/" + path], took: took, output: "a\nb") }
+        func bash(_ id: String, _ command: String, _ took: TimeInterval, _ output: String = "", failed: Bool = false, runs: Bool = false) -> [ChatEvent] { call(id, "Bash", .execute, command, ["command": command], took: took, output: output, failed: failed, runs: runs) }
+        let page = "\"$SHELLSTAR_BROWSER_HELPER\" text; sleep 14"
+        var events = read("r1", "src/cart.ts", 4) + read("r2", "src/checkout/total.ts", 3) + (9 ... 12).flatMap(made)
+        switch scene {
+        case .printing:
+            events += bash("s1", "npm test -- --watch=false", 41, runs: true) + [.toolOutputDelta(id: "s1", (1 ... 30).map { " ✓ src/checkout/total\($0).test.ts (4 tests) \($0 % 7 + 2)ms" }.joined(separator: "\n") + "\n")]
+        case .broken:
+            events += bash("s1", "npm test -- total9", 6, "Tests  2 failed | 39 passed (41)", failed: true) + bash("s2", "npm run lint", 4, "src/checkout/total9.ts:12:7  'price12' is never used", failed: true)
+                + bash("s3", "npm test", 75, " × rounds each line\n   → expected 12.61 to be 12.6\n\n Tests  1 failed | 40 passed (41)", failed: true) + bash("s4", page, 20, runs: true)
+        default:
+            events += bash("s1", "sleep 75; echo \"41 tests pass\"", 75, "41 tests pass") + bash("s2", page, scene == .atWork ? 11 : 14, "No page is open yet.", runs: scene == .atWork)
+            if scene != .atWork {
+                events += bash("s3", "sleep 4; exit 1", 4, "Exit code 1", failed: true)
+                    + [.text(id: "say", "The total is rounded once now, at the end. Every price is a whole number of cents until then, so that nothing is lost on the way."), .turnEnded(.endTurn, usage: nil)]
+            }
+        }
+        turn("Please go through the shop and mend how its total is counted.", events)
+        settle()
+    }
+
     func play() {
+        if scene.short { return playShort() }
         let cd = "cd ~/Sites/coffee-store && ", tool = "\"$SHELLSTAR_BROWSER_HELPER\" "
         let failing = " ✓ src/cart.test.ts > adds shipping under €30\n × rounds each line\n   → expected 12.61 to be 12.6\n\n Tests  1 failed | 11 passed (12)"
         let passing = " ✓ src/cart.test.ts (12 tests) 38ms\n\n Tests  12 passed (12)"
@@ -180,6 +221,7 @@ enum RunsScene: String, CaseIterable {
             events += [.toolStarted(id: "h3", name: "Bash", kind: .execute, title: "rm -rf dist && npm run build"), .toolInput(id: "h3", #"{"command":"rm -rf dist && npm run build","description":"Build anew"}"#),
                        .toolUpdated(id: "h3", ChatToolUpdate(status: .pending)), .approval(id: "ask", ChatApproval(tool: "h3", kind: .execute, summary: "Run rm -rf dist && npm run build", detail: "Build anew", options: [.once, .session, .always, .deny]))]
             turn("Do the same for the receipt.", events)
+        case .atWork, .over, .overOpen, .broken, .printing: break
         }
         settle()
     }
@@ -189,7 +231,7 @@ enum RunsScene: String, CaseIterable {
         let clock = conversation.meter.clock
         var now = Date().addingTimeInterval(-600)
         for (id, took) in times {
-            now += 3
+            now += scene.short ? 0.3 : 3
             if took < 0 { clock.began[id] = Date().addingTimeInterval(took); continue }
             clock.began[id] = now
             clock.took[id] = took
@@ -197,13 +239,15 @@ enum RunsScene: String, CaseIterable {
         }
         for (id, seconds) in ["t0": 9.0, "t1": 2, "t2": 7, "t3": 3, "t4": 11] { conversation.thought[id] = seconds }
         if let turn = conversation.turns.first?.id { conversation.took[turn] = 214 }
-        if conversation.transcript.openTurn != nil { conversation.turnBegan = Date().addingTimeInterval(-148) }
+        if conversation.transcript.openTurn != nil { conversation.turnBegan = Date().addingTimeInterval(scene.short ? -103 : -148) }
     }
     /// What is open, once it shows.
     func look() {
         guard let turn = conversation.turns.first?.id else { return }
         if scene == .later { conversation.folds.unfold(turn) } else { conversation.folds.watch(turn) }
         if scene == .opened { openLines() }
+        if scene == .overOpen { conversation.folds.run(["r1"], open: true) }
+        if scene == .printing, !conversation.folds.shows(ChatPhaseLine.fold("s1"), standard: false) { conversation.folds.flip(ChatPhaseLine.fold("s1")) }
     }
 }
 
@@ -211,6 +255,6 @@ private extension RunsBench {
     /// The first line, and a command in it whose row says it shorter.
     func openLines() {
         conversation.folds.run(["a1"], open: true)
-        if conversation.folds.chosen["a3"] == nil { conversation.folds.toggle("a3", in: conversation.items) }
+        if conversation.folds.chosen["a3"] == nil { conversation.folds.toggle("a3") }
     }
 }

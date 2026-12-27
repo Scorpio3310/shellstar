@@ -1162,7 +1162,7 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=runs runs the checks of several steps as one line, and of the words of a command, alone.
         // SHELLSTAR_TEST_ONLY=crew runs the checks of the list of agents and of what their frame makes of it, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "crew" { try await chatAgents(); return }
-        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "runs" { chatRuns(); try await chatScrollRuns(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "runs" { await chatRuns(); try await chatScrollRuns(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "menubar" { try await menuBarMark(temp); return }
         // SHELLSTAR_TEST_ONLY=aster runs the checks of the star over the composer alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "aster" { try await aster(temp); return }

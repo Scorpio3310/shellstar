@@ -366,6 +366,10 @@ struct ChatNote: Equatable, Sendable {
     var git: GitLine?
     /// The call of a command that still runs though its turn was stopped: the note has a Stop for it.
     var running: String?
+
+    /// It only tells, and needs nothing of the person: a mode that counts from the next message, a request that was tried again. In
+    /// the middle of the work it goes with the steps. What is wrong, or asks for something, has a row of its own.
+    var tells: Bool { running == nil && git == nil && (retry != nil && level != .error || level == .info && !text.contains("\n")) }
 }
 
 /// The program made the conversation shorter to fit the model's context window.

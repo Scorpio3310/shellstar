@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.3
+
+### New
+
+- **The agent's steps take less room.** Between two texts they are one line, "Ran 4 commands, read 2 files · 48 s", and while the agent works only the newest step stands under it. A click opens the line to every step. Edits, what failed, your answers and agents that were started keep a line of their own.
+- **Commands read as what they do.** The way into the project's folder is left out, and a step in the browser that the agent takes by a command says "Clicked Checkout". The opened step has the whole command. ⌘F finds the words of the steps too.
+
 ## 1.0.2
 
 ### Mended

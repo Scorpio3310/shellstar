@@ -54,7 +54,7 @@ import AppKit
     @ObservationIgnored private var opening = false
     @ObservationIgnored private var head: (row: String, above: CGFloat)?
     /// The row that find takes the column to, until it is there.
-    @ObservationIgnored private var wanted: String?
+    @ObservationIgnored private var wanted: (row: String, part: CGFloat)?
     /// The column let go of its end for something that is to open or has opened, and nobody has moved it since.
     @ObservationIgnored private var unfolded = Unfolded.no
     private enum Unfolded: Equatable {
@@ -203,18 +203,18 @@ import AppKit
     func bar() { barring = .now + .milliseconds(500) }
     private var bars: Bool { barring.map { .now < $0 } ?? false }
     /// Find takes the column to this row, into the middle of what shows, as soon as the row is among the column's. In one
-    /// go: the rows on the way are not built.
-    func find(_ row: String) {
+    /// go: the rows on the way are not built. `part`: about where in the row the match is, from its top to its end.
+    func find(_ row: String, part: CGFloat = 0.5) {
         find()
-        wanted = row
+        wanted = (row, part)
         look()
         settle()
     }
     private func seek() {
-        guard let view, let row = wanted, let top = rows.heights.top(row), let height = rows.heights.height(row) else { return }
+        guard let view, let (row, part) = wanted, let top = rows.heights.top(row), let height = rows.heights.height(row) else { return }
         wanted = nil
-        let now = last, middle = ChatColumn.over + top + height / 2
-        rows.hold(row, middle: true)
+        let now = last, middle = ChatColumn.over + top + height * part
+        rows.hold(row, part: part)
         go(min(max(-now.top, middle - (now.top + now.room - view.contentView.contentInsets.bottom) / 2), max(-now.top, now.length - now.room)))
     }
 
@@ -269,7 +269,7 @@ import AppKit
         let now = last, end = max(-now.top, now.length - now.room)
         let place = max(-now.top, ChatColumn.over + top + head.above - now.top - Self.over)
         set(place >= end - 1)
-        rows.hold(head.row, middle: false)
+        rows.hold(head.row)
         guard abs(now.offset - min(place, end)) > 1 else { return }
         go(min(place, end))
         settle()

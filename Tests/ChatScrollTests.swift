@@ -137,6 +137,7 @@ extension Tests {
         try await chatScrollShapes(root, watch)
         try await chatScrollRead(root, watch)
         try await chatScrollOpened(root, watch)
+        try await chatScrollRuns(root, watch)
         try await chatScrollLong(root, watch)
         try await chatScrollBeside(root, watch)
         try await chatScrollAsked(root, watch)
@@ -434,6 +435,163 @@ extension Tests {
             await open.close()
         }
         check(off.isEmpty, "A step opened in a chat that shows whole keeps its header where it was, in every window: \(off.count) not, \(off.prefix(8).joined(separator: "; "))")
+    }
+
+    // MARK: Steps as one line
+
+    @MainActor static func chatScrollRuns(_ root: URL) async throws {
+        let watch = ScrollWatch(limit: 10)
+        defer { watch.done() }
+        try await chatScrollRuns(root, watch)
+    }
+    /// The events of a step as it runs, one of a command, a read and a search by turns, and as it ends.
+    private static func part(_ number: Int, turn: String = "s") -> (begins: [ChatEvent], ends: [ChatEvent]) {
+        let id = turn + "\(number)", kind: ChatToolCall.Kind = number % 3 == 0 ? .execute : number % 3 == 1 ? .read : .search
+        let title = kind == .execute ? "npm run part-\(number)-" + turn : kind == .read ? "/tmp/coffee-store/src/part-\(number)-\(turn).js" : "part-\(number)-" + turn
+        return ([.toolStarted(id: id, name: kind == .execute ? "Bash" : kind == .read ? "Read" : "Grep", kind: kind, title: title), .toolInput(id: id, kind == .execute ? "{\"command\":\"\(title)\"}" : "{\"file_path\":\"\(title)\"}"),
+                 .toolUpdated(id: id, ChatToolUpdate(status: .running))], [.toolFinished(id: id, output: "one\ntwo", failed: false)])
+    }
+
+    /// Under the line of a turn that works stands one row, so what is read keeps its place at every step. The line opens and
+    /// closes where it is, and find opens it for its match.
+    @MainActor private static func chatScrollRuns(_ root: URL, _ watch: ScrollWatch) async throws {
+        let open = try await ScrolledChat(root, "A chat at work", kinds(6), size: CGSize(width: 824, height: 640), watch: watch), talk = open.conversation
+        func rest(_ times: Int = 4) async throws { for _ in 0 ..< times { try await open.rest(20) } }
+        /// Where these words of the agent's are in the view.
+        func place(_ words: String) -> CGFloat? {
+            let clip = open.column.contentView
+            return open.views(ChatProseTextView.self).first { $0.string.contains(words) }.map { clip.convert($0.bounds, from: $0).minY - clip.bounds.minY }
+        }
+        func say(_ events: [ChatEvent]) async throws { for event in events { await open.fake.say(event) }; try await rest() }
+        try await open.toEnd()
+        try await talk.send("Look into it")
+        try await say([.text(id: "will", "I look at the parts one by one.")])
+        var places: [CGFloat] = []
+        for number in 0 ..< 24 {
+            let step = part(number)
+            for events in [step.begins, step.ends] {
+                try await say(events)
+                places.append(place("one by one") ?? .infinity)
+            }
+        }
+        let first = places[2], off = places.dropFirst(2).map { abs($0 - first) }.max() ?? .infinity
+        check(off <= 1 && abs(open.end.gap) <= 1, "At the end of a chat that works, what was said keeps its place as twenty-two steps come and go: \(off) points off, \(places.map { Int($0) })")
+
+        // Scrolled up to read, all the same.
+        try await open.go(open.end.offset - 700, rest: 30)
+        try await rest()
+        let before = seen(open)
+        for number in 24 ..< 28 { let step = part(number); try await say(step.begins); try await say(step.ends) }
+        func moved() -> CGFloat { seen(open).compactMap { view, place in before[view].map { abs(place - $0) } }.max() ?? .infinity }
+        check(moved() <= 1, "Scrolled up, what is read stays as steps come: \(moved()) points off")
+        // The words come, and the turn ends.
+        try await say([.text(id: "found", "All the parts are there."), .turnEnded(.endTurn, usage: nil)])
+        check(moved() <= 1, "and as they become one line: \(moved()) points off")
+        // By hand: with a message sent the turn would be a line of its own.
+        try await open.toEnd()
+        try await rest(12)
+        check(abs(open.end.gap) <= 1, "Back at its end")
+
+        // The line, opened and closed.
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        try await rest()
+        func named(_ words: String) -> Element? { elements(open.window).first { $0.text.contains(words) && $0.role == "AXButton" } }
+        let line = "Ran 10 commands, read 9 files, searched the project 9 times"
+        guard let closed = named(line) else { return check(false, "The steps are one line: \(elements(open.window).filter { $0.role == "AXButton" }.map(\.text).suffix(8))") }
+        check(closed.value == "Collapsed" && named("part-5-s") == nil, "VoiceOver has what is in it, and that it is closed: \(closed.text), \(closed.value)")
+        let over = place("one by one") ?? .infinity, length = open.length
+        check(closed.press(), "It can be pressed")
+        try await rest(20)
+        check(abs((place("one by one") ?? .infinity) - over) <= 1 && open.length > length + 27 * 20 && named(line)?.value == "Expanded" && named("part-5-s") != nil,
+              "Opened, it stays where it is, and every step stands under it: \(over), \(place("one by one") ?? -1), \(length) and \(open.length)")
+        _ = named(line)?.press()
+        try await rest(20)
+        check(abs((place("one by one") ?? .infinity) - over) <= 1 && abs(open.length - length) <= 1 && abs(open.end.gap) <= 1, "Closed, all is as it was: \(open.length), \(open.end.gap) under it")
+
+        // Find goes through the steps, and opens the line that its match is in; that stays open.
+        func shows(_ words: String) -> Bool {
+            guard let row = named(words) else { return false }
+            let clip = open.column.contentView, shown = open.window.convertToScreen(clip.convert(clip.bounds, to: nil)).insetBy(dx: 0, dy: 40)
+            return row.frame.height > 10 && shown.contains(CGPoint(x: shown.midX, y: row.frame.midY))
+        }
+        talk.find.query = "part-"
+        talk.find.open()
+        try await rest(20)
+        check(talk.folds.runs("s0") && shows("part-0-s"), "The first match is in a step, whose line opens")
+        for number in [17, 27, 3] {
+            talk.find.current = number
+            try await rest(20)
+            check(shows("part-\(number)-s"), "Each comes into view, in a line taller than the window: \(number), \(named("part-\(number)-s").map { "\($0.frame)" } ?? "not there")")
+        }
+        talk.find.close()
+        try await rest(12)
+        check(named(line)?.value == "Expanded", "The bar closed, the line stays open")
+        // The person has moved on: the turn is one line, and find opens that and the line in it.
+        try await talk.send("And now?")
+        talk.sends += 1
+        try await say([.text(id: "now", "Nothing."), .turnEnded(.endTurn, usage: nil)])
+        talk.folds.run((0 ..< 28).map { "s\($0)" }, open: false)
+        try await rest(12)
+        check(named(line) == nil && elements(open.window).contains { $0.text.contains("28 steps") }, "With the next message the whole turn is one line: \(elements(open.window).filter { $0.role == "AXButton" }.map(\.text).suffix(12)), \(talk.folds.watched), \(talk.turns.suffix(3).map { ($0.id, $0.items.count, $0.stop) })")
+        talk.find.query = "part-20"
+        talk.find.open()
+        try await rest(20)
+        check(shows("part-20-s") && named(line) != nil, "Find opens it, and the line in it")
+        // Two lines with an edit between them: only the one with the match opens, and that is in view however far down it is.
+        talk.find.close()
+        try await talk.send("Once more")
+        talk.sends += 1
+        for number in 0 ..< 60 {
+            let step = part(number, turn: "t")
+            for event in step.begins + step.ends { await open.fake.say(event) }
+            if number == 29 { for event in call("edit", .edit, "/tmp/coffee-store/src/total.js", diffs: [change("src/total.js", 2)]) { await open.fake.say(event) } }
+            watch.alive()
+        }
+        try await say([.text(id: "more", "Done."), .turnEnded(.endTurn, usage: nil)])
+        for (word, other) in [("part-58-t", "part-3-t"), ("part-3-t", "part-99-t"), ("part-31-t", "part-99-t")] {
+            talk.find.query = word
+            talk.find.open()
+            try await rest(20)
+            check(shows(word) && named(other) == nil, "Of two lines the one with the match opens, and it is in view: \(word)")
+        }
+        await open.close()
+
+        try await chatScrollRunsQuick(root, watch)
+    }
+
+    /// A turn of three hundred commands, while the last one prints.
+    @MainActor private static func chatScrollRunsQuick(_ root: URL, _ watch: ScrollWatch) async throws {
+        let open = try await ScrolledChat(root, "A chat with a long turn", kinds(2), size: CGSize(width: 824, height: 640), watch: watch)
+        try await open.toEnd()
+        try await open.conversation.send("Do it all")
+        for number in 0 ..< 300 {
+            let step = part(number)
+            for event in step.begins + step.ends { await open.fake.say(event) }
+            watch.at("\(open.name), step \(number)")
+        }
+        for event in part(300).begins { await open.fake.say(event) }
+        for _ in 0 ..< 20 { try await open.rest(20) }
+        let clock = ContinuousClock()
+        var spent = Duration.zero
+        for piece in 0 ..< 40 {
+            await open.fake.say(.toolOutputDelta(id: "s300", "line \(piece)\n"))
+            try await Task.sleep(for: .milliseconds(30))
+            // What is left for the layout is timed: the rest of a piece is the main thread's before it.
+            let began = clock.now
+            open.window.contentView?.layoutSubtreeIfNeeded()
+            spent += clock.now - began
+            watch.alive()
+        }
+        let started = clock.now
+        for piece in 40 ..< 80 {
+            open.conversation.thought["again-\(piece)"] = 1
+            open.window.contentView?.layoutSubtreeIfNeeded()
+        }
+        let again = clock.now - started
+        print("       A turn of 300 steps: \(spent / 40) of layout for a piece of output, \(again / 40) to draw the column anew")
+        check(again < .seconds(4), "A turn of 300 steps is drawn anew in no time: \(again / 40)")
+        await open.close()
     }
 
     // MARK: A long one

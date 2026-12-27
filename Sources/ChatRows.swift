@@ -207,8 +207,8 @@ final class ChatRowHeights: Sendable {
     @ObservationIgnored private var ended: Bool
     /// The row that keeps its place in the view, and where it began when the column was last put right by it.
     @ObservationIgnored private(set) var anchor: (id: String, top: CGFloat, height: CGFloat)?
-    /// The anchor stands with its middle in its place, not its top: find's match.
-    @ObservationIgnored private var middle = false
+    /// What of the anchor stands in its place: its top, or about where in it find's match is, from 0 to 1.
+    @ObservationIgnored private var part: CGFloat = 0
 
     init(ended: Bool = true) { self.ended = ended }
 
@@ -242,7 +242,7 @@ final class ChatRowHeights: Sendable {
                 let (old, tops) = heights.with { ($0.ids, $0.tops) }, owed = shift, from = old.firstIndex(of: anchor.id) ?? 0
                 if let next = old[from...].firstIndex(where: kept.contains) ?? old[..<from].lastIndex(where: kept.contains) {
                     self.anchor = (old[next], tops[next] - owed, heights.height(old[next]) ?? 0)
-                    middle = false
+                    part = 0
                 }
             }
         }
@@ -273,7 +273,7 @@ final class ChatRowHeights: Sendable {
     /// How far the row that holds its place has been moved by what is above it, since the column was last put right.
     var shift: CGFloat {
         guard let anchor, let top = heights.top(anchor.id) else { return 0 }
-        return top - anchor.top + (middle ? ((heights.height(anchor.id) ?? anchor.height) - anchor.height) / 2 : 0)
+        return top - anchor.top + part * ((heights.height(anchor.id) ?? anchor.height) - anchor.height)
     }
 
     /// The column shows this much of the rows now, from `top` on. `moved`: the person moved it, and the row that keeps its
@@ -286,7 +286,7 @@ final class ChatRowHeights: Sendable {
             // The row that keeps its place stays the one it was, from where it was.
         } else if moved || anchor.flatMap({ heights.top($0.id) }) == nil {
             let seen = heights.places(from: top + over, to: top + room)
-            middle = false
+            part = 0
             anchor = heights.with { known in
                 (seen.first { known.measured.contains(known.ids[$0]) } ?? seen.first).map { (known.ids[$0], known.tops[$0], known.heights[known.ids[$0]] ?? 0) }
             }
@@ -297,10 +297,10 @@ final class ChatRowHeights: Sendable {
         // Last: SwiftUI may lay the column out in the middle of this.
         cover(top: top, room: room)
     }
-    /// This row keeps its place from now on, by its top or by its middle.
-    func hold(_ id: String, middle: Bool) {
+    /// This row keeps its place from now on, by its top or by a part of it further down.
+    func hold(_ id: String, part: CGFloat = 0) {
         guard let top = heights.top(id) else { return }
-        self.middle = middle
+        self.part = part
         anchor = (id, top, heights.height(id) ?? 0)
     }
 
@@ -335,7 +335,7 @@ enum ChatRowGuess {
         case .text(_, let text): lines(text.text, width: width, size: type.words)
         case .footer: 22
         case .thinking, .work, .notice, .compaction, .check: 24
-        case .tools(let items): CGFloat(items.count) * 26
+        case .tools(let items): CGFloat(ChatRuns.rows(items, ChatRuns.Look()).count) * 26
         case .changes(_, let files): 48 + CGFloat(min(files.count, 6)) * 20
         case .plan(_, let steps): 48 + CGFloat(steps.count) * 22
         case .proposal(_, let plan, _): lines(plan, width: width - 24, size: type.words) + 60

@@ -53,6 +53,10 @@ struct HookStep: Codable, Equatable, Sendable {
     var failed: Bool?
     /// The error it failed with, where it says one.
     var error: String?
+    /// What it gave back, where that is known: whether the same call came to the same again.
+    var answer: String?
+    /// It can have changed something: an edit, or a command that is not known only to look. Nil for any other.
+    var changes: Bool?
     /// For a tool that changes a file: which file, and its name without its folder.
     var file: String?
     var fileName: String?
@@ -124,6 +128,18 @@ enum HookPrint {
         }
         return result
     }
+    /// What a call gave back, as the same call gives it again when nothing is new. How long it took, the time of day and the number
+    /// of a shell do not count. Every other number does: "42 %" after "40 %" is news. `exact`: they count too, as in what a page in
+    /// the browser says. Of a very long text its beginning and its end.
+    static func answer(_ text: String, exact: Bool = false) -> String {
+        let bytes = text.utf8, half = 32_768
+        let part = bytes.count <= 2 * half ? text : String(decoding: bytes.prefix(half), as: UTF8.self) + String(decoding: bytes.suffix(half), as: UTF8.self)
+        guard !exact else { return part }
+        return timed.reduce(part) { $0.replacingOccurrences(of: $1, with: "0", options: .regularExpression) }
+    }
+    private static let timed = [#"\b\d{4}-\d{2}-\d{2}\b"#, #"\b\d{1,2}:\d{2}(:\d{2})?([.,]\d+)?\b"#,
+                                #"\b\d+([.,]\d+)?\s?(ns|µs|us|ms|s|secs?|seconds?|m|mins?|minutes?|h|hours?)\b"#,
+                                #""[A-Za-z_]*([Dd]uration|[Ee]lapsed|[Tt]ime)[A-Za-z_]*"\s*:\s*[0-9.]+"#, #"<shellId: \d+"#]
 }
 
 /// A tool call, as a hook tells of its start or its end: the tool's name, the host a tool that reads the web reads,
@@ -372,14 +388,14 @@ enum HookEvents {
     static func step(harness: String, event: String, payload: [String: Any], key: SymmetricKey) -> HookStep? {
         switch (harness, event) {
         case ("claude", "PostToolUse"), ("qwen", "PostToolUse"):
-            return step(name: payload["tool_name"], input: payload["tool_input"], failed: false, error: nil, key: key)
+            return step(name: payload["tool_name"], input: payload["tool_input"], failed: false, error: nil, answer: payload["tool_response"], key: key)
         case ("claude", "PostToolUseFailure"), ("qwen", "PostToolUseFailure"):
             // A call that the person interrupted did not fail.
             guard payload["is_interrupt"] as? Bool != true else { return nil }
             return step(name: payload["tool_name"], input: payload["tool_input"], failed: true, error: payload["error"], key: key)
         case ("codex", "PostToolUse"):
             // Codex runs this hook after a command that exited with an error too, and says nothing of how a call went.
-            return step(name: payload["tool_name"], input: payload["tool_input"], failed: nil, error: nil, key: key)
+            return step(name: payload["tool_name"], input: payload["tool_input"], failed: nil, error: nil, answer: payload["tool_response"], key: key)
         case ("copilot", "postToolUse"):
             let result = payload["toolResult"] as? [String: Any] ?? [:]
             let text = result["textResultForLlm"] as? String
@@ -387,7 +403,7 @@ enum HookEvents {
             let exit = text.flatMap(exitCode)
             let failed = (result["resultType"] as? String).map { $0 != "success" } ?? false || (exit ?? 0) != 0
             return step(name: payload["toolName"], input: payload["toolArgs"] ?? payload["toolInput"], failed: failed,
-                        error: failed ? text : nil, key: key)
+                        error: failed ? text : nil, answer: text, key: key)
         case ("copilot", "postToolUseFailure"):
             let error = (payload["error"] as? [String: Any])?["message"] ?? payload["error"]
             return step(name: payload["toolName"], input: payload["toolArgs"] ?? payload["toolInput"], failed: true, error: error, key: key)
@@ -406,25 +422,48 @@ enum HookEvents {
             return nil
         }
     }
+    /// The programs that only look, by a command's first words. Any other may change something.
+    static let looking: Set<String> = ["ls", "cat", "head", "tail", "wc", "grep", "egrep", "rg", "fd", "tree", "pwd", "which", "file", "stat", "du", "df", "ps",
+                                       "echo", "date", "sleep", "diff", "git status", "git diff", "git log", "git show", "git blame"]
+    /// Whether a command may change something: its program is not one that only looks, or it is several commands or writes to a file.
+    static func alters(_ value: Any?) -> Bool {
+        let text: String
+        switch value {
+        case let one as String: text = one
+        case let list as [String]: text = list.last ?? ""
+        default: return false
+        }
+        // Its way into a folder is none of its commands.
+        let command = text.replacingOccurrences(of: #"^\s*cd\s+[^;|&<>]+&&\s*"#, with: "", options: .regularExpression)
+        return command.contains { ";|&<>\n`$".contains($0) } || !(words(command).map(looking.contains) ?? false)
+    }
     /// The tools that change a file, in any harness's words, by their names in small letters.
     static let editing: Set<String> = ["edit", "multiedit", "write", "notebookedit", "replace", "write_file", "create",
                                        "str_replace_editor", "str_replace_based_edit_tool"]
-    static func step(name: Any?, input: Any?, failed: Bool?, error: Any?, key: SymmetricKey) -> HookStep? {
+    /// `more`: what belongs to the call and is not in its input. `answer`: what it gave back. `exact`: nothing of that is left
+    /// out (see `HookPrint.answer`).
+    static func step(name: Any?, input: Any?, more: String = "", failed: Bool?, error: Any?, answer: Any? = nil, exact: Bool = false, key: SymmetricKey) -> HookStep? {
         guard let name = token(name, limit: 64) else { return nil }
         var fields = input as? [String: Any] ?? [:]
         if let text = input as? String, text.utf8.count <= HookWire.inputLimit,
            let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] { fields = object }
-        var step = HookStep(name: name, call: HookPrint.of(name + "\n" + HookPrint.canonical(input), key: key), failed: failed)
+        var step = HookStep(name: name, call: HookPrint.of(name + "\n" + HookPrint.canonical(input) + more, key: key), failed: failed)
         if failed == true, let error, !(error is NSNull) {
             let text = error as? String ?? HookPrint.canonical(error)
             step.error = HookPrint.of(HookPrint.error(text), key: key)
+        }
+        if failed != true, let answer, !(answer is NSNull) {
+            step.answer = HookPrint.of(HookPrint.answer(answer as? String ?? HookPrint.canonical(answer), exact: exact), key: key)
         }
         // A file's name is the user's own, and is shown; its path is only compared. An editor's `view` changes nothing.
         if editing.contains(name.lowercased()), fields["command"] as? String != "view", let path = editedPath(fields) {
             step.file = HookPrint.of(path, key: key)
             step.fileName = line(URL(fileURLWithPath: path).lastPathComponent).flatMap { $0.isEmpty || $0.count > 80 ? nil : $0 }
+            step.changes = true
         } else {
             step.command = stepWords(fields["command"] ?? fields["cmd"])
+            // An editor's own `command`, such as `view`, is no command for the shell.
+            if !editing.contains(name.lowercased()), alters(fields["command"] ?? fields["cmd"]) { step.changes = true }
         }
         return step
     }

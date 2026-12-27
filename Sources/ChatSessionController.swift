@@ -1792,9 +1792,13 @@ final class ChatSessionController {
             step(inner)
         case .toolFinished(let id, let output, let failed):
             if failed, output?.hasPrefix("[Request interrupted by user") == true { return }
-            guard case .tool(let call)? = transcript.item(id)?.content,
-                  let step = HookEvents.step(name: call.name, input: call.input, failed: failed, error: failed ? output : nil, key: key)
+            guard case .tool(let call)? = transcript.item(id)?.content else { return }
+            // Codex names an edit's file alone, and says what changed in it beside: two edits of one file are not the same call.
+            let changed = call.kind == .edit ? call.diffs.map { diff in "\n" + diff.path + diff.hunks.flatMap(\.lines).filter { $0.kind != .context }.map { "\n\($0.kind)" + $0.text }.joined() }.joined() : ""
+            guard var step = HookEvents.step(name: call.name, input: call.input, more: changed, failed: failed, error: failed ? output : nil,
+                                             answer: output ?? call.output, exact: !ChatMCPTool.steps(call).isEmpty, key: key)
             else { return }
+            if call.kind == .edit { step.changes = true }
             heard(.report(HookReport(step: step), window: nil))
         default:
             break

@@ -66,6 +66,18 @@ extension Tests {
         check(HookPrint.error("Failed in 412ms at line 31\n\n  expected 4.5") == HookPrint.error("Failed in 9ms at line 31 expected 4.5")
               && HookPrint.error("Failed in 412ms") != HookPrint.error("Passed in 412ms"),
               "The same error with other times, counts or spaces is the same error")
+        func same(_ a: String, _ b: String, exact: Bool = false) -> Bool { HookPrint.answer(a, exact: exact) == HookPrint.answer(b, exact: exact) }
+        check(same("12 passed in 1.24 s", "12 passed in 980ms") && same("Built at 14:02:11", "Built at 9:15") && same("2026-12-27 done", "2026-12-28 done")
+              && same(#"{"stdout":"ok","durationMs":412}"#, #"{"stdout":"ok","durationMs":9}"#) && same("written\n<shellId: 3 completed with exit code 0>", "written\n<shellId: 4 completed with exit code 0>")
+              && !same("12 passed in 1.24 s", "13 passed in 1.24 s") && !same("40 % done", "42 % done") && !same("Quantity: 3", "Quantity: 4"),
+              "What a call gives back is the same with another time in it, and not with another figure: a job that comes along is news")
+        check(!same("Ships in 2 days, 14:02", "Ships in 2 days, 14:03", exact: true) && same("a", "a", exact: true), "Of a page in the browser every sign counts")
+        let long = String(repeating: "x", count: 200_000)
+        check(HookPrint.answer(long).utf8.count == 65_536 && !same(long + "a", long + "b") && !same("a" + long, "b" + long), "Of a very long text its beginning and its end count")
+        check(["npm test", "sed -i '' s/a/b/ x", "cat a > b", "ls && rm a", "cd app && npm test", "\"$HELPER\" click e5", "git commit -m x", "cat <<EOF"].allSatisfy { HookEvents.alters($0) }
+              && ["ls -la", "cat a.ts", "cd /Users/person/app && git status", "git diff --stat", "grep -rn foo src", "rg foo"].allSatisfy { !HookEvents.alters($0) }
+              && !HookEvents.alters(["bash", "-lc", "git log -3"]) && HookEvents.alters(["bash", "-lc", "make"]) && !HookEvents.alters(nil) && !HookEvents.alters(5),
+              "A command may change something unless its program only looks and it is one command")
     }
 
     // MARK: Each harness's end of a tool call
@@ -83,6 +95,8 @@ extension Tests {
         check(failed?.step?.name == "Bash" && failed?.step?.command == "npm run test:contrast" && failed?.step?.failed == true
               && failed?.step?.error != nil && failed?.step?.file == nil && failed?.tool == nil && failed?.state == nil,
               "Claude Code: a command that failed is its first words, its call and its error in fingerprints, and nothing for the network")
+        check(worked?.step?.answer?.count == HookPrint.length && failed?.step?.answer == nil && worked?.step?.changes == true,
+              "What it gave back when it worked is a fingerprint too, and that a command may have changed something is said")
         check(worked?.step?.failed == false && worked?.step?.call == failed?.step?.call && worked?.step?.error == nil
               && worked?.tool == HookTool(phase: .post, name: "Bash", id: "toolu_02", command: "npm run"),
               "The same command that worked is the same call, whatever the model wrote about it, and still tells the network what ran")
@@ -133,7 +147,7 @@ extension Tests {
         // Pi and Oh My Pi, through the app's extensions
         check(report("pi", "tool_result", Ends.piFailed)?.step?.failed == true && report("pi", "tool_result", Ends.piFailed)?.step?.command == "npm run test:contrast"
               && report("pi", "tool_result", Ends.piWorked)?.step == HookStep(name: "edit", call: report("pi", "tool_result", Ends.piWorked)!.step!.call,
-                                                                               failed: false, file: print("src/app.ts"), fileName: "app.ts")
+                                                                               failed: false, changes: true, file: print("src/app.ts"), fileName: "app.ts")
               && report("omp", "tool_result", Ends.ompEdit)?.step?.fileName == "app.ts" && report("omp", "tool_result", Ends.ompEdit)?.step?.failed == true,
               "Pi and Oh My Pi: a tool's result says whether it failed, and an edit which file it was for")
 
@@ -141,11 +155,11 @@ extension Tests {
         // no error text.
         var sent = ""
         for (harness, event, payload) in [("claude", "PostToolUseFailure", Ends.claudeFailed), ("claude", "PostToolUseFailure", Ends.claudeEdit),
-                                          ("copilot", "postToolUse", Ends.copilotFailed), ("qwen", "PostToolUseFailure", Ends.qwenEdit),
+                                          ("claude", "PostToolUse", Ends.claudeWorked), ("claude", "PostToolUse", Ends.claudeRead), ("copilot", "postToolUse", Ends.copilotFailed), ("qwen", "PostToolUseFailure", Ends.qwenEdit),
                                           ("opencode", "tool", Ends.opencodeExit), ("pi", "tool_result", Ends.piFailed)] {
             if let made = report(harness, event, payload), let data = try? JSONEncoder().encode(made) { sent += String(decoding: data, as: UTF8.self) }
         }
-        check(!sent.isEmpty && ["/Users/person", "WCAG", "3.9:1", "not found", "grey-500", "old_str", "description", "Run the contrast", "exited"]
+        check(!sent.isEmpty && ["/Users/person", "WCAG", "3.9:1", "not found", "grey-500", "old_str", "description", "Run the contrast", "exited", "stdout", "interrupted"]
                 .allSatisfy { !sent.contains($0) },
               "What is sent holds fingerprints, names and first words only: no path, input or error")
         check(HookEvents.stepWords("FOO=1 npm run test:contrast -- --watch") == "npm run test:contrast"
@@ -185,7 +199,7 @@ extension Tests {
         watch.record(step("c1", failed: false), at: at(64))
         check(watch.shown?.kind == .repeating && watch.shown?.count == 5, "Five runs that work, with the same input, are a repeat")
 
-        // (b) The same call five times, whatever came of it.
+        // (b) The same call five times, where what came of it is not known.
         watch.begin(at: start)
         for second in 1 ... 4 { watch.record(step("c2", failed: nil), at: at(Double(second))) }
         check(watch.shown == nil, "Four times is not yet a pattern")
@@ -197,6 +211,33 @@ extension Tests {
         check(watch.shown?.kind == .failing && watch.shown?.count == 5, "A call that fails five times is one finding, the failure")
         watch.dismiss()
         check(watch.shown == nil, "Put away, it does not come back as a repeat")
+
+        // Nothing new in between, and the same answer: only that is a circle.
+        func ran(_ call: String, _ answer: String?, _ command: String? = nil, changes: Bool = false, file: String? = nil) -> HookStep {
+            HookStep(name: file == nil ? "Bash" : "Edit", command: command, call: call, failed: false, answer: answer, changes: changes || file != nil ? true : nil,
+                     file: file, fileName: file.map { $0 + ".swift" })
+        }
+        func found(_ steps: [HookStep]) -> StuckFinding? {
+            var watch = StuckWatch(at: start)
+            for (index, step) in steps.enumerated() { watch.record(step, at: at(Double(index))) }
+            return watch.shown
+        }
+        let test = ran("npm test", "12 passed", "npm test", changes: true)
+        check(found((1 ... 8).flatMap { [ran("edit \($0)", "ok", file: "f"), test] }) == nil, "The tests after each of eight edits, each time the same, are no circle")
+        check(found((1 ... 8).flatMap { [ran("sed \($0)", "", "sed", changes: true), test, ran("git status", "M a", "git status")] }) == nil,
+              "Nor after each command that may have changed something, with the repository asked each time")
+        check(found((1 ... 8).flatMap { [ran("read \($0)", "text \($0)"), test] })?.count == 8, "To read another file in between is nothing new done: the same tests eight times are")
+        check(found([ran("edit 1", "ok", file: "f")] + Array(repeating: test, count: 5))?.count == 5 && found([ran("edit 1", "ok", file: "f")] + Array(repeating: test, count: 4)) == nil,
+              "After the last edit the runs count afresh")
+        check(found((1 ... 5).flatMap { _ in [ran("to blue", "ok", file: "f"), ran("to red", "ok", file: "f")] })?.kind == .repeating, "An edit and its opposite by turns are one")
+        check(found((1 ... 5).flatMap { _ in [ran("grep", "a.ts"), ran("cat a.ts", "code")] })?.count == 5, "So are the same two looks by turns")
+        check(found((1 ... 9).map { ran("click", "Quantity: \($0)", changes: true) }) == nil && found((1 ... 9).map { ran("curl", "\($0 * 10) %", "curl", changes: true) }) == nil,
+              "A call that comes to something else each time gets on: a counter, a job that is waited for")
+        check(found((1 ... 4).map { ran("curl", "\($0) %", "curl", changes: true) } + Array(repeating: ran("curl", "4 %", "curl", changes: true), count: 4))?.count == 5,
+              "Until it stands still")
+        var failedEdit = ran("edit 9", nil, file: "g")
+        failedEdit.failed = true
+        check(found([test, test, test, failedEdit, test, test])?.count == 5, "An edit that failed changed nothing")
 
         // (c) Edits to one file.
         watch.begin(at: start)

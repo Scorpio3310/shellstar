@@ -29,6 +29,7 @@ extension Tests {
         try chatStateKept(root)
         try await chatStateSwitch(root)
         try await chatStateCommands(root)
+        try await chatStateNight(root)
         try await chatStateFresh(root)
         try await chatStateCodexAskFirst(root)
         try await chatStateRevertsKept(root)
@@ -339,6 +340,41 @@ extension Tests {
         check(log.lines.dropFirst(3) == ["resume \(id), after it ended"],
               "The terminal starts again on the same conversation once the Chat view's program has gone, and nothing else started meanwhile")
         _ = chats
+    }
+
+    /// A healthy night's work is no circle, or a task of Run Later would end by it: the tests after each edit. Codex names of an
+    /// edit the file alone, so all six look the same but for what they changed.
+    static func chatStateNight(_ root: URL) async throws {
+        let (chats, _, _) = watched(), engine = FakeChatEngine()
+        chats.chatMode.engine = { _, _ in engine }
+        chats.chatMode.history = { _, _, _ in nil }
+        chats.chatMode.retire = { _ in }
+        let chat = OpenChat.still(folder: root.appendingPathComponent("night").path, model: "demo-model", tool: "claude", mode: .resume, phase: .running, activity: .idle)
+        chat.note(session: "2d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d")
+        chats.add(chat)
+        _ = await chat.switchToChat()
+        guard let conversation = chat.conversation else { return check(false, "The chat moves to the Chat view") }
+        _ = await until { conversation.phase == .running }
+        try await conversation.send("Refactor it")
+        _ = await until { chat.activity == .working }
+        func tests(_ id: String) async {
+            await engine.say(.toolStarted(id: id, name: "Bash", kind: .execute, title: "npm test"), .toolInput(id: id, #"{"command":"npm test"}"#),
+                             .toolFinished(id: id, output: "12 passed in \(id.count).2 s", failed: false))
+        }
+        for round in 1 ... 6 {
+            await engine.say(.toolStarted(id: "change-\(round)", name: "fileChange", kind: .edit, title: "a.ts"),
+                             .toolInput(id: "change-\(round)", #"{"changes":[{"path":"a.ts","kind":"update"}]}"#),
+                             .toolUpdated(id: "change-\(round)", ChatToolUpdate(diffs: [DiffModel.writing("let a = \(round)\n", path: chat.folder + "/a.ts")])),
+                             .toolFinished(id: "change-\(round)", output: nil, failed: false))
+            await tests("test-\(round)")
+        }
+        await engine.say(.toolStarted(id: "mark", name: "Read", kind: .read, title: "b.ts"), .toolFinished(id: "mark", output: "b", failed: false))
+        check(await until { conversation.transcript.item("mark") != nil } && chat.circles == nil && chat.stuck == nil,
+              "Six edits of one file and the same tests after each are no circle: a task of Run Later goes on")
+        for round in 1 ... 4 { await tests("again-\(round)") }
+        check(await until { chat.circles != nil } && chat.circles?.kind == .repeating && chat.circles?.count == 5, "The same tests five times with nothing done in between are one")
+        chats.close(chat)
+        _ = await until { !chats.busy }
     }
 
     /// A new Claude Code chat moved to the Chat view before its first message: Claude Code says the conversation's id as

@@ -44,11 +44,15 @@ struct StuckFinding: Equatable, Sendable {
 ///
 /// - The same call ends in the same failure 3 times.
 /// - Edits to one file fail 3 times.
-/// - The same call, with the same input, runs 5 times, whatever came of it.
+/// - The same call, with the same input, comes to the same 5 times, and nothing new was done in between.
 /// - One reply of the chat's model runs for 8 minutes or more, with no tool call of the chat's in that time.
 ///
 /// A later run of the call that works takes back its failures, and its runs count afresh; an edit of the file that
-/// works takes back the failed edits. A call that failed since it last worked does not count as a repeat.
+/// works takes back the failed edits. A call that failed since it last worked does not count as a repeat. Nor does one that
+/// runs again after something new that may have changed what it comes to: an edit or a command that the turn did not have
+/// before, and that worked. So the tests may run after each edit, and the state of the repository be asked for as often as one
+/// likes, while an edit and its opposite by turns, or the same two commands, are a circle. Without the call's answer, as in a
+/// harness's terminal that does not say it, the same input alone counts.
 /// Otherwise what was found stays until the turn ends, so that the bar does not come and go. Put away, a finding stays
 /// away for the rest of the turn; another one can still show.
 struct StuckWatch: Sendable {
@@ -64,8 +68,9 @@ struct StuckWatch: Sendable {
         var file: String?
     }
     private var calls: [String: Call] = [:]
-    /// How many times each call ran in the turn.
+    /// How many times each call came to the same since something new was done, and what it came to.
     private var runs: [String: Int] = [:]
+    private var answers: [String: String] = [:]
     /// How many times each call ended in each failure since it last worked, by the call and the error.
     private var failures: [String: Int] = [:]
     /// The calls that failed since they last worked. Their failures say what they repeat.
@@ -93,7 +98,13 @@ struct StuckWatch: Sendable {
     mutating func record(_ step: HookStep, at time: Date) {
         quiet = time
         reply = nil
+        if calls[step.call] == nil, step.changes == true, step.failed != true { runs = [:] }
         calls[step.call] = Call(name: step.name, command: step.command, file: step.file)
+        // Another answer than the last time: it got somewhere, as a page further on or a job that comes along.
+        if let answer = step.answer {
+            if let last = answers[step.call], last != answer { runs[step.call] = 0 }
+            answers[step.call] = answer
+        }
         runs[step.call, default: 0] += 1
         if let file = step.file, let name = step.fileName { names[file] = name }
         switch step.failed {

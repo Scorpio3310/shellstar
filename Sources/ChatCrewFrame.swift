@@ -51,6 +51,11 @@ struct ChatCrewFrame: View {
     let steps: [ChatSteps.Step]
     @Environment(\.chatScroll) private var scroll
     @Environment(\.chatType) private var type
+    /// Somebody is at the frame: with the pointer, the keyboard or VoiceOver.
+    @State private var over = false
+    @FocusState private var key: String?
+    @AccessibilityFocusState private var voice: String?
+    @State private var hold = ChatCrewHold()
 
     /// What keeps the frame's fold, by the first call that started one of it.
     nonisolated static func id(_ call: String) -> String { "crew:" + call }
@@ -59,7 +64,7 @@ struct ChatCrewFrame: View {
         let clock = conversation.meter.clock
         let agents = ChatAgents.of(steps, told: conversation.agents, folder: conversation.folder) { (clock.began[$0], clock.took[$0]) }
         Group {
-            if agents.contains(where: \.live) { frame(agents) } else { line(agents) }
+            if agents.contains(where: \.live) || hold.held { frame(agents) } else { line(agents) }
         }
         .animation(ChatMotion.snappy, value: agents.map(\.live))
     }
@@ -68,7 +73,7 @@ struct ChatCrewFrame: View {
 
     private func frame(_ agents: [ChatAgent]) -> some View {
         let fold = Self.id(steps[0].id), all = conversation.folds.shows(fold, standard: false)
-        let shown = all ? agents : ChatAgents.shown(agents), rest = agents.filter { agent in !shown.contains { $0.id == agent.id } }
+        let shown = hold.shown(agents, all: all), here = over || key != nil || voice != nil, rest = agents.filter { agent in !shown.contains { $0.id == agent.id } }
         let ends = agents.filter { $0.live && $0.stops }
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: ChatStep.gap) {
@@ -97,6 +102,16 @@ struct ChatCrewFrame: View {
         .padding(.horizontal, 12).padding(.vertical, 5)
         .background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous).strokeBorder(ChatColumn.line) }
+        .onHover { over = $0 }
+        .onChange(of: here) { _, here in
+            if here { hold.hold(shown) } else { withAnimation(ChatMotion.snappy) { hold.release() } }
+        }
+        // Opened to all, or back, by whoever is at it: the rows are those that stand there from then on.
+        .onChange(of: all) { _, all in
+            guard hold.held else { return }
+            hold.release()
+            hold.hold(all ? agents : ChatAgents.shown(agents))
+        }
         .padding(.vertical, 6)
         .accessibilityElement(children: .contain)
     }
@@ -155,7 +170,7 @@ struct ChatCrewFrame: View {
 
     private func row(_ agent: ChatAgent) -> some View {
         let id = "agent:" + agent.id, opens = agent.says?.contains(where: { !$0.isWhitespace }) == true && !agent.live, open = opens && conversation.folds.shows(id, standard: false)
-        return ChatAgentRow(agent: agent, open: open, opens: opens, marks: marks(agent)) {
+        return ChatAgentRow(agent: agent, open: open, opens: opens, marks: marks(agent), emptied: hold.ended(agent), here: ChatCrewHere(key: $key, voice: $voice)) {
             scroll.fold(opens: !open) { conversation.folds.flip(id) }
         } stop: { end(agent) }
     }
@@ -175,6 +190,19 @@ struct ChatCrewFrame: View {
     }
 }
 
+/// Tells the frame which of its buttons the keyboard or VoiceOver is at.
+struct ChatCrewHere {
+    let key: FocusState<String?>.Binding
+    let voice: AccessibilityFocusState<String?>.Binding
+}
+private struct ChatCrewHereAt: ViewModifier {
+    let here: ChatCrewHere?
+    let id: String
+    func body(content: Content) -> some View {
+        if let here { content.focused(here.key, equals: id).accessibilityFocused(here.voice, equals: id) } else { content }
+    }
+}
+
 /// One agent: its state, its task and its time on the first line, what it does or came back with on the second. Both are
 /// always there, so a row is as tall at its start as at its end.
 struct ChatAgentRow: View {
@@ -182,6 +210,9 @@ struct ChatAgentRow: View {
     let open: Bool
     let opens: Bool
     var marks: [String] = []
+    /// It had a Stop when somebody came to the frame, and has ended since.
+    var emptied = false
+    var here: ChatCrewHere?
     let toggle: () -> Void
     let stop: () -> Void
     @State private var over = false
@@ -196,16 +227,8 @@ struct ChatAgentRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: ChatStep.gap) {
-                Button(action: toggle) { words }.buttonStyle(.plain).allowsHitTesting(opens)
-                    .accessibilityLabel(ChatAgentWords.spoken(agent) + marks.map { ", " + $0 }.joined())
-                    .accessibilityValue(opens ? open ? "Expanded" : "Collapsed" : "")
-                    .accessibilityHint(opens ? open ? "Hides its report" : "Shows its report" : "")
-                    .accessibilityAddTraits(traits)
-                    .accessibilityRemoveTraits(opens ? [] : .isButton)
-                if agent.live, agent.stops {
-                    Button("Stop", action: stop).buttonStyle(.plain).foregroundStyle(Color(nsColor: .linkColor)).fixedSize().frame(height: line).padding(.top, Self.edge)
-                        .help("Ends this agent. The chat goes on.").accessibilityLabel("Stop " + ChatAgentWords.brief(agent.task))
-                }
+                said
+                ending
             }
             if open, let says = agent.says {
                 Group {
@@ -217,6 +240,26 @@ struct ChatAgentRow: View {
         .font(type.stepFont).foregroundStyle(ChatInk.secondary)
         .onHover { over = $0 }
         .help(agent.task.count > ChatAgentWords.brief(agent.task).count ? String(agent.task.prefix(600)) : "")
+    }
+
+    private var said: some View {
+        let label = ChatAgentWords.spoken(agent) + marks.map { ", " + $0 }.joined()
+        let value = opens ? open ? "Expanded" : "Collapsed" : "", hint = opens ? open ? "Hides its report" : "Shows its report" : ""
+        return Button(action: toggle) { words }.buttonStyle(.plain).allowsHitTesting(opens)
+            .accessibilityLabel(label).accessibilityValue(value).accessibilityHint(hint)
+            .accessibilityAddTraits(traits).accessibilityRemoveTraits(opens ? [] : .isButton)
+            .modifier(ChatCrewHereAt(here: here, id: "row:" + agent.id))
+    }
+    /// Stop, or its empty place once the agent has ended: a click that comes too late does nothing. It is the same button, so that
+    /// the keyboard and VoiceOver stay at it.
+    @ViewBuilder private var ending: some View {
+        if emptied || agent.live && agent.stops {
+            let task = ChatAgentWords.brief(agent.task)
+            Button("Stop") { if !emptied { stop() } }
+                .buttonStyle(.plain).foregroundStyle(Color(nsColor: .linkColor)).fixedSize().opacity(emptied ? 0 : 1).frame(height: line).padding(.top, Self.edge)
+                .help(emptied ? "" : "Ends this agent. The chat goes on.").accessibilityLabel(emptied ? task + " has ended" : "Stop " + task)
+                .modifier(ChatCrewHereAt(here: here, id: "stop:" + agent.id))
+        }
     }
 
     /// What it came back with is written for a reader, as a reply is, and reads as one, under the head that every box has.

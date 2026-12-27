@@ -9,6 +9,7 @@ extension Tests {
     static func chatAgents() async throws {
         chatAgentWords()
         chatAgentsShown()
+        chatAgentsHeld()
         chatAgentsOfCalls()
         chatAgentBlocks()
         try await chatAgentsKept()
@@ -163,6 +164,28 @@ extension Tests {
         var later = twelve
         later[2].state = .done
         check(ChatAgents.shown(later).map(\.id) == ["4", "5", "6", "11", "12"], "Agents: one that is through makes room for one at work: \(ChatAgents.shown(later).map(\.id))")
+    }
+
+    /// Somebody is at the frame: no row takes another place under the pointer.
+    static func chatAgentsHeld() {
+        var agents = (1 ... 12).map { agent("\($0)", $0 <= 2 ? .done : .working) }, hold = ChatCrewHold()
+        func shown(_ all: Bool = false) -> [String] { hold.shown(agents, all: all).map(\.id) }
+        let before = shown()
+        hold.hold(hold.shown(agents, all: false))
+        agents[3].state = .done
+        check(before == ["3", "4", "5", "6", "7"] && shown() == before && hold.ended(agents[3]) && !hold.ended(agents[4]), "Agents: one that ends keeps its row while the pointer is over the frame: \(shown())")
+        agents[8].asks = true
+        agents[0].state = .failed
+        check(shown() == ["3", "4", "5", "6", "7", "1", "9"], "Agents: one that asks or failed comes under the rows that stand there: \(shown())")
+        for place in agents.indices { agents[place].state = .done; agents[place].asks = false }
+        check(Array(shown().prefix(5)) == before && hold.held, "Agents: also once all are through")
+        hold.release()
+        check(shown() == ["1", "2", "3", "4", "5"] && !hold.ended(agents[3]), "Agents: once the pointer has left they stand as ever: \(shown())")
+        // Opened to all, one that an agent starts meanwhile comes last, though it belongs to the first.
+        agents = [agent("a"), agent("b")]
+        hold.hold(agents)
+        agents = [agent("a"), agent("a1"), agent("b"), agent("c")]
+        check(shown(true) == ["a", "b", "a1", "c"] && shown() == ["a", "b", "a1", "c"], "Agents: those that are started meanwhile come after them: \(shown(true))")
     }
 
     private static func call(_ id: String, _ name: String, _ status: ChatToolCall.Status, _ title: String = "", input: String = "{}", output: String = "", kind: ChatToolCall.Kind = .other, parent: String? = nil) -> ChatItem {

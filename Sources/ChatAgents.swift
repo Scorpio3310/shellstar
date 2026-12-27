@@ -153,6 +153,34 @@ struct ChatAgents: Equatable, Sendable {
     }
 }
 
+/// What keeps the rows of a frame in their places while somebody is at it, with the pointer, the keyboard or VoiceOver: a row
+/// that moved up as another agent ended would put its Stop under the pointer, and end the wrong one.
+struct ChatCrewHold: Equatable, Sendable {
+    /// The rows as they stood when somebody came, and those that could be stopped then.
+    private(set) var rows: [String]?
+    private(set) var ends: Set<String> = []
+
+    var held: Bool { rows != nil }
+    mutating func hold(_ shown: [ChatAgent]) {
+        guard rows == nil else { return }
+        rows = shown.map(\.id)
+        ends = Set(shown.lazy.filter { $0.live && $0.stops }.map(\.id))
+    }
+    mutating func release() { (rows, ends) = (nil, []) }
+
+    /// The agents in view. While they are held each keeps its place, also one that has ended, and what comes to them comes
+    /// after them. `all`: the frame is opened to every one.
+    func shown(_ agents: [ChatAgent], all: Bool) -> [ChatAgent] {
+        let now = all ? agents : ChatAgents.shown(agents)
+        guard let rows else { return now }
+        var kept = rows.compactMap { id in agents.first { $0.id == id } }
+        for agent in now where !rows.contains(agent.id) && (all || agent.asks || agent.state == .failed || kept.count < ChatAgents.limit) { kept.append(agent) }
+        return kept
+    }
+    /// Whether a row had a Stop as somebody came, which it has no more: its place stays, and does nothing.
+    func ended(_ agent: ChatAgent) -> Bool { ends.contains(agent.id) && !agent.live }
+}
+
 /// The words of the agents, in the frame, on its line and for VoiceOver.
 enum ChatAgentWords {
     /// The line under the turn while only agents work. Their number and how each gets on is in the frame.

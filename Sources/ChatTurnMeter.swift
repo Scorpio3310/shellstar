@@ -92,8 +92,10 @@ enum ChatTurnPhase: Equatable, Sendable {
     /// while a tool runs): it is loaded, queued or reads; without it, a model asked 2 seconds ago that has not answered
     /// reads its prompt.
     /// `crew`: the agents that alone work for the turn. The engine's word is about them then, one or another. `framed`: how they
-    /// are stands in their frame in this turn, and is not said twice.
-    static func of(doing: String, engine: EngineTurnActivity?, waiting: TimeInterval?, crew: ChatCrew? = nil, framed: Bool = false) -> ChatTurnPhase {
+    /// are stands in their frame in this turn, and is not said twice. `runs`: a call is at work. Then the turn does that, whatever came
+    /// after it: of two side by side the one that ended first asks nobody anything, and the model reads no results while the other runs.
+    static func of(doing: String, engine: EngineTurnActivity?, waiting: TimeInterval?, crew: ChatCrew? = nil, framed: Bool = false, runs: Bool = false) -> ChatTurnPhase {
+        if runs { return .other(doing) }
         switch doing {
         case "Thinking": return .thinking
         case "Writing": return .writing
@@ -454,9 +456,10 @@ final class ChatTurnMeter {
     }
 }
 
-/// The line under the last words while a turn runs: what it does and one time, for how long or how long yet. While the
-/// model thinks it opens to the thought, which has no other line then. It asks the chat's engine what it does each second
-/// while it shows (see `EngineTurnActivity.read`). How fast the model writes is in the status bar.
+/// The line at the foot of a turn that runs: what it does and one time, for how long or how long yet. A step that runs is said here
+/// and nowhere else. While the model thinks the line opens to the thought, which has no other line then, and while a command runs to
+/// what it prints. It asks the chat's engine what it does each second while it shows (see `EngineTurnActivity.read`). How fast the
+/// model writes is in the status bar.
 struct ChatPhaseLine: View {
     let state: PickerState
     let chat: OpenChat
@@ -464,38 +467,45 @@ struct ChatPhaseLine: View {
     /// What the model thinks now, by its item's id.
     var thought: (id: String, thinking: ChatThinking)? = nil
     @Environment(\.chatScroll) private var scroll
+    @Environment(\.chatType) private var type
+    @State private var spoken = ChatSpoken()
+
+    /// The fold of a command's output under this line, or of a summary. It goes with them: the next one starts closed.
+    static func fold(_ id: String) -> String { "now:" + id }
 
     var body: some View {
-        let open = thought.map { conversation.folds.shows($0.id, standard: ChatFolds.opensThinking($0.thinking)) } ?? false
+        let turn = conversation.transcript.openTurn, step = ChatNow.of(turn, folder: conversation.folder), thought = step == nil ? thought : nil
+        let command = step?.command, printed = command.flatMap { id -> ChatToolCall? in
+            guard case .tool(let call)? = conversation.transcript.item(id)?.content else { return nil }
+            return call
+        }
+        // A summary stands open where it has a line of its own, and is closed here: its heading is said.
+        let fold = thought.map { ChatFolds.opensThinking($0.thinking) ? Self.fold($0.id) : $0.id } ?? command.map(Self.fold)
+        let open = fold.map { conversation.folds.shows($0, standard: false) } ?? false
         VStack(alignment: .leading, spacing: 0) {
-            Button {
-                if let thought { scroll.fold(opens: !open) { conversation.folds.flip(thought.id) } }
-            } label: {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    let meter = conversation.meter, turn = conversation.transcript.openTurn
-                    let phase = ChatTurnPhase.of(doing: ChatProgress.doing(turn), engine: meter.engine, waiting: meter.waiting(at: context.date),
-                                                  crew: conversation.transcript.crew, framed: conversation.framed)
-                    ChatStepLine(symbol: "sparkle", open: open, opens: thought != nil, holds: thought != nil, live: true) {
-                        Text(Self.words(phase, turn: turn, left: meter.reads.end?.timeIntervalSince(context.date),
-                                        elapsed: conversation.turnBegan.map { context.date.timeIntervalSince($0) }, folder: conversation.folder))
-                            .monospacedDigit().lineLimit(1)
-                        // How far the prompt is read, where the engine says.
-                        if let share = phase.share {
-                            ProgressView(value: share).progressViewStyle(.linear).controlSize(.small).frame(width: 96)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .help([phase.detail, Self.help(phase, waited: meter.waiting(at: context.date))].compactMap { $0 }.filter { !$0.isEmpty }
-                        .joined(separator: "\n"))
+            if let fold {
+                // A button only where it opens something, so that the keyboard stops at it then and not else.
+                Button { scroll.fold(opens: !open) { conversation.folds.flip(fold) } } label: { line(thought, open: open, opens: true) }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(.updatesFrequently)
+                    .accessibilityHint(thought != nil ? (open ? "Hides the thinking" : "Shows the thinking") : open ? "Hides the output" : "Shows the output")
+            } else {
+                line(thought, open: false, opens: false).accessibilityElement(children: .combine).accessibilityAddTraits(.updatesFrequently)
+            }
+            if open {
+                if let thought { ChatThoughtText(thinking: thought.thinking) } else if let printed {
+                    ChatOutputView(output: printed.output, tail: true, command: ChatToolWords.command(printed, harness: conversation.harness), brief: true,
+                                   whole: ChatToolWords.command(printed, harness: conversation.harness))
+                        .padding(.leading, ChatStep.indent).padding(.top, 2).padding(.bottom, 8)
                 }
             }
-            .buttonStyle(.plain)
-            .allowsHitTesting(thought != nil)
-            .accessibilityRemoveTraits(thought == nil ? .isButton : [])
-            .accessibilityAddTraits(.updatesFrequently)
-            .accessibilityHint(thought == nil ? "" : open ? "Hides the thinking" : "Shows the thinking")
-            if let thought, open { ChatThoughtText(thinking: thought.thinking) }
         }
+        // VoiceOver hears of each step that goes on for a while, and of one that failed.
+        .onChange(of: step?.text) { _, words in spoken.now(words) }
+        .onChange(of: Self.broke(turn)) { _, id in
+            if let id, case .tool(let call)? = conversation.transcript.item(id)?.content { spoken.failed(call, folder: conversation.folder) }
+        }
+        .onDisappear { spoken.hush() }
         .task(id: conversation.turnBegan) {
             // Only oMLX says what it does; for the others the line goes by the events alone.
             guard chat.engine?.kind == .omlx else { return }
@@ -505,6 +515,44 @@ struct ChatPhaseLine: View {
                 try? await Task.sleep(for: .seconds(1), tolerance: .milliseconds(200))
             }
         }
+    }
+
+    private func line(_ thought: (id: String, thinking: ChatThinking)?, open: Bool, opens: Bool) -> some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let meter = conversation.meter, turn = conversation.transcript.openTurn, phase = Self.phase(conversation, at: context.date)
+            let said = Self.said(phase, turn: turn, left: meter.reads.end?.timeIntervalSince(context.date),
+                                 elapsed: conversation.turnBegan.map { context.date.timeIntervalSince($0) }, thought: thought?.thinking, folder: conversation.folder)
+            let quiet = said.now.call.flatMap { meter.clock.quiet($0, at: context.date) }
+            ChatStepLine(symbol: said.now.symbol, open: open, opens: opens, holds: opens) {
+                ChatLit(key: said.now.text) {
+                    (said.now.code.isEmpty ? Text(said.now.words) : Text("\(Text(said.now.words)) \(Text(said.now.code).font(type.outputFont))"))
+                        .font(type.stepFont).lineLimit(1).truncationMode(.middle)
+                }
+                if let time = said.time { Text("· " + time).monospacedDigit().fixedSize().padding(.leading, -4) }
+                if let quiet { Text("· " + quiet).monospacedDigit().lineLimit(1).padding(.leading, -4) }
+                // How far the prompt is read, where the engine says.
+                if let share = phase.share {
+                    ProgressView(value: share).progressViewStyle(.linear).controlSize(.small).frame(width: 96)
+                        .accessibilityHidden(true)
+                }
+            }
+            .help([phase.detail, Self.help(phase, waited: meter.waiting(at: context.date))].compactMap { $0 }.filter { !$0.isEmpty }
+                .joined(separator: "\n"))
+        }
+    }
+
+    static func phase(_ conversation: ChatSessionController, at now: Date) -> ChatTurnPhase {
+        let meter = conversation.meter, turn = conversation.transcript.openTurn
+        return .of(doing: ChatProgress.doing(turn), engine: meter.engine, waiting: meter.waiting(at: now), crew: conversation.transcript.crew, framed: conversation.framed,
+                   runs: ChatNow.of(turn, folder: conversation.folder) != nil)
+    }
+
+    /// The newest step of the turn that failed.
+    static func broke(_ turn: ChatTurn?) -> String? {
+        turn?.items.suffix(40).last { item in
+            guard item.parent == nil, case .tool(let call) = item.content else { return false }
+            return call.status == .failed && !call.denied
+        }?.id
     }
 
     /// The chat's model by every name its engine may file it under.

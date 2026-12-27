@@ -18,54 +18,42 @@ struct ChatToolGroup: View {
 
     var body: some View {
         let look = ChatRuns.Look(conversation, live: live, going: going)
-        let standard = ChatFolds.standard(items, live: live, long: look.long), firsts = firsts()
+        let firsts = mark.map { ChatRuns.firsts($0.query, in: items, folder: conversation.folder) } ?? [:]
         VStack(alignment: .leading, spacing: 0) {
             // Agents that were started one after another stand in one frame.
             ForEach(ChatCrewPart.of(ChatRuns.rows(items, look), told: conversation.agents)) { part in
                 switch part.kind {
                 case .crew(let steps): ChatCrewFrame(conversation: conversation, steps: steps)
-                case .row(let one): row(one, look, standard: standard, firsts: firsts)
+                case .row(let one): row(one, look, firsts: firsts)
                 }
             }
         }
-        // A command that runs long opens by itself as one does by hand.
-        .animation(ChatMotion.snappy, value: look.long)
     }
 
-    private func row(_ row: ChatRuns.Row, _ look: ChatRuns.Look, standard: Set<String>, firsts: [String: Int]) -> some View {
+    private func row(_ row: ChatRuns.Row, _ look: ChatRuns.Look, firsts: [String: Int]) -> some View {
         Group {
             switch row.kind {
             case .line(let line):
                 ChatRunLine(conversation: conversation, line: line) {
-                    scroll.fold(opens: !line.open) { conversation.folds.run(line.run, open: !line.open) }
+                    scroll.fold(opens: !line.open) { conversation.folds.run(line.run, open: !line.open, line.sort) }
                 }
             case .thought(let item, let fold):
                 if case .thinking(let thinking) = item.content { ChatThinkingView(conversation: conversation, id: item.id, thinking: thinking, fold: fold) }
+            case .note(_, let note): ChatNoteView(note: note)
             case .step(let step):
-                let open = look.folds.chosen[step.id] ?? standard.contains(step.id)
+                let open = look.folds.opens(step.id)
                 ChatToolRow(conversation: conversation, id: step.id, call: step.call, open: open, thoughts: step.thoughts, children: step.inner.count,
                             under: row.newest ? nil : ChatToolWords.under(step, folder: look.folder), answers: step.answers,
-                            brief: step.call.kind == .execute && (step.call.status == .running || look.long.contains(step.id)),
+                            brief: step.call.kind == .execute && step.call.status == .running,
                             mark: mark, first: firsts[step.id] ?? 0) {
                     scroll.fold(opens: !open) {
                         if !row.inside { conversation.folds.keep(step.id) }
-                        conversation.folds.toggle(step.id, in: items, live: live, long: look.long)
+                        conversation.folds.toggle(step.id)
                     }
                 }
             }
         }
         .modifier(ChatRunInside(inside: row.inside))
-    }
-
-    /// Which of find's matches in the group is the first in each step's row.
-    private func firsts() -> [String: Int] {
-        guard let mark else { return [:] }
-        var firsts: [String: Int] = [:], count = 0
-        for step in ChatSteps.of(items) {
-            firsts[step.id] = count
-            count += ChatFinding.ranges(of: mark.query, in: ChatToolWords.title(step.call, folder: conversation.folder)).count
-        }
-        return firsts
     }
 }
 
@@ -95,7 +83,7 @@ struct ChatToolRow: View {
     var under: String? = nil
     /// How the person answered, where it or its agent asked.
     var answers: [ChatSteps.Answer] = []
-    /// A command that runs, or ran long before the person's eyes: it shows the newest lines it printed.
+    /// A command that runs: it shows the newest lines it printed.
     var brief = false
     /// Find's marks, and which of the group's matches is the first in this row.
     var mark: ChatFindMark? = nil
@@ -112,7 +100,7 @@ struct ChatToolRow: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: ChatStep.gap) {
                 Button(action: toggle) {
-                    ChatStepLine(symbol: ChatToolWords.symbol(call, folder: folder), open: open, opens: opens, under: open ? nil : under) { line }
+                    ChatStepLine(symbol: ChatToolWords.symbol(call, folder: folder), open: open, opens: opens, holds: call.status == .failed && !call.denied, under: open ? nil : under) { line }
                 }
                 .buttonStyle(.plain)
                 .allowsHitTesting(opens)

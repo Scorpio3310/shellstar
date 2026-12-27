@@ -472,6 +472,9 @@ final class PickerState {
     private(set) var aster = true
     private(set) var asterAgents = true
     private(set) var asterMoves = true
+    /// How large it is in the room there is. Here and not with a chat, so that the next one opens as this one stands; at first as it
+    /// is in a window of the app's own size.
+    var asterSize = AsterSize.large
     private var asterSaves = 0
     /// The engines whose chats don't take turns: Settings › Engine › Chats Take Turns, switched off.
     private(set) var turnless: Set<EngineKind> = []

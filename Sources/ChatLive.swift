@@ -10,21 +10,16 @@ import AppKit
 /// What shows a time reads it once a second (`TimelineView`), so nothing here is observed but `long`.
 @MainActor @Observable
 final class ChatStepClock {
-    /// A command that has run this long shows what it prints; one that is over sooner stays a line.
+    /// The time of a step that has run this long is said.
     static let patience: TimeInterval = 5
-    /// The commands that ran that long. What they print stays open under them after they are over, for as long as the
-    /// person may be looking (`ChatFolds.watched`).
-    var long: Set<String> = []
     @ObservationIgnored var began: [String: Date] = [:]
     @ObservationIgnored var took: [String: TimeInterval] = [:]
     @ObservationIgnored var printed: [String: Date] = [:]
     @ObservationIgnored var asked: [String: Date] = [:]
-    @ObservationIgnored private var commands: Set<String> = []
 
     func take(_ event: ChatEvent, at now: Date = Date()) {
         switch event {
         case .child(_, let inner): take(inner, at: now)
-        case .toolStarted(let id, _, let kind, _): if kind == .execute { commands.insert(id) }
         case .toolUpdated(let id, let update):
             // A call's time counts from when it runs, not from when it was written or while it waits to be allowed.
             if update.status == .running { begins(id, at: now) }
@@ -41,21 +36,18 @@ final class ChatStepClock {
     private func begins(_ id: String, at now: Date) {
         guard began[id] == nil, took[id] == nil else { return }
         began[id] = now
-        guard commands.contains(id) else { return }
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(Self.patience))
-            guard let self, began[id] == now, took[id] == nil else { return }
-            long.insert(id)
-        }
     }
 
+    /// How long a command that has printed has been quiet, once that is a minute.
+    func quiet(_ id: String, at now: Date) -> String? {
+        printed[id].map { now.timeIntervalSince($0) }.flatMap { $0 >= 60 ? "nothing printed for " + ChatProgress.clock($0) : nil }
+    }
     /// The time on a call's line: while it runs, once that is worth saying, with how long a command that has printed has
     /// been quiet; and afterwards, when it was long.
     func words(_ id: String, running: Bool, at now: Date) -> String? {
         guard running else { return took[id].flatMap { $0 >= 10 ? ChatTimes.length($0) : nil } }
         guard let since = began[id], now.timeIntervalSince(since) >= Self.patience else { return nil }
-        let quiet = printed[id].map { now.timeIntervalSince($0) }.flatMap { $0 >= 60 ? " · nothing printed for " + ChatProgress.clock($0) : nil }
-        return ChatProgress.clock(now.timeIntervalSince(since)) + (quiet ?? "")
+        return ChatProgress.clock(now.timeIntervalSince(since)) + (quiet(id, at: now).map { " · " + $0 } ?? "")
     }
 }
 
@@ -230,21 +222,32 @@ extension ChatProgress {
 }
 
 extension ChatPhaseLine {
-    /// "Writing · 0:41", "Reading your message · about 40 s left": what goes on, and one time. While the prompt is read
-    /// that is the time left, once it can be told, and otherwise how long the turn has taken.
-    static func words(_ phase: ChatTurnPhase, turn: ChatTurn?, left: TimeInterval?, elapsed: TimeInterval?, folder: String? = nil) -> String {
-        var doing = phase.words, time = elapsed.map(ChatProgress.clock)
+    /// What goes on, and one time: "Writing" and "0:41", "Reading your message" and "about 40 s left". While the prompt is read that is
+    /// the time left, once it can be told, and otherwise how long the turn has taken.
+    static func said(_ phase: ChatTurnPhase, turn: ChatTurn?, left: TimeInterval?, elapsed: TimeInterval?, thought: ChatThinking? = nil, folder: String = "") -> (now: ChatNow, time: String?) {
+        var now = ChatNow(symbol: "ellipsis", words: phase.words), time = elapsed.map(ChatProgress.clock)
         switch phase {
-        case .loading(let left?) where left >= 1: time = nil
+        case .loading(let left):
+            now.symbol = "memorychip"
+            if let left, left >= 1 { time = nil }
+        case .queued: now.symbol = "hourglass"
         case .reading:
             // After the first tool call it reads what the tools gave back, not the person's message.
             let called = turn?.items.contains { if case .tool = $0.content { $0.parent == nil } else { false } } == true
-            doing = called ? "Reading the results" : "Reading your message"
+            now = ChatNow(symbol: "ellipsis.bubble", words: called ? "Reading the results" : "Reading your message")
             if let left { time = ChatReadingEnd.words(left) }
-        case .other: doing = ChatProgress.step(turn, folder: folder) ?? doing
-        default: break
+        case .thinking: now = ChatNow(symbol: "brain", words: ChatNow.heading(thought) ?? phase.words)
+        case .writing: now.symbol = "text.cursor"
+        case .other(let doing):
+            if let step = ChatNow.of(turn, folder: folder) { now = step } else if doing.contains("agent") { now.symbol = "person.2" }
+            else if doing == "Working", let heading = ChatNow.heading(thought) { now = ChatNow(symbol: "brain", words: heading) }
         }
-        return [doing, time].compactMap { $0 }.joined(separator: " · ")
+        return (now, time)
+    }
+    /// The same in one: "Writing · 0:41".
+    static func words(_ phase: ChatTurnPhase, turn: ChatTurn?, left: TimeInterval?, elapsed: TimeInterval?, thought: ChatThinking? = nil, folder: String = "") -> String {
+        let said = said(phase, turn: turn, left: left, elapsed: elapsed, thought: thought, folder: folder)
+        return [said.now.text, said.time].compactMap { $0 }.joined(separator: " · ")
     }
 }
 

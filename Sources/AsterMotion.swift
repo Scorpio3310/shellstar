@@ -25,10 +25,15 @@ struct AsterPart: Equatable, Sendable {
         case streak1 = "shooting.tail1", streak2 = "shooting.tail2", streak3 = "shooting.tail3", streak4 = "shooting.tail4", falling = "shooting.star"
         case z0 = "sleeps.z0", z1 = "sleeps.z1"
         case small0, small1, small2, small3, small4
+        /// What flies from a small one to the big one, and shines as it is caught.
+        case gift, ray0, ray1, ray2
 
         static let sparks: [Name] = [.spark0, .spark1, .spark2, .spark3, .spark4, .spark5, .spark6, .spark7, .spark8]
         static let streaks: [Name] = [.streak1, .streak2, .streak3, .streak4]
         static let smalls: [Name] = [.small0, .small1, .small2, .small3, .small4]
+        static let rays: [Name] = [.ray0, .ray1, .ray2]
+        /// It flies over the whole row, and not in the big star's box.
+        var flies: Bool { self == .gift }
     }
     /// Where a part is cut off, in cells of the box: text runs inside its screen.
     struct Clip: Equatable, Sendable { var x: Double, y: Double, wide: Double, high: Double }
@@ -638,6 +643,41 @@ enum AsterMotion {
         return ordered(now.parts + leaves(last, at, from, s, down: down, calms: calms) + comes(scene, s, now, skips: skips, calms: calms))
     }
 
+    // MARK: A small one's spark
+
+    /// A small one that is through throws its spark to the big one so long after it has begun to wave, and the big one looks at it, catches it with its left hand
+    /// and glows for a moment. All of it together takes so long.
+    static let throwing = 0.6, catching = 2.7
+    /// The big star as it catches: what else it does goes on, but its left hand and its eyes are there for this. `s`: since the small one began.
+    static func catches(_ stance: AsterStance, _ s: Double) -> AsterStance {
+        let u = s + 0.5
+        guard u >= 0.5, u < 0.5 + catching else { return stance }
+        var one = stance
+        one.left = track(u, [.init(0.9, stance.left), .init(1.4, 0), .init(2.6, 0), .init(3, stance.left)])
+        one.lookX = track(u, [.init(0.5, stance.lookX), .init(0.8, -1), .init(2.6, -1), .init(3, stance.lookX)])
+        one.lookY = track(u, [.init(0.5, stance.lookY), .init(0.9, 0.67), .init(1.5, -0.67), .init(1.9, 0), .init(2.6, 0), .init(3, stance.lookY)])
+        one.dip = stance.dip + track(u, [.init(1.8, 0), .init(1.9, 1, .quick), .init(2.1, -1), .init(2.5, 0)])
+        if between(u, 1.9, 3.1) { (one.eyes, one.mouth) = (.happy, .laugh) }
+        return one
+    }
+    /// The parts of a star that glows, and what flies to it from the small one in its place.
+    static func gives(_ parts: [AsterPart], from place: Int, _ s: Double) -> [AsterPart] {
+        let u = s + 0.5, a = clamp((u - 1.1) / 0.75)
+        var all = parts
+        if between(u, 1.85, 2.35) {
+            all = parts.map { part in
+                guard [.body, .left, .right, .feet].contains(part.name) else { return part }
+                var one = part
+                one.picture = .glows(part.picture)
+                return one
+            }
+            for (name, ray) in zip(AsterPart.Name.rays, [(-3.0, -4.0, 1), (6, -6, 0), (10, 0, 1)]) { all.append(AsterPart(name, .spark(u > 2.15 ? 2 : ray.2), 1 + ray.0, 10 + ray.1 - (u - 1.85) * 6)) }
+        }
+        // Three cells further to the left than on the page, as the small ones stand.
+        if u > 1.1, a < 1 { all.append(AsterPart(.gift, .spark(0), mix(-17 - 20 * Double(place), 3, a) - 2, 22 - 9 * a - 26 * 4 * a * (1 - a) * 0.5 - 2)) }
+        return all
+    }
+
     // MARK: The small ones
 
     /// How a small one stands where nothing may move. All on whole cells.
@@ -654,7 +694,8 @@ enum AsterMotion {
 
     /// A small star in its place so long after it came, and what it does since `at`. For 20 seconds each moves in a time of its own; after
     /// that it has one small hop, a look and a blink every 12 seconds, one after another. Nil once it has gone.
-    static func small(_ place: Int, _ s: Double, _ state: AsterCrew.State = .works, since at: Double = 0) -> AsterPart? {
+    /// `gives`: as it is through it throws its spark, and stays until that has been caught.
+    static func small(_ place: Int, _ s: Double, _ state: AsterCrew.State = .works, since at: Double = 0, gives: Bool = false) -> AsterPart? {
         let n = Double(place)
         var y = 14 + 18 * (1 - Curve.settle(s / 0.5)), x = -20 * (n + 1) + 3
         var look = AsterPicture.Small(lid: s > 0.6 && s < 20 ? lid(s, 3 + n * 5) : 0)
@@ -667,6 +708,11 @@ enum AsterMotion {
         case .asks:
             look = .init(body: at > 0.08 ? .waves : .rests, lid: look.lid, sign: at > 0.12)
             y -= arc(at, 0.05, 0.3, 4) + arc(at, 0.4, 0.22, 2)
+        case .through where gives:
+            let u = at + 0.5
+            guard u <= 3.33 else { return nil }
+            look = .init(body: between(u, 0.85, 1.3) || between(u, 2.2, 2.9) && whole(u / 0.17) % 2 == 1 ? .waves : .rests, glad: true)
+            y += 20 * Curve.heavy(clamp((u - 3) / 0.33)) - arc(u, 0.8, 0.36, 5) - arc(u, 1.9, 0.26, 2)
         case .through:
             guard at <= 1.75 else { return nil }
             look = .init(body: at < 1.2 && whole(at / 0.17) % 2 == 0 ? .waves : .rests, glad: at < 1.4)

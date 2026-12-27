@@ -73,6 +73,8 @@ struct AsterRun: Sendable {
     var before: Before?
     /// Something small once in between, and since when.
     var extra: (scene: AsterScene, at: Double)?
+    /// Small ones in these places give it their sparks, each since then.
+    var gifts: [(place: Int, at: Double)] = []
 
     init(_ scene: AsterScene, begun: Double, skips: Double = 0) { (self.scene, self.begun, self.skips) = (scene, begun, skips) }
     /// The next act after another. It waits half a second at the most, until that one's hands and knees rest: no gesture is cut off. What
@@ -81,6 +83,8 @@ struct AsterRun: Sendable {
         let age = max(0, now - last.begun) + last.skips, wait = scene.times.urgent || age < AsterMotion.rises || last.extra != nil ? 0 : AsterMotion.waits(last.scene, age)
         self.init(scene, begun: now + wait, skips: skips)
         let stays = scene.thing != nil && scene.thing == last.scene.thing
+        // What is on its way goes on into this act.
+        if !scene.times.urgent { gifts = last.gifts.filter { now < $0.at + AsterMotion.catching } }
         before = Before(scene: last.scene, at: age + wait, stance: last.stance(now + wait), down: last.before.map { $0.stays ? 0 : AsterMotion.under(last.scene, age) } ?? 0, stays: stays)
     }
 
@@ -88,6 +92,18 @@ struct AsterRun: Sendable {
         extra.flatMap { t >= $0.at && t < $0.at + ($0.scene.times.once ?? 0) ? ($0.scene, t - $0.at) : nil }
     }
     func stance(_ t: Double) -> AsterStance {
+        // One after the other, so that a hand that is still up for the one before stays up.
+        gifts.reduce(alone(t)) { AsterMotion.catches($0, t - $1.at) }
+    }
+    func parts(_ t: Double) -> [AsterPart] {
+        let all = without(t), given = gifts.filter { t >= $0.at && t < $0.at + AsterMotion.catching }
+        guard !given.isEmpty else { return all }
+        // Its thing stays as it is: the right hand holds it.
+        let star = stance(t).parts, own = Set(star.map(\.name))
+        return given.reduce(all.filter { !own.contains($0.name) && $0.behind } + star + all.filter { !own.contains($0.name) && !$0.behind }) { AsterMotion.gives($0, from: $1.place, t - $1.at) }
+    }
+    /// Without what a small one gives it.
+    private func alone(_ t: Double) -> AsterStance {
         // Where it took the place of nothing there is no time before it began.
         let s = before == nil ? max(0, t - begun) : t - begun
         if s < 0, let before { return AsterMotion.stance(before.scene, before.at + s) }
@@ -95,7 +111,7 @@ struct AsterRun: Sendable {
         guard let before, s < AsterMotion.passes(before.stance) else { return AsterMotion.stance(scene, s + skips) }
         return AsterMotion.passing(before.stance, scene, s, skips: skips, pulls: !before.stays)
     }
-    func parts(_ t: Double) -> [AsterPart] {
+    private func without(_ t: Double) -> [AsterPart] {
         // Where it took the place of nothing there is no time before it began.
         let s = before == nil ? max(0, t - begun) : t - begun
         if s < 0, let before { return AsterMotion.parts(before.scene, before.at + s) }
@@ -106,7 +122,7 @@ struct AsterRun: Sendable {
     /// Until then all is played once. After it a calm round goes on for ever, or everything stands.
     var ends: Double {
         let times = scene.times, own = times.once ?? (scene.goesOn ? times.lively + AsterMotion.turns : 60.5)
-        return max(begun + max(own - skips, before.map { AsterMotion.passes($0.stance) } ?? 0), extra.map { $0.at + ($0.scene.times.once ?? 0) } ?? 0)
+        return max(begun + max(own - skips, before.map { AsterMotion.passes($0.stance) } ?? 0), extra.map { $0.at + ($0.scene.times.once ?? 0) } ?? 0, gifts.map { $0.at + AsterMotion.catching }.max() ?? 0)
     }
 }
 
@@ -188,10 +204,12 @@ enum AsterFilm {
         /// On Core Animation's clock.
         var came: Double, turned: Double
         var leaves: Double?
+        /// It is through and throws its spark.
+        var gives = false
 
         /// A cell and more to the left of where the page has it: there is air between it and the big one.
         func parts(_ t: Double) -> [AsterPart] {
-            guard t >= came, var one = AsterMotion.small(place, t - came, state, since: t - turned) else { return [] }
+            guard t >= came, var one = AsterMotion.small(place, t - came, state, since: t - turned, gives: gives) else { return [] }
             if let leaves {
                 guard t < leaves + AsterMotion.goes else { return [] }
                 one.y += AsterMotion.sinks(t - leaves)
@@ -205,7 +223,7 @@ enum AsterFilm {
             return switch state {
             case .works: came + 20
             case .asks: max(came + 20, turned + 0.7)
-            case .through: turned + 1.8
+            case .through: turned + (gives ? 2.9 : 1.8)
             case .failed: turned + 5.7
             }
         }

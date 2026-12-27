@@ -103,6 +103,10 @@ struct AsterCells: Hashable, Sendable {
             }
         }
     }
+    /// Another picture in other letters.
+    mutating func put(_ other: AsterCells, _ x: Int, _ y: Int, swap: AsterSwap) {
+        for row in 0 ..< other.high { for column in 0 ..< other.wide { set(x + column, y + row, swap.table[Int(other.cells[row * other.wide + column])]) } }
+    }
     /// Another picture on this one, where `inside` lets it be seen.
     mutating func put(_ other: AsterCells, _ x: Int, _ y: Int, inside: (x: Int, y: Int, wide: Int, high: Int)? = nil) {
         for row in 0 ..< other.high where inside.map({ y + row >= $0.y && y + row < $0.y + $0.high }) ?? true {

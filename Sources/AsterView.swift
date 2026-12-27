@@ -55,6 +55,8 @@ final class AsterView: NSView {
 
     var wishes: @MainActor () -> Wishes = { Wishes.now }
     var clock: @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now }
+    /// The person has scrolled up and reads: words pass under it, and nothing new flies over them.
+    var reads: @MainActor () -> Bool = { false }
     /// The person has the app in front.
     var front: @MainActor () -> Bool = { NSApp.isActive }
     /// Settings › Chats › Let Aster Move. Off, it is as with Reduce Motion.
@@ -98,6 +100,8 @@ final class AsterView: NSView {
     let star = CALayer(), small = (0 ..< AsterRow.places).map { _ in AsterView.part(clipped: false).inner }, number = CALayer()
     /// The small ones and the number are in this one, and come up from behind the card's edge as the big one's thing does.
     private let crew = CALayer()
+    /// What flies over the whole row is over all of them.
+    private let air = CALayer()
     private(set) var act: AsterAct?
     /// The act as it goes on: where each part of it is at any moment.
     private(set) var run: AsterRun?
@@ -127,7 +131,7 @@ final class AsterView: NSView {
         wantsLayer = true
         layerContentsRedrawPolicy = .never
         setAccessibilityElement(false)
-        for one in [star, crew, number] {
+        for one in [star, crew, air, number] {
             one.magnificationFilter = .nearest
             one.minificationFilter = .nearest
             one.contentsGravity = .resize
@@ -136,7 +140,7 @@ final class AsterView: NSView {
             (one === number ? crew : layer)?.addSublayer(one)
         }
         for one in small { crew.addSublayer(one) }
-        (star.masksToBounds, crew.masksToBounds) = (true, true)
+        (star.masksToBounds, crew.masksToBounds, air.masksToBounds) = (true, true, true)
         number.anchorPoint = .zero
         arrange()
     }
@@ -147,7 +151,7 @@ final class AsterView: NSView {
         setFrameSize(size.box)
         invalidateIntrinsicContentSize()
         star.frame = CGRect(x: right - CGFloat(AsterArt.wide) * cell, y: 0, width: CGFloat(AsterArt.wide) * cell, height: CGFloat(AsterArt.high) * cell)
-        crew.frame = CGRect(origin: .zero, size: size.box)
+        for one in [crew, air] { one.frame = CGRect(origin: .zero, size: size.box) }
         number.frame = numberFrame
     }
 
@@ -226,13 +230,28 @@ final class AsterView: NSView {
             run?.extra = (extra.scene, CACurrentMediaTime())
             play()
         }
-        let before = row, next = row.look(agents ? look.crew : AsterCrew(), waves: !wish.still, now: now)
+        let before = row, next = row.look(agents ? look.crew : AsterCrew(), waves: !wish.still, gives: catches && !reads(), now: now)
         if back || before != row { stand(from: back ? nil : before) }
+        // One throws its spark: the big one is to catch it.
+        if !back, !yielded, let place = row.shown.indices.first(where: { row.shown[$0]?.gives == true && before.shown[$0]?.gives != true }) {
+            let now = CACurrentMediaTime()
+            let given = (run?.gifts ?? []).filter { now < $0.at + AsterMotion.catching }
+            run?.gifts = given + [(place, now)]
+            play()
+        }
         tell()
         let turn = show.act == .finished ? look.turn.finished : nil
         let looked = tick.look(turn, before: front(), now: now)
         wake(at: [show.again, next, looked.again].compactMap { $0 }.min())
         if looked.seen, let turn { seen(turn) }
+    }
+    /// Its left hand is free, and nothing of more weight goes on.
+    private var catches: Bool {
+        guard !yielded, let act else { return false }
+        return switch act {
+        case .waitsForCrew, .rests, .dots, .uses: true
+        case .asks, .wentWrong, .waitsTurn, .compacts, .failed, .writes, .finished, .asleep: false
+        }
     }
     /// One wait at the most, for what time alone changes.
     private func wake(at moment: ContinuousClock.Instant?) {
@@ -427,7 +446,7 @@ final class AsterView: NSView {
             let high = CGFloat(clip?.high ?? AsterArt.high) * size.cell
             film("contents", part.inner, before, later.map { ($0, then[name]?.long ?? 0) }, ends)
             let away = [(at: ends, x: AsterTrack.away.x, y: AsterTrack.away.y)]
-            func points(_ places: [(at: Double, x: Int, y: Int)], _ high: CGFloat) -> [(Double, Any)] { places.map { ($0.at, NSValue(point: CGPoint(x: CGFloat($0.x) / dense, y: high - CGFloat($0.y) / dense))) } }
+            func points(_ places: [(at: Double, x: Int, y: Int)], _ high: CGFloat) -> [(Double, Any)] { places.map { ($0.at, NSValue(point: CGPoint(x: (name.flies ? star.frame.minX : 0) + CGFloat($0.x) / dense, y: high - CGFloat($0.y) / dense))) } }
             film("position", part.inner, first[name].map { points($0.places, high) }, (points(then[name]?.track.places ?? away, high), then[name]?.long ?? 0), ends)
             guard let clip else { continue }
             part.outer.bounds.size = CGSize(width: CGFloat(clip.wide) * size.cell, height: high)
@@ -435,7 +454,8 @@ final class AsterView: NSView {
             film("position", part.outer, first[name].map { points($0.clips, box) }, then[name].map { (points($0.track.clips, box), $0.long) }, ends)
         }
         self.parts = parts
-        star.sublayers = order.compactMap { parts[$0]?.outer }
+        star.sublayers = order.filter { !$0.flies }.compactMap { parts[$0]?.outer }
+        air.sublayers = order.filter(\.flies).compactMap { parts[$0]?.outer }
     }
     private static func part(clipped: Bool) -> Part {
         let inner = CALayer(), outer = clipped ? CALayer() : inner
@@ -500,7 +520,7 @@ final class AsterView: NSView {
                 continue
             }
             if wish.still { stand(AsterMotion.still(index, new.state), on: one) } else {
-                play(AsterFilm.Small(place: index, state: new.state, came: media(new.since), turned: media(new.turned)), on: one, from: here)
+                play(AsterFilm.Small(place: index, state: new.state, came: media(new.since), turned: media(new.turned), gives: new.gives), on: one, from: here)
             }
         }
         guard row.more > 0 else { number.contents = nil; return }
@@ -576,6 +596,7 @@ struct AsterFigure: NSViewRepresentable {
     var size = AsterSize.small
     var limit = -CGFloat.infinity
     var stands: @MainActor ([AsterShape], CGFloat) -> Void = { _, _ in }
+    var reads: @MainActor () -> Bool = { false }
     var seen: @MainActor (_ turn: String) -> Void = { _ in }
     var hide: @MainActor () -> Void = {}
     var settings: @MainActor () -> Void = {}
@@ -585,7 +606,7 @@ struct AsterFigure: NSViewRepresentable {
     func makeNSView(context: Context) -> AsterView { AsterView() }
     func updateNSView(_ view: AsterView, context: Context) {
         (view.seen, view.hide, view.settings, view.stands) = (seen, hide, settings, stands)
-        (view.agents, view.moves) = (agents, moves)
+        (view.agents, view.moves, view.reads) = (agents, moves, reads)
         view.size = size
         view.limit = limit
         view.shown = shown
@@ -639,7 +660,7 @@ struct AsterPlace: View {
             // Behind other windows only that is asked.
             guard let state, let chat, let conversation, state.onScreen else { return nil }
             return .of(chat, conversation)
-        }, shown: scroll.roomy && !covered, agents: state.asterAgents, moves: state.asterMoves, size: state.asterSize, limit: limit, stands: { [weak ground] in ground?.stand($0, limit: $1) }, seen: { [weak conversation] turn in conversation?.tickSeen = AsterSeen(turn: turn, at: .now) },
+        }, shown: scroll.roomy && !covered, agents: state.asterAgents, moves: state.asterMoves, size: state.asterSize, limit: limit, stands: { [weak ground] in ground?.stand($0, limit: $1) }, reads: { [weak ground] in (ground?.away ?? 0) > 0 }, seen: { [weak conversation] turn in conversation?.tickSeen = AsterSeen(turn: turn, at: .now) },
                     hide: { [weak state] in state?.setAster(false) }, settings: { [weak state] in state?.openSettings(pane: .chats, section: AsterSettings.section) })
             .accessibilityHidden(true)
     }

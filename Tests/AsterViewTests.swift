@@ -146,6 +146,7 @@ extension Tests {
         asterFilm()
         await asterIdles()
         asterGiven()
+        await asterThrows()
         try asterDrawing()
         // Colours: the outlines and the number with Increase Contrast, and every sign without it.
         for dark in [true, false] {
@@ -367,6 +368,35 @@ extension Tests {
                 }
             }
         }
+    }
+
+    private static func asterCrew(_ here: Range<Int>, through: Set<String> = []) -> AsterCrew { AsterCrew(agents: here.map { .init(id: "a\($0)", state: .works) }, through: through) }
+    /// Several chats at once, as an act holds in each. `read`: the person has scrolled up in it.
+    private static func asterBenches(_ acts: [(act: AsterAct, read: Bool, still: Bool)], _ crew: AsterCrew) -> [AsterBench] {
+        acts.map { act, read, still in
+            let bench = AsterBench(still: still)
+            bench.view.reads = { read }
+            bench.stage.acts(act)
+            bench.stage.look?.crew = crew
+            bench.follow()
+            return bench
+        }
+    }
+
+    /// In the view: small ones that are through throw their sparks, where the big one's hand is free and nobody reads above.
+    private static func asterThrows() async {
+        let benches = asterBenches([(.waitsForCrew, false, false), (.dots, true, false), (.asks, false, false), (.waitsForCrew, false, true)], asterCrew(0 ..< 4))
+        defer { for one in benches { one.end() } }
+        for one in benches { one.stage.look?.crew = asterCrew(2 ..< 4, through: ["a0", "a1"]) }
+        var threw = [[Int]](repeating: [], count: benches.count), most = 0, flew = false
+        for _ in 0 ..< 70 {
+            try? await Task.sleep(for: .milliseconds(50))
+            for (index, one) in benches.enumerated() { for gift in one.view.run?.gifts ?? [] where !threw[index].contains(gift.place) { threw[index].append(gift.place) } }
+            most = max(most, benches[0].view.run?.gifts.count ?? 0)
+            flew = flew || benches[0].view.shown(CACurrentMediaTime())[.gift] != nil
+        }
+        check(threw == [[0, 1], [], [], []], "Two that are through throw their sparks one after the other; none does while the person reads above, as it asks, or where nothing may move: \(threw)")
+        check(most == 2 && flew, "The second one flies while the first is still being caught")
     }
 
     /// The page of the drawing, as letters: `drawing.js` writes them.

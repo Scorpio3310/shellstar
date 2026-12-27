@@ -20,6 +20,7 @@ extension AsterScene {
 extension Tests {
     static func asterMotion() throws {
         asterMotionRules()
+        asterGives()
         guard let path = ProcessInfo.processInfo.environment["SHELLSTAR_ASTER_MOTION"], let text = try? String(contentsOfFile: path + ".txt", encoding: .utf8),
               let data = FileManager.default.contents(atPath: path + ".bin") else { return print("NOTE  How Aster moves on the page was not given (SHELLSTAR_ASTER_MOTION)") }
         let numbers = data.withUnsafeBytes { Array($0.bindMemory(to: Double.self)) }
@@ -71,6 +72,58 @@ extension Tests {
         }
         let missed = pictures.values.filter { !drawn.contains($0) }.count
         check(apart.isEmpty && missed == 0 && runs.count > 190 && !waits.isEmpty, "Aster in the app moves as on the page: \(runs.count) runs, \(frames) moments, \(parts) parts at their places, \(pictures.count) pictures; \(wrong) moments are another: \(apart.prefix(12)), \(missed) pictures were never seen")
+    }
+
+    /// A small one that is through throws its spark, and the big one catches it.
+    private static func asterGives() {
+        let at = AsterRig.at
+        func crew(_ ids: [Int], through: Set<String> = []) -> AsterCrew { AsterCrew(agents: ids.map { .init(id: "a\($0)", state: .works) }, through: through) }
+        var row = AsterRow()
+        _ = row.look(crew([0, 1, 2]), now: at(0))
+        let again = row.look(crew([0, 2], through: ["a1"]), gives: true, now: at(5))
+        check(row.shown[1]?.gives == true && again == at(7.83), "One that is through throws its spark, and stays until that is caught: \(String(describing: again.map { AsterRig.start.duration(to: $0) }))")
+        _ = row.look(crew([0, 2], through: ["a1"]), gives: true, now: at(7.83))
+        check(row.shown[1] == nil, "Then it goes")
+        // Several at once: one after the other, a second apart or more. With others waiting for a place none.
+        row = AsterRow()
+        _ = row.look(crew(Array(0 ..< 5)), now: at(0))
+        var threw: [Double] = []
+        for step in 0 ... 200 {
+            let before = row, time = 5 + Double(step) / 20
+            _ = row.look(crew([], through: ["a0", "a1", "a2", "a3", "a4"]), gives: true, now: at(time))
+            if row.shown.indices.contains(where: { row.shown[$0]?.gives == true && before.shown[$0]?.gives != true }) { threw.append(time) }
+        }
+        check(threw.count == 5 && zip(threw, threw.dropFirst()).allSatisfy { $1 - $0 >= 1 }, "Five that are through at once throw one after the other, a second apart at least: \(threw)")
+        row = AsterRow()
+        _ = row.look(crew(Array(0 ..< 8)), now: at(0))
+        _ = row.look(crew(Array(1 ..< 8), through: ["a0"]), gives: true, now: at(5))
+        check(!row.shown.contains { $0?.gives == true }, "Where others wait for its place it throws none")
+
+        // The spark flies from its place into the big one's hand, over the others, and never out of the row.
+        var off: [String] = [], long = 0
+        for place in 0 ..< AsterRow.places {
+            let ways = stride(from: 0.0, through: 2.7, by: 1 / 60.0).compactMap { AsterMotion.gives([], from: place, $0).first { $0.name == .gift } }
+            long = ways.count
+            let left = Double(-AsterArt.apart * (place + 1))
+            if let first = ways.first, let last = ways.last, !(left ... left + 17).contains(first.x) || !(-2 ... 6).contains(last.x) || ways.contains(where: { $0.y < 0 || $0.y > 39 }) { off.append("\(place): \(first.x) \(last.x)") }
+        }
+        check(off.isEmpty && (40 ... 50).contains(long), "Its spark flies from its place to the big one's hand in \(long) steps: \(off)")
+        // As the big one catches, what its right hand holds goes on, and all is as before once it has.
+        var run = AsterRun(.runs, begun: 0)
+        let alone = [23.0, 24.5, 25.8].map(run.parts)
+        run.gifts = [(0, 23)]
+        let own = Set(AsterStance().parts.map(\.name))
+        check(zip([23.0, 24.5, 25.8], alone).allSatisfy { t, parts in parts.filter { !own.contains($0.name) } == run.parts(t).filter { !own.contains($0.name) && $0.name != .gift && !AsterPart.Name.rays.contains($0.name) } }, "The command goes on behind it")
+        check(run.parts(24.5).contains { if case .glows = $0.picture { true } else { false } } && run.parts(25.8) == alone[2] && run.ends >= 25.7, "It glows as it has it, and then stands as before")
+        // Two shortly after each other: both fly, and its hand is still up for the second.
+        run.gifts = [(0, 23), (2, 24.2)]
+        let sparks = stride(from: 23.0, to: 27, by: 1 / 60.0).map { run.parts($0).count { $0.name == .gift } }, hand = stride(from: 24.0, to: 26.1, by: 1 / 60.0).map { run.stance($0).left }
+        check(sparks.max() == 1 && (80 ... 100).contains(sparks.reduce(0, +)) && hand.allSatisfy { $0 < 0.01 }, "Two that are through shortly after each other: both sparks fly, one after the other, and its hand stays up for the second: \(sparks.reduce(0, +)), \(hand.max() ?? 9)")
+        // Another act begins meanwhile: the spark is still caught. A question has no time for it.
+        run.gifts = [(0, 23)]
+        let next = AsterRun(.thinks, after: run, now: 23.8), asks = AsterRun(.asks, after: run, now: 23.8)
+        check(next.parts(24.1).contains { $0.name == .gift } && next.ends >= 25.7 && asks.gifts.isEmpty, "A spark that is on its way is caught in the next act too, but not as it asks")
+        check(run.stance(24.4).left < 0.1 && run.stance(24.4).up == 0, "It catches it with its left hand, and stays on the ground")
     }
 
     /// What a run of the page's is in the app.

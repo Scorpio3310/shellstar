@@ -37,6 +37,8 @@ struct AsterRow: Equatable, Sendable {
     static let mourned = Duration.milliseconds(5600)
     /// How long one that has finished waves before it goes.
     static let waving = Duration.milliseconds(1750)
+    /// And where it throws its spark to the big one: until that has caught it.
+    static let giving = Duration.milliseconds(2830)
 
     typealias Moment = ContinuousClock.Instant
     struct Place: Equatable, Sendable {
@@ -47,6 +49,8 @@ struct AsterRow: Equatable, Sendable {
         fileprivate(set) var turned: Moment
         fileprivate var failed: Moment?
         fileprivate var waves: Moment?
+        /// It throws its spark as it goes.
+        fileprivate(set) var gives = false
     }
     /// From the big star to the left.
     private(set) var shown: [Place?] = Array(repeating: nil, count: places)
@@ -62,7 +66,8 @@ struct AsterRow: Equatable, Sendable {
 
     /// Takes in how the subagents are now. Returns when to look again if nothing changes until then. `waves`: one that has finished
     /// waves before it goes. Not where another one wants its place.
-    mutating func look(_ crew: AsterCrew, waves: Bool = true, now: Moment) -> Moment? {
+    /// `gives`: it throws its spark to the big one as well.
+    mutating func look(_ crew: AsterCrew, waves: Bool = true, gives: Bool = false, now: Moment) -> Moment? {
         let first = !begun
         begun = true
         let states = Dictionary(crew.agents.map { ($0.id, $0.state) }) { $1 }
@@ -76,7 +81,7 @@ struct AsterRow: Equatable, Sendable {
             guard var place = shown[index], let state = states[place.id] else { continue }
             if state == .failed, place.state != .failed { place.failed = now }
             if state != place.state { place.turned = now }
-            (place.state, place.waves) = (state, nil)
+            (place.state, place.waves, place.gives) = (state, nil, false)
             shown[index] = place
         }
         // One from behind the number that asks or has failed takes the place of the last quiet one. They look alike, so nothing
@@ -103,7 +108,8 @@ struct AsterRow: Equatable, Sendable {
             // Those that wave go once they are done with it, and at once where their place is wanted.
             for index in shown.indices {
                 guard let since = shown[index]?.waves else { continue }
-                if now >= since + Self.waving || wanted() { shown[index] = nil } else { wake(since + Self.waving) }
+                let long = shown[index]!.gives ? Self.giving : Self.waving
+                if now >= since + long || wanted() { shown[index] = nil } else { wake(since + long) }
             }
             // Those that are over, the longest shown first.
             func over(_ place: Place) -> Bool { place.waves == nil && (states[place.id] == nil || place.failed.map { now >= $0 + Self.mourned } == true) }
@@ -114,8 +120,8 @@ struct AsterRow: Equatable, Sendable {
                 if let one = leaving.first(where: { now >= shown[$0]!.since + Self.least }), now >= may {
                     if shown[one]!.state == .failed { gone.insert(shown[one]!.id) }
                     if waves, crew.through.contains(shown[one]!.id), !wanted() {
-                        (shown[one]!.state, shown[one]!.waves, shown[one]!.turned) = (.through, now, now)
-                        wake(now + Self.waving)
+                        (shown[one]!.state, shown[one]!.waves, shown[one]!.turned, shown[one]!.gives) = (.through, now, now, gives)
+                        wake(now + (gives ? Self.giving : Self.waving))
                     } else {
                         shown[one] = nil
                     }

@@ -15,6 +15,8 @@ enum AsterPicture: Hashable, Sendable {
     /// The trunk with its lower arms and mouth. A hand's place goes from 0, up, to 4, forward. The feet carry the last two rows of the
     /// trunk, so that the body can rise from them.
     case body(AsterArt.Mouth, dim: Bool), left(Int, dim: Bool), right(Int, dim: Bool), feet(taps: Bool, dim: Bool), eyes(Eyes)
+    /// The same as it glows for a moment: a shade lighter everywhere.
+    indirect case glows(AsterPicture)
     /// The body in pieces, as its arms fold.
     case trunk(AsterArt.Mouth, dim: Bool), lowerLeft(dim: Bool), lowerRight(dim: Bool)
     /// The thought bubble grows from its puffs in two sizes. `stars`: none yet, a point, a flash or a star, each of five; `joins`: how many
@@ -80,6 +82,10 @@ extension AsterArt {
                 all.put(P.lowerRight, 18, 15, swap)
                 all.put(piece, 14 - (piece.wide - 1) / 2, mouth == .laugh ? 15 : 17)
             }
+        case .glows(let picture):
+            var all = AsterCells(cells(picture).wide, cells(picture).high)
+            all.put(cells(picture), 0, 0, swap: "MhhHmM")
+            return all
         case .trunk(let mouth, let dim):
             return whole(P.trunk.wide, P.trunk.high) { all in
                 let piece = AsterArt.mouth(mouth)

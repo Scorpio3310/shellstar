@@ -121,6 +121,9 @@ struct UndoLimits: Sendable {
     var undo: Duration = .seconds(30)
     /// How long a message waits for its picture.
     var message: Duration = .seconds(1)
+    /// The longest a look at a turn under way may take, and how much longer once something else waits for the store.
+    var glance: Duration = .seconds(10)
+    var grace: Duration = .milliseconds(500)
     var age: TimeInterval = 7 * 86_400
     var turns = 100
     /// All the copies together, and the space the Mac must have left for any.
@@ -432,6 +435,12 @@ enum UndoStill: Equatable, Sendable {
 }
 /// The two pictures of a turn.
 enum UndoSide: Sendable { case before, after }
+/// What a look at a turn under way gives: what it has changed so far, nil for nothing, that this was not the moment, or that there is
+/// no picture from before the turn to compare with.
+enum UndoGlance: Sendable {
+    case seen(UndoTurn?)
+    case busy, blind
+}
 
 /// The copies of one folder: its pictures, and the turns that lie between them. Everything it does, it does whole and one
 /// thing after another, on a queue of its own: two chats in the folder never have pictures taken at once.
@@ -448,6 +457,11 @@ actor TurnUndo {
     /// one went may have what the next turn did in it (`untouched`). And how many messages wait for theirs.
     nonisolated private let hurried = Mutex<[UndoMoment]>([])
     nonisolated private let asked = Mutex(0)
+    /// A look at a turn under way (`glance`): whether there is one, until when it may go on, and how much else waits here.
+    nonisolated private let glances = Mutex<(on: Bool, until: ContinuousClock.Instant?, others: Int)>((false, nil, 0))
+    /// What runs is such a look, and the picture before the turn, read once for all of its looks.
+    private var glancing = false
+    private var ground: UndoScene?
 
     /// What is written down beside the pictures.
     private struct Book: Codable {
@@ -511,8 +525,17 @@ actor TurnUndo {
     }
 
     /// Does `work` after everything asked for before it, whoever asks: tasks of their own would not keep the order.
-    nonisolated func schedule(_ work: @escaping @Sendable (isolated TurnUndo) -> Void) {
-        queue.async { self.assumeIsolated { work($0) } }
+    nonisolated func schedule(_ work: @escaping @Sendable (isolated TurnUndo) -> Void) { schedule(after: limits.grace, work) }
+    /// A look at a turn under way gives way to it within `grace`.
+    nonisolated private func schedule(after grace: Duration, _ work: @escaping @Sendable (isolated TurnUndo) -> Void) {
+        glances.withLock {
+            $0.others += 1
+            if $0.on { $0.until = min($0.until ?? .now + grace, .now + grace) }
+        }
+        queue.async {
+            self.assumeIsolated { work($0) }
+            self.glances.withLock { $0.others -= 1 }
+        }
     }
 
     // MARK: The turns
@@ -531,7 +554,8 @@ actor TurnUndo {
     nonisolated func ask(_ chat: String, _ turn: UndoTurn? = nil, name: String = "") -> UndoTicket {
         let ticket = UndoTicket(chat: chat)
         asked.withLock { $0 += 1 }
-        schedule { store in
+        // A message waits for its picture: a look that is being taken is over at once.
+        schedule(after: .zero) { store in
             store.asked.withLock { $0 -= 1 }
             store.begin(ticket, turn, name)
         }
@@ -579,8 +603,58 @@ actor TurnUndo {
         starts[ticket.id] = start
         note(ticket, start, turn, name)
     }
+    /// What a turn under way has changed so far, with every file of it, as its last picture will say it. It is a picture like
+    /// any other, so that both have the same. One at a time on this Mac, and only while nothing else is asked of the store: what
+    /// is asked meanwhile ends it.
+    nonisolated func glance(_ ticket: UndoTicket) async -> UndoGlance {
+        guard Self.glances.withLock({ on in
+            guard !on, glances.withLock({ now in
+                guard now.others == 0 else { return false }
+                now = (true, nil, 0)
+                return true
+            }) else { return false }
+            on = true
+            return true
+        }) else { return .busy }
+        return await withCheckedContinuation { answer in
+            queue.async {
+                let found = self.assumeIsolated { $0.glanced(ticket.id) }
+                self.glances.withLock { $0.on = false; $0.until = nil }
+                Self.glances.withLock { $0 = false }
+                answer.resume(returning: found)
+            }
+        }
+    }
+    private static let glances = Mutex(false)
+    /// Something else waits, and has waited long enough.
+    nonisolated private var pressed: Bool { glances.withLock { $0.on && $0.until.map { $0 <= .now } == true } }
+    private func glanced(_ id: UUID) -> UndoGlance {
+        guard there, let start = starts[id], start.missing == nil, let before = start.picture, book?.whole == true, book?.off == nil,
+              tools.free(place.path) >= limits.free else { return .blind }
+        guard !pressed else { return .busy }
+        glancing = true
+        defer { glancing = false }
+        do throws(UndoReason) {
+            return try held { () throws(UndoReason) in
+                let picture = try shoot(.glance, [], .now + limits.glance), head = head()
+                if book?.last != picture || book?.head != head { update { $0.last = picture; $0.head = head } }
+                guard picture != before else { return .seen(nil) }
+                if ground?.id != before { ground = try scene(before) }
+                var turn = UndoTurn(harness: "", turn: "", began: .distantPast, ended: .distantPast)
+                (turn.before, turn.after, turn.prefix) = (before, picture, prefix)
+                guard let ground else { return .busy }
+                try sum(&turn, ground, try scene(picture), most: .max)
+                return .seen(turn)
+            }
+        } catch {
+            // What it read may be in the store's index and in no picture: the next one is made anew.
+            lastNotes = nil
+            return .busy
+        }
+    }
     /// The message did not go, or nothing came of it.
     func drop(_ ticket: UndoTicket) {
+        ground = nil
         starts[ticket.id] = nil
         forget(ticket.id)
     }
@@ -698,6 +772,7 @@ actor TurnUndo {
     func end(_ ticket: UndoTicket, _ turn: UndoTurn, chat: String, hurries: Int, ran: Bool = false, edited: Bool = false) -> Result<UndoTurn?, UndoReason> {
         // A turn whose copies were deleted meanwhile has no start any more.
         let start = starts[ticket.id] ?? Start(missing: .gone)
+        ground = nil
         defer {
             starts[ticket.id] = nil
             forget(ticket.id)
@@ -1509,6 +1584,8 @@ actor TurnUndo {
         case message, end
         /// Of the folder as it is now, before files are put back.
         case undo
+        /// In the middle of a turn (`glance`).
+        case glance
     }
     /// What a look at the folder found, before anything of it is kept.
     private struct Look {
@@ -1581,6 +1658,7 @@ actor TurnUndo {
         case .message: limits.later
         case .end: whole ? limits.later : limits.first
         case .undo: limits.undo
+        case .glance: limits.glance
         }
         let deadline = ContinuousClock.now + limit
         do throws(UndoReason) {
@@ -1620,7 +1698,7 @@ actor TurnUndo {
         // Every file the last picture has, with whether it has changed, and every other one git does not ignore. `git
         // add -A` would do all of it in one, and too much: a project's own .gitignore can ask for `.env`, a repository
         // inside would go in as a link to its commit, and a file whose name changed only in its letters twice.
-        let quiet = purpose == .background
+        let quiet = purpose == .background || purpose == .glance
         let said = try git(["status", "--porcelain=v2", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=all"]
                            + (prefix.map { ["--", $0.text] } ?? []), until: deadline, quiet: quiet)
         var known: [UndoPath: Bool] = [:], tracked = Set<UndoPath>(), repositories = Set<UndoPath>()
@@ -1645,7 +1723,7 @@ actor TurnUndo {
 
         // A file that was copied and that git is told to ignore by now is copied no more, from the next message on.
         if !wanted.isEmpty || look.fresh.union(tracked.subtracting(look.files)).contains(where: { $0.name == Self.rules }) { reconsider = true }
-        if reconsider, purpose == .message || quiet {
+        if reconsider, purpose == .message || purpose == .background {
             let ignored = Set(try git(["ls-files", "-i", "-c", "-z", "--exclude-standard"], until: deadline, quiet: quiet).split(separator: 0).map(UndoPath.init))
             if !ignored.isEmpty {
                 look.notes.apart += look.files.intersection(ignored)
@@ -1698,7 +1776,7 @@ actor TurnUndo {
         for path in repositories { Self.climb(path, into: &folders) }
         var stack: [UndoPath?] = [prefix]
         while let folder = stack.popLast() {
-            guard ContinuousClock.now < deadline else { throw .late }
+            guard ContinuousClock.now < deadline, !(glancing && pressed) else { throw .late }
             guard let listed = try? disk.list(folder) else {
                 // It can't be looked into, or went this moment. Whatever it holds is not known to be missing.
                 guard let folder else { throw .failed }
@@ -2009,7 +2087,8 @@ actor TurnUndo {
         return UndoProcess.run(tool, ["--git-dir=" + store.path, "--work-tree=" + top] + BenchSandbox.gitSettings
                                + ["-c", "core.bare=false", "-c", "core.excludesFile=" + (excludes?.path ?? "/dev/null"), "-c", "core.ignoreCase=false",
                                   "-c", "core.precomposeUnicode=false", "-c", "core.autocrlf=false", "-c", "core.quotePath=false"] + arguments,
-                               environment: environment, directory: top, input: input, deadline: deadline, quiet: quiet, holding: lock, stop: stop)
+                               environment: environment, directory: top, input: input, deadline: deadline, quiet: quiet, holding: lock,
+                               stop: { stop() || glancing && pressed })
     }
     private static let inner: Set = ["cat-file", "ls-tree", "diff-tree", "write-tree", "prune", "gc"]
     private func run(_ arguments: [String], input: [UInt8], until deadline: ContinuousClock.Instant, quiet: Bool) throws(UndoReason) -> UndoProcess.Answer {

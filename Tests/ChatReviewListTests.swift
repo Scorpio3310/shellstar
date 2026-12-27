@@ -150,6 +150,9 @@ extension Tests {
         try await undoReviewMany(root)
         try await undoReviewStrip(root)
         try await undoReviewStripBlind(root)
+        try await undoReviewGlance(root)
+        try await undoReviewGlanceGives(root)
+        if env["SHELLSTAR_TEST_LARGE"] != nil { try await undoReviewGlanceCost(root) }
     }
 
     /// Several turns, an undo, and a chat that was reviewed before there were pictures in it.
@@ -389,5 +392,150 @@ extension Tests {
               "strip: another chat that worked there is, for the files of that time: \(shared.chat.others(shared.chat.standing))")
         check(ChatReviewSheet.others(["Fix the header"]) == "Fix the header worked here at the same time. Some of these changes may be its own."
               && ChatReviewSheet.others(["A", "B"])?.hasSuffix("may be theirs.") == true && ChatReviewSheet.others([]) == nil, "strip: in Undo's words")
+    }
+
+    /// While a turn runs, the strip and Review have what its commands did too, with the numbers that its end will have.
+    @MainActor private static func undoReviewGlance(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review glance"), bench = it.bench, chat = it.chat, engine = it.engine
+        try bench.repository()
+        for name in ["a.txt", "b.txt", "c.txt"] { try bench.write(name, "1\n") }
+        try bench.write(".gitignore", ".env\n")
+        try bench.write(".env", "KEY=made up\n")
+        try bench.git(["add", "-A"])
+        try bench.git(["commit", "-qm", "First"])
+        await it.keeper.store(bench.project).warm()
+        chat.undo.rest = { _ in .milliseconds(20) }
+        var number = 0
+        func step(_ kind: ChatToolCall.Kind = .execute, in agent: String? = nil, _ work: () throws -> Void = {}) async throws {
+            number += 1
+            let id = "step-\(number)"
+            func say(_ event: ChatEvent) async { await engine.say(agent.map { .child(of: $0, event) } ?? event) }
+            await say(.toolStarted(id: id, name: "Step", kind: kind, title: "make"))
+            try work()
+            await say(.toolFinished(id: id, output: "", failed: false))
+        }
+        try await chat.send("Go")
+        try await it.until { chat.openTurn != nil }
+        try await step {
+            try bench.write("a.txt", "2\n")
+            try bench.write("made/by command.txt", "x\ny\n")
+            try fm.removeItem(atPath: bench.path("b.txt"))
+            try bench.write(".env", "KEY=another\n")
+        }
+        try await it.until { it.strip.count == 3 }
+        check(it.strip == ["a.txt", "b.txt", "made/by command.txt"] && it.sum() == (3, 3, 2), "glance: a command's files are in the strip while the turn runs, changed, deleted and new: \(it.strip) \(it.sum())")
+        check(chat.standing == ChatChangesStrip.files(of: chat) && it.file("b.txt")?.deleted == true && it.file("made/by command.txt")?.created == true && chat.asides.map(\.shown) == [".env"],
+              "glance: and in Review, with what is never copied by its name")
+        check(chat.standing.allSatisfy { $0.words == DiffModel.later && $0.stays == DiffModel.waits && !$0.parts }, "glance: which says that their lines, and putting them back, come with the turn's end")
+        let problems = await chat.takeBack([it.file("a.txt")!])
+        check(problems == ["a.txt stays as it is. It can be put back once the turn is over."] && bench.read("a.txt") == "2\n", "glance: none is put back under a turn at work: \(problems)")
+
+        // A step that reads is no reason to look. A subagent's command is, and so is an edit.
+        let looks = chat.undo.looks
+        try await step(.read)
+        try await step(.search)
+        try? await Task.sleep(for: .milliseconds(300))
+        check(chat.undo.looks == looks, "glance: a step that reads sets off no look: \(chat.undo.looks - looks)")
+        try await step(in: "agent-1") { try bench.write("agent.txt", "x\n") }
+        try await it.until { it.strip.contains("agent.txt") }
+        check(it.strip.count == 4, "glance: what a subagent's command wrote counts at once")
+        // The harness's own edit stands as it said it, and what comes and goes within the turn is gone again.
+        try bench.write("scratch.py", "print(1)\n")
+        let made = DiffModel.writing("print(1)\n", path: bench.path("scratch.py")), edit = DiffModel.replacing("1\n", with: "2\n", path: bench.path("c.txt"), line: 1)
+        try bench.write("c.txt", "2\n")
+        for (id, diff) in [("w-1", made), ("w-2", edit)] { await engine.say(.toolStarted(id: id, name: "Edit", kind: .edit, title: diff.path), .toolUpdated(id: id, ChatToolUpdate(diffs: [diff])), .toolFinished(id: id, output: "", failed: false)) }
+        try await it.until { it.strip.contains("scratch.py") }
+        check(it.file("c.txt")?.hunks == edit.hunks && it.file("c.txt")?.stays == nil && it.strip.count == 6, "glance: an edit of the harness's has its lines meanwhile: \(it.strip)")
+        try await step { try fm.removeItem(atPath: bench.path("scratch.py")) }
+        try await it.until { !it.strip.contains("scratch.py") }
+        check(it.strip.count == 5, "glance: a file made and deleted again leaves the strip")
+        let sum = it.sum(), names = it.names.sorted()
+
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        try await it.until { !chat.busy }
+        var lowest = Int.max
+        while !chat.undo.ending.isEmpty { lowest = min(lowest, it.strip.count); try? await Task.sleep(for: .milliseconds(2)) }
+        check(lowest == .max || lowest == 5, "glance: until the turn's own picture is there the number stands: \(lowest)")
+        let turn = chat.turns.last?.id ?? ""
+        _ = await chat.undo.result(of: turn)
+        check(it.names.sorted() == names && it.sum() == sum && it.same(turn) && chat.undo.glanced == nil, "glance: and the turn's end has the same: \(it.sum()) and \(sum), \(it.names)")
+        await chat.undo.read()
+        check(chat.standing.allSatisfy { $0.words == nil && $0.stays == nil }, "glance: with the lines, and all of it can be put back")
+        check(ChatUndo.rest(after: .milliseconds(50), saving: false) == .seconds(2) && ChatUndo.rest(after: .milliseconds(600), saving: false) == .seconds(6)
+              && ChatUndo.rest(after: .milliseconds(50), saving: true) == .seconds(15) && ChatUndo.rest(after: .seconds(2), saving: true) == .seconds(20), "glance: a look is followed by ten times its own rest, two seconds or 15 at the least")
+    }
+
+    /// A look gives way to a message and to a turn's end, and wherever it is stopped the pictures after it are whole.
+    @MainActor private static func undoReviewGlanceGives(_ root: URL) async throws {
+        let bench = try UndoBench(root, "review glance gives"), store = bench.store
+        try bench.repository()
+        for number in 0 ..< 2_000 { try bench.write("d\(number % 40)/f\(number).txt", "\(number)\n") }
+        _ = await store.warm()
+        func turn() -> UndoTurn { UndoTurn(harness: "claude", session: "s", turn: UUID().uuidString, began: Date(), ended: Date()) }
+        var wrong: [String] = [], stopped = 0, seen = 0, longest = Duration.zero
+        for round in 0 ..< 60 {
+            let ticket = store.ask("one", turn())
+            await store.wait(for: ticket)
+            try bench.write("d1/f1.txt", "round \(round)\n")
+            try bench.write("new \(round).txt", "x\n")
+            if round % 3 == 0 { try? fm.removeItem(atPath: bench.path("new \(round - 1).txt")) }
+            async let looked = store.glance(ticket)
+            try? await Task.sleep(for: .milliseconds(round * 4 % 130))
+            let asked = ContinuousClock.now, record = turn(), hurries = store.hurries
+            // A message of another chat, at every second one, and then the end.
+            let other = round % 2 == 0 ? store.ask("two", turn()) : nil
+            let ended = await withCheckedContinuation { answer in store.schedule { answer.resume(returning: $0.end(ticket, record, chat: "one", hurries: hurries, ran: true)) } }
+            longest = max(longest, .now - asked)
+            switch await looked {
+            case .seen(let found): seen += 1; if found?.count != (round % 3 == 0 && round > 0 ? 3 : 2) { wrong.append("\(round): the look has \(found?.count ?? 0)") }
+            case .busy: stopped += 1
+            case .blind: wrong.append("\(round): blind")
+            }
+            let files = (try? ended.get())??.files.map(\.shown).sorted() ?? []
+            let true_ = (["d1/f1.txt", "new \(round).txt"] + (round % 3 == 0 && round > 0 ? ["new \(round - 1).txt"] : [])).sorted()
+            if files != true_ { wrong.append("\(round): \(files)") }
+            if let other { store.schedule { $0.drop(other) } }
+        }
+        check(wrong.isEmpty, "glance: wherever a look is stopped, the turn's own picture has everything: \(wrong.prefix(4)) (\(seen) seen, \(stopped) stopped)")
+        check(stopped > 0 && seen > 0, "glance: both came: \(seen) seen, \(stopped) stopped")
+        print("MEASURED the longest wait for a turn's end behind a look, with its own picture: \(longest)")
+        let ticket = store.ask("one", turn())
+        await store.wait(for: ticket)
+        try bench.write("d1/f1.txt", "last\n")
+        // The picture is there a moment before the store is at rest.
+        try? await Task.sleep(for: .milliseconds(200))
+        async let first = store.glance(ticket)
+        async let second = store.glance(ticket)
+        let both = await [first, second], busy = both.count { if case .busy = $0 { true } else { false } }
+        check(busy == 1, "glance: never two at once: \(busy)")
+        await store.drop(ticket)
+        if case .blind = await store.glance(ticket) {} else { check(false, "glance: without a picture from before there is nothing to compare with") }
+    }
+
+    /// What a look costs, in a usual project and in one of nearly the most files that have pictures.
+    @MainActor private static func undoReviewGlanceCost(_ root: URL) async throws {
+        for (name, count) in [("usual", 1_500), ("large", 49_000)] {
+            let bench = try UndoBench(root, "review glance " + name), store = bench.store
+            try bench.repository()
+            for number in 0 ..< count { try bench.write("d\(number / 1_000)/e\(number / 100 % 10)/f\(number).ts", "export const value = \(number)\n") }
+            let warm = ContinuousClock.now
+            _ = await store.warm()
+            print("MEASURED \(count) files: the first picture \(ContinuousClock.now - warm)")
+            let ticket = store.ask("one", UndoTurn(harness: "claude", session: "s", turn: "t", began: Date(), ended: Date()))
+            await store.wait(for: ticket)
+            try? await Task.sleep(for: .milliseconds(200))
+            var times: [Duration] = [], still: [Duration] = []
+            for round in 0 ..< 6 {
+                try bench.write("d0/e0/f0.ts", "round \(round)\n")
+                try bench.write("new\(round).ts", "x\n")
+                var began = ContinuousClock.now
+                guard case .seen(let found) = await store.glance(ticket), found?.count == round + 2 else { check(false, "glance: a look at \(count) files finds the change"); continue }
+                times.append(.now - began)
+                began = .now
+                _ = await store.glance(ticket)
+                still.append(.now - began)
+            }
+            print("MEASURED \(count) files: a look \(times.sorted()), and with nothing new \(still.sorted())")
+        }
     }
 }

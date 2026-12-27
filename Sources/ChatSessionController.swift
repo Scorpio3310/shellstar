@@ -1355,6 +1355,20 @@ final class ChatSessionController {
         return !calls.isEmpty && turn.items.contains { calls.contains($0.id) }
     }
 
+    /// A step has ended, a subagent's too, that may have changed files without saying which: Undo looks at the folder.
+    private func glance(after event: ChatEvent) {
+        var event = event
+        while case .child(_, let inner) = event { event = inner }
+        let id: String
+        switch event {
+        case .toolFinished(let call, _, _): id = call
+        case .toolUpdated(let call, let update) where update.status.map { [.done, .failed, .runsOn].contains($0) } == true: id = call
+        default: return
+        }
+        guard case .tool(let call)? = transcript.item(id)?.content, [.execute, .edit, .other].contains(call.kind) else { return }
+        undo.glance { [weak self] in self?.turns.last }
+    }
+
     /// The browser's refs in a call by the names on the page, from the moment its input is there: the agent looked at the page
     /// before it, so the browser knows them, and once a click has led elsewhere it does not any more.
     private func name(_ event: ChatEvent) {
@@ -1392,6 +1406,7 @@ final class ChatSessionController {
         hear(event)
         if !replaying { name(event) }
         if !replaying { follow(event, run: run) }
+        if !replaying { glance(after: event) }
         // Under the message whose files were copied in, once: which name each has there.
         if !replaying, case .user = event, let told = toldOf {
             toldOf = nil

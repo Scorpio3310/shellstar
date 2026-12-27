@@ -63,6 +63,17 @@ final class ChatUndo {
     @ObservationIgnored private let patience: TimeInterval
     /// A turn that no message began.
     @ObservationIgnored private var unasked: (ticket: UndoTicket, turn: UndoTurn)?
+    /// What the turn that runs has changed so far, its commands too, as the last look at the folder found it: until its picture
+    /// is there, also for the moment after its end.
+    private(set) var glanced: (turn: String, files: [UndoFile], aside: [UndoAside], ignored: [String])? { didSet { stamp += 1 } }
+    @ObservationIgnored private var glancing: Task<Void, Never>?
+    /// The turn, for the next look: a step has ended since the last one began. And when that one may be.
+    @ObservationIgnored private var wanted: (@MainActor () -> ChatTurn?)?
+    @ObservationIgnored private var rested = ContinuousClock.now
+    /// How many looks there were, for the checks.
+    @ObservationIgnored private(set) var looks = 0
+    /// How long after a look the next one may be taken.
+    @ObservationIgnored var rest: @Sendable (Duration) -> Duration = { ChatUndo.rest(after: $0, saving: ProcessInfo.processInfo.isLowPowerModeEnabled) }
     /// The answers for the turns that ended while the chat is open, and who waits for the ones to come.
     private var answers: [String: Answer] = [:]
     @ObservationIgnored private var waiters: [String: [CheckedContinuation<Answer, Never>]] = [:]
@@ -167,6 +178,7 @@ final class ChatUndo {
         _ = keeper.company.ended(ticket.id)
         guard going?.ticket === ticket else { return }
         going = nil
+        glanced = nil
         onward()
     }
     /// The harness says that a turn began: that of the message on its way, or one that no message of the person's began.
@@ -178,11 +190,45 @@ final class ChatUndo {
         unasked = (ticket, turn)
         keeper.company.began(ticket.id, folder: store.folder, chat: chat, name: name())
     }
+    /// A step of the turn that runs has ended that may have changed files without saying which: the folder is looked at, now or
+    /// once the last look is long enough ago. `turn` is the turn, by then.
+    func glance(_ turn: @escaping @MainActor () -> ChatTurn?) {
+        guard keeper.keeps, off == nil, let ticket = under else { return }
+        wanted = turn
+        guard glancing == nil else { return }
+        glancing = Task { [weak self, store] in
+            while let self, let asked = wanted, under === ticket {
+                if rested > .now { try? await Task.sleep(until: rested, clock: .continuous) }
+                guard under === ticket else { break }
+                wanted = nil
+                let began = ContinuousClock.now, found = await store.glance(ticket)
+                rested = .now + rest(.now - began)
+                looks += 1
+                guard under === ticket, let turn = asked(), turn.open else { break }
+                switch found {
+                case .busy: wanted = wanted ?? asked
+                case .blind: break
+                case .seen(let seen):
+                    glanced = (turn.id, seen?.files ?? [], seen?.aside ?? [], seen?.ignored ?? [])
+                    let gone = await Self.judged(Self.made([turn], folder), folder)
+                    if under === ticket { pass([turn.id], gone) }
+                }
+            }
+            self?.glancing = nil
+            // The next turn has begun meanwhile.
+            if let self, let wanted, under != nil { glance(wanted) }
+        }
+    }
+    private var under: UndoTicket? { going?.ticket ?? unasked?.ticket }
+    /// Ten times as long as the look took, so that looking is never more than a tenth of the time, and no less than two seconds.
+    nonisolated static func rest(after look: Duration, saving: Bool) -> Duration { max(.seconds(saving ? 15 : 2), look * 10) }
+
     /// A turn has ended. The picture after it is asked for at once, before a message that waited for the end can go.
     func ended(_ turn: ChatTurn) {
         let began = going, alone = unasked
         going = nil
         unasked = nil
+        wanted = nil
         onward()
         guard let ticket = began?.ticket ?? alone?.ticket, var made = began?.turn ?? alone?.turn else { return unseen(turn) }
         let id = turn.id, chat = chat, company = keeper.company
@@ -214,6 +260,7 @@ final class ChatUndo {
     /// A turn that there are no pictures of has ended. Which of the files that the harness made are there still, the folder says
     /// alone: also of the turns before it.
     private func unseen(_ turn: ChatTurn) {
+        glanced = nil
         blind[turn.id] = off ?? (keeper.keeps ? .late : .off)
         _ = note(made: [turn])
         // The list stays in view meanwhile.
@@ -224,12 +271,16 @@ final class ChatUndo {
     }
     /// Remembers what the harness said it made in these turns, and gives it.
     @discardableResult private func note(made turns: [ChatTurn]) -> [String: (files: [String], others: Bool)] {
+        let new = Self.made(turns.filter { !$0.open }, folder)
+        made.merge(new) { $1 }
+        return new
+    }
+    private static func made(_ turns: [ChatTurn], _ folder: String) -> [String: (files: [String], others: Bool)] {
         var new: [String: (files: [String], others: Bool)] = [:]
-        for turn in turns where !turn.open {
+        for turn in turns {
             let said = ChatChanges.of(turn, in: folder), files = said.filter { $0.created && !$0.deleted }.map(\.path)
             if !files.isEmpty { new[turn.id] = (files, files.count < said.count) }
         }
-        made.merge(new) { $1 }
         return new
     }
     private func judge(_ made: [String: (files: [String], others: Bool)]) {
@@ -284,10 +335,11 @@ final class ChatUndo {
         refused = [:]
         asking = nil
         shown = []
-        (made, passed, blind) = ([:], [:], [:])
+        (made, passed, blind, glanced) = ([:], [:], [:], nil)
         self.session = session
     }
     private func took(_ id: String, _ answer: Answer) {
+        if glanced?.turn == id { glanced = nil }
         ending.remove(id)
         preparing.remove(id)
         var answer = answer

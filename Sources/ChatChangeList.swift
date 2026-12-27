@@ -141,8 +141,8 @@ extension ChatUndo {
     /// The files that the harness made in a turn and that are not there any more, but for those that a picture has.
     func gone(in turn: String) -> Set<String> {
         guard let gone = passed[turn]?.files else { return [] }
-        guard let kept = turns[turn] ?? without[turn] else { return gone }
-        let there = Set((names[kept.id] ?? kept.files).map { UndoPath($0.shown).folded })
+        guard let files = (turns[turn] ?? without[turn]).map({ names[$0.id] ?? $0.files }) ?? (glanced?.turn == turn ? glanced?.files : nil) else { return gone }
+        let there = Set(files.map { UndoPath($0.shown).folded })
         return gone.filter { !there.contains(Self.key($0, folder: folder)) }
     }
     /// The turns of which nothing is left with that: no picture has anything of them either.
@@ -204,6 +204,19 @@ extension ChatUndo {
                 all.append((name, model, marks, ChatChangedFile.Step(turn: kept.id, path: file.path)))
             }
         }
+        // In the turn that runs the harness's own edits stand as it said them, and what its commands did beside them.
+        if kept == nil, let glanced, glanced.turn == turn.id {
+            let own = Set(said.map { Self.key($0.path, folder: folder) })
+            for file in glanced.files {
+                let name = UndoPath(file.shown).folded
+                guard !own.contains(name) else { continue }
+                had.insert(name)
+                var model = DiffModel(path: folder + "/" + (file.renamed ?? file.shown), oldPath: file.renamed == nil ? nil : folder + "/" + file.shown, created: file.kind == .new, deleted: file.kind == .deleted)
+                (model.words, model.stays, model.parts) = (DiffModel.later, DiffModel.waits, false)
+                model.counted = .init(added: file.added ?? 0, removed: file.removed ?? 0)
+                all.append((name, model, [], nil))
+            }
+        }
         // A file that an undo put back is not changed any more, whoever said that it was.
         let undone = Set((kept?.undoneFiles ?? []).map { UndoPath($0).folded }), gone = gone(in: turn.id)
         for file in said {
@@ -253,6 +266,9 @@ extension DiffModel {
         var removed: Int
     }
     static let reading = "Reading the changes…"
+    /// Of a file that a command of the turn that runs has changed.
+    static let later = "Its lines show once the turn is over."
+    static let waits = "It can be put back once the turn is over."
 }
 
 extension ChatSessionController {
@@ -280,9 +296,9 @@ extension ChatSessionController {
             list.by.formUnion(file.by)
         }
         var seen = Set<String>()
-        list.asides = turns.compactMap { undo.turns[$0.id] }.filter { $0.undone == nil }.flatMap(\.aside).filter { seen.insert($0.shown).inserted }
+        list.asides = (turns.compactMap { undo.turns[$0.id] }.filter { $0.undone == nil }.flatMap(\.aside) + (undo.glanced?.aside ?? [])).filter { seen.insert($0.shown).inserted }
         // What the harness wrote itself is there by its word.
-        let named = turns.flatMap { undo.turns[$0.id].flatMap { $0.undone == nil ? $0.ignored : nil } ?? [] }
+        let named = turns.flatMap { undo.turns[$0.id].flatMap { $0.undone == nil ? $0.ignored : nil } ?? [] } + (undo.glanced?.ignored ?? [])
         if !named.isEmpty {
             let own = files.filter { $0.steps.isEmpty }.map { ChatUndo.key($0.file.path, folder: folder) }
             list.ignored = named.contains { name in

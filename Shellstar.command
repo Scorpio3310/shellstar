@@ -1890,6 +1890,16 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
     printf '\n  %sBlock Internet is on for this chat, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
     ask_yn "Go on with it here, with the whole internet?" n || return 1
   fi
+  # Here every chat goes to its project's engine. Where that is another computer, or the cloud, an earlier chat that has not been
+  # there takes its whole conversation along.
+  if ((!EMBEDDED)) && [ "$mode" != new ]; then
+    away=$("$HELPER" --away "$TOOL" "$session" "$dir" "$ENGINE" "$MODEL" 2>/dev/null) || away=""
+    if [ -n "$away" ]; then
+      printf '\n  %s%s is not this Mac, and as far as Shellstar knows this chat has not run there.%s\n' "$WARN" "$away" "$RST"
+      ask_yn "Go on there? The whole conversation goes along." n || return 1
+      "$HELPER" --went "$TOOL" "$session" "$dir" "$ENGINE" "$MODEL" "$away" 2>/dev/null || true
+    fi
+  fi
   # So is Keep to This Folder. The helper knows it of the folder's repository, as the window does.
   # An earlier chat may have it of its own.
   if ((!EMBEDDED)) && [ "$(if [ "$mode" = new ]; then "$HELPER" --kept "$dir"; else "$HELPER" --kept "$dir" "$TOOL" "$session"; fi 2>/dev/null)" = kept ]; then

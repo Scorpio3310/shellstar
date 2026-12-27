@@ -190,12 +190,23 @@ struct Launcher {
                 guard let kind = EngineKind(rawValue: args[1]) else { throw LauncherError.invalid }
                 // Never the Keychain for the key, which macOS may ask about: the endpoint's comes from the app, for a chat of its own. See `HookAsk`.
                 // oMLX's is in its own settings, which `omlx-cli` reads as well.
-                let key = kind == .endpoint ? EngineRun.key(store: store, environment: env) : nil
                 EndpointYes.hand(env[EndpointYes.variable])
+                let key = kind == .endpoint ? EngineRun.key(store: store, environment: env) : nil
                 let engine = kind == .endpoint ? EndpointEngine.make(store: store, key: key ?? "") : Engines.make(kind, store: store)
                 let rest = Array(args.dropFirst(2))
                 Task.detached {
                     EngineRun.perform(await EngineRun.step(rest, engine: engine, store: store, environment: env, keyless: kind == .endpoint && key == nil))
+                }
+                dispatchMain()
+            // Whether an earlier chat would leave this Mac for a computer where it hasn't been: the harness, the conversation or an empty word
+            // for the newest, the folder, the engine and the model. And that the person said it may.
+            case "--away" where args.count == 6, "--went" where args.count == 7:
+                guard let kind = EngineKind(rawValue: args[4]) else { throw LauncherError.invalid }
+                let engine = Engines.make(kind, store: store)
+                if first == "--went" { try ChatHome.went(args[1], args[2], folder: args[3], on: engine, model: args[5], host: args[6], store: store); break }
+                Task.detached {
+                    if let host = await ChatHome.away(args[1], args[2], folder: args[3], on: engine, model: args[5], store: store) { print(host) }
+                    exit(0)
                 }
                 dispatchMain()
             // The model is one of the folder's engine.

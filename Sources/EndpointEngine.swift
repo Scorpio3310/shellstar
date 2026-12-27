@@ -27,6 +27,8 @@ struct EndpointSettings: Codable, Equatable, Sendable {
     /// The server the person agreed that chats may go to, when it is not this Mac: its scheme, host and port, as
     /// `origin` says them. Empty for this Mac. Never from the file, where any program could write it: see `EndpointYes`.
     var confirmed = ""
+    /// The chat it is read for was started on another server (`EndpointYes.bars`).
+    var barred = false
     /// What the server was found to be, and the ways it answers, when it was last examined.
     var preset = EndpointPreset.generic
     var wires: [String] = []
@@ -84,7 +86,7 @@ struct EndpointSettings: Codable, Equatable, Sendable {
     /// Whether prompts, replies and the key would cross the network unencrypted: plain http to another computer.
     var plaintext: Bool { !loopback && address?.scheme?.lowercased() == "http" }
     /// Whether the app may talk to it: on this Mac, or at the scheme, host and port the person confirmed.
-    var allowed: Bool { address != nil && (loopback || (!confirmed.isEmpty && confirmed == origin)) }
+    var allowed: Bool { address != nil && !barred && (loopback || (!confirmed.isEmpty && confirmed == origin)) }
     var answers: Recipe.Wires {
         var result: Recipe.Wires = []
         for wire in wires {
@@ -102,6 +104,7 @@ struct EndpointSettings: Codable, Equatable, Sendable {
 
     static func read(_ store: Store) -> EndpointSettings? {
         guard let data = try? Data(contentsOf: store.file(file)), var settings = try? JSONDecoder().decode(EndpointSettings.self, from: data) else { return nil }
+        settings.barred = EndpointYes.bars(settings.origin)
         if !settings.loopback, EndpointYes.allows(settings.origin) { settings.confirmed = settings.origin }
         return settings
     }

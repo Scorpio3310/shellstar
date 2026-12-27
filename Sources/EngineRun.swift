@@ -189,7 +189,9 @@ enum EngineRun {
     /// a benchmark run does, or the one the app gives a process in a chat of its own. Nil when neither is there.
     static func key(store: Store, environment: [String: String]) -> String? {
         if let given = environment[Recipe.keyVariable], !given.isEmpty, given != Recipe.noKey { return given }
-        return HookAsk.key(socket: HookControl.socket(in: store))
+        // The app's is for the server that it started the chat on. The settings may name another by now, on this Mac too.
+        guard let answer = HookAsk.answer(socket: HookControl.socket(in: store)), let server = answer.server, server == EndpointSettings.read(store)?.account else { return nil }
+        return answer.key
     }
     /// The engine as a benchmark run reaches it: the benchmark's proxy, which `SHELLSTAR_BENCH_PROXY` names, with the
     /// run's token as its key. The proxy forwards what a harness asks of a model, and the few reads of Ollama's or the

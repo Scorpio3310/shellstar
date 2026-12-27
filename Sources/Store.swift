@@ -368,7 +368,7 @@ struct Store {
         try Data(value.utf8).write(to: file(name), options: .atomic)
     }
     /// Blocks for up to `patience`, then gives up. Call it away from the main thread.
-    private func locked(_ changes: () throws -> Void) throws {
+    func locked(_ changes: () throws -> Void) throws {
         try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let fd = open(file("state.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw LauncherError.locked }

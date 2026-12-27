@@ -642,7 +642,8 @@ enum HookAsk {
     /// The question, a line of its own.
     static let line = #"{"version":1,"ask":"key"}"#
     struct Question: Codable { var version: Int; var ask: String }
-    struct Answer: Codable { var key: String }
+    /// `server`: the address the key belongs to, as the Keychain has it. It goes to no other.
+    struct Answer: Codable { var key: String; var server: String? = nil }
 
     nonisolated static func parse(_ line: [UInt8]) -> Bool {
         guard line.count <= 64, let question = try? JSONDecoder().decode(Question.self, from: Data(line)) else { return false }
@@ -651,7 +652,8 @@ enum HookAsk {
 
     /// The key from the app that listens on `socket`. Nil when none answers, as when the app does not run or the asker
     /// is not in one of its chats on the endpoint. Blocks for at most `within` seconds.
-    nonisolated static func key(socket: URL, within seconds: Int = 5) -> String? {
+    nonisolated static func key(socket: URL, within seconds: Int = 5) -> String? { answer(socket: socket, within: seconds)?.key }
+    nonisolated static func answer(socket: URL, within seconds: Int = 5) -> Answer? {
         let bytes = Array(socket.path.utf8)
         var address = sockaddr_un()
         guard !bytes.isEmpty, bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return nil }
@@ -681,6 +683,6 @@ enum HookAsk {
         }
         guard let end = input.firstIndex(of: 10),
               let answer = try? JSONDecoder().decode(Answer.self, from: Data(input[..<end])) else { return nil }
-        return answer.key
+        return answer
     }
 }

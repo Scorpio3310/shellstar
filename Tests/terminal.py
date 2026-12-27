@@ -1409,6 +1409,16 @@ else:
     assert helped("--record", str(one), str(int(time.time())), "15").returncode == 0
     modes = {path.name: oct(path.stat().st_mode & 0o777) for path in [private, *private.iterdir()]}
     assert len(modes) > 1 and all(mode == ("0o700" if name == private.name else "0o600") for name, mode in modes.items()), modes
+    # An earlier chat that the menu would take off this Mac: asked about once, and not where it has been.
+    (private/"chat-engines.json").write_text(json.dumps([
+        {"harness": "claude", "session": "here-1", "engine": "omlx", "model": "local", "time": "2026-12-27T10:00:00Z"},
+        {"harness": "claude", "session": "there-1", "engine": "ollama", "model": "kimi-k3:cloud", "host": "ollama.com", "time": "2026-12-27T10:00:00Z"}]))
+    def away(session, model="kimi-k3:cloud", engine="ollama"):
+        return helped("--away", "claude", session, str(one), engine, model).stdout.strip()
+    assert [away("here-1"), away("there-1"), away("nobody-1"), away("here-1", "qwen", "omlx")] == ["ollama.com", "", "ollama.com", ""], [away("here-1"), away("there-1"), away("nobody-1")]
+    assert helped("--went", "claude", "here-1", str(one), "ollama", "kimi-k3:cloud", "ollama.com").returncode == 0
+    assert away("here-1") == "" and away("there-1") == "", (private/"chat-engines.json").read_text()
+    print("PASS  An earlier chat that would leave this Mac with its project's engine is asked about in the menu, and once is enough")
     shutil.rmtree(private)
     print("PASS  A harness makes files with the mask that its chat was started with, also one that the helper becomes, and the helper's own files stay private")
 

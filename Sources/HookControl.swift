@@ -12,7 +12,7 @@ import Foundation
     private let deliver: @MainActor (HookReport, UUID, UInt64) -> Void
     /// The key of the engine a chat runs on: the custom endpoint's, as it was when the chat started, or oMLX's, from its
     /// settings. Nil for a chat on another engine.
-    private let keys: @MainActor (UUID) -> String?
+    private let keys: @MainActor (UUID) -> HookAsk.Answer?
 
     private var listener: Int32 = -1
     private var acceptor: DispatchSourceRead?
@@ -37,19 +37,23 @@ import Foundation
         keys = { id in
             guard let engine = chats().first(where: { $0.id == id })?.engine else { return nil }
             // A chat may have started before the Keychain had answered.
-            if let endpoint = engine as? EndpointEngine { return endpoint.key.isEmpty ? EndpointKeys.word(endpoint.settings.account).key : endpoint.key }
+            if let endpoint = engine as? EndpointEngine {
+                let server = endpoint.settings.account
+                return HookAsk.Answer(key: endpoint.key.isEmpty ? EndpointKeys.word(server).key : endpoint.key, server: server)
+            }
             // oMLX's, from its settings, for a harness the app starts on oMLX itself. `omlx-cli` reads the same.
             guard engine.kind == .omlx, let token = (try? LocalSettings.load())?.token, !token.isEmpty else { return nil }
-            return token
+            return HookAsk.Answer(key: token)
         }
     }
     /// Chats as their ids and their shells' numbers. For the checks, which have processes to stand for chats.
     init(socket: URL, leaders: @escaping @MainActor () -> [(id: UUID, leader: pid_t)],
-         deliver: @escaping @MainActor (HookReport, UUID, UInt64) -> Void, keys: @escaping @MainActor (UUID) -> String? = { _ in nil }) {
+         deliver: @escaping @MainActor (HookReport, UUID, UInt64) -> Void, keys: @escaping @MainActor (UUID) -> String? = { _ in nil },
+         server: @escaping @MainActor () -> String? = { nil }) {
         self.socket = socket
         self.leaders = { leaders().map { BrowserControl.Shell(id: $0.id, pid: $0.leader, started: nil) } }
         self.deliver = deliver
-        self.keys = keys
+        self.keys = { id in keys(id).map { HookAsk.Answer(key: $0, server: server()) } }
     }
     isolated deinit { stop() }
 
@@ -228,7 +232,7 @@ import Foundation
     /// The key as a line, for a process in a chat on the custom endpoint.
     private func key(for pid: pid_t, table: [ProcessEntry]) -> [UInt8]? {
         guard pool != nil, let id = BrowserControl.chat(owning: pid, leaders: BrowserControl.living(leaders(), in: table), table: table),
-              let key = keys(id), let line = try? JSONEncoder().encode(HookAsk.Answer(key: key)) else { return nil }
+              let answer = keys(id), let line = try? JSONEncoder().encode(answer) else { return nil }
         return Array(line) + [10]
     }
     /// When a process started, in mach absolute time. For a hook that is when the harness started it, which puts

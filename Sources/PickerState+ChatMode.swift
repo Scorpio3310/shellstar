@@ -56,6 +56,14 @@ extension PickerState {
             // A chat from the app's last run may still wait for what the Keychain says of it.
             await self.networks.ready()
             if let problem = await self.startProblem(chat.tool, self.network.next(chat.id), chat.engine ?? self.engine, self.modelNames(chat), for: chat) { return problem }
+            // Its project went to an engine elsewhere while it rested. The message is given back, and nothing was sent.
+            if let session = chat.conversationID, let talk = chat.conversation, !talk.fresh, let last = self.homes()[ChatSwitches.key(chat.tool, session)] {
+                let now = self.home(of: chat.engine ?? self.engine, model: talk.model, harness: chat.tool, session: session)
+                if let host = now.host, host != last.host {
+                    self.askGoesOn(session, at: host) { [weak self] in self?.note(home: now) }
+                    return "This chat hasn’t run at \(host) before, so nothing was sent. Say whether it may go there, then send the message again."
+                }
+            }
             // Switched since its engine was made: that one never starts, and the switch starts another.
             return chat.madeWith.map { $0 == self.network.next(chat.id) } ?? true ? nil : "Its switches changed as it was starting. Send the message again."
         }
@@ -82,8 +90,9 @@ extension PickerState {
                 self.launch("new", tool: chat.tool, words: words, replacing: chat)
             }
             if aside { self.goBack(to: place) }
-            // The chat says that it moves until its terminal is there, or the window has said why it is not.
-            _ = await self.finished(within: .seconds(5))
+            // The chat says that it moves until its terminal is there, or the window has said why it is not. An engine of its own may take
+            // a few seconds to list its models.
+            _ = await self.finished(within: .seconds(15))
         }
         return host
     }

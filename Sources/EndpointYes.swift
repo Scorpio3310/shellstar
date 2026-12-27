@@ -27,8 +27,8 @@ enum EndpointYes {
     private static let state = Mutex(State())
     private static let times = Mutex((patience: 0.25, pause: 10.0))
     private static let line = DispatchQueue(label: "Endpoint's yes", qos: .userInitiated)
-    /// The approved address in the environment of a chat that the app starts on it. Its helper goes by that, and reads the Keychain only
-    /// without it: the address in the file may be another by then.
+    /// The endpoint's server in the environment of a chat that the app starts on it, also of one on this Mac. Its helper takes that one and
+    /// no other, whatever the file says by then, and reads the Keychain only without it.
     static let variable = "SHELLSTAR_ENDPOINT_YES"
 
     /// The app and its helper set it as they start. Without one a yes counts until the program ends, so no check gets to the person's Keychain.
@@ -46,7 +46,7 @@ enum EndpointYes {
     /// Whether the person said yes to this server.
     static func allows(_ origin: String) -> Bool {
         guard !origin.isEmpty else { return false }
-        if state.withLock({ $0.handed == origin }) { return true }
+        if let handed = state.withLock({ $0.handed }) { return handed == origin }
         let first = state.withLock { state -> Int? in
             guard state.vault != nil, state.reading == .none, !state.said else { return nil }
             state.reading = .asking
@@ -59,6 +59,8 @@ enum EndpointYes {
         }
         return state.withLock { $0.origin == origin }
     }
+    /// Whether the chat was started on another one, so that this is not to be spoken to, on this Mac either.
+    static func bars(_ origin: String) -> Bool { state.withLock { $0.handed.map { $0 != origin } ?? false } }
     /// The person's yes to a server, in the place of the one before; or nil, once the endpoint is no longer there.
     static func say(_ origin: String?) {
         let round = state.withLock { state in
@@ -123,6 +125,8 @@ struct OutsideRequest: Equatable {
     enum What: Equatable {
         case endpoint(EndpointSettings)
         case move(chat: UUID, model: String, engine: EngineKind)
+        /// A conversation goes on, by its harness's name for it, where its engine isn't the one it ran on.
+        case goesOn(String)
     }
     let what: What
     let host: String
@@ -133,18 +137,21 @@ struct OutsideRequest: Equatable {
         switch what {
         case .endpoint: "Send Chats to \(host)?"
         case .move: "Move This Chat to \(host)?"
+        case .goesOn: "Go On at \(host)?"
         }
     }
     var button: String {
         switch what {
         case .endpoint: "Send Chats There"
         case .move: "Move"
+        case .goesOn: "Go On There"
         }
     }
     var words: String {
         switch what {
         case .endpoint(let settings): "The custom endpoint's address is \(settings.url). If you didn't set it yourself, choose Cancel.\n\n" + EndpointSettings.question(settings)
         case .move: "That is not this Mac. The whole conversation so far goes there, with what the chat has read, and so does everything you write from now on."
+        case .goesOn: "That is not this Mac, and as far as \(appName) knows this chat hasn't run there. The whole conversation so far goes there, with what the chat has read, and so does everything you write from now on."
         }
     }
 }

@@ -673,7 +673,7 @@ extension PickerState {
         let whole = switchRecord().whole
         var guessed = false
         // One that went on on another engine than its project's is on that one still.
-        terminals.restore(kept, engine: { [engines, store] in $0.engine.flatMap(EngineKind.init(rawValue:)).map { engines($0, store) } }) { chat, item in
+        terminals.restore(kept, engine: { self.restsOn($0) }) { chat, item in
             var own = OwnSwitches(blocked: item.blocked, quiet: item.quiet, kept: item.kept, sites: item.sites, lan: item.lan)
             if let session = item.session {
                 let said = filedSwitches(item.harness, session)

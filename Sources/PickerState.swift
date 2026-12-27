@@ -476,6 +476,8 @@ final class PickerState {
     var highlightedModel = ""
     var screen = Screen.projects
     var columns = NavigationSplitViewVisibility.all
+    /// The share of the pane beside the chat while its divider is dragged. The bar over the pane follows it.
+    var paneDrag: Double?
     var terminal = false
     private(set) var chatPlace = ChatPlace.window
     /// Settings › Chats › Open New Chats In: where a new chat of a harness with a Chat view begins.

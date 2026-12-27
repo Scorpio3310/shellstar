@@ -1,10 +1,10 @@
 import SwiftUI
 import AppKit
 
-/// Marks an item of the toolbar, so that it is known among the others: the chat's name, the engine's capsule, the side
-/// pane's signs, which are the last, and what stands over the sidebar (`SidebarTools`).
+/// Marks an item of the toolbar, so that it is known among the others: the chat's name, the engine's capsule, Chat | Terminal,
+/// the side pane's pages, its button, which is the last, and what stands over the sidebar (`SidebarTools`).
 struct ToolbarMarker: NSViewRepresentable {
-    enum Kind { case title, engine, tools, sidebar }
+    enum Kind { case title, engine, surface, pages, tools, sidebar }
     let kind: Kind
 
     final class Mark: NSView {

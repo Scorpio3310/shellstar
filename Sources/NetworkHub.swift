@@ -351,6 +351,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     var policy = NetworkPolicy()
     /// The chats whose pane beside the terminal shows the Network tab rather than the browser. See `NetworkTab`.
     var tabs: Set<UUID> = []
+    /// The page each chat's pane had in view as it was last closed: its button opens it there again.
+    var lastPages: [UUID: SidePane.Page] = [:]
     /// The chats that run without a proxy of their own, whose connections the app does not see: started while Watch
     /// Network Traffic was off, or when their proxy could not start.
     var unwatched: Set<UUID> = [] {
@@ -472,6 +474,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
 
     /// The chat closed: what is shown of it goes. The history keeps its own.
     func forget(_ chat: UUID) {
+        lastPages[chat] = nil
         flows[chat] = nil
         visits[chat] = nil
         visited[chat] = nil

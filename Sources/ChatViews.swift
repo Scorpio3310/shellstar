@@ -85,7 +85,7 @@ struct ChatDetail: View {
         let hub = browsers ?? state.browsers, connections = network ?? state.network
         // The Network tab is beside the terminal, never over it: Expand Browser is the browser's.
         BrowserSplitView(open: NetworkTab.open(chat.id, network: connections, browsers: hub),
-                         full: hub.expanded.contains(chat.id) && !connections.tabs.contains(chat.id)) {
+                         full: hub.expanded.contains(chat.id) && !connections.tabs.contains(chat.id), dragged: { state.paneDrag = $0 }) {
             terminal
         } pane: {
             // A pane of its own for each chat: what one chat's page said is not shown beside another.

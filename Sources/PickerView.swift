@@ -12,6 +12,8 @@ struct PickerView: View {
     @Environment(\.browserHub) private var browserHub
     @Environment(\.networkHub) private var networkHub
     @Environment(\.sidebarWidth) private var sidebarWidth
+    /// The pane's share of the room beside the chat, as its divider was left.
+    @AppStorage(BrowserSplit.key) private var paneShare = BrowserSplit.standard
     /// How wide the sidebar is now, for what stands over it.
     @State private var sidebarSeen: CGFloat?
 
@@ -85,7 +87,7 @@ struct PickerView: View {
                     if let chat = state.terminals.shown {
                         let hub = networkHub ?? state.network
                         HeaderToolbar(state: state, chat: chat,
-                                      room: HeaderRoom.room(detail: detail, found), again: found.again, capsule: engineCapsule, networkOpen: hub.tabs.contains(chat.id), blocked: hub.blocked.contains(chat.id)) { state.reviewed = chat.id }
+                                      room: HeaderRoom.room(detail: detail, found), again: found.again, capsule: engineCapsule, networkOpen: hub.tabs.contains(chat.id), blocked: hub.blocked.contains(chat.id), pane: paneRoom) { state.reviewed = chat.id }
                     } else if engineCapsule {
                         // Over a project, in the middle while the engine is not ready: what is wrong, with Start or Reload.
                         ToolbarItem(placement: .status) { EngineCapsule(state: state) }
@@ -145,12 +147,19 @@ struct PickerView: View {
         return NetworkTab.open(chat.id, network: networkHub ?? state.network, browsers: browserHub ?? state.browsers)
     }
 
+    /// How much of the bar is the pane's: as much as `BrowserSplitView` gives it of the detail area.
+    private var paneRoom: SidePaneShare {
+        guard paneOpen, let chat = state.terminals.shown else { return .closed }
+        if (browserHub ?? state.browsers).expanded.contains(chat.id), !(networkHub ?? state.network).tabs.contains(chat.id) { return .over }
+        return .beside(BrowserSplit.widths(detail.width, share: state.paneDrag ?? paneShare).pane)
+    }
+
     /// The conversation that Review shows. Nil once its chat is closed or in the terminal.
     private var reviewing: ChatSessionController? { state.terminals.chats.first { $0.id == state.reviewed }?.conversation }
     private func headerRoom(_ chat: OpenChat) -> some View {
         // The name and what stands beside it change what there is to lay out.
         HeaderRoom(found: $found,
-                   key: "\(chat.id) \(SidebarWords.title(chat)) \(state.headerLine(chat).words) \(chat.wakeful) \(chat.movesLater) \(engineCapsule) \(state.columns == .detailOnly ? state.callers : -1)")
+                   key: "\(chat.id) \(SidebarWords.title(chat)) \(state.headerLine(chat).words) \(chat.wakeful) \(chat.movesLater) \(engineCapsule) \(state.columns == .detailOnly ? state.callers : -1) \(paneRoom)")
     }
 
     /// Whether the toolbar has the engine's capsule. See `EngineCapsule.shown`.

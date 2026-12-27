@@ -473,15 +473,17 @@ extension Tests {
         check(back?.help == "Show the chat beside the browser (⇧⌥⌘B)" && back?.press() == true && hub.expanded.isEmpty,
               "Then it is Show Chat Beside Browser, which gives the terminal its share back")
 
-        // While the agent works in a browser that nobody sees, the globe in the bar has a dot in the agent's colour.
+        // While the agent works in a browser that nobody sees, the button in the bar, or the browser's name in the capsule, has a
+        // dot in the agent's colour.
         func dotted(_ page: SidePane.Page?) async throws -> Int {
             let connections = NetworkHub()
             NetworkTab.show(chat.id, false, network: connections, browsers: hub)
             if let page { SidePane(chat: chat.id, network: connections, browsers: hub).show(page) }
-            let bar = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 40), styleMask: .borderless, backing: .buffered, defer: false)
+            let bar = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 40), styleMask: .borderless, backing: .buffered, defer: false)
             bar.isReleasedWhenClosed = false
             bar.appearance = NSAppearance(named: .aqua)
-            let view = NSHostingView(rootView: SidePanePicker(state: state, chat: chat).frame(width: 100, height: 40).environment(\.browserHub, hub).environment(\.networkHub, connections))
+            let bars = HStack { if page == nil { SidePaneButton(state: state, chat: chat) } else { SidePanePicker(state: state, chat: chat) } }
+            let view = NSHostingView(rootView: bars.frame(width: 260, height: 40).environment(\.browserHub, hub).environment(\.networkHub, connections))
             bar.contentView = view
             defer { bar.contentView = nil; bar.close() }
             try await settle(bar)
@@ -496,14 +498,14 @@ extension Tests {
             }
             return count
         }
-        check(try await dotted(nil) == 0, "Before the agent does anything the globe has no dot")
+        check(try await dotted(nil) == 0, "Before the agent does anything the button has no dot")
         hub.step(chat.id, .click, "Clicked Pay", ok: true)
         check(BrowserBusyDot.latest(hub, chat.id) != nil, "A step of the agent's counts")
         let unseen = try await dotted(nil), behind = try await dotted(.network), seen = try await dotted(.browser)
         check(unseen > 20 && behind > 20 && seen == 0, "The dot is there with the pane closed, \(unseen) pixels, and with the network in view, \(behind), and not while the browser is: \(seen)")
         hub.shown.insert(chat.id)
 
-        // The window's bar has a sign for each of the pane's pages, and the browser's says that it is open. Expand Browser is over the page.
+        // Over the pane the bar has its two pages, and the browser's says that it is in view. Expand Browser is over the page.
         state.terminals.add(chat)
         state.show(chat)
         state.browsers.shown.insert(chat.id)
@@ -518,9 +520,9 @@ extension Tests {
         try await Task.sleep(for: .milliseconds(250))
         let bar = elements(launcher), items = (launcher.toolbar?.items ?? []).map { [$0.label, $0.paletteLabel, $0.itemIdentifier.rawValue].joined(separator: " ") }
         let signs = SidePane.Page.allCases.map { paneSign(bar, $0)?.value ?? "none" }
-        check(state.browserShown && signs[0].hasPrefix("Open") && signs[1].hasPrefix("Closed") && launcher.toolbar?.items.last == ToolbarMarker.item(launcher, .tools)
+        check(state.browserShown && signs[0].hasPrefix("In view") && signs[1].hasPrefix("Behind") && launcher.toolbar?.items.last == ToolbarMarker.item(launcher, .tools)
               && bar.filter { $0.text == "Browser" && ["AXButton", "AXCheckBox"].contains($0.role) }.count == 1 && !items.contains { $0.contains("Expand") || $0.contains("Beside") },
-              "With the browser shown, the bar ends with the side pane's two signs, of which the browser's is open, and Expand Browser is not among them: \(signs), \(items)")
+              "With the browser shown, the bar has the side pane's two pages, of which the browser is in view, and its button last, and Expand Browser is not among them: \(signs), \(items)")
     }
 
     // MARK: Pictures

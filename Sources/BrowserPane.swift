@@ -75,6 +75,8 @@ struct BrowserSplitView<Terminal: View, Pane: View>: View {
     /// The pane has the whole area (Expand Browser). The terminal stays under it at the width it had, unseen and out
     /// of reach: the program in it is told of no narrower window, and its screen is as it was when it comes back.
     var full = false
+    /// Hears of the pane's share while the divider is dragged, and that it is let go: the bar over the pane follows it.
+    var dragged: @MainActor (Double?) -> Void = { _ in }
     @ViewBuilder var terminal: Terminal
     @ViewBuilder var pane: Pane
     @AppStorage(BrowserSplit.key) private var share = BrowserSplit.standard
@@ -116,10 +118,14 @@ struct BrowserSplitView<Terminal: View, Pane: View>: View {
                 Color.clear.frame(width: 9).contentShape(Rectangle())
                     .pointerStyle(.columnResize)
                     .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named(BrowserSplit.space))
-                        .onChanged { dragging = clamped(Double((total - $0.location.x) / room)) }
+                        .onChanged {
+                            dragging = clamped(Double((total - $0.location.x) / room))
+                            dragged(dragging)
+                        }
                         .onEnded { _ in
                             if let dragging { share = clamped(dragging) }
                             dragging = nil
+                            dragged(nil)
                         })
             }
             .zIndex(1)

@@ -15,6 +15,7 @@ extension Tests {
         headerPane()
         headerMenus()
         try await headerWindow(temp)
+        try await headerParted(temp)
     }
 
     // MARK: What the capsule says
@@ -102,12 +103,43 @@ extension Tests {
         check(plan(900, wanted: 800, both).said == 2, "A very long name doesn't take the facts their words: it is cut")
         // The longest words there are, with every fact: all of it fits, and the capsule's words are the last to be cut.
         let crowd = plan(narrowest, HeaderFact.allCases, capsule: 345), fits: CGFloat = HeaderRoom.wide ? 215 : 230, alone = plan(narrowest, capsule: fits)
-        let taken = crowd.title + crowd.capsule + ChatSurfacePicker.compactWidth + SidePanePicker.width + HeaderFacts.width(HeaderFact.allCases, said: 0) + (HeaderPlan.gap + HeaderPlan.between) * 2
+        let taken = crowd.title + crowd.capsule + ChatSurfacePicker.compactWidth + SidePaneButton.width + HeaderFacts.width(HeaderFact.allCases, said: 0) + (HeaderPlan.gap + HeaderPlan.between) * 2
         check(crowd.compact && crowd.said == 0 && crowd.capsule < 345 && crowd.capsule >= 200 && crowd.title >= 44 && taken <= narrowest,
               "In the narrowest window the longest capsule, with every fact, takes no more than there is: \(taken) of \(narrowest) points, \(crowd)")
         check(alone.capsule == fits && alone.title >= HeaderPlan.least, "A capsule that fits keeps its words")
         check(stride(from: CGFloat(900), through: 300, by: -1).allSatisfy { [345, 200].contains(plan($0, both, capsule: 345).capsule) }, "It has all of its words or the short ones, at every width, and nothing between")
         check(plan(500, offered: false).title >= plan(500).title, "A harness without a Chat view leaves the name its room")
+        headerParts()
+    }
+
+    /// The bar while the pane is open: parted where the pane begins.
+    private static func headerParts() {
+        func plan(_ room: CGFloat, _ pane: SidePaneShare, wanted: CGFloat = 260, _ facts: [HeaderFact] = [], capsule: CGFloat = 0) -> HeaderPlan {
+            HeaderPlan.of(room: room, wanted: wanted, facts: facts, capsule: (capsule, min(capsule, 200)), offered: true, pane: pane)
+        }
+        /// What stands from the pane's edge to the last item's end.
+        func part(_ pages: HeaderPlan.Pages) -> CGFloat { (HeaderPlan.apart - 1) / 2 + HeaderPlan.close * 2 + SidePanePicker.width(pages.compact) + (pages.space ?? 0) + SidePaneButton.width }
+        check(plan(900, .closed).pages == nil, "With the pane closed the bar has the button alone at its end")
+        let wide = stride(from: BrowserSplit.pane, through: 900, by: 7).map { width in (width, plan(width + 500, .beside(width))) }
+        check(wide.allSatisfy { width, plan in plan.pages?.parted == true && plan.pages?.compact == false && plan.pages.map { abs(part($0) - (width - HeaderRoom.margin)) <= 0.5 } == true },
+              "Beside the chat the pages have their names, and with the button they take just what the pane does, however wide it is")
+        check(wide.allSatisfy { $0.1.title == wide[0].1.title && $0.1.title >= 260 }, "The chat's half is laid out by its own width alone")
+        let narrow = plan(700, .beside(200)), named = stride(from: BrowserSplit.pane, through: 60, by: -1).map { plan($0 + 400, .beside($0)).pages?.compact == true }
+        check(narrow.pages?.parted == true && narrow.pages?.compact == true && zip(named, named.dropFirst()).allSatisfy { !$0 || $1 }, "In a pane too narrow for the names the signs stay")
+        // A third page takes the names earlier, and nothing else changes.
+        let three: [SidePane.Page] = [.browser, .network, .network], room = SidePanePicker.width(false, three) - SidePanePicker.width(false)
+        let last = { (pages: [SidePane.Page]) in Array(stride(from: CGFloat(600), through: 200, by: -1)).last { !HeaderPlan.part($0, pages).pages.compact } ?? 0 }
+        check(abs(last(three) - last(SidePane.Page.allCases) - room) <= 1 && last(SidePane.Page.allCases) <= BrowserSplit.pane, "With another page the names go as much earlier as it is wide: at \(last(three)) points, and with two at \(last(SidePane.Page.allCases))")
+        check(plan(400 + 360, .beside(400)).pages?.parted == true && plan(400 + 360, .beside(400)).title >= HeaderPlan.shortest && !plan(400 + 360, .beside(400)).compact,
+              "Beside the narrowest chat there is Chat | Terminal in words is whole, and some of the name")
+        // The engine stopped, in the narrowest chat beside a pane: with every fact there is no room for a name.
+        let crowd = plan(400 + 360, .beside(400), HeaderFact.allCases, capsule: 345)
+        check(crowd.pages?.parted == false && crowd.title >= HeaderPlan.shortest, "Where the chat's half has no room for any of the name, the bar isn't parted: \(crowd)")
+        let over = plan(1100, .over), less = stride(from: CGFloat(1100), through: 500, by: -5).map { plan($0, .over, [.blocked, .awake]) }
+        check(over.pages == HeaderPlan.Pages(compact: false, parted: false) && over.title == 260, "With the browser over the chat the pages stand before the button, after Chat | Terminal")
+        let signs = less.first { $0.pages?.compact == true }
+        check(signs?.said == 2 && signs?.title == 260 && signs?.compact == false && zip(less, less.dropFirst()).allSatisfy { $0.pages?.compact != true || $1.pages?.compact == true },
+              "There the pages' names are the first to go, before the facts' words and before the name is cut")
     }
 
     private static func headerPlaces() async {
@@ -239,6 +271,24 @@ extension Tests {
         pane.press(.network, state)
         check(pane.page == nil && browsers.shown.isEmpty && network.tabs.isEmpty, "And closes the whole pane, not only its own page")
 
+        // The button at the bar's end opens the pane where it was left, and closes it. In the capsule a press only turns.
+        check(pane.next == .network, "The button opens the page that was last in view")
+        pane.toggle(state)
+        check(pane.page == .network && pane.help == "Hide the side pane (⌃⌘I).", "The button opens it there, and says then that it hides it")
+        pane.turn(to: .network, state)
+        check(pane.page == .network, "A press on the page in view does nothing")
+        pane.turn(to: .browser, state)
+        pane.turn(to: .browser, state)
+        check(pane.page == .browser, "A press on the other one turns to it")
+        pane.toggle(state)
+        check(pane.page == nil && pane.next == .browser && pane.help == "Show the browser beside the chat (⌃⌘I). " + NetworkStatus(network, chat: id).help, "The button closes it, and says what it opens and how the chat stands with the network")
+        let fresh = SidePane(chat: UUID(), network: network, browsers: browsers)
+        check(fresh.next == .browser, "In a chat whose pane was never open it is the browser")
+        pane.show(.network)
+        pane.toggle(state)
+        network.forget(id)
+        check(pane.next == .browser, "A chat that was closed leaves nothing behind")
+
         // The keyboard: from the browser's page, which goes, back to the chat. From anywhere else it stays where it is.
         state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
         state.terminals.add(chat)
@@ -258,13 +308,14 @@ extension Tests {
         check(pane.help(.browser, harness: "Pi") == "Show the browser (⌥⌘B)." && pane.help(.network, harness: "Pi") == "Show the chat’s connections. " + NetworkStatus(network, chat: id).help,
               "Each sign says what a press does, and the network how the chat stands with it")
         pane.show(.browser)
-        check(pane.help(.browser, harness: "Pi") == "Hide the browser (⌥⌘B)." && pane.help(.network, harness: "Pi").hasPrefix("Show the chat’s connections. "), "The one in view says that it hides")
+        check(pane.help(.browser, harness: "Pi") == "The browser is in view (⌥⌘B hides it)." && pane.help(.network, harness: "Pi").hasPrefix("Show the chat’s connections. "), "The one in view says that it is")
         pane.show(.network)
-        check(pane.help(.browser, harness: "Pi") == "Show the browser (⌥⌘B)." && pane.help(.network, harness: "Pi").hasPrefix("Hide the chat’s connections. "), "And so does the network")
+        check(pane.help(.browser, harness: "Pi") == "Show the browser (⌥⌘B)." && pane.help(.network, harness: "Pi").hasPrefix("The chat’s connections are in view. "), "And so does the network")
         pane.press(.network, state)
         browsers.policy.enabled = false
         pane.press(.browser, state)
         check(pane.page == nil && !pane.has(.browser) && pane.has(.network) && pane.help(.browser, harness: "Pi") == SidePane.off, "With the browser off in Settings a press on it opens nothing, and its tooltip says why")
+        check(pane.next == .network && fresh.next == .network, "The button opens the connections then, whatever was last in view")
         pane.press(.network, state)
         check(pane.page == .network, "The connections are there all the same")
     }
@@ -341,12 +392,10 @@ extension Tests {
         check(window.title == SidebarWords.title(chat) && window.titleVisibility == .hidden && window.subtitle == name
               && title()?.value == "\(window.title), \(name)" && title()?.help == "Pi in ~/Sites/" + name,
               "The window is named after the chat, as its row in the sidebar is; the bar draws the name itself, a button with the folder under it, and says the harness and the path")
-        /// The side pane's two signs, by the page each opens.
-        func sign(_ page: SidePane.Page) -> Element? { paneSign(found, page) }
-        check(inView() && SidePane.Page.allCases.allSatisfy { sign($0)?.value.hasPrefix("Closed") == true } && !["Keep Mac Awake", "Open Terminal Menu"].contains(where: labels().contains)
+        check(inView() && paneButton(found)?.text == "Show Side Pane" && SidePane.Page.allCases.allSatisfy { paneSign(found, $0) == nil } && !["Keep Mac Awake", "Open Terminal Menu"].contains(where: labels().contains)
               && HeaderFact.allCases.allSatisfy { fact($0) == nil } && capsule() == nil && part("oMLX status") == nil
               && button("Start oMLX") == nil && button("Reload") == nil,
-              "On an ordinary day the bar has the name, Chat | Terminal and the side pane's two signs, both closed, and nothing else: \(sign(.browser)?.value ?? "no browser"), \(sign(.network)?.value ?? "no network")")
+              "On an ordinary day the bar has the name, Chat | Terminal and the side pane's button, and nothing else: \(barSays(window))")
         check(lead()?.value == "oMLX, " + large && lead()?.help.hasPrefix("oMLX runs \(large).") == true,
               "The status bar starts with the engine and the model, one pop-up, which says them in its tooltip")
         check(found.filter { $0.text == large || $0.text.hasSuffix(": " + large) }.isEmpty,
@@ -537,11 +586,13 @@ extension Tests {
         // What the plan reckons with is what the views take.
         func taken(_ view: some View) -> CGFloat { NSHostingView(rootView: view).fittingSize.width }
         let pairs = [false, true].map { taken(ChatSurfacePicker(state: state, chat: long, compact: $0)) }
-        let signs = taken(SidePanePicker(state: state, chat: long))
-        check(signs <= SidePanePicker.width && SidePanePicker.width - signs < 4, "The side pane's two signs take what the bar reckons with: \(signs) points of \(SidePanePicker.width)")
-        state.browsers.shown.insert(long.id)
-        check(taken(SidePanePicker(state: state, chat: long)) == signs, "And no more while one of them is chosen, so that nothing moves with a press")
-        state.browsers.shown.remove(long.id)
+        for compact in [false, true] {
+            let reckoned = SidePanePicker.width(compact), real = taken(SidePanePicker(state: state, chat: long, compact: compact).fixedSize())
+            state.browsers.shown.insert(long.id)
+            let chosen = taken(SidePanePicker(state: state, chat: long, compact: compact).fixedSize())
+            state.browsers.shown.remove(long.id)
+            check(abs(real - reckoned) < 0.5 && chosen == real, "Browser | Network takes what the bar reckons with, \(compact ? "in signs" : "in words"), and no more while one of them is chosen: \(real) and \(chosen) of \(reckoned) points")
+        }
         check(pairs[0] <= ChatSurfacePicker.width && ChatSurfacePicker.width - pairs[0] < 12 && pairs[1] <= ChatSurfacePicker.compactWidth
               && ChatSurfacePicker.compactWidth - pairs[1] < 12, "Chat | Terminal takes what the bar reckons with, in words, \(pairs[0]) points, and in symbols, \(pairs[1])")
         // A move that waits for the reply's end has its clock on the other mode.
@@ -764,13 +815,25 @@ extension Tests {
         return HeaderRoom.Probe.hidden(window).isEmpty && items.allSatisfy(visible.contains) && items.last == pane
             && HeaderRoom.Probe.corner(window).allSatisfy(visible.contains)
     }
-    /// The sign that opens a page of the side pane, as VoiceOver finds it: a switch.
-    static func paneSign(_ found: [Element], _ page: SidePane.Page) -> Element? { found.first { $0.text == page.rawValue && $0.role == "AXCheckBox" } }
+    /// A page of the side pane in the bar's capsule, as VoiceOver finds it. Nil while the pane is closed.
+    static func paneSign(_ found: [Element], _ page: SidePane.Page) -> Element? {
+        found.first { $0.text == page.rawValue && $0.role == "AXButton" && ["In view", "Behind", "Off"].contains(where: $0.value.hasPrefix) }
+    }
+    /// Presses that button. The toolbar draws it with a control of its own, which acts a moment later.
+    static func pressPane(_ window: NSWindow) -> Bool {
+        let parts = ToolbarMarker.item(window, .tools)?.view.map { [$0] + $0.descendants } ?? []
+        if let control = parts.lazy.compactMap({ $0 as? NSControl }).first { control.performClick(nil); return true }
+        if paneButton(elements(window))?.press() == true { return true }
+        print("The side pane's button is none of these: \(parts.map { "\(type(of: $0))" })")
+        return false
+    }
+    /// The button that opens and closes the side pane.
+    static func paneButton(_ found: [Element]) -> Element? { found.first { ["Show Side Pane", "Hide Side Pane"].contains($0.text) && $0.role == "AXButton" } }
     /// What the bar has, for a check that fails: every item with its width, whether it is in view, and what VoiceOver finds there.
     static func barSays(_ window: NSWindow) -> String {
         let items = (window.toolbar?.items ?? []).map { item in
             guard let view = item.view else { return "[\(item.itemIdentifier.rawValue.suffix(12))]" }
-            let kind = [ToolbarMarker.Kind.title, .engine, .tools, .sidebar].first { ToolbarMarker.marks(view, $0) }.map { "\($0)" } ?? (item.label.isEmpty ? "_" : item.label)
+            let kind = [ToolbarMarker.Kind.title, .engine, .surface, .pages, .tools, .sidebar].first { ToolbarMarker.marks(view, $0) }.map { "\($0)" } ?? (item.label.isEmpty ? "_" : item.label)
             let place = view.convert(view.bounds, to: nil)
             return "\(kind) \(Int(place.minX))+\(Int(place.width)) wants \(Int(view.fittingSize.width))\(view.window === window ? "" : " NO WINDOW")\(window.toolbar?.visibleItems?.contains(item) == true ? "" : " NOT VISIBLE")"
         }
@@ -779,12 +842,87 @@ extension Tests {
         let columns = (split(window.contentView?.superview)?.arrangedSubviews ?? []).map { "\(Int($0.convert($0.bounds, to: nil).minX))+\(Int($0.frame.width))" }
         return "window \(Int(window.frame.width)), columns \(columns.joined(separator: " ")): " + items.joined(separator: " | ") + " · says " + words.joined(separator: ", ")
     }
-    /// Chat | Terminal's item: right before the side pane's signs, and no capsule of the engine's. Nil where there is none.
-    static func surfaceItem(_ window: NSWindow) -> NSToolbarItem? {
-        guard let toolbar = window.toolbar, let pane = ToolbarMarker.item(window, .tools), let last = toolbar.items.firstIndex(of: pane),
-              let item = toolbar.items[..<last].last(where: { $0.view != nil }), let view = item.view, !ToolbarMarker.marks(view, .engine),
-              !ToolbarMarker.marks(view, .title), view.fittingSize.width > 70, view.fittingSize.width <= ChatSurfacePicker.width + ChatSurfacePicker.clock else { return nil }
-        return item
+    /// Chat | Terminal's item. Nil where there is none.
+    static func surfaceItem(_ window: NSWindow) -> NSToolbarItem? { ToolbarMarker.item(window, .surface) }
+
+    /// The bar and the pane under it: Chat | Terminal ends before the pane's edge as far as its pages begin after it, whichever
+    /// way the pane is made wide or narrow, and the button is always in the same place.
+    private static func headerParted(_ temp: URL) async throws {
+        let root = temp.appendingPathComponent("header-parted"), folder = home + "/Sites/header-parted"
+        let state = PickerState(store: Store(root), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .ready) }, services: inert)
+        state.projects = [Project(path: folder, time: 1_700_000_000)]
+        state.path = folder
+        state.catalog = Catalog(state: .ready)
+        state.terminals.effects = ChatEffects(active: { true }, bounce: {}, badge: { _ in }, bell: { _ in })
+        let chat = OpenChat.still(folder: folder, model: large, tool: "claude", phase: .running, title: "Move the prices to cents everywhere and round once at the very end of the checkout")
+        state.terminals.add(chat)
+        state.show(chat)
+        let saved = UserDefaults.standard.object(forKey: BrowserSplit.key)
+        defer { UserDefaults.standard.set(saved, forKey: BrowserSplit.key); state.terminals.close(chat) }
+        UserDefaults.standard.set(0.45, forKey: BrowserSplit.key)
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        let window = LauncherWindow.make(root: PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())), size: LauncherLayout.browsing)
+        defer { window.contentViewController = nil; window.close() }
+        func settled() async throws {
+            for _ in 0 ..< 2 { try await settle(window); window.contentView?.superview?.layoutSubtreeIfNeeded() }
+            for _ in 0 ..< 60 where !barInView(window) { try await Task.sleep(for: .milliseconds(50)); window.contentView?.superview?.layoutSubtreeIfNeeded() }
+        }
+        func place(_ kind: ToolbarMarker.Kind) -> CGRect? { ToolbarMarker.item(window, kind)?.view.map { $0.convert($0.bounds, to: nil) } }
+        let pane = SidePane(chat: chat.id, network: state.network, browsers: state.browsers)
+        try await settled()
+        let closed = place(.tools)
+        check(barInView(window) && place(.pages) == nil && closed != nil && surfaceItem(window) != nil, "With the pane closed the bar ends with Chat | Terminal and the button: \(barSays(window))")
+        var out: [String] = []
+        for page in SidePane.Page.allCases {
+            pane.show(page)
+            for (width, share) in [(LauncherLayout.browsing.width, 0.45), (LauncherLayout.browsing.width, 0.3), (LauncherLayout.browsing.width, 0.6), (1700, 0.5), (1100, 0.45), (LauncherLayout.browsing.width, 0.45)] {
+                UserDefaults.standard.set(share, forKey: BrowserSplit.key)
+                window.setContentSize(CGSize(width: width, height: 800))
+                try await settled()
+                guard let pages = place(.pages), let pair = place(.surface), let button = place(.tools), let line = divider(window) else { out.append("\(page) \(Int(width)) \(share): something is missing, \(barSays(window))"); continue }
+                let before = line.midX - 0.5 - pair.maxX, after = pages.minX - line.midX - 0.5
+                if !barInView(window) || abs(before - after) > 1.5 || before < 4 || before > 14 || abs(window.frame.width - button.maxX - (LauncherLayout.browsing.width - (closed?.maxX ?? 0))) > 0.6 || button.width != closed?.width {
+                    out.append("\(page) \(Int(width)) \(share): \(before) before the edge and \(after) after it, the button \(button) for \(closed ?? .zero), \(barSays(window))")
+                }
+            }
+        }
+        check(out.isEmpty, "At every width the pages begin after the pane's edge as Chat | Terminal ends before it, and the button stays where it was" + out.map { " · " + $0 }.joined())
+        // While the divider is dragged the bar follows it at once.
+        state.paneDrag = 0.35
+        let dragged = BrowserSplit.widths(LauncherLayout.browsing.width - (place(.title)?.minX ?? 0) + HeaderRoom.lead, share: 0.35).pane
+        try await settled()
+        check(place(.pages).map { abs(window.frame.width - $0.minX - dragged) < 20 } == true, "While the divider is dragged the pages follow it: \(place(.pages) ?? .zero), \(dragged)")
+        state.paneDrag = nil
+        // The browser over the chat.
+        pane.show(.browser)
+        state.browsers.expanded.insert(chat.id)
+        try await settled()
+        let over = (place(.surface), place(.pages), place(.tools))
+        check(barInView(window) && over.0.map { $0.maxX < (over.1?.minX ?? 0) } == true && over.1.map { ($0.maxX ... $0.maxX + 24).contains(over.2?.minX ?? 0) } == true && over.2?.minX == closed?.minX,
+              "With the browser over the chat, Chat | Terminal, the pages and the button stand one after another at the end: \(barSays(window))")
+        state.browsers.expanded.remove(chat.id)
+        // The button and the capsule, pressed.
+        try await settled()
+        var found = elements(window)
+        check(paneSign(found, .browser)?.value.hasPrefix("In view") == true && paneSign(found, .network)?.value.hasPrefix("Behind") == true && paneButton(found)?.text == "Hide Side Pane", "VoiceOver hears which page is in view, and that the button hides the pane")
+        check(paneSign(found, .browser)?.press() == true && pane.page == .browser, "The page in view does nothing when it is pressed")
+        check(paneSign(found, .network)?.press() == true && pane.page == .network, "The other one comes to the front")
+        try await settled()
+        found = elements(window)
+        // A button that the toolbar draws itself acts a moment after it was pressed.
+        let first = pressPane(window)
+        try await settled()
+        found = elements(window)
+        check(first == true && pane.page == nil && place(.tools)?.minX == closed?.minX && place(.pages) == nil && paneButton(found)?.text == "Show Side Pane", "The button closes the pane, and is where it was")
+        let second = pressPane(window)
+        try await settled()
+        check(second == true && pane.page == .network && place(.tools)?.minX == closed?.minX, "Pressed again, it opens the page that was in view")
+        pane.toggle(state)
+    }
+    /// The line between the chat and its pane, in the window.
+    private static func divider(_ window: NSWindow) -> CGRect? {
+        elements(window).first { $0.text == "Browser Width" }.map { window.convertFromScreen($0.frame) }
     }
 
     // MARK: Pictures

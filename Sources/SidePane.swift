@@ -1,13 +1,15 @@
 import SwiftUI
 
-/// The pane beside a chat: which of its two pages it shows, and how it opens, closes and turns to the other. The two signs
-/// at the bar's end, View › Show Browser and Show Network, and a site's question all go by the same two sets.
+/// The pane beside a chat: which of its two pages it shows, and how it opens, closes and turns to the other. The button at
+/// the bar's end and the capsule over the pane, the View menu's items, and a site's question all go by the same two sets.
 @MainActor struct SidePane {
     enum Page: String, CaseIterable {
         case browser = "Browser", network = "Network"
         var symbol: String { self == .browser ? "globe" : NetworkStatus.symbol }
     }
     static let title = "Side Pane"
+    /// The sidebar's sign, turned to the right.
+    static let symbol = "sidebar.right"
     static let off = "The browser for agents is off. Settings › Browser for Agents turns it on."
 
     let chat: UUID
@@ -15,6 +17,11 @@ import SwiftUI
 
     /// The page in view. Nil while the pane is closed.
     var page: Page? { !NetworkTab.open(chat, network: network, browsers: browsers) ? nil : network.tabs.contains(chat) ? .network : .browser }
+    /// The page the button opens: the one last in view in this chat, and the browser before there was one. With the browser
+    /// off in Settings, the network.
+    var next: Page { let last = network.lastPages[chat] ?? .browser; return has(last) ? last : .network }
+    /// The pages this chat's pane has, in their order. One that can't be shown now is among them, switched off (`has`).
+    var pages: [Page] { Page.allCases }
     /// Whether the pane can show a page: the browser can be off in Settings.
     func has(_ page: Page) -> Bool { page == .network || browsers.policy.enabled }
 
@@ -28,8 +35,15 @@ import SwiftUI
         }
     }
 
-    /// What a press on a page's sign does, and the View menu's item: the pane opens at the page, turns to it, or closes when
-    /// it is the one in view. `state`: the window. `keyboard`: what has its keys. In the browser's page, its address or its
+    /// What the button at the bar's end does: it opens the pane where it was left, and closes it.
+    func toggle(_ state: PickerState, keyboard: NSResponder? = NSApp?.keyWindow?.firstResponder) { press(page ?? next, state, keyboard: keyboard) }
+    /// What a press in the capsule does: it turns to the other page. On the one in view it does nothing.
+    func turn(to page: Page, _ state: PickerState, keyboard: NSResponder? = NSApp?.keyWindow?.firstResponder) {
+        if self.page != page { press(page, state, keyboard: keyboard) }
+    }
+
+    /// What the View menu's item for a page does: the pane opens at the page, turns to it, or closes when it is the one in
+    /// view. `state`: the window. `keyboard`: what has its keys. In the browser's page, its address or its
     /// find bar, which go, they go back to the chat, not to nowhere.
     func press(_ page: Page, _ state: PickerState, keyboard: NSResponder? = NSApp?.keyWindow?.firstResponder) {
         let keys = self.page == .browser && (browsers.findKeys == chat || BrowserPane.keepsKeys(keyboard))
@@ -41,24 +55,28 @@ import SwiftUI
         if keys, state.terminals.shownID == chat { state.terminals.focus() }
     }
 
-    /// A sign's tooltip, which VoiceOver reads too: what a press does, and then where the chat's browser is, or how the chat
-    /// stands with the network.
+    /// The tooltip of a page in the capsule, which VoiceOver reads too: what a press does, and then where the chat's browser is,
+    /// or how the chat stands with the network.
     func help(_ page: Page, harness: String) -> String {
-        let hides = self.page == page
+        let shown = self.page == page
         switch page {
         case .browser:
             guard has(.browser) else { return Self.off }
-            let press = hides ? "Hide the browser (⌥⌘B)." : "Show the browser (⌥⌘B)."
+            let press = shown ? "The browser is in view (⌥⌘B hides it)." : "Show the browser (⌥⌘B)."
             guard browsers.frontTab(chat) != nil else { return press }
             return press + " \(harness)’s browser is at \(browsers.title(chat, browsers.groups[chat]?.front ?? ""))."
         case .network:
-            return (hides ? "Hide the chat’s connections. " : "Show the chat’s connections. ") + NetworkStatus(network, chat: chat).help
+            return (shown ? "The chat’s connections are in view. " : "Show the chat’s connections. ") + NetworkStatus(network, chat: chat).help
         }
+    }
+    /// The button's. While the pane is closed it says how the chat stands with the network, which nothing else in the bar does.
+    var help: String {
+        page != nil ? "Hide the side pane (⌃⌘I)." : "Show the \(next == .browser ? "browser" : "chat’s connections") beside the chat (⌃⌘I). " + NetworkStatus(network, chat: chat).help
     }
 }
 
-/// How a choice in one of the bar's capsules is drawn: the chosen one on a ground of its own. Chat | Terminal and the side
-/// pane's two signs are one family by it.
+/// How a choice in one of the bar's capsules is drawn: the chosen one on a ground of its own. Chat | Terminal and Browser |
+/// Network are one family by it.
 struct BarChoice: ViewModifier {
     let chosen: Bool
     /// A sign, not a word.
@@ -93,46 +111,97 @@ extension View {
     func barTip(_ words: String) -> some View { overlay { BarTip(words: words) }.accessibilityHint(words) }
 }
 
-/// The pane beside the chat at the bar's end, where the pane is: a globe for its browser and the network's arrows for the
-/// chat's connections, in one capsule. The page in view is the chosen one, and with the pane closed neither is. A dot in the
-/// agent's colour on the globe while the agent works in the browser and nobody sees it.
-struct SidePanePicker: View {
+/// The last thing in the bar over a chat: one round button that opens the pane beside it and closes it, as the one over the
+/// sidebar does on the other side. A dot in the agent's colour on it while the agent works in the browser of a closed pane.
+struct SidePaneButton: View {
     let state: PickerState
     let chat: OpenChat
     @Environment(\.networkHub) private var networkStandIn
     @Environment(\.browserHub) private var browserStandIn
 
-    /// What it takes of the bar (`HeaderPlan`), and the place of one sign, the same whether it is chosen or not.
-    nonisolated static let width: CGFloat = 68, side: CGFloat = 17
+    /// What it takes of the bar (`HeaderPlan`).
+    nonisolated static let width: CGFloat = 36
+
+    var body: some View {
+        let pane = SidePane(chat: chat.id, network: networkStandIn ?? state.network, browsers: browserStandIn ?? state.browsers), open = pane.page != nil
+        Button { pane.toggle(state) } label: {
+            // The bar reads the label's words, and nothing else that is said of the button.
+            Label(open ? "Hide Side Pane" : "Show Side Pane", systemImage: SidePane.symbol).labelStyle(.iconOnly)
+                .overlay(alignment: .topTrailing) { BrowserBusyDot(chat: chat, hub: pane.browsers, seen: open).offset(x: 4, y: -4) }
+        }
+        // On macOS 26 a tooltip in the toolbar doesn't always reach VoiceOver, so its value says it.
+        .accessibilityValue(HeaderRoom.wide ? pane.help : "")
+        .help(pane.help)
+        .background(ToolbarMarker(kind: .tools))
+    }
+}
+
+/// The pane's two pages, over the pane: the globe for its browser and the network's arrows for the chat's connections, each
+/// with its name where there is room. The page in view is the chosen one. A dot in the agent's colour on the browser while the
+/// agent works in it behind the connections.
+struct SidePanePicker: View {
+    let state: PickerState
+    let chat: OpenChat
+    /// Signs alone.
+    var compact = false
+    @Environment(\.networkHub) private var networkStandIn
+    @Environment(\.browserHub) private var browserStandIn
+
+    /// A sign's place, and the space between it and its name.
+    nonisolated static let side: CGFloat = 17, step: CGFloat = 5
+    /// What it takes of the bar with these pages, the same whichever of them is chosen.
+    static func width(_ compact: Bool, _ pages: [SidePane.Page] = SidePane.Page.allCases) -> CGFloat {
+        let parts = pages.map { page in side + (compact ? 12 : 20 + step + HeaderText.width(page.rawValue, Self.name)) }
+        return parts.reduce(8, +) + 2 * CGFloat(max(0, pages.count - 1))
+    }
+    private static let name = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .semibold)
 
     var body: some View {
         let pane = SidePane(chat: chat.id, network: networkStandIn ?? state.network, browsers: browserStandIn ?? state.browsers)
         HStack(spacing: 2) {
-            ForEach(SidePane.Page.allCases, id: \.self) { sign($0, pane) }
+            ForEach(pane.pages, id: \.self) { part($0, pane) }
         }
         .padding(.horizontal, 4)
-        .fixedSize()
+        .frame(width: Self.width(compact, pane.pages))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(SidePane.title)
-        .background(ToolbarMarker(kind: .tools))
+        .background(ToolbarMarker(kind: .pages))
     }
 
-    private func sign(_ page: SidePane.Page, _ pane: SidePane) -> some View {
+    private func part(_ page: SidePane.Page, _ pane: SidePane) -> some View {
         let chosen = pane.page == page, on = pane.has(page), help = pane.help(page, harness: chat.harness.name)
-        return Button { pane.press(page, state) } label: {
-            Image(systemName: page.symbol).imageScale(.large).frame(width: Self.side)
-                .overlay(alignment: .topTrailing) {
-                    if page == .browser { BrowserBusyDot(chat: chat, hub: pane.browsers, seen: chosen).offset(x: 3, y: -3) }
-                }
-                .modifier(BarChoice(chosen: chosen, sign: true))
+        return Button { pane.turn(to: page, state) } label: {
+            HStack(spacing: Self.step) {
+                Image(systemName: page.symbol).imageScale(compact ? .large : .medium).frame(width: Self.side)
+                    .overlay(alignment: .topTrailing) {
+                        if page == .browser { BrowserBusyDot(chat: chat, hub: pane.browsers, seen: chosen).offset(x: 3, y: -3) }
+                    }
+                // As wide as it is when it is chosen, so that nothing moves with a press.
+                if !compact { Text(page.rawValue).fontWeight(.semibold).hidden().overlay { Text(page.rawValue) } }
+            }
+            .modifier(BarChoice(chosen: chosen, sign: compact))
         }
         .buttonStyle(.plain)
         .disabled(!on)
-        // VoiceOver reads it as a switch. On macOS 26 the tooltip of one of several buttons in an item doesn't reach it, so its
+        // VoiceOver reads it as one of two. On macOS 26 the tooltip of one of several buttons in an item doesn't reach it, so its
         // value says it.
         .accessibilityLabel(page.rawValue)
-        .accessibilityAddTraits(.isToggle)
-        .accessibilityValue((!on ? "Off" : chosen ? "Open" : "Closed") + (HeaderRoom.wide ? ". " + help : ""))
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+        .accessibilityValue((!on ? "Off" : chosen ? "In view" : "Behind") + (HeaderRoom.wide ? ". " + help : ""))
         .barTip(help)
+    }
+}
+
+/// How much of the bar is the side pane's own: none while it is closed; as much as the pane beside the chat is wide; or, with
+/// the browser expanded over the chat, no part that could be told from the chat's.
+enum SidePaneShare: Equatable {
+    case closed, beside(CGFloat), over
+}
+
+/// Room in the bar that nothing is drawn in, as wide as it says. The window is moved by it, as by the bar itself.
+struct BarSpace: View {
+    let width: CGFloat
+    var body: some View {
+        Color.clear.frame(width: width, height: 28).contentShape(Rectangle()).gesture(WindowDragGesture()).accessibilityHidden(true)
     }
 }

@@ -2,8 +2,9 @@ import SwiftUI
 import AppKit
 
 // The bar over a chat. At its start the chat's name, which opens the chat's menu (HeaderMenu.swift), and under it where
-// the chat works: its folder, the branch and what is not committed. At its end Chat | Terminal and the two signs
-// for the side pane, the browser and the network (SidePane.swift). Between them, in words and only while it is so, what a
+// the chat works: its folder, the branch and what is not committed. At its end Chat | Terminal and the button for the
+// side pane (SidePane.swift). While the pane is open the bar is parted as what is under it: Chat | Terminal ends over the
+// chat, and over the pane are its two pages, Browser | Network, and the button. Between them, in words and only while it is so, what a
 // person should know of the chat: that its prompts leave this Mac, that the internet is blocked, that the Mac is kept awake.
 // While the engine is not ready its capsule (`EngineCapsule`) is there too. What the bar has room for is worked out in
 // `HeaderPlan`.
@@ -95,6 +96,18 @@ struct HeaderPlan: Equatable {
     var compact = false
     /// What the engine's capsule may take: all it wants, or what its short words take.
     var capsule: CGFloat = 0
+    /// Browser | Network, while the pane is open.
+    var pages: Pages?
+
+    /// How the side pane's part of the bar is laid out.
+    struct Pages: Equatable {
+        /// Drawn in signs.
+        var compact: Bool
+        /// The pane's edge parts the bar: Chat | Terminal ends before it, and the pages begin after it.
+        var parted: Bool
+        /// The empty room between the pages and the button. Nil: they stand beside each other.
+        var space: CGFloat?
+    }
 
     /// The gap macOS leaves before the facts and after them, and before what follows the name, and the one between two items
     /// on glass. macOS 26 draws the glass wider than macOS 27.
@@ -105,15 +118,52 @@ struct HeaderPlan: Equatable {
     static let enough: CGFloat = 300
     /// Kept free, for a window that is made narrower: the bar is laid out before the name has given way.
     static let spare: CGFloat = 12
+    /// Where the chat's half has less than this for the name, the bar isn't parted at the pane's edge.
+    static let shortest: CGFloat = 60
+
+    /// Between two items on glass with two of the system's spaces between them, which stand on both sides of the pane's edge;
+    /// and beside an item that isn't on glass, whose place is never narrower than `small`.
+    static let apart: CGFloat = between * 2, close: CGFloat = 4, small: CGFloat = 36
+
+    /// The pane's part of the bar, for a pane as wide as `width`: from its edge to the last item's end. The pages begin as far
+    /// after the edge as Chat | Terminal ends before it. Their names go first.
+    static func part(_ width: CGFloat, _ shown: [SidePane.Page] = SidePane.Page.allCases) -> (pages: Pages, taken: CGFloat) {
+        func space(_ compact: Bool) -> CGFloat {
+            width - HeaderRoom.margin - (apart - BrowserSplit.line) / 2 - SidePanePicker.width(compact, shown) - close * 2 - SidePaneButton.width
+        }
+        let compact = space(false) < small, empty = max(space(compact), small).rounded()
+        return (Pages(compact: compact, parted: true, space: empty), SidePanePicker.width(compact, shown) + close * 2 + empty + SidePaneButton.width)
+    }
 
     /// `room`: from where the name starts to the last item's end. `wanted`: what the name and its line would take.
     /// `capsule`: the engine's, 0 without one, and the least it can do with. `offered`: the chat has Chat | Terminal.
-    /// `waits`: with the clock of a move.
+    /// `waits`: with the clock of a move. `pane`: how much of the bar is the side pane's.
     static func of(room: CGFloat, wanted: CGFloat, facts: [HeaderFact], capsule: (whole: CGFloat, least: CGFloat) = (0, 0), offered: Bool,
-                   waits: Bool = false) -> HeaderPlan {
+                   waits: Bool = false, pane: SidePaneShare = .closed, pages shown: [SidePane.Page] = SidePane.Page.allCases) -> HeaderPlan {
+        func plan(_ pages: Pages?, _ end: CGFloat) -> HeaderPlan {
+            var plan = of(room: room, wanted: wanted, facts: facts, capsule: capsule, offered: offered, waits: waits, end: end, after: pages?.parted == true ? apart : between)
+            plan.pages = pages
+            return plan
+        }
+        /// The pages right before the button.
+        func row(_ compact: Bool) -> HeaderPlan { plan(Pages(compact: compact, parted: false), SidePanePicker.width(compact, shown) + between + SidePaneButton.width) }
+        switch pane {
+        case .closed: return plan(nil, SidePaneButton.width)
+        case .beside(let width):
+            let part = part(width, shown), parted = plan(part.pages, part.taken)
+            if parted.title >= min(shortest, wanted) { return parted }
+        case .over: break
+        }
+        // One after another, the pages' names first to go.
+        let named = row(false)
+        return named.said == facts.count && !named.compact && named.title >= min(wanted, enough) && named.capsule == capsule.whole ? named : row(true)
+    }
+    /// The chat's part of the bar. `end`: what stands after Chat | Terminal, and `after`: the gap before that.
+    private static func of(room: CGFloat, wanted: CGFloat, facts: [HeaderFact], capsule: (whole: CGFloat, least: CGFloat), offered: Bool, waits: Bool,
+                           end: CGFloat, after: CGFloat) -> HeaderPlan {
         func left(_ said: Int, _ compact: Bool) -> CGFloat {
-            var taken = SidePanePicker.width + gap + spare
-            if offered { taken += (compact ? ChatSurfacePicker.compactWidth : ChatSurfacePicker.width) + (waits ? ChatSurfacePicker.clock : 0) + between }
+            var taken = end + gap + spare
+            if offered { taken += (compact ? ChatSurfacePicker.compactWidth : ChatSurfacePicker.width) + (waits ? ChatSurfacePicker.clock : 0) + after }
             if capsule.whole > 0 { taken += capsule.whole + between }
             if !facts.isEmpty { taken += HeaderFacts.width(facts, said: said) + gap }
             return (room - taken).rounded(.down)
@@ -138,6 +188,8 @@ struct HeaderToolbar: ToolbarContent {
     /// The engine's capsule shows.
     let capsule: Bool
     let networkOpen: Bool, blocked: Bool
+    /// How much of the bar is the side pane's.
+    let pane: SidePaneShare
     /// Opens Review for the chat.
     let review: () -> Void
 
@@ -151,7 +203,7 @@ struct HeaderToolbar: ToolbarContent {
         let facts = HeaderFact.all(leaves: state.promptsLeave(chat), blocked: blocked, awake: chat.wakeful, networkOpen: networkOpen)
         let engine = ChatHeader.Facts(state)
         let plan = HeaderPlan.of(room: room, wanted: HeaderTitle<EmptyView>.width(name, line), facts: facts,
-                                 capsule: capsule ? (EngineCapsule.width(engine), EngineCapsule.least(engine)) : (0, 0), offered: ChatSurfacePicker.offered(chat), waits: chat.movesLater)
+                                 capsule: capsule ? (EngineCapsule.width(engine), EngineCapsule.least(engine)) : (0, 0), offered: ChatSurfacePicker.offered(chat), waits: chat.movesLater, pane: pane, pages: state.sidePane?.pages ?? SidePane.Page.allCases)
         ToolbarItem(placement: .navigation) {
             HeaderTitle(name: name, line: line, help: HeaderMenu.place(chat), width: plan.title) {
                 HeaderMenu(state: state, chat: chat, review: review)
@@ -169,9 +221,23 @@ struct HeaderToolbar: ToolbarContent {
         }
         if ChatSurfacePicker.offered(chat) {
             ToolbarItem(placement: .primaryAction) { HeaderSurface(state: state, chat: chat, compact: plan.compact) }
+        }
+        if let pages = plan.pages {
+            if pages.parted {
+                // One before the pane's edge, and the next one after it.
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+            }
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+            ToolbarItem(placement: .primaryAction) { SidePanePicker(state: state, chat: chat, compact: pages.compact) }
+            if let space = pages.space {
+                ToolbarItem(placement: .primaryAction) { BarSpace(width: space) }.sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+            }
+        } else {
             ToolbarSpacer(.fixed, placement: .primaryAction)
         }
-        ToolbarItem(placement: .primaryAction) { SidePanePicker(state: state, chat: chat) }
+        ToolbarItem(placement: .primaryAction) { SidePaneButton(state: state, chat: chat) }
     }
 }
 
@@ -181,7 +247,7 @@ struct HeaderSurface: View {
     let state: PickerState
     let chat: OpenChat
     var compact = false
-    var body: some View { ChatSurfacePicker(state: state, chat: chat, compact: compact) }
+    var body: some View { ChatSurfacePicker(state: state, chat: chat, compact: compact).background(ToolbarMarker(kind: .surface)) }
 }
 
 /// The chat's name with a small arrow, and under it where the chat works. A click opens the menu. On no glass, as the

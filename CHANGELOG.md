@@ -10,6 +10,7 @@
 - **Tables in the Chat view are easier to read.** Each has a frame, its header small and grey, and a line between rows; columns are as wide as their words need, a cell of several lines has more room round it, and code looks as in the text. Select across cells and copy them into a spreadsheet or a letter as a table, or take the whole one with **Copy Table** at its corner. ⌘F finds words in tables too, and a table that is too wide goes sideways.
 - **An agent can point, double-click and right-click in a page.** What shows only under the pointer, as a menu or a row's buttons, was out of its reach. A right click opens the page's own menu and none of macOS's.
 - **An agent fills in more of a form in one step:** lists the page draws itself, radio buttons, lists where several may be chosen, and a field that waits for another, as a region does for its country. A date goes in as people write it, or the agent is told which form the field wants.
+- **One button for the pane beside the chat.** The globe and the arrows are gone from the bar. A button at its end, as the sidebar has one, opens the pane where you left it (⌃⌘I), and **Browser | Network** stand over the pane itself.
 
 ### Mended
 

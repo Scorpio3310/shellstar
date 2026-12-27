@@ -175,7 +175,7 @@ The model list (⌘K) shows every model with its size, and which one needs more 
 
 ### Browser for agents
 
-The globe at the end of the toolbar opens a browser beside the chat (⌥⌘B). The agent opens your dev server there, reads the page, clicks, types and reads the console, while a second pointer with the harness's name shows each step. **Take Over** makes the browser yours at any time, and **Point at Element** (⇧⌘C) tells the agent which element you mean. Pages on your Mac open at once; any other site asks you first. Every harness but OpenClaw can use it, though [a small model doesn't always do so by itself](docs/guide.md#the-browser-for-agents).
+The button at the end of the toolbar opens a browser beside the chat (⌥⌘B). The agent opens your dev server there, reads the page, clicks, types and reads the console, while a second pointer with the harness's name shows each step. **Take Over** makes the browser yours at any time, and **Point at Element** (⇧⌘C) tells the agent which element you mean. Pages on your Mac open at once; any other site asks you first. Every harness but OpenClaw can use it, though [a small model doesn't always do so by itself](docs/guide.md#the-browser-for-agents).
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/browser-dark.png">
@@ -184,7 +184,7 @@ The globe at the end of the toolbar opens a browser beside the chat (⌥⌘B). T
 
 ### Network
 
-The arrows beside the globe open the Network page: whether anything leaves your Mac, which sites the chat has reached and why, and how much went each way.
+**Network**, beside it over the same pane, has the chat’s connections: whether anything leaves your Mac, which sites the chat has reached and why, and how much went each way.
 
 - **Block Internet** runs the harness and what it starts in a sandbox that reaches only this Mac and the local model. It doesn't cover a proxy or tunnel that already runs on this Mac, nor what the model's server itself does on the internet; [the guide](docs/guide.md#network) says what else is outside it.
 - **Your Sites** lets single sites through while the internet is blocked, or blocks single ones while it is open, for one chat or for a project's new chats. A stopped attempt has **Allow…** beside it.

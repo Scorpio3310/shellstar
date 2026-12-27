@@ -139,6 +139,24 @@ enum Command: Int, CaseIterable {
     }
 }
 
+/// The View menu's Show Side Pane and Hide Side Pane, for the chat that is shown: what the button at the bar's end does. Its key
+/// is the one macOS gives a pane at a window's end (SwiftUI's `InspectorCommands`), as ⌃⌘S is the sidebar's.
+@MainActor final class SidePaneMenu: NSObject, NSMenuItemValidation {
+    static let shortcut = (key: "i", modifiers: NSEvent.ModifierFlags([.command, .control]))
+    private let state: @MainActor () -> PickerState?
+    init(state: @escaping @MainActor () -> PickerState?) { self.state = state }
+
+    @objc func toggleSidePane(_ sender: NSMenuItem) {
+        guard let state = state(), state.networkEnabled else { return }
+        state.toggleSidePane()
+    }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        let state = state()
+        item.title = state?.sidePaneTitle ?? "Show Side Pane"
+        return state?.networkEnabled == true
+    }
+}
+
 /// The View menu's Show Network and Hide Network, for the chat that is shown: its connections in the pane beside the
 /// terminal, as the side pane's Network page shows them.
 @MainActor final class NetworkMenu: NSObject, NSMenuItemValidation {
@@ -312,7 +330,14 @@ enum MainMenu {
         add(.chatView, to: view)
         view.addItem(.separator())
         // The line of facts under a chat's terminal, and the browser beside it.
-        add(.sidebar, .statusBar, to: view)
+        add(.sidebar, to: view)
+        // The pane at the other side, whichever page it has.
+        let siding = SidePaneMenu(state: browser)
+        let side = view.addItem(withTitle: "Show Side Pane", action: #selector(SidePaneMenu.toggleSidePane(_:)), keyEquivalent: SidePaneMenu.shortcut.key)
+        side.keyEquivalentModifierMask = SidePaneMenu.shortcut.modifiers
+        side.target = siding
+        side.representedObject = siding
+        add(.statusBar, to: view)
         let browsing = BrowserMenu(state: browser)
         let item = view.addItem(withTitle: "Show Browser", action: #selector(BrowserMenu.toggle(_:)),
                                 keyEquivalent: BrowserMenu.shortcut.key)

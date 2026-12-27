@@ -1,0 +1,285 @@
+import SwiftUI
+import AppKit
+
+// Markdown tables in the Chat view: how wide their columns are, also while they are written, what is selected, copied and found in
+// them, and what VoiceOver hears. SHELLSTAR_TEST_ONLY=chattables runs these alone; ChatTablesRenderTests.swift draws them.
+extension Tests {
+    @MainActor static func chatTables() async throws {
+        chatTableColumns()
+        chatTableWords()
+        chatTableRows()
+        chatTableWritten()
+        chatTableCopied()
+        chatTableWide()
+        chatTableSpoken()
+        chatTableOdd()
+        try await chatTableInColumn()
+    }
+
+    @MainActor private static func table(_ content: ChatTableText.Content, room: CGFloat = 680) -> (view: ChatTableTextView, scroll: ChatTableScroll, size: CGSize) {
+        let scroll = ChatTableScroll()
+        scroll.text.show(content)
+        return (scroll.text, scroll, scroll.fit(room))
+    }
+    private static let findings = ChatTableText.Content(header: MadeTables.findings.header, rows: MadeTables.findings.rows)
+    private static let places = ChatTableText.Content(header: MadeTables.places.header, rows: MadeTables.places.rows)
+
+    // MARK: Columns
+
+    private static func chatTableColumns() {
+        typealias Need = ChatTableColumns.Need
+        func sum(_ widths: [CGFloat]) -> CGFloat { widths.reduce(0, +) }
+        check(ChatTableColumns.shares([Need(whole: 90, least: 40), Need(whole: 260, least: 80)], room: 600) == [90, 260], "Where all fits, each column is as wide as its words")
+        let long = ChatTableColumns.shares([Need(whole: 12, least: 8), Need(whole: 1_600, least: 110), Need(whole: 400, least: 90)], room: 600)
+        check(long[0] == 12 && sum(long) <= 600 && sum(long) > 596 && abs(long[1] / long[2] - 2) < 0.05, "A short column stays short, and the long ones share the rest: \(long)")
+        let word = ChatTableColumns.shares([Need(whole: 1_600, least: 60), Need(whole: 300, least: 140)], room: 300)
+        check(word[1] == 140 && sum(word) <= 300, "None is under its longest word where there is room for all of them: \(word)")
+        check(ChatTableColumns.shares([Need(whole: 400, least: 140), Need(whole: 90, least: 90), Need(whole: 500, least: 130)], room: 300) == [140, 90, 130], "Where there is none, the table is wider than its room")
+
+        // Written word by word.
+        var columns = ChatTableColumns(), widths: [[CGFloat]] = [], changes = 0
+        for step in 0 ..< 400 {
+            let rows = step / 100, first = CGFloat(min(step, 60)) * 20, second = step > 60 ? CGFloat(min(step - 60, 340)) * 4 : 60
+            if columns.fit([Need(whole: 12, least: 12), Need(whole: 40 + first, least: 80), Need(whole: second, least: 70)], room: 600, live: true, rows: rows, held: false) { changes += 1 }
+            widths.append(columns.widths)
+            check(sum(columns.widths) <= 600, "It never leaves its room while it is written")
+        }
+        let filled = widths[205]
+        check(changes < 40 && widths[205...].allSatisfy { $0 == filled } && zip(widths, widths.dropFirst()).prefix(60).allSatisfy { zip($0, $1).allSatisfy { $0 <= $1 } },
+              "The columns grow in steps, \(changes) for 400 words, and stay once the room is full: \(filled)")
+        let needs = [Need(whole: 12, least: 12), Need(whole: 1_240, least: 80), Need(whole: 1_360, least: 70)]
+        var (held, free) = (columns, columns)
+        check(!held.fit(needs, room: 600, live: false, rows: 4, held: true) && held.widths == filled, "Nothing moves under someone who reads the middle of it")
+        check(!held.fit(needs, room: 600, live: false, rows: 4, held: false), "nor later, when find marks a word in it")
+        let settled = free.fit(needs, room: 600, live: false, rows: 4, held: false)
+        check(free.widths == (settled ? ChatTableColumns.shares(needs, room: 600) : filled) && !free.fit(needs, room: 600, live: false, rows: 4, held: false), "Once it is written the columns are set right, one time: \(free.widths)")
+        check(free.fit(needs, room: 340, live: false, rows: 4, held: false) && sum(free.widths) <= 340, "In another room they are others")
+        var short = ChatTableColumns()
+        _ = short.fit([Need(whole: 50, least: 30), Need(whole: 100, least: 60)], room: 600, live: true, rows: 3, held: false)
+        check(short.widths == [72, 120] && short.fit([Need(whole: 50, least: 30), Need(whole: 100, least: 60)], room: 600, live: false, rows: 3, held: true) && short.widths == [50, 100], "A table of single lines ends as wide as its words: \(short.widths)")
+    }
+
+    // MARK: Words
+
+    @MainActor private static func chatTableWords() {
+        check(ChatMarkdown.blocks("| a | b |\n|---|---|\n| `x \\| y` | z |") == [.table(["a", "b"], [["`x | y`", "z"]])], "A bar with a backslash is a cell's own")
+        let (view, _, size) = table(findings), string = ChatTable.string(findings.header, findings.rows)
+        check(view.string == string && ChatMarkdown.Segment.table(findings.header, findings.rows).searchable == string, "Find looks through what the table shows")
+        check(size.width == 680 || size.width > 660 && size.width < 680, "A long table is as wide as the column: \(size.width)")
+        // A query over all of a message, words and tables.
+        let text = "Prices first.\n\n" + MadeTables.markdown(MadeTables.findings) + "\n\nThen the prices again."
+        let counts = ChatMarkdown.segments(text).map { segment in segment.searchable.map { ChatFinding.ranges(of: "prices", in: $0).count } ?? 0 }
+        var marked = findings
+        (marked.mark, marked.first) = (ChatFindMark(query: "prices", current: 2), counts[0])
+        view.show(marked)
+        var grounds: [NSColor] = []
+        view.textStorage!.enumerateAttribute(.backgroundColor, in: NSRange(location: 0, length: view.textStorage!.length)) { value, _, _ in if let value = value as? NSColor { grounds.append(value) } }
+        check(counts == [1, 3, 1] && grounds.count == 3 && grounds.firstIndex(of: ChatFinding.chosenGround) == 1, "Its matches are counted between those of the words, and marked: \(counts)")
+        // The search over all chats has a table once.
+        let pieces = ChatPiece.texts(.text(ChatItem(id: "a", content: .assistant(ChatText(text: text, streaming: false))), ChatText(text: text, streaming: false)))
+        check(pieces.count == 3 && pieces.reduce(0) { $0 + ChatFinding.ranges(of: "Italian texts", in: $1).count } == 1, "and the index has each of its words once")
+        view.show(findings)
+        check(view.attributedString().attribute(.backgroundColor, at: string.distance(from: string.startIndex, to: string.range(of: "prices")!.lowerBound), effectiveRange: nil) == nil, "Without a query nothing is marked")
+    }
+
+    // MARK: Rows
+
+    @MainActor private static func chatTableRows() {
+        let (view, _, size) = table(places)
+        let heights = zip(view.tops, view.tops.dropFirst()).map { $1 - $0 }
+        check(heights.count == 19 && Set(heights.dropFirst()).count == 1 && abs(size.height - view.tops.last!) < 1, "Rows of a single line are all alike, the last one too: \(heights)")
+        check(size.width < 420, "A short table is only as wide as its words: \(size.width)")
+        let (close, _, _) = table(places, room: 300), rows = zip(close.tops, close.tops.dropFirst()).map { $1 - $0 }.dropFirst(), least = rows.min()!
+        check(rows.filter { $0 == least }.count > 10 && rows.contains { $0 > least + 16 }, "A row that wraps has more room, and the others keep theirs: \(rows)")
+        // The words stand in the middle of their row, whichever it is.
+        let layout = view.layoutManager!
+        func middle(_ row: Int, _ words: String) -> CGFloat {
+            let place = (view.string as NSString).range(of: words), glyph = layout.glyphIndexForCharacter(at: place.location), font = NSFont.systemFont(ofSize: 13)
+            let base = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY + layout.location(forGlyphAt: glyph).y
+            return base - font.capHeight / 2 - (view.tops[row] + view.tops[row + 1]) / 2
+        }
+        check(abs(middle(1, "Tab 1 R4")) <= 1.5 && middle(1, "Tab 1 R4") == middle(18, "Tab 6 R12"), "The words are in the middle of their row, in the last as in the first: \(middle(1, "Tab 1 R4")), \(middle(18, "Tab 6 R12"))")
+        // Each cell is where its column is, also in a table that fills the column and in one that is too wide.
+        for (content, room) in [(findings, 680), (findings, 366), (places, 680), (MadeTables.export, 680)] as [(ChatTableText.Content, CGFloat)] {
+            let (view, _, _) = table(content, room: room), side = room < ChatTable.narrow ? ChatTable.close : ChatTable.side, layout = view.layoutManager!, string = view.string as NSString
+            var left: CGFloat = 0, off: CGFloat = 0, at = 0
+            for (column, words) in content.header.enumerated() {
+                let glyphs = layout.glyphRange(forCharacterRange: NSRange(location: at, length: (ChatTable.plain(words) as NSString).length + 1), actualCharacterRange: nil)
+                let block = (view.textStorage!.attribute(.paragraphStyle, at: at, effectiveRange: nil) as? NSParagraphStyle)?.textBlocks.first
+                let bounds = block.map { layout.boundsRect(for: $0, glyphRange: glyphs) } ?? .zero
+                off = max(off, abs(bounds.minX - ChatProse.codeEdge - left), abs(bounds.width - view.columns.widths[column] - 2 * side))
+                left += view.columns.widths[column] + 2 * side
+                at += string.lineRange(for: NSRange(location: at, length: 0)).length
+            }
+            check(off < 1 && abs(left - view.frame.width) < 1.5, "The columns stand where they are counted, \(content.header.count) in \(Int(room)) points: \(off) off")
+        }
+        // Figures at the right.
+        let (figures, _, _) = table(ChatTableText.Content(header: ["Part", "Tokens"], rows: [["System prompt", "1.9k"], ["Messages", "12"], ["Free", "~480"]]))
+        let style = figures.textStorage!.attribute(.paragraphStyle, at: (figures.string as NSString).range(of: "1.9k").location, effectiveRange: nil) as? NSParagraphStyle
+        check(style?.alignment == .right && !ChatTableView.figures([["3 of the shops close before the import has run"]], 0), "Figures stand at the right; words that begin with one don't")
+    }
+
+    // MARK: Written
+
+    @MainActor private static func chatTableWritten() {
+        let whole = MadeTables.markdown(MadeTables.findings), ends = whole.indices.filter { whole[$0] == " " }
+        let (view, scroll) = { ($0.text, $0) }(ChatTableScroll())
+        var tops: [CGFloat] = [], moved = 0, before = 0, most = 0, words = 0
+        for end in ends {
+            guard case .table(let header, let rows)? = ChatMarkdown.blocks(String(whole[..<end])).last else { continue }
+            view.show(ChatTableText.Content(header: header, rows: rows, live: true))
+            _ = scroll.fit(680)
+            words += 1
+            if rows.count > 2 {
+                // All rows but the one that is written stay where they were.
+                let stay = min(tops.count - 1, view.tops.count - 1)
+                if stay > 0, tops.prefix(stay) != view.tops.prefix(stay) { moved += 1 }
+                most = max(most, view.made - before)
+            }
+            (tops, before) = (view.tops, view.made)
+        }
+        check(words > 150 && moved == 0 && most <= 2, "A word moves nothing over its own row, and only that row is made again: \(moved) of \(words) moved, at most \(most) rows")
+        check(view.shifted < 30, "The columns change in few steps: \(view.shifted)")
+        let live = view.columns.widths
+        view.away = { true }
+        view.show(findings)
+        _ = scroll.fit(680)
+        let (fresh, _, size) = table(findings)
+        check(view.string == fresh.string && scroll.fit(680).width <= 680 && size.width <= 680, "Written, it is the same table: \(live) \(view.columns.widths) \(fresh.columns.widths)")
+        // The same words again cost nothing.
+        let made = view.made
+        view.show(findings)
+        check(view.made == made, "and is not made again")
+        // A selection outlives the words that come.
+        let (kept, bench) = { ($0.text, $0) }(ChatTableScroll())
+        kept.show(ChatTableText.Content(header: ["A", "B"], rows: [["one", "two"], ["three", "fo"]], live: true))
+        _ = bench.fit(680)
+        kept.setSelectedRange(NSRange(location: 4, length: 7))
+        kept.show(ChatTableText.Content(header: ["A", "B"], rows: [["one", "two"], ["three", "four and more"]], live: true))
+        _ = bench.fit(680)
+        check(kept.selectedRange() == NSRange(location: 4, length: 7), "A selection outlives the words that come")
+    }
+
+    // MARK: Copied
+
+    @MainActor private static func chatTableCopied() {
+        let content = ChatTableText.Content(header: ["Place", "Word", "Count"], rows: [["Tab 1", "`recieve` <b>", "2"], ["Tab 2", "**see** [the shop](https://shop.example/?a=1&b=2)", "14"], ["Tab 3", "", "1"]])
+        let (view, _, _) = table(content), string = view.string as NSString
+        func select(_ from: String, _ to: String) -> ChatTable.Copied? {
+            let start = string.range(of: from).location, end = NSMaxRange(string.range(of: to))
+            return view.copied(NSRange(location: start, length: end - start))
+        }
+        check(select("ecie", "ecie") == ChatTable.Copied(text: "ecie"), "Words of one cell are copied as words")
+        check(select("ecieve", "Tab 2")?.text == "\tecieve <b>\t2\nTab 2\t\t", "Cells of several rows are lines with tabs, each in its own column: \(select("ecieve", "Tab 2")?.text.debugDescription ?? "-")")
+        check(select("recieve", "2")?.text == "recieve <b>\t2", "Of one row only what is selected")
+        let all = view.copied(NSRange(location: 0, length: string.length)), whole = ChatTable.whole(content)
+        check(all?.text == "Place\tWord\tCount\nTab 1\trecieve <b>\t2\nTab 2\tsee the shop\t14\nTab 3\t\t1" && whole.text == all?.text, "All of it, as Copy Table does: \(whole.text.debugDescription)")
+        let html = whole.html ?? ""
+        check(html.contains("<th>Place</th>") && html.contains("<td><code>recieve</code> &lt;b&gt;</td>") && html.contains("<b>see</b>") && html.contains("<a href=\"https://shop.example/?a=1&amp;b=2\">the shop</a>") && html.contains("<td></td>"),
+              "with a table beside it that keeps code, bold and links: \(html)")
+        let board = NSPasteboard(name: NSPasteboard.Name("shellstar.check.table"))
+        defer { board.releaseGlobally() }
+        view.setSelectedRange(NSRange(location: 0, length: string.length))
+        check(view.writablePasteboardTypes == [.html, .tabularText, .string] && view.writeSelection(to: board, types: view.writablePasteboardTypes) && board.string(forType: .string) == whole.text && board.string(forType: .html) == whole.html,
+              "⌘C puts both on the pasteboard")
+        view.setSelectedRange(string.range(of: "ecie"))
+        check(view.writablePasteboardTypes == [.string] && view.writeSelection(to: board, types: [.string]) && board.string(forType: .string) == "ecie" && board.string(forType: .html) == nil, "and only the words of a part of a cell")
+        ChatCopy.put(whole, on: board)
+        check(board.string(forType: .tabularText) == whole.text, "Copy Table too")
+        // Rich text in the clipboard's table: as a spreadsheet or a letter reads it.
+        let read = html.data(using: .utf8).flatMap { try? NSAttributedString(data: $0, options: [.documentType: NSAttributedString.DocumentType.html, .characterEncoding: String.Encoding.utf8.rawValue], documentAttributes: nil) }
+        let blocks = read.flatMap { $0.length > 0 ? ($0.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.textBlocks : nil }
+        check(blocks?.first is NSTextTableBlock, "macOS reads a table in it")
+    }
+
+    // MARK: Too wide
+
+    @MainActor private static func chatTableWide() {
+        guard case .table(let header, let rows)? = ChatMarkdown.blocks(MadeTables.codes).first(where: { if case .table = $0 { true } else { false } }) else { return check(false, "A wide table is a table") }
+        for room in [366, 680] as [CGFloat] {
+            let (view, scroll, size) = table(ChatTableText.Content(header: header, rows: rows), room: room)
+            scroll.frame = NSRect(origin: .zero, size: size)
+            scroll.layoutSubtreeIfNeeded()
+            check(size.width == room && view.frame.width > room && scroll.wide && view.columns.widths.allSatisfy { $0 <= ChatTable.word }, "A table too wide for \(Int(room)) points keeps to them and goes sideways: \(Int(view.frame.width)), \(view.columns.widths)")
+        }
+        let (_, scroll, size) = table(places)
+        scroll.frame = NSRect(origin: .zero, size: size)
+        check(!scroll.wide, "One that fits doesn't")
+        // The copy button has its place beside the last header.
+        let (view, _, _) = table(ChatTableText.Content(header: ["A", "A long header"], rows: [["x", "y"]])), words = ceil(("A long header" as NSString).size(withAttributes: [.font: ChatTable.headFont(13)]).width)
+        check(view.columns.widths[1] >= words + ChatTable.button && ChatTable.beside(places) == 3 && ChatTable.beside(ChatTableText.Content(header: ["A", "Tokens"], rows: [["x", "12"]])) > ChatTable.side + 20,
+              "The copy button covers no header's words, nor those of figures at the right")
+    }
+
+    // MARK: For VoiceOver
+
+    @MainActor private static func chatTableSpoken() {
+        let (view, _, _) = table(findings), cells = view.accessibilityChildren() as? [ChatTableCell] ?? []
+        let said = cells.compactMap { $0.accessibilityValue() as? String }
+        check(view.accessibilityLabel() == "Table, 8 rows, 3 columns" && cells.count == 27 && said[1] == "Finding" && said[3] == "1" && said[4].hasPrefix("Finding: Prices come from two places, shop/prices.csv"),
+              "VoiceOver hears each cell with its header: \(said.prefix(5))")
+    }
+
+    // MARK: Of every shape
+
+    @MainActor private static func chatTableOdd() {
+        let long = String(repeating: "word ", count: 400), word = String(repeating: "abcdefghij", count: 30)
+        let odd: [(name: String, header: [String], rows: [[String]])] = [
+            ("a header alone", ["A", "B"], []), ("one column", ["Names"], [["Ana"], ["Bo"]]), ("rows shorter and longer than the header", ["A", "B"], [["1"], ["1", "2", "3", "4"], []]),
+            ("empty cells", ["", ""], [["", ""], ["", "x"]]), ("a cell of 2,000 letters", ["A", "B"], [["x", long], ["y", "z"]]), ("a word of 300 letters", ["A", "B", "C"], [[word, word, "`" + word + "`"]]),
+            ("other scripts", ["名前", "الاسم", "👩‍💻"], [["日本語の長い文章がここにあります", "مرحبا بالعالم", "👨‍👩‍👧‍👦 **b** `c`"]]), ("Markdown that isn't closed", ["A"], [["**bold and `code"]]),
+        ]
+        for (name, header, rows) in odd {
+            for room in [120, 366, 680] as [CGFloat] {
+                for live in [true, false] {
+                    let (view, _, size) = table(ChatTableText.Content(header: header, rows: rows, live: live), room: room), ups = zip(view.tops, view.tops.dropFirst()).allSatisfy { $1 - $0 >= 20 }
+                    let count = max(header.count, rows.map(\.count).max() ?? 0)
+                    guard view.tops.count == rows.count + 2, ups, size.width <= room, size.height == view.tops.last?.rounded(.up), view.string == ChatTable.string(header, rows), view.columns.widths.count == count, view.accessibilityChildren() != nil,
+                          view.copied(NSRange(location: 0, length: (view.string as NSString).length))?.text != nil || view.string.allSatisfy(\.isNewline) else {
+                        check(false, "\(name) in \(Int(room)) points: \(view.tops), \(size), \(view.columns.widths)")
+                        continue
+                    }
+                }
+            }
+            check(true, "A table with \(name) is a table")
+        }
+        // Each step of a table as it comes in, letter by letter.
+        let whole = MadeTables.markdown((["A", "`B`"], [["one \\| two", "**three**"], ["`four", "5"]])), (view, scroll) = { ($0.text, $0) }(ChatTableScroll())
+        var steps = 0
+        for end in whole.indices {
+            guard case .table(let header, let rows)? = ChatMarkdown.blocks(String(whole[..<end])).last else { continue }
+            view.show(ChatTableText.Content(header: header, rows: rows, live: true))
+            let size = scroll.fit(366)
+            if view.string == ChatTable.string(header, rows), size.height > 20, size.width <= 366 { steps += 1 } else { check(false, "At \(whole[..<end].suffix(12)): \(view.string)") }
+        }
+        check(steps > 40, "Letter by letter it is always the table so far: \(steps)")
+    }
+
+    // MARK: In the column
+
+    @MainActor private static func chatTableInColumn() async throws {
+        let host = NSHostingView(rootView: AnyView(EmptyView()))
+        host.frame = NSRect(x: 0, y: 0, width: 680, height: 400)
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        func height(_ text: String, live: Bool, width: CGFloat = 680) -> CGFloat {
+            host.rootView = AnyView(ChatMarkdownView(text: text, streaming: live).frame(width: width))
+            host.layoutSubtreeIfNeeded()
+            return host.fittingSize.height
+        }
+        func tables(_ view: NSView) -> [ChatTableTextView] { ((view as? ChatTableTextView).map { [$0] } ?? []) + view.subviews.flatMap(tables) }
+        let whole = height(MadeTables.answer, live: false), shown = tables(host)
+        check(shown.count == 2 && whole > 900 && whole < 1_300, "An answer with two tables has two text views for them: \(whole)")
+        check(shown.allSatisfy { $0.frame.height > 100 && abs($0.frame.height - ($0.tops.last ?? 0)) < 1 && ($0.enclosingScrollView?.frame.height ?? 0) >= $0.frame.height - 0.5 }, "each as tall as its rows")
+        let close = height(MadeTables.answer, live: false, width: 366)
+        check(close > whole + 200, "In a narrow column it is laid out anew: \(close)")
+        // The words around it say how it is: a report's are smaller, and those of a thought grey.
+        host.rootView = AnyView(ChatMarkdownView(text: MadeTables.markdown(MadeTables.places), secondary: true, size: 12).frame(width: 680))
+        host.layoutSubtreeIfNeeded()
+        let quiet = tables(host).first?.textStorage, at = (quiet?.string as NSString?)?.range(of: "Tab 1").location ?? 0
+        check((quiet?.attribute(.font, at: at, effectiveRange: nil) as? NSFont)?.pointSize == 11 && quiet?.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor == ChatInk.secondaryColor, "A table in a thought is as quiet as its words")
+        try await Task.sleep(for: .milliseconds(50))
+    }
+}

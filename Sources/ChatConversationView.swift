@@ -716,11 +716,13 @@ struct ChatCopyButton: View {
     var label = "Copy"
     /// On a card of its own, for over code.
     var floating = false
+    /// What it does in place of putting `text` on the pasteboard.
+    var copies: (@MainActor () -> Void)? = nil
     @State private var copied = false
 
     var body: some View {
         Button {
-            ChatCopy.put(text)
+            if let copies { copies() } else { ChatCopy.put(text) }
             copied = true
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(1.5))
@@ -1059,10 +1061,11 @@ enum ChatMarkdown {
         }
         // Lines that start with a bar are a table when the second is the line under its header; else they are words.
         func cells(_ line: String) -> [String] {
-            var inner = Substring(line)
+            // "\\|" is a bar in a cell's words and parts no cells.
+            var inner = Substring(line.replacingOccurrences(of: "\\|", with: "\u{1}"))
             if inner.hasPrefix("|") { inner = inner.dropFirst() }
             if inner.hasSuffix("|") { inner = inner.dropLast() }
-            return inner.split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            return inner.split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\u{1}", with: "|") }
         }
         func closeTable() {
             defer { table = [] }
@@ -1162,9 +1165,11 @@ struct ChatMarkdownView: View {
                 case .code(let code):
                     ChatCodeBlock(code: code, mark: mark, first: firsts[index], markdown: text)
                 case .table(let header, let rows):
-                    ChatTableView(header: header, rows: rows, size: size - 1)
-                        .foregroundStyle(secondary ? AnyShapeStyle(ChatInk.secondary) : AnyShapeStyle(.primary))
-                        .textSelection(.enabled)
+                    ChatTableView(content: ChatTableText.Content(
+                        header: header, rows: rows, size: size - 1, secondary: secondary, live: streaming && index == segments.count - 1,
+                        mark: mark, first: firsts[index], folder: streaming ? nil : links?.folder),
+                        markdown: text, conversation: conversation, links: links)
+                        .padding(.vertical, 2)
                 case .rule:
                     Divider()
                 }
@@ -1233,47 +1238,5 @@ private struct ChatInsetGround: ViewModifier {
             .background(ChatColumn.inset, in: shape)
             .clipShape(shape)
             .overlay { if scheme == .dark { shape.strokeBorder(ChatColumn.line, lineWidth: 0.5) } }
-    }
-}
-
-/// A Markdown table: its header in bold, a thin line under each row but the last, and columns of figures at the right.
-/// Its text is a size smaller than the words, and its rows are close: a table is looked things up in.
-struct ChatTableView: View {
-    let header: [String]
-    let rows: [[String]]
-    var size: CGFloat = ChatType.standard.words - 1
-
-    var body: some View {
-        let columns = max(header.count, rows.map(\.count).max() ?? 0)
-        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 20, verticalSpacing: 3) {
-            GridRow {
-                ForEach(0 ..< columns, id: \.self) { column in
-                    Text(ChatMarkdown.inline(cell(header, column), size: size)).fontWeight(.semibold)
-                        .gridColumnAlignment(Self.figures(rows, column) ? .trailing : .leading)
-                }
-            }
-            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                // The line under the header is the stronger one.
-                Rectangle().fill(ChatColumn.line).frame(height: 1).opacity(index == 0 ? 1 : 0.6).gridCellUnsizedAxes(.horizontal)
-                GridRow {
-                    ForEach(0 ..< columns, id: \.self) { column in
-                        Text(ChatMarkdown.inline(cell(row, column), size: size)).monospacedDigit()
-                    }
-                }
-            }
-        }
-        .font(.system(size: size))
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.vertical, 4)
-    }
-
-    private func cell(_ row: [String], _ column: Int) -> String { column < row.count ? row[column] : "" }
-
-    /// A column whose cells are all figures: "1.9k", "~480", "0.2%", "$0.07".
-    static func figures(_ rows: [[String]], _ column: Int) -> Bool {
-        let cells = rows.compactMap { column < $0.count ? $0[column] : nil }.filter { !$0.isEmpty }
-        return !cells.isEmpty && cells.allSatisfy { cell in
-            cell.trimmingCharacters(in: CharacterSet(charactersIn: "~$%<>≈ ")).first?.isNumber == true
-        }
     }
 }

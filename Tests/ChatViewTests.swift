@@ -124,6 +124,7 @@ extension Tests {
         chatViewAnswers()
         chatViewMarkdown()
         chatViewReports()
+        try await chatTables()
         try await chatViewController()
         try await chatViewMenu(root)
         try await chatViewKeys(root)

@@ -457,6 +457,8 @@ struct Tests {
         // SHELLSTAR_RENDER_ONLY=runs draws several steps as one line, and a long turn whole, into build/runs.
         // SHELLSTAR_RENDER_ONLY=crew draws the frame of the agents at work, and once they are through, into build/crew.
         if only == "crew" { try renderCrew(Store(store.dir.appendingPathComponent("crew-pictures"))); return }
+        // SHELLSTAR_RENDER_ONLY=tables draws Markdown tables in the column, into build/tables.
+        if only == "tables" { try renderTables(); return }
         if only == "runs" { try renderRuns(Store(store.dir.appendingPathComponent("runs-pictures"))); return }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
                                 chats: { _ in pageRecords.get() ?? sample }, fetch: { _, _ in fatalError("Unexpected request during render") },
@@ -1253,6 +1255,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatonce" { try await chatOnce(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "live" { try await harnessLive(); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "harnessupdates" { try await harnessUpdates(temp); try await harnessLosses(temp); return }
+        // SHELLSTAR_TEST_ONLY=chattables runs the checks of Markdown tables in the Chat view alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chattables" { try await chatTables(); return }
         // SHELLSTAR_TEST_ONLY=syntax runs the checks of code in colour alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "syntax" { chatSyntax(); return }
         // SHELLSTAR_TEST_ONLY=search runs the checks of Search Inside Chats alone. search-speed says how long it takes with

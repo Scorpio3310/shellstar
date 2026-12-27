@@ -14,12 +14,13 @@ extension ChatMarkdown {
         case table([String], [[String]])
         case rule
 
-        /// What find looks through in it, as it is drawn. Tables and rules have nothing.
+        /// What find looks through in it, as it is drawn. A rule has nothing.
         var searchable: String? {
             switch self {
             case .prose(let blocks): ChatProse.string(blocks)
             case .code(let code): code
-            case .table, .rule: nil
+            case .table(let header, let rows): ChatTable.string(header, rows)
+            case .rule: nil
             }
         }
     }
@@ -361,7 +362,7 @@ struct ChatProseText: NSViewRepresentable {
     }
 }
 
-final class ChatProseTextView: NSTextView {
+class ChatProseTextView: NSTextView {
     var content: ChatProseText.Content?
     var shown = ChatShownText()
     var markdown = ""

@@ -7,6 +7,7 @@
 - **What fills the context, in every harness, also while it works.** Click **Context** in the status bar: the system prompt and tools, your messages, the replies, the tool calls and what they brought back. It was there for Claude Code and Codex alone, and in the Chat view it was gone during a turn. Claude Code's own count now stays while the turn works, and the messages grow by what comes. Codex has the parts its records say. For the other harnesses they are the app's estimate, marked **≈ Estimate**, and always add up to the harness's own total.
 - **The agent waits less for its own pointer.** Where nobody can see the page, as behind another window or on another desktop, the pointer is there at once, and from field to field in a form it takes half the time. While you watch, it glides to each click as before.
 - **The Software Update window shows at a glance what is new.** Each change is a row that opens with a click, all that was mended is one, and Aster greets every version in its own way.
+- **Tables in the Chat view are easier to read.** Each has a frame, its header small and grey, and a line between rows; columns are as wide as their words need, a cell of several lines has more room round it, and code looks as in the text. Select across cells and copy them into a spreadsheet or a letter as a table, or take the whole one with **Copy Table** at its corner. ⌘F finds words in tables too, and a table that is too wide goes sideways.
 
 ### Mended
 
@@ -14,6 +15,7 @@
 - **Steps an agent takes in one go are done in the order it wrote them.** Sent together they could reach the page in any order, the button before the fields. Now one waits for the other, and one that fails stops those after it.
 - **An agent no longer opens a menu over your windows.** A list to choose from in a page is a menu of macOS's, which stayed open until you closed it. Now the agent is told how to choose in it without one.
 - **Stop ends Mistral Vibe's subagents on a slow model too.** When an agent waited for the model's first answer for more than about five seconds, as it often does with a model on your Mac, the chat took it for finished: it said done while the agents worked on, **Stop** left them running with their commands, and their changes were missing in **Undo**. Now the chat is at work until they are through, and Stop ends them. An agent that waits says "Waiting for the model", and for how long, where it said "Starting" or "How it gets on is not known here".
+- A bar in a table's cell, as in `a \| b`, no longer cuts the cell in two.
 
 ## 1.0.3
 

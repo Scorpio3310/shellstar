@@ -48,8 +48,8 @@ extension ChatPiece {
         return pieces
     }
 
-    /// The words of a block: what ⌘F looks through (`ChatFinding.texts`), and the cells of tables and the steps of a
-    /// to-do list, which it does not. A block found by those opens without a mark in it.
+    /// The words of a block: what ⌘F looks through (`ChatFinding.texts`), a table's row as one line, and the steps of a
+    /// to-do list, which it does not look through. A block found by those opens without a mark in it.
     static func texts(_ block: ChatBlock) -> [String] {
         func shown(_ text: String) -> [String] {
             ChatMarkdown.segments(cut(text)).compactMap { segment in

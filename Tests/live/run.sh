@@ -34,6 +34,9 @@
 #   2          not run: not in a virtual machine, not installed, or no server
 #
 #
+# "agents", for codex and vibe, starts subagents: the chat is at work until they are through, Stop ends them with what they run, also
+# those that they started, and what they changed is the turn's.
+#
 # "words", for claude, codex and qwen, answers a question with choices with a message from the composer.
 #
 # Only in a virtual machine: it runs what it downloads. It needs Node.js and build/SwiftTests (Tests/build-checks.sh), or
@@ -49,7 +52,7 @@ fail() { echo "LIVE ${harness:-?} not run: $*" >&2; exit 2; }
 
 [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ] || fail "real harnesses run only in a virtual machine"
 [[ $version =~ ^(newest|installed|[0-9]+(\.[0-9]+){1,3})$ ]] || fail "$version is no version"
-case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" words"|*" speed"|*" shell") ;; *) fail "the third word is more, for claude and codex, shared, search, history, words, files, stops, speed or shell" ;; esac
+case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" words"|*" speed"|*" shell"|"codex agents"|"vibe agents") ;; *) fail "the third word is more, for claude and codex, shared, search, history, words, files, stops, speed or shell, or agents for codex and vibe" ;; esac
 [ "$steps" != speed ] || [ -n "${SHELLSTAR_LIVE_SERVER:-}" ] || fail "SHELLSTAR_LIVE_SERVER is no address of a model server"
 command -v node > /dev/null || fail "it needs Node.js"
 checks=${SHELLSTAR_LIVE_CHECKS:-$root/build/SwiftTests}
@@ -175,6 +178,8 @@ case "$harness" in
       [ -z "${twin:-}" ] || printf '[projects."%s"]\ntrust_level = "trusted"\n' "$twin"
       # Codex asks outside its Plan mode only with this feature, which is under development.
       [ "$steps" != words ] || printf '[features]\ndefault_mode_request_user_input = true\n'
+      # A subagent that starts others of its own.
+      [ "$steps" != agents ] || printf '[agents]\nmax_depth = 3\n'
       printf '[mcp_servers.canned]\ncommand = "%s"\nargs = ["%s"]\n' "$(command -v node)" "$given/hooks/canned.js"; } > "$CODEX_HOME/config.toml"
     provider=model_providers.shellstar
     set -- "$program" -c 'model_provider="shellstar"' -c "$provider.name=\"Canned\"" -c "$provider.base_url=\"$base/v1\"" \

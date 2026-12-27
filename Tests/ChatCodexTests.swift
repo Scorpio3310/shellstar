@@ -58,6 +58,7 @@ extension Tests {
         try chatCodexUnknown()
         try chatCodexReverts()
         try await chatCodexEngine()
+        try await codexCrew()
         try await chatCodexReal()
     }
 

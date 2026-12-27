@@ -163,6 +163,8 @@ extension CodexAppServer {
         var startedAt: Int?
         var completedAt: Int?
         var durationMs: Int?
+        /// The turn of the person's message that this one works for: its own id, or for a subagent's the main thread's.
+        var rootTurnId: String?
     }
 
     struct TurnError: Decodable, Equatable, Sendable {

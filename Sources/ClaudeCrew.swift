@@ -1,15 +1,20 @@
 import Foundation
 
-/// The agents a turn waits for once its own reply is over: Claude Code's subagents and workflows work on in the
-/// background, and the turn ends when they have.
+/// The agents a turn waits for once its own reply is over: Claude Code's subagents and workflows, and Codex's subagents,
+/// work on in the background, and the turn ends when they have.
 struct ChatCrew: Equatable, Sendable {
     var working = 0
     /// Set to work and not begun yet: a workflow runs only so many at once.
     var waiting = 0
     var done = 0, failed = 0
+    /// The main conversation's own turn runs and waits for them, as Codex's `wait` does: it takes nothing meanwhile.
+    var awaited = false
+    /// The person stopped the turn, and what it set to work is being ended.
+    var stopping = false
 
     /// "5 agents at work, 2 done", "1 agent at work, 9 waiting, 3 done".
     var words: String {
+        if stopping { return "Stopping" }
         var parts: [String] = []
         for (count, what) in [(working, "at work"), (waiting, "waiting"), (done, "done"), (failed, "failed")] where count > 0 {
             parts.append((parts.isEmpty ? count == 1 ? "1 agent" : "\(count) agents" : "\(count)") + " " + what)

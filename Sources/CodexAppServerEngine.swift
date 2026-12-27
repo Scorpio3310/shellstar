@@ -208,14 +208,36 @@ actor CodexAppServerEngine: ChatEngine {
     }
     /// The subagents' items that run, by their ids.
     private var childItems: [String: ChildItem] = [:]
-    /// The call of this thread's that started each subagent, by the subagent's thread.
-    private var spawned: [String: String] = [:]
-    /// The turn that is open in the transcript for a subagent alone: this thread's own turn, whose end waits until the
-    /// subagent has its answer, or one of the app's, for a subagent that asks when no turn runs. A turn that ended with
-    /// the card still up would take the card with it, and leave the subagent waiting for good.
+    /// Commands of subagents that ran on when the turn of theirs was over. The chat has said so (see `outliving`).
+    private var childServers: [String: ChildItem] = [:]
+    private var crew = CodexCrew()
+    /// The calls that started subagents and have a line in the chat.
+    private var lined: Set<String> = []
+    /// The turn that is open in the transcript for subagents alone: this thread's own turn, whose reply is over while they
+    /// work on, or one of the app's, for a subagent that works or asks when no turn runs. The chat is at work until they are
+    /// through: they change files, the engine is busy with them, and one that asks has its card in this turn.
     private var lingering: (id: String, end: ChatTurn.Stop)?
+    /// This thread's turn waits for its subagents, by the model's own call.
+    private var waitsForCrew = false
+    /// What was said last of how they are.
+    private var crewTold: ChatCrew?
+    /// The person's Stop ends the open turn. The chat says that it has stopped once nothing of it runs any more.
+    private var stops = false
+    private var pursuits = 0
+    /// The turns the person stopped. A subagent of one that begins only then is stopped as it does.
+    private var stopped: Set<String> = []
+    /// The subagents the person stopped by themselves, for the same reason.
+    private var dismissed: Set<String> = []
+    /// What the open turn changed, as Codex says it as a whole and edit by edit; what it had changed before it went on in
+    /// another of Codex's turns; and the edits of its subagents, which Codex says in their threads alone.
+    private var turnDiff: [DiffModel]?, ownEdits: [DiffModel] = [], earlierEdits: [DiffModel] = [], childEdits: [DiffModel] = []
+    /// The turns of a thread that goes on are said again: nothing of them is at work.
+    private var past = false
+    /// Which call of a past turn started each subagent, until its end is told.
+    private var pastCalls: [String: String] = [:]
     /// The call whose steps are being said: a subagent's work belongs to the call that started it.
     private var nesting: String?
+    private var ofChild = false
 
     private struct Thought {
         var text = ""
@@ -364,7 +386,12 @@ actor CodexAppServerEngine: ChatEngine {
     /// false then, for the caller to send it its own way.
     func steer(_ message: ChatUserMessage) async throws -> Bool {
         guard connection != nil, !ended, let thread else { throw ChatEngineError.notRunning }
-        guard let turn, sending.isEmpty else { return false }
+        guard let turn, sending.isEmpty else {
+            // The reply is over and its subagents work on: Codex takes the message as its next turn, beside them.
+            guard turn == nil, sending.isEmpty, restsForCrew else { return false }
+            try await send(message)
+            return true
+        }
         messages += 1
         let id = "\(tag)-\(messages)"
         sent.insert(id)
@@ -389,19 +416,26 @@ actor CodexAppServerEngine: ChatEngine {
         guard connection != nil, !ended else { return }
         cancelApprovals()
         cancelQuestions()
+        if turn == nil, !sending.isEmpty { interruptOnStart = true }
+        guard let open = turn ?? lingering?.id else { return }
+        stops = true
+        stopped.insert(open)
+        stopped.formUnion(crew.members.compactMap(\.root))
+        lingering?.end = .cancelled
         if turn != nil {
             sendInterrupt()
             if let thread { halt(in: [thread]) }
-        } else if !sending.isEmpty { interruptOnStart = true }
-        // The turn is open for a subagent alone, whose own turn is stopped: nothing else would end this one.
-        if lingering != nil {
-            let children = Set(childItems.values.filter(\.shown).map { [$0.thread, $0.turn] })
-            defer { halt(in: Set(children.map { $0[0] })) }
-            for turn in children {
-                if let (_, line) = try? correlator.send(.turnInterrupt(.init(threadId: turn[0], turnId: turn[1]))) { write(line) }
-            }
-            endLingering(as: .cancelled)
         }
+        // Codex ends the turn it is told to end, and no subagent's, nor what they run.
+        stopAgents(crew.members)
+        // One that Codex never said who started is known by what it asked alone.
+        let strangers = Set(childItems.values.filter { $0.shown && crew.agent($0.thread) == nil }.map { [$0.thread, $0.turn] })
+        for one in strangers { sendInterrupt(one[1], in: one[0]) }
+        halt(in: Set(strangers.map { $0[0] }))
+        for (id, known) in childItems where crew.agent(known.thread) == nil { childItems[id]?.shown = false }
+        pursue()
+        tellCrew()
+        settleLingering()
     }
 
     func respond(to approval: String, with option: ChatApproval.Option) async throws {
@@ -486,7 +520,7 @@ actor CodexAppServerEngine: ChatEngine {
 
     func rewind(before message: String, turn: String, files: Bool) async throws {
         guard let thread else { throw ChatEngineError.notRunning }
-        guard self.turn == nil else { throw ChatEngineError.refused("Wait for the turn to end, then send the message again.") }
+        guard self.turn == nil, crew.working.isEmpty else { throw ChatEngineError.refused("Wait for the turn to end, then send the message again.") }
         if files { throw ChatEngineError.unsupported("put the files back") }
         let reply = try await request(.threadRevert(.init(threadId: thread, beforeTurnId: turn)))
         if case .failed(let error) = reply { throw ChatEngineError.refused(error.message) }
@@ -613,7 +647,7 @@ actor CodexAppServerEngine: ChatEngine {
     /// /new: a new thread in the same folder, on the same model and in the same mode. The conversation so far goes
     /// once the thread has opened.
     private func startThread() async throws {
-        guard turn == nil, sending.isEmpty else { throw ChatEngineError.refused("Stop the turn that runs before starting a new thread.") }
+        guard turn == nil, sending.isEmpty, crew.working.isEmpty else { throw ChatEngineError.refused("Stop the turn that runs before starting a new thread.") }
         guard let policy = nextPolicy ?? policy(for: permission) else {
             throw ChatEngineError.unsupported("run in the permission mode “\(permission.rawValue)”")
         }
@@ -690,16 +724,16 @@ actor CodexAppServerEngine: ChatEngine {
     // MARK: Requests
 
     /// Sends a request and waits for its response, which comes in its place among the server's lines, for `patience`
-    /// at most. `carrying` is the id of the person's message a `turn/start` carries, and `steering` the message of a
-    /// `turn/steer`. `silence` is the error of one that has none.
-    private func request(_ request: CodexAppServer.ClientRequest, silence: ChatEngineError = .refused("Codex did not answer in time."),
+    /// at most, or for `limit`. `carrying` is the id of the person's message a `turn/start` carries, and `steering` the
+    /// message of a `turn/steer`. `silence` is the error of one that has none.
+    private func request(_ request: CodexAppServer.ClientRequest, silence: ChatEngineError = .refused("Codex did not answer in time."), within limit: Duration? = nil,
                          carrying message: String? = nil,
                          steering steered: (id: String, message: ChatUserMessage)? = nil) async throws -> CodexAppServer.Reply {
         guard let connection, !ended else { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
         let (id, line) = try correlator.send(request)
         if let message { starting[id] = message }
         if let steered { steering[id] = steered }
-        let patience = patience
+        let patience = limit ?? patience
         return try await withCheckedThrowingContinuation { waiter in
             waiters[id] = waiter
             if !connection.send(Self.message(line)) {
@@ -730,9 +764,12 @@ actor CodexAppServerEngine: ChatEngine {
         return connection.send(Self.message(line))
     }
 
+    private func sendInterrupt(_ turn: String, in thread: String) {
+        if let (_, line) = try? correlator.send(.turnInterrupt(.init(threadId: thread, turnId: turn))) { write(line) }
+    }
     private func sendInterrupt() {
-        guard let thread, let turn, let (_, line) = try? correlator.send(.turnInterrupt(.init(threadId: thread, turnId: turn))) else { return }
-        write(line)
+        guard let thread, let turn else { return }
+        sendInterrupt(turn, in: thread)
         let grace = grace
         Task {
             try? await Task.sleep(for: grace)
@@ -757,10 +794,10 @@ actor CodexAppServerEngine: ChatEngine {
         var asked: Set<String> = [], listed = true
         while listed, !ended, !halting.isDisjoint(with: ids), clock.now < limit {
             // An older Codex has no such list.
-            guard case .unknown(let said)? = try? await request(.call("thread/backgroundTerminals/list", .object(["threadId": .string(thread)]))) else { listed = false; break }
+            guard case .unknown(let said)? = try? await request(.call("thread/backgroundTerminals/list", .object(["threadId": .string(thread)])), within: haltPatience) else { listed = false; break }
             for one in said["data"]?.array ?? [] {
                 guard let id = one["itemId"]?.string, ids.contains(id), halting.contains(id), let process = one["processId"], asked.insert(id).inserted else { continue }
-                _ = try? await request(.call("thread/backgroundTerminals/terminate", .object(["threadId": .string(thread), "processId": process])))
+                _ = try? await request(.call("thread/backgroundTerminals/terminate", .object(["threadId": .string(thread), "processId": process])), within: haltPatience)
             }
             if !halting.isDisjoint(with: ids) { try? await Task.sleep(for: .milliseconds(150)) }
         }
@@ -770,9 +807,11 @@ actor CodexAppServerEngine: ChatEngine {
             guard let command = running[id]?.command else { continue }
             if await endProcesses(of: id) { endedByHand.insert(id); continue }
             surviving.insert(id)
-            emit(.toolUpdated(id: id, ChatToolUpdate(status: .runsOn)))
+            // A subagent's has no line of its own, unless it asked: the note says it.
+            if thread == self.thread || childItems[id]?.shown == true || childServers[id] != nil { nested(thread) { emit(.toolUpdated(id: id, ChatToolUpdate(status: .runsOn))) } }
             emit(.notice(id: "runs:" + id, ChatNote(level: .warning, text: "Codex ended the turn, but this command still runs: \(Self.brief(command))", running: id)))
         }
+        settleLingering()
     }
     /// How long Codex has for ending a command before the app ends its processes.
     private var haltPatience: Duration { min(patience, .seconds(6)) }
@@ -787,8 +826,10 @@ actor CodexAppServerEngine: ChatEngine {
         return await connection.end(Self.shown(command))
     }
 
-    /// Stop on a command that runs on, on its line or on the note that says so.
+    /// Stop on a command that runs on, on its line or on the note that says so; or on a subagent.
     func end(command id: String) async -> Bool {
+        let agents = crew.started(by: id)
+        if !agents.isEmpty { return await end(agents) }
         guard let one = running[id] else { return true }
         halting.insert(id)
         pressed.insert(id)
@@ -801,13 +842,79 @@ actor CodexAppServerEngine: ChatEngine {
         emit(.notice(id: "runs:" + id, ChatNote(level: .info, text: "Stopped: \(Self.brief(one.command))")))
         return true
     }
+
+    // MARK: Subagents that are stopped
+
+    /// Tells Codex to end the subagents and what they run. Codex answers for one that has ended by then that it has no turn
+    /// to interrupt, which is as well. A command of theirs goes on without its turn, so that is ended by itself.
+    private func stopAgents(_ agents: [CodexCrew.Agent]) {
+        guard !agents.isEmpty else { return }
+        for agent in agents { if let turn = agent.turn { sendInterrupt(turn, in: agent.thread) } }
+        for agent in agents where !agent.closed {
+            if let (_, line) = try? correlator.send(.call("thread/backgroundTerminals/clean", .object(["threadId": .string(agent.thread)]))) { write(line) }
+        }
+        let threads = Set(agents.map(\.thread)), ids = running.filter { threads.contains($0.value.thread) && !unstarted.contains($0.key) }.map(\.key)
+        awaited.subtract(ids)
+        halting.formUnion(ids)
+        for (thread, ids) in Dictionary(grouping: ids, by: { running[$0]?.thread ?? "" }) {
+            Task {
+                await over(Set(ids), within: again)
+                // An older Codex doesn't know the request.
+                await end(Set(ids), in: thread)
+            }
+        }
+    }
+    /// How long after a Stop it is said again, to subagents that began as it was: Codex may have had no turn to end yet.
+    private var again: Duration { min(.seconds(1), grace / 2) }
+
+    /// Sees a Stop through: it is said once more to subagents that still work, and a Codex whose subagents work on all the
+    /// same is ended, which ends them.
+    private func pursue() {
+        pursuits += 1
+        let number = pursuits, again = again, grace = grace
+        Task {
+            try? await Task.sleep(for: again)
+            guard stops, number == pursuits, !ended else { return }
+            leaveUnbegun()
+            stopAgents(crew.working)
+            settleLingering()
+            try? await Task.sleep(for: grace)
+            guard stops, number == pursuits, !ended, !stopping, !crew.working.isEmpty else { return }
+            emit(.notice(id: nil, ChatNote(level: .warning, text: "Codex did not stop its subagents, so its program was ended. The next message goes on with the conversation.")))
+            await stop()
+        }
+    }
+    /// A subagent that has a thread and never began is waited for no longer. Should it begin after all, that is heard.
+    private func leaveUnbegun() {
+        for agent in crew.working where agent.state == .starting {
+            if let left = crew.ended(nil, in: agent.thread, as: .stopped) { tell(left) }
+        }
+    }
+
+    /// Stop beside a subagent: it ends with all it started, and the turn goes on without it.
+    private func end(_ agents: [CodexCrew.Agent]) async -> Bool {
+        let clock = ContinuousClock()
+        for agent in agents { dismissed.insert(agent.thread) }
+        for _ in 0 ..< 2 {
+            stopAgents(agents.flatMap { crew.below($0.thread) }.filter { !$0.state.ended })
+            let limit = clock.now + max(again, grace / 2)
+            while !ended, clock.now < limit {
+                if !agents.contains(where: { crew.below($0.thread).contains { !$0.state.ended } }) { return true }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        guard !ended, let first = agents.first else { return true }
+        emit(.notice(id: nil, ChatNote(level: .warning, text: "Codex did not stop this subagent, and it still works: \(Self.brief(first.task)). Stop ends all of them.")))
+        return false
+    }
+
     /// Commands whose processes the app has ended, and those whose own Stop the person pressed.
     private var endedByHand: Set<String> = [], pressed: Set<String> = []
 
     /// A command is over, and what comes of it is said before its end is: one whose own Stop was pressed reads Stopped,
     /// however it ended and whether Codex says that before or after it answers the Stop. One that ended with a stopped turn
     /// does too, unless it got to its end all the same: then it is finished.
-    private func over(_ command: CodexAppServer.CommandExecution) {
+    private func over(_ command: CodexAppServer.CommandExecution, said: Bool = true) {
         running[command.id] = nil
         awaited.remove(command.id)
         endedByHand.remove(command.id)
@@ -817,7 +924,7 @@ actor CodexAppServerEngine: ChatEngine {
         if surviving.remove(command.id) != nil {
             emit(.notice(id: "runs:" + command.id, ChatNote(level: .info, text: (stopped ? "Stopped: " : "It has ended by now: ") + Self.brief(command.command))))
         }
-        if stopped { emit(.toolUpdated(id: command.id, ChatToolUpdate(stopped: true))) }
+        if stopped, said { emit(.toolUpdated(id: command.id, ChatToolUpdate(stopped: true))) }
     }
     /// Whether a command was ended from outside, by the number it ended with: Codex says a signal's as a shell does, or -1.
     static func signalled(_ exit: Int?) -> Bool { exit.map { $0 < 0 || $0 > 128 } ?? false }
@@ -901,10 +1008,10 @@ actor CodexAppServerEngine: ChatEngine {
     private func notify(_ notification: CodexAppServer.ServerNotification) {
         switch notification {
         case .turnStarted(let event):
-            guard ours(event.threadId) else { return }
+            guard ours(event.threadId) else { return childBegan(event) }
             join(event.turn.id)
         case .turnCompleted(let event):
-            guard ours(event.threadId) else { return childEnded(turn: event.turn.id) }
+            guard ours(event.threadId) else { return childEnded(event.turn, thread: event.threadId) }
             close(event.turn)
         case .itemStarted(let event):
             if case .commandExecution(let command) = event.item, command.status == .inProgress {
@@ -916,13 +1023,20 @@ actor CodexAppServerEngine: ChatEngine {
             started(event.item, turn: event.turnId)
         case .itemCompleted(let event):
             guard ours(event.threadId) else {
-                if case .commandExecution(let command) = event.item { nested(event.threadId) { over(command) } }
-                childFinished(event.item)
+                if case .commandExecution(let command) = event.item {
+                    // One that has no line in the chat says nothing there of its end.
+                    let shown = childItems[command.id]?.shown == true || childServers[command.id]?.shown == true
+                    nested(event.threadId) { over(command, said: shown) }
+                }
+                childFinished(event.item, thread: event.threadId)
+                // A Stop waits for what the subagents ran, too.
+                settleLingering()
                 return
             }
             join(event.turnId)
             if case .commandExecution(let command) = event.item { over(command) }
             finished(event.item, turn: event.turnId)
+            settleLingering()
         case .agentMessageDelta(let delta):
             guard ours(delta.threadId) else { return }
             join(delta.turnId)
@@ -963,7 +1077,8 @@ actor CodexAppServerEngine: ChatEngine {
         case .turnDiffUpdated(let event):
             guard ours(event.threadId) else { return }
             join(event.turnId)
-            emit(.turnDiff(DiffModel.parse(event.diff)))
+            turnDiff = earlierEdits + DiffModel.parse(event.diff)
+            sayDiff()
         case .tokenUsageUpdated(let event):
             awaited = awaited.filter { running[$0]?.thread != event.threadId }
             guard ours(event.threadId) else { return }
@@ -981,6 +1096,7 @@ actor CodexAppServerEngine: ChatEngine {
             }
             settleLingering()
         case .error(let event):
+            // Why a subagent's turn failed is with the turn's end.
             guard ours(event.threadId) else { return }
             failed(event)
         case .warning(let warning):
@@ -997,15 +1113,68 @@ actor CodexAppServerEngine: ChatEngine {
             if let id = params["itemId"]?.string, running[id] != nil { awaited.insert(id) }
         case .unknown("skills/changed", _):
             Task { await listSkills() }
-        case .threadStarted, .threadStatusChanged, .reasoningSummaryPartAdded, .unknown: break
+        case .threadStatusChanged(let event):
+            guard !ours(event.threadId), let turn = crew.agent(event.threadId)?.turn, event.status.type != "active" else { return }
+            // The turn's end comes with it. Should it not, the subagent holds the chat no longer.
+            let grace = grace, state: CodexCrew.State = event.status.type == "systemError" ? .failed(nil) : .done
+            Task {
+                try? await Task.sleep(for: grace, clock: .suspending)
+                childEnded(turn, thread: event.threadId, as: state)
+            }
+        case .threadStarted, .reasoningSummaryPartAdded, .unknown: break
         }
     }
 
-    /// Whether a notification is about this chat's thread. A subagent has a thread of its own: the Chat view shows only
-    /// what it asks the person.
+    /// Whether a notification is about this chat's thread. A subagent has a thread of its own: the Chat view shows what it
+    /// asks the person, and that it works.
     private func ours(_ id: String) -> Bool { thread == nil || thread == id }
 
     // MARK: Subagents
+
+    /// A subagent is at work: one that a call started, or whose turn says that it works for a turn of this thread's.
+    private func childBegan(_ event: CodexAppServer.TurnEvent) {
+        let thread = event.threadId, root = event.turn.rootTurnId
+        guard crew.agent(thread) != nil || root.map({ $0 == turn || closed.contains($0) }) == true else { return }
+        dismissed.remove(thread)
+        crew.began(event.turn.id, in: thread, root: root ?? turn)
+        guard let agent = crew.agent(thread) else { return }
+        // It began as the person stopped what it belongs to.
+        if agent.root.map(stopped.contains) == true || agent.parent.map(dismissed.contains) == true { return stopAgents([agent]) }
+        if turn == nil, lingering == nil { openAside() }
+        tell(agent)
+        tellCrew()
+    }
+
+    /// The line of the call that started a subagent: it still works, or how it ended and with what words. What a subagent
+    /// started itself has no line in the main conversation.
+    private func tell(_ agent: CodexCrew.Agent) {
+        guard let call = agent.call, agent.parent == thread, lined.contains(call) else { return }
+        let words: String? = switch agent.state {
+        case .done: agent.says
+        case .failed(let why): why
+        case .starting, .working, .stopped: nil
+        }
+        if let words, !words.isEmpty { emit(.toolOutputDelta(id: call, words + "\n")) }
+        // A call may start several.
+        let all = crew.started(by: call)
+        let failed = all.contains { if case .failed = $0.state { true } else { false } }
+        let status: ChatToolCall.Status = all.contains { !$0.state.ended } ? .runsOn : failed ? .failed : all.contains { $0.state == .stopped } ? .cancelled : .done
+        emit(.toolUpdated(id: call, ChatToolUpdate(status: status)))
+    }
+
+    /// How the subagents are, while the chat waits for nothing else. Nil once the main conversation is at work again.
+    private func tellCrew() {
+        var news: ChatCrew?
+        if stops {
+            if lingering != nil { news = ChatCrew(stopping: true) }
+        } else if !crew.working.isEmpty, lingering != nil || waitsForCrew {
+            news = crew.roll
+            news?.awaited = lingering == nil
+        }
+        guard news != crewTold else { return }
+        crewTold = news
+        emit(.crew(news))
+    }
 
     private func childStarted(_ item: CodexAppServer.ThreadItem, thread: String, turn: String) {
         guard let id = Self.work(item) else { return }
@@ -1013,16 +1182,47 @@ actor CodexAppServerEngine: ChatEngine {
         childItems[id] = ChildItem(item: item, thread: thread, turn: turn)
     }
 
-    private func childFinished(_ item: CodexAppServer.ThreadItem) {
-        guard let id = Self.work(item), let known = childItems.removeValue(forKey: id) else { return }
+    private func childFinished(_ item: CodexAppServer.ThreadItem, thread: String) {
+        switch item {
+        case .agentMessage(let message): crew.said(message.text, in: thread)
+        case .fileChange(let change) where change.status == .completed:
+            childEdits += Self.diffs(change.changes).map(named)
+            sayDiff()
+        case .unknown("collabAgentToolCall", let raw): called(raw, by: thread, for: nil)
+        default: break
+        }
+        guard let id = Self.work(item), let known = childItems.removeValue(forKey: id) ?? childServers.removeValue(forKey: id) else { return }
         files[id] = nil
         guard known.shown else { return }
         nested(known.thread) { finished(item, turn: known.turn) }
-        settleLingering()
+    }
+
+    /// What the open turn changed, its subagents' edits with it.
+    private func sayDiff() {
+        guard turnDiff != nil || !childEdits.isEmpty else { return }
+        emit(.turnDiff((turnDiff ?? ownEdits) + childEdits))
+    }
+    /// A file of an edit as Codex names it in the whole turn's changes: by its path in the project.
+    private func named(_ diff: DiffModel) -> DiffModel {
+        var diff = diff
+        diff.path = name(diff.path)
+        diff.oldPath = diff.oldPath.map(name)
+        return diff
+    }
+
+    private func childEnded(_ ended: CodexAppServer.Turn, thread: String) {
+        let state: CodexCrew.State = switch ended.status {
+        case .interrupted: .stopped
+        case .failed: .failed(ended.error?.message)
+        default: .done
+        }
+        let last = (ended.items ?? []).reversed().lazy.compactMap { if case .agentMessage(let message) = $0, !message.text.isEmpty { message.text } else { nil } }.first
+        childEnded(ended.id, thread: thread, as: state, says: last)
     }
 
     /// A subagent's turn has ended, and what it asked in it no longer waits.
-    private func childEnded(turn ended: String) {
+    private func childEnded(_ ended: String, thread: String, as state: CodexCrew.State, says: String? = nil) {
+        guard !self.ended else { return }
         for (id, asked) in approvals where asked.child && asked.turn == ended {
             approvals[id] = nil
             emit(.approvalResolved(id: id, .cancelled))
@@ -1031,9 +1231,28 @@ actor CodexAppServerEngine: ChatEngine {
             questions[id] = nil
             emit(.questionResolved(id: id, .cancelled))
         }
+        let over = crew.ended(ended, in: thread, as: state, says: says)
+        // One that was stopped as it began may have begun a command since: that ends with it.
+        if let over, over.state == .stopped, over.root.map(stopped.contains) == true || dismissed.contains(thread),
+           running.contains(where: { $0.value.thread == thread && !halting.contains($0.key) && !unstarted.contains($0.key) }) { stopAgents([over]) }
         for (id, known) in childItems where known.turn == ended {
             childItems[id] = nil
-            if known.shown { emit(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled))) }
+            // A command that is being ended says itself how it ended, and one that nobody ends runs on, as one of the main
+            // conversation's does: most often a server.
+            if let one = running[id], !unstarted.contains(id), known.shown || crew.agent(thread) != nil {
+                childServers[id] = known
+                guard !halting.contains(id), turn != nil || lingering != nil else { continue }
+                childServers[id]?.shown = true
+                outliving.insert(id)
+                nested(one.thread) {
+                    if !known.shown { started(known.item, turn: known.turn) }
+                    emit(.toolUpdated(id: id, ChatToolUpdate(status: .runsOn)))
+                }
+            } else if known.shown { emit(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled))) }
+        }
+        if let over {
+            tell(over)
+            tellCrew()
         }
         settleLingering()
     }
@@ -1050,20 +1269,16 @@ actor CodexAppServerEngine: ChatEngine {
 
     /// Says what `say` says as steps of the call that started the subagent, while the turn of that call is open.
     private func nested(_ thread: String, _ say: () -> Void) {
-        nesting = lingering?.id.hasPrefix(Self.aside) == true ? nil : spawned[thread]
+        nesting = thread == self.thread || lingering?.id.hasPrefix(Self.aside) == true ? nil : crew.call(of: thread, in: self.thread)
+        ofChild = thread != self.thread
         say()
-        nesting = nil
+        (nesting, ofChild) = (nil, false)
     }
 
     /// Opens the transcript for what a subagent asks: its own turn, when none is open, and the call it asks about.
     /// `made` is how the call is shown when Codex has not said it started.
     private func childAsks(_ item: String, thread: String, turn: String, made: [ChatEvent]) {
-        if self.turn == nil, lingering == nil {
-            asides += 1
-            let id = "\(Self.aside)\(tag)-\(asides)"
-            lingering = (id, .endTurn)
-            emit(.turnStarted(id: id))
-        }
+        if self.turn == nil, lingering == nil { openAside() }
         nested(thread) {
             if let known = childItems[item] {
                 if !known.shown { started(known.item, turn: known.turn) }
@@ -1073,20 +1288,32 @@ actor CodexAppServerEngine: ChatEngine {
             }
         }
     }
+    private func openAside() {
+        asides += 1
+        let id = "\(Self.aside)\(tag)-\(asides)"
+        lingering = (id, .endTurn)
+        crew.begin()
+        (turnDiff, earlierEdits, ownEdits, childEdits) = (nil, [], [], [])
+        emit(.turnStarted(id: id))
+    }
     /// What the ids of the turns the app opens for a subagent begin with.
     private static let aside = "aside-"
 
-    /// Ends the turn that was open for a subagent alone, once the subagent waits for nothing and what was allowed is done.
+    /// Ends the turn that was open for subagents alone, once they are through, wait for nothing and what was allowed is done;
+    /// and one that the person stopped once what it ran has ended, or the chat has said that it could not be ended.
     private func settleLingering() {
-        guard lingering != nil, !waitsForChild, !childItems.values.contains(where: \.shown) else { return }
+        guard lingering != nil, crew.working.isEmpty, !waitsForChild, !childItems.values.contains(where: \.shown), !ending else { return }
         endLingering()
     }
-    private func endLingering(as stop: ChatTurn.Stop? = nil) {
+    /// The turn is open for its subagents alone, and goes on with whatever the main conversation does next.
+    private var restsForCrew: Bool { lingering.map { !$0.id.hasPrefix(Self.aside) } == true && !stops && !crew.working.isEmpty }
+    private var ending: Bool { stops && !halting.isSubset(of: surviving.union(endedByHand)) }
+    private func endLingering() {
         guard let open = lingering else { return }
         lingering = nil
-        // Stopped, nothing is waited for any more: a subagent that does not hear of it holds no later turn open.
-        if stop == .cancelled { for id in childItems.keys { childItems[id]?.shown = false } }
-        emit(.turnEnded(stop ?? open.end, usage: nil))
+        stops = false
+        crewTold = nil
+        emit(.turnEnded(open.end, usage: nil))
     }
     private var waitsForChild: Bool { approvals.values.contains(where: \.child) || questions.values.contains(where: \.child) }
 
@@ -1151,11 +1378,23 @@ actor CodexAppServerEngine: ChatEngine {
 
     private func open(turn id: String, taking take: Take = .oldest) {
         guard turn != id else { return }
-        endLingering()
+        let goesOn = restsForCrew
+        if goesOn { lingering = nil } else { endLingering() }
         turn = id
         retries = 0
-        emit(.turnStarted(id: id))
-        defer { askAgain() }
+        (stops, waitsForCrew) = (false, false)
+        if goesOn {
+            // Its subagents are still at the work of the turn before, which is one with this for the person.
+            earlierEdits = turnDiff ?? ownEdits
+            (turnDiff, ownEdits) = (nil, earlierEdits)
+            tellCrew()
+        } else {
+            crewTold = nil
+            crew.begin()
+            (turnDiff, earlierEdits, ownEdits, childEdits) = (nil, [], [], [])
+            emit(.turnStarted(id: id))
+        }
+        defer { if !goesOn { askAgain() } }
         let index: Int? = switch take {
         case .message(let message): sending.firstIndex { $0.id == message }
         case .oldest: sending.indices.first
@@ -1171,7 +1410,10 @@ actor CodexAppServerEngine: ChatEngine {
         if sending.isEmpty { say(held) }
         if interruptOnStart {
             interruptOnStart = false
+            stops = true
+            stopped.insert(id)
             sendInterrupt()
+            pursue()
         }
     }
 
@@ -1186,8 +1428,19 @@ actor CodexAppServerEngine: ChatEngine {
         for (id, one) in running where one.thread == thread && !halting.contains(id) && !unstarted.contains(id) && outliving.insert(id).inserted { emit(.toolUpdated(id: id, ChatToolUpdate(status: .runsOn))) }
         tools = tools.filter { childItems[$0.key] != nil }
         turn = nil
+        waitsForCrew = false
         lingering = (ended.id, Self.stop(ended))
         settleLingering()
+        guard lingering != nil else { return }
+        tellCrew()
+        guard crew.working.contains(where: { $0.state == .starting }) else { return }
+        let grace = grace
+        Task {
+            try? await Task.sleep(for: grace * 2, clock: .suspending)
+            guard lingering?.id == ended.id else { return }
+            leaveUnbegun()
+            settleLingering()
+        }
     }
 
     /// The thread as `thread/start` or `thread/resume` opened it, and the turns it has had.
@@ -1195,8 +1448,9 @@ actor CodexAppServerEngine: ChatEngine {
         if clearing {
             clearing = false
             closed = []
-            spawned = [:]
-            childItems = [:]
+            crew = CodexCrew()
+            (stopped, dismissed, lined) = ([], [], [])
+            (childItems, childServers) = ([:], [:])
             emit(.cleared(session: opened.thread.id))
         }
         thread = opened.thread.id
@@ -1215,6 +1469,8 @@ actor CodexAppServerEngine: ChatEngine {
         }
         if let now { permission = now }
         emit(.session(id: opened.thread.id, model: opened.model ?? opened.thread.model, permission: now))
+        past = true
+        defer { (past, pastCalls) = (false, [:]) }
         for earlier in opened.thread.turns ?? [] {
             closed.insert(earlier.id)
             emit(.turnStarted(id: earlier.id))
@@ -1237,7 +1493,12 @@ actor CodexAppServerEngine: ChatEngine {
         case .contextCompaction(let id): emit(.compaction(id: id, ChatCompaction(automatic: !compactingByHand, done: false)))
         // Their words come in pieces, and whole at the end.
         case .agentMessage, .reasoning, .plan: break
-        case .unknown("collabAgentToolCall", let raw): delegated(raw, whole: false)
+        case .unknown("collabAgentToolCall", let raw):
+            delegated(raw, whole: false)
+            if raw["tool"]?.string == "wait" {
+                waitsForCrew = true
+                tellCrew()
+            }
         // Pictures and the like are not shown yet. A review says what it reviews as it ends.
         case .unknown: break
         }
@@ -1272,7 +1533,9 @@ actor CodexAppServerEngine: ChatEngine {
         case .contextCompaction(let id):
             emit(.compaction(id: id, ChatCompaction(automatic: !compactingByHand, done: true)))
             compactingByHand = false
-        case .unknown("collabAgentToolCall", let raw): delegated(raw, whole: true)
+        case .unknown("collabAgentToolCall", let raw):
+            delegated(raw, whole: true)
+            if let thread { called(raw, by: thread, for: turn) }
         case .unknown("enteredReviewMode", let raw):
             guard let id = raw["id"]?.string, let what = raw["review"]?.string, !what.isEmpty else { return }
             emit(.notice(id: id, ChatNote(level: .info, text: "Reviewing " + what)))
@@ -1334,17 +1597,60 @@ actor CodexAppServerEngine: ChatEngine {
         if !whole && change.status == .inProgress { update.status = .running }
         emit(.toolUpdated(id: change.id, update))
         if whole { emit(.toolFinished(id: change.id, output: nil, failed: change.status != .completed)) }
+        guard whole, change.status == .completed, !ofChild else { return }
+        ownEdits += Self.diffs(change.changes).map(named)
+        if turnDiff == nil { sayDiff() }
     }
 
-    /// The start of a subagent (`spawnAgent`): the call that what the subagent asks belongs to. The model's other calls
-    /// about its subagents, to wait for one or to close it, are not shown.
+    /// The start of a subagent (`spawnAgent`): the call that the subagent's work belongs to. The model's other calls about
+    /// its subagents, to wait for one or to close it, are not shown.
     private func delegated(_ raw: CodexAppServer.JSON, whole: Bool) {
         guard let id = raw["id"]?.string, raw["tool"]?.string == "spawnAgent" else { return }
-        for case .string(let child) in raw["receiverThreadIds"]?.array ?? [] { spawned[child] = id }
+        // One that Codex tells of once its turn has ended opens no other.
+        guard past || turn != nil || lingering != nil else { return }
+        lined.insert(id)
         let prompt = raw["prompt"]?.string ?? ""
         emit(.toolStarted(id: id, name: Self.spawning, kind: .other, title: Self.task(prompt)))
         emit(.toolInput(id: id, Self.text(.object(["prompt": .string(prompt)]))))
         emit(whole ? .toolFinished(id: id, output: nil, failed: raw["status"]?.string == "failed") : .toolUpdated(id: id, ChatToolUpdate(status: .running)))
+    }
+    /// What a call of the model's about its subagents, the main conversation's or one of theirs, says of them: which it has
+    /// started, how those it waited for are, and that it closed one.
+    private func called(_ raw: CodexAppServer.JSON, by caller: String, for turn: String?) {
+        guard let id = raw["id"]?.string else { return }
+        let threads = (raw["receiverThreadIds"]?.array ?? []).compactMap(\.string)
+        var states: [String: CodexAppServer.JSON] = [:]
+        if case .object(let told)? = raw["agentsStates"] { states = told }
+        switch raw["tool"]?.string {
+        case "spawnAgent":
+            guard raw["status"]?.string != "failed", !threads.isEmpty else { return }
+            if past { return threads.forEach { pastCalls[$0] = id } }
+            crew.started(threads, by: id, in: caller, task: raw["prompt"]?.string ?? "", root: turn)
+            for agent in crew.started(by: id) {
+                if agent.turn != nil, agent.root.map(stopped.contains) == true || dismissed.contains(caller) { stopAgents([agent]) }
+                if agent == crew.started(by: id).last { tell(agent) }
+            }
+        case "wait":
+            if caller == thread, !past { waitsForCrew = false }
+        case "closeAgent":
+            if !past { for thread in threads {
+                crew.closed(thread)
+                if let agent = crew.ended(nil, in: thread, as: states[thread].flatMap(CodexCrew.state)?.0 ?? .stopped) { tell(agent) }
+            } }
+        default: break
+        }
+        for (thread, told) in states.sorted(by: { $0.key < $1.key }) {
+            guard let (state, words) = CodexCrew.state(told) else { continue }
+            if past {
+                // How a subagent of a past turn ended is known only by what its parent was told.
+                guard let call = pastCalls.removeValue(forKey: thread) else { continue }
+                let why: String? = if case .failed(let why) = state { why } else { words }
+                if let why { emit(.toolOutputDelta(id: call, why)) }
+                emit(.toolUpdated(id: call, ChatToolUpdate(status: state == .done ? .done : state == .stopped ? .cancelled : .failed)))
+            } else if let agent = crew.ended(nil, in: thread, as: state, says: words) { tell(agent) }
+        }
+        tellCrew()
+        settleLingering()
     }
     /// The model's tool that starts a subagent, by its name in Codex's records.
     static let spawning = "spawn_agent"
@@ -1537,6 +1843,9 @@ actor CodexAppServerEngine: ChatEngine {
     private func finish(error: String?) {
         guard !ended else { return }
         (running, unstarted, awaited, halting, surviving, outliving, endedByHand, pressed) = ([:], [], [], [], [], [], [], [])
+        crew = CodexCrew()
+        lingering = nil
+        stops = false
         ended = true
         reason = error
         _ = correlator.abandon()

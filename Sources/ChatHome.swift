@@ -57,17 +57,14 @@ extension ChatHome {
     static func away(_ harness: String, _ session: String, folder: String, on engine: any Engine, model: String, store: Store) async -> String? {
         let listed = Histories.readable.contains(harness) ? Histories.list(harness, for: folder) : []
         let chat = session.isEmpty ? listed.first : listed.first { $0.id == session }, name = session.isEmpty ? chat?.id : session
-        var host = NetEngine.outside(engine) == nil ? nil : NetEngine.of(engine)?.host, models: Catalog?
+        var host = NetEngine.outside(engine) == nil ? nil : NetEngine.of(engine)?.host
         if host == nil, engine.kind == .ollama {
-            if model.hasSuffix(":cloud") || model.hasSuffix("-cloud") { host = "ollama.com" } else { models = await engine.catalog(for: harness); host = models?.model(model)?.remote }
+            if model.hasSuffix(":cloud") || model.hasSuffix("-cloud") { host = "ollama.com" } else { host = await engine.catalog(for: harness).model(model)?.remote }
         }
         guard let host else { return nil }
         if let name, let last = store.chatHomes().first(where: { $0.harness == harness && $0.session == name }) { return last.host == host ? nil : host }
-        // Nobody noted it: one whose model the engine has ran there, as far as anyone can tell.
-        guard let was = chat?.model, !was.isEmpty else { return host }
-        if was == model { return nil }
-        let all = if let models { models } else { await engine.catalog(for: harness) }
-        return all.model(was) == nil ? host : nil
+        // Nobody noted it, as for one from an earlier version. The same model may be on both computers and tells nothing.
+        return host
     }
     /// The person said yes there.
     static func went(_ harness: String, _ session: String, folder: String, on engine: any Engine, model: String, host: String, store: Store) throws {
@@ -94,12 +91,15 @@ extension PickerState {
         chatHomes = read
         return read
     }
-    /// Notes where each open conversation runs, as soon as it has a name, and writes that down where it changed.
+    /// The engine a chat goes on on: its own, or its project's where it has none yet.
+    func runs(_ chat: OpenChat) -> any Engine { chat.engine ?? (chat.folder == path ? engine : engine(for: chat.folder)) }
+    /// Notes where each open conversation runs, as soon as it has a name, and writes that down where it changed. Only where a program of it
+    /// ran counts: a start that was refused, or waits for the person's word, went nowhere.
     func noteHomes() {
         var all = homes(), changed = false
         for chat in terminals.chats where !chat.dormant && chat.mode != .update {
-            guard let runs = chat.engine, let session = chat.conversation?.session ?? chat.session, KeptChat.named(session) else { continue }
-            var now = home(of: runs, model: chat.conversation?.model ?? chat.model, harness: chat.tool, session: session)
+            guard chat.running, let ran = chat.ran, let session = chat.conversationID, KeptChat.named(session) else { continue }
+            var now = home(of: ran.engine, model: ran.model, harness: chat.tool, session: session)
             if let before = all[now.key] { now.time = before.time; if before == now { continue }; now.time = .now }
             all[now.key] = now
             changed = true
@@ -126,14 +126,14 @@ extension PickerState {
         }
         return (session ?? own).flatMap { homes()[ChatSwitches.key(harness, $0)] }
     }
-    /// Whether going on at `host` is nothing new for a conversation. One that nobody noted is taken for one that ran on the engine that has
-    /// its model now.
-    func went(to host: String, _ last: ChatHome?, session: String?, harness: String, model: String?, among listed: Catalog) -> Bool {
-        if let last { return last.host == host }
+    /// Whether going on at `host` is nothing new for a conversation: its program ran there in this row, or the record says so. One that nobody
+    /// noted, as from an earlier version, is asked about once: that the engine has its model tells nothing, as both computers may have it.
+    func went(to host: String, session: String?, harness: String, row: OpenChat?) -> Bool {
+        let own = row?.conversationID
+        if let ran = row?.ran, session == nil || session == own, outsideHost(of: ran.engine, model: ran.model) == host { return true }
+        if let name = session ?? own { return homes()[ChatSwitches.key(harness, name)]?.host == host }
         // The harness's own list: which one is chosen there nobody hears.
-        guard session != nil || model != nil else { return !chats.contains { $0.harness == harness && homes()[ChatSwitches.key(harness, $0.id)].map { $0.host != host } == true } }
-        let was = [model, chats.first { $0.harness == harness && $0.id == session }?.model].compactMap { $0 }.first { !$0.isEmpty }
-        return was.map { listed.model($0) != nil } ?? false
+        return row == nil && !chats.contains { $0.harness == harness && homes()[ChatSwitches.key(harness, $0.id)].map { $0.host != host } == true }
     }
     /// The kind that a row of a chat from last time goes on on, where that isn't its project's.
     func otherKind(of last: ChatHome?, in folder: String) -> String? {

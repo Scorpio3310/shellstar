@@ -247,6 +247,52 @@ extension Tests {
         check(state.terminals.chats.last?.engine?.kind == .omlx, "A row whose project got another engine while the app was closed goes on where it ran: \(String(describing: state.terminals.chats.last?.engine?.kind))")
         for each in state.terminals.chats { state.terminals.close(each) }
 
+        // A row that an earlier version left in the Chat view: nobody noted where it ran, and both computers have its model.
+        state.terminals.chatMode.engine = { _, _ in FakeChatEngine() }
+        func rests(_ session: String, _ model: String = "local") async -> OpenChat? {
+            state.revive([KeptChat(folder: folder.path, harness: "claude", model: model, session: session, surface: .chat)])
+            guard let row = state.terminals.chats.last, row.conversationID == session else { return nil }
+            state.show(row)
+            return await homeSoon { row.conversation != nil && row.conversation?.fresh == false } ? row : nil
+        }
+        func sends(_ row: OpenChat) async -> Bool { do { try await row.conversation?.send("More"); return true } catch { return false } }
+        let unsaid = "b05f6e7d-8c9b-4eaf-9a1b-3c4d5e6f7a8b"
+        guard let unnoted = await rests(unsaid) else { return check(false, "It rests, with its turns: \(how(state))") }
+        let went = await sends(unnoted)
+        check(!went && state.outsideRequest?.title == "Go On at studio.lan?" && !unnoted.running, "A message in a row that an earlier version left goes nowhere before the person is asked: \(went) \(String(describing: state.outsideRequest?.host))")
+        state.outsideRequest = nil
+        state.noteHomes()
+        check(state.homes()[ChatSwitches.key("claude", unsaid)] == nil, "A start that was refused is not taken for one that ran there: \(String(describing: state.homes()[ChatSwitches.key("claude", unsaid)]))")
+        let still = await sends(unnoted)
+        check(!still && state.outsideRequest?.host == "studio.lan", "so the next message is asked about again")
+        // Its model picked anew in the composer, of the engine elsewhere.
+        state.outsideRequest = nil
+        await state.refresh()
+        let refused = await state.move(unnoted, to: "far", on: state.engine)
+        check(refused == nil && state.outsideRequest?.title == "Move This Chat to studio.lan?" && unnoted.model == "local", "A model there, picked for it in the composer, is asked about too: \(refused ?? "") \(String(describing: state.outsideRequest?.title))")
+        state.outsideRequest = nil
+        _ = await sends(unnoted)
+        if let request = state.outsideRequest { state.confirmOutside(request) }
+        let goes = await sends(unnoted)
+        _ = await homeSoon { unnoted.running }
+        check(goes && unnoted.running && state.outsideRequest == nil && unnoted.engine?.kind == .endpoint, "After a yes the next one goes, and isn't asked about: \(goes) \(unnoted.phase) \(String(describing: unnoted.engine?.kind))")
+        for each in state.terminals.chats { state.terminals.close(each) }
+
+        // One on this Mac, on its project's engine: that is noted as it runs, and asked about once the project is elsewhere.
+        state.pickEngine(.omlx)
+        await state.settled()
+        await state.refresh()
+        let homely = "c16a7f8e-9dac-4fb0-8b2c-4d5e6f7a8b9c"
+        guard let local = await rests(homely) else { return check(false, "It rests, with its turns: \(how(state))") }
+        let here2 = await sends(local)
+        _ = await homeSoon { local.running }
+        state.noteHomes()
+        let noted = state.homes()[ChatSwitches.key("claude", homely)]
+        check(here2 && state.outsideRequest == nil && noted?.kind == .omlx && noted?.host == nil, "On this Mac nothing is asked, and where it ran is noted, also on its project's engine: \(here2) \(String(describing: noted))")
+        for each in state.terminals.chats { state.terminals.close(each) }
+        state.pickEngine(.endpoint)
+        await state.settled()
+
         // Resume with Another Model: the person chose one of the project's engine, and that is asked about too when it is elsewhere.
         await state.refresh()
         let chose = await nothing { state.launch("resume", chat: session, tool: "claude", on: .project) }

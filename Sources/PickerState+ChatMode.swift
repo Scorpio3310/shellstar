@@ -55,17 +55,22 @@ extension PickerState {
             guard let self else { return nil }
             // A chat from the app's last run may still wait for what the Keychain says of it.
             await self.networks.ready()
-            if let problem = await self.startProblem(chat.tool, self.network.next(chat.id), chat.engine ?? self.engine, self.modelNames(chat), for: chat) { return problem }
-            // Its project went to an engine elsewhere while it rested. The message is given back, and nothing was sent.
-            if let session = chat.conversationID, let talk = chat.conversation, !talk.fresh, let last = self.homes()[ChatSwitches.key(chat.tool, session)] {
-                let now = self.home(of: chat.engine ?? self.engine, model: talk.model, harness: chat.tool, session: session)
-                if let host = now.host, host != last.host {
+            let runs = chat.madeOn ?? self.runs(chat)
+            if let problem = await self.startProblem(chat.tool, self.network.next(chat.id), runs, self.modelNames(chat), for: chat) { return problem }
+            // Its project went to an engine elsewhere while it rested, or nobody noted where it ran, as in an earlier version. The message is
+            // given back, and nothing was sent.
+            if let session = chat.conversationID, let talk = chat.conversation, !talk.fresh {
+                let now = self.home(of: runs, model: talk.model, harness: chat.tool, session: session)
+                if let host = now.host, !self.went(to: host, session: session, harness: chat.tool, row: chat) {
                     self.askGoesOn(session, at: host) { [weak self] in self?.note(home: now) }
-                    return "This chat hasn’t run at \(host) before, so nothing was sent. Say whether it may go there, then send the message again."
+                    return "As far as \(appName) knows, this chat hasn’t run at \(host), so nothing was sent. Say whether it may go there, then send the message again."
                 }
             }
             // Switched since its engine was made: that one never starts, and the switch starts another.
-            return chat.madeWith.map { $0 == self.network.next(chat.id) } ?? true ? nil : "Its switches changed as it was starting. Send the message again."
+            guard chat.madeWith.map({ $0 == self.network.next(chat.id) }) ?? true else { return "Its switches changed as it was starting. Send the message again." }
+            // From here on it is the chat's own, whichever its project takes.
+            if chat.engine == nil { chat.renew(engine: runs) }
+            return nil
         }
         host.beforeNext = { [weak self] chat in
             await self?.settleOlder(chat)
@@ -245,8 +250,8 @@ extension PickerState {
     /// it knows a terminal's by its shell (see `ChatPipeRun`). The hooks then add only what a tool call was for, for the
     /// Network view: the engine's own events say the rest (see `OpenChat.hooked`).
     private func chatEngine(for chat: OpenChat, session: String?) throws -> any ChatEngine {
-        let runs = chat.engine ?? engine, switches = network.starting(chat.id), setup = self.setup
-        chat.madeWith = switches
+        let runs = self.runs(chat), switches = network.starting(chat.id), setup = self.setup
+        (chat.madeWith, chat.madeOn) = (switches, runs)
         // This is the start that a switch of an ended chat waited for. Left there, it would count for a later one.
         networkRestarts[chat.id] = nil
         // The app's folder of files for the harnesses, where Pi's Chat view extension is written.

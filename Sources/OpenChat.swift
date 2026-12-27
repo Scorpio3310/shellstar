@@ -24,7 +24,15 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// The engine its conversation runs on, as it was when the chat started. The watch asks it whether it answers
     /// (see `ChatWatch`). Nil for a harness's update, which needs none, and for a row from the last run until it goes on.
     private(set) var engine: (any Engine)?
-    private(set) var phase = Phase.starting { didSet { if phase == .starting { halted = false } } }
+    private(set) var phase = Phase.starting {
+        didSet {
+            if phase == .starting { halted = false }
+            if phase == .running, let engine { ran = (engine, model) }
+        }
+    }
+    /// The engine and the model that a program of this row last ran on. Nil where none has run: `engine` alone may be one that it is only
+    /// to go on on.
+    @ObservationIgnored private(set) var ran: (engine: any Engine, model: String)?
     /// The app stopped this run itself (`OpenChats.halt`), as for Block Internet: it did not stop by itself, whatever the
     /// signal that ended it says.
     var halted = false
@@ -145,6 +153,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     var fenceChoice: Fence.Setting?
     /// What the engine of its Chat view was made with.
     @ObservationIgnored var madeWith: NetSwitches?
+    /// The engine that start is made for.
+    @ObservationIgnored var madeOn: (any Engine)?
     /// The next run starts without it, and only that one: the card of a chat that could not be kept.
     @ObservationIgnored var unfencedOnce = false
     /// How the program on pipes ended, until the next one starts.

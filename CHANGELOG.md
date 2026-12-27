@@ -10,7 +10,7 @@
 
 ### Mended
 
-- **A chat goes on on its own engine.** In a project with another one, a chat went to that one when you resumed it in the terminal or switched **Chat | Terminal**, and its conversation could leave your Mac with that. Now it stays on its engine by every way, also after a quit and from the list of earlier chats. If that engine is off, the window says so, and before a chat goes on at a computer where it hasn't been, you are asked.
+- **A chat goes on on its own engine.** In a project with another one, a chat went to that one when you resumed it in the terminal or switched **Chat | Terminal**, and its conversation could leave your Mac with that. Now it stays on its engine by every way, also after a quit and from the list of earlier chats. If that engine is off, the window says so, and before a chat goes on at a computer where it hasn't been, you are asked. One from an earlier version asks once, as nothing says where it ran.
 - **A custom endpoint's key goes only to the address it belongs to.**
 - **Stop in a Codex chat ends its subagents too.** Until now it ended only the main turn: the chat said Stopped, and the subagents went on, ran more commands and changed files. If you use Codex with subagents, please update. Now Stop ends every one of them, those they started and what they run, and the chat says Stopped only once nothing runs any more. What can't be ended is named.
 - **A Codex chat is at work until its subagents are,** as with Claude Code. It said Done while they worked on. Now it says how many work, other chats wait their turn, a finished one has its report in its row, one that failed says why, **Stop** beside one ends that one, and what they changed is in the turn's changes and in **Undo**.

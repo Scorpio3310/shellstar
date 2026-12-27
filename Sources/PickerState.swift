@@ -2957,7 +2957,11 @@ final class PickerState {
                 let replaced = terminals.chats.first { $0.id == replacing }
                 // Resume with Another Model in the Chat view goes on there, with the same conversation.
                 if let replaced, replaced.conversation != nil, mode == "resume", let chat, chat == replaced.conversationID {
-                    resumeInChat(replaced, on: model, engine)
+                    let runs = engine
+                    if let host = outsideHost(of: runs, model: model.id), !went(to: host, session: chat, harness: replaced.tool, row: replaced) {
+                        return askGoesOn(chat, at: host) { [weak self] in self?.resumeInChat(replaced, on: model, runs) }
+                    }
+                    resumeInChat(replaced, on: model, runs)
                     return
                 }
                 // The page's chat is made again for the model, and has the words then.
@@ -3055,7 +3059,7 @@ final class PickerState {
         guard item.sound, ChatSurface.offered(chat.harness) else { notice = LauncherError.invalid.rawValue; return }
         // Its own engine is the person's own choice of before. The project's may be elsewhere.
         if other == nil, !agreed, let host = outsideHost(of: engine, model: item.model),
-           !went(to: host, last, session: chat.id, harness: chat.harness, model: recorded, among: catalog) {
+           !went(to: host, session: chat.id, harness: chat.harness, row: nil) {
             return askGoesOn(chat.id, at: host) { [self] in
                 note(home: home(of: engine, model: item.model, harness: chat.harness, session: chat.id))
                 reopen(chat, agreed: true)
@@ -3287,7 +3291,7 @@ final class PickerState {
         let runs = given?.engine ?? engine, projects = engine
         // A conversation that hasn't been to that computer goes there only with the person's yes.
         if kind != .new, !agreed, let host = outsideHost(of: runs, model: model.id),
-           !went(to: host, last, session: told ?? replacing?.session, harness: harness.id, model: replacing?.model, among: catalog) {
+           !went(to: host, session: told, harness: harness.id, row: replacing) {
             return askGoesOn(told ?? replacing?.session, at: host) { [self] in
                 launch(mode, chat: chat, tool: tool, topic: topic, words: words, replacing: replacing, draft: draft, sure: sure, on: .given(runs, model), agreed: true)
             } no: { [weak self] in self?.unswitch(replacing?.id) }
@@ -3991,7 +3995,7 @@ final class PickerState {
         await networks.ready()
         if let problem = await startProblem(chat.tool, network.next(chat.id), target, [model.id], for: chat) { return problem }
         if let refusal = moveRefusal(chat, to: target) { return refusal }
-        if !agreed, chat.conversation?.fresh == false, let host = outsideHost(of: target, model: id), host != outsideHost(of: chat.engine ?? engine, model: chat.model) {
+        if !agreed, chat.conversation?.fresh == false, let host = outsideHost(of: target, model: id), !went(to: host, session: nil, harness: chat.tool, row: chat) {
             outsideRequest = OutsideRequest(what: .move(chat: chat.id, model: id, engine: target.kind), host: host)
             return nil
         }

@@ -540,8 +540,18 @@ actor AcpEngine: ChatEngine {
         stopping = true
         cancelApprovals()
         cancelQuestions()
+        await cancelBeforeEnd()
         await connection.stop()
         finish(error: nil)
+    }
+    /// How long the agent has to note that its turn was cancelled, as closing and quitting wait for it.
+    static let noting = Duration.seconds(1)
+    private func cancelBeforeEnd() async {
+        guard AcpHarness.cancelsBeforeEnd(harness), let turn, let session else { return }
+        // One the person has just stopped has been told already.
+        if stopped != turn { write(Acp.notification("session/cancel", .object(["sessionId": .string(session)]))) }
+        let clock = ContinuousClock(), limit = clock.now + Self.noting
+        while !ended, !prompts.isEmpty, clock.now < limit { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
     // MARK: Options

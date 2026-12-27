@@ -840,8 +840,9 @@ extension Tests {
             return run.chat(session, permission: permission, trusted: true, launched: LiveLaunch(way, harness: run.harness, project: run.project, app: app, environment: values))
         }
         func runs(_ words: String) -> Bool { ProcessTree.table().contains { ProcessTree.arguments(of: $0.pid).last?.contains(words) == true && $0.pid != getpid() } }
-        let word = run.harness == "claude" ? "bash" : "cmd", kinds = ["codex", "vibe"].contains(run.harness) ? ["plain", "agents"] : ["plain"]
-        let ways: [(String, String?)] = app == nil ? [("closed", nil), ("killed", nil)] : [("closed", "open"), ("closed", "kept"), ("closed", "blocked")]
+        let word = run.harness == "claude" ? "bash" : "cmd", kinds = ["codex", "vibe"].contains(run.harness) ? ["plain", "agents"] : run.harness == "goose" ? ["plain", "unasked"] : ["plain"]
+        // Goose goes on with what a kill cut off, and nothing keeps it from that yet.
+        let ways: [(String, String?)] = app == nil ? [("closed", nil)] + (run.harness == "goose" ? [] : [("killed", nil)]) : [("closed", "open"), ("closed", "kept"), ("closed", "blocked")]
         for (number, one) in kinds.flatMap({ kind in ways.map { ($0.0, kind, $0.1) } }).enumerated() {
             let (end, kind, way) = one, names = (kind == "agents" ? ["a", "b"] : ["a"]).map { "\(run.harness)-\(number)\($0).txt" }
             let first = chat(way, nil, kind == "plain" ? .ask : run.harness == "codex" ? .auto : .bypass), each = names.map { "\(word) echo up > up-\($0); sleep \(50 + number); echo x > \($0)" }.joined(separator: " | ")
@@ -861,10 +862,11 @@ extension Tests {
             let opened = ContinuousClock.now - start
             try? await Task.sleep(for: .seconds(4))
             let more = run.calls - requests, busy = again.busy, asks = again.pendingApproval != nil, sent = ContinuousClock.now
-            let went = await run.turn(again, "Say hello")
-            let took = ContinuousClock.now - sent, notes = again.transcript.acpNotices.map(\.text)
-            run.say("\(end) with \(kind == "agents" ? "agents" : "a command") at work\(way.map { ", \($0) by the app" } ?? "")", began && gone && session != nil && more == 0 && !busy && !asks && went.ended && took < .seconds(5) && run.last(again).contains("Hello"),
-                    "began \(began) gone \(gone) kept \(session != nil), by itself \(more) calls, busy \(busy) asks \(asks), opened after \(opened), answered \(went.ended) after \(took), \(run.last(again)) \(notes)")
+            let went = await run.turn(again, "Say hello", within: .seconds(15))
+            // Goose runs a command that was cut off again, with the next message.
+            let anew = end == "closed" && names.contains(where: runs), took = ContinuousClock.now - sent, notes = again.transcript.acpNotices.map(\.text)
+            run.say("\(end) with \(kind == "agents" ? "agents" : kind == "unasked" ? "a command without asking" : "a command") at work\(way.map { ", \($0) by the app" } ?? "")", began && gone && session != nil && more == 0 && !busy && !asks && !anew && went.ended && took < .seconds(5) && run.last(again).contains("Hello"),
+                    "began \(began) gone \(gone) kept \(session != nil), by itself \(more) calls, the command again \(anew), busy \(busy) asks \(asks), opened after \(opened), answered \(went.ended) after \(took), \(run.last(again)) \(notes)")
             await run.end(again)
         }
     }

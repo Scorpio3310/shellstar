@@ -379,6 +379,7 @@ extension Tests {
         try await acpCrossLoads()
         try await acpStopFallback()
         try await acpLoadedStop()
+        try await acpCancelledBeforeEnd()       // ChatAcpAgentTests.swift
         try await acpSearchFailed()
         try await acpEnds()
         try await acpSignIn()

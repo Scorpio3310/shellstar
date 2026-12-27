@@ -124,6 +124,40 @@ private extension AcpWatch {
 }
 
 extension Tests {
+    /// A chat closed while a turn runs: Goose is told to cancel it before its program is ended, as it goes on with one that was cut
+    /// off. The others aren't, and one that doesn't answer keeps nobody waiting.
+    static func acpCancelledBeforeEnd() async throws {
+        for (harness, answers) in [("goose", true), ("goose", false), ("opencode", true)] {
+            let asked = Mutex<AcpJSON?>(nil)
+            let program = MadeProgram.acp(AcpScript.asking(harness)) { program, method, said in
+                if method == "session/prompt" { asked.withLock { $0 = said }; return true }
+                if method == "session/cancel", answers, let prompt = asked.withLock({ $0 }) {
+                    // It takes a moment to write it down.
+                    Task { try? await Task.sleep(for: .milliseconds(150)); program.reply(prompt, #"{"stopReason":"cancelled"}"#) }
+                }
+                return method == "session/cancel"
+            }
+            let engine = AcpEngine(harness: harness) { _, _ in program.agent }, watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+            try await engine.send(ChatUserMessage(text: "Run it"))
+            await watch.wait { $0.openTurn != nil }
+            let start = ContinuousClock.now
+            await engine.stop()
+            let took = ContinuousClock.now - start, last = program.log.suffix(2).map { AcpJSON.parse($0)?["method"]?.string ?? $0 }
+            if harness == "goose" {
+                check(last == ["session/cancel", "<stop>"] && (answers ? took >= .milliseconds(140) && took < .milliseconds(900) : took < .seconds(2)), "acp: Goose's turn is cancelled before its program is ended\(answers ? "" : ", and one that doesn't answer keeps nobody waiting"): \(last) \(took)")
+            } else {
+                check(!program.methods.contains("session/cancel") && program.stops == 1, "acp: other agents' programs are ended at once: \(last) \(took)")
+            }
+            // With nothing at work there is nothing to cancel.
+            guard answers, harness == "goose" else { continue }
+            let still = MadeProgram.acp(AcpScript.asking(harness)), idle = AcpEngine(harness: harness) { _, _ in still.agent }
+            try await idle.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+            await idle.stop()
+            check(!still.methods.contains("session/cancel") && still.stops == 1, "acp: and with nothing at work nothing is cancelled: \(still.methods)")
+        }
+    }
+
     // MARK: The model
 
     /// The chat says a model only once the agent confirms it: a conversation gone on with keeps the model it had, which

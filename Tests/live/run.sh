@@ -35,7 +35,8 @@
 #
 #
 # "agents", for codex and vibe, starts subagents: the chat is at work until they are through, Stop ends them with what they run, also
-# those that they started, and what they changed is the turn's.
+# those that they started, and what they changed is the turn's. For opencode, whose subagents can't ask: they are refused, end,
+# and the main agent does what is left and asks.
 #
 # "words", for claude, codex and qwen, answers a question with choices with a message from the composer.
 #
@@ -52,7 +53,7 @@ fail() { echo "LIVE ${harness:-?} not run: $*" >&2; exit 2; }
 
 [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ] || fail "real harnesses run only in a virtual machine"
 [[ $version =~ ^(newest|installed|[0-9]+(\.[0-9]+){1,3})$ ]] || fail "$version is no version"
-case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" words"|*" speed"|*" shell"|"codex agents"|"vibe agents") ;; *) fail "the third word is more, for claude and codex, shared, search, history, words, files, stops, speed or shell, or agents for codex and vibe" ;; esac
+case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" words"|*" speed"|*" shell"|"codex agents"|"vibe agents"|"opencode agents") ;; *) fail "the third word is more, for claude and codex, shared, search, history, words, files, stops, speed or shell, or agents for codex, vibe and opencode" ;; esac
 [ "$steps" != speed ] || [ -n "${SHELLSTAR_LIVE_SERVER:-}" ] || fail "SHELLSTAR_LIVE_SERVER is no address of a model server"
 command -v node > /dev/null || fail "it needs Node.js"
 checks=${SHELLSTAR_LIVE_CHECKS:-$root/build/SwiftTests}
@@ -132,6 +133,8 @@ if [ "$steps" = history ]; then
 fi
 git -C "$project" init -q
 printf 'canned line\nsecond line\n' > "$project/edit-me.txt"
+# What the person lets OpenCode's agents run without asking.
+[ "$harness $steps" != "opencode agents" ] || echo '{"permission":{"bash":{"touch allowed*":"allow"}}}' > "$project/opencode.json"
 git -C "$project" -c user.name=check -c user.email=check@example.invalid add -A
 git -C "$project" -c user.name=check -c user.email=check@example.invalid commit -qm start
 port=$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')

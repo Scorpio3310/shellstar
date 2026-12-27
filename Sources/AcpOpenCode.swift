@@ -18,6 +18,9 @@ import Foundation
 ///    last rule for every pattern refuses, and then come the person's narrower rules: a refusal stays a refusal, and a
 ///    command they let run stays let. Those that fetch a page or search the web ask unless the person's rules let them. The
 ///    others, which read or look up in the project, are as OpenCode and the person have them.
+/// 4. An agent that only ever works for another one (`children`) can't ask: OpenCode 1 says its question to nobody over ACP, and
+///    it stands still for ever. Where it would ask it is refused, with a word to the model on what to do (`refused`): the main
+///    agent then does that step, and asks. What the person's rules let it do it does.
 /// They stand at the top level, for an agent the app has not found, and at the level of each agent it knows: OpenCode's own,
 /// and the project's and the person's, from their files and their Markdown (`agents(in:)`). An agent that the person let
 /// run every command asks too, as Build hands it work. An agent with rules in a legacy `mode`, which version 1 merges in
@@ -66,6 +69,11 @@ enum OpenCodeRules {
     ]
     /// OpenCode's own agents that a chat uses, and its hidden ones, which use no tool.
     static let agents = ["build", "general", "plan", "explore"], hidden = ["title", "summary"]
+    /// Those of them that only another agent starts.
+    static let children: Set<String> = ["general", "explore"]
+    /// A pattern that no command and no path is, for the model to read: OpenCode names the rules beside a refusal. It is the last
+    /// rule, too: a tool whose last one refuses every pattern is not offered at all, and the model would not know why.
+    static let refused = "Shellstar: a subagent has no way to ask the person here. Leave this step out and say in your report what is left to do. The main agent can ask"
 
     /// Where OpenCode keeps what its agents may reach outside the project without asking.
     struct Places: Sendable {
@@ -147,6 +155,8 @@ enum OpenCodeRules {
     /// files run after the app set both, and may set OpenCode's variable again: the helper then adds to theirs what
     /// the app's adds, and the app's rules after it (see `guarded`). OpenCode never sees this one.
     static let ownVariable = "SHELLSTAR_OPENCODE_CONFIG"
+    /// Set for an OpenCode whose subagents may ask, for the helper, which doesn't know the version. Version 2 was not tried.
+    static let asksVariable = "SHELLSTAR_OPENCODE_CHILDREN_ASK"
     /// OpenCode's variable for rules over the whole of its configuration, which it merges in after the inline one.
     static let permissionVariable = "OPENCODE_PERMISSION"
     /// What the helper says on the agent's output, where the app reads it in order, when it does not start the agent.
@@ -176,6 +186,7 @@ enum OpenCodeRules {
             return members
         }
         let own = values.removeValue(forKey: ownVariable), current = values[BrowserWiring.opencodeVariable]
+        let asks = values.removeValue(forKey: asksVariable) != nil
         guard var base = members(current) else { return nil }
         // Their shell files set it again, or took it away: theirs goes over the app's. The app's top-level rules were
         // made from what the app had, which theirs takes the place of, and are made again below from theirs.
@@ -187,7 +198,7 @@ enum OpenCodeRules {
         if let extra = values.removeValue(forKey: permissionVariable), !blank(extra), let rules = OrderedJSON.parse(extra) {
             base[member: "permission"] = merged(base[member: "permission"], rules)
         }
-        guard let config = config(existing: OrderedJSON.object(base).text, files: files(folder: folder, environment: values), environment: values)
+        guard let config = config(existing: OrderedJSON.object(base).text, files: files(folder: folder, environment: values), environment: values, childrenAsk: asks)
         else { return nil }
         values[BrowserWiring.opencodeVariable] = config
         values[passwordVariable] = word()
@@ -263,7 +274,7 @@ enum OpenCodeRules {
     /// The inline configuration with the app's rules. It is made from the one the launch has (nil when none) and from
     /// OpenCode's files, as `files` reads them. Nil when the launch's cannot be read as OpenCode reads it: the chat
     /// does not start, as OpenCode would not ask.
-    static func config(existing: String?, files: [OrderedJSON], environment: [String: String] = [:]) -> String? {
+    static func config(existing: String?, files: [OrderedJSON], environment: [String: String] = [:], childrenAsk: Bool = false) -> String? {
         var config: [Member] = []
         if let existing, !existing.allSatisfy(\.isWhitespace) {
             guard case .object(let members)? = parse(existing) else { return nil }
@@ -295,8 +306,9 @@ enum OpenCodeRules {
             var settings: [Member] = []
             if case .object(let members)? = lists[section]?[member: agent] { settings = members }
             var permission = decoded(settings[member: "permission"]) ?? []
-            adding(hidden.contains(agent) ? [.init(every, .string("deny"))]
-                    : rules(agent, said.top + (said.own[agent] ?? []) + (said.modes[agent] ?? []), places), to: &permission)
+            let own = hidden.contains(agent) ? [.init(every, .string("deny"))]
+                : rules(agent, said.top + (said.own[agent] ?? []) + (said.modes[agent] ?? []), places)
+            adding(childrenAsk || !said.children.contains(agent) ? own : own.map(refusing), to: &permission)
             settings[member: "permission"] = .object(permission)
             lists[section]?[member: agent] = .object(settings)
         }
@@ -329,6 +341,21 @@ enum OpenCodeRules {
             for name in tool.keys { made.append(.init(key(name), tool.asks ? block(list) : kept(list))) }
         }
         return made
+    }
+
+    /// Whether an agent that another one starts asks where a rule says so: one that can be the main one too. Version 1 passes its
+    /// question on to nobody. False for one that nobody has described: OpenCode starts none.
+    static func asks(_ agent: String, folder: String, environment: [String: String] = env) -> Bool {
+        guard !children.contains(agent) else { return false }
+        let said = gathered(files(folder: folder, environment: environment))
+        return said.names.contains(agent) && !said.children.contains(agent)
+    }
+
+    /// A rule for an agent that can't ask: refused where it would.
+    private static func refusing(_ rule: Member) -> Member {
+        guard case .object(let patterns) = rule.value else { return rule.value == .string("ask") ? Member(rule.key, .object([.init("*", .string("deny")), .init(refused, .string("deny"))])) : rule }
+        guard patterns.contains(where: { $0.value == .string("ask") }) else { return rule }
+        return Member(rule.key, .object(patterns.map { $0.value == .string("ask") ? Member($0.key, .string("deny")) : $0 } + [.init(refused, .string("deny"))]))
     }
 
     private static func known(_ action: String) -> String { ["allow", "ask", "deny"].contains(action) ? action : "ask" }
@@ -393,6 +420,8 @@ enum OpenCodeRules {
     /// agents they name, and the ones they turn off.
     struct Gathered {
         var top: [Said] = [], own: [String: [Said]] = [:], modes: [String: [Said]] = [:], names: [String] = [], off: Set<String> = []
+        /// Those that only another agent starts, as the last word on each says (`mode`).
+        var children = OpenCodeRules.children
     }
     /// The rules in both versions' forms: version 1's `permission`, merged over the files as it merges them, each as it
     /// reads it, one action for every tool taking the place of what came before; its older `tools`, a list of what is on and
@@ -434,6 +463,9 @@ enum OpenCodeRules {
                 for agent in named {
                     guard case .object(let settings) = agent.value else { continue }
                     if !result.names.contains(agent.key) { result.names.append(agent.key) }
+                    if section != "mode", case .string(let mode)? = settings[member: "mode"] {
+                        if mode == "subagent" { result.children.insert(agent.key) } else { result.children.remove(agent.key) }
+                    }
                     for word in ["disable", "disabled"] {
                         if settings[member: word] == .literal("true") { result.off.insert(agent.key) }
                         if settings[member: word] == .literal("false") { result.off.remove(agent.key) }
@@ -502,7 +534,7 @@ enum OpenCodeRules {
                 let head = OpenCodeHead.members(text) ?? []
                 var name = String(file.dropLast(3))
                 if case .string(let own)? = head[member: "name"], !own.isEmpty { name = own }
-                let rules = ["permission", "permissions", "tools", "disable", "disabled"].compactMap { key in head[member: key].map { Member(key, $0) } }
+                let rules = ["permission", "permissions", "tools", "disable", "disabled", "mode"].compactMap { key in head[member: key].map { Member(key, $0) } }
                 return .object([.init("agent", .object([.init(name, .object(rules))]))])
             }
         }

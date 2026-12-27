@@ -178,6 +178,8 @@ actor AcpEngine: ChatEngine {
     private var watching = false
     /// The person stopped them, and their program is being started again without them.
     private var endsCrew = false
+    /// The calls of OpenCode's whose agents may wait for an answer.
+    private var watched: Set<String> = []
     /// The call whose subagent asks.
     private var nesting: String?
     private var usage = ChatUsage()
@@ -901,6 +903,35 @@ actor AcpEngine: ChatEngine {
         close(stop)
     }
 
+    // MARK: OpenCode's subagents
+
+    /// A subagent of OpenCode's that may ask (`OpenCodeRules.asks`): its question reaches nobody, and it waits for ever. Once
+    /// nothing at all has been heard for a minute the chat says that this may be so. It may as well only take its time.
+    private func watchAgent(_ id: String, _ input: AcpJSON) {
+        guard harness == "opencode", !loading, !watched.contains(id), let kind = input["subagent_type"]?.string, OpenCodeRules.asks(kind, folder: begun?.folder ?? "") else { return }
+        watched.insert(id)
+        let limit = lull * 2, note = "waits:" + id
+        Task {
+            var said = false
+            while !ended, let call = tools[id], !call.done, turn != nil {
+                let quiet = ContinuousClock.now - heardAt >= limit && approvals.isEmpty && questions.isEmpty
+                if quiet != said {
+                    said = quiet
+                    emit(.notice(id: note, quiet ? ChatNote(level: .warning, text: "This agent may wait for an answer that OpenCode doesn’t pass on.", running: id) : ChatNote(level: .info, text: "The agent went on.")))
+                }
+                try? await Task.sleep(for: limit / 12)
+            }
+            if said { emit(.notice(id: note, ChatNote(level: .info, text: "The agent is no longer at work."))) }
+        }
+    }
+
+    /// Stop on the note about an agent that may wait. OpenCode ends it only with the turn.
+    func end(command id: String) async -> Bool {
+        guard watched.contains(id) else { return true }
+        await interrupt()
+        return true
+    }
+
     // MARK: Mistral Vibe's subagents
 
     /// A subagent has begun. For Vibe the call is over with that; in the chat it goes on for as long as the agent is known to
@@ -1192,6 +1223,7 @@ actor AcpEngine: ChatEngine {
            !asked || Self.asked(input, after: known.input, was: known.kind, kind: known.kind)?.other != true {
             tools[id]?.input = input
             emit(.toolInput(id: id, Acp.plain(input)))
+            watchAgent(id, input)
             if let todos = AcpHarness.todos(tool: tools[id]?.name ?? "", input: input) {
                 emit(.plan(id: "plan:" + (turn ?? id), todos))
             }

@@ -420,16 +420,17 @@ enum AcpHarness {
     /// Oh My Pi goes on with a conversation only where every model it ran on is still there ("Could not restore model"),
     /// and its recipe registers the chat's alone: the ones that `session` ran on before are named for the recipe.
     static func environment(_ harness: String, existing: [String: String], folder: String, session: String? = nil,
-                            places: AcpHistory.Places = AcpHistory.Places()) throws -> [String: String] {
+                            places: AcpHistory.Places = AcpHistory.Places(), version: String? = OpenCodePackage.version) throws -> [String: String] {
         if harness == "omp", let session {
             let models = AcpHistory.ompModels(session, folder: folder, in: places.omp)
             return models.isEmpty ? [:] : [Recipe.ompEarlierVariable: try Recipe.text(models)]
         }
         guard harness == "opencode" else { return [:] }
         let variable = BrowserWiring.opencodeVariable
+        let asks = OpenCodePackage.later(version)
         guard let config = OpenCodeRules.config(existing: existing[variable], files: OpenCodeRules.files(folder: folder, environment: existing),
-                                                environment: existing) else { throw ChatEngineError.setup(OpenCodeRules.unreadable) }
-        return [variable: config, OpenCodeRules.ownVariable: config]
+                                                environment: existing, childrenAsk: asks) else { throw ChatEngineError.setup(OpenCodeRules.unreadable) }
+        return [variable: config, OpenCodeRules.ownVariable: config].merging(asks ? [OpenCodeRules.asksVariable: "1"] : [:]) { one, _ in one }
     }
 
     /// What to know of a harness's agent before the first message, said once as a new conversation begins in the

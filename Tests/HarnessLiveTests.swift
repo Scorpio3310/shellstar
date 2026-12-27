@@ -495,7 +495,7 @@ extension Tests {
             try run.finish(shape: nil, compared: false)
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "agents" {
-            await liveAgents(run)
+            if run.harness == "opencode" { await liveRefusedAgents(run) } else { await liveAgents(run) }
             try run.finish(shape: nil, compared: false)
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "quit" {
@@ -713,6 +713,24 @@ extension Tests {
             if served { run.say("beside a server \(round)", serves() && calls().first?.status == .runsOn, "its line: \(words(calls().first))") }
             await run.end(chat)
         }
+    }
+
+    /// OpenCode's subagents, which can't ask: a command of theirs is refused, also one tried twice, and doesn't stand still; what a
+    /// rule of the person's lets them run they run; and the main agent does what is left and asks for it.
+    @MainActor private static func liveRefusedAgents(_ run: LiveRun) async {
+        func rows(_ chat: ChatSessionController) -> String {
+            chat.turns.last?.items.compactMap { if case .tool(let call) = $0.content { "\(call.name) \(call.status) \(call.output.prefix(400).replacing("\n", with: " "))" } else { nil } }.joined(separator: " | ") ?? "-"
+        }
+        let chat = run.chat(), start = ContinuousClock.now
+        let went = await run.turn(chat, "[agents cmd touch one.txt | twice touch two.txt] Use subagents")
+        run.say("refused, and the main agent asks", went.ended && went.asked == 1 && run.file("one.txt") == nil && run.file("two.txt") != nil && ContinuousClock.now - start < .seconds(60),
+                "asked \(went.asked) one \(run.file("one.txt") != nil) two \(run.file("two.txt") != nil) after \(ContinuousClock.now - start) \(rows(chat))")
+        await run.end(chat)
+        // By a rule in the project's own opencode.json, which run.sh wrote.
+        let second = run.chat()
+        let ran = await run.turn(second, "[agents cmd touch allowed.txt | cmd touch allowed-too.txt] Use subagents")
+        run.say("what a rule allows", ran.ended && ran.asked == 0 && run.file("allowed.txt") != nil && run.file("allowed-too.txt") != nil, "asked \(ran.asked) \(rows(second))")
+        await run.end(second)
     }
 
     /// Subagents that work on once the reply is over: the chat waits for them, a Stop ends all of them, those they started and

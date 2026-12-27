@@ -11,6 +11,8 @@
 
 ### Mended
 
+- **A chat goes on on its own engine.** In a project with another one, a chat went to that one when you resumed it in the terminal or switched **Chat | Terminal**, and its conversation could leave your Mac with that. Now it stays on its engine by every way, also after a quit and from the list of earlier chats. If that engine is off, the window says so, and before a chat goes on at a computer where it hasn't been, you are asked. One from an earlier version asks once, as nothing says where it ran.
+- **A custom endpoint's key goes only to the address it belongs to.**
 - **Stop in a Codex chat ends its subagents too.** Until now it ended only the main turn: the chat said Stopped, and the subagents went on, ran more commands and changed files. If you use Codex with subagents, please update. Now Stop ends every one of them, those they started and what they run, and the chat says Stopped only once nothing runs any more. What can't be ended is named.
 - **A Codex chat is at work until its subagents are,** as with Claude Code. It said Done while they worked on. Now it says how many work, other chats wait their turn, a finished one has its report in its row, one that failed says why, **Stop** beside one ends that one, and what they changed is in the turn's changes and in **Undo**.
 - **Stop in a Mistral Vibe chat ends its subagents too.** They worked on after Stop, for minutes, and their questions came up under a turn that was over. Now they end with it, which takes a few seconds, as Vibe is started again on the same conversation. The chat is at work until they are through, and each has its report.
@@ -18,6 +20,7 @@
 - **After Stop, Claude Code's own notes no longer look like yours.** With agents at work, the message after a Stop brought a second bubble with raw text, "<task-notification>…", as if you had written it. And a message of yours that begins with a tag, such as pasted HTML, is there after a new start too.
 - **Esc on a question denies it and no more.** With the keyboard in the composer it ended the whole turn, though **Deny** has the key. And a command that waited for you as you pressed **Stop** reads "Not run", no longer "Ran".
 - **Commit…** is there after **Stop** too. It said that everything was committed, with new changes in the folder.
+- With its engine off, a chat says so and no longer "Start it now? no", a question that nobody could answer there.
 - **The buttons of a question stay whole in a narrow chat.** Beside an open pane **Allow Once** could be cut to "Al…", and **Deny** stood alone under the others. Now the long answer has a line of its own, with **Deny** and **Allow Once** under it.
 
 ## 1.0.2

@@ -47,6 +47,7 @@ extension Tests {
         try await endpoint(temp)
         try await engineChoice(temp)
         try await endpointYes(temp)
+        try await chatHome(temp)
         try launchScript()
         try await engineLocal(temp)
         try await launchFenced(temp)

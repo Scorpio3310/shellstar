@@ -518,7 +518,19 @@ final class PickerState {
     /// Block Internet switched on while the chat replies: whether to stop the reply. See `BlockRequest`.
     var blockRequest: BlockRequest?
     /// Something of the person's is to go to a computer other than this Mac. See `OutsideRequest`.
-    var outsideRequest: OutsideRequest?
+    var outsideRequest: OutsideRequest? {
+        didSet {
+            guard outsideRequest == nil else { return }
+            let no = outsideNo
+            (outsideNext, outsideNo) = (nil, nil)
+            no?()
+        }
+    }
+    /// What goes on with a yes to a conversation's question, and what a no undoes (`askGoesOn`).
+    @ObservationIgnored var outsideNext: (@MainActor () -> Void)?
+    @ObservationIgnored var outsideNo: (@MainActor () -> Void)?
+    /// Where each conversation ran last, by its harness and its name. Nil until it was read. See `ChatHome`.
+    @ObservationIgnored var chatHomes: [String: ChatHome]?
     /// The servers it asked about by itself in this run. A no isn't asked again, but in Settings.
     @ObservationIgnored private var outsideAsked: Set<String> = []
     @ObservationIgnored private var yesAwaited = false
@@ -576,9 +588,17 @@ final class PickerState {
     /// The harness of a project that has none of its own: `TOOL` in the config.
     var fallbackTool = Harness.standard
     /// The engine of projects that have none of their own, as Settings › Engine shows it.
-    private(set) var defaultEngine = EngineKind.standard
+    private(set) var defaultEngine = EngineKind.standard { didSet { keepEngines(oldValue, engineChoices) } }
     /// The engines that projects chose for themselves, by folder.
-    private(set) var engineChoices: [String: EngineKind] = [:]
+    private(set) var engineChoices: [String: EngineKind] = [:] { didSet { keepEngines(defaultEngine, oldValue) } }
+    /// A chat from last time goes on on its project's engine, as that was when the app listed it: one that the project takes now is not
+    /// the chat's.
+    private func keepEngines(_ standard: EngineKind, _ choices: [String: EngineKind]) {
+        for chat in terminals.chats where chat.engine == nil && chat.mode != .update {
+            let was = choices[chat.folder] ?? standard
+            if was != engineChoices[chat.folder] ?? defaultEngine { chat.renew(engine: engines(was, store)) }
+        }
+    }
     /// The custom endpoint as it is saved. Nil until an address is.
     private(set) var endpoint: EndpointSettings?
     /// What the Keychain says of a key for the endpoint's address. The key itself never comes into the window.
@@ -2150,6 +2170,8 @@ final class PickerState {
         return outsideHeld
     }
     func confirmOutside(_ request: OutsideRequest) {
+        let next = outsideNext
+        outsideNo = nil
         outsideRequest = nil
         switch request.what {
         case .endpoint(var settings):
@@ -2157,6 +2179,7 @@ final class PickerState {
             EndpointYes.say(settings.origin)
             // Saved as it was asked about, whatever the file says by now.
             examine(settings)
+        case .goesOn: next?()
         case .move(let id, let model, let kind):
             guard let chat = terminals.chats.first(where: { $0.id == id }) else { return }
             let target = engine(kind, under: chat), same = outsideHost(of: target, model: model) == request.host
@@ -2571,9 +2594,9 @@ final class PickerState {
                      older: network.older.contains($0.id) ? true : nil).mended
         }.filter(\.sound)
     }
-    /// The engine of a chat in the Chat view, where it isn't its project's.
+    /// The engine of a chat, where it isn't its project's.
     private func elsewhere(_ chat: OpenChat) -> String? {
-        guard chat.surface == .chat, let kind = chat.engine?.kind, kind != engineChoices[chat.folder] ?? defaultEngine else { return nil }
+        guard let kind = chat.engine?.kind, kind != engineChoices[chat.folder] ?? defaultEngine else { return nil }
         return kind.rawValue
     }
     /// Which of the open chats are kept where there are more than the list takes, in their order, the oldest first. Those worth least are
@@ -2638,7 +2661,7 @@ final class PickerState {
     /// Keeps the list of open chats in the settings folder up to date, for a start after a quit, a
     /// crash or a power cut alike. It is written only when it has changed.
     func remember() async {
-        if !frozen { noteViewChats(); noteSwitches(); keepDrafts() }
+        if !frozen { noteViewChats(); noteSwitches(); noteHomes(); keepDrafts() }
         guard !frozen, keptChats != nil else { return }
         remembered += 1
         if remembered % 5 == 1 { await identify() }
@@ -2678,6 +2701,7 @@ final class PickerState {
         later.quit()
         terminals.leaving = true
         defer { noteSwitches() }
+        noteHomes()
         guard restoresChats, keptChats != nil else { return }
         for chat in terminals.chats where !chat.over && chat.mode != .update && chat.conversation == nil && Histories.found.contains(chat.tool) {
             if let leader = chat.process, let found = services.identify(leader, chat.tool, sole(chat)) { chat.note(session: found) }
@@ -2961,7 +2985,11 @@ final class PickerState {
                 let replaced = terminals.chats.first { $0.id == replacing }
                 // Resume with Another Model in the Chat view goes on there, with the same conversation.
                 if let replaced, replaced.conversation != nil, mode == "resume", let chat, chat == replaced.conversationID {
-                    resumeInChat(replaced, on: model, engine)
+                    let runs = engine
+                    if let host = outsideHost(of: runs, model: model.id), !went(to: host, session: chat, harness: replaced.tool, row: replaced) {
+                        return askGoesOn(chat, at: host) { [weak self] in self?.resumeInChat(replaced, on: model, runs) }
+                    }
+                    resumeInChat(replaced, on: model, runs)
                     return
                 }
                 // The page's chat is made again for the model, and has the words then.
@@ -2969,7 +2997,7 @@ final class PickerState {
                     settleDraft()
                     if let draft { return begin(draft) }
                 }
-                launch(mode, chat: chat, tool: tool, replacing: replaced)
+                launch(mode, chat: chat, tool: tool, replacing: replaced, on: .project)
             } catch {
                 if touched == asked && screen == .models {
                     requestedMode = mode; requestedChat = chat; requestedTool = tool; requestedReplacing = replacing; requestedWritten = written
@@ -3046,16 +3074,25 @@ final class PickerState {
     /// Opens a conversation of the Chat view's from the project's list in the Chat view again: its turns read from the
     /// harness's records, and nothing runs until a message is sent, as for a chat from last time. One the window has
     /// open already is shown.
-    func reopen(_ chat: Chat) {
+    func reopen(_ chat: Chat, agreed: Bool = false) {
         if screen != .projects { show(.projects) }
         if let open = terminals.chats.last(where: { $0.tool == chat.harness && $0.conversationID == chat.id && $0.surface == .chat }) {
             return show(open, focus: true)
         }
         // On the model it last ran on here, as the record says; else on the one chosen now.
-        let recorded = viewChatRecord().first { $0.harness == chat.harness && $0.session == chat.id }?.model
+        let last = homes()[ChatSwitches.key(chat.harness, chat.id)], other = otherKind(of: last, in: path)
+        let recorded = last?.model ?? viewChatRecord().first { $0.harness == chat.harness && $0.session == chat.id }?.model
         let item = KeptChat(folder: path, harness: chat.harness, model: recorded.flatMap { $0.isEmpty ? nil : $0 } ?? chosen?.id ?? modelID,
-                            session: chat.id, surface: .chat, title: TerminalText.plain(chat.title, limit: 300))
+                            session: chat.id, engine: other, surface: .chat, title: TerminalText.plain(chat.title, limit: 300))
         guard item.sound, ChatSurface.offered(chat.harness) else { notice = LauncherError.invalid.rawValue; return }
+        // Its own engine is the person's own choice of before. The project's may be elsewhere.
+        if other == nil, !agreed, let host = outsideHost(of: engine, model: item.model),
+           !went(to: host, session: chat.id, harness: chat.harness, row: nil) {
+            return askGoesOn(chat.id, at: host) { [self] in
+                note(home: home(of: engine, model: item.model, harness: chat.harness, session: chat.id))
+                reopen(chat, agreed: true)
+            }
+        }
         notice = ""
         revive([item])
         if let opened = terminals.chats.last, opened.conversationID == chat.id { show(opened, focus: true) }
@@ -3192,7 +3229,7 @@ final class PickerState {
     /// `sure`: what this start needs to know was asked before it: whether a chat that began a new conversation nobody knows
     /// said something in it (see `goOn`), and whether an older one had Block Internet.
     func launch(_ mode: String, chat: String? = nil, tool: String? = nil, topic: String = "", words: [String] = [],
-                replacing: OpenChat? = nil, draft: OpenChat? = nil, sure: Bool = false) {
+                replacing: OpenChat? = nil, draft: OpenChat? = nil, sure: Bool = false, on choice: LaunchOn = .its, agreed: Bool = false) {
         guard !launching else { return }
         guard let project = selected else { chooseFolder(); return }
         if LooseChats.is(project.path) {
@@ -3210,25 +3247,42 @@ final class PickerState {
         // An older version left the conversation, and only the person knows whether it had Block Internet.
         if !sure, let subject = olderSubject(mode, chat, harness.id, replacing: replacing) {
             return askOlder(subject, harness: harness.name) { [self] in
-                launch(mode, chat: chat, tool: tool, topic: topic, words: words, replacing: replacing, draft: draft, sure: sure)
+                launch(mode, chat: chat, tool: tool, topic: topic, words: words, replacing: replacing, draft: draft, sure: sure, on: choice, agreed: agreed)
             }
         }
         if mode == "continue", chat == nil, !sure, let replacing, replacing.unknown {
-            goOn(replacing) { [self] in launch(mode, tool: tool, topic: topic, words: words, replacing: replacing, sure: true) }
+            goOn(replacing, on: choice) { [self] in launch(mode, tool: tool, topic: topic, words: words, replacing: replacing, sure: true, on: choice) }
             return
         }
         // The harness's own way to continue could take another folder's chat, or it has none: the folder's newest is
         // read now and opened by its id. The list may be out of date or not read yet, and its own way never runs.
         if mode == "continue", chat == nil, harness.continuesByID {
-            seek(harness, in: project.path, replacing: replacing?.id)
+            seek(harness, in: project.path, replacing: replacing?.id, on: choice)
             return
         }
         guard let kind = ChatMode(rawValue: mode), harness.arguments(kind, session: chat) != nil else {
             notice = "\(harness.name) cannot \(mode) a chat \(Self.unfit)"
             return
         }
-        guard catalog.state == .ready else { notice = catalog.message; Task { await refresh() }; return }
-        guard let model = chosen, !model.blocked else {
+        // An earlier conversation goes on on its own engine, whichever its project has by now. A new one is the project's, but for one
+        // that a chat of its own begins in its place, as after a move before the first message.
+        let goesOn = kind != .new || tool != nil && replacing != nil
+        let told = chat ?? (kind == .continue && replacing == nil ? newestOwnChat?.id : nil)
+        let last = goesOn ? lastHome(told, harness.id, replacing: replacing) : nil
+        var gone: String?
+        if case .its = choice, let last, let own = last.kind, !last.same(as: home(of: engine, model: "", harness: harness.id, session: last.session)) {
+            let target = engines(own, store)
+            if last.same(as: home(of: target, model: "", harness: harness.id, session: last.session)) {
+                return start(on: target, as: last, harness, replacing: replacing) { [self] model in
+                    launch(mode, chat: chat, tool: tool, topic: topic, words: words, replacing: replacing, draft: draft, sure: sure, on: .given(target, model), agreed: agreed)
+                }
+            }
+            gone = "This chat ran on \(target.name)\(last.server.map { " at " + $0 } ?? ""), which isn’t set in Settings any more. It goes on on \(engine.name)."
+        }
+        var given: (engine: any Engine, model: Model)?
+        if case .given(let runs, let model) = choice { given = (runs, model) }
+        guard given != nil || catalog.state == .ready else { notice = catalog.message; Task { await refresh() }; return }
+        guard let model = given?.model ?? chosen, !model.blocked else {
             let gone = !modelID.isEmpty
             show(.models)
             requestedMode = mode
@@ -3242,7 +3296,7 @@ final class PickerState {
             return
         }
         // The models were checked against the project's harness. Another one may need a larger context window.
-        if harness.id != self.tool, let floor = harness.minimum, let limit = model.limit, limit < floor {
+        if given == nil, harness.id != self.tool, let floor = harness.minimum, let limit = model.limit, limit < floor {
             notice = "\(harness.name) needs a model with a context window of at least \(Catalog.size(floor)), and \(model.id) has \(Catalog.size(limit))."
             return
         }
@@ -3261,8 +3315,15 @@ final class PickerState {
         let first = surface == .terminal || chatPlace == .terminal ? draft?.conversation?.firstMessage : nil
         if first != nil, let why = unsendable { notice = why; return }
         let scan = harness.id == Harness.standard ? services.claudeSettings : nil
-        // The project's engine as it is now, which the launch script reads too. The selection may move while this waits.
-        let runs = engine
+        // The conversation's own engine, or the project's as it is now. The script gets it with the chat. The selection may move while this waits.
+        let runs = given?.engine ?? engine, projects = engine
+        // A conversation that hasn't been to that computer goes there only with the person's yes.
+        if kind != .new, !agreed, let host = outsideHost(of: runs, model: model.id),
+           !went(to: host, session: told, harness: harness.id, row: replacing) {
+            return askGoesOn(told ?? replacing?.session, at: host) { [self] in
+                launch(mode, chat: chat, tool: tool, topic: topic, words: words, replacing: replacing, draft: draft, sure: sure, on: .given(runs, model), agreed: true)
+            } no: { [weak self] in self?.unswitch(replacing?.id) }
+        }
         launching = true
         enqueue { [self] in
             defer {
@@ -3312,6 +3373,11 @@ final class PickerState {
                         first = try await draft.conversation?.givenFirstMessage() ?? first
                         guard first.map({ ChatLaunch.first($0, for: harness.id) != nil }) ?? true else { notice = Self.tooLong(harness.name); return }
                     }
+                    // It runs again by now, as after a switch in the moment its engine was asked: a second program on one conversation
+                    // would lose the other's messages.
+                    let named = chat ?? words.firstIndex(of: Self.naming).flatMap { words.dropFirst($0 + 1).first }
+                    if let replacing, !replacing.over, replacing.trouble == nil, switched == nil, terminals.chats.contains(where: { $0 === replacing }),
+                       kind == .continue || named != nil && named == replacing.conversationID { return }
                     let started = surface == .chat
                         ? openInChat(in: project.path, model: model.id, tool: harness.id, engine: runs, switches: switches, draft: draft)
                         : try open(kind, in: project.path, model: model.id, tool: harness.id, session: chat, engine: runs,
@@ -3333,6 +3399,8 @@ final class PickerState {
                     startWarnings[started.id] = found.isEmpty ? nil : found
                     // What was written on the page goes, once the chat is in the window.
                     if draft != nil, surface == .chat { ChatComposer.send(state: self, chat: started) }
+                    if let chat { note(home: home(of: runs, model: model.id, harness: harness.id, session: chat)) }
+                    if let gone { notice = gone }
                 } else {
                     // Block Internet is a sandbox the window's chats start in. One that is to be kept off the internet
                     // does not start without it. Quiet protects nothing: the launcher says there that it is left out.
@@ -3341,6 +3409,17 @@ final class PickerState {
                     guard !asked.enclosed else { notice = asked.blocked ? Self.unblocked : Self.unruledTerminal; return }
                     // So is Keep to This Folder.
                     guard !store.fence(for: project.path).on else { notice = Self.unkept; return }
+                    // The menu's script goes by the project's engine.
+                    if runs.identity != projects.identity {
+                        notice = "This chat runs on \(runs.name), and in Terminal, where new chats open, it would go to \(projects.name). Choose This Window for chats in Settings › Chats."
+                        return
+                    }
+                    // It asks about another computer too, and is not to ask again.
+                    if let chat {
+                        note(home: home(of: runs, model: model.id, harness: harness.id, session: chat))
+                        let all = Array(homes().values)
+                        try? await save { try $0.record(chatHomes: all) }
+                    }
                     let said = first.flatMap { ChatLaunch.first($0, for: harness.id) }
                     try await handoff((said.map { [TerminalApp.firstMark, $0] } ?? []) + args)
                     if let first, let draft { wentToTerminal(first, from: draft) }
@@ -3349,6 +3428,37 @@ final class PickerState {
                     leave()
                 }
             } catch { notice = error.localizedDescription }
+        }
+    }
+    /// Starts a conversation on its own engine, which isn't the project's, with the model it had there. That engine is asked for its models
+    /// first; what is in the way is said, and nothing starts elsewhere instead.
+    private func start(on target: any Engine, as last: ChatHome, _ harness: Harness, replacing: OpenChat?, _ go: @escaping @MainActor (Model) -> Void) {
+        guard seeking == nil else { return unswitch(replacing?.id) }
+        let asked = touched, folder = path
+        seeking = Task { [weak self] in
+            await self?.list(target, for: harness.id)
+            // Another start that began meanwhile comes first: this one is not lost for it.
+            while self?.launching == true { try? await Task.sleep(for: .milliseconds(20)) }
+            guard let self else { return }
+            seeking = nil
+            // Another chat or project is on show by now. A row starts in its own place all the same, and the person stays where they are.
+            let place = path
+            if place != folder {
+                guard let replacing, terminals.chats.contains(where: { $0 === replacing }), adopt(replacing) else { return unswitch(replacing?.id) }
+            } else if touched != asked, replacing == nil { return }
+            defer { if place != folder { goBack(to: place) } }
+            let listed = catalog(of: target, for: harness.id)
+            guard listed.state == .ready else {
+                notice = "This chat runs on \(target.name), not on the project’s \(engine.name). \(listed.message)."
+                return unswitch(replacing?.id)
+            }
+            let known = [last.model, store.assignments(target.kind)[folder]].compactMap { $0 }.compactMap(listed.model)
+            guard let model = known.first(where: { !$0.blocked }) else {
+                notice = known.first?.reason.isEmpty == false ? known[0].reason
+                    : "This chat runs on \(target.name), and \(last.model ?? "its model") is not there any more. Choose \(target.name) and a model for the project, then resume it."
+                return unswitch(replacing?.id)
+            }
+            go(model)
         }
     }
     /// Why a chat that is to start with Block Internet is not handed to Terminal.
@@ -3361,7 +3471,7 @@ final class PickerState {
         + "Choose This Window for chats in Settings › Chats, or turn it off for the project."
     /// Reads the newest chat of a harness in a folder, then goes on with it by its id. With none there, nothing starts:
     /// Continue says so, as its button is not offered in a folder whose list has none.
-    private func seek(_ harness: Harness, in folder: String, replacing: UUID?) {
+    private func seek(_ harness: Harness, in folder: String, replacing: UUID?, on choice: LaunchOn) {
         guard seeking == nil else { return }
         let read = chatSource(for: harness.id), asked = touched
         seeking = Task { [weak self] in
@@ -3377,7 +3487,7 @@ final class PickerState {
             }
             // Of a row the person was asked as it was to go on: its conversation is not another question.
             let row = self.terminals.chats.first { $0.id == replacing }
-            self.launch("resume", chat: newest.id, tool: harness.id, topic: newest.title, replacing: row, sure: row != nil)
+            self.launch("resume", chat: newest.id, tool: harness.id, topic: newest.title, replacing: row, sure: row != nil, on: choice)
         }
     }
     func openTerminal() {
@@ -3494,7 +3604,8 @@ final class PickerState {
     /// must not keep the app from quitting. False when it gave up.
     func finished(within limit: Duration) async -> Bool {
         let deadline = ContinuousClock.now + limit
-        while busy {
+        // Also while a start looks for the conversation, or at its own engine's models.
+        while busy || seeking != nil {
             guard ContinuousClock.now < deadline else { return false }
             try? await Task.sleep(for: .milliseconds(10))
         }
@@ -3779,7 +3890,7 @@ final class PickerState {
     /// Goes on with a chat that began a new conversation nobody knows (`OpenChat.unknown`). Nothing was said in it: it
     /// begins anew, as the folder's newest conversation is an older one, and the person's next words would go there. The
     /// one conversation that came since is its own; of several the person chooses. Where nothing tells, as `otherwise` says.
-    private func goOn(_ chat: OpenChat, otherwise: @escaping @MainActor () -> Void) {
+    private func goOn(_ chat: OpenChat, on choice: LaunchOn = .its, otherwise: @escaping @MainActor () -> Void) {
         guard silent(chat) else { return otherwise() }
         guard seeking == nil else { return unswitch(chat.id) }
         let asked = touched, folder = path, run = chat.began
@@ -3793,8 +3904,8 @@ final class PickerState {
             // The mode and the effort that a move gave it stay.
             let words = Self.unnamed(chat.moveWords)
             switch whose {
-            case .nobody: self.launch("new", tool: chat.tool, words: words, replacing: chat)
-            case .own(let own): self.launch("resume", chat: own.id, tool: chat.tool, topic: own.title, words: words, replacing: chat)
+            case .nobody: self.launch("new", tool: chat.tool, words: words, replacing: chat, on: choice)
+            case .own(let own): self.launch("resume", chat: own.id, tool: chat.tool, topic: own.title, words: words, replacing: chat, on: choice)
             case .several: self.pick(for: chat)
             case .untold: otherwise()
             }
@@ -3896,6 +4007,8 @@ final class PickerState {
         chatContext[chat.id] = nil
         carriedContext[chat.id] = nil
         chat.limit = model.limit
+        // The person chose it. Its next look says the same.
+        if let session = chat.conversationID { note(home: home(of: runs, model: model.id, harness: chat.tool, session: session)) }
         Task { await chat.restartChat(model: model.id, engine: runs) }
     }
     /// A chat in the Chat view goes on on another engine, with a model of that one: its program starts again on the same
@@ -3910,7 +4023,7 @@ final class PickerState {
         await networks.ready()
         if let problem = await startProblem(chat.tool, network.next(chat.id), target, [model.id], for: chat) { return problem }
         if let refusal = moveRefusal(chat, to: target) { return refusal }
-        if !agreed, chat.conversation?.fresh == false, let host = outsideHost(of: target, model: id), host != outsideHost(of: chat.engine ?? engine, model: chat.model) {
+        if !agreed, chat.conversation?.fresh == false, let host = outsideHost(of: target, model: id), !went(to: host, session: nil, harness: chat.tool, row: chat) {
             outsideRequest = OutsideRequest(what: .move(chat: chat.id, model: id, engine: target.kind), host: host)
             return nil
         }

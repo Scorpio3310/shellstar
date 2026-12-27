@@ -115,17 +115,11 @@ final class ChatLightView: NSView {
     /// Lighter than the words: a quiet grey in light, white in dark.
     static let color = NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.92) : NSColor(white: 0.8, alpha: 1) }
 
-    /// Whether the Mac wants things still. The checks set it.
-    @MainActor static var still: () -> Bool = {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast || ProcessInfo.processInfo.isLowPowerModeEnabled
-    }
-    /// Whether anything of a window can be seen.
-    @MainActor static var seen: (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) }
-
     private let words = NSHostingView(rootView: AnyView(EmptyView()))
     private let light = CAGradientLayer()
     private var key: String?
-    private var watchers: [(NotificationCenter, NSObjectProtocol)] = []
+    /// Increase Contrast keeps the words as they are too.
+    private lazy var watch = MotionWatch(self, bars: { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast }) { [weak self] moves in self?.shine(moves) }
     /// How often the words were drawn, for the checks.
     private(set) var drawn = 0
     private var clock: Timer?
@@ -157,32 +151,22 @@ final class ChatLightView: NSView {
     override func layout() {
         super.layout()
         words.frame = bounds
-        shine()
+        watch.look()
     }
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        for (center, watcher) in watchers { center.removeObserver(watcher) }
-        watchers = []
-        if let window {
-            for (center, name, object) in [(NotificationCenter.default, NSWindow.didChangeOcclusionStateNotification, window as Any?), (.default, .NSProcessInfoPowerStateDidChange, nil),
-                                           (NSWorkspace.shared.notificationCenter, NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, nil)] {
-                watchers.append((center, center.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.shine() } }))
-            }
-        }
-        shine()
-    }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); watch.moved() }
+    override func viewDidHide() { super.viewDidHide(); watch.look() }
+    override func viewDidUnhide() { super.viewDidUnhide(); watch.look() }
 
     /// Lets the light come from time to time, or takes it away with all that it costs.
-    private func shine() {
-        guard let window, let layer, bounds.width > 4, !Self.still(), Self.seen(window) else {
+    private func shine(_ moves: Bool) {
+        clock?.invalidate()
+        clock = nil
+        guard moves, let layer else {
             isHidden = true
-            clock?.invalidate()
-            clock = nil
             light.removeAnimation(forKey: Self.name)
             layer?.mask = nil
             return
         }
-        guard clock == nil else { return }
         isHidden = false
         light.position = CGPoint(x: -Self.band, y: bounds.midY)
         layer.mask = light
@@ -206,7 +190,6 @@ final class ChatLightView: NSView {
         go.duration = Double(places + 1) / Self.rate
         light.add(go, forKey: Self.name)
     }
-    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); shine() }
     // Clicks and the pointer go to what it lies on.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

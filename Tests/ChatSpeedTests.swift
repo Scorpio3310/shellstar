@@ -111,14 +111,34 @@ extension Tests {
     // MARK: The marks of something at work
 
     @MainActor private static func chatSpeedMarks() async throws {
+        // The Mac as it is for most people, whatever this one is set to; and then as each check says.
+        let (rests, sees) = (MotionWatch.still, MotionWatch.seen)
+        defer { (MotionWatch.still, MotionWatch.seen) = (rests, sees) }
+        var (quiet, shown) = (false, true)
+        MotionWatch.still = { quiet }
+        MotionWatch.seen = { _ in shown }
         let (host, window) = stage(HStack { Image(systemName: "sparkle").breathing(still: false); Text("Writing · 0:12") })
         defer { close(window) }
         try await Task.sleep(for: .milliseconds(300))
         host.layouts = 0
         try await Task.sleep(for: .milliseconds(1_000))
-        let fade = within(host, BreathingView.self).first?.layer?.animation(forKey: BreathingView.name) as? CABasicAnimation
+        let mark = within(host, BreathingView.self).first
+        var fade: CAKeyframeAnimation? { mark?.layer?.animation(forKey: BreathingView.name) as? CAKeyframeAnimation }
         check(host.layouts <= 3, "A mark that breathes draws nothing of the window again, frame by frame: \(host.layouts) layouts in a second")
-        check(fade?.keyPath == "opacity" && fade?.repeatCount == .infinity && fade?.toValue as? Double == 0.3, "It does breathe, for as long as it shows")
+        let depths = fade?.values as? [Double] ?? []
+        check(fade?.keyPath == "opacity" && fade?.repeatCount == .infinity && depths.max() == 1 && abs((depths.min() ?? 1) - 0.3) < 0.001 && fade?.duration == 2, "It does breathe, for as long as it shows")
+        check(fade?.calculationMode == .discrete && depths.count <= 24 && fade?.keyTimes?.count == depths.count + 1 && zip(depths, depths.dropFirst()).allSatisfy { abs($0 - $1) < 0.12 },
+              "in few small steps, so that the window isn't drawn at every frame: \(depths.count) in two seconds")
+        for (name, set) in [("With Reduce Motion or in Low Power Mode", { quiet = $0 }), ("In a window that nobody sees", { shown = !$0 }), ("Behind a sidebar that is hidden", { host.isHidden = $0 })] as [(String, (Bool) -> Void)] {
+            set(true)
+            NotificationCenter.default.post(name: .NSProcessInfoPowerStateDidChange, object: nil)
+            try await Task.sleep(for: .milliseconds(60))
+            let none = fade == nil
+            set(false)
+            NotificationCenter.default.post(name: .NSProcessInfoPowerStateDidChange, object: nil)
+            try await Task.sleep(for: .milliseconds(60))
+            check(none && fade != nil, "\(name) the mark is still and nothing runs; after it, it breathes")
+        }
         let chat = OpenChat.still(folder: "/tmp", model: large, tool: "claude", mode: .resume, phase: .running, activity: .working)
         let (row, side) = stage(SidebarMark(chat: chat))
         defer { close(side) }
@@ -127,11 +147,6 @@ extension Tests {
         try await Task.sleep(for: .milliseconds(1_000))
         check(SidebarMood.of(chat) == .working && row.layouts <= 3, "Nor does the sidebar's mark of a chat at work: \(row.layouts) layouts in a second")
         // The light over the words of what goes on.
-        let (rests, sees) = (ChatLightView.still, ChatLightView.seen)
-        defer { (ChatLightView.still, ChatLightView.seen) = (rests, sees) }
-        var (quiet, shown) = (false, true)
-        ChatLightView.still = { quiet }
-        ChatLightView.seen = { _ in shown }
         let (lit, under) = stage(ChatLit(key: "Running npm test") { Text("Running npm test") }.frame(width: 300, alignment: .leading))
         defer { close(under) }
         try await Task.sleep(for: .milliseconds(300))

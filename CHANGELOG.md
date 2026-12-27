@@ -29,6 +29,7 @@
 - **Commit…** is there after **Stop** too. It said that everything was committed, with new changes in the folder.
 - With its engine off, a chat says so and no longer "Start it now? no", a question that nobody could answer there.
 - **The buttons of a question stay whole in a narrow chat.** Beside an open pane **Allow Once** could be cut to "Al…", and **Deny** stood alone under the others. Now the long answer has a line of its own, with **Deny** and **Allow Once** under it.
+- **The mark of a chat at work costs the Mac much less.** For the small green dot in the sidebar macOS drew the window anew at every frame, for as long as an agent worked and also with the sidebar closed. It breathes as before, in small steps, and rests where nobody can see it and in Low Power Mode.
 
 ## 1.0.2
 

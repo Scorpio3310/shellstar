@@ -275,6 +275,9 @@ http.createServer((req, res) => {
     try {
       if (req.method === 'POST' && /\/chat\/completions$/.test(url)) await completions(body, res, k);
       else if (req.method === 'GET' && /\/models$/.test(url)) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ object: 'list', data: [{ id: 'demo-model', object: 'model', owned_by: 'fake', created: 1 }, ...(process.env.FAKE_EYES ? [['demo-eyes', true], ['demo-blind', false]] : []).map(([id, vision]) => ({ id, object: 'model', owned_by: 'fake', created: 1, capabilities: { vision }, architecture: { input_modalities: vision ? ['text', 'image'] : ['text'] } }))] })); }
+      // What oMLX's own program and the app ask of oMLX.
+      else if (req.method === 'GET' && url === '/health') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ status: 'healthy', default_model: 'demo-model' })); }
+      else if (req.method === 'GET' && url === '/v1/models/status') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ models: [{ id: 'demo-model', model_type: 'llm', loaded: true, max_context_window: 32768 }] })); }
       else { res.writeHead(404, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'fake-chat: no route for ' + req.method + ' ' + url } })); }
     } catch (e) { log('#' + k + ' failed ' + e.stack); try { res.end(); } catch {} }
   });

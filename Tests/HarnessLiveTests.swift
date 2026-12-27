@@ -503,7 +503,7 @@ extension Tests {
             try run.finish(shape: nil, compared: false)
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "left" {
-            await liveLeft(run)
+            await liveLeft(run, given)
             try run.finish(shape: nil, compared: false)
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "quit" {
@@ -832,12 +832,19 @@ extension Tests {
 
     /// Closed, or cut off, with something at work, and gone on with: nothing of it asks the model or the person again, and the next
     /// message has its answer at once. A harness may take what was left for its own to go on with, as Mistral Vibe does.
-    @MainActor private static func liveLeft(_ run: LiveRun) async {
+    @MainActor private static func liveLeft(_ run: LiveRun, _ given: [String: String]) async {
+        // With an app, by its own launcher: in an open chat, in one that keeps to its folder and in one without internet.
+        let app = given["SHELLSTAR_LIVE_APP"], values = given["SHELLSTAR_LIVE_ENV"].flatMap(fm.contents).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        func chat(_ way: String?, _ session: String? = nil, _ permission: ChatPermission = .ask) -> ChatSessionController {
+            guard let way, let app else { return run.chat(session, permission: permission) }
+            return run.chat(session, permission: permission, trusted: true, launched: LiveLaunch(way, harness: run.harness, project: run.project, app: app, environment: values))
+        }
         func runs(_ words: String) -> Bool { ProcessTree.table().contains { ProcessTree.arguments(of: $0.pid).last?.contains(words) == true && $0.pid != getpid() } }
         let word = run.harness == "claude" ? "bash" : "cmd", kinds = ["codex", "vibe"].contains(run.harness) ? ["plain", "agents"] : ["plain"]
-        for (number, one) in kinds.flatMap({ kind in ["closed", "killed"].map { ($0, kind) } }).enumerated() {
-            let (end, kind) = one, names = (kind == "agents" ? ["a", "b"] : ["a"]).map { "\(run.harness)-\(number)\($0).txt" }
-            let first = run.chat(permission: kind == "plain" ? .ask : run.harness == "codex" ? .auto : .bypass), each = names.map { "\(word) echo up > up-\($0); sleep \(50 + number); echo x > \($0)" }.joined(separator: " | ")
+        let ways: [(String, String?)] = app == nil ? [("closed", nil), ("killed", nil)] : [("closed", "open"), ("closed", "kept"), ("closed", "blocked")]
+        for (number, one) in kinds.flatMap({ kind in ways.map { ($0.0, kind, $0.1) } }).enumerated() {
+            let (end, kind, way) = one, names = (kind == "agents" ? ["a", "b"] : ["a"]).map { "\(run.harness)-\(number)\($0).txt" }
+            let first = chat(way, nil, kind == "plain" ? .ask : run.harness == "codex" ? .auto : .bypass), each = names.map { "\(word) echo up > up-\($0); sleep \(50 + number); echo x > \($0)" }.joined(separator: " | ")
             Task { try? await first.send(kind == "agents" ? "[agents \(each)] Use subagents" : "[\(each)] Run it") }
             var allowed: Set<String> = []
             let began = await run.until(.seconds(40)) {
@@ -849,14 +856,14 @@ extension Tests {
             await run.end(first)
             // After a kill a command may outlive its harness, as after any crash.
             let gone = end == "killed" ? true : await run.until(.seconds(5)) { !names.contains(where: runs) }
-            let requests = run.calls, session = first.session, again = run.chat(session), start = ContinuousClock.now
+            let requests = run.calls, session = first.session, again = chat(way, session), start = ContinuousClock.now
             _ = try? await again.ready()
             let opened = ContinuousClock.now - start
             try? await Task.sleep(for: .seconds(4))
             let more = run.calls - requests, busy = again.busy, asks = again.pendingApproval != nil, sent = ContinuousClock.now
             let went = await run.turn(again, "Say hello")
             let took = ContinuousClock.now - sent, notes = again.transcript.acpNotices.map(\.text)
-            run.say("\(end) with \(kind == "agents" ? "agents" : "a command") at work", began && gone && session != nil && more == 0 && !busy && !asks && went.ended && took < .seconds(5) && run.last(again).contains("Hello"),
+            run.say("\(end) with \(kind == "agents" ? "agents" : "a command") at work\(way.map { ", \($0) by the app" } ?? "")", began && gone && session != nil && more == 0 && !busy && !asks && went.ended && took < .seconds(5) && run.last(again).contains("Hello"),
                     "began \(began) gone \(gone) kept \(session != nil), by itself \(more) calls, busy \(busy) asks \(asks), opened after \(opened), answered \(went.ended) after \(took), \(run.last(again)) \(notes)")
             await run.end(again)
         }

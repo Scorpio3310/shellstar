@@ -24,7 +24,8 @@
 #   All five need the app, in SHELLSTAR_LIVE_APP. "stops", for each, stops a running command five times, and with
 #   Codex a server from an earlier turn has to survive it. "quit", for each, ends a chat while it asks whether a command may
 #   run, and reads what its records say of the call. "left", for each, closes and kills a chat with a command at work, for
-#   codex and vibe with subagents too, goes on with it, and counts what asks the model by itself. "speed", for each, asks a real model on a real server, whose
+#   codex and vibe with subagents too, goes on with it, and counts what asks the model by itself: started directly, or with
+#   SHELLSTAR_LIVE_APP by the app's own launcher, as on a custom endpoint, or as on oMLX with SHELLSTAR_LIVE_OMLX=1. "speed", for each, asks a real model on a real server, whose
 #   address is in SHELLSTAR_LIVE_SERVER and which calls the model demo-model, and holds the speed that the app counts
 #   while a reply comes against what the server sent in the same seconds.
 #
@@ -233,9 +234,10 @@ JS
     set -- "$program" '{words}' ;;
 esac
 
-if [ "$steps" = shared ] || [ "$steps" = search ] || [ "$steps" = history ] || [ "$steps" = files ] || [ "$steps" = shell ]; then
+if [ "$steps" = shared ] || [ "$steps" = search ] || [ "$steps" = history ] || [ "$steps" = files ] || [ "$steps" = shell ] || [ "$steps ${SHELLSTAR_LIVE_APP:+app}" = "left app" ]; then
   # The app's own settings for the project: its launcher sets the harness up by itself, on this server as a custom endpoint.
   [ -x "${SHELLSTAR_LIVE_APP:-}/Contents/MacOS/Launcher" ] || fail "SHELLSTAR_LIVE_APP is no app"
+  if [ -n "${SHELLSTAR_LIVE_OMLX:-}" ]; then export OMLX_BASE_PATH=$work/omlx; mkdir -p "$OMLX_BASE_PATH"; fi
   node - "$given" "$project" "$harness" "$base" "$HOME" "${twin:-$project}" <<'JS'
 const [given, project, harness, url, home, twin] = process.argv.slice(2), fs = require('fs');
 const all = (value) => ({ [project]: value, [twin]: value });
@@ -243,6 +245,11 @@ const write = (name, value) => fs.writeFileSync(given + '/' + name, typeof value
 // The canned server speaks one way of the three, and the app picks for a harness among those the endpoint has.
 write('endpoint', { url, wires: [harness === 'claude' ? 'messages' : harness === 'codex' ? 'responses' : 'chat'] }); write('engine', 'endpoint\n');
 write('project-harnesses.json', all(harness)); write('project-engines.json', all('endpoint')); write('project-models-endpoint.json', all('demo-model'));
+// Or as oMLX, whose own program then starts the harness.
+if (process.env.SHELLSTAR_LIVE_OMLX) {
+  write('engine', 'omlx\n'); write('project-engines.json', all('omlx')); write('project-models.json', all('demo-model'));
+  fs.writeFileSync(process.env.OMLX_BASE_PATH + '/settings.json', JSON.stringify({ version: '1.0', server: { host: '127.0.0.1', port: Number(new URL(url).port) }, auth: { api_key: 'shellstar' } }));
+}
 write('network.json', { watch: false, keepHistory: false }); write('harness-updates', 'off\n'); write('app-updates', 'off\n');
 fs.writeFileSync(home + '/.zshrc', '# none\n');
 fs.writeFileSync(home + '/.claude.json', JSON.stringify({ hasCompletedOnboarding: true, theme: 'light', numStartups: 3, projects: Object.fromEntries([project, twin].flatMap((folder) => [folder, folder.normalize('NFC')]).map((folder) => [folder, { hasTrustDialogAccepted: true }])) }));

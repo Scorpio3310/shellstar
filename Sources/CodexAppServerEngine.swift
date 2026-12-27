@@ -228,6 +228,8 @@ actor CodexAppServerEngine: ChatEngine {
     private var pursuits = 0
     /// The turns the person stopped. A subagent of one that begins only then is stopped as it does.
     private var stopped: Set<String> = []
+    /// Subagents that were stopped by themselves, whose threads are still to be closed (`letGo`), and whether that is under way.
+    private var letting: Set<String> = [], lettingGo = false
     /// The subagents the person stopped by themselves, for the same reason.
     private var dismissed: Set<String> = []
     /// What the open turn changed, as Codex says it as a whole and edit by edit; what it had changed before it went on in
@@ -904,7 +906,10 @@ actor CodexAppServerEngine: ChatEngine {
             stopAgents(agents.flatMap { crew.below($0.thread) }.filter { !$0.state.ended })
             let limit = clock.now + max(again, grace / 2)
             while !ended, clock.now < limit {
-                if !agents.contains(where: { crew.below($0.thread).contains { !$0.state.ended } }) { return true }
+                if !agents.contains(where: { crew.below($0.thread).contains { !$0.state.ended } }) {
+                    letGo(agents)
+                    return true
+                }
                 try? await Task.sleep(for: .milliseconds(20))
             }
         }
@@ -912,6 +917,61 @@ actor CodexAppServerEngine: ChatEngine {
         emit(.notice(id: nil, ChatNote(level: .warning, text: "Codex did not stop this subagent, and it still works: \(Self.brief(first.task)). Stop ends all of them.")))
         return false
     }
+
+    /// For Codex a subagent whose turn was interrupted may still go on: a model that waits for it by its own call waits up to
+    /// the call's time limit, a minute or an hour. Only a closed thread is an end to it. So the thread is archived, which
+    /// closes it, and the model reads first who stopped it. Several Stops at once, as by Stop All, are said in one.
+    private func letGo(_ agents: [CodexCrew.Agent]) {
+        letting.formUnion(agents.map(\.thread))
+        guard !letting.isEmpty, !lettingGo else { return }
+        lettingGo = true
+        Task {
+            for _ in 0 ..< 20 {
+                try? await Task.sleep(for: .milliseconds(50))
+                if !crew.working.contains(where: { dismissed.contains($0.thread) }) { break }
+            }
+            let gone = crew.agents(of: letting)
+            (letting, lettingGo) = ([], false)
+            guard !ended, !stopping, !stops else { return }
+            let waited = turn
+            // Who started them is told: the main agent, or the subagent whose own they were.
+            for parent in Set(gone.compactMap(\.parent)).sorted() {
+                guard let working = parent == thread ? turn : crew.agent(parent)?.turn, let words = Self.note(on: gone.filter { $0.parent == parent }.map(\.thread)) else { continue }
+                messages += 1
+                let id = "\(tag)-\(messages)"
+                sent.insert(id)
+                if let (_, line) = try? correlator.send(.turnSteer(.init(threadId: parent, expectedTurnId: working, input: Self.input(ChatUserMessage(text: words)), clientUserMessageId: id))) { write(line) }
+            }
+            for agent in gone.flatMap({ crew.below($0.thread) }) where agent.state.ended && !agent.closed {
+                crew.closed(agent.thread)
+                if let (_, line) = try? correlator.send(.call("thread/archive", .object(["threadId": .string(agent.thread)]))) { write(line) }
+            }
+            // A Codex that doesn't close it: the chat says why it goes on waiting.
+            guard waited != nil, waitsForCrew else { return }
+            try? await Task.sleep(for: again + again)
+            guard !ended, !stops, turn == waited, waitsForCrew, crew.working.isEmpty else { return }
+            emit(.notice(id: nil, ChatNote(level: .info, text: "Codex still waits for what you stopped, for as long as its model said. Stop ends the turn.")))
+        }
+    }
+    /// What a model reads of subagents that the person stopped. Codex takes it in the person's name, so it says whose it is, and
+    /// nothing in it was written by a model: a task's own words could say more in that name. The subagents go by the ids that
+    /// Codex gave them, which the model has from the calls that started them. Nil for an id of another form.
+    static func note(on threads: [String]) -> String? {
+        guard !threads.isEmpty, threads.allSatisfy(plain) else { return nil }
+        let (head, tail) = threads.count == 1 ? noteOnOne : noteOnMore
+        return head + threads.joined(separator: ", ") + tail
+    }
+    /// Whether a message in the person's name is that note, from its first word to its last. The chat doesn't show it. What a
+    /// person writes about it, or with it, is theirs.
+    static func isNote(_ text: String) -> Bool {
+        [noteOnOne, noteOnMore].contains { head, tail in
+            text.count > head.count + tail.count && text.hasPrefix(head) && text.hasSuffix(tail) && text.dropFirst(head.count).dropLast(tail.count).components(separatedBy: ", ").allSatisfy(plain)
+        }
+    }
+    private static func plain(_ id: String) -> Bool { (1 ... 80).contains(id.utf8.count) && id.utf8.allSatisfy { (48 ... 57).contains($0) || (65 ... 90).contains($0) || (97 ... 122).contains($0) || $0 == 45 } }
+    private static let whose = "Note from Shellstar, the app that runs this chat. The person did not write it. The person stopped the subagent"
+    private static let noteOnOne = (whose + " with the agent_id ", ". It is shut down and will not report. Go on without it.")
+    private static let noteOnMore = (whose + "s with the agent_ids ", ". They are shut down and will not report. Go on without them.")
 
     /// Commands whose processes the app has ended, and those whose own Stop the person pressed.
     private var endedByHand: Set<String> = [], pressed: Set<String> = []
@@ -1609,6 +1669,10 @@ actor CodexAppServerEngine: ChatEngine {
             return
         }
         if own.contains(message.id) { return }
+        if Self.isNote(Self.message(message).text) {
+            own.insert(message.id)
+            return
+        }
         // A server that does not say the app's id back: the first message of the app's turn is the app's.
         if unsaid.remove(turn) != nil {
             own.insert(message.id)
@@ -1768,6 +1832,8 @@ actor CodexAppServerEngine: ChatEngine {
             }
             var approval = ChatApproval(tool: asked.itemId, kind: .execute, summary: summary, detail: Self.lines(asked.reason, network, input), options: options)
             approval.rules = amendment.map { [Self.rule($0)] } ?? []
+            // What it would type goes to a command that runs, and one asked about again has run in the sandbox.
+            approval.runs = asked.kind == "writeStdin" || asked.approvalId != nil
             wait(id, .command(amendment: amendment), thread: asked.threadId, turn: asked.turnId, approval: asked.approvalId, approval,
                  made: [.toolStarted(id: asked.itemId, name: "commandExecution", kind: .execute, title: command),
                         .toolInput(id: asked.itemId, Self.text(.object(["command": .string(asked.command ?? ""), "cwd": asked.cwd.map { .string($0) } ?? .null])))])
@@ -1851,7 +1917,7 @@ actor CodexAppServerEngine: ChatEngine {
         var shown = shown
         if child {
             childAsks(tool, thread: thread, turn: turn, made: made)
-            shown.detail = Self.lines("A subagent asks.", shown.detail)
+            shown.detail = Self.lines(ChatApprovalWords.asked, shown.detail)
         } else if !turn.isEmpty {
             join(turn)
         }
@@ -2045,19 +2111,7 @@ extension CodexAppServerEngine {
 
     /// A command as it was written: Codex 0.179.0 runs each in the person's shell and says it so, `/bin/zsh -lc '…'`.
     /// One that is not just that is left as it is.
-    static func shown(_ command: String) -> String {
-        guard command.hasSuffix("'") else { return command }
-        let quote = "'\\''"
-        for flag in [" -lc '", " -c '"] {
-            guard let range = command.range(of: flag) else { continue }
-            let shell = command[..<range.lowerBound]
-            guard !shell.contains(" "), ["sh", "bash", "zsh"].contains(shell.split(separator: "/").last.map(String.init) ?? "") else { continue }
-            let inner = String(command[range.upperBound ..< command.index(before: command.endIndex)])
-            guard !inner.replacingOccurrences(of: quote, with: "").contains("'") else { return command }
-            return inner.replacingOccurrences(of: quote, with: "'")
-        }
-        return command
-    }
+    static func shown(_ command: String) -> String { ChatShellWords.unwrapped(command) }
 
     /// What a command does, as Codex read it, and the files it reads or searches.
     static func sort(_ actions: CodexAppServer.JSON?) -> (ChatToolCall.Kind, [ChatLocation]) {

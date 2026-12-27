@@ -512,6 +512,46 @@ struct ClaudeStreamAssistant: Sendable, Equatable, Decodable {
     static let unanswered = "No response requested."
 }
 
+/// Who wrote a line that stands in the person's name. Claude Code writes such lines itself: that an agent, a workflow or a
+/// command in the background has ended (`<task-notification>`), reminders to the model, the output of its own commands. They
+/// go by the sender that newer versions name (`origin`), whatever the words are: a person who pastes such a text sees their
+/// message, and so does one whose other session or channel sends it. Only where no sender is named do the words decide.
+enum ClaudeSender {
+    /// Whether the sender a line names is Claude Code. False for the person ("human"), for who writes from elsewhere ("peer",
+    /// "channel"), for one the app has never heard of, and for a line that names none: what isn't known to be Claude Code's
+    /// is shown.
+    static func named(_ origin: String?) -> Bool { origin == "task-notification" }
+
+    /// The forms of what Claude Code writes down in the person's name without saying so: a command that it ran itself, as
+    /// written down and with its output, and a Stop.
+    static func form(_ text: String) -> Bool {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ["<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>", "<command-name>", "<command-message>", "<command-args>", "<bash-input>", "<bash-stdout>",
+                "<bash-stderr>", "<user-memory-input>", stop].contains { words.hasPrefix($0) }
+    }
+    /// Claude Code's word that the person stopped a turn, where no other sender is named.
+    static func stop(_ origin: String?, _ text: String) -> Bool { origin == nil && text.hasPrefix(stop) }
+    private static let stop = "[Request interrupted by user"
+
+    /// Whether a line is Claude Code's own.
+    static func own(_ origin: String?, _ text: String) -> Bool { origin == nil ? form(text) : named(origin) }
+
+    /// Whether a record of a conversation is a message to show. `source` is its `promptSource`: what was typed in the terminal,
+    /// queued there, or sent from the Chat view, which runs Claude Code as its SDK does. Older versions name neither: there
+    /// words that begin with a tag are Claude Code's, but for those of another session.
+    static func shows(origin: String?, source: String?, text: String) -> Bool {
+        guard !own(origin, text) else { return false }
+        if origin != nil { return true }
+        if let source { return ["typed", "queued", "sdk"].contains(source) }
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") || fromSession(text)
+    }
+    /// What another session wrote, in the form that Claude Code gives it.
+    static func fromSession(_ text: String) -> Bool {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return words.hasPrefix("<cross-session-message ") || words.hasPrefix("<cross-session-message>")
+    }
+}
+
 /// A user message: tool results, the person's own words, or text Claude Code adds to the conversation.
 struct ClaudeStreamUser: Sendable, Equatable, Decodable {
     var content: [ClaudeStreamBlock]
@@ -528,6 +568,8 @@ struct ClaudeStreamUser: Sendable, Equatable, Decodable {
     /// The command Claude Code ran itself whose output this message is, such as `model` after a `set_model` request or
     /// `compact` after /compact (`local_command_run`). It comes as an echo of a message nobody sent.
     var localCommand: String?
+    /// Who wrote it, where Claude Code says so, such as `task-notification` (`ClaudeSender`).
+    var origin: String?
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: ClaudeStreamKey.self)
@@ -539,15 +581,12 @@ struct ClaudeStreamUser: Sendable, Equatable, Decodable {
         isSynthetic = fields.bool("isSynthetic") ?? false
         toolUseResult = fields.json("tool_use_result")
         localCommand = fields.nested("local_command_run")?.string("command")
+        origin = fields.json("origin")?["kind"]?.string
     }
 
-    /// Claude Code's own words in the conversation rather than the person's: a local command's output, or the command
-    /// as Claude Code writes it down (`<command-name>/context</command-name>…`).
-    var local: Bool {
-        if localCommand != nil { return true }
-        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return ["<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>", "<command-name>"].contains { words.hasPrefix($0) }
-    }
+    /// Claude Code's own words in the conversation rather than the person's: that an agent has ended, a reminder, a local
+    /// command's output, or the command as Claude Code writes it down (`<command-name>/context</command-name>…`).
+    var harness: Bool { origin == nil && (isSynthetic || localCommand != nil) || ClaudeSender.own(origin, text) }
 
     var toolResults: [ClaudeStreamToolResult] {
         content.compactMap { if case .toolResult(let result) = $0 { result } else { nil } }

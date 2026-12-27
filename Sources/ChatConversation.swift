@@ -152,11 +152,12 @@ enum ChatBlock: Identifiable, Equatable {
     private static func of(_ turn: ChatTurn, folder: String?, reverted: Set<String>, undoable: Bool, emptied: Bool, checked: Bool,
                            parts: inout [String: Int], into blocks: inout [ChatBlock]) {
         // What is thought before a call goes with it, once there is one; the calls stay one group.
-        var group: [ChatItem] = [], thoughts: [ChatItem] = [], plan: ChatBlock?
+        var group: [ChatItem] = [], thoughts: [ChatItem] = [], plan: ChatBlock?, asks: [ChatBlock] = []
         func close() {
             if !group.isEmpty { blocks.append(.tools(group)) }
             if let plan { blocks.append(plan) }
-            (group, plan) = ([], nil)
+            blocks += asks
+            (group, plan, asks) = ([], nil, [])
         }
         func flush() {
             close()
@@ -189,10 +190,11 @@ enum ChatBlock: Identifiable, Equatable {
         var steps: [ChatBlock] = []
         for item in turn.items where !told.contains(item.id) {
             if item.parent != nil {
-                // A subagent's approval or question is the person's to answer, in the column: its card names the agent.
+                // A subagent's approval or question is the person's to answer, in the column: its card names the agent. It
+                // stands under all the agents that were started together, also under one that was started since.
                 switch item.content {
-                case .approval(let approval): flush(); blocks.append(.approval(item, approval))
-                case .question(let question): flush(); blocks.append(.question(item, question))
+                case .approval(let approval): asks.append(.approval(item, approval))
+                case .question(let question): asks.append(.question(item, question))
                 default: break
                 }
                 continue
@@ -567,7 +569,7 @@ enum ChatToolWords {
         // A step in the browser is done by no one else: under it stands what came of it, where that says more.
         let browser = step.inner.isEmpty ? ChatMCPTool.steps(step.call, folder: folder) : []
         if let only = browser.first {
-            guard browser.count == 1, let news = ChatBrowserReply.news(only.command, step.call),
+            guard browser.count == 1, ChatMCPTool.alone(step.call), let news = ChatBrowserReply.news(only.command, step.call),
                   ChatMCPTool.words(step.call, folder: folder)?.title.contains(news) != true else { return nil }
             return ChatMarks.shown(news)
         }
@@ -587,6 +589,7 @@ enum ChatToolWords {
     static func verb(_ call: ChatToolCall, folder: String?) -> String {
         // An MCP server's tool, the app's own browser among them, whatever kind its harness gives it.
         if let words = ChatMCPTool.words(call, folder: folder) { return words.verb }
+        if guessed(call) { return call.name == call.title ? "Tool" : named(call.name) }
         // One that waits to be allowed has not started.
         if call.status == .pending, call.kind == .execute || call.kind == .edit { return call.kind == .execute ? "Run" : change(call) }
         // Nor did one the person denied, or never answered: it says what it would have done, as a card asks it.
@@ -626,6 +629,47 @@ enum ChatToolWords {
     /// Tools that look something up on the web, and tools that start a subagent.
     static let searches: Set<String> = ["WebSearch", "web_search", "websearch"]
     static let delegates: Set<String> = ["Task", "Agent", "task", "agent", "spawn_agent", "subagent", "agents.spawn", "delegate_task"]
+    /// The tools that write or read the to-do list, as each harness names its own.
+    static let lists: Set<String> = ["TodoWrite", "TodoRead", "todo_write", "todo_read", "todowrite", "todoread", "todo", "update_todo", "vibe.todo", "todo__todo_write", "todo__todo_read"]
+    /// The harnesses' own tools that run a command, read, search or fetch. Another server's tool can have any other name, and
+    /// whatever kind its harness gives it.
+    private static let tools: Set<String> = [
+        "Bash", "BashOutput", "KillShell", "KillBash", "PowerShell", "bash", "shell", "exec", "terminal", "run", "command", "execute", "exec_command", "commandExecution", "local_shell",
+        "run_shell_command", "developer__shell", "Read", "NotebookRead", "LS", "read", "read_file", "read_many_files", "read_image", "view", "cat", "Glob", "Grep", "grep", "glob", "find", "ls",
+        "list", "rg", "search", "tree", "grep_search", "search_file_content", "search_files", "list_directory", "list_files", "WebFetch", "WebSearch", "webSearch", "web_search", "web_fetch",
+        "websearch", "webfetch", "web_extract", "fetch", "browse",
+    ]
+    /// Whether a call is one of the harness's own tools, by its exact name, which may have what it is about after it ("read_file:
+    /// notes.txt"). An agent that gives no name says what the call is about instead, as Copilot CLI's "Viewing /p/cart.js": then
+    /// its input has to say so too.
+    static func own(_ call: ChatToolCall) -> Bool {
+        let name = call.name
+        if tools.contains(name) { return true }
+        for joint in [": ", " · "] { if let cut = name.range(of: joint), tools.contains(String(name[..<cut.lowerBound])) { return true } }
+        guard !name.contains("__") else { return false }
+        let about = about(call)
+        return isWord(name) ? about.contains { $0 == name || ($0 as NSString).lastPathComponent == name } : !about.isEmpty
+    }
+    /// Could be a tool's name: one word, as no command with an argument is, and no path.
+    private static func isWord(_ name: String) -> Bool { name.wholeMatch(of: /[A-Za-z0-9_\-]+/) != nil }
+    /// What a call's input names of what its kind is about: the command, the file, the words looked for, the page.
+    private static func about(_ call: ChatToolCall) -> [String] {
+        let input = call.arguments
+        func said(_ keys: String...) -> [String] { keys.compactMap { input?[$0] as? String }.filter { !$0.isEmpty } }
+        return switch call.kind {
+        case .execute: said("command", "cmd", "code")
+        case .read, .edit: said("path", "file_path", "filePath", "absolute_path", "fileName") + call.locations.map(\.path)
+        case .search: said("pattern", "query", "regex", "glob", "path")
+        case .fetch: said("url", "uri", "query")
+        case .other: []
+        }
+    }
+    /// Another server's tool in the spelling of a harness that joins the two, `asana-create_todo`, whose kind is only a guess: the
+    /// row says its own name, and not that something was read or edited.
+    private static func guessed(_ call: ChatToolCall) -> Bool {
+        call.kind != .other && call.diffs.isEmpty && isWord(call.name) && call.name.contains { $0 == "-" || $0 == "_" } && !own(call) && !edits.contains(call.name) && about(call).isEmpty
+    }
+    private static let edits: Set<String> = ["write_file", "edit_file", "apply_patch", "multi_edit", "text_editor", "str_replace"]
     /// Calls that only wait for agents, whose own lines say how they get on: they have no line.
     static let asides: Set<String> = ["self.wait"]
 
@@ -655,12 +699,27 @@ enum ChatToolWords {
     /// command, what goes without saying is left out (`ChatShellWords`).
     static func title(_ call: ChatToolCall, folder: String) -> String {
         if let words = ChatMCPTool.words(call, folder: folder) { return ChatMarks.shown(short(words.title, folder: folder)) }
-        let title = call.title.isEmpty ? (call.locations.first?.path ?? "") : call.kind == .execute ? ChatShellWords.row(call.title, tool: call.name, folder: folder) : call.title
+        let title = call.title.isEmpty ? (call.locations.first?.path ?? "") : runs(call) ? ChatShellWords.row(call.title, tool: call.name, folder: folder) : told(call)
         return ChatMarks.shown(short(title, folder: folder))
     }
+    /// A title without the verb that its row has already: Mistral Vibe's "Reading src/cart.js", Copilot CLI's "Viewing
+    /// ...store/src/cart.js", which is cut besides and gives way to the file that the call names. A file whose own name
+    /// begins so keeps it.
+    private static func told(_ call: ChatToolCall) -> String {
+        let title = call.title
+        guard let verbs = verbs[call.kind], let space = title.firstIndex(of: " "), verbs.contains(title[..<space].lowercased()) else { return title }
+        var rest = title[space...].drop { $0 == " " }
+        if call.kind == .search, rest.hasPrefix("for ") { rest = rest.dropFirst(4).drop { $0 == " " } }
+        let path = call.locations.first?.path ?? call.arguments.flatMap { input in ["file_path", "path", "filePath"].lazy.compactMap { input[$0] as? String }.first }
+        guard !rest.isEmpty, path.map({ $0 != title && !$0.hasSuffix("/" + title) }) ?? true else { return title }
+        if rest.hasPrefix("...") || rest.hasPrefix("…"), let path, (path as NSString).lastPathComponent == (String(rest) as NSString).lastPathComponent { return path }
+        return String(rest)
+    }
+    private static let verbs: [ChatToolCall.Kind: Set<String>] = [.read: ["reading", "viewing"], .edit: ["editing", "writing", "creating", "updating"],
+                                                                  .search: ["searching", "finding"], .fetch: ["fetching"]]
     /// The whole command, for the row that is open, where its line says it otherwise, or may cut it for want of room.
     static func whole(_ call: ChatToolCall, harness: String, folder: String) -> String? {
-        guard call.kind == .execute, let command = command(call, harness: harness)?.trimmingCharacters(in: .whitespacesAndNewlines), !command.isEmpty else { return nil }
+        guard runs(call), let command = command(call, harness: harness)?.trimmingCharacters(in: .whitespacesAndNewlines), !command.isEmpty else { return nil }
         return command.count <= 36 && title(call, folder: folder) == command ? nil : command
     }
 
@@ -711,11 +770,14 @@ enum ChatToolWords {
         return (url, line)
     }
 
+    /// Whether the call runs a command for the shell. Codex says of one that only reads or lists files that it does that, and it
+    /// is asked about and run as any other.
+    static func runs(_ call: ChatToolCall) -> Bool { call.kind == .execute || call.name == "commandExecution" }
     /// The command of a call that runs one, as its input says it. Codex's input has it inside the shell that runs it
     /// (`/bin/zsh -lc '…'`), and its title as it was written, which is what is shown.
     static func command(_ call: ChatToolCall?, harness: String = "claude") -> String? {
         guard let call else { return nil }
-        if harness == "codex", call.kind == .execute, !call.title.isEmpty { return call.title }
+        if harness == "codex", runs(call), !call.title.isEmpty { return call.title }
         guard let arguments = call.arguments else { return nil }
         return ["command", "code"].lazy.compactMap { arguments[$0] as? String }.first { !$0.isEmpty }
     }
@@ -839,10 +901,15 @@ enum ChatApprovalWords {
     }
     static let withheldWords = "This looks as if it holds a key or a password. It can be allowed once only, as an answer that is remembered would save it in a file."
 
+    /// What an engine says of a question that isn't the main conversation's.
+    static let asked = "A subagent asks."
+
     /// What the card says under its command: the approval's paragraphs, without one that the card shows already, such
-    /// as the command's purpose beside it.
-    static func detail(_ approval: ChatApproval, apart shown: [String?]) -> String? {
-        let paragraphs = (approval.detail ?? "").components(separatedBy: "\n\n").filter { paragraph in
+    /// as the command's purpose beside it. `named`: the card names the subagent that asks.
+    static func detail(_ approval: ChatApproval, apart shown: [String?], named: Bool = false) -> String? {
+        var said = approval.detail ?? ""
+        if named, said.hasPrefix(asked) { said = said.dropFirst(asked.count).trimmingCharacters(in: .whitespacesAndNewlines) }
+        let paragraphs = said.components(separatedBy: "\n\n").filter { paragraph in
             let words = paragraph.trimmingCharacters(in: .whitespacesAndNewlines)
             return !words.isEmpty && !shown.contains { $0?.trimmingCharacters(in: .whitespacesAndNewlines) == words }
         }
@@ -877,7 +944,7 @@ enum ChatApprovalWords {
     private static let said: Set<String> = ["command", "code", "description", "cwd", "dangerouslyDisableSandbox", "run_in_background", "timeout"]
     /// Whether the card shows all of the call it asks about: then the call has no line beside it.
     static func shows(_ call: ChatToolCall, of approval: ChatApproval) -> Bool {
-        if approval.kind == .execute || approval.summary == program, call.kind == .execute, ChatToolWords.command(call) != nil, let input = call.arguments {
+        if approval.kind == .execute || approval.summary == program, ChatToolWords.runs(call), ChatToolWords.command(call) != nil, let input = call.arguments {
             return said.isSuperset(of: input.keys)
         }
         return change(call, of: approval) != nil
@@ -1572,6 +1639,26 @@ extension ChatSessionController {
         guard editing == nil, let waiting = transcript.pendingApproval else { return nil }
         if waiting.approval.plan != nil { return waiting.approval.options.contains(.deny) ? waiting : nil }
         return ChatApprovalWords.answers(waiting.approval, harness: harness).deny == nil ? nil : waiting
+    }
+    /// What Escape does with the keys in the composer, once nothing of the composer's own is open.
+    enum Escape: Equatable {
+        /// Closes find's bar, as it does wherever the keys are.
+        case find
+        /// Refuses the first card that waits, for this once: its Deny, or its Keep Planning, says so.
+        case refuse(String, ChatApproval)
+        /// A card waits, and its refusal does not take the key: it is one for good, or words for it are written.
+        case nothing
+        /// Stops the turn, as in the harness's own terminal and as ⌘. does.
+        case stop
+    }
+    /// The card has the key as its button says it, by the same rules. While one waits it never stops the turn: ⌘. does.
+    var escape: Escape {
+        if find.shown { return .find }
+        guard let card = transcript.pendingApproval else { return .stop }
+        let answers = ChatApprovalWords.answers(card.approval, harness: harness), own = answering?.id == card.id, words = own ? note : ""
+        let key = card.approval.plan != nil ? ChatApprovalWords.planKey(.deny, first: true, feedback: words, finding: false)
+            : answers.deny.map { ChatApprovalWords.key($0, of: answers, first: true, note: words, finding: false) }
+        return own && key == .escape ? .refuse(card.id, card.approval) : .nothing
     }
     /// The question the composer answers while it waits, where no such card comes before it.
     var questioned: (id: String, question: ChatQuestion)? {

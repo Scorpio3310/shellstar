@@ -44,6 +44,8 @@ struct CodexCrew: Equatable, Sendable {
     private var here: Set<String> = []
 
     func agent(_ thread: String) -> Agent? { agents[thread] }
+    /// Those of these threads, in the order they were started.
+    func agents(of threads: Set<String>) -> [Agent] { order.filter(threads.contains).compactMap { agents[$0] } }
     /// Those the call started.
     func started(by call: String) -> [Agent] { order.compactMap { agents[$0] }.filter { $0.call == call } }
     var working: [Agent] { order.compactMap { agents[$0] }.filter { !$0.state.ended } }

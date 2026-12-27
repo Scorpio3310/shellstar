@@ -196,7 +196,7 @@ struct ChatToolCall: Equatable, Sendable {
     var denied = false
     /// The person has stopped it: however it ends now, it reads "Stopped".
     var stopped = false
-    /// It never ran: the question whether it may was still open when its turn ended, as at a quit. It reads "Not run".
+    /// It never ran: the question whether it may was still open when its turn ended, as at a quit or with Stop. It reads "Not run".
     var unanswered = false
     /// What such a call says in the place of the harness's own error.
     static let neverAnswered = "This did not run. Its question was still open when the turn ended."
@@ -310,6 +310,8 @@ struct ChatApproval: Equatable, Sendable {
     var rules: [String] = []
     /// The app allowed it by itself, as the chat is kept to its folder and in Don't Ask in This Folder.
     var unasked = false
+    /// It is about a command that runs already, or has run and is to run once more.
+    var runs = false
     /// It does nothing but set agents to work, whose own calls are asked about as any other: a workflow of Claude Code's.
     var starts = false
 

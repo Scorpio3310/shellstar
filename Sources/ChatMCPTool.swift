@@ -72,6 +72,15 @@ enum ChatMCPTool {
         return ChatShellWords.steps(ChatShellWords.bare(call.title, tool: call.name), folder: folder) ?? []
     }
 
+    /// Whether a call is one step in the browser and nothing besides. Only then is what it gave back the browser's own word: in a
+    /// longer command anything before the step can print what looks like it, and name another element than was clicked.
+    static func alone(_ call: ChatToolCall) -> Bool {
+        if browser(call.name) != nil { return true }
+        let arguments = call.arguments
+        if let given = (arguments?["command"] ?? arguments?["cmd"]) as? String { return BrowserStepCommand.parse(ChatShellWords.unwrapped(given)) != nil }
+        return !call.title.hasSuffix("…") && BrowserStepCommand.parse(ChatShellWords.bare(call.title, tool: call.name)) != nil
+    }
+
     /// Whether a call is a step in the app's own browser for certain, which Use Browser Tools Without Asking lets through. Its
     /// name may be a title that the model had a part in, so its arguments have to be that tool's and no others, as a shell's
     /// command is not; and one without arguments has to be named as the tool and nothing after it.
@@ -89,7 +98,7 @@ enum ChatMCPTool {
             : call.status == .running ? .running : .done
         let steps = steps(call, folder: folder)
         if steps.count > 1 { return Words(verb: stage == .running ? "Using" : stage == .done ? "Used" : "Use", title: "the browser: \(steps.count) steps") }
-        if let only = steps.first { return step(only.command, only.input, call.output, stage, call.names) }
+        if let only = steps.first { return step(only.command, only.input, alone(call) ? call.output : "", stage, call.names) }
         return words(call.name, input: call.arguments, output: call.output, stage: stage, names: call.names)
     }
 

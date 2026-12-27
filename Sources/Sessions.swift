@@ -200,15 +200,16 @@ enum Sessions {
     static func prompt(_ record: [String: Any]) -> String? {
         guard record["isMeta"] as? Bool != true, record["isSidechain"] as? Bool != true,
               record["isCompactSummary"] as? Bool != true, record["toolUseResult"] == nil,
-              ["typed", "queued"].contains(record["promptSource"] as? String ?? "typed"),
               let content = (record["message"] as? [String: Any])?["content"] else { return nil }
         let text: String
         if let plain = content as? String { text = plain }
         else if let parts = content as? [[String: Any]] {
             text = parts.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: " ")
         } else { return nil }
-        guard let line = tidy(text), !line.hasPrefix("<") else { return nil }
-        return line
+        // What somebody else wrote to the chat is shown in it, and is not its title.
+        let source = record["promptSource"] as? String, origin = (record["origin"] as? [String: Any])?["kind"] as? String
+        guard ["typed", "queued"].contains(source ?? "typed"), !["peer", "channel"].contains(origin), !ClaudeSender.fromSession(text), ClaudeSender.shows(origin: origin, source: source, text: text) else { return nil }
+        return tidy(text)
     }
 
     static func tidy(_ value: Any?) -> String? {

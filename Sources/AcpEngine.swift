@@ -408,7 +408,7 @@ actor AcpEngine: ChatEngine {
         cancelApprovals()
         cancelQuestions()
         write(Acp.notification("session/cancel", .object(["sessionId": .string(session)])))
-        if !crew.left.isEmpty { return endCrew(turn) }
+        if !crew.left.isEmpty || opening != nil { return endCrew(turn) }
         let grace = grace, again = AcpHarness.cancelsAgain(harness) ? grace / 3 : nil
         Task {
             if let again {
@@ -939,10 +939,25 @@ actor AcpEngine: ChatEngine {
     private func began(_ id: String, _ update: AcpJSON) -> Bool {
         guard harness == "vibe", !loading, let said = update["_meta"], said["effect_kind"]?.string == "subagent", let child = said["child_session_id"]?.string else { return false }
         tools[id]?.done = true
-        crew.began(child, call: id, task: said["task"]?.string ?? tools[id]?.title ?? "")
+        crew.began(child, call: id, task: said["task"]?.string ?? tools[id]?.title ?? "", since: unnamed.removeValue(forKey: id)?.since)
         if let agent = crew.agents.last, agent.id == child { show(agent) }
         watchCrew()
         return true
+    }
+
+    /// The call that starts a subagent and isn't over. Vibe says who the subagent is only as that call ends, and that is once the
+    /// subagent's first question has its answer: until then a question about no call that is known is this one's.
+    private var opening: String? {
+        guard harness == "vibe" else { return nil }
+        let open = tools.filter { $0.value.name == VibeCrew.starting && !$0.value.done && $0.value.turn == turn }
+        return open.count == 1 ? open.first?.key : nil
+    }
+    /// Those calls whose subagent has asked, as the chat's list has them.
+    private var unnamed: [String: (task: String, since: Date)] = [:]
+    private func asksAsItBegins(_ call: String) {
+        let one = unnamed[call] ?? (tools[call]?.input?["task"]?.string ?? tools[call]?.title ?? "", Date())
+        unnamed[call] = one
+        emit(.agent(ChatAgent(id: call, call: call, task: one.task, state: .working, began: one.since, asks: true)))
     }
 
     /// Reads what the subagents' own records say, once a second while one may work.
@@ -951,7 +966,7 @@ actor AcpEngine: ChatEngine {
         watching = true
         Task {
             while !ended, !endsCrew, crew.fresh() || !crew.working.isEmpty || held != nil {
-                heardOfCrew()
+                await lookAtCrew()
                 try? await Task.sleep(for: Self.look)
             }
             watching = false
@@ -977,11 +992,20 @@ actor AcpEngine: ChatEngine {
             let title = command ?? AcpHarness.path(step.input) ?? step.input["pattern"]?.string ?? step.input["query"]?.string ?? ""
             return ChatAgentWords.step(ChatToolCall(name: name, kind: Acp.kind(named: name), title: title), folder: begun?.folder ?? "")
         }
-        emit(.agent(ChatAgent(id: agent.id, call: agent.call, task: agent.task, state: state, step: step, began: agent.began, ended: agent.ended, asks: agent.asks, says: words)))
+        // By its call, which is known before the subagent is.
+        emit(.agent(ChatAgent(id: agent.call, call: agent.call, task: agent.task, state: state, step: step, began: agent.since ?? agent.began, ended: agent.ended, asks: agent.asks, says: words)))
     }
 
-    private func heardOfCrew() {
-        let news = crew.look()
+    /// Reads the records away from here: the disk may take its time, and a Stop doesn't wait for it. `over`: the reply has just
+    /// ended, and if nothing of them is at work any more the turn ends with it.
+    private func lookAtCrew(over: Bool = false) async {
+        let crew = crew, run = generation
+        let found = await VibeCrew.away { crew.readings() }
+        guard !ended, !endsCrew, run == generation else { return }
+        heardOfCrew(found, over: over)
+    }
+    private func heardOfCrew(_ found: [VibeCrew.Reading], over: Bool) {
+        let news = crew.take(found)
         for agent in news { show(agent) }
         for agent in news where agent.state.ended {
             let why: String? = if case .failed(let why) = agent.state { why } else { agent.says }
@@ -995,20 +1019,19 @@ actor AcpEngine: ChatEngine {
         }
         tellCrew()
         // Vibe may go on by itself with what they came back with: the turn is over once it says nothing more.
-        if let held, crew.working.isEmpty, !crew.fresh(), approvals.isEmpty, ContinuousClock.now - heardAt >= Self.look * 2 {
+        if let held, crew.working.isEmpty, !crew.fresh(), approvals.isEmpty, asksWhose == 0, over || ContinuousClock.now - heardAt >= Self.look * 2 {
             self.held = nil
             close(held)
         }
     }
 
-    /// Whether the turn stays open though its reply is over: subagents of it work on.
+    /// Whether the turn stays open though its reply is over: subagents of it work on, or may, until their records have been read.
     private func holds(_ stop: ChatTurn.Stop) -> Bool {
         if endsCrew { return true }
         guard harness == "vibe", !crew.left.isEmpty else { return false }
-        heardOfCrew()
-        guard !crew.working.isEmpty || crew.fresh() else { return false }
         held = stop
         endSegment()
+        Task { await lookAtCrew(over: true) }
         watchCrew()
         tellCrew()
         return true
@@ -1041,6 +1064,8 @@ actor AcpEngine: ChatEngine {
             guard let model = begun?.model, (try? await restart(on: model)) != nil else { return }
             crew.leave()
             for agent in crew.agents where agent.state == .stopped { show(agent) }
+            for (call, one) in unnamed { emit(.agent(ChatAgent(id: call, call: call, task: one.task, state: .stopped, began: one.since, ended: Date()))) }
+            unnamed = [:]
             endsCrew = false
             crewTold = nil
             emit(.turnEnded(.cancelled, usage: usage == ChatUsage() ? nil : usage))
@@ -1338,8 +1363,27 @@ actor AcpEngine: ChatEngine {
         }
     }
 
+    /// Whose question it is, by the subagents' records.
+    private enum Whose { case unread, nobody, call(String) }
+    /// Questions whose asker is being looked for.
+    private var asksWhose = 0
+    /// Looks in the records whose question it is, away from here, and then asks it. A program that has been started again since
+    /// has no such question.
+    private func whose(_ step: String, _ request: AcpJSON, _ params: AcpJSON, looked: Int, after pause: Duration = .zero) {
+        let run = generation
+        asksWhose += 1
+        Task {
+            if pause > .zero { try? await Task.sleep(for: pause) }
+            let crew = crew
+            let call = await VibeCrew.away { crew.owner(of: step)?.call }
+            asksWhose -= 1
+            guard !ended, run == generation else { return }
+            permission(request, params, looked: looked, by: call.map(Whose.call) ?? .nobody)
+        }
+    }
+
     /// A permission request: an approval, with the agent's own options, or a question that Qwen Code asks this way.
-    private func permission(_ request: AcpJSON, _ params: AcpJSON) {
+    private func permission(_ request: AcpJSON, _ params: AcpJSON, looked: Int = 0, by found: Whose = .unread) {
         // One that was on its way as the person stopped the turn, or comes once it is over about a call of it: nobody is
         // asked, and the call is not allowed.
         let about = params["toolCall"]?["toolCallId"]?.string.flatMap { tools[$0]?.turn }
@@ -1350,9 +1394,27 @@ actor AcpEngine: ChatEngine {
         heardAt = .now
         let call = params["toolCall"] ?? .object([:])
         let toolID = call["toolCallId"]?.string ?? "permission-\(asking + 1)"
-        if turn == nil { open() }
         // Mistral Vibe asks for a subagent as if the main conversation asked: the card goes under the call that started it.
-        if harness == "vibe", tools[toolID] == nil { nesting = crew.owner(of: toolID)?.call }
+        var asker: String?
+        if harness == "vibe", tools[toolID] == nil {
+            switch found {
+            case .unread where !crew.left.isEmpty: return whose(toolID, request, params, looked: looked)
+            case .call(let call):
+                asker = call
+                // Its record says by now that it waits.
+                Task { await lookAtCrew() }
+            case .unread, .nobody:
+                if let opening {
+                    asker = opening
+                    asksAsItBegins(opening)
+                } else if !crew.working.isEmpty, looked < 8 {
+                    // It may be writing the step down just now. The card comes once it is known whose it is, and doesn't move then.
+                    return whose(toolID, request, params, looked: looked + 1, after: .milliseconds(50))
+                }
+            }
+        }
+        if turn == nil { open() }
+        nesting = asker
         defer { nesting = nil }
         if tools[toolID] == nil {
             // A request about no call the agent said: its card shows what the request does, as Hermes Agent's diff.

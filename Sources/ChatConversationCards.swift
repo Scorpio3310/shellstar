@@ -762,7 +762,7 @@ struct ChatApprovalCard: View {
         let call = self.call, harness = conversation.harness
         let change = ChatApprovalWords.change(call, of: approval)
         let command = change == nil ? ChatToolWords.command(call, harness: harness) : nil, purpose = ChatToolWords.purpose(call)
-        let detail = ChatApprovalWords.detail(approval, apart: [change == nil ? purpose : nil, command])
+        let detail = ChatApprovalWords.detail(approval, apart: [change == nil ? purpose : nil, command], named: conversation.asker(of: id) != nil)
             .map { ChatMarks.shown(ChatToolWords.short($0, folder: conversation.folder)) }
         let answers = ChatApprovalWords.answers(approval, harness: harness, command: command)
         let written = change.map(ChatDiffLine.whole) ?? command.map { ChatToolWords.shown($0, of: call) }

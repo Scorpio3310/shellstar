@@ -497,6 +497,26 @@ extension Tests {
         state.terminals.turned(chat)
         await lab.until { state.git.glances[tree]?.changes == 1 }
         check(state.enabled(.commit) && state.reason(.removeWorktree) == "1 file is not committed" && !state.enabled(.removeWorktree), "A turn's end has the folder looked at again")
+        // So has a turn that the person stopped: Commit… said that all was committed, with two new files there (QA of 1.0.3).
+        let fake = FakeChatEngine(), talking = OpenChat.still(folder: tree, model: large, tool: "claude", mode: .resume, phase: .running, activity: .idle)
+        let talk = ChatSessionController(harness: "claude", folder: tree, model: large, session: nil) { _ in fake }
+        state.terminals.add(talking)
+        talking.enterChat(talk, resting: true)
+        talk.load(nil)
+        // Not `until`, which waits for ever for what doesn't come.
+        func soon(_ holds: () -> Bool) async { for _ in 0 ..< 500 where !holds() { try? await Task.sleep(for: .milliseconds(20)) } }
+        try await talk.send("Write a file")
+        await soon { talking.activity == .working }
+        // A look that began as the chat came is over before the file is there, or it would find it in the place of the one at Stop.
+        try? await Task.sleep(for: .seconds(1))
+        let before = state.git.glances[tree]?.changes
+        lab.write("z\n", tree + "/z.txt")
+        await talk.stop()
+        await soon { state.git.glances[tree]?.changes == 2 }
+        check(before == 1 && talking.activity == .idle && state.git.glances[tree]?.changes == 2,
+              "Stop has it looked at again too: \(String(describing: talking.activity)), \(before ?? -1), then \(state.git.glances[tree]?.changes ?? -1)")
+        try fm.removeItem(atPath: tree + "/z.txt")
+        await talk.end()
         // What the person did outside the app, with no turn since: a file, and the folder moved away and back.
         lab.write("y\n", tree + "/y.txt")
         state.show(chat)

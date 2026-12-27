@@ -28,6 +28,8 @@ struct VibeCrew: Sendable {
         let call: String
         let task: String
         let began: Date
+        /// Since when it works, where it was heard of before it was known: it asked as it began.
+        var since: Date?
         var state = State.begun
         /// It waits for the person's answer.
         var asks = false
@@ -66,28 +68,53 @@ struct VibeCrew: Sendable {
 
     /// A turn begins: what ended before it is not of it.
     mutating func begin() { agents.removeAll { $0.state.ended } }
-    mutating func began(_ session: String, call: String, task: String, at now: Date = Date()) {
+    mutating func began(_ session: String, call: String, task: String, since: Date? = nil, at now: Date = Date()) {
         guard ChatHistory.plain(session), !agents.contains(where: { $0.id == session }) else { return }
-        agents.append(Agent(id: session, call: call, task: task, began: now))
+        agents.append(Agent(id: session, call: call, task: task, began: now, since: since))
     }
     /// Their program has gone, and they with it.
-    mutating func leave() { for place in agents.indices where !agents[place].state.ended { agents[place].state = .stopped } }
+    mutating func leave(at now: Date = Date()) {
+        for place in agents.indices where !agents[place].state.ended { (agents[place].state, agents[place].ended, agents[place].asks) = (.stopped, now, false) }
+    }
+    /// The tool that starts one.
+    static let starting = "agents.spawn"
 
-    /// Reads the journals of those that have not ended, where they grew. Returns the agents of which something is new.
-    mutating func look(at now: Date = Date()) -> [Agent] {
+    /// What was read of one's journal: `after` what had been read of it before, and `stamp` with this.
+    struct Reading: Equatable, Sendable {
+        let session: String, after: String, stamp: String
+        let said: Said
+    }
+    /// Reads the journals of those that have not ended, where they grew. It waits for the disk: what has to answer the person
+    /// meanwhile, a Stop above all, has it done `away`.
+    func readings() -> [Reading] {
+        left.compactMap { agent in
+            guard let journal = Journal(agent.id, in: root), !journal.parts.isEmpty, journal.stamp != agent.read else { return nil }
+            return Reading(session: agent.id, after: agent.read, stamp: journal.stamp, said: Self.read(Data(journal.ends().joined(separator: Data("\n".utf8)))))
+        }
+    }
+    /// Takes what was read. Returns the agents of which something is new. What was read before the newest word on one, or of one
+    /// that has ended since, is no news.
+    mutating func take(_ readings: [Reading], at now: Date = Date()) -> [Agent] {
         var news: [Agent] = []
-        for place in agents.indices where !agents[place].state.ended {
-            let files = journal(agents[place].id), stamp = files.map { $0.file.lastPathComponent + " \($0.size)" }.joined(separator: " ")
-            guard !files.isEmpty, stamp != agents[place].read else { continue }
+        for reading in readings {
+            guard let place = agents.firstIndex(where: { $0.id == reading.session }), !agents[place].state.ended, agents[place].read == reading.after else { continue }
             let before = agents[place]
-            agents[place].read = stamp
-            agents[place].take(Self.read(Data(files.compactMap { Self.tail($0.file) }.joined(separator: Data("\n".utf8)))), at: now)
+            agents[place].read = reading.stamp
+            agents[place].take(reading.said, at: now)
             var same = agents[place]
             same.read = before.read
             if same != before { news.append(agents[place]) }
         }
         return news
     }
+    /// Both at once, for records that nothing waits for.
+    mutating func look(at now: Date = Date()) -> [Agent] { take(readings(), at: now) }
+
+    /// Does what waits for the disk on a thread of its own, so that nobody else waits with it.
+    static func away<Value: Sendable>(_ work: @escaping @Sendable () -> Value) async -> Value {
+        await withCheckedContinuation { done in DispatchQueue.global(qos: .userInitiated).async { done.resume(returning: work()) } }
+    }
+
     /// Those of which no journal came in time. It is known that they began, and no more. Each is returned once.
     mutating func forgo(at now: Date = Date()) -> [Agent] {
         var gone: [Agent] = []
@@ -97,17 +124,12 @@ struct VibeCrew: Sendable {
         }
         return gone
     }
-    /// The agent that a request is about. Vibe names in it only the step ("effect-…"), which is in that agent's journal.
+    /// The agent that a request is about. Vibe names in it only the step ("effect-…"), which is in that agent's journal. It waits
+    /// for the disk, as `readings` does.
     func owner(of step: String) -> Agent? {
         guard step.hasPrefix("effect-") else { return nil }
         let id = Data(step.dropFirst("effect-".count).utf8)
-        return left.first { agent in journal(agent.id).contains { Self.tail($0.file)?.range(of: id) != nil } }
-    }
-    /// The newest parts of a session's journal, the older one first. Vibe begins a new one with each picture it takes of the
-    /// session, also after its last word: that one stays empty. And the first records of one don't say how the session is.
-    private func journal(_ session: String) -> [(file: URL, size: Int)] {
-        AcpHistory.vibeJournal(root.appendingPathComponent("\(session)/journal", isDirectory: true)).suffix(3)
-            .compactMap { file in Self.size(file).flatMap { $0 > 0 ? (file, $0) : nil } }.suffix(2)
+        return left.first { agent in Journal(agent.id, in: root)?.ends().contains { $0.range(of: id) != nil } == true }
     }
 
     // MARK: The journal
@@ -119,17 +141,6 @@ struct VibeCrew: Sendable {
         var step: Step?
         var says: String?
         var ended: Date?
-    }
-    /// How much of a journal's end is read: its records say all that is new, and a long output is one record.
-    static let most = 512 << 10
-
-    private static func size(_ file: URL) -> Int? { (try? fm.attributesOfItem(atPath: file.path))?[.size] as? Int }
-    private static func tail(_ file: URL) -> Data? {
-        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
-        defer { try? handle.close() }
-        let size = (try? handle.seekToEnd()) ?? 0
-        try? handle.seek(toOffset: size > UInt64(most) ? size - UInt64(most) : 0)
-        return try? handle.readToEnd()
     }
     /// The records of a journal's end, one a line: the first and the last may be cut off, and are no records then.
     static func read(_ data: Data) -> Said {
@@ -153,6 +164,74 @@ struct VibeCrew: Sendable {
             }
         }
         return said
+    }
+}
+
+/// The newest parts of a subagent's journal, the older one first, open to be read. Vibe begins a new one with each picture it
+/// takes of the session, also after its last word: that one stays empty. And the first records of one don't say how the session
+/// is.
+///
+/// The files are another program's. Only plain ones are read, in their own folder: a link leads nowhere, a pipe or a device in
+/// a journal's place is none and keeps nobody waiting, and of a long one the end is read.
+private final class Journal {
+    struct Part {
+        let name: String, size: Int
+        let file: Int32
+    }
+    let parts: [Part]
+    /// How much of a file's end is read: its records say all that is new, and a long output is one record.
+    private static let most = 512 << 10
+    var stamp: String { parts.map { "\($0.name) \($0.size)" }.joined(separator: " ") }
+    /// More files than this are no journal.
+    private static let files = 20_000
+
+    init?(_ session: String, in root: URL) {
+        guard ChatHistory.plain(session) else { return nil }
+        let own = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        // Without a "/" at its end, with which a link would be followed.
+        let above = open(root.path + "/" + session, own)
+        guard above >= 0 else { return nil }
+        defer { close(above) }
+        let folder = openat(above, "journal", own)
+        guard folder >= 0 else { return nil }
+        guard let list = fdopendir(folder) else { close(folder); return nil }
+        defer { closedir(list) }
+        var names: [String] = [], seen = 0
+        while let entry = readdir(list) {
+            seen += 1
+            guard seen <= Self.files else { return nil }
+            let name = withUnsafePointer(to: &entry.pointee.d_name) { $0.withMemoryRebound(to: CChar.self, capacity: Int(entry.pointee.d_namlen) + 1) { String(cString: $0) } }
+            if AcpHistory.vibeJournal(name) { names.append(name) }
+        }
+        var parts: [Part] = []
+        for name in names.sorted().suffix(3) {
+            let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard file >= 0 else { continue }
+            var info = stat()
+            guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size > 0 else { close(file); continue }
+            parts.append(Part(name: name, size: Int(info.st_size), file: file))
+        }
+        for part in parts.dropLast(2) { close(part.file) }
+        self.parts = parts.suffix(2)
+    }
+    deinit { for part in parts { close(part.file) } }
+
+    /// The ends of the files, each as long as it was when it was opened. The files are open for as long as this is there, so they
+    /// are read here and nowhere else.
+    func ends() -> [Data] {
+        withExtendedLifetime(self) {
+            parts.map { part in
+                let start = max(0, part.size - Self.most)
+                var data = Data(count: part.size - start), count = 0
+                data.withUnsafeMutableBytes { bytes in
+                    while count < bytes.count {
+                        let more = pread(part.file, bytes.baseAddress! + count, bytes.count - count, off_t(start + count))
+                        if more > 0 { count += more } else if more == 0 || errno != EINTR { break }
+                    }
+                }
+                return data.prefix(count)
+            }
+        }
     }
 }
 

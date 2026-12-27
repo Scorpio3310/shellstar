@@ -8,9 +8,11 @@ import Foundation
 /// the command: a line is read no further than its words, its joints and a few filters that change nothing.
 enum ChatShellWords {
     /// The command without the tool's own name before it, as Mistral Vibe titles a call ("bash: ls"), and without a step into
-    /// the chat's folder, or one in it, before what is done there.
+    /// the chat's folder before what is done there. A folder in that one is said in short, "in build: rm -rf *": where a command
+    /// runs may be all that matters.
     static func row(_ title: String, tool: String, folder: String) -> String {
-        inside(bare(title, tool: tool), folder: folder)
+        let (place, line) = inside(bare(title, tool: tool), folder: folder)
+        return place.isEmpty ? line : "in \(place): \(line)"
     }
 
     /// "bash: ls" is `ls`: the row says already that it ran.
@@ -22,15 +24,16 @@ enum ChatShellWords {
         return title
     }
 
-    /// `cd /p/src && ls` is `ls`, in a chat in `/p`. The place has to be written whole: one that the shell fills in, or that is
-    /// said from another folder, may be anywhere.
-    static func inside(_ line: String, folder: String) -> String {
-        guard folder.count > 1 else { return line }
-        var line = line
-        while let rest = entered(line, folder) { line = rest }
-        return line
+    /// `cd /p && ls` is `ls`, in a chat in `/p`, and `cd /p/src && ls` is that in `src`. The place has to be written whole: one that
+    /// the shell fills in, or that is said from another folder, may be anywhere. So may one behind a link, and the row says where
+    /// it leads: a link out of the chat's folder leaves the line as it is.
+    static func inside(_ line: String, folder: String) -> (place: String, line: String) {
+        var inside = (place: "", line: line)
+        guard folder.count > 1 else { return inside }
+        while let next = entered(inside.line, folder) { inside = next }
+        return inside
     }
-    private static func entered(_ line: String, _ folder: String) -> String? {
+    private static func entered(_ line: String, _ folder: String) -> (place: String, line: String)? {
         guard line.hasPrefix("cd ") else { return nil }
         var rest = line.dropFirst(3).drop { $0 == " " }, place: Substring
         if let quote = rest.first, quote == "\"" || quote == "'" {
@@ -48,14 +51,64 @@ enum ChatShellWords {
         let path = place == "~" || place.hasPrefix("~/") ? home + String(place.dropFirst()) : String(place)
         rest = rest.drop { $0 == " " }
         guard path.hasPrefix("/"), !path.components(separatedBy: "/").contains(".."), rest.hasPrefix("&&") else { return nil }
-        guard ChatFolderTrust.within(real(path), real(folder)) else { return nil }
         rest = rest.dropFirst(2).drop { $0 == " " || $0.isNewline }
-        return rest.isEmpty || rest.first == "&" ? nil : String(rest)
+        guard !rest.isEmpty, rest.first != "&", let there = real(path), let own = real(folder) else { return nil }
+        if there == own { return ("", String(rest)) }
+        return there.hasPrefix(own + "/") ? (String(there.dropFirst(own.count + 1)), String(rest)) : nil
     }
-    /// macOS has `/tmp`, `/var` and `/etc` in `/private`, and programs say either.
-    private static func real(_ path: String) -> String {
-        let path = path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
-        return path.hasPrefix("/private/") ? String(path.dropFirst("/private".count)) : path
+    /// Where a path leads, with every link in it followed: also `/tmp`, which is in `/private`. What is not there has none, and
+    /// stays as it is written. Nil for a link to nowhere, which may lead anywhere tomorrow.
+    private static func real(_ path: String) -> String? {
+        var head = path, below = ""
+        while true {
+            if let found = realpath(head, nil) {
+                defer { free(found) }
+                let there = String(cString: found)
+                return below.isEmpty ? there : (there == "/" ? "" : there) + below
+            }
+            var info = stat()
+            guard errno == ENOENT, lstat(head, &info) != 0, head.count > 1 else { return nil }
+            let whole = head as NSString
+            below = "/" + whole.lastPathComponent + below
+            head = whole.deletingLastPathComponent
+        }
+    }
+
+    /// The command inside the shell that runs it, `/bin/zsh -lc '…'`, as Codex says each: it quotes one with a single quote in
+    /// it the other way, `"grep 'x' a"`. A line that is anything more, or that the outer shell would fill in, is left as it is.
+    static func unwrapped(_ line: String) -> String {
+        guard let words = plain(line), words.count == 3, ["-lc", "-c"].contains(words[1]), !words[0].contains(" "),
+              ["sh", "bash", "zsh"].contains(words[0].split(separator: "/").last.map(String.init) ?? "") else { return line }
+        return words[2]
+    }
+    /// The words of a line in which a shell has nothing to do but to take the quotes off. Nil for any other.
+    private static func plain(_ line: String) -> [String]? {
+        var words: [String] = [], word = String.UnicodeScalarView(), open = false, quote: Unicode.Scalar?
+        var scalars = line.unicodeScalars[...]
+        while let next = scalars.popFirst() {
+            if quote == "'" {
+                if next == "'" { quote = nil } else { word.append(next) }
+                continue
+            }
+            switch next {
+            case "\"": (quote, open) = (quote == nil ? "\"" : nil, true)
+            case "'" where quote == nil: (quote, open) = ("'", true)
+            case "\\":
+                guard let escaped = scalars.popFirst() else { return nil }
+                // In double quotes the backslash stays before anything but these, and takes a line's break with it.
+                if quote != nil, !["\"", "\\", "$", "`", "\n"].contains(escaped) { word.append(next) }
+                if escaped != "\n" { word.append(escaped) }
+                open = true
+            case "$", "`": return nil
+            case _ where quote == nil && ";&|<>()#*?[]{}~!\n".unicodeScalars.contains(next): return nil
+            case " " where quote == nil, "\t" where quote == nil:
+                if open || !word.isEmpty { words.append(String(word)); word = String.UnicodeScalarView(); open = false }
+            default: word.append(next)
+            }
+        }
+        guard quote == nil else { return nil }
+        if open || !word.isEmpty { words.append(String(word)) }
+        return words
     }
 
     // MARK: Steps in the browser
@@ -63,8 +116,9 @@ enum ChatShellWords {
     /// The steps in the app's browser that a command is made of, in their order. Nil for one that does anything besides, or
     /// that may: only a wait, a word printed between two steps, and a filter that shortens a reply are passed over.
     static func steps(_ line: String, folder: String?) -> [(command: BrowserCommand, input: [String: Any])]? {
-        guard line.count <= 20_000, line.contains(BrowserWire.helperVariable) || line.contains("shellstar"),
-              let pieces = pieces(folder.map { inside(line.trimmingCharacters(in: .whitespacesAndNewlines), folder: $0) } ?? line) else { return nil }
+        guard line.count <= 20_000, line.contains(BrowserWire.helperVariable) || line.contains("shellstar") else { return nil }
+        let (place, rest) = folder.map { inside(line.trimmingCharacters(in: .whitespacesAndNewlines), folder: $0) } ?? (place: "", line: line)
+        guard place.isEmpty, let pieces = pieces(rest) else { return nil }
         var steps: [(command: BrowserCommand, input: [String: Any])] = []
         for piece in pieces {
             guard let first = piece.parts.first, !first.isEmpty else { return nil }

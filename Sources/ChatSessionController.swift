@@ -641,9 +641,10 @@ final class ChatSessionController {
             // A denied call that is said again as one that was stopped, as Qwen Code's "was canceled by the user" reads.
             guard let place = same[id], call.status == .cancelled || call.denied,
                   let index = turn.items.firstIndex(where: { $0.id == place }), case .tool(var told) = turn.items[index].content,
-                  told.status == .failed || call.denied && told.status == .cancelled, !told.denied else { continue }
+                  told.status == .failed || (call.denied || call.unanswered) && told.status == .cancelled, !told.denied else { continue }
             told.status = call.status
             told.denied = call.denied
+            told.unanswered = call.unanswered
             turn.items[index].content = .tool(told)
         }
         // What a file held before it was written whole is known only as it is written: said again, it reads as written over.

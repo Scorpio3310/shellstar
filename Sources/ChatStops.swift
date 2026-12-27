@@ -141,7 +141,9 @@ enum TurnError {
                   let record = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { continue }
             let type = record["type"] as? String
             // Helpers' turns and notes that Claude Code adds by itself are not the conversation's own.
-            guard type == "assistant" || type == "user", record["isSidechain"] as? Bool != true, record["isMeta"] as? Bool != true
+            guard type == "assistant" || type == "user", record["isSidechain"] as? Bool != true, record["isMeta"] as? Bool != true,
+                  // One that is only written down, and which no reply comes to: that an agent went with the program.
+                  record["queueTranscriptOnly"] as? Bool != true
                 else { continue }
             // A prompt or a tool's result: the reply to it is still to come.
             guard type == "assistant" else { return .unknown }

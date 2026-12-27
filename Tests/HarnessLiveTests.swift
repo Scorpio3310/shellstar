@@ -757,6 +757,37 @@ extension Tests {
         run.say("what they changed", files == ["one.txt", "three.txt", "two.txt"] && (!codex || chat.turnDiff.map(\.path) == ["three.txt"]), "undo has \(files), said \(chat.turnDiff.map(\.path))")
         await run.end(chat)
 
+        if codex {
+            // Stop All while the main agent waits for them by its own call, for up to a minute: it goes on at once.
+            let all = run.chat(permission: mode)
+            do { try await all.send("[waiting cmd sleep 36; echo g > late-g.txt | cmd sleep 37; echo h > late-h.txt] Use subagents") } catch { print("LIVE agents: \(error)") }
+            let began = await run.until(.seconds(40)) { runs("late-g.txt") && runs("late-h.txt") && all.agents.all.count == 2 }
+            try? await Task.sleep(for: .milliseconds(600))
+            let start = ContinuousClock.now
+            await withTaskGroup(of: Void.self) { group in for agent in all.agents.all { group.addTask { await all.end(command: agent.id) } } }
+            let over = await run.until(.seconds(20)) { !all.busy }, took = ContinuousClock.now - start
+            let users = all.turns.last?.items.count { if case .user = $0.content { true } else { false } }
+            // The model reads which ones by the ids that Codex gave it as it started them.
+            let ids = all.agents.all.map(\.id).joined(separator: ", "), named = run.told("The person stopped the subagents with the agent_ids \(ids). ")
+            run.say("Stop All, and the chat goes on", began && over && took < .seconds(8) && !runs("late-g.txt") && !runs("late-h.txt") && all.turns.last?.stop == .endTurn && users == 1 && all.agents.all.map(\.state) == [.stopped, .stopped] && named,
+                    "began \(began) over \(over) after \(took), \(how(all)), messages \(users ?? 0), told of \(ids) \(named)")
+            await run.end(all)
+        } else {
+            // Each asks before it does anything, the first before Vibe has said who it is.
+            let asks = run.chat(permission: .ask)
+            do { try await asks.send("[agents cmd touch asked-a.txt | cmd touch asked-b.txt] Use subagents") } catch { print("LIVE agents: \(error)") }
+            var named: [String] = [], seen: Set<String> = []
+            _ = await run.until(.seconds(60)) {
+                if let pending = asks.pendingApproval, seen.insert(pending.id).inserted {
+                    named.append((asks.asker(of: pending.id) ?? "nobody") + " of \(asks.agents.all.count)")
+                    Task { try? await Task.sleep(for: .milliseconds(300)); try? await asks.approve(pending.id, .once) }
+                }
+                return seen.count > 0 && !asks.busy
+            }
+            run.say("who asks", named == ["Agent: [cmd touch asked-a.txt] Do this of 1", "Agent: [cmd touch asked-b.txt] Do this of 2"] && run.file("asked-a.txt") != nil && run.file("asked-b.txt") != nil, "\(named) \(how(asks))")
+            await run.end(asks)
+        }
+
         // Stopped: while two run a command, and while one waits for one of its own.
         for (round, prompt) in ["[agents cmd sleep 31; echo a > late-a.txt | cmd sleep 32; echo b > late-b.txt] Use subagents",
                                 "[agents agents cmd sleep 33; echo c > late-c.txt | cmd sleep 34; echo d > late-d.txt] Use subagents"].enumerated() {

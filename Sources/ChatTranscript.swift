@@ -199,10 +199,11 @@ struct ChatTranscript: Equatable, Sendable {
             put(id, parent: parent, .tool(ChatToolCall(name: "", kind: .other, title: "", inputState: .incomplete, status: .running))) { content in
                 content.changeTool { call in
                     call.append(output: text)
-                    if call.status == .pending { call.status = .running }
+                    if call.status == .pending { (call.status, call.unanswered) = (.running, false) }
                 }
             }
         case .toolFinished(let id, let output, let failed):
+            if failed { left(id) }
             var made = ChatToolCall(name: "", kind: .other, title: "", inputState: .incomplete, status: failed ? .failed : .done)
             made.output = output ?? ""
             made.trimOutput()
@@ -211,6 +212,7 @@ struct ChatTranscript: Equatable, Sendable {
                     if let output { call.take(output: output) }
                     if call.inputState == .streaming { call.settleInput() }
                     call.status = call.stopped ? .cancelled : failed ? .failed : .done
+                    if !failed { call.unanswered = false }
                 }
             }
             if failed { refused(id) }
@@ -236,7 +238,10 @@ struct ChatTranscript: Equatable, Sendable {
                 approval.resolution = resolution
                 content = .approval(approval)
             }
-            if case .approval(let approval)? = item(id)?.content, let tool = approval.tool { refused(tool) }
+            if case .approval(let approval)? = item(id)?.content, let tool = approval.tool {
+                left(tool)
+                refused(tool)
+            }
         case .question(let id, let question):
             put(id, parent: parent, .question(question)) { content in
                 guard case .question = content else { return }
@@ -301,6 +306,18 @@ struct ChatTranscript: Equatable, Sendable {
     /// The person stops the turn: what fails in it from now on is what that ended.
     mutating func stop() { stopping = openTurn != nil }
 
+    /// A call that waited for an answer nobody gave never ran, whatever the harness makes of it. One that goes on after all, as
+    /// when a rule of the harness's lets it through, has run (`ChatToolCall.change`).
+    private mutating func left(_ tool: String) {
+        guard let place = places[tool], case .tool(let call) = turns[place.turn].items[place.item].content, call.status == .pending else { return }
+        let asked = turns[place.turn].items.compactMap { item -> ChatApproval? in
+            guard case .approval(let approval) = item.content, approval.tool == tool else { return nil }
+            return approval
+        }
+        guard !asked.isEmpty, asked.allSatisfy({ !$0.runs && ($0.pending || $0.resolution == .cancelled) }) else { return }
+        change(tool) { $0.changeTool { $0.unanswered = true } }
+    }
+
     /// A call that failed after the person was asked about it: one they said no to was denied, and one whose question
     /// went unanswered because the turn was stopped was stopped. The harness gives both back as failures.
     private mutating func refused(_ tool: String) {
@@ -321,6 +338,7 @@ struct ChatTranscript: Equatable, Sendable {
     private mutating func close(_ stop: ChatTurn.Stop) {
         guard openTurn != nil else { return }
         let last = turns.count - 1
+        for item in turns[last].items { if case .approval(let approval) = item.content, let tool = approval.tool { left(tool) } }
         for index in turns[last].items.indices {
             Self.close(&turns[last].items[index].content)
         }
@@ -442,7 +460,10 @@ extension ChatToolCall {
     mutating func change(_ update: ChatToolUpdate) {
         if let title = update.title { self.title = title }
         if let kind = update.kind { self.kind = kind }
-        if let status = update.status { self.status = status }
+        if let status = update.status {
+            self.status = status
+            if status == .running { unanswered = false }
+        }
         if let diffs = update.diffs { self.diffs = diffs }
         if let locations = update.locations { self.locations = locations }
         if let denied = update.denied { self.denied = denied }

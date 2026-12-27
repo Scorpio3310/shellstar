@@ -474,7 +474,7 @@ extension Tests {
     }
 
     /// A call the person said no to reads Denied, and one whose question went unanswered because the turn was stopped
-    /// reads Stopped, both quietly, not Failed in red: live, and read back from the records (QA round 4, N8).
+    /// reads Not run, both quietly, not Failed in red: live, and read back from the records (QA round 4, N8).
     static func chatViewRefusals() {
         var chat = ChatTranscript(session: ChatSession(id: "s", harness: "claude", folder: "/p", model: large, permission: .ask))
         chat.apply(.turnStarted(id: "turn-1"))
@@ -498,15 +498,28 @@ extension Tests {
         chat.apply(.approvalResolved(id: "ask-2", .cancelled))
         chat.apply(.toolFinished(id: "bash-2", output: ClaudeStreamTools.stopped, failed: true))
         chat.apply(.turnEnded(.cancelled, usage: nil))
-        check(call("bash-2", chat).map { $0.status == .cancelled } == true && call("bash-2", chat).flatMap(ChatToolSummary.of)?.text == "Stopped",
-              "A call whose question the stop left unanswered reads Stopped")
+        check(call("bash-2", chat).map { $0.status == .cancelled } == true && call("bash-2", chat).flatMap(ChatToolSummary.of)?.text == "Not run"
+              && call("bash-2", chat).map(ChatToolWords.verb) == "Run", "A call whose question the stop left unanswered never ran, and says so (QA of 1.0.3)")
         // The other way round: failed first, then the turn ends with the question open.
         chat.apply(.turnStarted(id: "turn-2"))
         chat.apply(.toolStarted(id: "bash-3", name: "Bash", kind: .execute, title: "./deploy.sh"))
         chat.apply(.approval(id: "ask-3", ChatApproval(tool: "bash-3", kind: .execute, summary: "Run ./deploy.sh")))
         chat.apply(.toolFinished(id: "bash-3", output: "No.", failed: true))
         chat.apply(.turnEnded(.cancelled, usage: nil))
-        check(call("bash-3", chat)?.status == .cancelled, "Also when the call fails before the turn ends")
+        check(call("bash-3", chat)?.status == .cancelled && call("bash-3", chat)?.unanswered == true, "Also when the call fails before the turn ends")
+        // Nor one whose question is still open as the turn ends. One that went on after its question was taken back has run, and so
+        // has one that was asked about while it ran.
+        chat.apply(.turnStarted(id: "turn-open"))
+        for id in ["open", "went", "types"] { chat.apply(.toolStarted(id: id, name: "Bash", kind: .execute, title: "sleep 9")) }
+        chat.apply(.approval(id: "ask-went", ChatApproval(tool: "went", kind: .execute, summary: "Run sleep 9")))
+        chat.apply(.approvalResolved(id: "ask-went", .cancelled))
+        chat.apply(.toolUpdated(id: "went", ChatToolUpdate(status: .running)))
+        var typed = ChatApproval(tool: "types", kind: .execute, summary: "Send input to sleep 9")
+        typed.runs = true
+        for (id, approval) in [("ask-types", typed), ("ask-open", ChatApproval(tool: "open", kind: .execute, summary: "Run sleep 9"))] { chat.apply(.approval(id: id, approval)) }
+        chat.apply(.turnEnded(.cancelled, usage: nil))
+        let ends = ["open", "went", "types"].map { id in call(id, chat).map { ChatToolWords.verb($0) + " " + (ChatToolSummary.of($0)?.text ?? "-") } ?? "-" }
+        check(ends == ["Run Not run", "Ran Stopped", "Ran Stopped"], "What waited never ran, and what ran was stopped: \(ends)")
         // A failure with nothing asked stays a failure.
         chat.apply(.turnStarted(id: "turn-3"))
         chat.apply(.toolStarted(id: "bash-4", name: "Bash", kind: .execute, title: "false"))
@@ -582,7 +595,7 @@ extension Tests {
               && ClaudeStreamTools.refused("The user doesn't want to proceed with this tool use. The tool use was rejected.") == ChatToolUpdate(denied: true)
               && ClaudeStreamTools.refused("The user doesn't want to proceed with this tool use. The tool use was rejected.", live: true) == ChatToolUpdate(status: .cancelled)
               && ClaudeStreamTools.refused("Permission to use Bash has been denied.", live: true) == ChatToolUpdate(denied: true)
-              && ClaudeStreamTools.refused(ClaudeStreamTools.stopped) == ChatToolUpdate(status: .cancelled)
+              && [ClaudeStreamTools.stopped, ClaudeStreamTools.unanswered].allSatisfy { ClaudeStreamTools.refused($0) == ChatToolUpdate(status: .cancelled, unanswered: true) }
               && ClaudeStreamTools.refused("[Request interrupted by user for tool use]") == ChatToolUpdate(status: .cancelled)
               && ClaudeStreamTools.refused("npm ERR! missing script: test") == nil,
               "Claude Code's words for a refused or stopped call are known")
@@ -627,7 +640,7 @@ extension Tests {
         var fetch = ChatToolCall(name: "WebFetch", kind: .fetch, title: "https://example.com", status: .failed)
         fetch.denied = true
         check(denied.map(ChatToolWords.verb) == "Run" && ChatToolWords.verb(edit) == "Edit" && ChatToolWords.verb(fetch) == "Fetch"
-              && call("bash-4", chat).map(ChatToolWords.verb) == "Ran" && call("bash-2", chat).map(ChatToolWords.verb) == "Ran",
+              && call("bash-4", chat).map(ChatToolWords.verb) == "Ran" && call("bash-6", chat).map(ChatToolWords.verb) == "Ran",
               "A denied call reads Run, Edit or Fetch; one that ran, failed or was stopped, Ran")
     }
 
@@ -739,6 +752,12 @@ extension Tests {
               "Each note of the person's answer is back under its call: \(turn.items.map(\.id))")
         let tools = turn.items.compactMap { if case .approval(let approval) = $0.content { approval.tool } else { nil } }
         check(tools == ["goose-tool-sleep", "call_touch", "call_test"] && turn.stop == .cancelled, "And names the call by its id as said again")
+        // One that never ran, as its question was open at Stop, is only stopped in most records.
+        var waited = ChatToolCall(name: "shell", kind: .execute, title: "touch late.txt", inputState: .whole, status: .cancelled)
+        waited.unanswered = true
+        let left = ChatSessionController.carried([ChatTurn(id: "live-2", items: [asked("live-user-2", "Write late"), ChatItem(id: "call_late", content: .tool(waited))], stop: .cancelled)],
+                                                 into: [ChatTurn(id: "again-2", items: [asked("again-user-2", "Write late"), tool("call_late", "touch late.txt", .cancelled)], stop: .cancelled)]).turns[0]
+        check(left.items.contains { if case .tool(let call) = $0.content { call.unanswered && call.status == .cancelled } else { false } }, "A call that never ran says so again when its turn is said again")
         // What the person committed is the app's own line, and stays once.
         var lined = shown
         lined[0].items.append(ChatItem(id: "git-1", content: .notice(ChatNote(level: .info, text: "Committed", git: .merged("main")))))
@@ -1739,6 +1758,26 @@ extension Tests {
         check(sent.filter { $0 == "interrupt" }.count == 1 && conversation.draft == "And the tests", "Escape with no turn running does nothing")
         await press(key("\r", 36))
         _ = await soon { conversation.status == .working }
+        // While a card asks, Escape is its Deny, as its button says, and never Stop: the turn goes on (QA of 1.0.3).
+        await fake.say(.toolStarted(id: "card", name: "Bash", kind: .execute, title: "touch a"), .toolUpdated(id: "card", ChatToolUpdate(status: .pending)),
+                       .approval(id: "ask-card", ChatApproval(tool: "card", kind: .execute, summary: "Run touch a", options: [.once, .session, .deny])))
+        _ = await soon { conversation.status == .waitingApproval }
+        conversation.draft = "Another name"
+        try? await Task.sleep(for: .milliseconds(150))
+        await press(key("\u{1B}", 53))
+        sent = await fake.asked
+        check(conversation.status == .waitingApproval && conversation.draft == "Another name" && !sent.contains("respond ask-card deny") && sent.filter { $0 == "interrupt" }.count == 1,
+              "With words for the card written, Escape does nothing, and the words stay: \(sent.suffix(3))")
+        conversation.draft = ""
+        try? await Task.sleep(for: .milliseconds(150))
+        await press(key("\u{1B}", 53))
+        let refused = await soon { await fake.asked.last == "respond ask-card deny" && conversation.status == .working }
+        sent = await fake.asked
+        check(refused && sent.filter { $0 == "interrupt" }.count == 1, "Escape denies the card, and the turn goes on: \(sent.suffix(3)) \(conversation.status)")
+        conversation.find.open()
+        await press(key("\u{1B}", 53))
+        sent = await fake.asked
+        check(!conversation.find.shown && conversation.status == .working && sent.filter { $0 == "interrupt" }.count == 1, "With find's bar open, Escape in the composer closes that and stops nothing")
         conversation.draft = "One"
         conversation.queue()
         conversation.draft = "Two"

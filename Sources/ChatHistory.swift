@@ -243,8 +243,9 @@ enum ClaudeHistory {
                 return
             }
             let text = user.text
-            if text.hasPrefix("<task-notification>"), !background.isEmpty { told(text) }
-            if text.hasPrefix("[Request interrupted by user") {
+            let origin = record["origin"]?["kind"]?.string, source = record["promptSource"]?.string, person = ClaudeSender.shows(origin: origin, source: source, text: text)
+            if text.hasPrefix("<task-notification>"), !person, !background.isEmpty { told(text) }
+            if ClaudeSender.stop(origin, text) {
                 placed()
                 close(.cancelled)
                 return
@@ -264,11 +265,9 @@ enum ClaudeHistory {
                 replied = true
                 return
             }
-            guard record["isMeta"]?.bool != true, record["isCompactSummary"]?.bool != true, record["toolUseResult"] == nil,
-                  // What the person typed in the terminal, queued there, or sent from the Chat view, which runs Claude Code as
-                  // its SDK does.
-                  ["typed", "queued", "sdk"].contains(record["promptSource"]?.string ?? "typed"),
-                  !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") else { return }
+            // What the person typed in the terminal, queued there, or sent from the Chat view, which runs Claude Code as its SDK
+            // does.
+            guard record["isMeta"]?.bool != true, record["isCompactSummary"]?.bool != true, record["toolUseResult"] == nil, person else { return }
             let images = user.content.compactMap { if case .image(let image) = $0 { image } else { nil } }
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else { return }
             placed()
@@ -290,7 +289,8 @@ enum ClaudeHistory {
             let parts = prompt.array ?? []
             let text = prompt.string ?? parts.filter { $0["type"]?.string == "text" }.compactMap { $0["text"]?.string }.joined(separator: "\n")
             let images = parts.compactMap { $0["type"]?.string == "image" ? $0["source"]?["data"]?.string : nil }
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<"), !text.isEmpty || !images.isEmpty else { return }
+            // That it was the person's is said by its kind ("prompt"), whatever it begins with.
+            guard !ClaudeSender.own(sent["origin"]?["kind"]?.string, text), !text.isEmpty || !images.isEmpty else { return }
             placed()
             let kept = pictures.map { folder in images.compactMap { Data(base64Encoded: $0).flatMap { ChatAttachments.keep($0, in: folder) } } }
             events.append(.user(id: sent["source_uuid"]?.string ?? record["uuid"]?.string ?? "joined-\(events.count)", ChatUserMessage.restored(text, pictures: kept ?? [])))
@@ -676,6 +676,11 @@ enum CodexHistory {
                 let words = payload["error"]?["message"]?.string
                 close(CodexAppServerEngine.cut(words) ? .maxTokens : words.map { .error($0) } ?? .endTurn)
             case "turn_aborted":
+                // The person's Stop ended its subagents too, of which Codex writes nothing down.
+                if turn != nil, payload["reason"]?.string == "interrupted" {
+                    for call in agents.values.sorted() { events.append(.toolUpdated(id: call, ChatToolUpdate(status: .cancelled))) }
+                    agents = [:]
+                }
                 close(payload["reason"]?.string == "interrupted" ? .cancelled : .error(payload["reason"]?.string))
             case "token_count":
                 guard !waiting, let info = payload["info"], let last = info["last_token_usage"] else { return }
@@ -710,6 +715,8 @@ enum CodexHistory {
         /// event and as an item, shows them once.
         mutating func prompt(_ message: ChatUserMessage) {
             let text = message.text
+            // The app's own word to the model, that the person stopped subagents.
+            guard !CodexAppServerEngine.isNote(text) else { return }
             if prompted, !busy, said == text { return }
             if turn == nil || prompted || busy { begin(nil) }
             waiting = false

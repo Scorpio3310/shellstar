@@ -246,8 +246,9 @@ struct BrowserDoing: Sendable, Equatable {
     @ObservationIgnored private var lanes: [UUID: [Lane]] = [:]
     @ObservationIgnored var refusals: [UUID: [Refusal]] = [:]
     @ObservationIgnored var serial = 0
-    /// Each chat's last command and whether it failed, so that the same failed call sent again is told so.
-    @ObservationIgnored private var calls: [UUID: Call] = [:]
+    /// Each chat's last command and whether it failed, so that the same failed call sent again is told so: the last that changes
+    /// something, and the last that only looks.
+    @ObservationIgnored private var calls: [UUID: [Bool: Call]] = [:]
     /// The harness started again in the chat's row: it never sent the calls before, so none of them failed for it.
     func forgetCalls(_ chat: UUID) { calls[chat] = nil }
 
@@ -723,7 +724,7 @@ struct BrowserDoing: Sendable, Equatable {
             switch answer {
             // Always too: what the tab asks next is answered here, whatever the policy makes of the site meanwhile.
             case .once, .always, .anySite: record.visit = site
-            case .deny: throw Stop(.blocked, refuse(record, url, reason).words(say, own: true), logged: true)
+            case .deny: throw Stop(.blocked, refuse(record, url, reason).words(say, own: true), logged: true, again: reason.passes)
             }
         }
     }
@@ -840,7 +841,7 @@ struct BrowserDoing: Sendable, Equatable {
             if let summary = outcome.step, let ran, isOpen(ran) || request.command == .tabs {
                 step(chat.id, request.command, summary, ok: true, tab: ran.name)
             }
-            if ![.status, .tabs].contains(request.command) { calls[chat.id] = Call(signature: Self.signature(request), failed: false) }
+            if ![.status, .tabs].contains(request.command) { calls[chat.id, default: [:]][changing] = Call(signature: Self.signature(request), failed: false) }
             // A program's own `open` is answered to the program: the agent's news waits for the agent.
             if opener { return .success(request.id, (ignored + [outcome.text]).joined(separator: "\n")) }
             let undrawn = Self.attends(request.command) ? ran.flatMap { self.undrawn($0, late: !drawn, picture: outcome.image != nil) } : nil
@@ -868,10 +869,11 @@ struct BrowserDoing: Sendable, Equatable {
             }
             // The same call that failed just before fails again: a small model otherwise sends it over and over. Not
             // a wait or a page that took too long: waiting again for what has not come yet is no mistake.
-            let signature = Self.signature(request), late = failure == .timeout
+            // Nor a site that the person has yet to answer for. A look at the page between the two is no other call.
+            let signature = Self.signature(request), late = failure == .timeout || (error as? Stop)?.again == true
             if ![.userControl, .off, .version].contains(failure) {
-                if !late, calls[chat.id] == Call(signature: signature, failed: true) { text = "This exact call failed before. Change it:\n" + text }
-                calls[chat.id] = Call(signature: signature, failed: !late)
+                if !late, calls[chat.id]?[changing] == Call(signature: signature, failed: true) { text = "This exact call failed before. Change it:\n" + text }
+                calls[chat.id, default: [:]][changing] = Call(signature: signature, failed: !late)
             }
             return .failure(request.id, failure, reply(chat.id, record, ignored + [text]), tab: record?.name)
         }
@@ -2476,7 +2478,7 @@ struct BrowserDoing: Sendable, Equatable {
     /// A navigation the agent asked for that did not happen: its own site, or one the page went on to.
     private func blocked(_ refusal: Refusal, asked url: URL?, _ say: Speech) -> Stop {
         let own = url.map { Self.site($0) == Self.site(refusal.url) } ?? true
-        return Stop(.blocked, refusal.words(say, own: own), logged: true)
+        return Stop(.blocked, refusal.words(say, own: own), logged: true, again: refusal.reason.passes)
     }
     /// A step in the pane's list. With two tabs or more it says its tab first.
     func step(_ chat: UUID, _ command: BrowserCommand, _ summary: String, ok: Bool, tab: String = "") {
@@ -2943,11 +2945,14 @@ extension BrowserHub {
         var logged = false
         /// It may be otherwise in a moment, such as a field that waits for what was chosen before it.
         var passing = false
-        init(_ failure: BrowserFailure, _ text: String, logged: Bool = false, passing: Bool = false) {
+        /// The same call is the right one to send again, as once the person has answered a question about a site.
+        var again = false
+        init(_ failure: BrowserFailure, _ text: String, logged: Bool = false, passing: Bool = false, again: Bool = false) {
             self.failure = failure
             self.text = text
             self.logged = logged
             self.passing = passing
+            self.again = again
         }
     }
     /// A command waiting for its chat's browser, or running in it.
@@ -2981,7 +2986,11 @@ extension BrowserHub {
     }
     /// A navigation that was not let through.
     struct Refusal {
-        enum Reason: Sendable { case policy, person, unanswered, superseded, off, closed, internet, site }
+        enum Reason: Sendable {
+            case policy, person, unanswered, superseded, off, closed, internet, site
+            /// The person has yet to answer: the same may be asked for again.
+            var passes: Bool { self == .unanswered || self == .superseded }
+        }
         let serial: Int
         let url: URL
         /// The site, or for a file its path.

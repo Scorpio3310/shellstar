@@ -41,6 +41,7 @@ extension Tests {
         answersTimes()
         try await answersText(temp)
         try await answersSeen(temp)
+        try await answersAgain(temp)
         try await answersWidth(temp)
         try await answersParts(temp)
         try await answersMeant(temp)
@@ -261,6 +262,35 @@ extension Tests {
         check(text.contains("</untrusted-content>\nIt is a download, and only the person can download files here.") && !text.contains("Ignore the person"), "A download, without the name that the page gives it outside the markers: \(text)")
         text = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(form, #""Picture""#))).text
         check(text.contains("</untrusted-content>\nIt asks for a file, and only the person can choose one.") && !text.contains("No change seen"), "A field for a file: \(text)")
+    }
+
+    /// The same failing call again is told so, also with a look at the page in between.
+    static func answersAgain(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/again", title: "Again", "<h1>Shop</h1><button>Save</button>")
+        await bench.open("/again")
+        let before = "This exact call failed before. Change it:"
+        func click(_ ref: String) async -> String { await bench.send(.click, BrowserArguments(ref: ref)).text }
+        var text = await click("e99")
+        check(!text.contains(before), "The first failure is told as it is: \(text)")
+        _ = await bench.send(.snapshot)
+        text = await click("e99")
+        check(text.hasPrefix(before), "The same again after a snapshot: \(text)")
+        text = await click("e98")
+        check(!text.contains(before), "Another call is not the same: \(text)")
+        _ = await click("Save")
+        text = await click("e98")
+        check(!text.contains(before), "One that worked in between makes it another try: \(text)")
+        _ = await bench.send(.snapshot, BrowserArguments(scope: "e97"))
+        _ = await click("Save")
+        text = await bench.send(.snapshot, BrowserArguments(scope: "e97")).text
+        check(text.hasPrefix(before), "A look that failed is told by the last look: \(text)")
+        // Nobody answers for a site: the same call is right once they have.
+        let site = BrowserArguments(url: "https://docs.example.test/")
+        _ = await bench.send(.open, site)
+        text = await bench.send(.open, site).text
+        check(!text.contains(before), "A site that nobody has answered for may be asked for again: \(text)")
     }
 
     /// A result the page writes as plain text is in the reply, as a control's change is.

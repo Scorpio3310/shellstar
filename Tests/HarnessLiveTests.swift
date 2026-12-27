@@ -840,6 +840,7 @@ extension Tests {
             return run.chat(session, permission: permission, trusted: true, launched: LiveLaunch(way, harness: run.harness, project: run.project, app: app, environment: values))
         }
         func runs(_ words: String) -> Bool { ProcessTree.table().contains { ProcessTree.arguments(of: $0.pid).last?.contains(words) == true && $0.pid != getpid() } }
+        func up(_ name: String) -> Bool { run.file("up-" + name) != nil }
         let word = run.harness == "claude" ? "bash" : "cmd", kinds = ["codex", "vibe"].contains(run.harness) ? ["plain", "agents"] : run.harness == "goose" ? ["plain", "unasked"] : ["plain"]
         // Goose goes on with what a kill cut off, and nothing keeps it from that yet.
         let ways: [(String, String?)] = app == nil ? [("closed", nil)] + (run.harness == "goose" ? [] : [("killed", nil)]) : [("closed", "open"), ("closed", "kept"), ("closed", "blocked")]
@@ -848,23 +849,26 @@ extension Tests {
             let first = chat(way, nil, kind == "plain" ? .ask : run.harness == "codex" ? .auto : .bypass), each = names.map { "\(word) echo up > up-\($0); sleep \(50 + number); echo x > \($0)" }.joined(separator: " | ")
             Task { try? await first.send(kind == "agents" ? "[agents \(each)] Use subagents" : "[\(each)] Run it") }
             var allowed: Set<String> = []
-            let began = await run.until(.seconds(40)) {
+            // Hermes Agent fetches its own parts at the first start in a home.
+            let began = await run.until(.seconds(run.harness == "hermes" ? 120 : 40)) {
                 if let pending = first.pendingApproval, allowed.insert(pending.id).inserted { Task { try? await first.approve(pending.id, .once) } }
-                return names.allSatisfy(runs)
+                return names.allSatisfy(up)
             }
             try? await Task.sleep(for: .milliseconds(800))
             if end == "killed" { run.kill(first); _ = await run.until(.seconds(10)) { !first.running } }
             await run.end(first)
             // After a kill a command may outlive its harness, as after any crash.
             let gone = end == "killed" ? true : await run.until(.seconds(5)) { !names.contains(where: runs) }
+            // Each command says that it begins. If it says so again, it was run again.
+            for name in names { try? fm.removeItem(atPath: run.project + "/up-" + name) }
             let requests = run.calls, session = first.session, again = chat(way, session), start = ContinuousClock.now
             _ = try? await again.ready()
             let opened = ContinuousClock.now - start
             try? await Task.sleep(for: .seconds(4))
             let more = run.calls - requests, busy = again.busy, asks = again.pendingApproval != nil, sent = ContinuousClock.now
-            let went = await run.turn(again, "Say hello", within: .seconds(15))
+            let went = await run.turn(again, "Say hello", within: .seconds(run.harness == "hermes" ? 60 : 15))
             // Goose runs a command that was cut off again, with the next message.
-            let anew = end == "closed" && names.contains(where: runs), took = ContinuousClock.now - sent, notes = again.transcript.acpNotices.map(\.text)
+            let anew = names.contains(where: up), took = ContinuousClock.now - sent, notes = again.transcript.acpNotices.map(\.text)
             run.say("\(end) with \(kind == "agents" ? "agents" : kind == "unasked" ? "a command without asking" : "a command") at work\(way.map { ", \($0) by the app" } ?? "")", began && gone && session != nil && more == 0 && !busy && !asks && !anew && went.ended && took < .seconds(5) && run.last(again).contains("Hello"),
                     "began \(began) gone \(gone) kept \(session != nil), by itself \(more) calls, the command again \(anew), busy \(busy) asks \(asks), opened after \(opened), answered \(went.ended) after \(took), \(run.last(again)) \(notes)")
             await run.end(again)

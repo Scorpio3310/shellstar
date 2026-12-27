@@ -65,6 +65,12 @@ extension AsterView {
         }
         return layer.value(forKey: path)
     }
+    /// Where a small one is at a moment, in pixels from the big one's box. Nil where it isn't there.
+    func little(_ place: Int, _ t: CFTimeInterval) -> (x: Int, y: Int)? {
+        guard let point = (Self.value("position", small[place], t) as? NSValue)?.pointValue, small[place].contents != nil else { return nil }
+        let dense = CGFloat(pixels) / size.cell, x = Int(((point.x - star.frame.minX) * dense).rounded())
+        return x > AsterTrack.away.x / 2 ? (x, Int(((size.box.height - point.y) * dense).rounded())) : nil
+    }
     /// Every part that can be seen at a moment: its picture, and its upper left corner in pixels from the box's.
     func shown(_ t: CFTimeInterval) -> [AsterPart.Name: (picture: CGImage, x: Int, y: Int, left: Int, top: Int)] {
         let dense = CGFloat(pixels) / size.cell
@@ -218,7 +224,7 @@ extension Tests {
         stage.look = kept
         stage.acts(.asks)
         check(await until { view.act == .asks } && !view.plays(AsterView.once) && view.row.shown.allSatisfy { $0 != nil } && view.row.more == 2, "And all its subagents stand there at once")
-        check(view.goes(AsterView.round) == nil && bench.moving.allSatisfy { $0.hasSuffix("round") }, "The small ones stand there, and lift in turn: \(bench.moving)")
+        check(view.goes(AsterView.round) == nil && bench.moving.allSatisfy { $0.contains("round") }, "The small ones stand there, and hop in turn: \(bench.moving)")
 
         // Reduce Motion and Low Power Mode, live.
         stage.acts(.uses(.command))
@@ -325,7 +331,42 @@ extension Tests {
                 for step in stride(from: 0, to: Int((until - run.ends) * 60), by: 11) { check(run.ends + Double(step) / 60 + 0.004, at: run.ends + Double(step) / 60) }
             }
         }
+        asterLittle(view, &apart, &looked)
         check(apart.isEmpty && looked > 5000, "What Core Animation plays is where the motion has every part, in \(looked) moments of \(pairs.count) changes in both sizes: \(apart.count) apart \(apart.prefix(8))")
+    }
+
+    /// The same for the small ones: as they come, ask, fail, finish and make way, and at work for ever.
+    private static func asterLittle(_ view: AsterView, _ apart: inout [String], _ looked: inout Int) {
+        let now = CACurrentMediaTime()
+        var ones: [(String, AsterFilm.Small)] = []
+        for place in 0 ..< AsterRow.places {
+            ones.append(("comes", AsterFilm.Small(place: place, state: .works, came: now + 0.16 * Double(place), turned: now)))
+            ones.append(("works", AsterFilm.Small(place: place, state: .works, came: now - 31, turned: now - 31)))
+            ones.append(("asks", AsterFilm.Small(place: place, state: .asks, came: now - 3, turned: now)))
+            ones.append(("fails", AsterFilm.Small(place: place, state: .failed, came: now - 3, turned: now)))
+            ones.append(("is through", AsterFilm.Small(place: place, state: .through, came: now - 9, turned: now)))
+            ones.append(("makes way", AsterFilm.Small(place: place, state: .works, came: now - 3, turned: now - 3, leaves: now)))
+        }
+        for size in AsterSize.allCases {
+            view.size = size
+            for (what, one) in ones {
+                let layer = view.small[one.place]
+                layer.removeAllAnimations()
+                view.play(one, on: layer, from: now)
+                for step in stride(from: 0, to: 60 * 50, by: 7) {
+                    let at = now + Double(step) / 60, pixels = Double(view.pixels)
+                    // The round has steps of its own, from when it begins.
+                    let since: Double = ((at + 0.004 - one.ends) * 60).rounded(.down) / 60
+                    let time: Double = at < one.ends ? at : one.ends + since
+                    let shown = view.little(one.place, at + 0.004)
+                    var expected: (x: Int, y: Int)?
+                    if let part = one.parts(time).first { expected = (Int(AsterMotion.near(part.x * pixels)), Int(AsterMotion.near(part.y * pixels))) }
+                    looked += 1
+                    if shown == nil && expected == nil { continue }
+                    guard let shown, let expected, shown.x == expected.x, shown.y == expected.y else { apart.append("\(size) small \(one.place) \(what) at \(String(format: "%.2f", at - now)): \(String(describing: shown)) and not \(String(describing: expected))"); break }
+                }
+            }
+        }
     }
 
     /// The page of the drawing, as letters: `drawing.js` writes them.
@@ -346,14 +387,6 @@ extension Tests {
             seen.insert("\(name) \(n)")
             if asterPage["\(name) \(n)"] != cells.letters { apart.append("\(name) \(n)" + (asterPage["\(name) \(n)"] == nil ? " (none)" : "")) }
         }
-        same("small-works", 0, AsterFilm.stands(.works))
-        same("small-works", 1, AsterArt.small(.works, 1))
-        same("small-asks", 0, AsterFilm.stands(.asks))
-        same("small-failed", 0, AsterFilm.stands(.failed))
-        for (n, cells) in AsterFilm.wave.enumerated() { same("small-through", n, cells) }
-        for n in 12 ... 13 { same("small-through", n, AsterFilm.stands(.through)) }
-        for (n, sunk) in AsterFilm.sinks.enumerated() { same("small-through", 14 + n, AsterFilm.stands(.through, sunk: sunk)) }
-        for (n, sunk) in AsterFilm.rises.enumerated() { same("small-comes", n, AsterFilm.stands(.works, sunk: sunk)) }
         for more in [5, 10, 36, 48, 72, 99] { same("count", more, AsterArt.count(more)) }
         var colours = 0
         for (name, dark) in [("ink-night", true), ("ink-day", false)] {
@@ -363,8 +396,8 @@ extension Tests {
                 if AsterInk(dark: dark).colour(key.last!) != UInt32(colour, radix: 16) { apart.append(key) }
             }
         }
-        let missed = Set(asterPage.keys.filter { $0.hasPrefix("small-") || $0.hasPrefix("count") || $0.hasPrefix("ink-") }).subtracting(seen)
-        check(apart.isEmpty && missed.isEmpty && colours > 80, "The small ones, the number and the colours are the page's, cell by cell: \(seen.count - colours) pictures and \(colours) colours: \(Array(apart.prefix(12))) \(Array(missed.prefix(8)))")
+        let missed = Set(asterPage.keys.filter { $0.hasPrefix("count") || $0.hasPrefix("ink-") }).subtracting(seen)
+        check(apart.isEmpty && missed.isEmpty && colours > 80, "The number and the colours are the page's, cell by cell: \(seen.count - colours) pictures and \(colours) colours: \(Array(apart.prefix(12))) \(Array(missed.prefix(8)))")
     }
 
     // MARK: Its menu
@@ -593,7 +626,10 @@ extension Tests {
                         let picture = size == .small ? picture : one.picture()
                         for place in 0 ..< min(count, AsterRow.places) {
                             let state: AsterCrew.State = !signs ? .works : place == 1 ? .asks : place == 3 ? .failed : .works
-                            let wrong = apart(picture, AsterFilm.stands(state), ink, x: size.box.width - CGFloat(AsterArt.wide + (place + 1) * AsterArt.apart) * size.cell, size)
+                            var stands = AsterCells(AsterArt.smallWide, AsterArt.smallHigh)
+                            let still = AsterMotion.still(place, state)
+                            stands.put(AsterArt.cells(still.picture), 0, Int(still.y) - 14)
+                            let wrong = apart(picture, stands, ink, x: size.box.width - CGFloat(AsterArt.wide + (place + 1) * AsterArt.apart) * size.cell, size)
                             if wrong > 0 { off.append("small one \(place) of \(rows.last!.0), \(name), \(size): \(wrong)") }
                         }
                         if count > AsterRow.places {

@@ -616,6 +616,18 @@ enum AsterMotion {
 
     // MARK: The small ones
 
+    /// How a small one stands where nothing may move. All on whole cells.
+    static func still(_ place: Int, _ state: AsterCrew.State) -> AsterPart {
+        let look: AsterPicture.Small = switch state {
+        case .works, .through: .init()
+        case .asks: .init(body: .waves, sign: true)
+        case .failed: .init(body: .hangs, dim: true, cross: 2)
+        }
+        return AsterPart(AsterPart.Name.smalls[place], .small(look), -20 * Double(place + 1) + 3, state == .failed ? 15 : 14)
+    }
+    /// How far one sinks behind the card's edge that goes without a word. After `goes` it is gone.
+    static func sinks(_ s: Double) -> Double { 20 * Curve.heavy(clamp(s / goes)) }
+
     /// A small star in its place so long after it came, and what it does since `at`. For 20 seconds each moves in a time of its own; after
     /// that it has one small hop, a look and a blink every 12 seconds, one after another. Nil once it has gone.
     static func small(_ place: Int, _ s: Double, _ state: AsterCrew.State = .works, since at: Double = 0) -> AsterPart? {

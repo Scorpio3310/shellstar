@@ -29,18 +29,22 @@ struct AsterCrew: Equatable, Sendable {
 /// The small ones beside the big star. Places stick: one that goes leaves its place to the next, and the others don't move.
 struct AsterRow: Equatable, Sendable {
     static let places = 5
-    /// One comes or goes in this time at the most, and stays for as long at least. The number changes no faster either.
+    /// The row changes once in this time at the most, and one stays for as long at least. The number changes no faster either.
     static let least = Duration.milliseconds(1200)
+    /// Those that are there at one look come together, one so long after the other.
+    static let apart = Duration.milliseconds(160)
     /// How long one that failed stays.
-    static let mourned = Duration.seconds(10)
+    static let mourned = Duration.milliseconds(5600)
     /// How long one that has finished waves before it goes.
-    static let waving = Duration.milliseconds(1800)
+    static let waving = Duration.milliseconds(1750)
 
     typealias Moment = ContinuousClock.Instant
     struct Place: Equatable, Sendable {
         var id: String
         var state: AsterCrew.State
+        /// When it came, and since when it does what it does.
         fileprivate(set) var since: Moment
+        fileprivate(set) var turned: Moment
         fileprivate var failed: Moment?
         fileprivate var waves: Moment?
     }
@@ -71,6 +75,7 @@ struct AsterRow: Equatable, Sendable {
         for index in shown.indices {
             guard var place = shown[index], let state = states[place.id] else { continue }
             if state == .failed, place.state != .failed { place.failed = now }
+            if state != place.state { place.turned = now }
             (place.state, place.waves) = (state, nil)
             shown[index] = place
         }
@@ -84,13 +89,13 @@ struct AsterRow: Equatable, Sendable {
             let calls = hidden().filter { $0.state == .asks } + hidden().filter { $0.state == .failed }
             for agent in calls {
                 guard let last = shown.lastIndex(where: { $0?.state == .works && states[$0?.id ?? ""] == .works }) else { break }
-                shown[last] = Place(id: agent.id, state: agent.state, since: now, failed: agent.state == .failed ? now : nil)
+                shown[last] = Place(id: agent.id, state: agent.state, since: shown[last]?.since ?? now, turned: now, failed: agent.state == .failed ? now : nil)
             }
         }
 
         if first {
-            // The chat comes into view: they stand there.
-            for agent in hidden().prefix(Self.places).enumerated() { shown[agent.offset] = Place(id: agent.element.id, state: agent.element.state, since: now) }
+            // The chat comes into view: they stand there, as if they had come long ago.
+            for agent in hidden().prefix(Self.places).enumerated() { shown[agent.offset] = Place(id: agent.element.id, state: agent.element.state, since: now - .seconds(20), turned: now - .seconds(20)) }
             moved = now
         } else {
             /// Somebody waits, and there is no place.
@@ -109,14 +114,18 @@ struct AsterRow: Equatable, Sendable {
                 if let one = leaving.first(where: { now >= shown[$0]!.since + Self.least }), now >= may {
                     if shown[one]!.state == .failed { gone.insert(shown[one]!.id) }
                     if waves, crew.through.contains(shown[one]!.id), !wanted() {
-                        (shown[one]!.state, shown[one]!.waves) = (.through, now)
+                        (shown[one]!.state, shown[one]!.waves, shown[one]!.turned) = (.through, now, now)
                         wake(now + Self.waving)
                     } else {
                         shown[one] = nil
                     }
                     moved = now
-                } else if let free, let next, now >= may {
-                    shown[free] = Place(id: next.id, state: next.state, since: now, failed: next.state == .failed ? now : nil)
+                } else if free != nil, next != nil, now >= may {
+                    let come = hidden()
+                    for (nth, place) in shown.indices.filter({ shown[$0] == nil }).enumerated() where nth < come.count {
+                        let one = come[nth], since = now + Self.apart * nth
+                        shown[place] = Place(id: one.id, state: one.state, since: since, turned: since, failed: one.state == .failed ? now : nil)
+                    }
                     moved = now
                 }
                 // Another one may be waiting to come or go.

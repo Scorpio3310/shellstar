@@ -46,7 +46,7 @@ extension Tests {
         check(little() == 0 && view.number.contents == nil, "And none comes as an agent fails")
         state.setAsterAgents(true)
         check(await until(.seconds(12)) { little() == 5 && view.row.more == 4 }, "On again they are back")
-        check(await until(.seconds(12)) { view.small.allSatisfy { !view.plays(AsterView.once, on: $0) } && view.small[0].animation(forKey: AsterView.round) != nil }, "And lift one after the other")
+        check(await until(.seconds(12)) { view.small.allSatisfy { ($0.animationKeys() ?? []).contains { $0.hasPrefix(AsterView.round) } } }, "And hop one after the other")
 
         state.setAsterMoves(false)
         await bench.rest(40)
@@ -61,7 +61,7 @@ extension Tests {
         check(await until(.seconds(12)) { view.act == .finished } && still(), "Finished it has its tick and doesn't hop")
         state.setAsterMoves(true)
         Task { try? await bench.conversation.send("Go on") }
-        check(await until(.seconds(12)) { view.act == .dots && view.goes(AsterView.round) != nil }, "Let to move again, it moves with what comes next")
+        check(await until(.seconds(12)) { view.act == .dots && view.goes(AsterView.round) != nil }, "Let to move again, it moves with what comes next: \(String(describing: view.act)), \(view.parts.count) parts, \(view.layers.compactMap { $0.animationKeys() }.joined().prefix(4)), \(view.isHidden), \(bench.conversation.status)")
 
         state.setAsterAgents(false)
         state.setAster(false)

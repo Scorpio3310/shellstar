@@ -74,7 +74,7 @@ final class AsterView: NSView {
             guard size != oldValue else { return }
             arrange()
             play()
-            if visible, yields != yielded { stand(from: nil) }
+            if visible { stand(from: row) }
             tell()
         }
     }
@@ -95,7 +95,9 @@ final class AsterView: NSView {
 
     /// The big star with its thing, in parts: each is a layer of its own in this one, which cuts them off at the card's edge. Then the
     /// small ones from it to the left, and the number.
-    let star = CALayer(), small = (0 ..< AsterRow.places).map { _ in CALayer() }, number = CALayer()
+    let star = CALayer(), small = (0 ..< AsterRow.places).map { _ in AsterView.part(clipped: false).inner }, number = CALayer()
+    /// The small ones and the number are in this one, and come up from behind the card's edge as the big one's thing does.
+    private let crew = CALayer()
     private(set) var act: AsterAct?
     /// The act as it goes on: where each part of it is at any moment.
     private(set) var run: AsterRun?
@@ -112,8 +114,6 @@ final class AsterView: NSView {
     private var past = AsterPast(), tick = AsterTick()
     private var wish = Wishes(), ink = AsterInk(dark: false)
     private var visible = true
-    /// The moment the small ones count their pictures from.
-    private let start = CACurrentMediaTime()
     private var waking: Task<Void, Never>?
     private var changing: Task<Void, Never>?
     /// Which following is the latest: an earlier one's change, still on its way, reads nothing.
@@ -127,15 +127,16 @@ final class AsterView: NSView {
         wantsLayer = true
         layerContentsRedrawPolicy = .never
         setAccessibilityElement(false)
-        for one in [star, number] + small {
+        for one in [star, crew, number] {
             one.magnificationFilter = .nearest
             one.minificationFilter = .nearest
             one.contentsGravity = .resize
             // A new picture is there at once.
             one.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "hidden": NSNull()]
-            layer?.addSublayer(one)
+            (one === number ? crew : layer)?.addSublayer(one)
         }
-        star.masksToBounds = true
+        for one in small { crew.addSublayer(one) }
+        (star.masksToBounds, crew.masksToBounds) = (true, true)
         number.anchorPoint = .zero
         arrange()
     }
@@ -146,10 +147,13 @@ final class AsterView: NSView {
         setFrameSize(size.box)
         invalidateIntrinsicContentSize()
         star.frame = CGRect(x: right - CGFloat(AsterArt.wide) * cell, y: 0, width: CGFloat(AsterArt.wide) * cell, height: CGFloat(AsterArt.high) * cell)
-        for (place, one) in small.enumerated() {
-            one.frame = CGRect(x: star.frame.minX - CGFloat((place + 1) * AsterArt.apart) * cell, y: 0, width: CGFloat(AsterArt.smallWide) * cell, height: CGFloat(AsterArt.smallHigh) * cell)
-        }
+        crew.frame = CGRect(origin: .zero, size: size.box)
         number.frame = numberFrame
+    }
+
+    /// Where a small one stands, with room for its sign.
+    func room(_ place: Int) -> CGRect {
+        CGRect(x: star.frame.minX - CGFloat((place + 1) * AsterArt.apart) * size.cell, y: 0, width: CGFloat(AsterArt.smallWide) * size.cell, height: CGFloat(AsterArt.smallHigh) * size.cell)
     }
 
     override var intrinsicContentSize: NSSize { size.box }
@@ -280,13 +284,14 @@ final class AsterView: NSView {
     func redraw(reads: Bool = false) {
         guard dress(), visible, act != nil else { return }
         play()
-        stand(from: nil)
+        stand(from: row)
         if reads { read() }
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         play()
+        if visible { stand(from: row) }
     }
 
     /// Takes the wishes and the look as they are now. Returns whether anything is another than before.
@@ -334,7 +339,7 @@ final class AsterView: NSView {
         guard shown, let act else { return [] }
         let big = AsterShape(frame: star.frame, cells: outlines[act] ?? AsterFilm.outline(act))
         guard !yields else { return [big] }
-        let little = zip(small, row.shown).compactMap { one, place in place.map { AsterShape(frame: one.frame, cells: AsterArt.small($0.state).outline, close: true) } }
+        let little = row.shown.enumerated().compactMap { place, one in one.map { AsterShape(frame: room(place), cells: AsterArt.cells(AsterMotion.still(place, $0.state).picture).outline, close: true) } }
         return [big] + little + (row.more > 0 ? [AsterShape(frame: numberFrame, cells: AsterArt.count(row.more).outline, close: true)] : [])
     }
     private var outlines: [AsterAct: AsterCells] = [:]
@@ -364,10 +369,6 @@ final class AsterView: NSView {
         guard let one = layer.animation(forKey: key) else { return false }
         return one.repeatCount == .infinity || one.beginTime + one.duration > CACurrentMediaTime()
     }
-    private func add(_ once: [AsterCells], to layer: CALayer, from begin: CFTimeInterval) {
-        if let film = Self.film(once.map(image), from: begin, again: false) { layer.add(film, forKey: Self.once) }
-    }
-
     func show(_ next: AsterAct, _ way: AsterShow.Way) {
         let scene = AsterScene(next), now = CACurrentMediaTime()
         // Only this act's pictures are kept, and those of the one before, which may be back at once.
@@ -474,11 +475,8 @@ final class AsterView: NSView {
             layer.add(film(once, from: from, long: ends - from, again: false), forKey: Self.once + " " + path)
         }
     }
-    private func moment() -> CFTimeInterval {
-        start + ((CACurrentMediaTime() - start) / AsterFilm.picture).rounded(.down) * AsterFilm.picture
-    }
-
-    /// The small ones as the row has them. `from`: how they stood, for what comes and goes; nil puts them there.
+    /// The small ones as the row has them. `from`: how they stood, for what goes. Where one stands on as it was, nothing is given anew,
+    /// unless the row is the same: then all of it is, with another look, size or wish. Nil puts them there.
     private func stand(from before: AsterRow?) {
         let was = yielded
         yielded = yields
@@ -486,49 +484,54 @@ final class AsterView: NSView {
             for one in small + [number] { one.removeAllAnimations(); one.contents = nil }
             return
         }
-        // Back after the button they stand there, and don't come.
-        let before = was ? nil : before
+        // Back after the button they stand there, as they would by now.
+        let before = was ? nil : before, anew = before == nil || before == row
+        let here = CACurrentMediaTime(), now = clock()
+        /// The clock's moments on Core Animation's.
+        func media(_ moment: ContinuousClock.Instant) -> Double { here + now.duration(to: moment) / .seconds(1) }
         for (index, one) in small.enumerated() {
-            let was = before?.shown[index], now = row.shown[index]
-            if let was, let now, was.id == now.id, was.state == now.state, one.contents != nil { continue }
+            let old = before?.shown[index], new = row.shown[index]
+            if !anew, old == new { continue }
             one.removeAllAnimations()
-            one.contents = now.flatMap { image(AsterFilm.stands($0.state)) }
-            guard !wish.still else { continue }
-            if now?.state == .works, let round = Self.film(AsterFilm.lift(place: index).map(image), from: start, again: true) { one.add(round, forKey: Self.round) }
-            guard before != nil else { continue }
-            let once: [AsterCells] = switch (was, now) {
-            case (nil, let now?): AsterFilm.rises.map { AsterFilm.stands(now.state, sunk: $0) }
-            case (let was?, nil): AsterFilm.sinks.map { AsterFilm.stands(was.state, sunk: $0) }
-            case (_?, let now?) where now.state == .through: AsterFilm.wave
-            default: []
+            guard let new else {
+                if anew || wish.still { one.contents = nil } else if let old {
+                    play(AsterFilm.Small(place: index, state: old.state, came: media(old.since), turned: media(old.turned), leaves: old.state == .through || old.state == .failed ? nil : here), on: one, from: here)
+                }
+                continue
             }
-            add(once, to: one, from: moment())
+            if wish.still { stand(AsterMotion.still(index, new.state), on: one) } else {
+                play(AsterFilm.Small(place: index, state: new.state, came: media(new.since), turned: media(new.turned)), on: one, from: here)
+            }
         }
         guard row.more > 0 else { number.contents = nil; return }
         number.contents = image(AsterArt.count(row.more))
         number.frame = numberFrame
     }
-
-    /// Pictures one after the other, each as long as `AsterFilm.picture`; those that are the same are one. Nil where nothing changes.
-    private static func film(_ pictures: [CGImage?], from begin: CFTimeInterval, again: Bool) -> CAKeyframeAnimation? {
-        var values: [CGImage] = [], times: [NSNumber] = []
-        for (index, picture) in pictures.enumerated() {
-            guard let picture, picture !== values.last else { continue }
-            values.append(picture)
-            times.append(NSNumber(value: Double(index) / Double(pictures.count)))
+    /// Gives Core Animation what a small one does from now on.
+    func play(_ little: AsterFilm.Small, on layer: CALayer, from now: Double) {
+        let ends = max(little.ends, now), goes = little.state == .works && little.leaves == nil
+        let once = now < ends ? AsterFilm.tracks(from: now, to: ends, pixels: pixels, little.parts).first : nil
+        let then = AsterFilm.tracks(from: ends, to: goes ? ends + AsterFilm.Small.round : ends, pixels: pixels, little.parts).first
+        lay(once, then, goes ? AsterFilm.Small.round : 0, on: layer, ends)
+    }
+    private func stand(_ part: AsterPart, on layer: CALayer) {
+        var part = part
+        part.x -= 3
+        lay(nil, AsterFilm.tracks(from: 0, to: 0, pixels: pixels) { _ in [part] }.first, 0, on: layer, 0)
+    }
+    private func lay(_ once: AsterTrack?, _ then: AsterTrack?, _ long: Double, on layer: CALayer, _ ends: Double) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        layer.contentsScale = 1 / size.cell
+        layer.bounds.size = CGSize(width: CGFloat(AsterArt.smallWide) * size.cell, height: CGFloat(AsterArt.smallHigh) * size.cell)
+        func drawn(_ track: AsterTrack) -> [(Double, Any)] { track.pictures.compactMap { one in image(AsterArt.cells(one.picture)).map { (one.at, $0) } } }
+        func points(_ places: [(at: Double, x: Int, y: Int)]) -> [(Double, Any)] {
+            places.map { ($0.at, NSValue(point: CGPoint(x: star.frame.minX + CGFloat($0.x) / dense, y: size.box.height - CGFloat($0.y) / dense))) }
         }
-        guard values.count > (again ? 1 : 0) else { return nil }
-        let film = CAKeyframeAnimation(keyPath: "contents")
-        film.values = values
-        film.keyTimes = times + [1]
-        film.calculationMode = .discrete
-        film.duration = Double(pictures.count) * AsterFilm.picture
-        film.beginTime = begin
-        film.repeatCount = again ? .infinity : 1
-        film.isRemovedOnCompletion = !again
-        // Seven pictures a second at the most: no display has to run fast for it.
-        film.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 30, preferred: 15)
-        return film
+        let away = [(at: ends, x: AsterTrack.away.x, y: AsterTrack.away.y)]
+        film("contents", layer, once.map(drawn), then.map { (drawn($0), long) }, ends)
+        film("position", layer, once.map { points($0.places) }, (points(then?.places ?? away), long), ends)
     }
 
     // MARK: Its menu
@@ -538,7 +541,7 @@ final class AsterView: NSView {
         guard let act else { return false }
         // Where it has nothing at its right, there is only the star.
         let alone = act == .rests || act == .waitsForCrew, big = alone ? CGRect(x: star.frame.minX, y: 0, width: CGFloat(AsterArt.starWide) * size.cell, height: star.frame.height) : star.frame
-        return big.contains(point) || !yielded && small.indices.contains { row.shown[$0] != nil && small[$0].frame.contains(point) } || !yielded && row.more > 0 && number.frame.contains(point)
+        return big.contains(point) || !yielded && small.indices.contains { row.shown[$0] != nil && room($0).contains(point) } || !yielded && row.more > 0 && number.frame.contains(point)
     }
     /// Only a click for a menu is its own. Every other one goes to what is under it.
     override func hitTest(_ point: NSPoint) -> NSView? {

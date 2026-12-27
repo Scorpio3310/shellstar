@@ -221,7 +221,7 @@ extension Tests {
             await crewed.engine.say(.toolStarted(id: "a\(part)", name: "Agent", kind: .other, title: "Part \(part)"), .toolInput(id: "a\(part)", "{}"), .toolUpdated(id: "a\(part)", ChatToolUpdate(status: .running)))
         }
         guard let one = crewed.aster else { return check(false, "Aster stands beside ten agents") }
-        check(await until(.seconds(12)) { one.row.shown.allSatisfy { $0 != nil } && one.row.more == 5 } && one.act == .waitsForCrew && crewed.views(AsterView.self).count == 1 && one.layer?.sublayers?.count == 7,
+        check(await until(.seconds(12)) { one.row.shown.allSatisfy { $0 != nil } && one.row.more == 5 } && one.act == .waitsForCrew && crewed.views(AsterView.self).count == 1 && one.small.count == 5 && one.layer?.sublayers?.count == 2,
               "With ten agents there is one Aster in the chat, with five small ones and +5: \(one.row.shown.count { $0 != nil }) and +\(one.row.more), \(crewed.views(AsterView.self).count) view")
         var turned: Set<String> = []
         for act in AsterAct.all {
@@ -520,7 +520,7 @@ extension Tests {
             bench.scroll(to: .greatestFiniteMagnitude)
             check(await until { bench.patch?.ground?.button == nil }, "At the end the button goes")
             for _ in 0 ..< 3 { await bench.rest(60) }
-            check(view.small.allSatisfy { $0.contents != nil && !view.plays(AsterView.once, on: $0) } && view.number.contents != nil && patch.lies == 0, "And they stand there again, without coming anew")
+            check(view.small.indices.allSatisfy { (view.little($0, CACurrentMediaTime())?.y ?? 99) <= 14 * view.pixels } && view.number.contents != nil && patch.lies == 0, "And they stand there again, without coming anew")
             // What it asks is under what shows: the button says so, in words.
             await bench.engine.say(.toolStarted(id: "b", name: "Bash", kind: .execute, title: "npm test"), .toolInput(id: "b", "{\"command\":\"npm test\"}"), .approval(id: "q", ChatApproval(tool: "b", kind: .execute, summary: "Run npm test", options: [.once, .deny])))
             check(await until { view.act == .asks }, "It asks")

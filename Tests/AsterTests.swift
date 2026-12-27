@@ -365,18 +365,26 @@ extension Tests {
             let again = row.look(crew(count), now: at(0))
             check(row.shown.count { $0 != nil } == stand && row.more == more && again == nil, "\(count) subagents: \(stand) stand there and +\(more): \(ids(row))")
         }
+        do {
+            var row = AsterRow()
+            _ = row.look(crew(3), now: at(0))
+            check(row.shown.compactMap { $0?.since } == [at(-20), at(-20), at(-20)], "Those that are there as the chat comes into view stand as if they had come long ago")
+            let way = stride(from: 0.0, through: 0.5, by: 1 / 60.0).compactMap { AsterFilm.Small(place: 0, state: .works, came: -20, turned: -20, leaves: 0).parts($0).first?.y }
+            check((17 ... 19).contains(way.count) && zip(way, way.dropFirst()).allSatisfy { $0 <= $1 } && way.last! > way.first! + 12, "One that makes way sinks behind the edge: \(way.first!) to \(way.last!) in \(way.count) steps")
+        }
         check(AsterArt.count(115) == AsterArt.count(99) && AsterArt.count(99) != AsterArt.count(98), "The number is +99 at the most")
 
-        // One comes in 1.2 seconds at the most.
+        // Those that begin at once come together, one shortly after the other. The next change is 1.2 seconds later at the soonest.
         var row = AsterRow()
         _ = row.look(crew(0), now: at(0))
         var again = row.look(crew(3), now: at(2))
-        check(ids(row) == ["0", "-", "-", "-", "-"] && again == at(3.2) && row.more == 0, "Of three that begin at once one comes, and those on their way are no number: \(ids(row))")
-        _ = row.look(crew(3), now: at(3.1))
-        check(ids(row) == ["0", "-", "-", "-", "-"], "The next not before 1.2 seconds")
-        again = row.look(crew(3), now: at(3.2))
-        _ = row.look(crew(3), now: at(4.4))
-        check(ids(row) == ["0", "1", "2", "-", "-"], "First come, first: \(ids(row))")
+        check(ids(row) == ["0", "1", "2", "-", "-"] && again == nil && row.more == 0 && row.shown.compactMap { $0?.since } == [at(2), at(2.16), at(2.32)], "Three that begin at once come together, one shortly after the other: \(ids(row))")
+        again = row.look(crew(4), now: at(3.1))
+        check(ids(row) == ["0", "1", "2", "-", "-"] && again == at(3.2) && row.more == 0, "The next not before 1.2 seconds, and one on its way is no number")
+        _ = row.look(crew(4), now: at(3.2))
+        check(ids(row) == ["0", "1", "2", "3", "-"], "First come, first: \(ids(row))")
+        row = AsterRow()
+        _ = row.look(crew(3), now: at(0))
         // Places stick.
         var left = crew(3)
         left.agents.remove(at: 1)
@@ -402,7 +410,7 @@ extension Tests {
         ended.agents.remove(at: 1)
         ended.through = ["a1"]
         again = row.look(ended, now: at(5))
-        check(waving(row) == [1] && again == at(6.8) && ended.works, "One that has finished waves for 1.8 seconds: \(ids(row)), \(String(describing: again.map { AsterRig.start.duration(to: $0) }))")
+        check(waving(row) == [1] && again == at(6.75) && ended.works, "One that has finished waves for 1.75 seconds: \(ids(row)), \(String(describing: again.map { AsterRig.start.duration(to: $0) }))")
         ended.agents.append(.init(id: "a8", state: .works))
         _ = row.look(ended, now: at(6.3))
         check(waving(row) == [1] && ids(row) == ["0", "1", "2", "8", "-"], "The next one has another place meanwhile: \(ids(row))")
@@ -415,9 +423,10 @@ extension Tests {
         ended.agents.remove(at: 1)
         ended.through = ["a1"]
         _ = row.look(ended, now: at(5))
+        let stood = row.shown[1]?.since
         _ = row.look(crew(3), now: at(5.5))
         _ = row.look(crew(3), now: at(7))
-        check(waving(row).isEmpty && ids(row) == ["0", "1", "2", "-", "-"] && row.shown[1]?.state == .works, "One that goes on after all stays: \(ids(row))")
+        check(waving(row).isEmpty && ids(row) == ["0", "1", "2", "-", "-"] && row.shown[1]?.state == .works && row.shown[1]?.since == stood && stood != nil, "One that goes on after all stays: \(ids(row))")
         // Where another one wants the place it goes at once.
         row = AsterRow()
         _ = row.look(crew(6), now: at(0))
@@ -469,12 +478,9 @@ extension Tests {
         check(ids(row) == ["0", "1", "2", "8", "4!"], "Answered, it stays there: \(ids(row))")
         _ = row.look(crew(10, [1: .failed, 7: .failed]), now: at(4))
         check(ids(row) == ["0", "1x", "2", "8", "7x"] && row.more == 5, "So does one that failed: \(ids(row)) +\(row.more)")
-        again = row.look(crew(10, [1: .failed, 7: .failed]), now: at(13.9))
-        check(ids(row) == ["0", "1x", "2", "8", "7x"] && again == at(14), "It stays ten seconds: \(ids(row))")
-        _ = row.look(crew(10, [1: .failed, 7: .failed]), now: at(14))
-        _ = row.look(crew(10, [1: .failed, 7: .failed]), now: at(15.2))
-        _ = row.look(crew(10, [1: .failed, 7: .failed]), now: at(16.4))
-        _ = row.look(crew(10, [1: .failed, 7: .failed]), now: at(17.6))
+        again = row.look(crew(10, [1: .failed, 7: .failed]), now: at(9.5))
+        check(ids(row) == ["0", "1x", "2", "8", "7x"] && again == at(9.6), "It stays 5.6 seconds: \(ids(row))")
+        for time in [9.6, 10.8, 12, 13.2] { _ = row.look(crew(10, [1: .failed, 7: .failed]), now: at(time)) }
         check(!ids(row).contains { $0.hasSuffix("x") } && !ids(row).contains("-") && row.more == 3, "Then goes for good, and others have the places: \(ids(row)) +\(row.more)")
         // All ask: nobody quiet to put away.
         row = AsterRow()

@@ -223,27 +223,6 @@ enum AsterArt {
 
     // MARK: The small ones, and the number
 
-    /// A small one, with its sign over it. `n`: at work whether it lifts just now; of one that is through, the picture of its wave.
-    /// `sunk`: how many rows of it are still behind the card's edge.
-    static func small(_ state: AsterCrew.State, _ n: Int = 0, sunk: Int = 0) -> AsterCells {
-        var all = AsterCells(smallWide, smallHigh)
-        let failed = state == .failed, glad = state == .through && n < AsterFilm.waving, lift = state == .works ? n : 0, y = smallHigh - 18 + sunk - lift
-        all.put(failed ? P.littleHangs : state == .asks || glad && n / 3 % 2 == 0 ? P.littleWaves : P.littleRest, 0, y, failed ? dimmed : nil)
-        if lift > 0 {
-            all.line(4, smallHigh - 1, 4, "f")
-            all.line(9, smallHigh - 1, 4, "f")
-        }
-        for x in [5, 10] { if glad { all.line(x, y + 7, 2, "K") } else { all.put(P.littleEye, x, y + (failed ? 7 : 6), failed ? "wK" : nil) } }
-        if failed {
-            all.line(7, y + 11, 3, "K")
-        } else {
-            for (x, down) in [(7, 10), (9, 10), (8, 11)] { all.dot(x, y + down, "K") }
-        }
-        if state == .asks { all.put(P.littleMark, 7, y - 10) }
-        if failed { all.put(P.littleCross, 5, y - 7) }
-        return all
-    }
-
     /// How many more are at work: "+5", and "+99" at the most.
     static func count(_ more: Int) -> AsterCells {
         let letters = Array("+\(min(more, 99))")

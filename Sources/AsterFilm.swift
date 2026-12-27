@@ -182,13 +182,33 @@ enum AsterFilm {
 
     // MARK: The small ones
 
-    static let picture: TimeInterval = 0.15
-    /// A small one as it comes and as it goes, and how long one that is through waves.
-    static let rises = [14, 8, 3], sinks = [6, 12], waving = 12
-    /// The round in which one small star after the other lifts on its feet: this one at its place's turn.
-    static let lifts = 96
-    static func lift(place: Int) -> [AsterCells] { (0 ..< lifts).map { AsterArt.small(.works, $0 / 3 == place * 4 + 2 ? 1 : 0) } }
-    static let wave: [AsterCells] = (0 ..< waving).map { AsterArt.small(.through, $0) }
-    /// A small one as it stands still, so many rows of it behind the edge.
-    static func stands(_ state: AsterCrew.State, sunk: Int = 0) -> AsterCells { AsterArt.small(state, state == .through ? waving : 0, sunk: sunk) }
+    /// A small one from the moment it came: what it does, and since when. `leaves`: since when it goes without a word, as its place is wanted.
+    struct Small: Equatable, Sendable {
+        var place: Int, state: AsterCrew.State
+        /// On Core Animation's clock.
+        var came: Double, turned: Double
+        var leaves: Double?
+
+        /// A cell and more to the left of where the page has it: there is air between it and the big one.
+        func parts(_ t: Double) -> [AsterPart] {
+            guard t >= came, var one = AsterMotion.small(place, t - came, state, since: t - turned) else { return [] }
+            if let leaves {
+                guard t < leaves + AsterMotion.goes else { return [] }
+                one.y += AsterMotion.sinks(t - leaves)
+            }
+            one.x -= 3
+            return [one]
+        }
+        /// Until then it is played once. At work it goes round after that, twelve seconds each.
+        var ends: Double {
+            if let leaves { return leaves + AsterMotion.goes + 0.05 }
+            return switch state {
+            case .works: came + 20
+            case .asks: max(came + 20, turned + 0.7)
+            case .through: turned + 1.8
+            case .failed: turned + 5.7
+            }
+        }
+        static let round = 12.0
+    }
 }

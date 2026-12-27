@@ -26,6 +26,7 @@ struct AsterPart: Equatable, Sendable {
         case z0 = "sleeps.z0", z1 = "sleeps.z1"
         case small0, small1, small2, small3, small4
         /// What flies from a small one to the big one, and shines as it is caught.
+        case sky
         case gift, ray0, ray1, ray2
         /// A helper as it falls, with its tail, and what flies up where it lands.
         case fall, trail1, trail2, trail3, trail4, trail5, bit0, bit1, bit2, bit3
@@ -644,6 +645,20 @@ enum AsterMotion {
         let now = passing(from, scene, s, skips: skips, pulls: !stays, calms: calms)
         if stays { return ordered(now.parts + things(scene, thingTime(scene, s + skips, calms: calms), 0, 2, now, calm: isCalm(scene, s + skips, calms: calms))) }
         return ordered(now.parts + leaves(last, at, from, s, down: down, calms: calms) + comes(scene, s, now, skips: skips, calms: calms))
+    }
+
+    // MARK: The sky of a turn
+
+    /// A turn of fewer steps has none: its tick is enough. All of it is there after so long, and it goes out in that.
+    static let fewest = 3, lighting = 1.5, darkening = 0.4
+    /// So many steps as stars, `s` since the turn's tick began to come. They light up one after the other as it lands; seven join to Aster's own sign, and with more steps so many
+    /// more of them shine. `gone`: since when they go out.
+    static func sky(_ steps: Int, _ s: Double, gone: Double? = nil) -> [AsterPart] {
+        let lit = min(7, steps), out = gone.map { min(3, max(0, Int(($0 / darkening * 3).rounded(.up)))) } ?? 0
+        guard steps >= fewest, out < 3 else { return [] }
+        let shown = min(lit, max(0, whole((s - 0.66) / 0.09) + 1)), joined = lit == 7 ? min(6, max(0, whole((s - 1.25) / 0.04))) : 0
+        let flash = lit == 7 && between(s, 1.3, 1.48)
+        return shown == 0 ? [] : [AsterPart(.sky, .sky(lit: shown, joined: joined, bright: flash ? 7 : s < 1.25 ? 0 : min(7, max(0, steps - 7)), goes: out), 30, 0)]
     }
 
     // MARK: A small one's spark

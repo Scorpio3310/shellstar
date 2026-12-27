@@ -34,6 +34,9 @@ enum AsterPicture: Hashable, Sendable {
     case mark, tick(Int), spark(Int)
     case failed(AsterThing, Int), sign
     case streak(Int), dot, glint
+    /// The stars of a turn's steps over the tick. `joined`: so many of the outer six are joined to the one in the middle; `bright`: so many shine more; `goes`: how far they
+    /// have gone out, two steps in all.
+    case sky(lit: Int, joined: Int, bright: Int, goes: Int)
     case z(Int)
     case small(Small)
 }
@@ -41,6 +44,8 @@ enum AsterPicture: Hashable, Sendable {
 extension AsterArt {
     private typealias P = AsterPieces
 
+    /// Aster's own sign in the sky: one in the middle, and six around it.
+    static let sevenStars: [(x: Int, y: Int)] = [(45, 15), (45, 4), (55, 9), (55, 21), (45, 26), (35, 21), (35, 9)]
     /// A part of the way across a line, in quarters.
     private static func quarters(_ count: Int) -> Int { [0, 7, 13, 20, 26][count] }
     private static let versions: [[Int]] = [[4, 7, 3], [4, 6, 5]]
@@ -299,6 +304,13 @@ extension AsterArt {
             }
 
         case .streak(let wide): return whole(wide, 1) { $0.line(0, 0, wide, wide > 1 ? "Y" : "g") }
+        case .sky(let lit, let joined, let bright, let goes):
+            return whole(30, 32) { all in
+                for n in 1 ..< 7 where n <= joined && goes == 0 { all.join((15, 15), (sevenStars[n].x - 30, sevenStars[n].y), "M") }
+                for (n, (x, y)) in sevenStars.enumerated() where n < lit {
+                    if goes > 1 { all.dot(x - 30, y, "Y") } else if n < bright, goes == 0 { all.put(P.bright, x - 32, y - 2, "LY") } else { all.put(P.lit, x - 31, y - 1, "LY") }
+                }
+            }
         case .dot: return whole(3, 3) { $0.dot(1, 1, "Y") }
         case .glint: return one(P.glint)
         case .z(let size): return size == 0 ? whole(P.zSmall.wide, P.zSmall.high) { $0.line(2, 2, 2, "g", rows: 2) } : one(size == 1 ? P.zSmall : P.zBig)

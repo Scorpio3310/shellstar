@@ -226,8 +226,10 @@ final class AsterView: NSView {
         visible = true
         settle()
         let show = asterAct(look.mood, look.turn, look.crew, moves: !wish.still, now: now, &past)
-        if back || show.way != .stays { self.show(show.act, show.way) } else if let extra = show.extra {
-            run?.extra = (extra.scene, CACurrentMediaTime())
+        if back || show.way != .stays { self.show(show.act, show.way, steps: look.turn.steps) } else if let extra = show.extra {
+            // A star that falls would fall through those of the turn.
+            let scene = extra.scene == .shooting && run?.sky != nil ? AsterScene.round : extra.scene
+            run?.extra = (scene, CACurrentMediaTime())
             play()
         }
         let before = row, next = row.look(agents ? look.crew : AsterCrew(), waves: !wish.still, gives: catches && !reads(), falls: !wish.still && !yielded && !reads() && act != .asks && act != .wentWrong, now: now)
@@ -363,7 +365,8 @@ final class AsterView: NSView {
     /// The figures that stand there now, the big star and its thing as one, each with all that it has something in during its act.
     var figures: [AsterShape] {
         guard shown, let act else { return [] }
-        let big = AsterShape(frame: star.frame, cells: outlines[act] ?? AsterFilm.outline(act))
+        let own = outlines[act] ?? AsterFilm.outline(act), sky = run?.sky.map { AsterArt.flat(AsterMotion.sky($0.steps, 9)) }
+        let big = AsterShape(frame: star.frame, cells: sky.map(own.with) ?? own)
         guard !yields else { return [big] }
         let little = row.shown.enumerated().compactMap { place, one in one.map { AsterShape(frame: room(place), cells: AsterArt.cells(AsterMotion.still(place, $0.state).picture).outline, close: true) } }
         return [big] + little + (row.more > 0 ? [AsterShape(frame: numberFrame, cells: AsterArt.count(row.more).outline, close: true)] : [])
@@ -395,7 +398,8 @@ final class AsterView: NSView {
         guard let one = layer.animation(forKey: key) else { return false }
         return one.repeatCount == .infinity || one.beginTime + one.duration > CACurrentMediaTime()
     }
-    func show(_ next: AsterAct, _ way: AsterShow.Way) {
+    /// `steps`: how many the turn had that is done.
+    func show(_ next: AsterAct, _ way: AsterShow.Way, steps: Int = 0) {
         let scene = AsterScene(next), now = CACurrentMediaTime()
         // Only this act's pictures are kept, and those of the one before, which may be back at once.
         if next != act { (last, made) = (made, [:]) }
@@ -409,6 +413,8 @@ final class AsterView: NSView {
             if next == act, run != nil { (run!.before, run!.extra) = (nil, nil) } else { run = AsterRun(scene, begun: now, skips: scene.goesOn ? 0 : scene.times.once ?? 60.5) }
         }
         act = next
+        let begun = run?.begun ?? now
+        if next == .finished, way == .hops, steps >= AsterMotion.fewest { run?.sky = (steps, begun) }
         play()
     }
     /// How many pixels of the screen a cell is wide.
@@ -419,7 +425,10 @@ final class AsterView: NSView {
     /// nothing wakes for a step or for the change, and a long command is quiet.
     private func play() {
         guard let run, let act else { return }
-        guard !wish.still else { return lay([], AsterFilm.tracks(from: 0, to: 0, pixels: pixels) { _ in AsterMotion.still(AsterScene(act)) }.map { ($0, 0) }, run.begun) }
+        guard !wish.still else { return lay([], AsterFilm.tracks(from: 0, to: 0, pixels: pixels) { _ in
+            // Only the whole sign, and nothing of fewer steps.
+            AsterMotion.still(AsterScene(act)) + (run.sky.map { $0.steps < 7 ? [] : AsterMotion.sky($0.steps, 9) } ?? [])
+        }.map { ($0, 0) }, run.begun) }
         let now = CACurrentMediaTime(), ends = max(run.ends, run.begun), scene = run.scene
         let once = now < ends ? AsterFilm.tracks(from: now, to: ends, pixels: pixels, run.parts) : []
         guard scene.goesOn else { return lay(once, AsterFilm.tracks(from: ends, to: ends, pixels: pixels, run.parts).map { ($0, 0) }, ends) }

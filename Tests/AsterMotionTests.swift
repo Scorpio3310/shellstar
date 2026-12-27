@@ -22,6 +22,7 @@ extension Tests {
         asterMotionRules()
         asterGives()
         asterFalls()
+        asterSky()
         guard let path = ProcessInfo.processInfo.environment["SHELLSTAR_ASTER_MOTION"], let text = try? String(contentsOfFile: path + ".txt", encoding: .utf8),
               let data = FileManager.default.contents(atPath: path + ".bin") else { return print("NOTE  How Aster moves on the page was not given (SHELLSTAR_ASTER_MOTION)") }
         let numbers = data.withUnsafeBytes { Array($0.bindMemory(to: Double.self)) }
@@ -160,6 +161,33 @@ extension Tests {
         check(run.stance(0.25).lookY < -1 && run.stance(0.25).lookX < -1 && run.stance(1.4).eyes == .happy && run.stance(3) == AsterRun(.watches, begun: -30).stance(3), "The big one looks up to it, is glad, and then looks at them all again")
         run.falls = [(1, 0, false)]
         check(run.stance(0.5) == AsterRun(.watches, begun: -30).stance(0.5) && run.parts(0.5).contains { $0.name == .fall }, "Where its eyes are at work they stay there")
+    }
+
+    /// A turn's steps as stars over its tick.
+    private static func asterSky() {
+        func lit(_ steps: Int, _ s: Double) -> (Int, Int, Int)? { if case .sky(let lit, let joined, let bright, _)? = AsterMotion.sky(steps, s).first?.picture { (lit, joined, bright) } else { nil } }
+        check((0 ..< 3).allSatisfy { lit($0, 9) == nil }, "A turn of fewer than three steps has no sky: its tick is enough")
+        check((3 ... 6).allSatisfy { lit($0, 9).map { [$0.0, $0.1, $0.2] } == [$0, 0, 0] }, "Three to six are so many stars, and not joined")
+        check(lit(7, 9).map { [$0.0, $0.1, $0.2] } == [7, 6, 0] && lit(10, 9).map { [$0.0, $0.1, $0.2] } == [7, 6, 3] && lit(90, 9).map { [$0.0, $0.1, $0.2] } == [7, 6, 7], "From seven on they are Aster's sign, and more steps let more of them shine")
+        // All of it within a second and a half, and then it stands.
+        for steps in [3, 7, 20] {
+            let end = AsterMotion.sky(steps, AsterMotion.lighting)
+            check(AsterMotion.sky(steps, 0.5).isEmpty && !end.isEmpty && stride(from: AsterMotion.lighting, through: 9, by: 0.05).allSatisfy { AsterMotion.sky(steps, $0) == end }, "The sky of \(steps) steps is there after a second and a half, and stands still")
+        }
+        // Only the main conversation's own calls that went well are steps.
+        let turn = AsterRig.open(AsterRig.call("a", .edit, .done), AsterRig.call("b", .execute, .failed), AsterRig.call("c", .read, .done), AsterRig.words)
+        var inside = turn
+        if let first = inside.items.firstIndex(where: { $0.id == "a" }) { inside.items[first].parent = "agent" }
+        check(AsterTurn.steps(turn) == 2 && AsterTurn.steps(inside) == 1, "Its steps are the calls of its own that went well: \(AsterTurn.steps(turn)), \(AsterTurn.steps(inside))")
+        // The tick and the star stay clear of it.
+        let sky = AsterArt.flat(AsterMotion.sky(20, 9)), under = AsterArt.flat(AsterMotion.still(.done))
+        check(!(0 ..< AsterArt.high).contains { y in (0 ..< AsterArt.wide).contains { sky.has($0, y) && under.has($0, y) } }, "It stands over the tick and beside the star, and on neither")
+        // It stays as the chat rests, and goes with what comes next; what comes into view later has none.
+        var done = AsterRun(.done, after: AsterRun(.writes, begun: 0), now: 10)
+        done.sky = (9, done.begun)
+        let rests = AsterRun(.rest, after: done, now: 20), next = AsterRun(.thinks, after: rests, now: 40)
+        func has(_ run: AsterRun, _ t: Double) -> Bool { run.parts(t).contains { $0.name == .sky } }
+        check(has(done, 12) && has(rests, 30) && has(next, next.begun + 0.2) && !has(next, next.begun + 0.5) && next.sky == nil && !has(AsterRun(.rest, begun: 0), 9), "It stays while the chat rests and goes out with the next message")
     }
 
     /// What a run of the page's is in the app.

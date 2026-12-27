@@ -211,6 +211,36 @@ extension Tests {
         let breath = view.goes(AsterView.once)
         check(bench.moving.allSatisfy { $0.hasPrefix("star once") } && !bench.moving.isEmpty && (58 ... 62).contains(breath?.duration ?? 0), "It breathes for a minute, and that ends: \(breath?.duration ?? 0), \(bench.moving)")
 
+        // A turn of nine steps is done: its sky comes with the tick, and not where that was there before anybody looked.
+        func nine() -> AsterView.Look {
+            var turn = AsterStage.of(.finished).1
+            turn.steps = 9
+            return AsterView.Look(mood: .running, turn: turn)
+        }
+        stage.acts(.writes)
+        _ = await until(.seconds(3)) { view.act == .writes }
+        bench.front = false
+        stage.look = nine()
+        check(await until(.seconds(3)) { view.act == .finished } && view.run?.sky?.steps == 9 && view.parts[.sky] != nil && view.figures.first?.cells.has(45, 4) == true, "Nine steps are done: they stand over the tick, and the ground is behind them as well")
+        stage.look = nil
+        try await Task.sleep(for: .milliseconds(600))
+        view.follow { [stage] in stage.reads += 1; return stage.look }
+        stage.look = nine()
+        check(await until(.seconds(3)) { view.act == .finished } && view.run?.sky == nil && view.parts[.sky] == nil, "In a chat that is opened later there is the tick alone")
+
+        // With Reduce Motion there is only the whole sign.
+        for (steps, there) in [(9, true), (5, false)] {
+            let still = AsterBench(still: true)
+            defer { still.end() }
+            still.stage.acts(.writes)
+            still.follow()
+            _ = await until(.seconds(3)) { still.view.act == .writes }
+            var turn = AsterStage.of(.finished).1
+            turn.steps = steps
+            still.stage.look = AsterView.Look(mood: .running, turn: turn)
+            check(await until(.seconds(3)) { still.view.act == .finished } && (still.view.parts[.sky] != nil) == there && still.moving.isEmpty, "Where nothing may move \(steps) steps \(there ? "are Aster's sign, at once" : "are nothing but the tick")")
+        }
+
         // The window is hidden: nothing runs, and nothing is read but whether it still is.
         stage.look?.crew = AsterCrew(agents: (0 ..< 7).map { .init(id: "a\($0)", state: .works) })
         stage.acts(.uses(.editing))
@@ -495,6 +525,17 @@ extension Tests {
             _ = await until(.seconds(5)) { !view.plays(AsterView.once) }
             await look(.waiting, at: 71)
             check(view.act == .asks && view.plays(AsterView.once) == !still, still ? "And waves to nobody" : "It asks, and after 20 seconds it waves")
+            guard !still else { continue }
+            // The next small thing at rest would be a star that falls. Over a turn's own stars it is another.
+            now = AsterRig.at(73)
+            var turn = AsterTurn(quiet: AsterRig.start)
+            (turn.finished, turn.steps) = ("t", 9)
+            bench.stage.look = AsterView.Look(mood: .running, turn: turn)
+            _ = await until { view.act == .finished }
+            await look(.running, at: 75)
+            check(view.act == .rests && view.run?.sky?.steps == 9, "The stars of a turn stay as its tick goes and the chat rests")
+            await look(.running, at: 121)
+            check(view.act == .rests && view.run?.extra?.scene == .round, "While the stars of a turn stand there none falls through them: \(String(describing: view.run?.extra?.scene))")
         }
     }
 

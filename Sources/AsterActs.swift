@@ -57,6 +57,9 @@ enum AsterAct: Hashable, Sendable {
 
 /// What a chat tells Aster at one look, beside its mood and its subagents.
 struct AsterTurn: Equatable, Sendable {
+    /// How many calls of the main conversation went well in a turn.
+    static func steps(_ turn: ChatTurn) -> Int { turn.items.count { item in if case .tool(let call) = item.content { item.parent == nil && call.status == .done } else { false } } }
+
     /// The turn that runs.
     var open: ChatTurn?
     /// The chat's folder: a command that goes into it first is still a step in the browser.
@@ -73,6 +76,8 @@ struct AsterTurn: Equatable, Sendable {
     var failed = false
     /// The last turn, once it has finished well in this run of the app and until its tick has been seen.
     var finished: String?
+    /// How many steps of it went well.
+    var steps = 0
     /// Since when nothing has come of the harness, nor of the person's look at the tick.
     var quiet: ContinuousClock.Instant
 }
@@ -328,8 +333,10 @@ extension AsterTurn {
         // What a quit left in the queue goes only when the person says so.
         let sends = conversation.underway != nil || conversation.jumping != nil || conversation.queued.contains { !$0.kept }
         let quiet = seen.flatMap { $0.turn == last?.id ? max($0.at, conversation.heardAt) : nil } ?? conversation.heardAt
+        let done = own && open == nil && activity == .done && last?.stop == .endTurn && seen?.turn != last?.id
+        let steps = done ? last.map(Self.steps) ?? 0 : 0
         return AsterTurn(open: open, folder: conversation.folder, awaits: conversation.transcript.crew != nil, held: conversation.held != nil, sends: sends, checks: conversation.holdsEnd,
                          failed: conversation.endsInFailure && (own || gone),
-                         finished: own && open == nil && activity == .done && last?.stop == .endTurn && seen?.turn != last?.id ? last?.id : nil, quiet: quiet)
+                         finished: done ? last?.id : nil, steps: steps, quiet: quiet)
     }
 }

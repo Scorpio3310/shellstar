@@ -64,6 +64,8 @@ struct AsterRun: Sendable {
         var scene: AsterScene, at: Double, stance: AsterStance, down = 0.0
         /// The thing is the same and stays where it is.
         var stays = false
+        /// The stars of its turn, which go out now.
+        var sky = 0
     }
     let scene: AsterScene
     /// On Core Animation's clock.
@@ -73,6 +75,8 @@ struct AsterRun: Sendable {
     var before: Before?
     /// Something small once in between, and since when.
     var extra: (scene: AsterScene, at: Double)?
+    /// The turn that is done had so many steps: since when they stand over its tick. They stay as it rests, until something new begins.
+    var sky: (steps: Int, at: Double)?
     /// Small ones in these places give it their sparks, each since then.
     var gifts: [(place: Int, at: Double)] = []
     /// Ones come to these places as shooting stars, each since then. `greets`: the big one looks after it.
@@ -91,6 +95,7 @@ struct AsterRun: Sendable {
         falls = last.falls.filter { now < $0.at + Self.falling($0.greets) }.map { ($0.place, $0.at, $0.greets && !scene.times.urgent) }
         if !scene.times.urgent { gifts = last.gifts.filter { now < $0.at + AsterMotion.catching } }
         before = Before(scene: last.scene, at: age + wait, stance: last.stance(now + wait), down: last.before.map { $0.stays ? 0 : AsterMotion.under(last.scene, age) } ?? 0, stays: stays)
+        if let stars = last.sky { if scene == .rest { sky = stars } else { before?.sky = stars.steps } }
     }
 
     private func plays(_ t: Double) -> (scene: AsterScene, at: Double)? {
@@ -101,7 +106,8 @@ struct AsterRun: Sendable {
         gifts.reduce(falls.filter(\.greets).reduce(alone(t)) { AsterMotion.greets($0, t - $1.at) }) { AsterMotion.catches($0, t - $1.at) }
     }
     func parts(_ t: Double) -> [AsterPart] {
-        let own = beside(t)
+        var own = beside(t)
+        if let sky { own += AsterMotion.sky(sky.steps, t - sky.at) } else if let before, before.sky > 0, t >= begun { own += AsterMotion.sky(before.sky, 9, gone: t - begun) }
         return falls.isEmpty ? own : own + falls.flatMap { AsterMotion.fall(to: $0.place, t - $0.at) }
     }
     /// Without what falls from the sky.
@@ -132,7 +138,7 @@ struct AsterRun: Sendable {
     /// Until then all is played once. After it a calm round goes on for ever, or everything stands.
     var ends: Double {
         let times = scene.times, own = times.once ?? (scene.goesOn ? times.lively + AsterMotion.turns : 60.5)
-        return max(begun + max(own - skips, before.map { AsterMotion.passes($0.stance) } ?? 0), extra.map { $0.at + ($0.scene.times.once ?? 0) } ?? 0, gifts.map { $0.at + AsterMotion.catching }.max() ?? 0, falls.map { $0.at + Self.falling($0.greets) }.max() ?? 0)
+        return max(sky.map { $0.at + AsterMotion.lighting } ?? 0, begun + max(own - skips, before.map { AsterMotion.passes($0.stance) } ?? 0), extra.map { $0.at + ($0.scene.times.once ?? 0) } ?? 0, gifts.map { $0.at + AsterMotion.catching }.max() ?? 0, falls.map { $0.at + Self.falling($0.greets) }.max() ?? 0)
     }
 }
 

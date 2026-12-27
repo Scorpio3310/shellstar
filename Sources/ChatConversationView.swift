@@ -8,8 +8,9 @@ enum ChatColumn {
     static let margin: CGFloat = 24
     /// The room over the first row.
     static let over: CGFloat = 20
-    /// And under the last one.
-    static let under: CGFloat = 12
+    /// And under the last one: with Aster on, as much as it stands over the composer's edge, whatever it does and also while it
+    /// hides. So it never stands over words, and the text never moves for it.
+    static func under(aster: Bool) -> CGFloat { aster ? 40 : 12 }
 
     /// `contrast`: the colours with Increase Contrast on, where they differ.
     static func tone(_ light: NSColor, _ dark: NSColor, contrast: (light: NSColor, dark: NSColor)? = nil) -> Color {
@@ -135,7 +136,7 @@ struct ChatConversationView: View {
                 GoneOnLine(state: state, chat: chat).id("went")
                 if conversation.fromSearch, conversation.phase == .resting, !blocks.isEmpty, state.available(chat.folder) { ChatRestingLine(harness: chat.harness.name).padding(.top, 14) }
             }
-            .chatColumn(rows.heights)
+            .chatColumn(rows.heights, under: ChatColumn.under(aster: state.aster))
             .environment(\.chatScroll, scroll)
             .background(ChatScrollWatch(scroll: scroll))
         }
@@ -202,9 +203,13 @@ struct ChatConversationView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !opens {
-                ChatDock(state: state, chat: chat, conversation: conversation, opens: false)
+                ChatDock(state: state, chat: chat, conversation: conversation, opens: false, aster: AsterPlace(state: state, chat: chat, conversation: conversation, scroll: scroll))
                 // The docked bars and the composer keep to the conversation's column: one edge on each side for all.
                 .frame(maxWidth: ChatColumn.width)
+                // Over the column and under the dock with its shadow: what Aster stands before while words pass there.
+                .background(alignment: .topTrailing) {
+                    if state.aster { AsterGroundFigure(ground: scroll.ground).offset(x: -AsterPlace.end, y: -AsterView.size.height).allowsHitTesting(false).accessibilityHidden(true) }
+                }
                 .padding(.horizontal, ChatColumn.margin).padding(.top, 4).padding(.bottom, 14)
                 .frame(maxWidth: .infinity)
                 .background(alignment: .top) {
@@ -229,6 +234,7 @@ struct ChatConversationView: View {
         .environment(\.chatLinks, links)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { foot = $0 }
         .environment(\.chatFoot, foot)
+        .coordinateSpace(.named(AsterPlace.chat))
         // ⌘+, ⌘− and ⌘0 are of both views of a chat.
         .environment(\.chatType, .beside(terminal: state.terminals.fontSize))
     }
@@ -392,6 +398,9 @@ struct ChatLatestPlace: View {
                 ChatLatestButton(below: away ? .waiting : scroll.standing == .inView ? .plain : below, up: scroll.standing == .above) {
                     if away { scroll.toQuestion() } else { scroll.toEnd() }
                 }
+                // Aster's small ones make room for it.
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(AsterPlace.chat)).maxX.rounded(.up) } action: { scroll.ground.button = $0 }
+                .onDisappear { scroll.ground.button = nil }
                 .padding(.bottom, 10)
                 .transition(ChatMotion.chip(reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion))
             }

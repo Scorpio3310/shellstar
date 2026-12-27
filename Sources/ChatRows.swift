@@ -431,14 +431,16 @@ struct LongRows<Item, Row: View>: View {
 /// the width that there is measures the rows.
 private struct ChatColumnFrame: Layout {
     let heights: ChatRowHeights
+    /// The room under the last row.
+    let under: CGFloat
 
     private func inner(_ width: CGFloat) -> ProposedViewSize { ProposedViewSize(width: max(1, min(width - 2 * ChatColumn.margin, ChatColumn.width)), height: nil) }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let width = proposal.width, width.isFinite, width > 1 else {
-            return CGSize(width: ChatColumn.width + 2 * ChatColumn.margin, height: heights.length + ChatColumn.over + ChatColumn.under)
+            return CGSize(width: ChatColumn.width + 2 * ChatColumn.margin, height: heights.length + ChatColumn.over + under)
         }
-        let height = subviews.reduce(0) { max($0, $1.sizeThatFits(inner(width)).height) } + ChatColumn.over + ChatColumn.under
+        let height = subviews.reduce(0) { max($0, $1.sizeThatFits(inner(width)).height) } + ChatColumn.over + under
         heights.column = height
         return CGSize(width: width, height: height)
     }
@@ -450,7 +452,7 @@ private struct ChatColumnFrame: Layout {
 
 extension View {
     /// As the reading column stands in its scroll view.
-    func chatColumn(_ heights: ChatRowHeights) -> some View {
-        ChatColumnFrame(heights: heights) { frame(maxWidth: .infinity, alignment: .leading) }
+    func chatColumn(_ heights: ChatRowHeights, under: CGFloat) -> some View {
+        ChatColumnFrame(heights: heights, under: under) { frame(maxWidth: .infinity, alignment: .leading) }
     }
 }

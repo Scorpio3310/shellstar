@@ -365,3 +365,6 @@ extension Tests {
         check(after.faithful && after.chat.turns.first?.stop == .endTurn, "Codex: a session started with the words after app-server goes as any")
     }
 }
+
+/// All that the engine says of a recording, for the checks of what Aster shows.
+func asterCodexEvents(_ name: String) async throws -> [ChatEvent] { try await codexReplayed(name + ".jsonl", permission: .ask).watch.events }

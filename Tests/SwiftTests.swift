@@ -449,6 +449,8 @@ struct Tests {
         if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }
         // SHELLSTAR_RENDER_ONLY=undo draws the states of Undo a Turn, into build/undo.
         if only == "undo" { try renderUndo(); return }
+        // SHELLSTAR_RENDER_ONLY=aster draws the star over the composer in every act, into build/aster.
+        if only == "aster" { try renderAster(); try renderAsterPlace(store); return }
         if only == "commands" { try renderCommands(); return }
         // SHELLSTAR_RENDER_ONLY=runs draws several steps as one line, and a long turn whole, into build/runs.
         // SHELLSTAR_RENDER_ONLY=crew draws the frame of the agents at work, and once they are through, into build/crew.
@@ -1162,6 +1164,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "crew" { try await chatAgents(); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "runs" { chatRuns(); try await chatScrollRuns(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "menubar" { try await menuBarMark(temp); return }
+        // SHELLSTAR_TEST_ONLY=aster runs the checks of the star over the composer alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "aster" { try await aster(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "diffs" { try await chatDiffs(temp); return }
         // SHELLSTAR_TEST_ONLY=turns runs the checks of chats that take turns on an engine alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "turns" { try await chatTurns(temp); return }
@@ -2127,6 +2131,7 @@ struct Tests {
         try await projectPage(temp)
         try await escapeCloses(temp)
         try await windowKeyboard(temp)
+        try await aster(temp)
         try await turnUndo(temp)
         try await benchOwn(temp)
         try await gitCrashes(temp)

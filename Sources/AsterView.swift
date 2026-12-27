@@ -230,8 +230,15 @@ final class AsterView: NSView {
             run?.extra = (extra.scene, CACurrentMediaTime())
             play()
         }
-        let before = row, next = row.look(agents ? look.crew : AsterCrew(), waves: !wish.still, gives: catches && !reads(), now: now)
+        let before = row, next = row.look(agents ? look.crew : AsterCrew(), waves: !wish.still, gives: catches && !reads(), falls: !wish.still && !yielded && !reads() && act != .asks && act != .wentWrong, now: now)
         if back || before != row { stand(from: back ? nil : before) }
+        // One comes as a shooting star: the big one looks after it where its eyes are free.
+        if !back, !yielded, let place = row.shown.indices.first(where: { row.shown[$0]?.fell == true && before.shown[$0]?.id != row.shown[$0]?.id }) {
+            let now = CACurrentMediaTime()
+            let fallen = (run?.falls ?? []).filter { now < $0.at + AsterRun.falling($0.greets) }
+            run?.falls = fallen + [(place, now, act == .waitsForCrew || act == .dots || act == .rests)]
+            play()
+        }
         // One throws its spark: the big one is to catch it.
         if !back, !yielded, let place = row.shown.indices.first(where: { row.shown[$0]?.gives == true && before.shown[$0]?.gives != true }) {
             let now = CACurrentMediaTime()
@@ -515,12 +522,12 @@ final class AsterView: NSView {
             one.removeAllAnimations()
             guard let new else {
                 if anew || wish.still { one.contents = nil } else if let old {
-                    play(AsterFilm.Small(place: index, state: old.state, came: media(old.since), turned: media(old.turned), leaves: old.state == .through || old.state == .failed ? nil : here), on: one, from: here)
+                    play(AsterFilm.Small(place: index, state: old.state, came: media(old.since), turned: media(old.turned), leaves: old.state == .through || old.state == .failed ? nil : here, gives: old.gives, fell: old.fell), on: one, from: here)
                 }
                 continue
             }
             if wish.still { stand(AsterMotion.still(index, new.state), on: one) } else {
-                play(AsterFilm.Small(place: index, state: new.state, came: media(new.since), turned: media(new.turned), gives: new.gives), on: one, from: here)
+                play(AsterFilm.Small(place: index, state: new.state, came: media(new.since), turned: media(new.turned), gives: new.gives, fell: new.fell), on: one, from: here)
             }
         }
         guard row.more > 0 else { number.contents = nil; return }

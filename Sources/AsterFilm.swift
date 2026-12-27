@@ -75,6 +75,10 @@ struct AsterRun: Sendable {
     var extra: (scene: AsterScene, at: Double)?
     /// Small ones in these places give it their sparks, each since then.
     var gifts: [(place: Int, at: Double)] = []
+    /// Ones come to these places as shooting stars, each since then. `greets`: the big one looks after it.
+    var falls: [(place: Int, at: Double, greets: Bool)] = []
+    /// How long that takes.
+    static func falling(_ greets: Bool) -> Double { greets ? 2.5 : AsterMotion.landing }
 
     init(_ scene: AsterScene, begun: Double, skips: Double = 0) { (self.scene, self.begun, self.skips) = (scene, begun, skips) }
     /// The next act after another. It waits half a second at the most, until that one's hands and knees rest: no gesture is cut off. What
@@ -84,6 +88,7 @@ struct AsterRun: Sendable {
         self.init(scene, begun: now + wait, skips: skips)
         let stays = scene.thing != nil && scene.thing == last.scene.thing
         // What is on its way goes on into this act.
+        falls = last.falls.filter { now < $0.at + Self.falling($0.greets) }.map { ($0.place, $0.at, $0.greets && !scene.times.urgent) }
         if !scene.times.urgent { gifts = last.gifts.filter { now < $0.at + AsterMotion.catching } }
         before = Before(scene: last.scene, at: age + wait, stance: last.stance(now + wait), down: last.before.map { $0.stays ? 0 : AsterMotion.under(last.scene, age) } ?? 0, stays: stays)
     }
@@ -93,11 +98,16 @@ struct AsterRun: Sendable {
     }
     func stance(_ t: Double) -> AsterStance {
         // One after the other, so that a hand that is still up for the one before stays up.
-        gifts.reduce(alone(t)) { AsterMotion.catches($0, t - $1.at) }
+        gifts.reduce(falls.filter(\.greets).reduce(alone(t)) { AsterMotion.greets($0, t - $1.at) }) { AsterMotion.catches($0, t - $1.at) }
     }
     func parts(_ t: Double) -> [AsterPart] {
+        let own = beside(t)
+        return falls.isEmpty ? own : own + falls.flatMap { AsterMotion.fall(to: $0.place, t - $0.at) }
+    }
+    /// Without what falls from the sky.
+    private func beside(_ t: Double) -> [AsterPart] {
         let all = without(t), given = gifts.filter { t >= $0.at && t < $0.at + AsterMotion.catching }
-        guard !given.isEmpty else { return all }
+        guard !given.isEmpty || falls.contains(where: { $0.greets && t >= $0.at && t < $0.at + Self.falling(true) }) else { return all }
         // Its thing stays as it is: the right hand holds it.
         let star = stance(t).parts, own = Set(star.map(\.name))
         return given.reduce(all.filter { !own.contains($0.name) && $0.behind } + star + all.filter { !own.contains($0.name) && !$0.behind }) { AsterMotion.gives($0, from: $1.place, t - $1.at) }
@@ -122,7 +132,7 @@ struct AsterRun: Sendable {
     /// Until then all is played once. After it a calm round goes on for ever, or everything stands.
     var ends: Double {
         let times = scene.times, own = times.once ?? (scene.goesOn ? times.lively + AsterMotion.turns : 60.5)
-        return max(begun + max(own - skips, before.map { AsterMotion.passes($0.stance) } ?? 0), extra.map { $0.at + ($0.scene.times.once ?? 0) } ?? 0, gifts.map { $0.at + AsterMotion.catching }.max() ?? 0)
+        return max(begun + max(own - skips, before.map { AsterMotion.passes($0.stance) } ?? 0), extra.map { $0.at + ($0.scene.times.once ?? 0) } ?? 0, gifts.map { $0.at + AsterMotion.catching }.max() ?? 0, falls.map { $0.at + Self.falling($0.greets) }.max() ?? 0)
     }
 }
 
@@ -206,10 +216,12 @@ enum AsterFilm {
         var leaves: Double?
         /// It is through and throws its spark.
         var gives = false
+        /// It came as a shooting star.
+        var fell = false
 
         /// A cell and more to the left of where the page has it: there is air between it and the big one.
         func parts(_ t: Double) -> [AsterPart] {
-            guard t >= came, var one = AsterMotion.small(place, t - came, state, since: t - turned, gives: gives) else { return [] }
+            guard t >= came, var one = AsterMotion.small(place, t - came, state, since: t - turned, gives: gives, fell: fell) else { return [] }
             if let leaves {
                 guard t < leaves + AsterMotion.goes else { return [] }
                 one.y += AsterMotion.sinks(t - leaves)

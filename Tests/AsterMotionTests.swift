@@ -21,6 +21,7 @@ extension Tests {
     static func asterMotion() throws {
         asterMotionRules()
         asterGives()
+        asterFalls()
         guard let path = ProcessInfo.processInfo.environment["SHELLSTAR_ASTER_MOTION"], let text = try? String(contentsOfFile: path + ".txt", encoding: .utf8),
               let data = FileManager.default.contents(atPath: path + ".bin") else { return print("NOTE  How Aster moves on the page was not given (SHELLSTAR_ASTER_MOTION)") }
         let numbers = data.withUnsafeBytes { Array($0.bindMemory(to: Double.self)) }
@@ -124,6 +125,41 @@ extension Tests {
         let next = AsterRun(.thinks, after: run, now: 23.8), asks = AsterRun(.asks, after: run, now: 23.8)
         check(next.parts(24.1).contains { $0.name == .gift } && next.ends >= 25.7 && asks.gifts.isEmpty, "A spark that is on its way is caught in the next act too, but not as it asks")
         check(run.stance(24.4).left < 0.1 && run.stance(24.4).up == 0, "It catches it with its left hand, and stays on the ground")
+    }
+
+    /// A helper comes as a shooting star.
+    private static func asterFalls() {
+        let at = AsterRig.at
+        func crew(_ count: Int) -> AsterCrew { AsterCrew(agents: (0 ..< count).map { .init(id: "a\($0)", state: .works) }) }
+        var row = AsterRow()
+        _ = row.look(crew(0), now: at(0))
+        _ = row.look(crew(3), falls: true, now: at(2))
+        check(row.shown.compactMap { $0?.fell } == [true, false, false] && row.shown.compactMap { $0?.since } == [at(2.75), at(2.91), at(3.07)], "Of three that come together the first falls, and the others rise right after it has landed")
+        row = AsterRow()
+        _ = row.look(crew(3), falls: true, now: at(0))
+        check(!row.shown.contains { $0?.fell == true }, "Those that are there as the chat comes into view don't fall")
+        row = AsterRow()
+        _ = row.look(crew(0), now: at(0))
+        _ = row.look(crew(1), now: at(2))
+        check(row.shown[0]?.fell == false && row.shown[0]?.since == at(2), "Without that one rises at once")
+
+        // It falls on its own place, stays within the row's height, and is over soon.
+        var off: [String] = []
+        for place in 0 ..< AsterRow.places {
+            let all = stride(from: 0.0, through: 2, by: 1 / 60.0).map { AsterMotion.fall(to: place, $0) }, ways = all.flatMap { $0.filter { $0.name == .fall } }, left = Double(-AsterArt.apart * (place + 1))
+            guard let last = ways.last, (left ... left + 17).contains(last.x + 2), last.y > 30, ways.allSatisfy({ $0.y >= 0 }) else { off.append("\(place)"); continue }
+            if !(all.last?.isEmpty ?? false) || all.contains(where: { $0.count > 6 }) { off.append("\(place) goes on") }
+            // Then it stands there and waves, and from then on does as the others do.
+            let stands = AsterFilm.Small(place: place, state: .works, came: 0.75, turned: 0.75, fell: true)
+            let jumps = stride(from: 0.75, to: 6, by: 1 / 60.0).compactMap { stands.parts($0).first?.y }
+            if zip(jumps, jumps.dropFirst()).contains(where: { abs($0 - $1) > 5 }) || !stands.parts(0.7).isEmpty { off.append("\(place) jumps") }
+        }
+        check(off.isEmpty, "It falls to its own place, sparks fly up there, and it stands: \(off)")
+        var run = AsterRun(.watches, begun: -30)
+        run.falls = [(1, 0, true)]
+        check(run.stance(0.25).lookY < -1 && run.stance(0.25).lookX < -1 && run.stance(1.4).eyes == .happy && run.stance(3) == AsterRun(.watches, begun: -30).stance(3), "The big one looks up to it, is glad, and then looks at them all again")
+        run.falls = [(1, 0, false)]
+        check(run.stance(0.5) == AsterRun(.watches, begun: -30).stance(0.5) && run.parts(0.5).contains { $0.name == .fall }, "Where its eyes are at work they stay there")
     }
 
     /// What a run of the page's is in the app.

@@ -33,6 +33,8 @@ struct AsterRow: Equatable, Sendable {
     static let least = Duration.milliseconds(1200)
     /// Those that are there at one look come together, one so long after the other.
     static let apart = Duration.milliseconds(160)
+    /// The first of them may come as a shooting star, and stands there after so long.
+    static let falling = Duration.milliseconds(750)
     /// How long one that failed stays.
     static let mourned = Duration.milliseconds(5600)
     /// How long one that has finished waves before it goes.
@@ -49,8 +51,8 @@ struct AsterRow: Equatable, Sendable {
         fileprivate(set) var turned: Moment
         fileprivate var failed: Moment?
         fileprivate var waves: Moment?
-        /// It throws its spark as it goes.
-        fileprivate(set) var gives = false
+        /// It throws its spark as it goes; and it came as a shooting star.
+        fileprivate(set) var gives = false, fell = false
     }
     /// From the big star to the left.
     private(set) var shown: [Place?] = Array(repeating: nil, count: places)
@@ -66,8 +68,8 @@ struct AsterRow: Equatable, Sendable {
 
     /// Takes in how the subagents are now. Returns when to look again if nothing changes until then. `waves`: one that has finished
     /// waves before it goes. Not where another one wants its place.
-    /// `gives`: it throws its spark to the big one as well.
-    mutating func look(_ crew: AsterCrew, waves: Bool = true, gives: Bool = false, now: Moment) -> Moment? {
+    /// `gives`: it throws its spark to the big one as well. `falls`: the next one comes as a shooting star.
+    mutating func look(_ crew: AsterCrew, waves: Bool = true, gives: Bool = false, falls: Bool = false, now: Moment) -> Moment? {
         let first = !begun
         begun = true
         let states = Dictionary(crew.agents.map { ($0.id, $0.state) }) { $1 }
@@ -129,8 +131,8 @@ struct AsterRow: Equatable, Sendable {
                 } else if free != nil, next != nil, now >= may {
                     let come = hidden()
                     for (nth, place) in shown.indices.filter({ shown[$0] == nil }).enumerated() where nth < come.count {
-                        let one = come[nth], since = now + Self.apart * nth
-                        shown[place] = Place(id: one.id, state: one.state, since: since, turned: since, failed: one.state == .failed ? now : nil)
+                        let one = come[nth], since = now + (falls ? Self.falling : .zero) + Self.apart * nth
+                        shown[place] = Place(id: one.id, state: one.state, since: since, turned: since, failed: one.state == .failed ? now : nil, fell: falls && nth == 0)
                     }
                     moved = now
                 }

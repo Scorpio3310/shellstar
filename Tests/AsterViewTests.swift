@@ -147,6 +147,7 @@ extension Tests {
         await asterIdles()
         asterGiven()
         await asterThrows()
+        await asterFalling()
         try asterDrawing()
         // Colours: the outlines and the number with Increase Contrast, and every sign without it.
         for dark in [true, false] {
@@ -397,6 +398,21 @@ extension Tests {
         }
         check(threw == [[0, 1], [], [], []], "Two that are through throw their sparks one after the other; none does while the person reads above, as it asks, or where nothing may move: \(threw)")
         check(most == 2 && flew, "The second one flies while the first is still being caught")
+    }
+
+    /// In the view: the first of those that come falls, where nobody reads above and nothing weightier goes on.
+    private static func asterFalling() async {
+        let benches = asterBenches([(.waitsForCrew, false, false), (.uses(.command), false, false), (.dots, true, false), (.asks, false, false), (.waitsForCrew, false, true)], AsterCrew())
+        defer { for one in benches { one.end() } }
+        for one in benches { one.stage.look?.crew = asterCrew(0 ..< 3) }
+        var fell = [[String]](repeating: [], count: benches.count), flew = false
+        for _ in 0 ..< 60 {
+            try? await Task.sleep(for: .milliseconds(50))
+            for (index, one) in benches.enumerated() where fell[index].isEmpty { fell[index] = (one.view.run?.falls ?? []).map { "\($0.place)\($0.greets ? " and it looks" : "")" } }
+            flew = flew || benches[0].view.shown(CACurrentMediaTime())[.fall] != nil
+        }
+        check(fell == [["0 and it looks"], ["0"], [], [], []] && flew, "Of three the first falls, and the big one looks after it where its eyes are free; none falls while the person reads above, as it asks, or where nothing may move: \(fell)")
+        check(benches.allSatisfy { $0.view.row.shown.count { $0 != nil } == 3 }, "And all of them stand there")
     }
 
     /// The page of the drawing, as letters: `drawing.js` writes them.

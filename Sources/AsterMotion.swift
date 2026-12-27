@@ -27,13 +27,16 @@ struct AsterPart: Equatable, Sendable {
         case small0, small1, small2, small3, small4
         /// What flies from a small one to the big one, and shines as it is caught.
         case gift, ray0, ray1, ray2
+        /// A helper as it falls, with its tail, and what flies up where it lands.
+        case fall, trail1, trail2, trail3, trail4, trail5, bit0, bit1, bit2, bit3
 
         static let sparks: [Name] = [.spark0, .spark1, .spark2, .spark3, .spark4, .spark5, .spark6, .spark7, .spark8]
         static let streaks: [Name] = [.streak1, .streak2, .streak3, .streak4]
         static let smalls: [Name] = [.small0, .small1, .small2, .small3, .small4]
         static let rays: [Name] = [.ray0, .ray1, .ray2]
         /// It flies over the whole row, and not in the big star's box.
-        var flies: Bool { self == .gift }
+        static let trails: [Name] = [.trail1, .trail2, .trail3, .trail4, .trail5], bits: [Name] = [.bit0, .bit1, .bit2, .bit3]
+        var flies: Bool { self == .gift || self == .fall || Self.trails.contains(self) || Self.bits.contains(self) }
     }
     /// Where a part is cut off, in cells of the box: text runs inside its screen.
     struct Clip: Equatable, Sendable { var x: Double, y: Double, wide: Double, high: Double }
@@ -678,6 +681,39 @@ enum AsterMotion {
         return all
     }
 
+    // MARK: A helper that falls from the sky
+
+    /// It falls so long before it stands there, and by then what flew up where it landed is over as well.
+    static let falling = 0.75, landing = 1.35
+    /// The big star as it looks after one that falls, `s` since that began, and is glad of it.
+    static func greets(_ stance: AsterStance, _ s: Double) -> AsterStance {
+        let u = s + 0.3
+        guard u >= 0.3, u < 2.8 else { return stance }
+        var one = stance
+        one.lookX = track(u, [.init(0.3, stance.lookX), .init(0.5, -1.34), .init(2.4, -1.34), .init(2.8, stance.lookX)])
+        one.lookY = track(u, [.init(0.3, stance.lookY), .init(0.5, -1.34), .init(1.05, 0.67), .init(2.4, 0.67), .init(2.8, stance.lookY)])
+        if between(u, 0.4, 1.1) { one.mouth = .round }
+        if between(u, 1.45, 2.4) { (one.eyes, one.mouth) = (.happy, .laugh) }
+        return one
+    }
+    /// What there is to see of the fall to a place, `s` since it began: it falls on the card's edge, and sparks fly up there.
+    static func fall(to place: Int, _ s: Double) -> [AsterPart] {
+        let p = s / falling, left = -3 - 20 * Double(place)
+        var all: [AsterPart] = []
+        if p >= 0, p < 1 {
+            for (index, name) in AsterPart.Name.trails.enumerated() {
+                let q = p - Double(index + 1) * 0.04
+                if q > 0 { all.append(AsterPart(name, .streak(index < 2 ? 2 : 1), left + mix(-52, -12, q) + 1, 3 + 34 * q * q)) }
+            }
+            all.append(AsterPart(.fall, .spark(0), left + mix(-52, -12, p) - 1, 2 + 34 * p * p - 1))
+        }
+        let a = s - falling
+        if a > 0, a < 0.6 {
+            for (name, (x, y)) in zip(AsterPart.Name.bits, [(-16.0, -34.0), (-6, -44), (8, -42), (18, -30)]) { all.append(AsterPart(name, .spark(a < 0.25 ? 1 : 2), left - 12 + x * a, 34 + y * a + 60 * a * a)) }
+        }
+        return all
+    }
+
     // MARK: The small ones
 
     /// How a small one stands where nothing may move. All on whole cells.
@@ -694,12 +730,15 @@ enum AsterMotion {
 
     /// A small star in its place so long after it came, and what it does since `at`. For 20 seconds each moves in a time of its own; after
     /// that it has one small hop, a look and a blink every 12 seconds, one after another. Nil once it has gone.
-    /// `gives`: as it is through it throws its spark, and stays until that has been caught.
-    static func small(_ place: Int, _ s: Double, _ state: AsterCrew.State = .works, since at: Double = 0, gives: Bool = false) -> AsterPart? {
+    /// `gives`: as it is through it throws its spark, and stays until that has been caught. `fell`: it came as a shooting star, and waves.
+    static func small(_ place: Int, _ s: Double, _ state: AsterCrew.State = .works, since at: Double = 0, gives: Bool = false, fell: Bool = false) -> AsterPart? {
         let n = Double(place)
         var y = 14 + 18 * (1 - Curve.settle(s / 0.5)), x = -20 * (n + 1) + 3
         var look = AsterPicture.Small(lid: s > 0.6 && s < 20 ? lid(s, 3 + n * 5) : 0)
         switch state {
+        case .works where fell && s < 1.6:
+            y = 14 + 18 * (1 - Curve.settle(s / 0.45)) - arc(s, 0.5, 0.28, 3)
+            look = .init(body: s > 0.5 && s < 1.2 && whole(s / 0.17) % 2 == 1 ? .waves : .rests, glad: s > 0.4 && s < 1.3)
         case .works:
             let beat = s < 20 ? rest(s + n * 0.7, 3.6) : rest(s - 20 + (5 - n) * 2.4, 12)
             y -= arc(beat, 0.5, 0.28, 2)

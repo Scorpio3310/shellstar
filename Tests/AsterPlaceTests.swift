@@ -446,6 +446,8 @@ extension Tests {
                   "In a window \(Int(width)) wide with ten agents the small ones \(gives ? "give way to" : "stand beside") the button, and Aster stays: \(view.figures.count) figures")
             check(nearest >= button + AsterPlace.air - 0.5 && (ground >= button + AsterPlace.air - 0.5 || nearest - ground <= AsterGroundView.fade) && ground >= button, "Neither they nor their ground reach the button: it ends at \(button), they begin at \(nearest) and their ground at \(ground)")
             check(patch.patches.count { !$0.isHidden } == view.figures.count && patch.lies == 1, "Each that stands there has its ground")
+            let most = view.figures.map { figure in (figure.read, patch.made[figure.cells].map { Self.steps($0).most } ?? 0) }
+            check(most.count { $0.0 } == (gives ? 0 : 1) && most.allSatisfy { $0.0 ? $0.1 > 220 : (140 ... 180).contains($0.1) }, "The number has more of it than the stars, so that no letter runs into it: \(most)")
             bench.scroll(to: .greatestFiniteMagnitude)
             check(await until { bench.patch?.ground?.button == nil }, "At the end the button goes")
             for _ in 0 ..< 3 { await bench.rest(60) }

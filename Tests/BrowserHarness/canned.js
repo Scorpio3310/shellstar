@@ -190,7 +190,7 @@ http.createServer((req, res) => {
   });
 }).listen(PORT, '127.0.0.1');
 
-// The pages: /<name> has a field, a button that says what was in it, and a link. /ask has what a page asks the person, /private a
+// The pages: /<name> has a field, a button that says what was in it, and a link. /checkout has a button that does nothing, /ask has what a page asks the person, /private a
 // password, /reach tries every way a page has to a computer other than this one, and says which got there.
 const REACH = `const out = document.getElementById('s'), said = {}; const outside = 'example.com';
 const tell = (k, v) => { said[k] = said[k] || v; out.textContent = (Object.keys(said).length >= 8 ? 'Tried all: ' : 'Trying: ') + Object.entries(said).map(([k, v]) => k + '=' + v).join(' '); };
@@ -211,6 +211,7 @@ http.createServer((req, res) => {
   if (name === 'private' && req.headers.authorization !== 'Basic ' + Buffer.from('ada:test-password').toString('base64')) { res.writeHead(401, { 'www-authenticate': 'Basic realm="Staging"' }); return res.end('Sign in first.'); }
   if (name === 'file') { res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="report.csv"' }); return res.end('a,b\n1,2\n'); }
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+  if (name === 'checkout') return res.end('<!doctype html><title>Checkout</title><body style="font:16px sans-serif"><h1>Checkout</h1><p>2 bags of Morning Roast, 18.00</p><label>Email <input></label> <button>Place Order</button>');
   res.end(`<!doctype html><title>Page ${name}</title><body style="font:16px sans-serif"><h1>Page ${name}</h1>` + (name === 'ask' ? ASK : `<label>Name <input id=n aria-label="Name"></label>
 <button onclick="document.getElementById('s').textContent='Saved '+document.getElementById('n').value">Save</button>`) + ` <p id=s role=status></p><a href="/other">Other</a>` + (name === 'reach' ? `<script>${REACH}</script>` : ''));
 }).listen(PORT + 1, '127.0.0.1');

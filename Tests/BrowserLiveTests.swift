@@ -374,6 +374,26 @@ extension Tests {
             let ran = await use(chat, view, ["run ps -o pid=,ppid=,comm= -p $PPID; \"$SHELLSTAR_BROWSER_HELPER\" status"], answers: [.always])
             say(view, "shell", ran.last.contains("You have the browser"), Self.short(ran.last.isEmpty ? ran.said + " " + ran.stop : ran.last, 300))
         }
+        if only.contains("circle"), view == "chat", let talk = chat.conversation {
+            // A real circle: the same click of which nothing comes, seven times. The model hears of it from the third on, the person from
+            // the fifth, in one place, and Ask Why puts the question to the model, which may end the turn before it has heard of the seventh.
+            var strip: StuckFinding?, notes: [String] = []
+            let steps = ["open \(page("checkout"))"] + Array(repeating: "click \"Place Order\"", count: 7) + ["wait Thank you"]
+            let watcher = Task {
+                _ = await Tests.until(.seconds(50)) { chat.stuck?.count == 7 }
+                strip = chat.stuck
+                notes = talk.transcript.turns.flatMap(\.items).compactMap { if case .notice(let note) = $0.content { note.text } else { nil } }
+                chat.askWhy()
+            }
+            let ran = await turn(chat, steps, answers: [.always], limit: .seconds(60))
+            await watcher.value
+            let question = StuckWords.question(StuckFinding(kind: .clicking, count: 7, name: "Place Order", subject: "")) ?? ""
+            let asked = await Tests.until(.seconds(20)) { talk.transcript.turns.flatMap(\.items).contains { if case .user(let said) = $0.content { said.text == question } else { false } } }
+            let told = ran.facts.map(\.last).filter { $0.contains("This same click changed nothing") }.count
+            say(view, "circle", told >= 4 && strip?.kind == .clicking && strip?.count == 7 && asked && !notes.contains { $0.contains("same tool call") },
+                "the model was told \(told) times; “\(strip.map { StuckWords.title($0, harness: chat.harness.name) } ?? "no strip")”; asked \(asked); \(Self.short(ran.facts.map(\.last).last { $0.contains("This same click") } ?? ran.said + " " + ran.stop, 330))")
+            _ = await Tests.until(.seconds(20)) { talk.transcript.openTurn == nil }
+        }
         if wants("again") {
             let more = await use(chat, view, ["snapshot", "click \"Save\""], answers: [.always])
             say(view, "again", more.done && more.asked.isEmpty, "asked \(more.asked.count) after “for good” \(more.asked.first ?? "") \(more.done ? "" : more.said + more.stop)")

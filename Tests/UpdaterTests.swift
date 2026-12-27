@@ -89,6 +89,7 @@ extension Tests {
         updateChannels()
         updateSchedule()
         try updateStore(root)
+        try await updateWindow(root)            // UpdateWindowTests.swift
         updateTrust(root)
         try await updateChecks(root)
         let server = try ReleaseServer()
@@ -1224,12 +1225,12 @@ extension Tests {
         func button(_ title: String) -> Element? { found.first { $0.role == "AXButton" && $0.text == title } }
         // The window comes when asked for, and again with the answer, in case another window went in front meanwhile.
         check(updates.release?.version == "1.0.1" && updates.place == .installable && fronted.count == 3 && fronted.last === window
-              && found.contains { $0.text == "A new version of Shellstar is available" }
-              && found.contains { $0.text == "Shellstar 1.0.1 is out — you have 1.0.0." }
+              && found.contains { $0.text == "Shellstar 1.0.1" }
+              && found.contains { $0.text == "A new version is out. You have 1.0.0." }
               && found.contains { $0.text.contains("Software Update") && $0.text.contains("in the app menu") }
               && button("Install and Relaunch") != nil && button("Later") != nil && button("Skip This Version") != nil && button("Download") == nil
               && window.frame.height < 560,
-              "A new version shows the app's icon, what is new, Install and Relaunch, Later and Skip This Version")
+              "A new version shows its name, what is new, Install and Relaunch, Later and Skip This Version")
         check(button("Later")?.press() == true && updates.progress == .none && updates.release != nil, "Later closes the window and keeps the release")
 
         // The daily look announces it without taking the keyboard. Here, without notifications, it puts the window up behind.

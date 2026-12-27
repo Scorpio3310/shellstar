@@ -196,6 +196,17 @@ enum AsterFilm {
         }
         return order.compactMap { name in at[name].map { all[$0] } }
     }
+    /// How an act goes on from a moment: what is played once until `ends`, and after that each part's round, or how it stands.
+    static func reel(_ run: AsterRun, from now: Double, pixels: Int) -> (once: [AsterTrack], after: [(track: AsterTrack, long: Double)], ends: Double) {
+        let ends = max(run.ends, run.begun), scene = run.scene, once = now < ends ? tracks(from: now, to: ends, pixels: pixels, run.parts) : []
+        guard scene.goesOn else { return (once, tracks(from: ends, to: ends, pixels: pixels, run.parts).map { ($0, 0) }, ends) }
+        let long = scene.times.calmLong
+        return (once, tracks(from: ends, to: ends + long, pixels: pixels, run.parts).map { track in
+            let own = round(track.name, scene)
+            guard own != long, let alone = tracks(from: ends, to: ends + own, pixels: pixels, { run.parts($0).filter { $0.name == track.name } }).first else { return (track, long) }
+            return (alone, own)
+        }, ends)
+    }
     /// After how long a part goes round again once its act is calm. It blinks in a round of its own.
     static func round(_ name: AsterPart.Name, _ scene: AsterScene) -> Double { !AsterMotion.calms ? scene.times.lively : name == .eyes ? 24 : scene.times.calmLong }
 
@@ -205,8 +216,9 @@ enum AsterFilm {
     static func still(_ act: AsterAct) -> AsterCells { AsterArt.flat(AsterMotion.still(AsterScene(act))) }
 
     /// Where an act has something once it is calm, all of its round together: hops and waves are not in it, they are over soon.
-    static func outline(_ act: AsterAct) -> AsterCells {
-        let scene = AsterScene(act), still = still(act).outline
+    static func outline(_ act: AsterAct) -> AsterCells { outline(AsterScene(act)) }
+    static func outline(_ scene: AsterScene) -> AsterCells {
+        let still = AsterArt.flat(AsterMotion.still(scene)).outline
         guard scene.goesOn else { return still }
         let from = scene.times.lively + AsterMotion.turns
         return stride(from: from, to: from + scene.times.calmLong, by: 0.2).reduce(still) { $0.with(AsterArt.flat(AsterMotion.parts(scene, $1))) }

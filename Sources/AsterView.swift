@@ -429,18 +429,23 @@ final class AsterView: NSView {
             // Only the whole sign, and nothing of fewer steps.
             AsterMotion.still(AsterScene(act)) + (run.sky.map { $0.steps < 7 ? [] : AsterMotion.sky($0.steps, 9) } ?? [])
         }.map { ($0, 0) }, run.begun) }
-        let now = CACurrentMediaTime(), ends = max(run.ends, run.begun), scene = run.scene
-        let once = now < ends ? AsterFilm.tracks(from: now, to: ends, pixels: pixels, run.parts) : []
-        guard scene.goesOn else { return lay(once, AsterFilm.tracks(from: ends, to: ends, pixels: pixels, run.parts).map { ($0, 0) }, ends) }
-        let long = scene.times.calmLong, round = AsterFilm.tracks(from: ends, to: ends + long, pixels: pixels, run.parts)
-        lay(once, round.map { track in
-            let own = AsterFilm.round(track.name, scene)
-            guard own != long, let alone = AsterFilm.tracks(from: ends, to: ends + own, pixels: pixels, { run.parts($0).filter { $0.name == track.name } }).first else { return (track, long) }
-            return (alone, own)
-        }, ends)
+        let reel = AsterFilm.reel(run, from: CACurrentMediaTime(), pixels: pixels)
+        lay(reel.once, reel.after, reel.ends)
     }
     /// Puts the parts there. `once`: what is played until `ends`; `after`: how each stands or goes on from then, and how long its round is.
     private func lay(_ once: [AsterTrack], _ after: [(track: AsterTrack, long: Double)], _ ends: Double) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let next = Self.lay(once, after, ends, on: parts, cell: size.cell, dense: dense, from: { [star] in $0.flies ? star.frame.minX : 0 }) { image($0) }
+        parts = next.parts
+        star.sublayers = next.order.filter { !$0.flies }.compactMap { next.parts[$0]?.outer }
+        air.sublayers = next.order.filter(\.flies).compactMap { next.parts[$0]?.outer }
+    }
+    /// `on`: the layers there are. `cell` in points, `dense` the screen's pixels to a point, and `from`: how far from its layer's left edge a part's places are counted. Returns
+    /// the layers, and which is behind which.
+    static func lay(_ once: [AsterTrack], _ after: [(track: AsterTrack, long: Double)], _ ends: Double, on old: [AsterPart.Name: Part], cell: CGFloat, dense: CGFloat,
+                    from left: (AsterPart.Name) -> CGFloat, _ image: (AsterPicture) -> CGImage?) -> (parts: [AsterPart.Name: Part], order: [AsterPart.Name]) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -451,27 +456,25 @@ final class AsterView: NSView {
         var parts: [AsterPart.Name: Part] = [:]
         for name in order {
             let clip = first[name]?.clip ?? then[name]?.track.clip
-            var part = self.parts[name] ?? Self.part(clipped: clip != nil)
+            var part = old[name] ?? Self.part(clipped: clip != nil)
             if (part.outer !== part.inner) != (clip != nil) { part = Self.part(clipped: clip != nil) }
             for one in [part.outer, part.inner] { one.removeAllAnimations() }
             parts[name] = part
             func drawn(_ pictures: [(at: Double, picture: AsterPicture)]) -> [(Double, CGImage)] { pictures.compactMap { one in image(one.picture).map { (one.at, $0) } } }
             let before = first[name].map { drawn($0.pictures) }, later = then[name].map { drawn($0.track.pictures) }, pictures = ((before ?? []) + (later ?? [])).map(\.1)
-            part.inner.contentsScale = 1 / size.cell
-            part.inner.bounds.size = CGSize(width: CGFloat(pictures.map(\.width).max() ?? 0) * size.cell, height: CGFloat(pictures.map(\.height).max() ?? 0) * size.cell)
-            let high = CGFloat(clip?.high ?? AsterArt.high) * size.cell
+            part.inner.contentsScale = 1 / cell
+            part.inner.bounds.size = CGSize(width: CGFloat(pictures.map(\.width).max() ?? 0) * cell, height: CGFloat(pictures.map(\.height).max() ?? 0) * cell)
+            let high = CGFloat(clip?.high ?? AsterArt.high) * cell
             film("contents", part.inner, before, later.map { ($0, then[name]?.long ?? 0) }, ends)
             let away = [(at: ends, x: AsterTrack.away.x, y: AsterTrack.away.y)]
-            func points(_ places: [(at: Double, x: Int, y: Int)], _ high: CGFloat) -> [(Double, Any)] { places.map { ($0.at, NSValue(point: CGPoint(x: (name.flies ? star.frame.minX : 0) + CGFloat($0.x) / dense, y: high - CGFloat($0.y) / dense))) } }
+            func points(_ places: [(at: Double, x: Int, y: Int)], _ high: CGFloat) -> [(Double, Any)] { places.map { ($0.at, NSValue(point: CGPoint(x: left(name) + CGFloat($0.x) / dense, y: high - CGFloat($0.y) / dense))) } }
             film("position", part.inner, first[name].map { points($0.places, high) }, (points(then[name]?.track.places ?? away, high), then[name]?.long ?? 0), ends)
             guard let clip else { continue }
-            part.outer.bounds.size = CGSize(width: CGFloat(clip.wide) * size.cell, height: high)
-            let box = CGFloat(AsterArt.high) * size.cell
+            part.outer.bounds.size = CGSize(width: CGFloat(clip.wide) * cell, height: high)
+            let box = CGFloat(AsterArt.high) * cell
             film("position", part.outer, first[name].map { points($0.clips, box) }, then[name].map { (points($0.track.clips, box), $0.long) }, ends)
         }
-        self.parts = parts
-        star.sublayers = order.filter { !$0.flies }.compactMap { parts[$0]?.outer }
-        air.sublayers = order.filter(\.flies).compactMap { parts[$0]?.outer }
+        return (parts, order)
     }
     private static func part(clipped: Bool) -> Part {
         let inner = CALayer(), outer = clipped ? CALayer() : inner
@@ -489,7 +492,7 @@ final class AsterView: NSView {
     }
     /// One property of a layer: how it goes once until `ends`, and from then on, round after round where it is long. The steps are whole pixels:
     /// a way that Core Animation worked out itself would stand between them, and a cell of three pixels would have two or four.
-    private func film(_ path: String, _ layer: CALayer, _ once: [(Double, Any)]?, _ then: ([(Double, Any)], Double)?, _ ends: Double) {
+    private static func film(_ path: String, _ layer: CALayer, _ once: [(Double, Any)]?, _ then: ([(Double, Any)], Double)?, _ ends: Double) {
         guard let last = then?.0.first?.1 ?? once?.last?.1 else { return }
         layer.setValue(last, forKey: path)
         func film(_ values: [(Double, Any)], from: Double, long: Double, again: Bool) -> CAKeyframeAnimation {
@@ -566,8 +569,8 @@ final class AsterView: NSView {
             places.map { ($0.at, NSValue(point: CGPoint(x: star.frame.minX + CGFloat($0.x) / dense, y: size.box.height - CGFloat($0.y) / dense))) }
         }
         let away = [(at: ends, x: AsterTrack.away.x, y: AsterTrack.away.y)]
-        film("contents", layer, once.map(drawn), then.map { (drawn($0), long) }, ends)
-        film("position", layer, once.map { points($0.places) }, (points(then?.places ?? away), long), ends)
+        Self.film("contents", layer, once.map(drawn), then.map { (drawn($0), long) }, ends)
+        Self.film("position", layer, once.map { points($0.places) }, (points(then?.places ?? away), long), ends)
     }
 
     // MARK: Its menu

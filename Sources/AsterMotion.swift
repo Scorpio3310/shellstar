@@ -114,6 +114,8 @@ enum AsterScene: Hashable, Sendable {
     case rest, thinks, reads, edits, runs, browses, writes, compacts, waits, asks, wave, done, fails(AsterThing), wrong, round, stretch, shooting, sleeps
     /// It waits for its agents, and looks at them.
     case watches
+    /// It greets a new version in the Software Update window: its hand is up, and waves now and then.
+    case hello
 
     enum Bubble: Sendable { case cloud, speech }
     struct Times: Sendable {
@@ -150,6 +152,7 @@ enum AsterScene: Hashable, Sendable {
         case .writes: Times(round: 7.2, lively: 21.6, rests: (1 ... 6).map { (Double($0) * 1.2 - 0.1, 2) }, calm: AsterStance(), holds: true, bubble: .speech)
         case .compacts: Times(round: 5.4, lively: 21.6, rests: [(0.2, 4), (1.99, 1.2), (3.3, 7)], calm: Self.looking(1), holds: true)
         case .waits: Times(round: 9.6, lively: 19.2, calm: Self.looking(1, mouth: .flat), holds: true)
+        case .hello: Times(round: 4.8, lively: 19.2, calm: { var one = AsterStance(); one.right = 0; return one }())
         case .watches: Times(round: 24, lively: 24, calm: Self.looking(-1, 0.67))
         case .asks: Times(once: 1.6, urgent: true)
         case .wave: Times(once: 2.4)
@@ -329,6 +332,13 @@ enum AsterMotion {
             one.lid = lid(s, 13)
             one.dip = -breath(s, 19.2)
 
+        case .hello:
+            let u = rest(s, 4.8)
+            one.right = track(u, [.init(0.6, 0), .init(0.82, 1.8), .init(1.04, 0), .init(1.26, 1.8), .init(1.48, 0), .init(1.7, 1.8), .init(1.94, 0)])
+            if between(u, 0.6, 2.4) { (one.eyes, one.mouth) = (.happy, .laugh) }
+            one.lid = lid(s, 3)
+            one.dip = -track(u, [.init(0.5, 0), .init(0.7, 1), .init(1.9, 1), .init(2.2, 0)]) - breath(s, 19.2)
+
         case .watches:
             (one.lookX, one.lookY, one.lid) = (-1, 0.67, lid(s, 2))
             one.dip = -breath(s, 24)
@@ -429,7 +439,7 @@ enum AsterMotion {
     /// nought only what it grows from; `stance`: how the star stands, for what it holds.
     private static func things(_ scene: AsterScene, _ s: Double, _ down: Double, _ size: Int, _ stance: AsterStance, calm: Bool) -> [AsterPart] {
         switch scene {
-        case .rest, .round, .stretch, .watches: return []
+        case .rest, .round, .stretch, .watches, .hello: return []
         case .thinks: return thinks(s, size, calm)
         case .reads: return reads(s, down, stance, calm)
         case .edits: return edits(s, down)
@@ -592,7 +602,7 @@ enum AsterMotion {
         case .done: 1.9
         case .fails: 0.9
         case .wrong: 0.5
-        case .rest, .reads, .waits, .wave, .round, .stretch, .shooting, .sleeps, .watches: 0.0
+        case .rest, .reads, .waits, .wave, .round, .stretch, .shooting, .sleeps, .watches, .hello: 0.0
         }
         var stance = scene.times.calm ?? plays(scene, at)
         stance.lid = 0
@@ -651,6 +661,8 @@ enum AsterMotion {
 
     /// A turn of fewer steps has none: its tick is enough. All of it is there after so long, and it goes out in that.
     static let fewest = 3, lighting = 1.5, darkening = 0.4
+    /// From so many steps on the stars are joined to Aster's own sign.
+    static let sign = 7
     /// So many steps as stars, `s` since the turn's tick began to come. They light up one after the other as it lands; seven join to Aster's own sign, and with more steps so many
     /// more of them shine. `gone`: since when they go out.
     static func sky(_ steps: Int, _ s: Double, gone: Double? = nil) -> [AsterPart] {

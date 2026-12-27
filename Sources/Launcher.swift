@@ -686,7 +686,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let window = updateWindow ?? {
             let closer = UpdateWindowCloser(updates: state.updates)
             updateCloser = closer
-            return UpdateWindow.make(updates: state.updates, delegate: closer)
+            return UpdateWindow.make(updates: state.updates, aster: { [state] in (state.aster, state.asterMoves) }, delegate: closer)
         }()
         updateWindow = window
         if quietly { raise(window) } else { front(window, false) }

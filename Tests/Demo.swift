@@ -28,6 +28,8 @@
 // is never there to download. A second stand-in answers as Ollama, with a few models, and one
 // project runs on it. The Harness Benchmark's history holds one finished result, made up here.
 //
+// SHELLSTAR_DEMO_VERSION and SHELLSTAR_DEMO_NOTES, a version and a file, take the place of the newer Shellstar and of what is new in it.
+//
 // SHELLSTAR_DEMO_FIRST_START set to anything opens the window as on a first start: no projects yet.
 // SHELLSTAR_DEMO_TIDY set to anything makes the pretend chats read like real ones, for the README's pictures. The
 // second turn of the design-system chat then goes online, for the Network picture: it reads a page of the W3C's and
@@ -178,12 +180,15 @@ final class Stub: Sendable {
             return (200, ["latest": known.newest], 0.1)
         case ("GET", _) where path.hasPrefix("/releases"):
             // In place of GitHub's list of releases: one newer than the app. Its disk image is not here.
-            let version = "1.0.1", port = port.withLock { $0 }
+            let version = Stub.newer, port = port.withLock { $0 }
             return (200, [["tag_name": "v" + version, "name": "Shellstar " + version, "draft": false, "prerelease": false,
                            "html_url": "https://github.com/Scorpio3310/shellstar/releases/tag/v" + version,
                            "body": Stub.notes,
                            "assets": [["name": "Shellstar-\(version).dmg", "size": 14_680_064,
                                        "browser_download_url": "http://127.0.0.1:\(port)/Shellstar-\(version).dmg"]]]], 0.2)
+        case ("GET", _) where path.hasPrefix("/Shellstar-"):
+            // The window shows a download at work for a while, which Cancel ends, and then that there is none.
+            return (404, ["detail": "Not Found"], 25)
         // Check Setup's test of tool calls, in each of the three APIs: the model calls the test tool, as a model whose
         // calls oMLX reads does. No other request reaches these.
         case ("POST", "/v1/messages"):
@@ -234,16 +239,27 @@ final class Stub: Sendable {
         }
     }
     /// The notes of the newer release, as GitHub hands over what was written for it.
-    static let notes = """
-        ### Fixed
+    /// The version it offers: the next one after the app's, or SHELLSTAR_DEMO_VERSION's.
+    static let newer: String = {
+        if let named = ProcessInfo.processInfo.environment["SHELLSTAR_DEMO_VERSION"], !named.isEmpty { return named }
+        let info = NSDictionary(contentsOf: launcher.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Info.plist"))
+        let numbers = (info?["CFBundleShortVersionString"] as? String ?? "").split(separator: "-")[...].first?.split(separator: ".").compactMap { Int($0) } ?? []
+        return numbers.count == 3 ? "\(numbers[0]).\(numbers[1]).\(numbers[2] + 1)" : "99.0.0"
+    }()
+    /// What that says is new, or the text of the file that SHELLSTAR_DEMO_NOTES names. The rows' icons are after the picture's `#`.
+    static let notes: String = ProcessInfo.processInfo.environment["SHELLSTAR_DEMO_NOTES"].flatMap { try? String(contentsOfFile: $0, encoding: .utf8) } ?? """
+        ![The next version of Shellstar.](https://example.com/next.png#checklist,scope,hare)
 
-        - A chat that stopped by itself keeps its reason when the window comes back from the menu bar.
-        - Point at Element gives the keyboard back to the chat after Esc.
+        ### New
 
-        ### Changed
+        - **The benchmark remembers what you chose.** The harnesses and tasks of the last run are chosen when you open it again.
+        - **Point at Element gives the keyboard back.** After Esc you write on in the chat, where you were.
+        - **A quicker start,** also with many projects in the list.
 
-        - The Harness Benchmark remembers the harnesses and tasks you chose last.
-        - Faster start with many projects in the list.
+        ### Mended
+
+        - **A chat that stopped by itself keeps its reason** when the window comes back from the menu bar.
+        - The branch in the header is the one the chat works on.
         """
     /// What a load or an unload leaves behind, once its wait is over.
     func finish(_ path: String) {

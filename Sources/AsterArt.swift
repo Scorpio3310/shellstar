@@ -103,6 +103,8 @@ struct AsterCells: Hashable, Sendable {
             }
         }
     }
+    /// The last column in which it has something, counted from one.
+    var reach: Int { (0 ..< wide).last { column in (0 ..< high).contains { has(column, $0) } }.map { $0 + 1 } ?? 0 }
     /// Another picture in other letters.
     mutating func put(_ other: AsterCells, _ x: Int, _ y: Int, swap: AsterSwap) {
         for row in 0 ..< other.high { for column in 0 ..< other.wide { set(x + column, y + row, swap.table[Int(other.cells[row * other.wide + column])]) } }

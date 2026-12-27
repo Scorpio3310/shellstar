@@ -449,6 +449,8 @@ struct Tests {
         if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }
         // SHELLSTAR_RENDER_ONLY=undo draws the states of Undo a Turn, into build/undo.
         if only == "undo" { try renderUndo(); return }
+        // SHELLSTAR_RENDER_ONLY=update draws the Software Update window as it offers a new version, into build/update.
+        if only == "update" { try renderUpdateWindow(store); return }
         // SHELLSTAR_RENDER_ONLY=aster draws the star over the composer in every act, into build/aster.
         if only == "aster" { try renderAster(); try renderAsterPlace(store); return }
         if only == "commands" { try renderCommands(); return }

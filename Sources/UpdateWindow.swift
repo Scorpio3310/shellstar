@@ -124,14 +124,26 @@ struct ReleaseNotesView: View {
     }
 }
 
-/// The Software Update window: what the last look at GitHub found, with what can be done about it. A new version
-/// shows the app's icon, what is new, and Install and Relaunch, as macOS's own updates do.
+/// The Software Update window: what the last look at GitHub found, with what can be done about it. A new version has a head with its
+/// name and Aster, under it what is new in rows that open, and Install and Relaunch.
 struct UpdateView: View {
     static let width: CGFloat = 560
     static let notesHeight: CGFloat = 230
+    /// The most room for the rows: with it the window is about as high as it is wide. More of them scroll.
+    static let rowsHeight: CGFloat = 308
     let updates: SoftwareUpdate
+    /// Whether Aster is shown, and whether it may move, as Settings › Chats says.
+    var aster: @MainActor () -> (shown: Bool, moves: Bool) = { (true, true) }
+    /// The rows that are open at first: none, but in a picture of the window.
+    var open: Set<Int> = []
+    /// Whether a row has the keyboard's ring. Return is that row's then, and installs nothing.
+    @State var ringed = false
 
     var body: some View {
+        if case .available(let release) = updates.phase { available(release) } else { plain }
+    }
+
+    private var plain: some View {
         HStack(alignment: .top, spacing: 18) {
             Image(nsImage: NSApplication.shared.applicationIconImage)
                 .resizable().interpolation(.high)
@@ -139,8 +151,7 @@ struct UpdateView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 14) {
                 switch updates.phase {
-                case .available(let release): available(release)
-                case .idle, .checking: checking
+                case .available, .idle, .checking: checking
                 case .current: current
                 case .failed(let text): failed(text)
                 }
@@ -159,14 +170,27 @@ struct UpdateView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    @ViewBuilder private func available(_ release: UpdateRelease) -> some View {
-        let line = "\(appName) \(AppVersion.words(release.version)) is out — you have \(AppVersion.words(updates.running))."
-        heading("A new version of \(appName) is available",
-                updates.releaseSkipped ? line + " You skipped this version. Choose Later to be reminded of it again." : line)
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Release Notes").font(.callout.weight(.semibold))
-            ReleaseNotesView(notes: release.notes)
+    private func available(_ release: UpdateRelease) -> some View {
+        let aster = aster(), line = "A new version is out. You have \(AppVersion.words(updates.running))."
+        return VStack(spacing: 0) {
+            UpdateHead(version: release.version, aster: aster.shown, moves: aster.moves)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(updates.releaseSkipped ? line + " You skipped this version. Choose Later to be reminded of it again." : line)
+                    .foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
+                if let rows = ReleaseRows.shown(release.notes) {
+                    ReleaseRowsView(notes: rows, most: Self.rowsHeight, ringed: $ringed, open: open).id(release.version).padding(.top, 8).padding(.bottom, 16)
+                } else {
+                    ReleaseNotesView(notes: release.notes).padding(.vertical, 14)
+                }
+                VStack(alignment: .leading, spacing: 14) { ways(release) }
+            }
+            .padding(.horizontal, 24).padding(.top, 14).padding(.bottom, 20)
         }
+        .frame(width: Self.width)
+    }
+
+    /// What can be done about it: the buttons, or how far it is.
+    @ViewBuilder private func ways(_ release: UpdateRelease) -> some View {
         if !updates.place.installable {
             Label(updates.place.reason, systemImage: "info.circle")
                 .font(.callout).foregroundStyle(.secondary)
@@ -187,11 +211,11 @@ struct UpdateView: View {
                     .keyboardShortcut(.cancelAction)
                 if updates.place.installable {
                     Button("Install and Relaunch") { updates.install() }
-                        .keyboardShortcut(.defaultAction)
+                        .keyboardShortcut(ringed ? nil : .defaultAction)
                         .help("Downloads \(appName) \(AppVersion.words(release.version)), checks that its developer signed it, and puts it in place of this one. \(appName) quits and opens again.")
                 } else {
                     Button("Download") { updates.download() }
-                        .keyboardShortcut(.defaultAction)
+                        .keyboardShortcut(ringed ? nil : .defaultAction)
                         .help("Opens the release's page on GitHub.")
                 }
             }
@@ -244,6 +268,51 @@ struct UpdateView: View {
     }
 }
 
+/// The head of a new version: Shellstar's mark, its name and the version, and Aster on the line under them. The app draws all of it,
+/// and asks no server for a picture.
+struct UpdateHead: View {
+    static let height: CGFloat = 148
+    static let edge: CGFloat = 24
+    let version: String
+    var aster = true, moves = true
+    @Environment(\.colorScheme) private var look
+
+    var body: some View {
+        let scene = AsterScene.greeting(version)
+        ZStack(alignment: .bottomTrailing) {
+            HStack(spacing: 11) {
+                ShellstarMarkShape().frame(width: ShellstarMark.width(height: 25), height: 25).accessibilityHidden(true)
+                Text("\(appName) \(AppVersion.words(version))")
+                    .font(.system(size: 40, weight: .bold)).tracking(-1.4)
+                    // A beta's number is longer, and goes smaller before it goes under Aster.
+                    .lineLimit(1).minimumScaleFactor(0.5)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // It may stand over the small ones, whose heads are lower than its foot, and ends before the star.
+            .padding(.leading, Self.edge).padding(.trailing, aster ? AsterGreeting.room(scene) - AsterGreeting.before + 8 + Self.edge : Self.edge)
+            .foregroundStyle(look == .dark ? Color(white: 0.97) : Color(white: 0.09))
+            .frame(height: 48).padding(.bottom, 42)
+            if aster { AsterGreetingFigure(scene: scene, moves: moves).padding(.trailing, Self.edge).accessibilityHidden(true) }
+        }
+        .frame(width: UpdateView.width, height: Self.height, alignment: .bottomTrailing)
+        .background(look == .dark ? Color.black : .white)
+        .overlay(alignment: .bottom) { Rectangle().fill(ChatColumn.line).frame(height: 0.5) }
+        // The window has no title bar of its own there: it is moved by its head.
+        .contentShape(Rectangle())
+        .gesture(WindowDragGesture())
+        .allowsWindowActivationEvents(true)
+    }
+}
+
+/// The mark as a shape, as high as its room.
+struct ShellstarMarkShape: Shape {
+    nonisolated func path(in rect: CGRect) -> Path {
+        let high = Double(rect.height)
+        return Path(ShellstarMark.path(ShellstarMark.shapes(height: high, left: Double(rect.minX), middle: Double(rect.midY)), radius: ShellstarMark.corner * high))
+    }
+}
+
 /// The trailing end of Settings' Latest Version row: Check Now, or the update that was found.
 struct UpdateCheckControl: View {
     let updates: SoftwareUpdate
@@ -266,17 +335,38 @@ enum UpdateWindow {
     static let title = "Software Update"
 
     /// A small window of its own, as tall as what it says. It never takes a full screen, and closing it is Later.
-    static func make(updates: SoftwareUpdate, delegate: NSWindowDelegate?) -> NSWindow {
-        let controller = NSHostingController(rootView: UpdateView(updates: updates))
+    static func make(updates: SoftwareUpdate, aster: @escaping @MainActor () -> (shown: Bool, moves: Bool) = { (true, true) }, delegate: NSWindowDelegate?) -> NSWindow {
+        let controller = NSHostingController(rootView: UpdateView(updates: updates, aster: aster))
         controller.sizingOptions = .preferredContentSize
+        // The head goes to the window's top edge, under its buttons.
+        controller.safeAreaRegions = []
         let window = NSWindow(contentViewController: controller)
         window.styleMask = [.titled, .closable]
         window.title = title
         window.isReleasedWhenClosed = false
         window.collectionBehavior.insert(.fullScreenNone)
         window.delegate = delegate
+        follow(updates, window)
         window.center()
         return window
+    }
+
+    /// The title bar goes by what the window says: a new version's head takes its place, and else it is as any window's.
+    private static func follow(_ updates: SoftwareUpdate, _ window: NSWindow) {
+        let headed = withObservationTracking { if case .available = updates.phase { true } else { false } } onChange: { [weak updates, weak window] in
+            Task { @MainActor in if let updates, let window { follow(updates, window) } }
+        }
+        dress(window, headed: headed)
+    }
+    private static func dress(_ window: NSWindow, headed: Bool) {
+        guard window.styleMask.contains(.fullSizeContentView) != headed else { return }
+        let top = CGPoint(x: window.frame.minX, y: window.frame.maxY)
+        if headed { window.styleMask.insert(.fullSizeContentView) } else { window.styleMask.remove(.fullSizeContentView) }
+        window.titlebarAppearsTransparent = headed
+        window.titleVisibility = headed ? .hidden : .visible
+        // Its content is as high as before, and the title bar beside it or not.
+        if let content = window.contentViewController?.view { window.setContentSize(content.fittingSize) }
+        window.setFrameTopLeftPoint(top)
     }
 }
 

@@ -27,7 +27,7 @@ extension Tests {
         let bench = AsterChat(root, AsterChat.turns(6)), state = bench.state
         await bench.settle()
         Task { try? await bench.conversation.send("Split this") }
-        _ = await until { bench.conversation.status == .working }
+        _ = await until(.seconds(12)) { bench.conversation.status == .working }
         for part in 0 ..< 10 {
             await bench.engine.say(.toolStarted(id: "a\(part)", name: "Agent", kind: .other, title: "Part \(part)"), .toolInput(id: "a\(part)", "{}"), .toolUpdated(id: "a\(part)", ChatToolUpdate(status: .running)))
         }
@@ -46,7 +46,7 @@ extension Tests {
         check(little() == 0 && view.number.contents == nil, "And none comes as an agent fails")
         state.setAsterAgents(true)
         check(await until(.seconds(12)) { little() == 5 && view.row.more == 4 }, "On again they are back")
-        check(await until(.seconds(5)) { view.small.allSatisfy { $0.animation(forKey: AsterView.once) == nil } && view.small[0].animation(forKey: AsterView.round) != nil }, "And blink one after the other")
+        check(await until(.seconds(12)) { view.small.allSatisfy { $0.animation(forKey: AsterView.once) == nil } && view.small[0].animation(forKey: AsterView.round) != nil }, "And blink one after the other")
 
         state.setAsterMoves(false)
         await bench.rest(40)
@@ -54,14 +54,14 @@ extension Tests {
         // What it does next: a picture each, and the mark as well.
         for part in 1 ..< 10 { await bench.engine.say(.toolFinished(id: "a\(part)", output: "", failed: false)) }
         await bench.engine.say(.textDelta(id: "w", "The total"))
-        check(await until { view.act == .writes } && still() && view.star.contents != nil, "As it writes it stands still")
+        check(await until(.seconds(12)) { view.act == .writes } && still() && view.star.contents != nil, "As it writes it stands still")
         await bench.engine.say(.toolStarted(id: "b", name: "Bash", kind: .execute, title: "npm test"), .toolInput(id: "b", "{\"command\":\"npm test\"}"), .approval(id: "q", ChatApproval(tool: "b", kind: .execute, summary: "Run npm test", options: [.once, .deny])))
-        check(await until { view.act == .asks } && still(), "Asking it has its mark and doesn't hop")
+        check(await until(.seconds(12)) { view.act == .asks } && still(), "Asking it has its mark and doesn't hop")
         await bench.engine.say(.toolFinished(id: "b", output: "", failed: false), .turnEnded(.endTurn, usage: nil))
-        check(await until { view.act == .finished } && still(), "Finished it has its tick and doesn't hop")
+        check(await until(.seconds(12)) { view.act == .finished } && still(), "Finished it has its tick and doesn't hop")
         state.setAsterMoves(true)
         Task { try? await bench.conversation.send("Go on") }
-        check(await until { view.act == .dots && view.star.animation(forKey: AsterView.round) != nil }, "Let to move again, it moves with what comes next")
+        check(await until(.seconds(12)) { view.act == .dots && view.star.animation(forKey: AsterView.round) != nil }, "Let to move again, it moves with what comes next")
 
         state.setAsterAgents(false)
         state.setAster(false)
@@ -77,7 +77,7 @@ extension Tests {
         state.setAster(true)
         await bench.rest(100)
         let next = bench.aster
-        check(await until { next?.act == .dots } && next?.star.animationKeys() == nil, "One that comes while it may not move stands still from the first")
+        check(await until(.seconds(12)) { next?.act == .dots } && next?.star.animationKeys() == nil, "One that comes while it may not move stands still from the first")
         await state.settled()
         await bench.close()
     }

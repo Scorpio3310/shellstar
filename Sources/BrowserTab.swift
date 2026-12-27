@@ -78,6 +78,8 @@ final class BrowserWebView: WKWebView {
     private var scrollKept = false
     /// Above zero while the engine hands the view an event of its own.
     fileprivate var sending = 0
+    /// A key of the agent's is with the page: from when it is sent until the page has let it go.
+    fileprivate var keyOut = false
     /// The tab's own window, which nobody sees: there the web view may have the focus whenever WebKit asks.
     fileprivate weak var home: NSWindow?
     /// The page is kept on this Mac (`BrowserWall`): WebKit's menu offers no download, which its rules do not reach.
@@ -154,10 +156,26 @@ final class BrowserWebView: WKWebView {
         phase.contains(.mayBegin) || phase.contains(.began) || (phase.isEmpty && momentum.isEmpty)
     }
     override func keyUp(with event: NSEvent) { if sending > 0 || heldKeys.remove(event.keyCode) == nil { super.keyUp(with: event) } }
+    /// Escape and ⌘. that the page has no use for come back from WebKit as this command, which goes up to the window. There
+    /// AppKit makes a second Escape and offers it to all that the window holds: to the No of a card that asks the person, and to
+    /// this view, which would take it for the person's. The agent's goes past the window, to WebKit's own listener at the end
+    /// of the chain, so that the page hears as before that nobody had a use for it. The person's goes its way.
+    override func cancelOperation(_ sender: Any?) {
+        let command = #selector(NSResponder.cancelOperation(_:))
+        guard keyOut else { nextResponder?.doCommand(by: command); return }
+        var last: NSResponder? = window
+        while let next = last?.nextResponder { last = next }
+        if let last, last !== window, !(last is NSWindowController), !(last is NSApplication) { last.doCommand(by: command) }
+    }
+    /// The Escape AppKit makes of the agent's, should one come by another way: it has no window and no time, as a key of a
+    /// hand has. Only while the agent's key is with the page: an assistive program's may have none either.
+    private func echoes(_ event: NSEvent) -> Bool { keyOut && event.keyCode == 53 && event.windowNumber <= 0 && event.timestamp == 0 }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if sending == 0, echoes(event) { return true }
         // Point at Element's shortcut and the tabs' are the menu's, and none is a step in the page: the agent keeps the browser.
-        // When the menu has no use for it, it is a key like any other.
-        if event.type == .keyDown, BrowserMenus.first(event), NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return true }
+        // When the menu has no use for it, it is a key like any other. The agent's own keys are the page's alone, ⌘W too.
+        if sending == 0, !SyntheticInput.made(event), event.type == .keyDown, BrowserMenus.first(event),
+           NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return true }
         // The window offers every shortcut to every view. Only one typed into the page is the person's doing.
         guard event.type == .keyDown, window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
         // The app's own shortcuts, such as Settings, Hide Browser or Quit, and Copy or Select All, change nothing in
@@ -662,6 +680,8 @@ private struct Unchecked: @unchecked Sendable {
     private var mousedowns = 0, mouseups = 0
     /// How often the page took text in one piece longer than a key's.
     private var inputs = 0
+    /// How many keyups there are once a key is let go that the page had not answered for in time.
+    private var keysOut: Int?
     /// The document in which keyups did not come back, so that keys there do not wait for them again.
     private var keylessGeneration: Int?
     /// The document that has sent one back.
@@ -1325,7 +1345,8 @@ private struct Unchecked: @unchecked Sendable {
         ensureWindow()
         pointer?.typing()
         stepped()
-        let seen = keyups
+        let seen = keyups, page = generation
+        surface.keyOut = true
         var flags = NSEvent.ModifierFlags()
         for modifier in chord.modifiers {
             flags.insert(modifier.flags)
@@ -1341,7 +1362,12 @@ private struct Unchecked: @unchecked Sendable {
             if let event = modifierEvent(modifier, flags: flags) { deliver(event) }
         }
         // Every key let go, modifiers too, comes back as a keyup.
-        await caughtUp(seen + (chord.stroke == nil ? 0 : 1) + chord.modifiers.count)
+        let count = seen + (chord.stroke == nil ? 0 : 1) + chord.modifiers.count
+        await caughtUp(count)
+        // A document that sends no keyups has done with the key once it answers.
+        if keyups < count, keylessGeneration == page { _ = await answers() }
+        // Of a page that stands still the key is out until it goes on (`received`) or another page comes.
+        if keyups >= count || keylessGeneration == page || generation != page { surface.keyOut = false } else { keysOut = count }
         NSCursor.setHiddenUntilMouseMoves(false)
         stepped()
         pointer?.rest()
@@ -1896,6 +1922,7 @@ private struct Unchecked: @unchecked Sendable {
             switch message.body as? String {
             case "keyup":
                 keyups += 1
+                if let out = keysOut, keyups >= out { (keysOut, surface.keyOut) = (nil, false) }
                 // It does send them, even if one is lost later.
                 (keyedGeneration, keylessGeneration) = (generation, nil)
             case "input": inputs += 1
@@ -2179,6 +2206,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         generation += 1
+        (keysOut, surface.keyOut) = (nil, false)
         // The documents that had requests in flight are gone.
         forgetWork()
         drawing = .done

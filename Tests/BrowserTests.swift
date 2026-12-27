@@ -8,6 +8,7 @@ extension Tests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try await browserScripts(root)
         try await browserEngine(root)
+        try await browserAgentKeys(root)
         try await browserCursor(root)
         try await browserPolicy(root)
         try await browserHub(root)

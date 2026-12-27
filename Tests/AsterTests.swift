@@ -228,10 +228,61 @@ extension Tests {
         rig.mood = .running
         rig.turn.open = nil
         show = rig.look(100.1)
-        check(show.act == .rests && at(show) == 300, "At rest it looks once more, when it falls asleep: \(show)")
+        check(show.act == .rests && at(show) == 120, "At rest it looks again for the next small thing it does: \(show)")
         check(rig.look(300).act == .asleep && rig.look(300.1).again == nil, "Asleep it never looks by itself")
         rig.mood = .working
         check(rig.look(301).act == .dots, "And wakes with the next act")
+
+        // What it does of its own accord: at rest three small things and sleep, and nothing more in an hour. Followed by its own word alone.
+        func alone(_ rig: inout AsterRig, from start: Double, moves: Bool = true) -> [(at: Double, act: AsterAct, extra: AsterExtra?)] {
+            var now = start, woke: [(at: Double, act: AsterAct, extra: AsterExtra?)] = []
+            for _ in 0 ..< 50 {
+                let show = asterAct(rig.mood, rig.turn, rig.crew, moves: moves, now: AsterRig.at(now), &rig.past)
+                if now > start { woke.append((now, show.act, show.extra)) }
+                guard let next = at(show) else { return woke }
+                now = next
+            }
+            return woke
+        }
+        rig = AsterRig()
+        rig.mood = .running
+        var woke = alone(&rig, from: 0)
+        check(woke.map(\.at) == [40, 120, 210, 300] && woke.last?.act == .asleep, "In rest the app wakes for it four times in the first hour, and never after: \(woke.map(\.at))")
+        var idles = woke.compactMap { if case .idle(let one)? = $0.extra { one } else { nil } }
+        check(idles.count == 3 && Set(idles).count == 3 && woke.last?.extra == nil, "Three small things, and then it falls asleep: \(idles)")
+        for rest in 1 ... 4 {
+            rig.mood = .working
+            _ = rig.look(Double(rest) * 1000)
+            rig.mood = .running
+            rig.turn.quiet = AsterRig.at(Double(rest) * 1000 + 10)
+            idles += alone(&rig, from: Double(rest) * 1000 + 10).compactMap { if case .idle(let one)? = $0.extra { one } else { nil } }
+        }
+        check(idles.count == 15 && zip(idles, idles.dropFirst()).allSatisfy { $0 != $1 } && Set(idles).count == AsterIdle.allCases.count, "Never the same twice running, and each has its turn: \(idles)")
+        // Without motion there is only the falling asleep.
+        rig = AsterRig()
+        rig.mood = .running
+        woke = alone(&rig, from: 0, moves: false)
+        check(woke.map(\.at) == [300] && woke.allSatisfy { $0.extra == nil }, "Where it may not move it does none of them, and wakes for none: \(woke.map(\.at))")
+        // What was due while nobody looked is not made up for.
+        rig = AsterRig()
+        rig.mood = .running
+        _ = rig.look(0)
+        rig.past.away()
+        show = rig.look(130)
+        check(show.way == .straight && show.extra == nil && at(show) == 210, "Back in view it does the next one in its time: \(show)")
+        // While it asks it waves three times.
+        rig = AsterRig()
+        _ = rig.look(0)
+        rig.mood = .waiting
+        woke = alone(&rig, from: 5)
+        check(woke.map(\.at) == [25, 65, 185] && woke.allSatisfy { $0.extra == .wave && $0.act == .asks }, "It asks, and waves after 20 seconds, one minute and three, and then stands with its hand up: \(woke.map(\.at))")
+        rig = AsterRig()
+        rig.mood = .waiting
+        check(alone(&rig, from: 0, moves: false).isEmpty, "Without motion it doesn't wave")
+        // At work it does nothing of its own accord.
+        rig = AsterRig()
+        rig.turn.open = run
+        check(alone(&rig, from: 0).isEmpty, "At work nothing wakes it")
     }
 
     /// Steps that fail, the person's own Stop and Deny.
@@ -342,6 +393,61 @@ extension Tests {
         _ = row.look(left, now: at(21.2))
         check(ids(row)[3] == "-", "Then it goes")
 
+        // One that has finished waves before it goes, and its place is free only then.
+        func waving(_ row: AsterRow) -> [Int] { row.shown.indices.filter { row.shown[$0]?.state == .through } }
+        row = AsterRow()
+        _ = row.look(crew(3), now: at(0))
+        var ended = crew(3)
+        ended.agents.remove(at: 1)
+        ended.through = ["a1"]
+        again = row.look(ended, now: at(5))
+        check(waving(row) == [1] && again == at(6.8) && ended.works, "One that has finished waves for 1.8 seconds: \(ids(row)), \(String(describing: again.map { AsterRig.start.duration(to: $0) }))")
+        ended.agents.append(.init(id: "a8", state: .works))
+        _ = row.look(ended, now: at(6.3))
+        check(waving(row) == [1] && ids(row) == ["0", "1", "2", "8", "-"], "The next one has another place meanwhile: \(ids(row))")
+        again = row.look(ended, now: at(6.8))
+        check(ids(row) == ["0", "-", "2", "8", "-"] && again == nil, "Then it goes: \(ids(row))")
+        // Where another one wants the place it goes at once.
+        row = AsterRow()
+        _ = row.look(crew(6), now: at(0))
+        ended = crew(6)
+        ended.agents.remove(at: 0)
+        ended.through = ["a0"]
+        _ = row.look(ended, now: at(5))
+        check(waving(row).isEmpty && ids(row)[0] == "-", "Its place is wanted: it goes without a wave: \(ids(row))")
+        _ = row.look(ended, now: at(6.2))
+        check(ids(row)[0] == "5" && row.more == 0, "And the next one has it: \(ids(row))")
+        // One that waves makes way for one that comes.
+        row = AsterRow()
+        _ = row.look(crew(5), now: at(0))
+        ended = crew(5)
+        ended.agents.remove(at: 4)
+        ended.through = ["a4"]
+        _ = row.look(ended, now: at(5))
+        check(waving(row) == [4], "The fifth waves: \(ids(row))")
+        ended.agents.append(.init(id: "a9", state: .works))
+        _ = row.look(ended, now: at(5.5))
+        _ = row.look(ended, now: at(6.2))
+        check(waving(row).isEmpty && ids(row)[4] == "9", "Another one comes: it makes way: \(ids(row))")
+        // One that was stopped, or failed, or where nothing may move: no wave.
+        for (through, moves) in [(Set<String>(), true), (["a1"], false)] {
+            row = AsterRow()
+            _ = row.look(crew(3), now: at(0))
+            ended = crew(3)
+            ended.agents.remove(at: 1)
+            ended.through = through
+            _ = row.look(ended, waves: moves, now: at(5))
+            check(ids(row) == ["0", "-", "2", "-", "-"], moves ? "One that was stopped goes without a wave: \(ids(row))" : "Without motion none waves: \(ids(row))")
+        }
+        // It works again: no farewell.
+        row = AsterRow()
+        _ = row.look(crew(2), now: at(0))
+        ended = crew(1)
+        ended.through = ["a1"]
+        _ = row.look(ended, now: at(5))
+        _ = row.look(crew(2), now: at(5.4))
+        check(waving(row).isEmpty && row.look(crew(2), now: at(9)) == nil && ids(row) == ["0", "1", "-", "-", "-"], "One that goes on after all stays: \(ids(row))")
+
         // One from behind the number that asks has the place of the last quiet one, at once.
         row = AsterRow()
         _ = row.look(crew(10, [4: .asks]), now: at(0))
@@ -386,7 +492,7 @@ extension Tests {
         // From the chat's list.
         func agent(_ id: String, _ state: ChatAgent.State, asks: Bool = false, many: ChatCrew? = nil) -> ChatAgent { ChatAgent(id: id, call: id, task: "x", state: state, asks: asks, many: many) }
         let list = [agent("a", .working), agent("b", .waiting), agent("c", .working, asks: true), agent("d", .done), agent("e", .failed), agent("f", .stopped), agent("g", .begun), agent("h", .left)]
-        check(AsterCrew(list) == AsterCrew(agents: [.init(id: "a", state: .works), .init(id: "c", state: .asks), .init(id: "e", state: .failed)]), "The chat's list: who works, asks or failed has a star, and nobody else: \(AsterCrew(list))")
+        check(AsterCrew(list) == AsterCrew(agents: [.init(id: "a", state: .works), .init(id: "c", state: .asks), .init(id: "e", state: .failed)], through: ["d"]), "The chat's list: who works, asks or failed has a star, and nobody else: \(AsterCrew(list))")
         let flows = AsterCrew([agent("w", .working, asks: true, many: ChatCrew(working: 2, waiting: 9)), agent("v", .done, many: ChatCrew(done: 4))])
         check(flows == AsterCrew(agents: [.init(id: "w#0", state: .asks), .init(id: "w#1", state: .works)], waiting: 9), "A workflow by its numbers, and one that is over by none: \(flows)")
         // From a turn's calls, where the harness tells of no agent.

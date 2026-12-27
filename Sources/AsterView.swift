@@ -30,16 +30,17 @@ final class AsterView: NSView {
     /// How long after a change the chat is read: a transcript changes up to 25 times a second.
     static let pause = Duration.milliseconds(400)
     /// Room for the big star's box, five small ones and "+99".
-    static let size = CGSize(width: CGFloat(AsterArt.wide + AsterRow.places * AsterArt.apart + 13) * AsterArt.cell, height: CGFloat(AsterArt.high) * AsterArt.cell)
-    /// The animations' names: what is shown once, and what goes round under it.
-    static let once = "once", round = "round"
+    static let size = CGSize(width: CGFloat(AsterArt.wide + AsterRow.places * AsterArt.apart + AsterArt.gap + 3 * AsterArt.digit) * AsterArt.cell, height: CGFloat(AsterArt.high) * AsterArt.cell)
+    /// The animations' names: what is shown once; under it the act's first rounds, in which hands play along; and under those the round
+    /// that goes on.
+    static let once = "once", hands = "hands", round = "round"
 
     var wishes: @MainActor () -> Wishes = { Wishes.now }
     var clock: @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now }
     /// The person has the app in front.
     var front: @MainActor () -> Bool = { NSApp.isActive }
     /// Settings › Chats › Let Aster Move. Off, it is as with Reduce Motion.
-    var moves = true { didSet { if moves != oldValue { redraw() } } }
+    var moves = true { didSet { if moves != oldValue { redraw(reads: true) } } }
     /// Settings › Chats › Show a Small Star for Each Agent. Off, there is none and no number, and the big star looks after the
     /// agents all the same.
     var agents = true {
@@ -70,23 +71,23 @@ final class AsterView: NSView {
     private(set) var row = AsterRow()
     /// How often the chat was read, for the checks.
     private(set) var looks = 0
+    /// How often time alone woke it, for the checks.
+    private(set) var wakes = 0
 
     private var source: (@MainActor () -> Look?)?
     private var past = AsterPast(), tick = AsterTick()
     private var wish = Wishes(), ink = AsterInk(dark: false)
     private var visible = true
-    /// When the act's first picture was due, and the moment all the figures count their pictures from.
+    /// When the act's first round began, and the moment all the figures count their pictures from.
     private var begun: CFTimeInterval = 0
     private let start = CACurrentMediaTime()
-    /// When the last of what is shown once is over.
-    private var settles: ContinuousClock.Instant?
     private var waking: Task<Void, Never>?
     private var changing: Task<Void, Never>?
     /// Which following is the latest: an earlier one's change, still on its way, reads nothing.
     private var watching = 0
     private var watchers: [(NotificationCenter, NSObjectProtocol)] = []
-    /// The pictures, each made once.
-    private var made: [AsterCells: CGImage] = [:]
+    /// The pictures of this act and of the one before it, each made as it is first needed, and those of the small ones and the number.
+    private var made: [AsterCells: CGImage] = [:], last: [AsterCells: CGImage] = [:], little: [AsterCells: CGImage] = [:]
 
     init() {
         super.init(frame: CGRect(origin: .zero, size: Self.size))
@@ -175,14 +176,14 @@ final class AsterView: NSView {
         let back = !visible, now = clock()
         visible = true
         settle()
-        let show = asterAct(look.mood, look.turn, look.crew, now: now, &past)
-        if back || show.way != .stays { self.show(show.act, show.way) }
-        let before = row, next = row.look(agents ? look.crew : AsterCrew(), now: now)
+        let show = asterAct(look.mood, look.turn, look.crew, moves: !wish.still, now: now, &past)
+        if back || show.way != .stays { self.show(show.act, show.way) } else if let extra = show.extra { add(AsterFilm.extra(extra), to: star, from: moment()) }
+        let before = row, next = row.look(agents ? look.crew : AsterCrew(), waves: !wish.still, now: now)
         if back || before != row { stand(from: back ? nil : before) }
         tell()
         let turn = show.act == .finished ? look.turn.finished : nil
         let looked = tick.look(turn, before: front(), now: now)
-        wake(at: [show.again, next, looked.again, settles].compactMap { $0 }.min())
+        wake(at: [show.again, next, looked.again].compactMap { $0 }.min())
         if looked.seen, let turn { seen(turn) }
     }
     /// One wait at the most, for what time alone changes.
@@ -190,8 +191,10 @@ final class AsterView: NSView {
         guard let moment else { return }
         let wait = clock().duration(to: moment)
         waking = Task { [weak self] in
-            try? await Task.sleep(for: max(wait, .milliseconds(20)), tolerance: wait > .seconds(20) ? .seconds(5) : .milliseconds(50))
-            if !Task.isCancelled { self?.read() }
+            try? await Task.sleep(for: max(wait, .milliseconds(20)), tolerance: wait > .seconds(15) ? .seconds(5) : .milliseconds(50))
+            guard !Task.isCancelled, let self else { return }
+            self.wakes += 1
+            self.read()
         }
     }
 
@@ -207,7 +210,7 @@ final class AsterView: NSView {
             visible = false
             return still()
         }
-        let changed: @Sendable (Notification) -> Void = { [weak self] _ in MainActor.assumeIsolated { self?.redraw() } }
+        let changed: @Sendable (Notification) -> Void = { [weak self] _ in MainActor.assumeIsolated { self?.redraw(reads: true) } }
         for (center, name) in [(NSWorkspace.shared.notificationCenter, NSWorkspace.accessibilityDisplayOptionsDidChangeNotification),
                                (NotificationCenter.default, Notification.Name.NSProcessInfoPowerStateDidChange)] {
             watchers.append((center, center.addObserver(forName: name, object: nil, queue: .main, using: changed)))
@@ -228,11 +231,15 @@ final class AsterView: NSView {
         super.viewDidChangeEffectiveAppearance()
         redraw()
     }
-    /// The Mac's wishes or the look have changed: the same acts in the new ones, and nothing comes or hops for it.
-    func redraw() {
+    /// The Mac's wishes or the look have changed: the same acts in the new ones, at the picture they were at, and nothing comes or hops
+    /// for it. `reads`: whether it may move decides when it wakes, so the chat is looked at as well.
+    func redraw(reads: Bool = false) {
         guard dress(), visible, let act else { return }
-        show(act, .straight)
+        star.removeAllAnimations()
+        star.contents = image(AsterFilm.still(act))
+        play(act)
         stand(from: nil)
+        if reads { read() }
     }
 
     /// Takes the wishes and the look as they are now. Returns whether anything is another than before.
@@ -241,7 +248,7 @@ final class AsterView: NSView {
         wish.still = wish.still || !moves
         let ink = AsterInk.of(effectiveAppearance, strong: wish.strong)
         guard wish != self.wish || ink != self.ink else { return false }
-        if ink != self.ink { made = [:] }
+        if ink != self.ink { (made, last, little) = ([:], [:], [:]) }
         (self.wish, self.ink) = (wish, ink)
         return true
     }
@@ -249,10 +256,12 @@ final class AsterView: NSView {
     // MARK: What the layers show
 
     private func image(_ cells: AsterCells) -> CGImage? {
-        if let one = made[cells] { return one }
-        let one = cells.image(ink)
-        made[cells] = one
-        return one
+        if cells.wide != AsterArt.wide {
+            if little[cells] == nil { little[cells] = cells.image(ink) }
+            return little[cells]
+        }
+        if made[cells] == nil { made[cells] = last[cells] ?? cells.image(ink) }
+        return made[cells]
     }
     /// What is left of this isn't Aster's now: the button to the column's end is there. The small ones and the number give way where
     /// they would reach into it, all of them, and are back as it goes. The big star stays.
@@ -270,8 +279,8 @@ final class AsterView: NSView {
     }
     /// Where the number is, or would be: the far left of the row.
     private var numberFrame: CGRect {
-        let cells = row.more > 0 ? AsterArt.count(row.more).wide : -2, cell = AsterArt.cell
-        return CGRect(x: star.frame.minX - CGFloat(row.end * AsterArt.apart + 2 + cells) * cell, y: 0, width: CGFloat(max(cells, 0)) * cell, height: CGFloat(AsterArt.smallHigh) * cell)
+        let cells = row.more > 0 ? AsterArt.count(row.more).wide : -AsterArt.gap, cell = AsterArt.cell
+        return CGRect(x: star.frame.minX - CGFloat(row.end * AsterArt.apart + AsterArt.gap + cells) * cell, y: 0, width: CGFloat(max(cells, 0)) * cell, height: CGFloat(AsterArt.smallHigh) * cell)
     }
     /// The figures that stand there now, the big star and its thing as one, each with all that it has something in during its act.
     var figures: [AsterShape] {
@@ -288,48 +297,60 @@ final class AsterView: NSView {
     }
 
     /// How many pictures it has made, for the checks.
-    var pictures: Int { made.count }
+    var pictures: Int { made.count + last.count + little.count }
+    /// Of these, how many bytes. For the checks as well.
+    var weight: Int { [made, last, little].flatMap(\.values).reduce(0) { $0 + $1.bytesPerRow * $1.height } }
 
     /// Everything stands as it is.
     private func still() {
         for one in [star, number] + small { one.removeAllAnimations() }
-        settles = nil
     }
-    /// What was shown once is over: nothing of it stays on a layer. Core Animation takes it away by itself only where the window
-    /// is on a display.
+    /// What was shown once and is over stays on no layer. Core Animation takes it away by itself where the window is on a display, so
+    /// nothing wakes for this.
     private func settle() {
-        guard let moment = settles, clock() >= moment else { return }
-        settles = nil
-        for one in [star] + small { one.removeAnimation(forKey: Self.once) }
+        for one in [star] + small { for key in [Self.once, Self.hands] where one.animation(forKey: key) != nil && !plays(key, on: one) { one.removeAnimation(forKey: key) } }
+    }
+    /// Whether an animation goes on, on the big star or on another layer: one that is over may still be there.
+    func plays(_ key: String, on layer: CALayer? = nil) -> Bool {
+        guard let one = (layer ?? star).animation(forKey: key) else { return false }
+        return one.repeatCount == .infinity || one.beginTime + one.duration > CACurrentMediaTime()
     }
     private func add(_ once: [AsterCells], to layer: CALayer, from begin: CFTimeInterval) {
-        guard let film = Self.film(once.map(image), from: begin, again: false) else { return }
-        layer.add(film, forKey: Self.once)
-        // Those that began before are over by then as well.
-        let over = clock() + .seconds(film.duration + 0.05)
-        settles = settles.map { max($0, over) } ?? over
+        if let film = Self.film(once.map(image), from: begin, again: false) { layer.add(film, forKey: Self.once) }
     }
 
-    /// The picture the act is at now.
-    private func picture(of act: AsterAct) -> Int {
-        guard act.moves, star.animation(forKey: Self.round) != nil else { return AsterFilm.still }
-        return AsterFilm.first(act) + max(0, Int((CACurrentMediaTime() - begun) / AsterFilm.picture))
+    /// How the act before stands now, with its thing so many rows behind the edge.
+    private func sinking(_ act: AsterAct) -> (Int) -> AsterCells {
+        guard act.moves, star.animation(forKey: Self.round) != nil else { return { AsterArt.big(act, AsterFilm.stands(act), sunk: $0) } }
+        let t = max(0, Int((CACurrentMediaTime() - begun) / AsterFilm.picture)), calm = t >= AsterFilm.round(act) * AsterFilm.rounds(act)
+        return { AsterArt.big(act, t, sunk: $0, calm: calm) }
     }
 
     func show(_ next: AsterAct, _ way: AsterShow.Way) {
-        let before = act.map { ($0, picture(of: $0)) }
+        let before = act, sinks = before.map(sinking)
         act = next
+        // Only this act's pictures are kept, and those of the one before, which may be back at once.
+        if next != before { (last, made) = (made, [:]) }
         star.removeAllAnimations()
         star.contents = image(AsterFilm.still(next))
-        guard !wish.still else { return }
         // Every figure changes at the same moments: counted from one, a whole number of pictures on.
-        let now = moment()
-        let entrance = way == .comes || way == .hops ? AsterFilm.entrance(next, from: before, hops: way == .hops) : []
-        // The round goes on under what is shown once, so that it is where that leaves off.
-        let goes = !entrance.isEmpty && AsterFilm.goes(before?.0, for: next)
-        begun = now + (goes ? AsterFilm.picture : 0)
-        if let round = Self.film(AsterFilm.round(next).map(image), from: begun, again: true) { star.add(round, forKey: Self.round) }
+        let now = moment(), comes = way == .comes || way == .hops
+        begun = now
+        guard !wish.still else { return }
+        let entrance = comes ? AsterFilm.entrance(next, from: before, hops: way == .hops) { sinks?($0) ?? AsterFilm.still(next) } : []
+        begun = now + Double(entrance.count) * AsterFilm.picture
+        play(next)
         add(entrance, to: star, from: now)
+    }
+    /// Gives Core Animation an act's rounds, from the moment it began: once with hands, for about 20 seconds, and under them the calm one that
+    /// goes on. So nothing wakes for the change, and a long command is quiet.
+    private func play(_ act: AsterAct) {
+        guard act.moves, !wish.still else { return }
+        // The calm one begins a whole round before, under what comes: no moment is without it.
+        let long = Double(AsterFilm.round(act)) * AsterFilm.picture
+        if let round = Self.film(AsterFilm.calm(act).map(image), from: begun - long, again: true) { star.add(round, forKey: Self.round) }
+        guard CACurrentMediaTime() < begun + long * Double(AsterFilm.rounds(act)), let hands = Self.film(AsterFilm.hands(act).map(image), from: begun, again: false) else { return }
+        star.add(hands, forKey: Self.hands)
     }
     private func moment() -> CFTimeInterval {
         start + ((CACurrentMediaTime() - start) / AsterFilm.picture).rounded(.down) * AsterFilm.picture
@@ -349,13 +370,14 @@ final class AsterView: NSView {
             let was = before?.shown[index], now = row.shown[index]
             if let was, let now, was.id == now.id, was.state == now.state, one.contents != nil { continue }
             one.removeAllAnimations()
-            one.contents = now.flatMap { image(AsterArt.small($0.state)) }
+            one.contents = now.flatMap { image(AsterFilm.stands($0.state)) }
             guard !wish.still else { continue }
-            if now?.state == .works, let round = Self.film(AsterFilm.blink(place: index).map(image), from: start, again: true) { one.add(round, forKey: Self.round) }
+            if now?.state == .works, let round = Self.film(AsterFilm.lift(place: index).map(image), from: start, again: true) { one.add(round, forKey: Self.round) }
             guard before != nil else { continue }
             let once: [AsterCells] = switch (was, now) {
-            case (nil, let now?): AsterFilm.rises.map { AsterArt.small(now.state, sunk: $0) }
-            case (let was?, nil): AsterFilm.rises.reversed().map { AsterArt.small(was.state, sunk: $0) }
+            case (nil, let now?): AsterFilm.rises.map { AsterFilm.stands(now.state, sunk: $0) }
+            case (let was?, nil): AsterFilm.sinks.map { AsterFilm.stands(was.state, sunk: $0) }
+            case (_?, let now?) where now.state == .through: AsterFilm.wave
             default: []
             }
             add(once, to: one, from: moment())
@@ -382,7 +404,7 @@ final class AsterView: NSView {
         film.beginTime = begin
         film.repeatCount = again ? .infinity : 1
         film.isRemovedOnCompletion = !again
-        // Six or seven pictures a second at the most: no display has to run fast for it.
+        // Seven pictures a second at the most: no display has to run fast for it.
         film.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 30, preferred: 15)
         return film
     }
@@ -393,7 +415,7 @@ final class AsterView: NSView {
     func covers(_ point: CGPoint) -> Bool {
         guard let act else { return false }
         // Where it has nothing at its right, there is only the star.
-        let alone = act == .rests || act == .waitsForCrew, big = alone ? CGRect(x: star.frame.minX, y: 0, width: 15 * AsterArt.cell, height: star.frame.height) : star.frame
+        let alone = act == .rests || act == .waitsForCrew, big = alone ? CGRect(x: star.frame.minX, y: 0, width: CGFloat(AsterArt.starWide) * AsterArt.cell, height: star.frame.height) : star.frame
         return big.contains(point) || !yielded && small.indices.contains { row.shown[$0] != nil && small[$0].frame.contains(point) } || !yielded && row.more > 0 && number.frame.contains(point)
     }
     /// Only a click for a menu is its own. Every other one goes to what is under it.

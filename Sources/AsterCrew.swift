@@ -2,7 +2,8 @@ import Foundation
 
 /// The subagents at work, as Aster needs them: it shows five at the most, and the others as a number.
 struct AsterCrew: Equatable, Sendable {
-    enum State: Sendable { case works, asks, failed }
+    /// `through` is one that has finished and waves before it goes: only a place in the row is ever so.
+    enum State: Sendable { case works, asks, failed, through }
     struct Agent: Equatable, Sendable, Identifiable {
         /// The same from its start to its end.
         let id: String
@@ -10,6 +11,8 @@ struct AsterCrew: Equatable, Sendable {
     }
     /// First come, first. One that has finished, or that the person stopped, isn't in it.
     var agents: [Agent] = []
+    /// Those that have finished well, as far as the chat knows: one of them waves as it goes.
+    var through: Set<String> = []
     /// Set to work and not begun: a workflow runs only so many at once. They count, and have no figure.
     var waiting = 0
 
@@ -30,6 +33,8 @@ struct AsterRow: Equatable, Sendable {
     static let least = Duration.milliseconds(1200)
     /// How long one that failed stays.
     static let mourned = Duration.seconds(10)
+    /// How long one that has finished waves before it goes.
+    static let waving = Duration.milliseconds(1800)
 
     typealias Moment = ContinuousClock.Instant
     struct Place: Equatable, Sendable {
@@ -37,6 +42,7 @@ struct AsterRow: Equatable, Sendable {
         var state: AsterCrew.State
         fileprivate(set) var since: Moment
         fileprivate var failed: Moment?
+        fileprivate var waves: Moment?
     }
     /// From the big star to the left.
     private(set) var shown: [Place?] = Array(repeating: nil, count: places)
@@ -50,8 +56,9 @@ struct AsterRow: Equatable, Sendable {
     /// Where "+N" stands: after the last one.
     var end: Int { (shown.lastIndex { $0 != nil } ?? -1) + 1 }
 
-    /// Takes in how the subagents are now. Returns when to look again if nothing changes until then.
-    mutating func look(_ crew: AsterCrew, now: Moment) -> Moment? {
+    /// Takes in how the subagents are now. Returns when to look again if nothing changes until then. `waves`: one that has finished
+    /// waves before it goes. Not where another one wants its place.
+    mutating func look(_ crew: AsterCrew, waves: Bool = true, now: Moment) -> Moment? {
         let first = !begun
         begun = true
         let states = Dictionary(crew.agents.map { ($0.id, $0.state) }) { $1 }
@@ -64,7 +71,7 @@ struct AsterRow: Equatable, Sendable {
         for index in shown.indices {
             guard var place = shown[index], let state = states[place.id] else { continue }
             if state == .failed, place.state != .failed { place.failed = now }
-            place.state = state
+            (place.state, place.waves) = (state, nil)
             shown[index] = place
         }
         // One from behind the number that asks or has failed takes the place of the last quiet one. They look alike, so nothing
@@ -86,15 +93,27 @@ struct AsterRow: Equatable, Sendable {
             for agent in hidden().prefix(Self.places).enumerated() { shown[agent.offset] = Place(id: agent.element.id, state: agent.element.state, since: now) }
             moved = now
         } else {
+            /// Somebody waits, and there is no place.
+            func wanted() -> Bool { !shown.contains { $0 == nil } && !hidden().isEmpty }
+            // Those that wave go once they are done with it, and at once where their place is wanted.
+            for index in shown.indices {
+                guard let since = shown[index]?.waves else { continue }
+                if now >= since + Self.waving || wanted() { shown[index] = nil } else { wake(since + Self.waving) }
+            }
             // Those that are over, the longest shown first.
-            func over(_ place: Place) -> Bool { states[place.id] == nil || place.failed.map { now >= $0 + Self.mourned } == true }
+            func over(_ place: Place) -> Bool { place.waves == nil && (states[place.id] == nil || place.failed.map { now >= $0 + Self.mourned } == true) }
             let leaving = shown.indices.filter { shown[$0].map(over) == true }.sorted { shown[$0]!.since < shown[$1]!.since }
             let free = shown.firstIndex { $0 == nil }, next = hidden().first
             if !leaving.isEmpty || free != nil && next != nil {
                 let may = moved.map { $0 + Self.least } ?? now
                 if let one = leaving.first(where: { now >= shown[$0]!.since + Self.least }), now >= may {
                     if shown[one]!.state == .failed { gone.insert(shown[one]!.id) }
-                    shown[one] = nil
+                    if waves, crew.through.contains(shown[one]!.id), !wanted() {
+                        (shown[one]!.state, shown[one]!.waves) = (.through, now)
+                        wake(now + Self.waving)
+                    } else {
+                        shown[one] = nil
+                    }
                     moved = now
                 } else if let free, let next, now >= may {
                     shown[free] = Place(id: next.id, state: next.state, since: now, failed: next.state == .failed ? now : nil)
@@ -134,6 +153,8 @@ extension AsterCrew {
                 agents.append(Agent(id: agent.id, state: agent.asks || agent.id == agent.call && asking.contains(agent.call) ? .asks : .works))
             } else if agent.state == .failed {
                 agents.append(Agent(id: agent.id, state: .failed))
+            } else if agent.state == .done, agent.many == nil {
+                through.insert(agent.id)
             }
         }
     }

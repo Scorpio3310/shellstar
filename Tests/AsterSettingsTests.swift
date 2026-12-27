@@ -46,7 +46,7 @@ extension Tests {
         check(little() == 0 && view.number.contents == nil, "And none comes as an agent fails")
         state.setAsterAgents(true)
         check(await until(.seconds(12)) { little() == 5 && view.row.more == 4 }, "On again they are back")
-        check(await until(.seconds(12)) { view.small.allSatisfy { $0.animation(forKey: AsterView.once) == nil } && view.small[0].animation(forKey: AsterView.round) != nil }, "And blink one after the other")
+        check(await until(.seconds(12)) { view.small.allSatisfy { !view.plays(AsterView.once, on: $0) } && view.small[0].animation(forKey: AsterView.round) != nil }, "And lift one after the other")
 
         state.setAsterMoves(false)
         await bench.rest(40)

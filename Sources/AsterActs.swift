@@ -1,7 +1,7 @@
 import Foundation
 
 // What Aster shows of a chat: which of its acts wins, how long one stays, and when it hops. Nothing of a view is in here, and the
-// clock is the caller's. How the acts look: AsterArt.swift.
+// clock is the caller's. How the acts look: AsterArt.swift; how they go in time: AsterFilm.swift.
 
 /// What a step works with, as far as Aster can show it.
 enum AsterThing: CaseIterable, Sendable { case browser, editing, command, reading }
@@ -43,12 +43,7 @@ enum AsterAct: Hashable, Sendable {
         }
     }
     /// Its picture goes on changing for as long as it holds. The others stand still.
-    var moves: Bool {
-        switch self {
-        case .compacts, .uses, .writes, .dots: true
-        default: false
-        }
-    }
+    var moves: Bool { AsterFilm.round(self) > 0 }
     /// It has something at its right that comes up from behind the card's edge and goes back there.
     var holds: Bool {
         switch self {
@@ -101,9 +96,31 @@ struct AsterPast: Sendable {
     fileprivate var broken: (id: String, thing: AsterThing)?
     /// What each call works with, by its id: a call's arguments are read anew each time they are asked for.
     fileprivate var things: [String: AsterThing] = [:]
+    /// Since when its small extras are counted, and how many of them are behind it. Which idle comes next.
+    fileprivate var extras: (from: Moment, done: Int)?
+    fileprivate var idle = 0
 
     /// Nobody could see it for a while: the next look goes straight to what holds then, and nothing is made up for.
-    mutating func away() { (act, since, over, broken) = (nil, nil, nil, nil) }
+    mutating func away() { (act, since, over, broken, extras) = (nil, nil, nil, nil, nil) }
+
+    /// When it does something small of its own accord: three times as it rests, before it falls asleep, and three times while it asks.
+    /// So the app wakes for it four times in the first hour of rest, and never after.
+    static let idles: [Duration] = [.seconds(40), .seconds(120), .seconds(210)], waves: [Duration] = [.seconds(20), .seconds(60), .seconds(180)]
+
+    /// What it does now of that, if anything, and when the next one is due. `quiet`: since when the chat rests.
+    fileprivate mutating func extra(quiet: Moment, now: Moment) -> (AsterExtra?, Moment?) {
+        guard let act, let since, act == .rests || act == .asks else { extras = nil; return (nil, nil) }
+        let (from, times) = act == .rests ? (quiet, Self.idles) : (since, Self.waves), due = times.count { from + $0 <= now }
+        // What was due before anybody looked is not made up for.
+        guard let behind = extras, behind.from == from else { extras = (from, due); return (nil, due < times.count ? from + times[due] : nil) }
+        extras = (from, due)
+        let next = due < times.count ? from + times[due] : nil
+        guard due > behind.done else { return (nil, next) }
+        guard act == .rests else { return (.wave, next) }
+        let one = AsterIdle.allCases[idle % AsterIdle.allCases.count]
+        idle += 1
+        return (.idle(one), next)
+    }
 }
 
 /// What to show, and how it gets there.
@@ -121,10 +138,13 @@ struct AsterShow: Equatable, Sendable {
     var way: Way
     /// When to look again, if nothing changes until then.
     var again: ContinuousClock.Instant?
+    /// It stays, and does something small once.
+    var extra: AsterExtra?
 }
 
-/// The act for a chat, `now`. `past` is what this Aster showed before, and takes this look in.
-func asterAct(_ mood: SidebarMood, _ turn: AsterTurn, _ crew: AsterCrew, now: ContinuousClock.Instant, _ past: inout AsterPast) -> AsterShow {
+/// The act for a chat, `now`. `past` is what this Aster showed before, and takes this look in. `moves`: it may move; else it does
+/// nothing of its own accord, and doesn't look for that.
+func asterAct(_ mood: SidebarMood, _ turn: AsterTurn, _ crew: AsterCrew, moves: Bool = true, now: ContinuousClock.Instant, _ past: inout AsterPast) -> AsterShow {
     let step = AsterStep.of(turn.open, folder: turn.folder, &past)
     past.look(for: step.failures, now)
     // What failed before anybody looked is not acted out.
@@ -133,14 +153,20 @@ func asterAct(_ mood: SidebarMood, _ turn: AsterTurn, _ crew: AsterCrew, now: Co
     // A failed step that something weightier came over is not made up for later.
     if wanted.urgent || wanted == .waitsTurn || wanted == .compacts { past.broken = nil }
     let sleeps = wanted == .rests ? turn.quiet + AsterPast.awake : nil
+    /// What it does of its own accord, and when to look again.
+    func extra() -> (AsterExtra?, ContinuousClock.Instant?) {
+        let (one, next) = moves ? past.extra(quiet: turn.quiet, now: now) : (nil, nil)
+        return (one, [sleeps, next].compactMap { $0 }.min())
+    }
 
     guard let act = past.act, let since = past.since else {
         past.take(wanted, now)
-        return AsterShow(act: wanted, way: .straight, again: sleeps)
+        return AsterShow(act: wanted, way: .straight, again: extra().1)
     }
     if wanted == act {
         past.over = nil
-        return AsterShow(act: act, way: .stays, again: sleeps)
+        let (one, again) = extra()
+        return AsterShow(act: act, way: .stays, again: again, extra: one)
     }
     if case .uses = act, past.over == nil { past.over = now }
     if !wanted.urgent, !act.urgent {
@@ -149,7 +175,7 @@ func asterAct(_ mood: SidebarMood, _ turn: AsterTurn, _ crew: AsterCrew, now: Co
         if wanted == .dots, let over = past.over, now < over + AsterPast.gap { return AsterShow(act: act, way: .stays, again: over + AsterPast.gap) }
     }
     past.take(wanted, now)
-    var way = AsterShow.Way.comes, again = sleeps
+    var way = AsterShow.Way.comes, again = extra().1
     switch wanted {
     case .asks where past.hopped.map({ now >= $0 + AsterPast.once }) ?? true:
         way = .hops
@@ -165,7 +191,7 @@ func asterAct(_ mood: SidebarMood, _ turn: AsterTurn, _ crew: AsterCrew, now: Co
 }
 
 private extension AsterPast {
-    mutating func take(_ next: AsterAct, _ now: Moment) { (act, since, over) = (next, now, nil) }
+    mutating func take(_ next: AsterAct, _ now: Moment) { (act, since, over, extras) = (next, now, nil, nil) }
 
     /// Takes in the failed steps of the turn that runs: a new one is to be shown, once in ten seconds at the most.
     mutating func look(for failures: [(id: String, thing: AsterThing?)], _ now: Moment) {

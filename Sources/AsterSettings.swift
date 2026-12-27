@@ -65,8 +65,9 @@ struct AsterPortrait: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        if let picture = AsterFilm.still(.rests).part(0, 7, 15, 15).image(AsterInk(dark: scheme == .dark, strong: contrast == .increased)) {
-            Image(decorative: picture, scale: 1).interpolation(.none).resizable().frame(width: 15 * AsterArt.cell, height: 15 * AsterArt.cell)
+        let (wide, high) = (AsterArt.starWide, AsterArt.starHigh)
+        if let picture = AsterFilm.still(.rests).part(0, AsterArt.high - high, wide, high).image(AsterInk(dark: scheme == .dark, strong: contrast == .increased)) {
+            Image(decorative: picture, scale: 1).interpolation(.none).resizable().frame(width: CGFloat(wide) * AsterArt.cell, height: CGFloat(high) * AsterArt.cell)
         }
     }
 }

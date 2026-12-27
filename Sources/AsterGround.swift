@@ -46,7 +46,7 @@ final class AsterGroundView: NSView {
     /// far it fades out from there.
     static let part = 0.6, strong = 0.9, fade: CGFloat = 6
     /// So many cells apart, what is between two parts of a figure is a gap of it, as between a star's arms.
-    static let gap = 5
+    static let gap = Int(10 / AsterArt.cell)
     private(set) weak var ground: AsterGround?
     /// Cut off at the card's edge under it.
     let room = CALayer()
@@ -125,7 +125,7 @@ final class AsterGroundView: NSView {
     private func picture(_ figure: AsterShape) -> CGImage? {
         let cells = figure.cells, most = figure.read || colour[3] == 1 ? Self.strong : Self.part
         if let one = made[cells] { return one }
-        let cover = Self.cover(cells), wide = cells.wide * 4 + Int(Self.fade) * 4, high = cover.count / wide
+        let cover = Self.cover(cells), wide = cells.wide * Self.pixels + Int(Self.fade) * 4, high = cover.count / wide
         var bytes = [UInt8](repeating: 0, count: cover.count * 4)
         for (index, part) in cover.enumerated() where part > 0 {
             for one in 0 ..< 3 { bytes[index * 4 + one] = UInt8((colour[one] * part * most * 255).rounded()) }
@@ -137,6 +137,8 @@ final class AsterGroundView: NSView {
         made[cells] = one
         return one
     }
+    /// A cell's width in pixels: two for a point.
+    static let pixels = Int(AsterArt.cell * 2)
     /// How much of a patch is where, two pixels to a point, with room for its edge all around: all of it on the figure and in its
     /// gaps, and less with every point away from there.
     static func cover(_ cells: AsterCells) -> [Double] {
@@ -147,21 +149,25 @@ final class AsterGroundView: NSView {
                 if sides > 1 { whole.dot(x, y, "M") }
             }
         }
-        // A cell is four pixels wide.
-        let edge = Int(fade) * 2, wide = cells.wide * 4 + edge * 2, high = cells.high * 4 + edge * 2, near = edge / 4 + 1
+        let edge = Int(fade) * 2, wide = cells.wide * pixels + edge * 2, high = cells.high * pixels + edge * 2, near = edge / pixels + 1
+        // How far each pixel of a column is from the figure in each row of cells, across alone.
+        var across = [Int](repeating: edge, count: wide * cells.high)
+        for row in 0 ..< cells.high {
+            for column in 0 ..< cells.wide where whole.has(column, row) {
+                let from = edge + column * pixels, to = from + pixels - 1
+                for x in from - edge ... to + edge { across[row * wide + x] = min(across[row * wide + x], max(from - x, x - to, 0)) }
+            }
+        }
         var cover = [Double](repeating: 0, count: wide * high)
         for y in 0 ..< high {
+            let row = Int((Double(y - edge) / Double(pixels)).rounded(.down)), rows = max(row - near, 0) ... max(min(row + near, cells.high - 1), 0)
             for x in 0 ..< wide {
-                let (left, top) = (Double(x - edge) + 0.5, Double(y - edge) + 0.5), (column, row) = (Int((left / 4).rounded(.down)), Int((top / 4).rounded(.down)))
-                if whole.has(column, row) { cover[y * wide + x] = 1; continue }
-                var away = Double(edge * edge)
-                for j in max(row - near, 0) ... max(min(row + near, cells.high - 1), 0) {
-                    for i in max(column - near, 0) ... max(min(column + near, cells.wide - 1), 0) where whole.has(i, j) {
-                        let (across, down) = (max(Double(i * 4) - left, left - Double(i * 4 + 4), 0), max(Double(j * 4) - top, top - Double(j * 4 + 4), 0))
-                        away = min(away, across * across + down * down)
-                    }
+                var away = edge * edge
+                for one in rows {
+                    let from = edge + one * pixels, down = max(from - y, y - (from + pixels - 1), 0), side = across[one * wide + x]
+                    away = min(away, side * side + down * down)
                 }
-                let part = away.squareRoot() / Double(edge)
+                let part = Double(away).squareRoot() / Double(edge)
                 cover[y * wide + x] = 1 - part * part * (3 - 2 * part)
             }
         }

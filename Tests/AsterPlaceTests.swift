@@ -142,7 +142,7 @@ extension Tests {
         let high = (dark.aster?.convert(dark.aster!.bounds, to: nil).minY ?? 0, dark.column?.contentView.contentInsets.bottom ?? 0)
         check(dark.conversation.pinnedPlan != nil && dark.aster === same && abs(high.0 - (high.1 - 4)) < 1 && high.1 > dock + 30, "With the plan over the composer the same star stands on the plan's card: \(high)")
         await dark.engine.say(.turnEnded(.endTurn, usage: nil))
-        check(await until { same?.act == .finished } && dark.aster === same && same?.star.animation(forKey: AsterView.once) != nil, "And as the turn ends and the plan goes, it hops")
+        check(await until { same?.act == .finished } && dark.aster === same && same?.plays(AsterView.once) == true, "And as the turn ends and the plan goes, it hops")
         await dark.close()
 
         // One Aster for the whole chat, also with ten agents: five small ones beside it and a number, and never one more. Nothing of it turns.
@@ -164,7 +164,7 @@ extension Tests {
                 for key in layer.animationKeys() ?? [] where (layer.animation(forKey: key) as? CAKeyframeAnimation)?.keyPath != "contents" { turned.insert("\(act) \(key)") }
             }
         }
-        check(turned.isEmpty, "In no act does anything of it turn, slide or fade: only pictures change: \(turned)")
+        check(turned.isEmpty, "In no act does any layer of it turn, slide or fade: only pictures change: \(turned)")
         // Off in the middle of the work.
         crewed.state.setAster(false)
         await crewed.rest(60)
@@ -265,13 +265,13 @@ extension Tests {
         await bench.settle()
         Task { try? await bench.conversation.send("Go on") }
         guard let view = bench.aster, let column = bench.column, let patch = bench.patch else { return check(false, "Aster stands there, with its ground") }
-        check(await until { view.act == .dots && view.star.animation(forKey: AsterView.round) != nil && view.star.animation(forKey: AsterView.once) == nil }, "It works")
+        check(await until { view.act == .dots && view.star.animation(forKey: AsterView.round) != nil && !view.plays(AsterView.once) }, "It works")
         await bench.settle()
         let place = view.convert(view.bounds, to: nil), began = view.star.animation(forKey: AsterView.round)?.beginTime, end = ChatScrollEnd(column).offset
         /// It stands as it stood, in the same round, and hasn't come anew.
         func same() -> Bool {
             !view.isHidden && bench.aster === view && view.act == .dots && view.convert(view.bounds, to: nil) == place && view.star.contents != nil
-                && view.star.animation(forKey: AsterView.round)?.beginTime == began && view.star.animation(forKey: AsterView.once) == nil
+                && view.star.animation(forKey: AsterView.round)?.beginTime == began && !view.plays(AsterView.once)
         }
         check(same() && patch.lies == 0, "At the end nothing lies behind it")
         check(patch.convert(patch.bounds, to: nil) == place, "What lies behind it has its place: \(patch.convert(patch.bounds, to: nil)) and \(place)")
@@ -303,7 +303,7 @@ extension Tests {
         // More comes in while they read above.
         for word in 0 ..< 30 { await bench.engine.say(.textDelta(id: "w", "word\(word) ")); await bench.rest(30) }
         check(await until { view.act == .writes } && !view.isHidden && patch.lies == 1 && ChatScrollEnd(column).offset < end - 1900, "While words stream in it writes, and the column stays up there")
-        check(await until { view.star.animation(forKey: AsterView.once) == nil }, "Its thing has come")
+        check(await until { !view.plays(AsterView.once) }, "Its thing has come")
         // A list over the composer, up there.
         bench.conversation.draft = "/"
         for _ in 0 ..< 4 { await bench.rest(100) }
@@ -315,11 +315,11 @@ extension Tests {
         bench.conversation.draft = ""
         for _ in 0 ..< 3 { await bench.rest(100) }
         check(!view.isHidden && patch.lies == 1, "And back with it")
-        check(await until { view.star.animation(forKey: AsterView.once) == nil }, "It has settled")
+        check(await until { !view.plays(AsterView.once) }, "It has settled")
         let writes = view.star.animation(forKey: AsterView.round)?.beginTime
         bench.scroll(to: .greatestFiniteMagnitude)
         for _ in 0 ..< 4 { await bench.rest(60) }
-        check(!view.isHidden && bench.aster === view && patch.lies == 0 && view.star.animation(forKey: AsterView.round)?.beginTime == writes && view.star.animation(forKey: AsterView.once) == nil,
+        check(!view.isHidden && bench.aster === view && patch.lies == 0 && view.star.animation(forKey: AsterView.round)?.beginTime == writes && !view.plays(AsterView.once),
               "Back at the end it writes on, and nothing lies behind it")
         await bench.close()
     }
@@ -394,9 +394,9 @@ extension Tests {
             await without.close()
         }
         // Between two arms of the star it is as much as on the star itself, and beside an arm less with every point.
-        let cells = AsterFilm.outline(.rests), cover = AsterGroundView.cover(cells), edge = Int(AsterGroundView.fade) * 2, wide = cells.wide * 4 + edge * 2
-        func at(_ x: Int, _ y: Int) -> Double { cover[(edge + y * 4 + 2) * wide + edge + x * 4 + 2] }
-        check(at(4, 10) == 1 && at(7, 14) == 1 && at(-1, 12) < 1 && at(-1, 12) > at(-2, 12) && at(-3, 12) < 0.2 && cover[(edge + 50) * wide] < 0.01, "Its ground lies in the gaps between the arms and is soon over outside: \([at(4, 10), at(-1, 12), at(-2, 12), at(-3, 12)])")
+        let cells = AsterFilm.outline(.rests), cover = AsterGroundView.cover(cells), edge = Int(AsterGroundView.fade) * 2, wide = cells.wide * AsterGroundView.pixels + edge * 2
+        func at(_ x: Int, _ y: Int) -> Double { cover[(edge + y * AsterGroundView.pixels) * wide + edge + x * AsterGroundView.pixels] }
+        check(at(11, 17) == 1 && at(14, 30) == 1 && at(-1, 21) < 1 && at(-1, 21) > at(-3, 21) && at(-5, 21) < 0.2 && cover[(edge + 50) * wide] < 0.02, "Its ground lies in the gaps between the arms and is soon over outside: \([at(11, 17), at(-1, 21), at(-3, 21), at(-5, 21)])")
         // The card that asks, with its buttons at that end.
         let asks = AsterChat(root, AsterChat.turns(8), dark: true)
         await asks.settle()
@@ -451,7 +451,7 @@ extension Tests {
             bench.scroll(to: .greatestFiniteMagnitude)
             check(await until { bench.patch?.ground?.button == nil }, "At the end the button goes")
             for _ in 0 ..< 3 { await bench.rest(60) }
-            check(view.small.allSatisfy { $0.contents != nil && $0.animation(forKey: AsterView.once) == nil } && view.number.contents != nil && patch.lies == 0, "And they stand there again, without coming anew")
+            check(view.small.allSatisfy { $0.contents != nil && !view.plays(AsterView.once, on: $0) } && view.number.contents != nil && patch.lies == 0, "And they stand there again, without coming anew")
             // What it asks is under what shows: the button says so, in words.
             await bench.engine.say(.toolStarted(id: "b", name: "Bash", kind: .execute, title: "npm test"), .toolInput(id: "b", "{\"command\":\"npm test\"}"), .approval(id: "q", ChatApproval(tool: "b", kind: .execute, summary: "Run npm test", options: [.once, .deny])))
             check(await until { view.act == .asks }, "It asks")
@@ -459,7 +459,7 @@ extension Tests {
             bench.scroll(to: 200)
             for _ in 0 ..< 6 { await bench.rest(80) }
             let words = patch.ground?.button ?? 0, first = view.figures.map(\.frame.minX).min().map { $0 + left } ?? 0
-            check(words > button + 20 && first >= words + AsterPlace.air - 0.5 && !view.isHidden && patch.room.frame.minX + left >= words, "The button to the question is wider, and has its room too: it ends at \(words), Aster begins at \(first)")
+            check(words > button + 20 && first >= words + (gives ? 4 : AsterPlace.air) - 0.5 && !view.isHidden && patch.room.frame.minX + left >= words, "The button to the question is wider, and has its room too: it ends at \(words), Aster begins at \(first)")
             await bench.close()
         }
     }
@@ -566,7 +566,7 @@ extension AsterChat {
             let k = (high - 1 - y) * row + x * 4
             return (0 ..< 3).map { abs(Int(one[k + $0]) - Int(two[k + $0])) }.max() ?? 0
         }
-        let fade = AsterGroundView.fade, grounds = figures.map { (from: $0.frame.insetBy(dx: -fade, dy: -fade), cover: AsterGroundView.cover($0.cells), wide: ($0.cells.wide * 2 + Int(fade) * 2) * 2) }
+        let fade = AsterGroundView.fade, grounds = figures.map { (from: $0.frame.insetBy(dx: -fade, dy: -fade), cover: AsterGroundView.cover($0.cells), wide: $0.cells.wide * AsterGroundView.pixels + Int(fade) * 4) }
         // Inside the composer's card, whose edge is drawn a little otherwise with a view in it where no window is on a display.
         let card = CGRect(x: view.window.map { $0.frame.width - place.maxX } ?? 0, y: 20, width: 0, height: place.minY - 22).union(CGRect(x: place.maxX, y: 20, width: 0, height: place.minY - 22))
         var (through, loud, beside, under, box) = (0, 0, 0, false, CGRect.null)
@@ -607,7 +607,7 @@ extension AsterChat {
             for x in 0 ..< cells.wide {
                 guard let colour = ink.colour(cells[x, y]) else { continue }
                 var pixel = [Int](repeating: 0, count: 5)
-                picture.getPixel(&pixel, atX: Int(place.minX * 2) + x * 4 + 2, y: picture.pixelsHigh - Int(place.maxY * 2) + y * 4 + 2)
+                picture.getPixel(&pixel, atX: Int((place.minX + (CGFloat(x) + 0.5) * AsterArt.cell) * 2), y: picture.pixelsHigh - Int((place.maxY - (CGFloat(y) + 0.5) * AsterArt.cell) * 2))
                 all += 1
                 if (0 ..< 3).contains(where: { abs(pixel[$0] - Int(colour >> UInt32(16 - $0 * 8) & 255)) > 3 }) { off += 1 }
             }

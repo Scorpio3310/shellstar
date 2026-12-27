@@ -31,7 +31,7 @@
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-  <img src="docs/images/hero-light.png" alt="The Shellstar window: projects and their chats in the sidebar, a finished Claude Code chat with its reply, the two files it changed and the composer, Chat and Terminal and the signs for the browser and the network at the top, and the status bar with the engine, the context, the speed and the model's memory" width="840">
+  <img src="docs/images/hero-light.png" alt="The Shellstar window: projects and their chats in the sidebar, a Claude Code chat at work, with its steps in one line between two texts, the test it runs, the 2 files changed in this chat and the composer, over it Aster, a small violet star at a screen, Chat and Terminal and the signs for the browser and the network at the top, and the status bar with the engine, the context, the speed and the model's memory" width="840">
 </picture></p>
 
 ## Why Shellstar
@@ -43,7 +43,7 @@ A coding harness is the program that lets a model work in your project: read the
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-local-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-local-light.png">
-  <img src="docs/images/why-local-light.png" alt="The foot of a chat: the composer with the harness, the model on oMLX and Ask First, and the status bar with oMLX, the context, the writing speed and the model's memory" width="400">
+  <img src="docs/images/why-local-light.png" alt="The foot of a chat at work: the composer with the harness, the model on oMLX and Ask First, Aster over it, and the status bar with oMLX, the context, the writing speed and the model's memory" width="400">
 </picture><br><b>Runs on your Mac</b><br>The model runs on oMLX, Ollama or your own server. No API key, no bill per token, and your code is not sent to a cloud model.</td>
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-harnesses-dark.png">
@@ -55,8 +55,8 @@ A coding harness is the program that lets a model work in your project: read the
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-chat-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-chat-light.png">
-  <img src="docs/images/why-chat-light.png" alt="A Qwen Code chat in the Chat view: a line for each file it read and each edit it made, the tests it ran, 9 passed, and its reply with a code block" width="400">
-</picture><br><b>One Chat view for every harness</b><br>Every harness but OpenClaw reads as a conversation: steps fold into rows, and approvals and plans are cards. ⌘J shows the same chat in its terminal.</td>
+  <img src="docs/images/why-chat-light.png" alt="A Claude Code chat in the Chat view: what it did in one line, Read 2 files, ran a command, then 3 agents at work, each with its task, what it runs now, its time and Stop, and at the foot Aster with three small stars" width="400">
+</picture><br><b>One Chat view for every harness</b><br>Every harness but OpenClaw reads as a conversation: steps fold into one line, agents at work share a frame, and approvals and plans are cards. ⌘J shows the same chat in its terminal.</td>
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-sidebar-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-sidebar-light.png">
@@ -127,13 +127,13 @@ A project is a folder, and its page is where a chat begins, also with **+** and 
 
 ### The Chat view
 
-A new chat opens as a conversation. Its steps fold into rows that say what each came to, such as "12 passed". Approvals, questions and plans are cards, with the whole command or the edit's diff. A turn that changed files ends with **Undo**, which puts them all back, and **Review**, where you take back only what you don't want. With [Check After Each Turn](docs/guide.md#check-after-each-turn) your own tests say whether it is really done.
+A new chat opens as a conversation. Its steps fold into one line between two texts, such as "Read 2 files, ran a command", which opens to each of them. Approvals, questions and plans are cards, with the whole command or the edit's diff. A turn that changed files ends with **Undo**, which puts them all back, and **Review**, where you take back only what you don't want. With [Check After Each Turn](docs/guide.md#check-after-each-turn) your own tests say whether it is really done.
 
 **Chat | Terminal** (⌘J) shows the same conversation in its terminal. OpenClaw alone stays there.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/chat-dark.png">
-  <img src="docs/images/chat-light.png" alt="A Claude Code chat that found why the sign-in loops, and asks before it runs npm test -- auth: Deny, Allow Commands Like This in This Project and Allow Once" width="840">
+  <img src="docs/images/chat-light.png" alt="A Claude Code chat that found why the sign-in loops, and asks before it runs npm test -- auth: Deny, Allow Commands Like This in This Project and Allow Once; Aster over the composer has an exclamation mark" width="840">
 </picture></p>
 
 ### Many chats at once
@@ -179,7 +179,7 @@ The globe at the end of the toolbar opens a browser beside the chat (⌥⌘B). T
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/browser-dark.png">
-  <img src="docs/images/browser-light.png" alt="A Claude Code chat beside its browser: a line for each step it took in a shop on this Mac, and its pointer on Add to Cart, with the capsule Clicking Add Notebook to Cart" width="840">
+  <img src="docs/images/browser-light.png" alt="A Claude Code chat beside its browser: one line for the 3 steps it took in a shop on this Mac, under it the click it makes now, and its pointer on Add to Cart, with the capsule Clicking Add Notebook to Cart" width="840">
 </picture></p>
 
 ### Network
@@ -194,7 +194,7 @@ The arrows beside the globe open the Network page: whether anything leaves your 
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/network-dark.png">
-  <img src="docs/images/network-light.png" alt="A Claude Code chat beside its Network page: Only registry.npmjs.org can be reached. Block Internet is on, Your Sites has the one site that is allowed, under Stopped are zod.dev and github.com, each with Allow…, and under Went Out is what npm view fetched" width="840">
+  <img src="docs/images/network-light.png" alt="A Claude Code chat with 2 steps that failed, beside its Network page: Only registry.npmjs.org can be reached. Block Internet is on, Your Sites has the one site that is allowed, under Stopped are zod.dev and github.com, each with Allow…, and under Went Out is what npm view fetched" width="840">
 </picture></p>
 
 ### Harness Benchmark

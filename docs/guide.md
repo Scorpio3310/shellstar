@@ -311,7 +311,7 @@ What it does not promise:
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/checked-dark.png">
-  <img src="images/checked-light.png" alt="The end of a Qwen Code turn: a line for each file it read and edited, its reply, and the card with the file it changed, Undo, Review and Commit…, and under it Checked npm test, 9 passed" width="840">
+  <img src="images/checked-light.png" alt="The end of a Qwen Code turn: its steps in one line between two texts, its reply, and the card with the file it changed, Undo, Review and Commit…, and under it Checked npm test, 9 passed" width="840">
 </picture></p>
 
 - **The command** is one line, which your login shell runs in the chat's folder. The field offers what the project's files name, such as the `test` script in `package.json`. **Try Now** runs it before you save. It is a program with your rights that nobody is asked about each time, so take one that you would run yourself.
@@ -469,7 +469,7 @@ Claude Code is what a folder starts until you choose otherwise. The panel that o
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/harness-dark.png">
-  <img src="images/harness-light.png" alt="A Qwen Code chat in the Chat view: a line for each file it read and each edit it was allowed to make, the checkout tests it ran, 9 passed, its reply with a code block, and the file it changed with Undo, Review and Commit…" width="840">
+  <img src="images/harness-light.png" alt="A Qwen Code chat in the Chat view: Worked for 12 s, 5 steps, open to what it wrote and did, Read 2 files, then Edited a file, ran a command, its reply with a code block, and the file it changed with Undo, Review and Commit…" width="840">
 </picture></p>
 
 - On oMLX, oMLX configures the harnesses it has an integration for (Claude Code to Copilot CLI) and starts them. The launcher only says which one, and passes on **Continue** or **Resume** in the harness's own words. Qwen Code, Oh My Pi and Goose are not among oMLX's, so the app sets them up itself on oMLX too, with oMLX's address, key and models. On Ollama and on a custom endpoint the app sets every harness up, for that chat alone, and writes no file of the harness's own. **Harness** is in the Terminal menu as well (T).

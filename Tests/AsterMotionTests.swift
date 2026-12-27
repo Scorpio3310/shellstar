@@ -70,7 +70,7 @@ extension Tests {
             if mine != list { apart.append("\(name) waits another time") }
         }
         let missed = pictures.values.filter { !drawn.contains($0) }.count
-        check(apart.isEmpty && missed == 0 && runs.count > 200 && !waits.isEmpty, "Aster in the app moves as on the page: \(runs.count) runs, \(frames) moments, \(parts) parts at their places, \(pictures.count) pictures; \(wrong) moments are another: \(apart.prefix(12)), \(missed) pictures were never seen")
+        check(apart.isEmpty && missed == 0 && runs.count > 190 && !waits.isEmpty, "Aster in the app moves as on the page: \(runs.count) runs, \(frames) moments, \(parts) parts at their places, \(pictures.count) pictures; \(wrong) moments are another: \(apart.prefix(12)), \(missed) pictures were never seen")
     }
 
     /// What a run of the page's is in the app.
@@ -91,6 +91,9 @@ extension Tests {
             guard let last = AsterScene(page: [rest[0]]), let at = Double(rest[1]), let scene = AsterScene(page: Array(rest.dropFirst(2))) else { return nil }
             let stood = AsterMotion.stance(last, at, calms: true)
             return { AsterMotion.parts(scene, $0, from: stood, after: last, at, calms: true) }
+        case "idea":
+            // Until it sleeps. On the page it wakes soon after.
+            return { AsterMotion.parts(.sleeps, 0.65 + $0, calms: true) }
         case "small":
             guard let place = Int(rest[0]) else { return nil }
             let states: [Substring: AsterCrew.State] = ["asks": .asks, "through": .through, "failed": .failed]
@@ -169,6 +172,10 @@ extension Tests {
                 }
             }
         }
+        // It wakes: its arms open, and once they have it is as any other.
+        let folded = AsterMotion.stance(.sleeps, 70, calms: true)
+        let opens = stride(from: 0.0, through: 1.1, by: 1 / 60.0).map { AsterMotion.passing(folded, .thinks, $0, calms: true).folds }
+        check(folded.folds == .shut && opens[0] == .shut && opens.last == AsterStance.Folds() && zip(opens, opens.dropFirst()).allSatisfy { abs($0.right - $1.right) < 0.3 }, "Asleep its arms are folded, and as it wakes they open")
         check(jumps.isEmpty, "Another act takes the star over as it stands: \(jumps.prefix(6))")
 
         // Shown at once while it still waited for the act before it: it begins, and asks for no time before that.

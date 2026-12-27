@@ -50,7 +50,7 @@ extension AsterView {
     /// Whether a part of the big star plays one that begins so.
     func plays(_ key: String) -> Bool { own.contains { layer in (layer.animationKeys() ?? []).contains { $0.hasPrefix(key) && plays($0, on: layer) } } }
     /// An act is taking the place of another just now.
-    var comes: Bool { run.map { CACurrentMediaTime() < $0.begun + AsterMotion.passes } ?? false }
+    var comes: Bool { run.map { CACurrentMediaTime() < $0.begun + AsterMotion.passes(AsterStance()) } ?? false }
     /// It stands there: every part has its picture.
     var drawn: Bool { !parts.isEmpty && parts.values.allSatisfy { $0.inner.contents != nil } }
 

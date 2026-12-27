@@ -9,6 +9,8 @@ import Foundation
 struct AsterPart: Equatable, Sendable {
     enum Name: String, CaseIterable, Sendable {
         case body, left, right, feet, eyes
+        /// The body in two pieces more, as its arms fold.
+        case trunk, lowerLeft, lowerRight
         case puffs = "thinks.puffs", cloud = "thinks.cloud"
         case page = "reads.page", lines = "reads.lines", marked = "reads.marked", lens = "reads.lens"
         case sheet = "edits.sheet", fresh = "edits.new", old = "edits.old", below = "edits.below"
@@ -55,6 +57,12 @@ struct AsterStance: Equatable, Sendable {
     var lid = 0
     var eyes = AsterPicture.Eyes.open, mouth = AsterArt.Mouth.small
     var dim = false, taps = false
+    /// How far each arm is folded in, like a flower's leaves as it shuts: from nought to one.
+    struct Folds: Equatable, Sendable {
+        var right = 0.0, left = 0.0, lowerRight = 0.0, lowerLeft = 0.0
+        static let shut = Folds(right: 1, left: 1, lowerRight: 1, lowerLeft: 1)
+    }
+    var folds = Folds()
 
     /// The numbers that glide from one stance to another. The rest is another picture, and there at once.
     static let glides: [WritableKeyPath<AsterStance, Double> & Sendable] = [\.x, \.up, \.dip, \.right, \.left, \.sag, \.lookX, \.lookY]
@@ -73,6 +81,17 @@ struct AsterStance: Equatable, Sendable {
         func hand(_ place: Double) -> (Int, Double) { let near = max(0, min(4, Int(AsterMotion.near(place)))); return (near, (place - Double(near)) * 2 + sag) }
         let (l, leftOff) = hand(left), (r, rightOff) = hand(right)
         let shown: AsterPicture.Eyes = eyes != .open || lid == 0 ? eyes : lid == 1 ? .half : .shut
+        if folds != Folds() {
+            // An arm that is folded more than half is one that is up: it lies closer.
+            let up = (left: folds.left > 0.5, right: folds.right > 0.5)
+            return [AsterPart(.lowerLeft, .lowerLeft(dim: dim), x + folds.lowerLeft * 7, y + 15 - folds.lowerLeft * 4),
+                    AsterPart(.lowerRight, .lowerRight(dim: dim), x + 18 - folds.lowerRight * 7, y + 15 - folds.lowerRight * 4),
+                    AsterPart(.left, .left(up.left ? 0 : l, dim: dim), x + (up.left || l == 0 ? 1 : 0) + folds.left * 6, y + (up.left ? 0 : Double(l * 2) + leftOff) + folds.left * 4),
+                    AsterPart(.right, .right(up.right ? 0 : r, dim: dim), x + 18 - folds.right * 6, y + (up.right ? 0 : Double(r * 2) + rightOff) + folds.right * 4),
+                    AsterPart(.trunk, .trunk(mouth, dim: dim), x + 5, y),
+                    AsterPart(.feet, .feet(taps: taps, dim: dim), x + 9, ground + 25 + hang),
+                    AsterPart(.eyes, .eyes(shown), x + 7 + lookX, y + 10 + lookY)]
+        }
         return [AsterPart(.body, .body(mouth, dim: dim), x, y),
                 AsterPart(.left, .left(l, dim: dim), x + (l == 0 ? 1 : 0), y + Double(l * 2) + leftOff),
                 AsterPart(.right, .right(r, dim: dim), x + 18, y + Double(r * 2) + rightOff),
@@ -130,7 +149,7 @@ enum AsterScene: Hashable, Sendable {
         case .wrong: Times(once: 0.5, urgent: true)
         case .round, .shooting: Times(once: 3)
         case .stretch: Times(once: 2.6)
-        case .sleeps: Times(round: 4.6, lively: 60, calm: { var one = AsterStance(); (one.dip, one.right, one.left, one.eyes) = (3, 4, 4, .sleeps); return one }())
+        case .sleeps: Times(round: 3.8, lively: 60, calm: { var one = AsterStance(); (one.dip, one.folds, one.eyes, one.mouth) = (2, .shut, .sleeps, .round); return one }())
         }
     }
 }
@@ -139,8 +158,8 @@ enum AsterMotion {
     /// A thing comes up in front in this time, and goes down behind the one that comes in that; and the star glides from one stance to
     /// the next.
     static let rises = 0.46, goes = 0.3, turns = 0.3
-    /// By then all of that is over.
-    static let passes = 0.5
+    /// By then all of that is over; and where it wakes, once its arms have opened too.
+    static func passes(_ from: AsterStance) -> Double { from.folds == AsterStance.Folds() ? 0.5 : 1.1 }
     /// After the first 20 seconds it is calm. The one place that decides it: false, and hands and eyes play for as long as an act lasts.
     static let calms = true
 
@@ -354,13 +373,13 @@ enum AsterMotion {
             one.dip = -track(s, [.init(0.2, 0), .init(0.5, 1), .init(2, 1), .init(2.4, 0)])
 
         case .sleeps:
-            // It sits down and breathes.
-            let sit = Curve.soft(clamp((s - 0.4) / 0.7)), b = s < 1.2 || s > 56.4 ? 0 : breath(rest(s - 1.2, 4.6), 4.6)
-            one.dip = 3 * sit - b
-            (one.right, one.left) = (2 + 2 * sit, 2 + 2 * sit)
-            one.eyes = s > 1 ? .sleeps : .open
-            one.lid = s > 0.7 ? 2 : s > 0.6 ? 1 : 0
-            one.mouth = s < 1.2 || rest(s - 1.2, 4.6) > 2.3 ? .small : .round
+            // It is a flower too: its arms fold in, one after another, and then it breathes.
+            func fold(_ nth: Double) -> Double { track(s, [.init(0.6 + nth * 0.22, 0), .init(1.5 + nth * 0.22, 1)]) }
+            one.folds = AsterStance.Folds(right: fold(3), left: fold(2), lowerRight: fold(1), lowerLeft: fold(0))
+            one.dip = track(s, [.init(1.2, 0), .init(2.4, 2)]) - (s < 2.2 || s > 59.2 ? 0 : breath(s - 2.2, 3.8))
+            one.eyes = s >= 2.2 ? .sleeps : .open
+            one.mouth = s >= 2.2 ? .round : .small
+            one.lid = s >= 1.5 ? 2 : s >= 1.2 ? 1 : 0
         }
         return one
     }
@@ -534,9 +553,9 @@ enum AsterMotion {
     /// Two z rise on a curve, a point first, then small, then large: in whole cells, five times a second.
     private static func dreams(_ s: Double, _ calm: Bool) -> [AsterPart] {
         if calm { return [AsterPart(.z0, .z(1), 26, 14), AsterPart(.z1, .z(2), 35, 2)] }
-        guard s >= 1.6 else { return [] }
+        guard s >= 2.8 else { return [] }
         return [AsterPart.Name.z0, .z1].enumerated().compactMap { n, name in
-            let a = ((s - 1.6 - Double(n) * 2.3) * 5).rounded(.down) / 5
+            let a = ((s - 2.8 - Double(n) * 2.3) * 5).rounded(.down) / 5
             guard a >= 0 else { return nil }
             let p = rest(a, 4.6) / 4.6, big = p > 0.5 && p < 0.88
             return AsterPart(name, .z(p < 0.07 || p > 0.95 ? 0 : big ? 2 : 1), near(24 + 23 * p + 1.5 * sin(p * 8)) - (big ? 1 : 0), near(15 - 15 * p))
@@ -589,6 +608,11 @@ enum AsterMotion {
         let times = scene.times
         var now = stance(scene, s + skips, calms: calms)
         if s < turns { now = from.gliding(to: now, Curve.soft(s / turns)) }
+        if from.folds != AsterStance.Folds(), now.folds != from.folds {
+            // The arm that pulls up what comes opens first.
+            func opens(_ fold: Double, _ nth: Double) -> Double { fold * (1 - Curve.settle(clamp((s - nth * 0.12) / 0.5))) }
+            now.folds = AsterStance.Folds(right: opens(from.folds.right, 0), left: opens(from.folds.left, 1), lowerRight: opens(from.folds.lowerRight, 2), lowerLeft: opens(from.folds.lowerLeft, 3))
+        }
         if pulls, times.holds, times.bubble == nil, !times.urgent, s < rises { now.right = track(s, [.init(0, from.right), .init(0.1, 4), .init(rises, stance(scene, rises, calms: calms).right)]) }
         return now
     }

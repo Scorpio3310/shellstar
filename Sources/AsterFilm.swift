@@ -92,7 +92,7 @@ struct AsterRun: Sendable {
         let s = before == nil ? max(0, t - begun) : t - begun
         if s < 0, let before { return AsterMotion.stance(before.scene, before.at + s) }
         if let (scene, at) = plays(t) { return AsterMotion.stance(scene, at) }
-        guard let before, s < AsterMotion.passes else { return AsterMotion.stance(scene, s + skips) }
+        guard let before, s < AsterMotion.passes(before.stance) else { return AsterMotion.stance(scene, s + skips) }
         return AsterMotion.passing(before.stance, scene, s, skips: skips, pulls: !before.stays)
     }
     func parts(_ t: Double) -> [AsterPart] {
@@ -100,13 +100,13 @@ struct AsterRun: Sendable {
         let s = before == nil ? max(0, t - begun) : t - begun
         if s < 0, let before { return AsterMotion.parts(before.scene, before.at + s) }
         if let (scene, at) = plays(t) { return AsterMotion.parts(scene, at) }
-        guard let before, s < AsterMotion.passes else { return AsterMotion.parts(scene, s + skips) }
+        guard let before, s < AsterMotion.passes(before.stance) else { return AsterMotion.parts(scene, s + skips) }
         return AsterMotion.parts(scene, s, skips: skips, from: before.stance, after: before.scene, before.at, down: before.down, stays: before.stays)
     }
     /// Until then all is played once. After it a calm round goes on for ever, or everything stands.
     var ends: Double {
         let times = scene.times, own = times.once ?? (scene.goesOn ? times.lively + AsterMotion.turns : 60.5)
-        return max(begun + max(own - skips, before == nil ? 0 : AsterMotion.passes), extra.map { $0.at + ($0.scene.times.once ?? 0) } ?? 0)
+        return max(begun + max(own - skips, before.map { AsterMotion.passes($0.stance) } ?? 0), extra.map { $0.at + ($0.scene.times.once ?? 0) } ?? 0)
     }
 }
 

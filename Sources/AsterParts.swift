@@ -15,6 +15,8 @@ enum AsterPicture: Hashable, Sendable {
     /// The trunk with its lower arms and mouth. A hand's place goes from 0, up, to 4, forward. The feet carry the last two rows of the
     /// trunk, so that the body can rise from them.
     case body(AsterArt.Mouth, dim: Bool), left(Int, dim: Bool), right(Int, dim: Bool), feet(taps: Bool, dim: Bool), eyes(Eyes)
+    /// The body in pieces, as its arms fold.
+    case trunk(AsterArt.Mouth, dim: Bool), lowerLeft(dim: Bool), lowerRight(dim: Bool)
     /// The thought bubble grows from its puffs in two sizes. `stars`: none yet, a point, a flash or a star, each of five; `joins`: how many
     /// thirds of a line are there.
     case puffs, smallCloud(Int), cloud(sky: Int, stars: [Int], joins: [Int])
@@ -78,6 +80,14 @@ extension AsterArt {
                 all.put(P.lowerRight, 18, 15, swap)
                 all.put(piece, 14 - (piece.wide - 1) / 2, mouth == .laugh ? 15 : 17)
             }
+        case .trunk(let mouth, let dim):
+            return whole(P.trunk.wide, P.trunk.high) { all in
+                let piece = AsterArt.mouth(mouth)
+                all.put(P.trunk, 0, 0, dim ? dimmed : nil)
+                all.put(piece, 9 - (piece.wide - 1) / 2, mouth == .laugh ? 15 : 17)
+            }
+        case .lowerLeft(let dim): return one(P.lowerLeft, dim ? dimmed : nil)
+        case .lowerRight(let dim): return one(P.lowerRight, dim ? dimmed : nil)
         case .left(let place, let dim): return one([P.leftUp, P.leftUpper, P.leftRest, P.leftLower, P.leftReach][place], dim ? dimmed : nil)
         case .right(let place, let dim): return one([P.rightUp, P.rightUpper, P.rightRest, P.rightLower, P.rightReach][place], dim ? dimmed : nil)
         case .feet(let taps, let dim):

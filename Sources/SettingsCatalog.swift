@@ -47,7 +47,7 @@ struct SettingText: Identifiable, Equatable, Sendable {
     let section: String
     let title: String
     /// What a change does, in one line.
-    let detail: String
+    var detail: String
     var help = ""
     /// Other words a person might search for it by.
     var keywords: [String] = []
@@ -97,6 +97,7 @@ enum SettingsCatalog {
         // No heading over the first rows, and no footer under Waiting Chats, which would say of Notice Stuck Chats what is
         // true of notifications only (the notifications row's help says it).
         SettingsSection(pane: .chats, title: "Chats"),
+        SettingsSection(pane: .chats, title: AsterSettings.section),
         SettingsSection(pane: .chats, title: "Waiting Chats"),
         SettingsSection(pane: .chats, title: "Undo"),
         SettingsSection(pane: .chats, title: "Search"),
@@ -128,7 +129,7 @@ enum SettingsCatalog {
     ]
 
     /// Every row, in the order of its pane.
-    static let rows: [SettingText] = before + StatusItem.Kind.allCases.map(itemRow) + after
+    static let rows: [SettingText] = before + AsterSettings.rows + between + StatusItem.Kind.allCases.map(itemRow) + after
 
     private static let before: [SettingText] = [
         SettingText(id: "interface", pane: .general, section: "Startup", title: "Start With",
@@ -170,6 +171,8 @@ enum SettingsCatalog {
                     detail: "Where a new chat here begins: in the Chat view or its terminal.",
                     help: "Chat View begins a new chat as a conversation, with the harness's hooks, the browser and Network as in its terminal. Every harness but OpenClaw has a Chat view; OpenClaw begins in its terminal. Hold ⌥ as you start a chat to begin it in the other place. Chat | Terminal in the toolbar moves it later. Continue and Resume open a chat in its terminal, unless the conversation was in the Chat view: then they open it there.",
                     keywords: ["Chat View", "conversation", "terminal", "default", "option", "new chat"]),
+    ]
+    private static let between: [SettingText] = [
         SettingText(id: "restore-chats", pane: .general, section: "Startup", title: "Reopen Chats After Quitting",
                     detail: "Lists open chats again at the next start. None runs by itself.",
                     help: "Chats that are open when \(appName) quits are listed again at its next start. Nothing runs until you continue one, and where the harness keeps records, the same conversation goes on.",

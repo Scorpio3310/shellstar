@@ -59,6 +59,10 @@ struct ChatDock: View {
     /// The chat has no message yet (see `opens`): it looks as its project's page does, with the title and the composer
     /// at the top, and things to begin with under them.
     let opens: Bool
+    /// Who stands on the edge of its topmost card.
+    var aster: AsterPlace?
+    /// The dock's own room, by which Aster finds that edge from the composer: whatever stands over the composer.
+    static let space = "dock"
     /// `empty`: nothing stands in the conversation yet. A first message that waits has answered the question a new chat asks.
     static func opens(_ conversation: ChatSessionController, empty: Bool) -> Bool {
         empty && conversation.queued.isEmpty && ChatOpening.shows(conversation)
@@ -91,13 +95,14 @@ struct ChatDock: View {
                 .overlay(shape.strokeBorder(ChatColumn.line))
             }
             if state.available(chat.folder) {
-                ChatComposer(state: state, chat: chat, conversation: conversation, noticed: notice != nil, high: opens)
+                ChatComposer(state: state, chat: chat, conversation: conversation, noticed: notice != nil, high: opens, aster: aster)
                 if opens { ChatOpening(state: state, chat: chat, conversation: conversation).padding(.top, 12) }
             } else {
                 // Nothing to work in: the conversation is there to be read.
                 ChatFolderGone(folder: chat.folder) { state.perform(.reload) }
             }
         }
+        .coordinateSpace(.named(Self.space))
     }
 
     private var hairline: some View { Rectangle().fill(ChatColumn.line).frame(height: 1).accessibilityHidden(true) }

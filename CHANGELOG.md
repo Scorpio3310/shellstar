@@ -7,6 +7,7 @@
 - **The agent's steps take less room.** Between two texts they are one line, "Ran 4 commands, read 2 files · 48 s", and while the agent works only the newest step stands under it. A click opens the line to every step. Edits, what failed and your answers keep a line of their own, and agents have their frame.
 - **Commands read as what they do.** The way into the project's folder is left out, and a step in the browser that the agent takes by a command says "Clicked Checkout". The opened step has the whole command. ⌘F finds the words of the steps too.
 - **You see what each agent does.** Where Claude Code, Codex, Mistral Vibe or OpenCode set agents to work, one frame in the chat has them all: "2 agents at work, 1 waiting for you, 1 done", and each with its task, what it does now and its time. One that asks you or failed is always in view, and **Stop** ends one alone, or all of them, where the harness can. Once they are through it is one line, "3 agents done · 1 min 12 s", which opens to what each came back with.
+- **Aster, a small star over the composer, shows what the chat is doing:** thinking, reading, editing, running a command, waiting for you or done, with a smaller star for each subagent at work. To hide it, right-click it and choose **Hide Aster**, or switch it off in **Settings › Chats**, under **Aster**, where you can also leave out the small ones or have it stand still.
 
 ### Mended
 

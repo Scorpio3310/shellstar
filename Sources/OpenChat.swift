@@ -856,6 +856,15 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         watch.sample(long, model: model, at: time)
         refreshStuck()
     }
+    /// How many turns of this run are over: what the agent did in the browser before counts no more either.
+    @ObservationIgnored private(set) var turnsOver = 0
+    /// The agent's same click or key in the browser again and again, with nothing seen of it, as the hub counts them. Nil once it did
+    /// something else there.
+    func stands(_ still: BrowserHub.Still?) {
+        guard running else { return }
+        watch.stand(still.map { ($0.step.key == nil ? $0.step.name : $0.step.key ?? "", $0.times, $0.step.key != nil) })
+        refreshStuck()
+    }
     /// The person put the bar away.
     func dismissStuck() {
         watch.dismiss()
@@ -1069,7 +1078,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         activity = next
         reports &+= 1
         // The turn is over: finished, stopped, or interrupted. What it repeated counts no more.
-        if let next, OpenChat.turnOver.contains(next) { watch.begin(at: Date()) }
+        if let next, OpenChat.turnOver.contains(next) {
+            watch.begin(at: Date())
+            turnsOver += 1
+        }
         defer { refreshStuck() }
         // A program that is at work again, or asks something, has got past the stop. A new turn has no reason yet.
         if case .working = next { trouble = nil; turnReason = nil }

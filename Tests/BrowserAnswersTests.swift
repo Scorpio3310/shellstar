@@ -41,6 +41,7 @@ extension Tests {
         answersTimes()
         try await answersText(temp)
         try await answersSeen(temp)
+        try await answersCounted(temp)
         try await answersAgain(temp)
         try await answersWidth(temp)
         try await answersParts(temp)
@@ -262,6 +263,60 @@ extension Tests {
         check(text.contains("</untrusted-content>\nIt is a download, and only the person can download files here.") && !text.contains("Ignore the person"), "A download, without the name that the page gives it outside the markers: \(text)")
         text = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(form, #""Picture""#))).text
         check(text.contains("</untrusted-content>\nIt asks for a file, and only the person can choose one.") && !text.contains("No change seen"), "A field for a file: \(text)")
+    }
+
+    /// The same click of which nothing is seen, counted: the agent is told from the third on, and nobody of a click that gets on.
+    static func answersCounted(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/count", title: "Count", """
+            <h1>Shop</h1><button>Place Order</button><button onclick="n.textContent = 'Quantity: ' + (++q)">Add one</button><p id=n>Quantity: 2</p>
+            <button onclick="s = Math.min(3, s + 1); p.textContent = 'Step ' + s + ' of 3'">Next</button><p id=p>Step 1 of 3</p>
+            <button onclick="document.body.classList.toggle('dark')">Dark mode</button><button onclick="fetch('/api/order', { method: 'POST' })">Order</button>
+            <button id=late onclick="setTimeout(() => t.textContent = 'Report: 12 sold', 1500)">Report</button><p id=t></p><label>Email <input></label><script>let q = 2, s = 1</script>
+            """)
+        bench.server.put("/api/order", title: "ok", "ok")
+        let page = await bench.open("/count")
+        func ref(_ name: String) -> String { AnswersBench.ref(page, "button \"\(name)\"") }
+        func click(_ name: String) async -> String { await bench.send(.click, BrowserArguments(ref: ref(name))).text }
+        let told = "This same click changed nothing", order = ref("Place Order")
+        var texts: [String] = []
+        for _ in 1 ... 2 { texts.append(await click("Place Order")); _ = await bench.send(.snapshot) }
+        check(texts.allSatisfy { !$0.contains(told) } && bench.chat.circles == nil, "Twice is no pattern: \(texts)")
+        var text = await click("Place Order")
+        check(text.hasSuffix("</untrusted-content>\n\(told) 3 times in a row. Do not click it again. Find out why: read the errors with browser_console, or read the code of this button."),
+              "From the third on it is told after the page's own words, with what to do next, also with a snapshot between the clicks: \(text)")
+        text = await bench.send(.click, BrowserArguments(ref: "Place Order")).text
+        check(text.contains("\(told) 4 times in a row"), "By its name it is the same click: \(text)")
+        check(bench.chat.circles == nil, "The person is not told before the fifth")
+        text = await click("Place Order")
+        check(text.contains("5 times") && bench.chat.circles?.kind == .clicking && bench.chat.circles?.count == 5 && bench.chat.circles?.name == "Place Order", "Then they are, with the button's name: \(String(describing: bench.chat.circles))")
+        _ = await bench.send(.fill, BrowserArguments(ref: AnswersBench.ref(page, #"textbox "Email""#), text: "ada@example.test"))
+        check(bench.chat.circles == nil, "Something else done in the page ends it")
+        text = await click("Place Order")
+        check(!text.contains(told), "and makes the same click another try: \(text)")
+        // A click that gets on is never counted.
+        for _ in 1 ... 6 { text = await click("Add one") }
+        check(text.contains("Quantity: 8") && !text.contains(told), "A counter: \(text)")
+        for _ in 1 ... 6 { text = await click("Dark mode") }
+        check(!text.contains(told), "A switch of how the page looks: \(text)")
+        for _ in 1 ... 4 { text = await click("Order") }
+        check(text.contains("POST /api/order") && !text.contains(told), "One that sends something each time: \(text)")
+        texts = []
+        for _ in 1 ... 5 { texts.append(await click("Next")) }
+        check(texts[3].contains("No change seen") && !texts[3].contains(told) && texts[4].contains("\(told) 3 times"), "A list that has come to its end is told three clicks past it: \(texts)")
+        // Another page, and the person's word, begin anew.
+        for _ in 1 ... 2 { _ = await click("Place Order") }
+        bench.hub.wrote(in: bench.chat.id)
+        text = await click("Place Order")
+        check(!text.contains(told), "The person may ask for it once more: \(text)")
+        await bench.open("/count")
+        check(bench.hub.still[bench.chat.id] == nil, "Another page has another button")
+        for _ in 1 ... 3 { text = await bench.send(.press, BrowserArguments(key: "Enter")).text }
+        check(text.contains("Pressing Enter changed nothing 3 times in a row. Do not press it again."), "A key is counted the same way: \(text)")
+        let away = BrowserHub.standing(.init(step: .init(at: order, name: "Buy", role: "link"), tab: "t1", generation: 1, page: 0, times: 3), local: false, console: "shellstar-browser console")
+        check(away == "\(told) 3 times in a row. Do not click it again. Find out why: read the errors with shellstar-browser console, or try another way.",
+              "Of a site that is not the project's nobody has the code: \(away)")
     }
 
     /// The same failing call again is told so, also with a look at the page in between.

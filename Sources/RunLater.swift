@@ -813,6 +813,7 @@ struct LaterWatch: Equatable, Sendable {
         switch finding.kind {
         case .failing: "the same failing \(finding.command == nil ? "step" : "command") \(finding.count) times"
         case .editing: "edits to one file failed \(finding.count) times"
+        case .clicking: "the same \(finding.key ? "key" : "click") in the browser \(finding.count) times"
         case .repeating: "the same step \(finding.count) times"
         case .writing: "one reply for \(finding.count) min"
         }

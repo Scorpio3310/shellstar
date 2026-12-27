@@ -250,7 +250,12 @@ struct BrowserDoing: Sendable, Equatable {
     /// something, and the last that only looks.
     @ObservationIgnored private var calls: [UUID: [Bool: Call]] = [:]
     /// The harness started again in the chat's row: it never sent the calls before, so none of them failed for it.
-    func forgetCalls(_ chat: UUID) { calls[chat] = nil }
+    func forgetCalls(_ chat: UUID) {
+        calls[chat] = nil
+        still[chat] = nil
+    }
+    /// The click or key of each chat's agent of which nothing was seen, with how often it was made in a row.
+    @ObservationIgnored private(set) var still: [UUID: Still] = [:]
 
     /// Commands that change the page or what is in it. They wait while the person has the browser.
     static let changing: Set<BrowserCommand> = [.open, .back, .forward, .reload, .click, .fill, .type, .press, .select, .scroll, .eval, .clearData, .resize]
@@ -403,6 +408,7 @@ struct BrowserDoing: Sendable, Equatable {
         picking.remove(chat)
         refusals[chat] = nil
         calls[chat] = nil
+        still[chat] = nil
         tabProblems[chat] = nil
         savedNotes[chat] = nil
         finds[chat] = nil
@@ -447,6 +453,8 @@ struct BrowserDoing: Sendable, Equatable {
     /// nothing new. While the person is only being asked whether to take over, nothing changes: the agent has the
     /// browser still, and what it was doing waits for their answer over the page, not for words in the chat.
     func wrote(in chat: UUID) {
+        // They may ask for the same once more.
+        still[chat] = nil
         guard owner(of: chat) == .user else { return }
         handBack(chat)
         note(chat, Self.wroteLine)
@@ -811,6 +819,8 @@ struct BrowserDoing: Sendable, Equatable {
             let (failure, text) = explain(error, forgiven, say)
             return .failure(forgiven.id, failure, reply(chat.id, nil, ignored + [text]))
         }
+        // Anything else it does to the page makes the same click another try. A look at the page does not.
+        if changing, !opener, ![.click, .press].contains(request.command) { still[chat.id] = nil }
         // Acting in a tab makes it the agent's, as it makes a tab a person's own.
         if changing, let record, !opener, request.command != .tabs { claim(record) }
         if let record, !opener { expectDialogs(record, request) }
@@ -829,6 +839,7 @@ struct BrowserDoing: Sendable, Equatable {
             // Each of its steps waits while the person is asked whether to take over.
             let turn = changing && !opener ? Turn(hub: self, chat: chat.id, say: say) : nil
             let outcome = try await Turn.$current.withValue(turn) { try await execute(request, chat, record, say, since: since) }
+            if changing, !opener { chat.stands(still[chat.id]) }
             if let stop = turn?.stop { throw stop }
             let ran = outcome.record ?? record
             // The person took over while it ran: it may not have done all it was asked.
@@ -1246,8 +1257,9 @@ struct BrowserDoing: Sendable, Equatable {
             let text = await finish(tab, mark, settle: Self.long, done: named ? nil : "\(how.done) \(ref).", effect: true,
                                     facts: (named ? ["\(how.done): \(Self.clip(Self.line(role), 30)) \(Self.quoted(name, 80)) [\(ref)]"] : [])
                                         + (beside.map { ["It stands beside: " + Self.quoted($0, 80)] } ?? []),
-                                    awaiting: awaiting.text, shownBefore: awaiting.shown, acted: how == .hover ? nil : ref, follow: true, say: say)
-            return Outcome(await along(text, tab, mark, say), step: how.done + " " + (name.isEmpty ? Self.called(recalled(tab, ref), ref) : Self.quoted(Self.clip(Self.line(name), 40))))
+                                    awaiting: awaiting.text, shownBefore: awaiting.shown, acted: how == .hover ? nil : ref, follow: true,
+                                    step: Step(at: "\(how) \(ref)", name: name, role: role, counted: how != .hover), say: say)
+            return Outcome(text, step: how.done + " " + (name.isEmpty ? Self.called(recalled(tab, ref), ref) : Self.quoted(Self.clip(Self.line(name), 40))))
         }
         guard let x = arguments.x, let y = arguments.y else {
             throw Stop(.badRequest, "Say what to click: its name on the page, a ref from the latest snapshot (like e3), or x and y.")
@@ -1268,17 +1280,9 @@ struct BrowserDoing: Sendable, Equatable {
         await page.watch()
         await page.click(at: CGPoint(x: x, y: y), how)
         let point = "\(Self.number(x)), \(Self.number(y))"
-        let text = await finish(tab, mark, settle: Self.long, done: "\(how == .hover ? "Pointed" : how.done) at \(point).", effect: true, awaiting: awaiting.text, shownBefore: awaiting.shown, say: say)
-        return Outcome(await along(text, tab, mark, say), step: "\(how == .hover ? "Pointed" : how.done) at \(point)")
-    }
-    /// The reply to a click or a key with what it brought besides a change of the page: the page of a tab it opened, and
-    /// what the page copied.
-    private func along(_ text: String, _ tab: Record, _ mark: Mark, _ say: Speech) async -> String {
-        let menu = tab.tab.takeMenu() ? "The page has no menu of its own there." : nil
-        let copy = tab.tab.takeCopied().map {
-            "The page copied this. The person's clipboard was left as it is:\n" + BrowserPolicy.untrusted(Self.clip($0, 2000), source: Self.display(tab.page.url))
-        }
-        return ([text] + [menu, copy, await opened(by: tab, since: mark, say)].compactMap { $0 }).joined(separator: "\n")
+        let text = await finish(tab, mark, settle: Self.long, done: "\(how == .hover ? "Pointed" : how.done) at \(point).", effect: true, awaiting: awaiting.text, shownBefore: awaiting.shown,
+                                step: Step(at: "\(how) \(point)", counted: how != .hover), say: say)
+        return Outcome(text, step: "\(how == .hover ? "Pointed" : how.done) at \(point)")
     }
     /// The ref of what the agent named: a ref as it is, or the one element that has the name on the page, as a snapshot
     /// writes it. Where several have it, or none, the reply says which there are, and nothing is done: the agent is
@@ -1691,10 +1695,12 @@ struct BrowserDoing: Sendable, Equatable {
         } catch BrowserError.unsupported {
             throw Stop(.badRequest, "The browser does not know the key \(Self.quoted(key)). Use names such as Enter, Tab, Escape, Backspace, ArrowDown, PageDown or F5, and combinations such as Meta+a or Shift+Tab.")
         }
-        let unused = page.unusedKey
-        var text = await finish(tab, mark, settle: Self.long, done: "Pressed \(key).", effect: !Self.moves(key), awaiting: awaiting.text, shownBefore: awaiting.shown, watched: true, say: say)
-        if unused, let way = Self.outside(key, say) { text += "\nThe page has no use for \(key), and your keys do nothing outside it" + (way.isEmpty ? "." : ": \(way).") }
-        return Outcome(await along(text, tab, mark, say), step: "Pressed \(key)")
+        // A key that is of no use to the page is no try of something in it: what it is told is the way to what it wanted.
+        let way = page.unusedKey ? Self.outside(key, say) : nil
+        var text = await finish(tab, mark, settle: Self.long, done: "Pressed \(key).", effect: !Self.moves(key), awaiting: awaiting.text, shownBefore: awaiting.shown, watched: true,
+                                step: Step(at: "key", key: Self.clip(key, 30), counted: !Self.moves(key) && way == nil), say: say)
+        if let way { text += "\nThe page has no use for \(key), and your keys do nothing outside it" + (way.isEmpty ? "." : ": \(way).") }
+        return Outcome(text, step: "Pressed \(key)")
     }
     private func choose(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
         guard let ref = try await place(arguments.ref, tab, say, field: true), let value = arguments.value, !value.isEmpty else {
@@ -2092,10 +2098,11 @@ struct BrowserDoing: Sendable, Equatable {
     /// to tell when it is still busy. Without `report`, it only says that the page changed. `measure`: say whether the
     /// page is wider than its screen, as a page that loads at a fixed size always does.
     /// `effect`: the step ought to change something on the page, so a page that shows nothing of it yet is looked at again.
+    /// `step`: the click or the key, to count it while nothing comes of it.
     /// `watched`: the page was told that the step begins, so that what no list shows can be told of it. As `effect`, unless said.
     func finish(_ tab: Record, _ mark: Mark, settle: Duration?, done: String?, effect: Bool = false, facts: [String] = [],
                 whole: Bool = false, report: Bool = true, awaiting: String? = nil, shownBefore: Bool = false, acted: String? = nil,
-                follow: Bool = false, measure: Bool = false, watched: Bool? = nil, say: Speech) async -> String {
+                follow: Bool = false, measure: Bool = false, watched: Bool? = nil, step: Step? = nil, say: Speech) async -> String {
         let page = tab.page, begun = ContinuousClock.now
         if let settle { await page.settle(timeout: settle) }
         var after: [String] = []
@@ -2127,25 +2134,36 @@ struct BrowserDoing: Sendable, Equatable {
             facts.append(Self.pageLine(title: page.title, url: url))
         }
         let written = absorb(tab)
+        var nothing = false
         // What the page asked for and the app does not do for the agent, in the app's own words.
         var kept: [String] = []
         for refusal in written.lazy.filter({ $0.time >= mark.time }).compactMap(\.refusal) where !kept.contains(refusal) && kept.count < 2 { kept.append(refusal) }
+        // What a click or a key brought besides a change of the page: what the page copied, and the page of a tab it opened.
+        let copied = step == nil ? nil : tab.tab.takeCopied(), made = step == nil ? nil : await opened(by: tab, since: mark, say)
         if let seen {
             if !seen.whole {
                 if !seen.notices.refused.isEmpty { facts.append("The form was not sent: " + seen.notices.refused.map { Self.clip(Self.line($0), 180) }.joined(separator: "; ")) }
-                let sent = asked(tab, mark, all: seen.quiet), opened = groups[tab.chat]?.order.contains { $0.opener == tab.name && $0.made >= mark.began } ?? false
+                let sent = asked(tab, mark, all: seen.quiet)
                 var seldom = watched ?? effect ? seen.notices : PageNotices()
                 if seen.quiet, sent.isEmpty, seldom.looks.isEmpty, seldom.canvases > 0 {
                     let pictures = await page.pictures()
                     seldom.looks = pictures.other
                     if pictures.other.isEmpty, pictures.unread { after.append("What a canvas on the page shows is not seen here: take a \(say.tool(.screenshot)) if it matters and you can read images.") }
                 }
-                if let words = Self.unlisted(seldom, sent: sent, quiet: seen.quiet, elsewhere: went || opened || !kept.isEmpty || !seldom.refused.isEmpty) { facts.append(words) }
+                if let words = Self.unlisted(seldom, sent: sent, quiet: seen.quiet, elsewhere: went || copied != nil || made != nil || !kept.isEmpty || !seldom.refused.isEmpty) {
+                    facts.append(words)
+                    nothing = words == Self.nothingSeen
+                }
             }
             facts += seen.lines
             after += seen.left.map { $0.words(say) }
         }
         after += kept
+        if step != nil, tab.tab.takeMenu() { after.append("The page has no menu of its own there.") }
+        if let copied {
+            after.append("The page copied this. The person's clipboard was left as it is:\n" + BrowserPolicy.untrusted(Self.clip(copied, 2000), source: Self.display(page.url)))
+        }
+        if let made { after.append(made) }
         tab.answered = .now
         let fixed = tab.tab.layout.size != nil
         if measure || fixed && seen?.whole == true, let width = try? await page.wide() {
@@ -2172,13 +2190,62 @@ struct BrowserDoing: Sendable, Equatable {
         } else if seen == nil, page.generation != mark.generation {
             lines.append("The page changed: take a new snapshot.")
         }
-        if !busy.isEmpty || (!came && (page.loading || page.restless)) {
+        // A page still at work has not said its last word.
+        let working = !busy.isEmpty || (!came && (page.loading || page.restless))
+        if let step, step.counted, !working || !nothing, let words = count(step, tab, nothing: nothing, say: say) { lines.append(words) }
+        if working {
             lines.append("The page is still \(busy.isEmpty && page.loading ? "loading" : "working"): wait for what you expect with \(say.tool(.wait)) before you act on it.")
         }
         let more = faults.count - 2
         if more == 1 { lines.append("1 more new console error: read it with \(say.tool(.console)).") }
         if more > 1 { lines.append("\(more) more new console errors: read them with \(say.tool(.console)).") }
         return lines.joined(separator: "\n")
+    }
+    nonisolated static let nothingSeen = "No change seen on the page."
+    /// A click or a key of the agent's, as it is counted while nothing comes of it.
+    struct Step: Equatable, Sendable {
+        /// What was clicked, by its ref or its place, or the key.
+        let at: String
+        /// Its name as the page has it, for the person: `Place Order`. Empty for a place or an element without one.
+        var name = ""
+        /// `button`, `link`. Empty for a place.
+        var role = ""
+        var key: String? = nil
+        /// It is to bring something each time. Not the pointer alone, or a key that only moves.
+        var counted = true
+    }
+    /// The same step again and again, with nothing seen of it.
+    struct Still: Equatable, Sendable {
+        let step: Step
+        let tab: String
+        let generation: Int
+        /// The page as the lists had it after the last one: when it is another by now, something came of it after all.
+        let page: Int
+        /// The chat's turn: in the next one the person may have asked for the same.
+        var turn = 0
+        var times = 1
+    }
+    /// From how many times on the agent is told. Its answer is the same each time, so a small model goes on: after six, a 4B model
+    /// clicked once more in 5 of 16 tries, and in none with these words, which name the next step.
+    nonisolated static let stillTold = 3
+    /// Counts the step where nothing was seen of it, or forgets the one before. What the agent is told, from the third time on.
+    private func count(_ step: Step, _ tab: Record, nothing: Bool, say: Speech) -> String? {
+        guard nothing, let view = tab.view else {
+            still[tab.chat] = nil
+            return nil
+        }
+        var next = Still(step: step, tab: tab.name, generation: view.generation, page: view.print, turn: chats?().first { $0.id == tab.chat }?.turnsOver ?? 0)
+        if let last = still[tab.chat], last.step.at == step.at, last.step.key == step.key, (last.tab, last.generation, last.page, last.turn) == (next.tab, next.generation, next.page, next.turn) {
+            next.times = last.times + 1
+        }
+        still[tab.chat] = next
+        return next.times >= Self.stillTold ? Self.standing(next, local: tab.page.url.map(Self.local) ?? false, console: say.tool(.console)) : nil
+    }
+    nonisolated static func standing(_ still: Still, local: Bool, console: String) -> String {
+        let kind = ["button", "link", "checkbox", "radio", "switch", "tab", "menuitem", "option", "slider"].contains(still.step.role) ? still.step.role : "element"
+        let same = still.step.key.map { "Pressing \($0) changed nothing \(still.times) times in a row. Do not press it again." }
+            ?? "This same click changed nothing \(still.times) times in a row. Do not click it again."
+        return same + " Find out why: read the errors with \(console), or " + (local ? "read the code of this \(still.step.key == nil ? kind : "page")." : "try another way.")
     }
     /// What a step did besides what the lists show: what the page sent, how it looks now, what has the focus, how far it scrolled. With
     /// changes in the lists (`quiet` is false) only what it sent. Nil when there is nothing to say of it: the lists or something
@@ -2191,7 +2258,7 @@ struct BrowserDoing: Sendable, Equatable {
         if !looks.isEmpty { said.append("The page looks different now: " + looks.joined(separator: "; ") + ".") }
         if let focus = notices.focus { said.append("The focus is in " + clip(line(focus), 80) + " now.") }
         if abs(notices.scrolled) > 4 { said.append("The page scrolled \(notices.scrolled > 0 ? "down" : "up") by \(abs(notices.scrolled)) px.") }
-        if said.isEmpty { return elsewhere ? nil : "No change seen on the page." }
+        if said.isEmpty { return elsewhere ? nil : nothingSeen }
         return (said + [looks.isEmpty ? "No text or control changed." : "Its text and controls are the same."]).joined(separator: " ")
     }
     /// What the page asked its own server for in a step, `POST /api/basket: 200`: what may have changed something there, and with
@@ -2200,10 +2267,11 @@ struct BrowserDoing: Sendable, Equatable {
         guard let page = tab.page.url else { return [] }
         func place(_ request: BrowserRequestLine) -> String { request.method + " " + request.url.prefix { $0 != "?" && $0 != "#" } }
         let every = tab.page.requests(since: min(tab.answered ?? mark.began, mark.began))
-        let its = Set(every.filter { $0.begun < mark.began }.map(place))
+        // Twice for what writes: one alone may be the late work of the step before, as a page saves a moment after one typed.
+        let before = Dictionary(every.filter { $0.begun < mark.began }.map { (place($0), 1) }, uniquingKeysWith: +)
         let sent = every.filter { request in
-            guard request.begun >= mark.began, !request.cancelled, !its.contains(place(request)), let url = URL(string: request.url) else { return false }
             let writes = !["GET", "HEAD", "OPTIONS"].contains(request.method.uppercased())
+            guard request.begun >= mark.began, !request.cancelled, before[place(request), default: 0] < (writes ? 2 : 1), let url = URL(string: request.url) else { return false }
             guard writes || all, ["fetch", "xhr", "beacon"].contains(request.kind) || writes else { return false }
             return url.host == page.host || Self.local(url)
         }
@@ -3094,6 +3162,14 @@ extension BrowserHub {
         var disabled: Set<String> = []
         /// What said that the page is busy, without its figures.
         var busy: [String] = []
+        /// What the lists show, in a number: the same for the same.
+        var print: Int {
+            var hasher = Hasher()
+            for ref in order { hasher.combine(ref); hasher.combine(lines[ref]) }
+            hasher.combine(texts)
+            hasher.combine(said)
+            return hasher.finalize()
+        }
         init(_ snapshot: PageSnapshot, generation: Int, said: Set<String>) {
             self.generation = generation
             self.said = said

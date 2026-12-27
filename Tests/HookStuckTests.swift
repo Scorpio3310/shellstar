@@ -235,6 +235,24 @@ extension Tests {
               "A call that comes to something else each time gets on: a counter, a job that is waited for")
         check(found((1 ... 4).map { ran("curl", "\($0) %", "curl", changes: true) } + Array(repeating: ran("curl", "4 %", "curl", changes: true), count: 4))?.count == 5,
               "Until it stands still")
+        // A click in the browser is the hub's to count, by what was seen of it. A look at the page is a step as any other.
+        func helper(_ words: String) -> HookStep? { HookEvents.step(name: "bash", input: ["command": "\"$SHELLSTAR_BROWSER_HELPER\" " + words], failed: false, error: nil, answer: "same", key: HookPrint.key(HookPrint.newKey())!) }
+        check(helper("click e5 && \"$SHELLSTAR_BROWSER_HELPER\" snapshot")?.clicks == true && helper("press Enter")?.clicks == true && helper("snapshot")?.clicks == nil
+              && HookEvents.step(name: "mcp__shellstar-browser__browser_click", input: ["ref": "e5"], failed: false, error: nil, key: HookPrint.key(HookPrint.newKey())!)?.clicks == true,
+              "Which steps click, by the tool and by the command")
+        var clicked = ran("click", "same", changes: true)
+        clicked.clicks = true
+        check(found(Array(repeating: clicked, count: 9)) == nil && found(Array(repeating: ran("snapshot", "same"), count: 5))?.kind == .repeating, "Nine clicks are left to the hub, and five same looks are a circle")
+        var standing = StuckWatch(at: start)
+        standing.stand((name: "Place Order", times: 4, key: false))
+        check(standing.shown == nil, "The hub tells of the fourth, and nobody is told")
+        standing.stand((name: "Place Order", times: 5, key: false))
+        check(standing.shown == StuckFinding(kind: .clicking, count: 5, name: "Place Order", subject: "clicking Place Order"), "The fifth is a circle")
+        let told = standing.tell(standing.shown!)
+        standing.stand((name: "Place Order", times: 6, key: false))
+        check(told && standing.shown?.count == 6 && !standing.tell(standing.shown!), "It goes on counting, told once")
+        standing.stand(nil)
+        check(standing.shown == nil, "Something else done in the browser ends it")
         var failedEdit = ran("edit 9", nil, file: "g")
         failedEdit.failed = true
         check(found([test, test, test, failedEdit, test, test])?.count == 5, "An edit that failed changed nothing")
@@ -312,6 +330,13 @@ extension Tests {
               && StuckWords.detail(writing).rest == "41K tokens without a tool call. It may be reasoning in circles."
               && StuckWords.line(writing) == "One reply for 9 min" && StuckWords.question(writing) == nil,
               "A long reply, by the model's family name, with its tokens, and nothing to ask about")
+        let clicking = StuckFinding(kind: .clicking, count: 7, name: "Place Order", subject: "e"), key = StuckFinding(kind: .clicking, count: 5, name: "Enter", key: true, subject: "f")
+        check(StuckWords.title(clicking, harness: "Mistral Vibe") == "Clicked “Place Order” 7 times, and nothing changes" && StuckWords.detail(clicking).rest == "The model may be going in circles."
+              && StuckWords.detail(clicking).code == nil && StuckWords.line(clicking) == "Same click 7×" && StuckWords.line(key) == "Same key 5×"
+              && StuckWords.notice(clicking) == "Clicked “Place Order” 7 times, and nothing changes" && StuckWords.title(key, harness: "Codex") == "Pressed Enter 5 times, and nothing changes"
+              && StuckWords.title(StuckFinding(kind: .clicking, count: 5, name: "", subject: "g"), harness: "Codex") == "Clicked the same place 5 times, and nothing changes"
+              && StuckWords.question(clicking) == "You clicked “Place Order” 7 times and nothing changed. Stop, tell me what blocks you, and propose another approach before you go on.",
+              "The same click in the browser, in the words of its button")
         check(StuckWords.question(failing) == "You ran `npm run test:contrast` 5 times and it failed the same way each time. Stop, tell me what blocks you, and propose another approach before you go on."
               && StuckWords.question(editing)?.hasPrefix("Your edits to `color.json` failed 3 times. Stop,") == true
               && StuckWords.question(repeating)?.hasPrefix("You ran the same Read step 5 times with the same input.") == true,

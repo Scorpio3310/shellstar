@@ -15,7 +15,9 @@ struct StuckFinding: Equatable, Sendable {
         case failing
         /// Edits to one file failed again and again.
         case editing
-        /// The same call, with the same input, again and again, whatever came of it.
+        /// The same click in the browser beside the chat, or the same key, of which nothing was seen, again and again.
+        case clicking
+        /// The same call, with the same input, that comes to the same again and again.
         case repeating
         /// One reply of the model has run for minutes without a tool call.
         case writing
@@ -25,7 +27,7 @@ struct StuckFinding: Equatable, Sendable {
     var kind: Kind
     /// How many times, or for a reply, for how many minutes.
     var count: Int
-    /// The tool's name, or for a reply the model's.
+    /// The tool's name, for a reply the model's, and for a click what was clicked, or the key.
     var name: String
     /// A command's first words (see `HookStep`).
     var command: String? = nil
@@ -33,6 +35,8 @@ struct StuckFinding: Equatable, Sendable {
     var file: String? = nil
     /// For a reply: its tokens so far, where the engine says.
     var tokens: Int? = nil
+    /// For a click: it was a key.
+    var key = false
     /// What tells this one from the others of the turn: putting the bar away hides this one only.
     var subject: String
 }
@@ -79,6 +83,7 @@ struct StuckWatch: Sendable {
     private var edits: [String: Int] = [:]
     private var names: [String: String] = [:]
     private var reply: StuckFinding?
+    private var click: StuckFinding?
     /// The findings of the turn, in the order they came.
     private var order: [String] = []
     private var dismissed: Set<String> = []
@@ -105,7 +110,8 @@ struct StuckWatch: Sendable {
             if let last = answers[step.call], last != answer { runs[step.call] = 0 }
             answers[step.call] = answer
         }
-        runs[step.call, default: 0] += 1
+        // The browser counts its clicks itself, by what was seen of them (`stand`).
+        if step.clicks != true { runs[step.call, default: 0] += 1 }
         if let file = step.file, let name = step.fileName { names[file] = name }
         switch step.failed {
         case true?:
@@ -119,6 +125,13 @@ struct StuckWatch: Sendable {
         case nil:
             break
         }
+        update()
+    }
+
+    /// The browser's own count of the same click or key, with nothing seen of it (`BrowserHub.Still`). Nil once the agent did
+    /// something else there.
+    mutating func stand(_ step: (name: String, times: Int, key: Bool)?) {
+        click = step.flatMap { $0.times >= Self.repeats ? StuckFinding(kind: .clicking, count: $0.times, name: $0.name, key: $0.key, subject: "clicking " + $0.name) : nil }
         update()
     }
 
@@ -162,6 +175,7 @@ struct StuckWatch: Sendable {
             if let file = about?.file, edited.contains(file) { continue }
             found.append(StuckFinding(kind: .repeating, count: count, name: about?.name ?? "", command: about?.command, subject: "repeating " + call))
         }
+        if let click { found.append(click) }
         if let reply { found.append(reply) }
         found.sort { ($0.kind, $0.subject) < ($1.kind, $1.subject) }
         for finding in found where !order.contains(finding.subject) { order.append(finding.subject) }
@@ -186,6 +200,10 @@ enum StuckWords {
             + (terminal && harness == "codex" ? " A command that has started goes on as a background terminal: /stop ends it, and with it the servers that Codex runs there." : "")
     }
 
+    /// "Clicked “Place Order”", "Pressed Enter", and "Clicked the same place" where it has no name.
+    private static func pressed(_ finding: StuckFinding) -> String {
+        finding.key ? "Pressed \(finding.name)" : finding.name.isEmpty ? "Clicked the same place" : "Clicked “\(ChatMarks.shown(TerminalText.plain(finding.name, limit: 40)))”"
+    }
     /// What happened, over the bar: "Claude Code ran the same failing command 5 times".
     static func title(_ finding: StuckFinding, harness: String) -> String {
         let times = "\(finding.count) times"
@@ -194,6 +212,7 @@ enum StuckWords {
             return finding.command != nil ? "\(harness) ran the same failing command \(times)"
                 : "\(harness) ran the same failing \(finding.name) step \(times)"
         case .editing: return "\(harness)'s edits to \(finding.file ?? "one file") failed \(times)"
+        case .clicking: return "\(pressed(finding)) \(times), and nothing changes"
         case .repeating: return "\(harness) repeated the same step \(times)"
         case .writing: return "\(model(finding.name)) has written one reply for \(minutes(finding.count))"
         }
@@ -206,6 +225,7 @@ enum StuckWords {
             if let command = finding.command { return (command, " fails with the same error each time." + circles) }
             return (nil, "It fails with the same error each time." + circles)
         case .editing: return (nil, "Each try to change the file ended in an error." + circles)
+        case .clicking: return (nil, String(circles.dropFirst()))
         case .repeating:
             if let command = finding.command { return (command, " ran with the same input each time." + circles) }
             return (nil, "The same \(finding.name) call, with the same input each time." + circles)
@@ -219,6 +239,7 @@ enum StuckWords {
         switch finding.kind {
         case .failing: "Same error \(finding.count)×"
         case .editing: "Edits failed \(finding.count)×"
+        case .clicking: "Same \(finding.key ? "key" : "click") \(finding.count)×"
         case .repeating: "Same step \(finding.count)×"
         case .writing: "One reply for \(finding.count) min"
         }
@@ -230,6 +251,7 @@ enum StuckWords {
         case .failing:
             return finding.command.map { "The same failing command \(times): \($0)" } ?? "The same failing \(finding.name) step \(times)"
         case .editing: return "Edits to \(finding.file ?? "one file") failed \(times)"
+        case .clicking: return "\(pressed(finding)) \(times), and nothing changes"
         case .repeating: return finding.command.map { "The same step \(times): \($0)" } ?? "The same \(finding.name) step \(times)"
         case .writing: return "\(model(finding.name)) has written one reply for \(minutes(finding.count))"
         }
@@ -244,6 +266,8 @@ enum StuckWords {
             return "You ran \(what) \(times) and it failed the same way each time." + ask
         case .editing:
             return "Your edits to \(finding.file.map { "`\($0)`" } ?? "the same file") failed \(times)." + ask
+        case .clicking:
+            return "You \(pressed(finding).prefix(1).lowercased() + pressed(finding).dropFirst()) \(times) and nothing changed." + ask
         case .repeating:
             let what = finding.command.map { "`\($0)`" } ?? "the same \(finding.name) step"
             return "You ran \(what) \(times) with the same input." + ask

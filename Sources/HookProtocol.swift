@@ -57,6 +57,8 @@ struct HookStep: Codable, Equatable, Sendable {
     var answer: String?
     /// It can have changed something: an edit, or a command that is not known only to look. Nil for any other.
     var changes: Bool?
+    /// It clicks or presses a key in the browser beside the chat, which counts that itself.
+    var clicks: Bool?
     /// For a tool that changes a file: which file, and its name without its folder.
     var file: String?
     var fileName: String?
@@ -465,6 +467,9 @@ enum HookEvents {
             // An editor's own `command`, such as `view`, is no command for the shell.
             if !editing.contains(name.lowercased()), alters(fields["command"] ?? fields["cmd"]) { step.changes = true }
         }
+        let command = fields["command"] as? String ?? fields["cmd"] as? String ?? ""
+        if name.hasSuffix("browser_click") || name.hasSuffix("browser_press")
+            || command.range(of: #"(SHELLSTAR_BROWSER_HELPER\}?"?|shellstar-browser"?)\s+(click|press)\b"#, options: .regularExpression) != nil { step.clicks = true }
         return step
     }
     /// The file a tool changes, under any harness's name for it. Oh My Pi gives the paths a patch is for.

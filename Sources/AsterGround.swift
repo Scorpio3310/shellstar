@@ -9,6 +9,8 @@ import SwiftUI
 struct AsterShape: Equatable {
     var frame: CGRect
     var cells: AsterCells
+    /// It is read, as the number is: letters behind it would run into it.
+    var read = false
 }
 
 /// What Aster (`AsterView`), the patch behind it (`AsterGroundView`), the column (`ChatScroll`) and the button to its end know of
@@ -40,7 +42,8 @@ final class AsterGround {
 
 /// The patch. It lies over the column and under the dock with its shadow, so that Aster stands on the same ground as at the end.
 final class AsterGroundView: NSView {
-    /// How much of the ground lies in a figure's gaps and at its edge, also with Increase Contrast, and how far it fades out from there.
+    /// How much of the ground lies in a figure's gaps and at its edge, how much behind the number and with Increase Contrast, and how
+    /// far it fades out from there.
     static let part = 0.6, strong = 0.9, fade: CGFloat = 6
     /// So many cells apart, what is between two parts of a figure is a gap of it, as between a star's arms.
     static let gap = 5
@@ -105,7 +108,7 @@ final class AsterGroundView: NSView {
             guard ground.figures.indices.contains(index) else { patch.isHidden = true; continue }
             patch.isHidden = false
             let figure = ground.figures[index]
-            patch.contents = picture(figure.cells)
+            patch.contents = picture(figure)
             patch.frame = figure.frame.insetBy(dx: -reach, dy: -reach).offsetBy(dx: -left, dy: 0)
         }
         room.opacity = Float(min(ground.away / AsterGround.whole, 1))
@@ -116,16 +119,17 @@ final class AsterGroundView: NSView {
     private func dress() {
         var page = NSColor.textBackgroundColor
         effectiveAppearance.performAsCurrentDrawingAppearance { page = NSColor.textBackgroundColor.usingColorSpace(.sRGB) ?? page }
-        let now: [Double] = [page.redComponent, page.greenComponent, page.blueComponent].map { Double($0) } + [AsterView.Wishes.now.strong ? Self.strong : Self.part]
+        let now: [Double] = [page.redComponent, page.greenComponent, page.blueComponent].map { Double($0) } + [AsterView.Wishes.now.strong ? 1 : 0]
         if now != colour { (colour, made) = (now, [:]) }
     }
-    private func picture(_ cells: AsterCells) -> CGImage? {
+    private func picture(_ figure: AsterShape) -> CGImage? {
+        let cells = figure.cells, most = figure.read || colour[3] == 1 ? Self.strong : Self.part
         if let one = made[cells] { return one }
         let cover = Self.cover(cells), wide = cells.wide * 4 + Int(Self.fade) * 4, high = cover.count / wide
         var bytes = [UInt8](repeating: 0, count: cover.count * 4)
         for (index, part) in cover.enumerated() where part > 0 {
-            for one in 0 ..< 3 { bytes[index * 4 + one] = UInt8((colour[one] * part * colour[3] * 255).rounded()) }
-            bytes[index * 4 + 3] = UInt8((part * colour[3] * 255).rounded())
+            for one in 0 ..< 3 { bytes[index * 4 + one] = UInt8((colour[one] * part * most * 255).rounded()) }
+            bytes[index * 4 + 3] = UInt8((part * most * 255).rounded())
         }
         guard let space = CGColorSpace(name: CGColorSpace.sRGB), let data = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
         let one = CGImage(width: wide, height: high, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: wide * 4, space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),

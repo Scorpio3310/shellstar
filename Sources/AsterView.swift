@@ -279,7 +279,7 @@ final class AsterView: NSView {
         let big = AsterShape(frame: star.frame, cells: outlines[act] ?? AsterFilm.outline(act))
         guard !yields else { return [big] }
         let little = zip(small, row.shown).compactMap { one, place in place.map { AsterShape(frame: one.frame, cells: AsterArt.small($0.state).outline) } }
-        return [big] + little + (row.more > 0 ? [AsterShape(frame: numberFrame, cells: AsterArt.count(row.more).outline)] : [])
+        return [big] + little + (row.more > 0 ? [AsterShape(frame: numberFrame, cells: AsterArt.count(row.more).outline, read: true)] : [])
     }
     private var outlines: [AsterAct: AsterCells] = [:]
     private func tell() {

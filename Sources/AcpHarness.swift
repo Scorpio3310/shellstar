@@ -348,6 +348,13 @@ enum AcpHarness {
             ?? update["name"]?.string
     }
 
+    /// The tool that starts an agent, by OpenCode's name for it, and whether a call's input is one's: what kind of agent, and
+    /// what it is to do.
+    static let starting = "task"
+    static func starts(_ input: AcpJSON?) -> Bool {
+        input?["subagent_type"]?.string != nil && (input?["prompt"]?.string != nil || input?["description"]?.string != nil)
+    }
+
     /// The questions of a permission request that is Qwen Code's way to ask them (`ask_user_question`), as parts.
     static func question(_ call: AcpJSON) -> [ChatQuestion.Part]? {
         let meta = call["_meta"]

@@ -172,6 +172,8 @@ enum AcpHistory {
                 events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(status: .cancelled)))
             }
         }
+        /// How a call stands that has its result.
+        mutating func became(_ id: String, _ status: ChatToolCall.Status) { if open { events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(status: status))) } }
         /// The call's question was open when its turn ended: it never ran, and says that instead of the harness's own error.
         private mutating func neverAnswered(_ key: String) {
             events.append(.toolFinished(id: key, output: ChatToolCall.neverAnswered, failed: true))

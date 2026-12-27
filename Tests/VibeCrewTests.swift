@@ -49,6 +49,37 @@ extension Tests {
         vibeCrewRecords()
         try await vibeCrewWorks()
         try await vibeCrewStops()
+        try vibeCrewBefore()
+    }
+
+    /// A conversation read from Vibe's records: each subagent's end is in its own journal, and none is at work.
+    static func vibeCrewBefore() throws {
+        let records = VibeRecords(), store = fm.temporaryDirectory.appendingPathComponent("vibe-before-" + UUID().uuidString, isDirectory: true)
+        defer { records.gone(); try? fm.removeItem(at: store) }
+        try fm.createDirectory(at: store, withIntermediateDirectories: true)
+        let session = "d725857a-42ad-57b2-2b95-18189a61f3aa"
+        func starts(_ child: String) -> String {
+            #"{"id":"effect-\#(child)","type":"effect","toolCallId":"typescript:\#(child)","title":"agents.spawn","createdAt":1798360262859,"detail":{"agentName":"one","childSessionId":"child-\#(child)","input":{"agent":"generic","task":"Task \#(child)"},"kind":"subagent","toolName":"agents.spawn"},"state":{"status":"completed","output":{"content":[],"type":"success"}}}"#
+        }
+        let said = #"{"id":"u","type":"message","role":"user","content":[{"text":"Check the shop","type":"text"}],"createdAt":1798360262000,"updatedAt":1798360262000}"#
+        let words = #"{"id":"a","type":"message","role":"assistant","content":[{"text":"They are at work.","type":"text"}],"createdAt":1798360263000,"updatedAt":1798360263000}"#
+        let steps = ([said] + ["1", "2", "3", "4"].map(starts) + [words]).map { #"{"op":"append_entry","entry":\#($0)}"# }
+        for (path, text) in [("CURRENT", #"{"session_id":"\#(session)","generation":"0000000000000000","snapshot_sequence":0}"#), ("generations/0000000000000000/manifest.json", #"{"projection_state":{"chunks":[]}}"#),
+                             ("journal/0000000000000001.jsonl", VibeRecords.record(steps, 3) + "\n")] {
+            let file = records.root.appendingPathComponent(session + "/" + path)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: file)
+        }
+        records.write("child-1", VibeRecords.says("Report: fine"), VibeRecords.done)
+        records.write("child-2", VibeRecords.state(#"{"message":"No model","type":"failed"}"#, #"{"status":"failed"}"#))
+        records.write("child-3", VibeRecords.running)
+        try fm.moveItem(at: records.root, to: store.appendingPathComponent("unified"))
+        var places = AcpHistory.Places()
+        places.vibe = store
+        let turns = AcpHistory.read(harness: "vibe", session: session, places: places)?.turns ?? []
+        let agents = ChatAgents.of(turns.first, told: ChatAgents(), folder: "/p")
+        check(turns.count == 1 && agents.map(\.state) == [.done, .failed, .left, .left] && agents.map(\.says) == ["Report: fine", "No model", nil, nil] && agents.map(\.task) == ["Task 1", "Task 2", "Task 3", "Task 4"],
+              "vibe: its subagents from the records, each as its journal left it: \(agents.map { "\($0.task) \($0.state) \($0.says ?? "-")" })")
     }
 
     static func vibeCrewRecords() {
@@ -114,6 +145,7 @@ extension Tests {
         var chat = await watch.wait { $0.crew != nil || $0.openTurn == nil }
         check(chat.openTurn != nil && chat.crew?.words == "2 agents at work" && vibeRow(chat, "1")?.status == .running && vibeRow(chat, "1")?.title == "Task 1 and report",
               "acp: Vibe's reply is over and its subagents work: so does the chat: \(chat.session.status) \(chat.crew?.words ?? "-") \(vibeRow(chat, "1").map { "\($0.status) \($0.title)" } ?? "-")")
+        check(chat.agents.all.map(\.step) == ["Running npm test", "Running npm test"] && chat.agents.all.map(\.task) == ["Task 1 and report", "Task 2 and report"], "acp: and what each does: \(chat.agents.all.map { $0.step ?? "-" })")
         // One asks: the question is under the call that started it.
         program.ask(90, "effect-a-child-2")
         chat = await watch.wait { $0.pendingApproval != nil }
@@ -124,6 +156,8 @@ extension Tests {
         check(vibeRow(chat, "1")?.output == "Report: fine" && chat.openTurn != nil && chat.crew?.words == "1 agent at work, 1 done", "acp: one that is done has its report: \(chat.crew?.words ?? "-")")
         records.write("child-2", VibeRecords.state(#"{"message":"No model","type":"failed"}"#, #"{"status":"failed"}"#))
         chat = await watch.wait(.seconds(8)) { $0.openTurn == nil }
+        check(chat.agents.all.map(\.id) == ["child-1", "child-2"] && chat.agents.all.map(\.state) == [.done, .failed] && chat.agents.all.map(\.says) == ["Report: fine", "No model"] && !chat.agents.all.contains(where: \.stops),
+              "acp: Vibe's subagents in the chat's list: \(chat.agents.all.map { "\($0.state) \($0.says ?? "-")" })")
         check(vibeRow(chat, "2")?.status == .failed && vibeRow(chat, "2")?.output == "No model" && chat.turns.count == 1 && chat.turns[0].stop == .endTurn, "acp: with the last of them the turn ends: \(chat.turns.map(\.open))")
         await engine.stop()
     }

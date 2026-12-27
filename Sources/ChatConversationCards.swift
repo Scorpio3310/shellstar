@@ -17,37 +17,44 @@ struct ChatToolGroup: View {
     @Environment(\.chatFindMark) private var mark
 
     var body: some View {
-        let look = ChatRuns.Look(conversation, live: live, going: going), (long, folds, folder) = (look.long, look.folds, look.folder)
-        let rows = ChatRuns.rows(items, look)
-        let standard = ChatFolds.standard(items, live: live, long: long), firsts = firsts()
+        let look = ChatRuns.Look(conversation, live: live, going: going)
+        let standard = ChatFolds.standard(items, live: live, long: look.long), firsts = firsts()
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(rows) { row in
-                Group {
-                    switch row.kind {
-                    case .line(let line):
-                        ChatRunLine(conversation: conversation, line: line) {
-                            scroll.fold(opens: !line.open) { conversation.folds.run(line.run, open: !line.open) }
-                        }
-                    case .thought(let item, let fold):
-                        if case .thinking(let thinking) = item.content { ChatThinkingView(conversation: conversation, id: item.id, thinking: thinking, fold: fold) }
-                    case .step(let step):
-                        let open = folds.chosen[step.id] ?? standard.contains(step.id), agent = !step.inner.isEmpty || ChatToolWords.delegated(step.call)
-                        ChatToolRow(conversation: conversation, id: step.id, call: step.call, open: open, thoughts: step.thoughts, children: step.inner.count,
-                                    under: row.newest && !agent ? nil : ChatToolWords.under(step, folder: folder), answers: step.answers,
-                                    brief: step.call.kind == .execute && (step.call.status == .running || long.contains(step.id)),
-                                    mark: mark, first: firsts[step.id] ?? 0) {
-                            scroll.fold(opens: !open) {
-                                if !row.inside { conversation.folds.keep(step.id) }
-                                conversation.folds.toggle(step.id, in: items, live: live, long: long)
-                            }
-                        }
-                    }
+            // Agents that were started one after another stand in one frame.
+            ForEach(ChatCrewPart.of(ChatRuns.rows(items, look), told: conversation.agents)) { part in
+                switch part.kind {
+                case .crew(let steps): ChatCrewFrame(conversation: conversation, steps: steps)
+                case .row(let one): row(one, look, standard: standard, firsts: firsts)
                 }
-                .modifier(ChatRunInside(inside: row.inside))
             }
         }
         // A command that runs long opens by itself as one does by hand.
-        .animation(ChatMotion.snappy, value: long)
+        .animation(ChatMotion.snappy, value: look.long)
+    }
+
+    private func row(_ row: ChatRuns.Row, _ look: ChatRuns.Look, standard: Set<String>, firsts: [String: Int]) -> some View {
+        Group {
+            switch row.kind {
+            case .line(let line):
+                ChatRunLine(conversation: conversation, line: line) {
+                    scroll.fold(opens: !line.open) { conversation.folds.run(line.run, open: !line.open) }
+                }
+            case .thought(let item, let fold):
+                if case .thinking(let thinking) = item.content { ChatThinkingView(conversation: conversation, id: item.id, thinking: thinking, fold: fold) }
+            case .step(let step):
+                let open = look.folds.chosen[step.id] ?? standard.contains(step.id)
+                ChatToolRow(conversation: conversation, id: step.id, call: step.call, open: open, thoughts: step.thoughts, children: step.inner.count,
+                            under: row.newest ? nil : ChatToolWords.under(step, folder: look.folder), answers: step.answers,
+                            brief: step.call.kind == .execute && (step.call.status == .running || look.long.contains(step.id)),
+                            mark: mark, first: firsts[step.id] ?? 0) {
+                    scroll.fold(opens: !open) {
+                        if !row.inside { conversation.folds.keep(step.id) }
+                        conversation.folds.toggle(step.id, in: items, live: live, long: look.long)
+                    }
+                }
+            }
+        }
+        .modifier(ChatRunInside(inside: row.inside))
     }
 
     /// Which of find's matches in the group is the first in each step's row.
@@ -590,6 +597,8 @@ struct ChatAskingCard<Content: View, Leading: View, Trailing: View>: View {
     var byline: String?
     /// Since when it asks.
     var since: Date?
+    /// Where the buttons don't fit beside one another, the long ones have lines of their own over the first and the last.
+    var apart = false
     @ViewBuilder let content: () -> Content
     @ViewBuilder let leading: () -> Leading
     @ViewBuilder let trailing: () -> Trailing
@@ -618,19 +627,9 @@ struct ChatAskingCard<Content: View, Leading: View, Trailing: View>: View {
                     .help("A subagent asks: \(byline)")
             }
             content()
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    leading()
-                    Spacer(minLength: 8)
-                    trailing()
-                }
-                VStack(alignment: .trailing, spacing: 6) {
-                    HStack(spacing: 8) { trailing() }
-                    HStack(spacing: 8) {
-                        leading()
-                        Spacer(minLength: 0)
-                    }
-                }
+            ChatCardButtons(apart: apart) {
+                Group { leading() }.layoutValue(key: ChatCardButtons.AtRight.self, value: false)
+                Group { trailing() }.layoutValue(key: ChatCardButtons.AtRight.self, value: true)
             }
             .controlSize(.regular)
         }
@@ -641,6 +640,77 @@ struct ChatAskingCard<Content: View, Leading: View, Trailing: View>: View {
         .overlay(shape.strokeBorder(asking ? ChatColumn.asking.opacity(0.5) : ChatColumn.line))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
+    }
+}
+
+/// A button for words that need more than one line, which macOS's own cuts instead: with its ground and its corners.
+struct ChatTallButton: ButtonStyle {
+    var main = false
+    static var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 6, style: .continuous) }
+    static var ground: Color { Color.primary.opacity(0.085) }
+    static func words(_ title: String) -> some View {
+        Text(title).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12).padding(.vertical, 4).contentShape(Rectangle())
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(main ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+            .background(main ? AnyShapeStyle(.tint) : AnyShapeStyle(Self.ground), in: Self.shape)
+            .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
+/// The buttons under a card, each as wide as its words: in one row, the first at the left and the others at the right, or
+/// where they don't fit in rows. They are the same views in both, in the same order, for the keys and for VoiceOver.
+struct ChatCardButtons: Layout {
+    /// An approval's: the long answer, which is remembered, over Deny at the left and Allow Once at the right. Otherwise the
+    /// ones at the right stay together, over the one at the left.
+    var apart = false
+    var gap: CGFloat = 8, line: CGFloat = 6
+
+    struct AtRight: LayoutValueKey { static let defaultValue = true }
+
+    /// The rows, each with the places of its buttons, for these widths.
+    static func rows(_ widths: [CGFloat], right: [Bool], room: CGFloat, gap: CGFloat = 8, apart: Bool) -> [[Int]] {
+        func width(_ row: [Int]) -> CGFloat { row.reduce(0) { $0 + widths[$1] } + gap * CGFloat(max(0, row.count - 1)) }
+        func packed(_ places: [Int]) -> [[Int]] {
+            places.reduce(into: []) { rows, place in
+                if let last = rows.last, width(last + [place]) <= room { rows[rows.count - 1].append(place) } else { rows.append([place]) }
+            }
+        }
+        let all = Array(widths.indices), left = all.filter { !right[$0] }, rest = all.filter { right[$0] }
+        if width(all) <= room { return [all] }
+        guard apart, let last = rest.last else { return packed(rest) + packed(left) }
+        let foot = left + [last]
+        return packed(rest.dropLast()) + (width(foot) <= room ? [foot] : packed(left) + [[last]])
+    }
+
+    /// One that is wider than the card even alone has the card's width, where its words take another line.
+    private func proposal(_ view: LayoutSubview, _ room: CGFloat) -> ProposedViewSize {
+        view.sizeThatFits(.unspecified).width <= room ? .unspecified : ProposedViewSize(width: room, height: nil)
+    }
+    private func sizes(_ subviews: Subviews, _ room: CGFloat) -> [CGSize] { subviews.map { $0.sizeThatFits(proposal($0, room)) } }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let room = proposal.width ?? .infinity, sizes = sizes(subviews, room)
+        let rows = Self.rows(sizes.map(\.width), right: subviews.map { $0[AtRight.self] }, room: room, gap: gap, apart: apart)
+        let height = rows.reduce(0) { $0 + ($1.map { sizes[$0].height }.max() ?? 0) } + line * CGFloat(max(0, rows.count - 1))
+        let width = rows.map { row in row.reduce(0) { $0 + sizes[$1].width } + gap * CGFloat(max(0, row.count - 1)) }.max() ?? 0
+        return CGSize(width: room.isFinite ? room : width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let sizes = sizes(subviews, bounds.width), right = subviews.map { $0[AtRight.self] }
+        var top = bounds.minY
+        for row in Self.rows(sizes.map(\.width), right: right, room: bounds.width, gap: gap, apart: apart) {
+            let height = row.map { sizes[$0].height }.max() ?? 0
+            func place(_ place: Int, _ x: CGFloat) { subviews[place].place(at: CGPoint(x: x, y: top + height / 2), anchor: .leading, proposal: self.proposal(subviews[place], bounds.width)) }
+            var from = bounds.minX, to = bounds.maxX
+            for one in row where !right[one] { place(one, from); from += sizes[one].width + gap }
+            for one in row.reversed() where right[one] { to -= sizes[one].width; place(one, to); to -= gap }
+            top += height + line
+        }
     }
 }
 
@@ -659,11 +729,12 @@ private struct ChatCardInset: ViewModifier {
 /// An approval in the flow of the conversation: what the harness would do, and the answers it takes, in the harness's
 /// own words where it has them. Every harness's card has the same row: Deny at the left; at the right the answer that is
 /// remembered, its label saying what it lets through and for how long, with the other answers under its arrow, and
-/// Allow Once last. What to do instead is written in the composer, and Deny or Return there sends it with the refusal.
-/// The first card that waits takes the keys: ⌘↩ allows once, ⌥⌘↩ gives the answer that is remembered, Esc denies.
-/// A command longer than its box scrolls in it, and no key allows it before its end has been in view: until then ⌘↩
-/// goes a page on. Characters that do not show are drawn as marks (`ChatMarks`). Once answered it is a word on its call's
-/// line (`ChatToolRow`), and a line of its own only where the column has no such call.
+/// Allow Once last. In a narrow chat the one that is remembered goes over the two (`ChatCardButtons`). What to do
+/// instead is written in the composer, and Deny or Return there sends it with the refusal. The first card that waits
+/// takes the keys: ⌘↩ allows once, ⌥⌘↩ gives the answer that is remembered, Esc denies. A command longer than its box
+/// scrolls in it, and no key allows it before its end has been in view: until then ⌘↩ goes a page on. Characters that
+/// do not show are drawn as marks (`ChatMarks`). Once answered it is a word on its call's line (`ChatToolRow`), and a
+/// line of its own only where the column has no such call.
 struct ChatApprovalCard: View {
     let state: PickerState
     let conversation: ChatSessionController
@@ -704,7 +775,7 @@ struct ChatApprovalCard: View {
         let keys = conversation.transcript.pendingApproval?.id == id
         let note = conversation.answering?.id == id ? conversation.note : ""
         return ChatAskingCard(symbol: "bell.fill", title: ChatApprovalWords.headline(approval), byline: conversation.asker(of: id),
-                              since: conversation.meter.clock.asked[id]) {
+                              since: conversation.meter.clock.asked[id], apart: true) {
             if let change {
                 ChatCardChange(diffs: change, text: asked, folder: conversation.folder, pages: pages[.command] ?? 0, seen: { seen[.command] = $0 })
             } else {
@@ -760,7 +831,7 @@ struct ChatApprovalCard: View {
         let key = ChatApprovalWords.key(deny, of: answers, first: keys, note: note, finding: conversation.find.shown)
         let help = note.isEmpty ? deny.help : "Deny, and tell \(ChatApprovalWords.name(conversation.harness)) what you wrote below"
         // The blue button is the composer's then, which says the same: Deny with This.
-        Button(deny.title) { refuse(deny) }.help(help + key.hint).modifier(ChatCardShortcut(key: key))
+        button(deny) { refuse(deny) }.help(help + key.hint).modifier(ChatCardShortcut(key: key))
     }
 
     /// The answers that allow: the one that is remembered, with the rest under its arrow, and Allow Once, the default.
@@ -771,16 +842,25 @@ struct ChatApprovalCard: View {
         if let first = remembered.first {
             let key = ChatApprovalWords.key(first, of: answers, first: keys, note: note, finding: conversation.find.shown, seen: seen)
             if rest.isEmpty {
-                Button(first.title) { answer(first) }.help(first.help + key.hint).modifier(ChatCardShortcut(key: key))
+                button(first) { answer(first) }.help(first.help + key.hint).modifier(ChatCardShortcut(key: key))
             } else {
-                Menu {
-                    menu(rest)
-                } label: {
-                    Text(first.title)
-                } primaryAction: {
-                    answer(first)
+                ViewThatFits(in: .horizontal) {
+                    Menu {
+                        menu(rest)
+                    } label: {
+                        Text(first.title)
+                    } primaryAction: {
+                        answer(first)
+                    }
+                    .menuStyle(.button).fixedSize()
+                    HStack(spacing: 0) {
+                        Button { answer(first) } label: { ChatTallButton.words(first.title) }.buttonStyle(.plain)
+                        Rectangle().fill(ChatColumn.line).frame(width: 1, height: 16)
+                        Menu { menu(rest) } label: { Image(systemName: "chevron.down").imageScale(.small).padding(.horizontal, 7).padding(.vertical, 5).contentShape(Rectangle()) }
+                            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("Other Answers")
+                    }
+                    .background(ChatTallButton.ground, in: ChatTallButton.shape)
                 }
-                .menuStyle(.button).fixedSize()
                 .help(first.help + key.hint)
                 // A menu takes no key of its own: a button that is not shown takes it for the answer.
                 .background { Button("") { answer(first) }.modifier(ChatCardShortcut(key: key)).opacity(0).accessibilityHidden(true) }
@@ -790,9 +870,17 @@ struct ChatApprovalCard: View {
         }
         if let once = answers.once {
             let key = ChatApprovalWords.key(once, of: answers, first: keys, note: note, finding: conversation.find.shown, seen: seen)
-            let made = Button(once.title) { answer(once) }.modifier(ChatCardShortcut(key: key))
+            let main = note.isEmpty && seen && conversation.sending == nil
+            button(once, main: main) { answer(once) }.modifier(ChatCardShortcut(key: key))
                 .help(once.help + (seen || !keys ? key.hint : ". There is more below: ⌘↩ goes on, and allows it at the end"))
-            if note.isEmpty, seen, conversation.sending == nil { made.buttonStyle(.borderedProminent) } else { made }
+        }
+    }
+
+    /// An answer's button, with its words whole: a harness's own can be longer than a narrow card.
+    private func button(_ answer: ChatApprovalWords.Answer, main: Bool = false, _ action: @escaping () -> Void) -> some View {
+        ViewThatFits(in: .horizontal) {
+            if main { Button(answer.title, action: action).buttonStyle(.borderedProminent) } else { Button(answer.title, action: action) }
+            Button(action: action) { ChatTallButton.words(answer.title) }.buttonStyle(ChatTallButton(main: main))
         }
     }
 

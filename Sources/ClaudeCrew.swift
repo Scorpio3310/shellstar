@@ -6,6 +6,8 @@ struct ChatCrew: Equatable, Sendable {
     var working = 0
     /// Set to work and not begun yet: a workflow runs only so many at once.
     var waiting = 0
+    /// Of those at work the ones that stand still until the person has answered. Only the list of agents knows them.
+    var asking = 0
     var done = 0, failed = 0
     /// The main conversation's own turn runs and waits for them, as Codex's `wait` does: it takes nothing meanwhile.
     var awaited = false
@@ -16,7 +18,7 @@ struct ChatCrew: Equatable, Sendable {
     var words: String {
         if stopping { return "Stopping" }
         var parts: [String] = []
-        for (count, what) in [(working, "at work"), (waiting, "waiting"), (done, "done"), (failed, "failed")] where count > 0 {
+        for (count, what) in [(working, "at work"), (asking, "waiting for you"), (waiting, "waiting"), (done, "done"), (failed, "failed")] where count > 0 {
             parts.append((parts.isEmpty ? count == 1 ? "1 agent" : "\(count) agents" : "\(count)") + " " + what)
         }
         return parts.isEmpty ? "Starting its agents" : parts.joined(separator: ", ")
@@ -81,6 +83,10 @@ struct ClaudeCrew: Sendable {
     private var over = ChatCrew()
     /// Those that left the list before Claude Code said how they ended, as versions before 2.1.284 do.
     private var unsaid: [String: Task] = [:]
+    /// The same for the chat's list, by Claude Code's names, also those that a reply waits for in the foreground; and those of
+    /// which something is new.
+    private(set) var agents: [String: ChatAgent] = [:]
+    private var fresh: [String] = []
 
     static let lines: Set<String> = ["background_tasks_changed", "task_started", "task_progress", "task_updated", "task_notification"]
     static let kinds: Set<String> = ["local_agent", "local_workflow"]
@@ -94,6 +100,33 @@ struct ClaudeCrew: Sendable {
     mutating func forget() {
         for id in live { tasks[id] = nil }
         live = []
+        for id in agents.keys.sorted() where agents[id]?.live == true { change(id) { ($0.state, $0.step, $0.ended) = (.stopped, nil, Date()) } }
+    }
+
+    /// The agents of which something is new since this was asked last, in the order it came.
+    mutating func news() -> [ChatAgent] {
+        defer { fresh = [] }
+        return fresh.compactMap { agents[$0] }
+    }
+    private mutating func change(_ id: String, _ change: (inout ChatAgent) -> Void) {
+        guard var agent = agents[id] else { return }
+        change(&agent)
+        guard agent != agents[id] else { return }
+        agents[id] = agent
+        if !fresh.contains(id) { fresh.append(id) }
+    }
+    /// Which of them wait for the person: those named, by themselves or by one of a workflow's agents, and those whose call it is.
+    mutating func asking(_ names: Set<String>, calls: Set<String>) {
+        for (id, agent) in agents where agent.live {
+            let asks = names.contains(id) || calls.contains(agent.call) || tasks[id]?.agents.values.contains { $0.id.map(names.contains) == true } == true
+            if asks != agent.asks { change(id) { $0.asks = asks } }
+        }
+    }
+    /// The call that began an agent has its result, and the agent isn't one that works on in the background: it has ended.
+    mutating func answered(_ call: String, failed: Bool, says: String?) {
+        for (id, agent) in agents where agent.live && agent.call == call && !live.contains(id) {
+            change(id) { ($0.state, $0.says, $0.step, $0.asks, $0.ended) = (failed ? .failed : .done, says, nil, false, Date()) }
+        }
     }
 
     /// How the agents are, those that have ended in this turn among them.
@@ -131,12 +164,19 @@ struct ClaudeCrew: Sendable {
             guard let task = unsaid[id] else { tell(id, line, raw); return [] }
             guard let end = Self.end(raw) else { return [] }
             unsaid[id] = nil
+            let words = task.workflow || end == .stopped ? nil : raw["summary"]?.string
+            change(id) { ($0.state, $0.says) = (Self.state(end), words ?? $0.says) }
             if !task.workflow, end != .done { over.done -= 1; if end == .failed { over.failed += 1 } }
             return task.call.map { [Ended(call: $0, end: end, says: task.workflow || end == .stopped ? nil : raw["summary"]?.string)] } ?? []
         }
         let now = Set((raw["tasks"]?.array ?? []).compactMap { entry -> String? in
             guard let id = entry["task_id"]?.string, let kind = entry["task_type"]?.string, Self.kinds.contains(kind), entry["ambient"]?.bool != true else { return nil }
             tasks[id, default: Task()].workflow = kind == "local_workflow"
+            if agents[id] == nil {
+                let began = (entry["start_time"]?.double).map { Date(timeIntervalSince1970: $0 / 1_000) }
+                agents[id] = ChatAgent(id: id, call: tasks[id]?.call ?? "", task: entry["description"]?.string ?? "", state: .working, began: began ?? Date(), stops: true)
+                fresh.append(id)
+            }
             return id
         })
         var ended: [Ended] = []
@@ -151,7 +191,9 @@ struct ClaudeCrew: Sendable {
             } else if end != .stopped {
                 if end == .done { over.done += 1 } else { over.failed += 1 }
             }
-            if let call = task.call { ended.append(Ended(call: call, end: end, says: task.workflow || end == .stopped ? nil : task.says)) }
+            let words = task.workflow || end == .stopped ? nil : task.says
+            if let call = task.call { ended.append(Ended(call: call, end: end, says: words)) }
+            change(id) { ($0.state, $0.says, $0.step, $0.asks, $0.ended) = (Self.state(end), words, nil, false, Date()) }
         }
         live = now
         return ended
@@ -176,7 +218,29 @@ struct ClaudeCrew: Sendable {
         if line == "task_notification", let says = raw["summary"]?.string, !says.isEmpty { task.says = says }
         task.end = Self.end(raw) ?? task.end
         tasks[id] = task
+        if agents[id] == nil {
+            agents[id] = ChatAgent(id: id, call: "", task: "", state: .working, began: Date(), stops: true)
+            fresh.append(id)
+        }
+        let listed = live.contains(id)
+        change(id) { agent in
+            if let call = task.call { agent.call = call }
+            // What it was set to do is with its start. Later lines describe its newest step.
+            if line == "task_started", let words = raw["description"]?.string, !words.isEmpty { agent.task = words }
+            if line == "task_progress", !task.workflow, let words = raw["description"]?.string, !words.isEmpty { agent.step = words }
+            if task.workflow {
+                var many = ChatCrew()
+                Self.count(task, in: &many)
+                agent.many = many
+            }
+            // One in the foreground isn't on the list of those that work on: its own line is the word on its end.
+            if let end = task.end, !listed {
+                (agent.state, agent.step, agent.asks, agent.ended) = (Self.state(end), nil, false, Date())
+                agent.says = end == .stopped || task.workflow ? nil : task.says ?? raw["patch"]?["error"]?.string
+            }
+        }
     }
+    private static func state(_ end: End) -> ChatAgent.State { switch end { case .done: .done; case .failed: .failed; case .stopped: .stopped } }
     private static func end(_ raw: ClaudeStreamJSON) -> End? {
         switch raw["status"]?.string ?? raw["patch"]?["status"]?.string {
         case "completed": .done

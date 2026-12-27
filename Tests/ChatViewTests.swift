@@ -131,6 +131,7 @@ extension Tests {
         chatReadingSteps()
         chatReadingThoughts()
         chatRuns()
+        try await chatAgents()
         chatReadingAnswers()
         chatReadingWork()
         chatReadingAgents()

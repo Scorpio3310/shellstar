@@ -152,6 +152,11 @@ private final class CodexStage: Sendable {
         let error = failed ? #","error":{"message":"\#(words)"}"# : ""
         say("turn/completed", #"{"threadId":"\#(thread)","turn":{"id":"\#(turn)","items":[],"status":"\#(status)"\#(error)}}"#)
     }
+    /// Asks whether a command of the thread's may run.
+    func ask(_ command: String, in thread: String) {
+        let turn = state.withLock { $0.turns[thread] ?? "" }
+        continuation.yield(.line(Data(#"{"id":900,"method":"item/commandExecution/requestApproval","params":{"threadId":"\#(thread)","turnId":"\#(turn)","itemId":"\#(command)","command":"make \#(command)","cwd":"/Users/person/project","startedAtMs":1}}"#.utf8)))
+    }
     func edit(_ path: String, in thread: String) {
         let turn = state.withLock { $0.turns[thread] ?? "" }
         say("item/completed", #"{"threadId":"\#(thread)","turnId":"\#(turn)","item":{"type":"fileChange","id":"edit-\#(path)","changes":[{"path":"/Users/person/project/\#(path)","kind":{"type":"add"},"diff":"one\n"}],"status":"completed"}}"#)
@@ -177,6 +182,7 @@ extension Tests {
         try await codexCrewChanges()
         try await codexCrewGoesOn()
         try await codexCrewBefore()
+        try await codexCrewTold()
     }
 
     /// A chat on a stage, its first message sent.
@@ -416,5 +422,41 @@ extension Tests {
         check(["a", "b", "c"].map { row(chat, $0)?.status } == [.done, .failed, .done] && row(chat, "a")?.output == "Report: fine" && chat.openTurn == nil && chat.crew == nil,
               "A conversation that goes on has its subagents' ends from its records, and none at work: \(["a", "b", "c"].map { row(chat, $0).map { "\($0.status)" } ?? "-" }) \(how(chat))")
         await engine.stop()
+    }
+
+    /// What the chat's list has of each (`ChatAgent`).
+    static func codexCrewTold() async throws {
+        let stage = try CodexStage(), (engine, watch) = try await staged(stage)
+        stage.spawn("a", "Lead the others. Take your time.")
+        stage.spawn("b", "Check the discount codes")
+        stage.spawn("c", "One of the pair", by: "a")
+        stage.run("run-c", in: "c")
+        @Sendable func now(_ chat: ChatTranscript, _ id: String) -> ChatAgent? { chat.agents.all.first { $0.id == id } }
+        var chat = await watch.wait { chat in chat.agents.all.contains { $0.id == "c" && $0.step != nil } }
+        check(chat.agents.all.map(\.id) == ["a", "b", "c"] && chat.agents.all.map(\.call) == ["spawn-a", "spawn-b", "spawn-a"] && now(chat, "c")?.by == "a" && now(chat, "b")?.by == nil,
+              "Codex' subagents in the list: one that another started stands with the call its work belongs to: \(chat.agents.all.map { "\($0.id) \($0.call) \($0.by ?? "-")" })")
+        check(now(chat, "a")?.step == "Starting an agent" && now(chat, "c")?.step == "Running make run-c" && now(chat, "b")?.step == nil && chat.agents.all.allSatisfy { $0.stops && $0.live && $0.began != nil && !$0.asks },
+              "Codex' subagents in the list: each with its newest step in the app's words: \(chat.agents.all.map { $0.step ?? "-" })")
+        stage.ask("run-c", in: "c")
+        chat = await watch.wait { chat in chat.agents.all.contains(where: \.asks) }
+        check(chat.agents.all.filter(\.asks).map(\.id) == ["c"] && ChatAgentWords.under(now(chat, "c")!) == "Waiting for you" && chat.pendingApproval != nil, "Codex' subagents in the list: the one that asks, though its card is under the call above it")
+        try await engine.respond(to: chat.pendingApproval?.id ?? "", with: .once)
+        chat = await watch.wait { chat in !chat.agents.all.contains(where: \.asks) }
+        check(now(chat, "c")?.asks == false, "Codex' subagents in the list: until it has its answer")
+        stage.say("error", #"{"threadId":"b","turnId":"x","willRetry":true,"error":{"message":"stream disconnected"}}"#)
+        chat = await watch.wait { now($0, "b")?.step != nil }
+        check(now(chat, "b")?.step == "Trying again: stream disconnected", "Codex' subagents in the list: one whose request is tried again")
+        // By its own name, also one that has no line.
+        let ended = await engine.end(command: "c")
+        chat = await watch.wait { now($0, "c")?.live == false }
+        check(ended && now(chat, "c")?.state == .stopped && now(chat, "a")?.live == true && stage.asked("turn/interrupt") == ["interrupt c"], "Codex' subagents in the list: each can be stopped alone: \(stage.asked("turn/interrupt"))")
+        stage.finish("b", "completed", "Report: two expired")
+        stage.finish("a", "failed", "No model")
+        chat = await watch.wait { now($0, "a")?.live == false }
+        check(now(chat, "b")?.says == "Report: two expired" && now(chat, "b")?.state == .done && now(chat, "a")?.state == .failed && now(chat, "a")?.says == "No model" && chat.agents.all.allSatisfy { $0.ended != nil && $0.step == nil },
+              "Codex' subagents in the list: how each ended and with what")
+        await engine.stop()
+        chat = await watch.wait()
+        check(!chat.agents.all.contains(where: \.live), "Codex' subagents in the list: none is at work once the program has ended")
     }
 }

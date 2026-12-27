@@ -42,8 +42,9 @@ extension AcpHistory {
                     break
                 }
             case "effect":
-                guard let detail = entry["detail"] as? [String: Any], detail["kind"] as? String == "tool",
-                      let id = entry["toolCallId"] as? String else { continue }
+                guard let detail = entry["detail"] as? [String: Any], let id = entry["toolCallId"] as? String ?? entry["id"] as? String else { continue }
+                if detail["kind"] as? String == "subagent" { agent(id, detail, entry, in: root, onto: &built); continue }
+                guard detail["kind"] as? String == "tool", entry["toolCallId"] is String else { continue }
                 let name = detail["toolName"] as? String ?? entry["title"] as? String ?? "tool"
                 built.call(id, name: name, input: detail["input"])
                 let state = entry["state"] as? [String: Any], status = state?["status"] as? String
@@ -59,6 +60,27 @@ extension AcpHistory {
             }
         }
         return built.end()
+    }
+
+    /// A subagent of the conversation's: what it was to do, and how it ended and with what words, which its own journal says.
+    /// Vibe's call was over as soon as it began.
+    private static func agent(_ id: String, _ detail: [String: Any], _ entry: [String: Any], in root: URL, onto built: inout Builder) {
+        built.call(id, name: detail["toolName"] as? String ?? "agents.spawn", input: detail["input"])
+        let status = (entry["state"] as? [String: Any])?["status"] as? String
+        guard status == "completed", let child = detail["childSessionId"] as? String else { return built.result(id, output: nil, failed: status == "failed") }
+        var crew = VibeCrew(root: root.appendingPathComponent("unified", isDirectory: true))
+        crew.began(child, call: id, task: "")
+        _ = crew.look()
+        let agent = crew.agents.first
+        var words = agent?.says, failed = false
+        if case .failed(let why)? = agent?.state { (words, failed) = (why, true) }
+        built.result(id, output: words, failed: failed)
+        // One that Vibe left at work is over with its program, and one of which nothing is written down is not known to be.
+        switch agent?.state {
+        case .stopped?: built.became(id, .cancelled)
+        case .working?, .begun?: built.became(id, .ranOn)
+        default: break
+        }
     }
 
     /// The files of a conversation's journal, oldest first: each is named after the number of its first record.

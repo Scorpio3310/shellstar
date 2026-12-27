@@ -185,6 +185,7 @@ actor CodexAppServerEngine: ChatEngine {
         let number: Int
         /// A subagent asks, from a thread of its own.
         let child: Bool
+        let thread: String
         var options: [ChatApproval.Option] { shown.options }
     }
 
@@ -196,6 +197,7 @@ actor CodexAppServerEngine: ChatEngine {
         let ids: [String]
         let shown: ChatQuestion
         let child: Bool
+        let thread: String
     }
 
     /// A subagent's command, change or tool call that has started. The Chat view shows it only once the subagent asks
@@ -468,6 +470,7 @@ actor CodexAppServerEngine: ChatEngine {
             awaited.insert(asked.tool)
         }
         emit(.approvalResolved(id: approval, .chosen(option)))
+        if asked.child { asks(asked.thread) }
         if option != .deny, !asked.tool.isEmpty { emit(.toolUpdated(id: asked.tool, ChatToolUpdate(status: .running))) }
         settleLingering()
     }
@@ -484,6 +487,7 @@ actor CodexAppServerEngine: ChatEngine {
         guard write(try CodexAppServer.answer(asked.request, userInput: said)) else { throw ChatEngineError.notRunning }
         questions[question] = nil
         emit(.questionResolved(id: question, .answered(answers)))
+        if asked.child { asks(asked.thread) }
         settleLingering()
     }
 
@@ -503,6 +507,7 @@ actor CodexAppServerEngine: ChatEngine {
         guard write(try CodexAppServer.answer(asked.request, userInput: said)) else { throw ChatEngineError.notRunning }
         questions[question] = nil
         emit(.questionResolved(id: question, .said(with: ticked)))
+        if asked.child { asks(asked.thread) }
         if !went { emit(.user(id: "answer:" + question, ChatUserMessage(text: message.text, answer: true))) }
         settleLingering()
         return true
@@ -828,7 +833,7 @@ actor CodexAppServerEngine: ChatEngine {
 
     /// Stop on a command that runs on, on its line or on the note that says so; or on a subagent.
     func end(command id: String) async -> Bool {
-        let agents = crew.started(by: id)
+        let agents = crew.agent(id).map { [$0] } ?? crew.started(by: id)
         if !agents.isEmpty { return await end(agents) }
         guard let one = running[id] else { return true }
         halting.insert(id)
@@ -1086,18 +1091,23 @@ actor CodexAppServerEngine: ChatEngine {
             emit(.usage(Self.usage(event.tokenUsage)))
         case .serverRequestResolved(let event):
             // Answered elsewhere, or no longer asked, as when its turn was stopped.
-            if let (id, _) = questions.first(where: { $0.value.request == event.requestId }) {
+            if let (id, asked) = questions.first(where: { $0.value.request == event.requestId }) {
                 questions[id] = nil
                 emit(.questionResolved(id: id, .cancelled))
+                if asked.child { asks(asked.thread) }
             }
-            if let (id, _) = approvals.first(where: { $0.value.request == event.requestId }) {
+            if let (id, asked) = approvals.first(where: { $0.value.request == event.requestId }) {
                 approvals[id] = nil
                 emit(.approvalResolved(id: id, .cancelled))
+                if asked.child { asks(asked.thread) }
             }
             settleLingering()
         case .error(let event):
             // Why a subagent's turn failed is with the turn's end.
-            guard ours(event.threadId) else { return }
+            guard ours(event.threadId) else {
+                if event.willRetry, crew.does("Trying again: " + event.error.message, in: event.threadId) { asks(event.threadId) }
+                return
+            }
             failed(event)
         case .warning(let warning):
             guard warning.threadId.map(ours) ?? true, warned.insert(warning.message).inserted else { return }
@@ -1148,6 +1158,7 @@ actor CodexAppServerEngine: ChatEngine {
     /// The line of the call that started a subagent: it still works, or how it ended and with what words. What a subagent
     /// started itself has no line in the main conversation.
     private func tell(_ agent: CodexCrew.Agent) {
+        show(agent)
         guard let call = agent.call, agent.parent == thread, lined.contains(call) else { return }
         let words: String? = switch agent.state {
         case .done: agent.says
@@ -1160,6 +1171,48 @@ actor CodexAppServerEngine: ChatEngine {
         let failed = all.contains { if case .failed = $0.state { true } else { false } }
         let status: ChatToolCall.Status = all.contains { !$0.state.ended } ? .runsOn : failed ? .failed : all.contains { $0.state == .stopped } ? .cancelled : .done
         emit(.toolUpdated(id: call, ChatToolUpdate(status: status)))
+    }
+
+    /// The subagent as the chat's list has it (`ChatAgent`), one that another subagent started too: it stands with the call of
+    /// the main conversation that its work belongs to.
+    private func show(_ agent: CodexCrew.Agent) {
+        guard let call = crew.call(of: agent.thread, in: thread), lined.contains(call) else { return }
+        var words = agent.says
+        let state: ChatAgent.State
+        switch agent.state {
+        case .starting, .working: (state, words) = (.working, nil)
+        case .done: state = .done
+        case .failed(let why): (state, words) = (.failed, why)
+        case .stopped: (state, words) = (.stopped, nil)
+        }
+        let asks = approvals.values.contains { $0.thread == agent.thread } || questions.values.contains { $0.thread == agent.thread }
+        emit(.agent(ChatAgent(id: agent.thread, call: call, by: agent.parent == thread ? nil : agent.parent, task: agent.task, state: state, step: agent.step,
+                              began: agent.since, ended: agent.over, asks: asks && !agent.state.ended, says: words, stops: true)))
+    }
+    /// A subagent asks, or has its answer.
+    private func asks(_ thread: String) { if let agent = crew.agent(thread) { show(agent) } }
+    /// What a subagent has begun to do.
+    private func does(_ item: CodexAppServer.ThreadItem, in thread: String) {
+        let words: String? = switch item {
+        case .commandExecution(let command): ChatAgentWords.step(Self.made(command), folder: folder)
+        case .fileChange(let change): ChatAgentWords.step(ChatToolCall(name: "fileChange", kind: .edit, title: title(change.changes.map(\.path))), folder: folder)
+        case .mcpToolCall(let call):
+            ChatAgentWords.step(ChatToolCall(name: ChatMCPTool.name(server: call.server, tool: call.tool), kind: .other, title: "\(call.tool) (\(call.server))", input: Self.text(call.arguments ?? .object([:])), inputState: .whole), folder: folder)
+        case .webSearch(let search): ChatAgentWords.step(ChatToolCall(name: "webSearch", kind: .fetch, title: search.query), folder: folder)
+        case .reasoning: "Thinking"
+        case .agentMessage: "Writing its report"
+        case .contextCompaction: "Compacting its conversation"
+        case .unknown("collabAgentToolCall", let raw) where raw["tool"]?.string == "spawnAgent": "Starting an agent"
+        case .unknown("collabAgentToolCall", let raw) where raw["tool"]?.string == "wait": "Waiting for its own agents"
+        default: nil
+        }
+        if let words, crew.does(words, in: thread), let agent = crew.agent(thread) { show(agent) }
+    }
+    private static func made(_ command: CodexAppServer.CommandExecution) -> ChatToolCall {
+        let (kind, locations) = sort(command.commandActions)
+        var call = ChatToolCall(name: "commandExecution", kind: kind, title: shown(command.command))
+        call.locations = locations
+        return call
     }
 
     /// How the subagents are, while the chat waits for nothing else. Nil once the main conversation is at work again.
@@ -1177,6 +1230,7 @@ actor CodexAppServerEngine: ChatEngine {
     }
 
     private func childStarted(_ item: CodexAppServer.ThreadItem, thread: String, turn: String) {
+        does(item, in: thread)
         guard let id = Self.work(item) else { return }
         if case .fileChange(let change) = item { files[id] = change.changes.map(\.path) }
         childItems[id] = ChildItem(item: item, thread: thread, turn: turn)
@@ -1628,7 +1682,7 @@ actor CodexAppServerEngine: ChatEngine {
             crew.started(threads, by: id, in: caller, task: raw["prompt"]?.string ?? "", root: turn)
             for agent in crew.started(by: id) {
                 if agent.turn != nil, agent.root.map(stopped.contains) == true || dismissed.contains(caller) { stopAgents([agent]) }
-                if agent == crew.started(by: id).last { tell(agent) }
+                if agent == crew.started(by: id).last { tell(agent) } else { show(agent) }
             }
         case "wait":
             if caller == thread, !past { waitsForCrew = false }
@@ -1734,8 +1788,9 @@ actor CodexAppServerEngine: ChatEngine {
                 ChatQuestion.Part(header: question.header.flatMap { $0.isEmpty ? nil : $0 }, text: question.question,
                                   choices: (question.options ?? []).map { ChatQuestion.Choice(label: $0.label, detail: $0.description) })
             })
-            questions[key] = Question(request: id, turn: asked.turnId, ids: asked.questions.map(\.id), shown: shown, child: child)
+            questions[key] = Question(request: id, turn: asked.turnId, ids: asked.questions.map(\.id), shown: shown, child: child, thread: asked.threadId)
             emit(.question(id: key, shown))
+            if child { asks(asked.threadId) }
         case .elicitation(let asked) where asked.approvesTool:
             approve(asked, id)
         case .elicitation(let asked):
@@ -1805,12 +1860,13 @@ actor CodexAppServerEngine: ChatEngine {
         if given.contains(id) { id = unused(id + ":" + request.description) }
         given.insert(id)
         asking += 1
-        approvals[id] = Asked(request: request, kind: kind, tool: tool, turn: turn, shown: shown, number: asking, child: child)
+        approvals[id] = Asked(request: request, kind: kind, tool: tool, turn: turn, shown: shown, number: asking, child: child, thread: thread)
         func ask() {
             if !tool.isEmpty { emit(.toolUpdated(id: tool, ChatToolUpdate(status: .pending))) }
             emit(.approval(id: id, shown))
         }
         if child { nested(thread, ask) } else { ask() }
+        if child { asks(thread) }
     }
 
     /// The paragraphs there are, a line each. Nil when there are none.

@@ -1334,6 +1334,20 @@ final class ChatSessionController {
         for (event, came) in pieces { take(event, run: run, came: came) }
     }
 
+    /// The agents of the whole chat, also of the runs before this one. It is written only as one of them has news, so what shows
+    /// them is not drawn again for each word of the reply.
+    private(set) var agents = ChatAgents()
+    private func hear(_ event: ChatEvent) {
+        var next = agents
+        if next.hear(event) { agents = next }
+    }
+    /// Agents at work that stand in the open turn, in a frame there.
+    var framed: Bool {
+        guard let turn = transcript.openTurn else { return false }
+        let calls = Set(agents.all.lazy.filter(\.live).map(\.call))
+        return !calls.isEmpty && turn.items.contains { calls.contains($0.id) }
+    }
+
     /// The browser's refs in a call by the names on the page, from the moment its input is there: the agent looked at the page
     /// before it, so the browser knows them, and once a click has led elsewhere it does not any more.
     private func name(_ event: ChatEvent) {
@@ -1368,6 +1382,7 @@ final class ChatSessionController {
         }
         let event = named(answering(event, run: run))
         transcript.apply(event)
+        hear(event)
         if !replaying { name(event) }
         if !replaying { follow(event, run: run) }
         // Under the message whose files were copied in, once: which name each has there.

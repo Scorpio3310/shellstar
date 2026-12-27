@@ -31,6 +31,10 @@ struct CodexCrew: Equatable, Sendable {
         var says: String?
         /// The model has closed it. It takes no more, and has nothing that runs.
         var closed = false
+        /// What it does now, in the app's words, and when it was started and ended.
+        var step: String?
+        var since: Date?
+        var over: Date?
     }
 
     private var agents: [String: Agent] = [:]
@@ -77,7 +81,7 @@ struct CodexCrew: Equatable, Sendable {
     mutating func begin() { here = Set(working.map(\.thread)) }
 
     /// A call has started agents, each in one of `threads`.
-    mutating func started(_ threads: [String], by call: String, in parent: String, task: String, root: String?) {
+    mutating func started(_ threads: [String], by call: String, in parent: String, task: String, root: String?, at now: Date = Date()) {
         for thread in threads {
             // Its first turn may have been told of before the call that started it was over.
             var agent = known(thread)
@@ -85,18 +89,23 @@ struct CodexCrew: Equatable, Sendable {
             agent.parent = parent
             agent.task = task
             agent.root = agent.root ?? root ?? agents[parent]?.root
+            agent.since = agent.since ?? now
             agents[thread] = agent
             here.insert(thread)
         }
     }
     /// A turn of an agent's begins, its first or one for what it was told since.
-    mutating func began(_ turn: String, in thread: String, root: String?) {
+    mutating func began(_ turn: String, in thread: String, root: String?, at now: Date = Date()) {
         var agent = known(thread)
         agent.turn = turn
         agent.root = root ?? agent.root
         agent.state = .working
         agent.says = nil
         agent.closed = false
+        agent.step = nil
+        // One that is told more after its end works anew.
+        if agent.since == nil || agent.over != nil { agent.since = now }
+        agent.over = nil
         agents[thread] = agent
         here.insert(thread)
     }
@@ -104,11 +113,19 @@ struct CodexCrew: Equatable, Sendable {
         guard !words.isEmpty else { return }
         agents[thread]?.says = words
     }
+    /// What an agent does now. False where that is no news.
+    mutating func does(_ step: String, in thread: String) -> Bool {
+        guard let agent = agents[thread], !agent.state.ended, agent.step != step else { return false }
+        agents[thread]?.step = step
+        return true
+    }
     /// An agent's turn has ended. Returns the agent, unless it has gone on in another turn or had ended before.
-    mutating func ended(_ turn: String?, in thread: String, as state: State, says: String? = nil) -> Agent? {
+    mutating func ended(_ turn: String?, in thread: String, as state: State, says: String? = nil, at now: Date = Date()) -> Agent? {
         guard var agent = agents[thread], !agent.state.ended, turn == nil || agent.turn == nil || agent.turn == turn else { return nil }
         agent.turn = nil
         agent.state = state
+        agent.step = nil
+        agent.over = now
         if let says, !says.isEmpty { agent.says = says }
         agents[thread] = agent
         return agent

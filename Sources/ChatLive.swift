@@ -200,7 +200,7 @@ struct ChatWorkLine: View {
 
 extension ChatProgress {
     /// What the tool calls that run now do, said by what they are: "Running a command", "Editing cart.ts", "Waiting for
-    /// 2 subagents". Nil while none runs, and for a tool of no kind the column knows.
+    /// its agents", whose number is in their frame. Nil while none runs, and for a tool of no kind the column knows.
     /// `folder`: the chat's.
     static func step(_ turn: ChatTurn?, folder: String? = nil) -> String? {
         let running = (turn?.items.suffix(24) ?? []).compactMap { item -> ChatToolCall? in
@@ -209,7 +209,7 @@ extension ChatProgress {
         }
         guard let last = running.last else { return nil }
         let agents = running.count(where: ChatToolWords.delegated)
-        if agents > 0 { return agents == 1 ? "Waiting for a subagent" : "Waiting for \(agents) subagents" }
+        if agents > 0 { return ChatAgentWords.waiting(ChatCrew(working: agents)) }
         // A step in the browser in its own words: "Clicking Add Notebook to Cart".
         if !ChatMCPTool.steps(last, folder: folder).isEmpty, let words = ChatMCPTool.words(last, folder: folder) {
             return ChatMarks.shown(TerminalText.plain(words.title.isEmpty ? words.verb : words.verb + " " + words.title, limit: 70))

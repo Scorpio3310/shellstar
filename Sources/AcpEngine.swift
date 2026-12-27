@@ -940,6 +940,7 @@ actor AcpEngine: ChatEngine {
         guard harness == "vibe", !loading, let said = update["_meta"], said["effect_kind"]?.string == "subagent", let child = said["child_session_id"]?.string else { return false }
         tools[id]?.done = true
         crew.began(child, call: id, task: said["task"]?.string ?? tools[id]?.title ?? "")
+        if let agent = crew.agents.last, agent.id == child { show(agent) }
         watchCrew()
         return true
     }
@@ -959,14 +960,39 @@ actor AcpEngine: ChatEngine {
     /// How often the records are looked at. They are read only where they grew.
     static let look = Duration.seconds(1)
 
+    /// A subagent as the chat's list has it. Vibe has no way to stop one alone.
+    private func show(_ agent: VibeCrew.Agent) {
+        var words: String?
+        let state: ChatAgent.State
+        switch agent.state {
+        case .begun: state = agent.forgone ? .begun : .working
+        case .working: state = .working
+        case .done: (state, words) = (.done, agent.says)
+        case .failed(let why): (state, words) = (.failed, why)
+        case .stopped: state = .stopped
+        }
+        let step = agent.step.map { step -> String in
+            // Vibe's own tools with the group they are in left off: "file_system.bash".
+            let name = step.name.split(separator: ".").last.map(String.init) ?? step.name, command = step.input["command"]?.string
+            let title = command ?? AcpHarness.path(step.input) ?? step.input["pattern"]?.string ?? step.input["query"]?.string ?? ""
+            return ChatAgentWords.step(ChatToolCall(name: name, kind: Acp.kind(named: name), title: title), folder: begun?.folder ?? "")
+        }
+        emit(.agent(ChatAgent(id: agent.id, call: agent.call, task: agent.task, state: state, step: step, began: agent.began, ended: agent.ended, asks: agent.asks, says: words)))
+    }
+
     private func heardOfCrew() {
-        for agent in crew.look() where agent.state.ended {
+        let news = crew.look()
+        for agent in news { show(agent) }
+        for agent in news where agent.state.ended {
             let why: String? = if case .failed(let why) = agent.state { why } else { agent.says }
             emit(.toolFinished(id: agent.call, output: why, failed: { if case .failed = agent.state { true } else { false } }()))
             if agent.state == .stopped { emit(.toolUpdated(id: agent.call, ChatToolUpdate(status: .cancelled))) }
         }
         // Of these nobody will hear any more: the call is over, as Vibe says.
-        for agent in crew.forgo() { emit(.toolFinished(id: agent.call, output: nil, failed: false)) }
+        for agent in crew.forgo() {
+            emit(.toolFinished(id: agent.call, output: nil, failed: false))
+            show(agent)
+        }
         tellCrew()
         // Vibe may go on by itself with what they came back with: the turn is over once it says nothing more.
         if let held, crew.working.isEmpty, !crew.fresh(), approvals.isEmpty, ContinuousClock.now - heardAt >= Self.look * 2 {
@@ -1014,6 +1040,7 @@ actor AcpEngine: ChatEngine {
             // A failure is said as the chat's end.
             guard let model = begun?.model, (try? await restart(on: model)) != nil else { return }
             crew.leave()
+            for agent in crew.agents where agent.state == .stopped { show(agent) }
             endsCrew = false
             crewTold = nil
             emit(.turnEnded(.cancelled, usage: usage == ChatUsage() ? nil : usage))
@@ -1184,7 +1211,8 @@ actor AcpEngine: ChatEngine {
         if turn == nil { open() }
         endSegment()
         replayed = nil
-        let name = AcpHarness.toolName(update)
+        // OpenCode names the call of an agent only at first, and then by its task alone ("Find where …", which is no search).
+        let name = AcpHarness.toolName(update) ?? (AcpHarness.starts(update["rawInput"]) ? AcpHarness.starting : tools[id]?.name == AcpHarness.starting ? AcpHarness.starting : nil)
         var title = update["title"]?.string.flatMap {
             AcpHarness.title($0, harness: harness, tool: name ?? tools[id]?.name, input: update["rawInput"] ?? tools[id]?.input)
         }

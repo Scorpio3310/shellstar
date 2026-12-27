@@ -440,6 +440,9 @@ enum ChatEvent: Equatable, Sendable {
     /// The turn's own reply is over, and the agents it set to work go on in the background: the turn stays open until they
     /// are done, and this says how they are. Nil once the main conversation is at work again.
     case crew(ChatCrew?)
+    /// How one agent that the model set to work gets on, whole, each time something of it is new. Nothing for its words as they
+    /// come: they are its own.
+    case agent(ChatAgent)
     /// When the records say a step of the newest turn was: it began at the first, and ended at the last.
     case time(Date)
     /// The latest usage, while a turn runs or after it.

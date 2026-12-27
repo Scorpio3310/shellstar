@@ -327,6 +327,8 @@ struct ChatConversationView: View {
     /// Find's match comes into view, with the line of several steps open that it is in. That stays open.
     private func reveal(_ match: ChatFindMatch, _ step: (id: String, group: [ChatItem])?, live: Bool) {
         guard let step else { return scroll.find(match.block) }
+        // An agent's task is in its frame, which opens to all of them.
+        if let frame = ChatCrewPart.frame(of: step.id, in: step.group, told: conversation.agents), !conversation.folds.shows(frame, standard: false) { conversation.folds.flip(frame) }
         if !conversation.folds.runs(step.id) { conversation.folds.run([step.id], open: true) }
         scroll.find(match.block, part: ChatRuns.place(of: step.id, in: step.group, ChatRuns.Look(conversation, live: live, going: false)))
     }

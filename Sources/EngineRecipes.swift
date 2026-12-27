@@ -462,9 +462,10 @@ enum Recipe {
                       // Vibe sends its usage to Mistral unless told not to. A local model's chat has no business there.
                       "VIBE_ENABLE_TELEMETRY": "false"]
         if !asking { values[keyVariable] = target.key.isEmpty ? noKey : target.key }
-        // Vibe's ACP agent, for the Chat view, is a program of its own, which takes no words: the variables say it all.
-        if launch.words.first == "acp" {
-            return EngineRun.Plan(program: "vibe-acp", arguments: [], environment: values, removed: asking ? [keyVariable] : [])
+        // Vibe's ACP agent, for the Chat view, is a program of its own, which takes no words: the variables say it all. So is the
+        // one that ends what was left at work (`VibeLeft`).
+        if let word = launch.words.first, [AcpHarness.words("vibe"), VibeLeft.words].contains([word]) {
+            return EngineRun.Plan(program: "vibe-" + word, arguments: [], environment: values, removed: asking ? [keyVariable] : [])
         }
         return EngineRun.Plan(program: "vibe", arguments: launch.words, environment: values, removed: asking ? [keyVariable] : [])
     }

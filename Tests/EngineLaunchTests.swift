@@ -166,7 +166,7 @@ extension Tests {
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bin.appendingPathComponent(name).path)
         }
         // A harness says its name, its words and what it was given, and tries to write outside. One that starts it gives it variables.
-        for name in ["claude", "codex", "vibe", "vibe-acp"] {
+        for name in ["claude", "codex", "vibe", "vibe-acp", "vibe-app-server"] {
             try program(name, #"""
             printf '%s|' "${0##*/}" "$@"; printf 'KEEP=%s GONE=%s OWN=%s\n' "$KEEP" "${GONE-none}" "$OWN"
             [ "$PATH" = "$GIVEN" ] && printf 'path '; ( : > "$OUTSIDE" ) 2>/dev/null && echo out || echo in
@@ -181,7 +181,7 @@ extension Tests {
                      words: [String] = [], temporary: String? = nil) throws -> String {
             func list(_ words: [String]) -> String { "(" + words.map(TerminalApp.quoted).joined(separator: " ") + ")" }
             let body = """
-            OMLX_CLI=/x/omlx-cli; ENGINE=\(engine); PIPED=\(piped ? 1 : 0); PIPE_WORDS=(\(piped ? "acp" : "")); STAND_IN=""
+            OMLX_CLI=/x/omlx-cli; ENGINE=\(engine); PIPED=\(piped ? 1 : 0); PIPE_WORDS=(\(!piped ? "" : words == VibeLeft.words || name == "vibe-app-server" ? "app-server" : "acp")); STAND_IN=""
             LAUNCHER=(\(engine == "omlx" ? "/x/omlx-cli" : "/x/Launcher --run \(engine)")); STAND_WRAP=\(list(wrap)); STAND_SETS=\(list(sets))
             if ! stand_in \(tool); then echo refused; exit; fi
             ( clear_of_project /x; starter \(([name ?? tool] + words).map(TerminalApp.quoted).joined(separator: " ")); echo "status $?" )
@@ -203,9 +203,10 @@ extension Tests {
         check(try started("ollama", "codex", wrap: under(free.path)) == "status 78\n" && fm.fileExists(atPath: free.path),
               "A sandbox that does not hold starts no harness, and says so with its status")
         try? fm.removeItem(at: free)
-        for (engine, name, words) in [("omlx", "vibe", ["--agent", "acp"]), ("ollama", "vibe-acp", [])] {
+        for (engine, name, words) in [("omlx", "vibe", ["--agent", "acp"]), ("ollama", "vibe-acp", []), ("omlx", "vibe", VibeLeft.words), ("ollama", "vibe-app-server", [])] {
             let said = try started(engine, "vibe", as: name, wrap: under(outside.path), piped: true, words: words)
-            check(said == "vibe-acp|KEEP=starter GONE=starter OWN=starter\npath in\nstatus 0\n", "\(engine): Mistral Vibe's agent, a program of its own, is under it too: \(said)")
+            let own = words == VibeLeft.words ? "vibe-app-server" : name == "vibe" ? "vibe-acp" : name
+            check(said == own + "|KEEP=starter GONE=starter OWN=starter\npath in\nstatus 0\n", "\(engine): Mistral Vibe's agent, a program of its own, is under it too: \(said)")
         }
         check(try started("ollama", "goose", wrap: under(outside.path)) == "status 127\n", "A harness that isn't there is not looked for elsewhere, out of the sandbox")
         check(try started("omlx", "claude", wrap: under(outside.path), temporary: "/nowhere") == "refused\n"

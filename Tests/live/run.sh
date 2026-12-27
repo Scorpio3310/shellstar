@@ -23,7 +23,8 @@
 #   still one that keeps to its folder, whether a command in it gets at either, and whether what a command left still counts.
 #   All five need the app, in SHELLSTAR_LIVE_APP. "stops", for each, stops a running command five times, and with
 #   Codex a server from an earlier turn has to survive it. "quit", for each, ends a chat while it asks whether a command may
-#   run, and reads what its records say of the call. "speed", for each, asks a real model on a real server, whose
+#   run, and reads what its records say of the call. "left", for each, closes and kills a chat with a command at work, for
+#   codex and vibe with subagents too, goes on with it, and counts what asks the model by itself. "speed", for each, asks a real model on a real server, whose
 #   address is in SHELLSTAR_LIVE_SERVER and which calls the model demo-model, and holds the speed that the app counts
 #   while a reply comes against what the server sent in the same seconds.
 #
@@ -53,7 +54,7 @@ fail() { echo "LIVE ${harness:-?} not run: $*" >&2; exit 2; }
 
 [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ] || fail "real harnesses run only in a virtual machine"
 [[ $version =~ ^(newest|installed|[0-9]+(\.[0-9]+){1,3})$ ]] || fail "$version is no version"
-case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" words"|*" speed"|*" shell"|"codex agents"|"vibe agents"|"opencode agents") ;; *) fail "the third word is more, for claude and codex, shared, search, history, words, files, stops, speed or shell, or agents for codex, vibe and opencode" ;; esac
+case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" left"|*" words"|*" speed"|*" shell"|"codex agents"|"vibe agents"|"opencode agents") ;; *) fail "the third word is more, for claude and codex, shared, search, history, words, files, stops, quit, left, speed or shell, or agents for codex, vibe and opencode" ;; esac
 [ "$steps" != speed ] || [ -n "${SHELLSTAR_LIVE_SERVER:-}" ] || fail "SHELLSTAR_LIVE_SERVER is no address of a model server"
 command -v node > /dev/null || fail "it needs Node.js"
 checks=${SHELLSTAR_LIVE_CHECKS:-$root/build/SwiftTests}

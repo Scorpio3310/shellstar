@@ -2197,7 +2197,8 @@ clear_of_project() {  # DIR — in the subshell that becomes omlx-cli or the hel
 # programs, `vibe` and `hermes chat --tui`, and the app's Chat view speaks with their ACP agents. A chat on pipes asks for
 # those with the word "acp" (the app's AcpHarness.words), which omlx-cli gives the program last, with what it set up for the
 # terminal program (Vibe's variables, Hermes Agent's config.yaml). Called any other way, as for its version, the stand-in is
-# the program itself. The helper starts Vibe's agent by its own name, so that one has a stand-in as well.
+# the program itself. The helper starts Vibe's agent by its own name, so that one has a stand-in as well. Vibe's other program,
+# which ends what was left at work before the agent opens a conversation again, is asked for with "app-server" (VibeLeft.words).
 stand_in() {  # TOOL → STAND_IN
   local dir safe lines asked=0
   STAND_IN=""
@@ -2212,9 +2213,9 @@ stand_in() {  # TOOL → STAND_IN
   lines=('#!/bin/zsh -f' 'here=${0:h}; name=${0:t}; path=(${path:#$here}); program=$(whence -p $name)')
   [ "$1" != claude ] || lines+=('program=${program:-$HOME/.claude/local/claude}')
   lines+=('[[ -x $program ]] || { print -ru2 -- "$name is not installed."; exit 127 }' 'run=("$program" "$@")')
-  if ((PIPED)) && [ "${PIPE_WORDS[0]:-}" = acp ]; then
+  if ((PIPED)) && { [ "${PIPE_WORDS[0]:-}" = acp ] || [ "$1 ${PIPE_WORDS[0]:-}" = "vibe app-server" ]; }; then
     case $1 in
-      vibe) lines+=('[[ $name != vibe || ${@[-1]:-} != acp ]] || run=("$(whence -p vibe-acp || echo vibe-acp)")') ;;
+      vibe) lines+=('[[ $name != vibe || ${@[-1]:-} != (acp|app-server) ]] || run=("$(whence -p vibe-${@[-1]} || echo vibe-${@[-1]})")') ;;
       hermes) lines+=('[[ ${@[-1]:-} != acp ]] || run=("$program" acp)') ;;
     esac
   fi
@@ -2234,7 +2235,7 @@ stand_in() {  # TOOL → STAND_IN
          { ((${#STAND_SETS[@]} == 0)) || printf '%s\0' "${STAND_SETS[@]}" > "$dir/.sets"; } &&
          { ((${#STAND_WRAP[@]} == 0)) || printf '%s\0' "${STAND_WRAP[@]}" > "$dir/.wrap"; } &&
          printf '%s\n' "${lines[@]}" > "$dir/$1" && chmod 700 "$dir/$1" &&
-         { [ "$1" != vibe ] || cp -p "$dir/$1" "$dir/vibe-acp"; }; }; then
+         { [ "$1" != vibe ] || { cp -p "$dir/$1" "$dir/vibe-acp" && cp -p "$dir/$1" "$dir/vibe-app-server"; }; }; }; then
     drop_stand_in
     return $asked
   fi

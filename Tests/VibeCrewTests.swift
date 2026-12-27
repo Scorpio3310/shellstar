@@ -32,6 +32,15 @@ private final class VibeRecords: Sendable {
         data.append(Data(line.utf8))
         try? data.write(to: file)
     }
+    /// The listing Vibe keeps beside a journal, of the journal as it is now. One is begun where there is none.
+    func list(_ session: String, of family: String? = nil, _ status: String = "idle", _ preview: String = "Do it") {
+        let folder = root.appendingPathComponent(session + "/journal", isDirectory: true)
+        if ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).isEmpty { write(session, Self.says("Hello")) }
+        guard let last = ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).max() else { return }
+        let size = ((try? fm.attributesOfItem(atPath: folder.path + "/" + last))?[.size] as? Int) ?? 0, turn = status == "idle" ? "" : #","activeTurnId":"\#(session):turn:1""#
+        let text = #"{"summary_version":1,"entry":{"session_id":"\#(session)","key":{"current_sha256":"0544","journal_path":"journal/\#(last)","journal_size":\#(size),"journal_mtime_ns":"1798382143948935562"},"session":{"id":"\#(session)","rootSessionId":"\#(family ?? session)","title":null,"preview":"\#(preview)","status":{"type":"\#(status)"\#(turn)},"createdAt":1798382142955,"updatedAt":1798382143940}}}"#
+        try? Data(text.utf8).write(to: root.appendingPathComponent(session + "/listing-summary.json"))
+    }
     func gone() { try? fm.removeItem(at: root) }
 }
 
@@ -52,6 +61,8 @@ extension Tests {
         try vibeCrewBefore()
         try await vibeCrewAsksFirst()
         try await vibeCrewTraps()
+        try await vibeCrewLeft()
+        try await vibeCrewLeftByStop()
     }
 
     /// The journals are another program's files: what stands in a journal's place and isn't a plain file keeps nobody waiting.
@@ -323,5 +334,148 @@ extension Tests {
         chat = await watch.wait { $0.turns.count == 2 && $0.openTurn == nil }
         check(chat.acpTexts.last == "Hello" && later.all.count == 1 && chat.turns.last?.stop == .endTurn, "acp: the chat goes on after it: \(chat.acpTexts)")
         await engine.stop()
+    }
+
+    /// What a program that is gone left at work is ended before Vibe's agent opens the conversation again: it would go on with it
+    /// by itself, and ask the model. The other program's answers are cut from vibe-app-server 3.2.4 (27 December 2026).
+    static func vibeCrewLeft() async throws {
+        // As long as Vibe's own are.
+        let records = VibeRecords(), main = "823e920b-215b-3a2c-d7be-5afe4469956e", other1 = "d094ee34-bba1-7247-7d65-6635dc363e54"
+        defer { records.gone() }
+        func left(_ session: String? = nil) -> VibeLeft? { VibeLeft.look(session ?? main, in: records.root) }
+        check(left() == nil, "Vibe's left work: a conversation it has no records of has none")
+        records.list(main)
+        records.list("child-1", of: main)
+        records.list("child-9", of: other1, "running")
+        check(left() == nil && left("../" + main) == nil, "Vibe's left work: none where the conversation and its own subagents are at rest: \(left().map { "\($0)" } ?? "none")")
+        records.list("child-1", of: main, "running", #"Count the totals\nand report"#)
+        check(left()?.agents.map(\.task) == ["Count the totals"] && left()?.agents.map(\.id) == ["child-1"], "Vibe's left work: a subagent that was at work: \(left().map { "\($0)" } ?? "none")")
+        records.list("child-1", of: main, "blocked")
+        check(left()?.agents.count == 1, "Vibe's left work: and one that waited for an answer")
+        records.list("child-1", of: main)
+        records.write("child-1", VibeRecords.running)
+        check(left() == VibeLeft(), "Vibe's left work: a listing that is older than its journal proves nothing: \(left().map { "\($0)" } ?? "none")")
+        records.list("child-1", of: main)
+        records.list(main, "running")
+        check(left() == VibeLeft(), "Vibe's left work: the main turn")
+        records.list(main)
+        let listing = records.root.appendingPathComponent("child-1/listing-summary.json").path, away = records.root.appendingPathComponent("away.json").path
+        try fm.moveItem(atPath: listing, toPath: away)
+        check(left() == VibeLeft(), "Vibe's left work: without a listing nobody knows")
+        try fm.createSymbolicLink(atPath: listing, withDestinationPath: away)
+        check(left() == VibeLeft(), "Vibe's left work: a link in its place is not followed")
+        try fm.removeItem(atPath: listing)
+        let start = ContinuousClock.now
+        check(mkfifo(listing, 0o600) == 0 && left() == VibeLeft() && ContinuousClock.now - start < .seconds(1), "Vibe's left work: and a pipe there keeps nobody waiting")
+        try fm.removeItem(atPath: listing)
+
+        // Opening a conversation again. `other` is Vibe's other program, nil where it isn't there.
+        func opened(_ other: MadeProgram?, as harness: String = "vibe", patience: Duration = .seconds(20)) async throws -> (said: [String], agent: MadeProgram, watch: AcpWatch, engine: AcpEngine) {
+            let said = VibeLog<String>(), agent = MadeProgram.acp(AcpScript.asking("vibe")) { program, method, asked in
+                if method == "session/prompt" { program.words("Hello"); program.reply(asked, #"{"stopReason":"end_turn"}"#); return true }
+                return false
+            }
+            let engine = AcpEngine(harness: harness, patience: patience, vibe: records.root) { _, words in
+                _ = said.add(words.joined(separator: " ") + (words == VibeLeft.words || other == nil ? "" : " after \(other?.stops ?? 0)"))
+                guard words == VibeLeft.words else { return agent.agent }
+                guard let other else { throw ChatEngineError.notRunning }
+                return other.agent
+            }
+            let watch = AcpWatch(engine)
+            // Another harness may not take the script's model. What it started is known by then.
+            do { try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask, resume: main)) } catch where harness != "vibe" {}
+            await watch.quiet()
+            return (said.all, agent, watch, engine)
+        }
+        records.list("child-1", of: main)
+        var other = ending()
+        var run = try await opened(other)
+        check(run.said == ["acp after 0"] && other.log.isEmpty && !run.agent.methods.contains("session/cancel"), "acp: with nothing left Vibe opens it at once: \(run.said)")
+        await run.engine.stop()
+        records.list("child-1", of: main, "running", "Count the totals")
+        run = try await opened(other, as: "qwen")
+        check(run.said.count == 1 && run.said[0].hasSuffix("after 0"), "acp: and only Vibe is asked about: \(run.said)")
+        await run.engine.stop()
+        run = try await opened(other)
+        let asked = other.log.lazy.compactMap(AcpJSON.parse).first { $0["method"]?.string == "session/resume" }?["params"]
+        check(run.said == ["app-server", "acp after 1"] && other.methods == ["initialize", "initialized", "session/resume"] && asked?["sessionId"]?.string == main && asked?["interruptLeftTurn"] == .bool(true) && asked?["agentConfig"]?["cwd"]?.string == "/p",
+              "acp: what was left is ended, and that program with it, before Vibe's agent starts: \(run.said) \(other.log)")
+        check(!run.agent.methods.contains("session/cancel") && run.watch.chat.acpNotices.isEmpty && run.watch.chat.openTurn == nil && run.watch.chat.agents.all.isEmpty, "acp: then the chat says nothing of it, and nothing is at work: \(run.agent.methods) \(run.watch.chat.acpNotices.map(\.text))")
+        await run.engine.stop()
+
+        // Where it can't be ended, the chat opens all the same, says so, and has them at work as any others.
+        for (name, other) in [("isn't there", nil), ("ends at once", ending("end")), ("can't do it", ending("refuse")), ("says nothing", ending("silent"))] {
+            records.list("child-1", of: main, "running", "Count the totals")
+            records.write("child-1", VibeRecords.call("7c9c", "npm test"), VibeRecords.running)
+            run = try await opened(other, patience: .milliseconds(400))
+            var chat = await run.watch.wait { $0.agents.all.first?.step != nil }
+            let methods = run.agent.methods, cancel = methods.firstIndex(of: "session/cancel"), load = methods.firstIndex(of: "session/load")
+            check(cancel != nil && load != nil && cancel! > load! && chat.acpNotices.map(\.text) == [VibeLeft.goesOn] && chat.crew?.words == "1 agent at work" && chat.openTurn != nil && chat.agents.all.map(\.task) == ["Count the totals"] && chat.agents.all.map(\.step) == ["Running npm test"],
+                  "acp: Vibe's other program \(name): the main turn is stopped, the chat says so and shows who goes on: \(methods) \(chat.acpNotices.map(\.text)) \(chat.crew?.words ?? "-") \(chat.agents.all)")
+            records.write("child-1", VibeRecords.says("Report: fine"), VibeRecords.done)
+            chat = await run.watch.wait(.seconds(8)) { $0.openTurn == nil }
+            check(chat.openTurn == nil && chat.agents.all.map(\.state) == [.done], "acp: and is through once they are: \(chat.agents.all.map(\.state))")
+            await run.engine.stop()
+        }
+
+        // Closed while it is being ended: nothing starts any more.
+        records.list("child-1", of: main, "running")
+        let silent = ending("silent"), starts = VibeLog<String>()
+        let engine = AcpEngine(harness: "vibe", vibe: records.root) { _, words in _ = starts.add(words.joined()); return silent.agent }
+        let start2 = Task { try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask, resume: main)) }
+        for _ in 0 ..< 200 where silent.log.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        await engine.stop()
+        let failed = await start2.result
+        check(starts.all == ["app-server"] && silent.stops >= 1 && { if case .failure = failed { true } else { false } }(), "acp: a chat closed meanwhile starts nothing any more: \(starts.all) \(silent.stops)")
+    }
+
+    /// Vibe's other program: `how` it takes the request, "" for well.
+    private static func ending(_ how: String = "") -> MadeProgram {
+        MadeProgram { program, line in
+            guard let said = AcpJSON.parse(line) else { return }
+            switch said["method"]?.string {
+            case _ where how == "end": program.end(127, "vibe-app-server: command not found")
+            case _ where how == "silent": break
+            case "initialize"?: program.reply(said, #"{"serverInfo":{"name":"vibe-app-server","version":"3.2.4"},"protocolVersion":1}"#)
+            case "session/resume"? where how == "refuse": program.refuse(said, "interruptLeftTurn: Extra inputs are not permitted")
+            case "session/resume"?: program.say(#"{"jsonrpc":"2.0","method":"session/updated","params":{}}"#); program.reply(said, #"{"lastEventId":1004,"state":{"format":"vibe.public-session-state/v1"}}"#)
+            default: break
+            }
+        }
+    }
+
+    /// Stop ends Vibe's program, and Vibe would go on with its subagents in the next one: they are ended in between, and where
+    /// that can't be, no next one starts.
+    static func vibeCrewLeftByStop() async throws {
+        for well in [true, false] {
+            let records = VibeRecords(), prompts = VibeLog<AcpJSON>(), starts = VibeLog<String>()
+            defer { records.gone() }
+            records.list("ses_1")
+            for child in ["child-1", "child-2"] { records.write(child, VibeRecords.running); records.list(child, of: "ses_1", "running") }
+            let first = vibe(prompts) { program, method, _ in
+                guard method == "session/cancel" else { return false }
+                if let asked = prompts.all.first { program.reply(asked, #"{"stopReason":"cancelled"}"#) }
+                return true
+            }
+            let second = MadeProgram.acp(AcpScript.asking("vibe")), other = ending(well ? "" : "refuse")
+            let engine = AcpEngine(harness: "vibe", vibe: records.root) { start, words in
+                let number = starts.add(words.joined() + (start.resume == nil ? " new" : ""))
+                return words == VibeLeft.words ? other.agent : number == 1 ? first.agent : second.agent
+            }
+            let watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+            try await engine.send(ChatUserMessage(text: "Go"))
+            await watch.wait { vibeRow($0, "2") != nil && $0.acpTexts == ["They are at work."] }
+            await engine.interrupt()
+            let chat = await watch.wait(.seconds(8)) { $0.openTurn == nil }
+            await watch.quiet()
+            let ends = watch.events.compactMap { event -> String?? in if case .ended(let error) = event { error } else { nil } }
+            if well {
+                check(starts.all == ["acp new", "app-server", "acp"] && other.stops == 1 && ends.isEmpty && chat.turns.map(\.stop) == [.cancelled] && chat.acpNotices.isEmpty, "acp: after Stop, Vibe's subagents are ended before its agent starts again: \(starts.all) \(ends) \(chat.turns.map(\.stop))")
+            } else {
+                check(starts.all == ["acp new", "app-server"] && second.log.isEmpty && ends == [VibeLeft.stays] && chat.openTurn == nil && !chat.agents.all.contains { $0.state == .working }, "acp: where they can't be ended, its agent is not started again, and the chat says so: \(starts.all) \(ends) \(chat.agents.all.map(\.state))")
+            }
+            await engine.stop()
+        }
     }
 }

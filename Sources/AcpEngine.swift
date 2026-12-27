@@ -240,6 +240,7 @@ actor AcpEngine: ChatEngine {
 
     /// Starts the program and opens the session, new or by its id, in the chat's mode, model and effort.
     private func open(_ start: ChatStart) async throws {
+        let left = try await endLeft(start)
         let connection = try connect(start, AcpHarness.words(harness))
         self.connection = connection
         try await connection.ready()
@@ -265,6 +266,8 @@ actor AcpEngine: ChatEngine {
                 do {
                     result = try await request("session/load", .object(["sessionId": .string(id), "cwd": cwd, "mcpServers": servers]))
                     session = id
+                    // Vibe is at it already. The main turn can still be stopped, before a message of the person's goes.
+                    if left != nil { write(Acp.notification("session/cancel", .object(["sessionId": .string(id)]))) }
                 } catch ChatEngineError.refused(let words) {
                     // Mistral Vibe keeps no session before something is said in it. There is nothing to go on with then.
                     guard untouched else { throw AcpHarness.earlierRefused(harness, words).map(ChatEngineError.setup) ?? .refused(words) }
@@ -296,6 +299,7 @@ actor AcpEngine: ChatEngine {
         introduced = true
         if start.resume == nil, let caveat = AcpHarness.caveat(harness) { emit(.notice(id: nil, ChatNote(level: .info, text: caveat))) }
         for note in [note, doubt] { if let note { emit(.notice(id: nil, note)) } }
+        if let left { goesOn(left) }
     }
 
     /// Opens a session of its own, and answers with what the agent says of it.
@@ -1070,6 +1074,41 @@ actor AcpEngine: ChatEngine {
             crewTold = nil
             emit(.turnEnded(.cancelled, usage: usage == ChatUsage() ? nil : usage))
         }
+    }
+
+    /// Before Mistral Vibe opens a conversation again: what a program that is gone left at work there is ended, so that Vibe doesn't
+    /// go on with it by itself (see `VibeLeft`). Returns what goes on all the same.
+    private func endLeft(_ start: ChatStart) async throws -> VibeLeft? {
+        guard harness == "vibe", let id = start.resume else { return nil }
+        let root = crew.root
+        guard let left = await VibeCrew.away({ VibeLeft.look(id, in: root) }) else { return nil }
+        guard !ended, !stopping else { throw ChatEngineError.notRunning }
+        var told = false
+        if let other = try? connect(start, VibeLeft.words) {
+            // The chat may be closed meanwhile, and this program with it.
+            connection = other
+            told = await VibeLeft.end(id, folder: start.folder, version: version, over: other, patience: min(patience, VibeLeft.patience))
+            connection = nil
+            guard !ended, !stopping else { throw ChatEngineError.notRunning }
+        }
+        if told { return nil }
+        // The person has just stopped them. Vibe would go on with them where nobody sees it, so it is not started.
+        guard !endsCrew else { throw ChatEngineError.refused(VibeLeft.stays) }
+        return left
+    }
+    /// Vibe goes on with what was left, and the chat says so. The subagents are at work in it as any others are: the person's
+    /// message waits for them, or stops them.
+    private func goesOn(_ left: VibeLeft) {
+        emit(.notice(id: nil, ChatNote(level: .warning, text: VibeLeft.goesOn)))
+        guard !left.agents.isEmpty else { return }
+        if turn == nil { _ = open() }
+        for agent in left.agents {
+            crew.began(agent.id, call: agent.id, task: agent.task, since: agent.began)
+            if let agent = crew.agents.last, agent.id == agent.call { show(agent) }
+        }
+        held = .endTurn
+        tellCrew()
+        watchCrew()
     }
 
     private func update(_ update: AcpJSON) {

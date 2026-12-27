@@ -568,7 +568,7 @@ extension Tests {
         let programs = temp.appendingPathComponent("bin"), kept = temp.appendingPathComponent("temp")
         for folder in [programs, kept] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
         scratch.append(temp)
-        for name in ["hermes", "vibe", "vibe-acp"] {
+        for name in ["hermes", "vibe", "vibe-acp", "vibe-app-server"] {
             let program = programs.appendingPathComponent(name)
             try "#!/bin/sh\necho \"\(name) $* $PATH\"\n".write(to: program, atomically: true, encoding: .utf8)
             try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
@@ -584,6 +584,7 @@ extension Tests {
             "$made/hermes" chat --tui acp; "$made/hermes" --version
             drop_stand_in; [ -e "$made" ] || printf 'gone|'
             stand_in vibe; "$STAND_IN/vibe" acp; drop_stand_in
+            PIPE_WORDS=(app-server); stand_in vibe; "$STAND_IN/vibe" app-server; drop_stand_in
             PIPE_WORDS=(); stand_in hermes; "$STAND_IN/hermes" chat acp; drop_stand_in
             stand_in absent; printf '%s|' "${STAND_IN:-none}"
             ENGINE=ollama; stand_in hermes; printf '%s|' "${STAND_IN:-none}"
@@ -595,7 +596,7 @@ extension Tests {
         try process.run()
         process.waitUntilExit()
         let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        check(said == "made|path|hermes acp \(path)\nhermes --version \(path)\ngone|vibe-acp  \(path)\nhermes chat acp \(path)\nnone|none|",
+        check(said == "made|path|hermes acp \(path)\nhermes --version \(path)\ngone|vibe-acp  \(path)\nvibe-app-server  \(path)\nhermes chat acp \(path)\nnone|none|",
               "acp: the stand-in's folder is made, on omlx-cli's PATH, starts the agent or the program itself, and is taken away: \(said)")
         let left = (try? fm.contentsOfDirectory(atPath: kept.path)) ?? []
         check(left.isEmpty, "acp: no folder of the stand-in is left: \(left)")

@@ -260,7 +260,9 @@ private final class LiveLaunch: Sendable {
             var words = words, wrap: [String] = [], values = environment
             words = Self.said(harness, folder: folder, kept: run != nil, terminal: false, record: .init(defaults: trusts)) + words
             if let run { (wrap, values) = try Self.fenced(environment, run.ask()) }
-            let pipe = try ChatPipe.start(wrap + command.flatMap { $0 == "{words}" ? words : [$0] }, environment: values, directory: folder)
+            // Vibe's agent takes no words, and the program that ends what was left at work stands beside it.
+            let asked = words == VibeLeft.words && harness == "vibe" ? command.map { $0.hasSuffix("/vibe-acp") ? String($0.dropLast(3)) + words[0] : $0 } : command
+            let pipe = try ChatPipe.start(wrap + asked.flatMap { $0 == "{words}" ? words : [$0] }, environment: values, directory: folder)
             leader.pid.withLock { $0 = pipe.pid }
             if let first = pipe.leader { ProcessKin.shared.follow(first, chat: row, folder: place, kept: run != nil) }
             return pipe
@@ -414,6 +416,8 @@ private final class LiveLaunch: Sendable {
         let folder = out + "/server/bodies", names = ((try? fm.contentsOfDirectory(atPath: folder)) ?? []).sorted()
         return names.dropFirst(count).compactMap { try? String(contentsOfFile: folder + "/" + $0, encoding: .utf8) }.joined(separator: "\n")
     }
+    /// The calls of the model alone, without its lists.
+    var calls: Int { ((try? String(contentsOfFile: out + "/server/requests.log", encoding: .utf8)) ?? "").split(separator: "\n").count { $0.contains(" POST ") } }
     var asked: Int { ((try? fm.contentsOfDirectory(atPath: out + "/server/bodies")) ?? []).count }
     /// All the words of the last turn.
     func all(_ chat: ChatSessionController) -> String {
@@ -496,6 +500,10 @@ extension Tests {
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "agents" {
             if run.harness == "opencode" { await liveRefusedAgents(run) } else { await liveAgents(run) }
+            try run.finish(shape: nil, compared: false)
+        }
+        if given["SHELLSTAR_LIVE_STEPS"] == "left" {
+            await liveLeft(run)
             try run.finish(shape: nil, compared: false)
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "quit" {
@@ -795,13 +803,15 @@ extension Tests {
             do { try await long.send(prompt) } catch { print("LIVE agents: \(error)") }
             let began = await run.until(.seconds(40)) { names.allSatisfy(runs) }
             try? await Task.sleep(for: .milliseconds(600))
-            let before = how(long), start = ContinuousClock.now
+            let before = how(long), start = ContinuousClock.now, requests = run.calls
             await long.stop()
             _ = await run.until(.seconds(20)) { !long.busy }
             let took = ContinuousClock.now - start, left = names.filter(runs)
             try? await Task.sleep(for: .seconds(4))
             run.say(round == 0 ? "Stop ends them" : "and those they started", began && left.isEmpty && !names.contains(where: runs) && long.turns.last?.stop == .cancelled,
                     "began \(began) left \(left) after \(took), before: \(before), after: \(how(long))")
+            // Vibe goes on with them once its program is there again, unless it is told not to.
+            if !codex { run.say("and none asks the model after it \(round + 1)", run.calls == requests, "\(run.calls - requests) calls") }
             let went = await run.turn(long, "Say hello")
             run.say("the chat goes on \(round + 1)", went.ended && run.last(long).contains("Hello"), run.last(long))
             await run.end(long)
@@ -818,6 +828,38 @@ extension Tests {
         _ = await run.until(.seconds(40)) { !two.busy }
         run.say("one by itself", began && gone && run.file("late-e.txt") == nil && run.file("late-f.txt") != nil && two.turns.last?.stop == .endTurn && rows(two) == ["cancelled", "done"], "began \(began) gone \(gone) \(middle), then \(how(two))")
         await run.end(two)
+    }
+
+    /// Closed, or cut off, with something at work, and gone on with: nothing of it asks the model or the person again, and the next
+    /// message has its answer at once. A harness may take what was left for its own to go on with, as Mistral Vibe does.
+    @MainActor private static func liveLeft(_ run: LiveRun) async {
+        func runs(_ words: String) -> Bool { ProcessTree.table().contains { ProcessTree.arguments(of: $0.pid).last?.contains(words) == true && $0.pid != getpid() } }
+        let word = run.harness == "claude" ? "bash" : "cmd", kinds = ["codex", "vibe"].contains(run.harness) ? ["plain", "agents"] : ["plain"]
+        for (number, one) in kinds.flatMap({ kind in ["closed", "killed"].map { ($0, kind) } }).enumerated() {
+            let (end, kind) = one, names = (kind == "agents" ? ["a", "b"] : ["a"]).map { "\(run.harness)-\(number)\($0).txt" }
+            let first = run.chat(permission: kind == "plain" ? .ask : run.harness == "codex" ? .auto : .bypass), each = names.map { "\(word) echo up > up-\($0); sleep \(50 + number); echo x > \($0)" }.joined(separator: " | ")
+            Task { try? await first.send(kind == "agents" ? "[agents \(each)] Use subagents" : "[\(each)] Run it") }
+            var allowed: Set<String> = []
+            let began = await run.until(.seconds(40)) {
+                if let pending = first.pendingApproval, allowed.insert(pending.id).inserted { Task { try? await first.approve(pending.id, .once) } }
+                return names.allSatisfy(runs)
+            }
+            try? await Task.sleep(for: .milliseconds(800))
+            if end == "killed" { run.kill(first); _ = await run.until(.seconds(10)) { !first.running } }
+            await run.end(first)
+            // After a kill a command may outlive its harness, as after any crash.
+            let gone = end == "killed" ? true : await run.until(.seconds(5)) { !names.contains(where: runs) }
+            let requests = run.calls, session = first.session, again = run.chat(session), start = ContinuousClock.now
+            _ = try? await again.ready()
+            let opened = ContinuousClock.now - start
+            try? await Task.sleep(for: .seconds(4))
+            let more = run.calls - requests, busy = again.busy, asks = again.pendingApproval != nil, sent = ContinuousClock.now
+            let went = await run.turn(again, "Say hello")
+            let took = ContinuousClock.now - sent, notes = again.transcript.acpNotices.map(\.text)
+            run.say("\(end) with \(kind == "agents" ? "agents" : "a command") at work", began && gone && session != nil && more == 0 && !busy && !asks && went.ended && took < .seconds(5) && run.last(again).contains("Hello"),
+                    "began \(began) gone \(gone) kept \(session != nil), by itself \(more) calls, busy \(busy) asks \(asks), opened after \(opened), answered \(went.ended) after \(took), \(run.last(again)) \(notes)")
+            await run.end(again)
+        }
     }
 
     /// A question of the harness's answered with a message from the composer: with Return and a choice ticked, with a queued

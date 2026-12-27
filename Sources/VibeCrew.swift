@@ -69,7 +69,7 @@ struct VibeCrew: Sendable {
     /// A turn begins: what ended before it is not of it.
     mutating func begin() { agents.removeAll { $0.state.ended } }
     mutating func began(_ session: String, call: String, task: String, since: Date? = nil, at now: Date = Date()) {
-        guard ChatHistory.plain(session), !agents.contains(where: { $0.id == session }) else { return }
+        guard Self.named(session), !agents.contains(where: { $0.id == session }) else { return }
         agents.append(Agent(id: session, call: call, task: task, began: now, since: since))
     }
     /// Their program has gone, and they with it.
@@ -114,6 +114,14 @@ struct VibeCrew: Sendable {
     static func away<Value: Sendable>(_ work: @escaping @Sendable () -> Value) async -> Value {
         await withCheckedContinuation { done in DispatchQueue.global(qos: .userInitiated).async { done.resume(returning: work()) } }
     }
+
+    /// Whether this can be a session's name: Vibe's are 36 long, its subagents' 30. It is a folder's name in the store.
+    static func named(_ session: String) -> Bool {
+        !session.isEmpty && session.count <= 80 && session.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_") }
+    }
+
+    /// The newest file of a session's journal and its length, or nil where it has none.
+    static func newest(_ session: String, in root: URL) -> (name: String, size: Int)? { Journal(session, in: root, empty: true)?.newest }
 
     /// Those of which no journal came in time. It is known that they began, and no more. Each is returned once.
     mutating func forgo(at now: Date = Date()) -> [Agent] {
@@ -185,8 +193,11 @@ private final class Journal {
     /// More files than this are no journal.
     private static let files = 20_000
 
-    init?(_ session: String, in root: URL) {
-        guard ChatHistory.plain(session) else { return nil }
+    /// The newest file, which may be empty yet, where that was asked for.
+    private(set) var newest: (name: String, size: Int)?
+
+    init?(_ session: String, in root: URL, empty: Bool = false) {
+        guard VibeCrew.named(session) else { return nil }
         let own = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
         // Without a "/" at its end, with which a link would be followed.
         let above = open(root.path + "/" + session, own)
@@ -204,7 +215,12 @@ private final class Journal {
             if AcpHistory.vibeJournal(name) { names.append(name) }
         }
         var parts: [Part] = []
-        for name in names.sorted().suffix(3) {
+        if empty, let last = names.max() {
+            var info = stat()
+            guard fstatat(folder, last, &info, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
+            newest = (last, info.st_mode & S_IFMT == S_IFREG ? Int(info.st_size) : -1)
+        }
+        for name in empty ? [] : names.sorted().suffix(3) {
             let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
             guard file >= 0 else { continue }
             var info = stat()

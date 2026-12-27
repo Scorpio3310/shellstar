@@ -343,8 +343,8 @@ extension Tests {
                     walk.expect(why.contains(Harness.named(id).name), id, table, file, "is refused without its name: \(why)")
                     continue
                 }
-                for (place, start) in [("the terminal", []), ("the Chat view", chatWords(id))] where place == "the terminal" || ChatSurface.offered(id) {
-                    let folder = root.appendingPathComponent("recipes/\(name)-\(id)-\(start.count)"), words = start + ["--of-the-folder"]
+                for (place, start) in [("the terminal", []), ("the Chat view", chatWords(id))] + (id == "vibe" ? [("the Chat view, before its agent,", VibeLeft.words)] : []) where place == "the terminal" || ChatSurface.offered(id) {
+                    let folder = root.appendingPathComponent("recipes/\(name)-\(id)-\(start.first ?? "")"), words = start + ["--of-the-folder"]
                     func expect(_ good: Bool, _ what: String) { walk.expect(good, id, table, file, "in \(place) " + what) }
                     // What a chat in the window has: the hooks' helper and socket, where the harness is given them.
                     let setup = HookWiring.Setup(helper: "/opt/shellstar-hook", socket: "/tmp/h.sock", files: folder.appendingPathComponent("hooks").path)
@@ -359,7 +359,7 @@ extension Tests {
                     }
                     let own = id == "claude" && engine.kind == .ollama  // Ollama's own launcher starts Claude Code.
                     let agent = id == "vibe" && !start.isEmpty          // Mistral Vibe's ACP agent is a program of its own, without words.
-                    expect(plan.program == (own ? "/usr/bin/true" : agent ? "vibe-acp" : id), "starts \(plan.program)")
+                    expect(plan.program == (own ? "/usr/bin/true" : agent ? "vibe-" + start[0] : id), "starts \(plan.program)")
                     expect(agent || follows(words, in: plan.arguments), "is not given these words in this order: \(words.joined(separator: " "))")
                     let kept = written(in: folder), all = plan.arguments + plan.environment.values + kept
                     expect(all.contains { $0.contains(model) }, "is not told the model")

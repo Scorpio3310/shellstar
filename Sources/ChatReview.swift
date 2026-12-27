@@ -309,7 +309,8 @@ struct ChatChangesStrip: View {
                 ChatReviewSheet(state: state, conversation: conversation)
             }
     }
-    static func words(_ count: Int) -> String { (count == 1 ? "1 file" : ChatCounts.words(count) + " files") + " changed in this chat" }
+    static func words(_ count: Int) -> String { short(count) + " in this chat" }
+    static func short(_ count: Int) -> String { (count == 1 ? "1 file" : ChatCounts.words(count) + " files") + " changed" }
     static let counts = "Every turn since the chat began, also what commands made, but not what you changed in between"
     /// Why it has the edits alone, for some of the turns.
     static func blind(_ reason: UndoReason) -> String { "What some commands changed isn’t counted: " + reason.because }
@@ -350,28 +351,43 @@ struct ChatChangesLine: View {
     @Environment(\.chatType) private var type
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "plusminus").foregroundStyle(ChatInk.secondary).frame(width: 18).padding(.trailing, 2).accessibilityHidden(true)
-            Text(ChatChangesStrip.words(count)).fontWeight(.medium).lineLimit(1).layoutPriority(1)
-            ChatCounts(added: added, removed: removed)
-            Text(names).foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.tail)
-            if let outside { ChatFileBadge(words: outside) }
-            if !asides.isEmpty {
-                Text("\(asides.count) not copied").foregroundStyle(ChatInk.secondary).fixedSize().help(ChatTurnChanges.aside(asides) ?? "")
-            }
-            if let blind {
-                Text("edits only").foregroundStyle(ChatInk.secondary).fixedSize().help(ChatChangesStrip.blind(blind))
-            }
-            Spacer(minLength: 8)
-            Button("Review", action: review)
-                .controlSize(.small)
-                .help("Read what the chat changed, and take back what you don’t want")
+        // Where the chat is narrow the files' names go first, then "in this chat", and never the button.
+        ViewThatFits(in: .horizontal) {
+            line(ChatChangesStrip.words(count), names: true)
+            line(ChatChangesStrip.words(count))
+            line(ChatChangesStrip.short(count))
+            line(ChatChangesStrip.short(count), notes: false)
         }
         .font(.system(size: type.step))
         .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 6)
         .chatStripCard()
         .help(ChatChangesStrip.counts)
         .accessibilityElement(children: .combine)
+    }
+
+    private func line(_ words: String, names shown: Bool = false, notes: Bool = true) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "plusminus").foregroundStyle(ChatInk.secondary).frame(width: 18).padding(.trailing, 2).accessibilityHidden(true)
+            Text(words).fontWeight(.medium).fixedSize()
+            ChatCounts(added: added, removed: removed).fixedSize()
+            if shown {
+                Text(names).foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.tail).frame(minWidth: 60, idealWidth: 60, maxWidth: .infinity, alignment: .leading)
+                    .layoutPriority(-1)
+            }
+            if notes {
+                if let outside { ChatFileBadge(words: outside) }
+                if !asides.isEmpty {
+                    Text("\(asides.count) not copied").foregroundStyle(ChatInk.secondary).fixedSize().help(ChatTurnChanges.aside(asides) ?? "")
+                }
+                if let blind {
+                    Text("edits only").foregroundStyle(ChatInk.secondary).fixedSize().help(ChatChangesStrip.blind(blind))
+                }
+            }
+            if !shown { Spacer(minLength: 0) }
+            Button("Review", action: review)
+                .controlSize(.small).fixedSize()
+                .help("Read what the chat changed, and take back what you don’t want")
+        }
     }
 }
 

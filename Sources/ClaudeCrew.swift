@@ -88,6 +88,12 @@ struct ClaudeCrew: Sendable {
     private(set) var agents: [String: ChatAgent] = [:]
     private var fresh: [String] = []
 
+    /// Claude Code says "Running" before what a command is for, which mostly begins with a verb of its own: "Running Run the tests". Then that
+    /// says it alone. A command as it was written stays: "Running npm test".
+    static func step(_ words: String) -> String {
+        let rest = words.dropFirst("Running ".count)
+        return words.hasPrefix("Running ") && rest.first?.isUppercase == true ? String(rest) : words
+    }
     static let lines: Set<String> = ["background_tasks_changed", "task_started", "task_progress", "task_updated", "task_notification"]
     static let kinds: Set<String> = ["local_agent", "local_workflow"]
 
@@ -227,7 +233,7 @@ struct ClaudeCrew: Sendable {
             if let call = task.call { agent.call = call }
             // What it was set to do is with its start. Later lines describe its newest step.
             if line == "task_started", let words = raw["description"]?.string, !words.isEmpty { agent.task = words }
-            if line == "task_progress", !task.workflow, let words = raw["description"]?.string, !words.isEmpty { agent.step = words }
+            if line == "task_progress", !task.workflow, let words = raw["description"]?.string, !words.isEmpty { agent.step = Self.step(words) }
             if task.workflow {
                 var many = ChatCrew()
                 Self.count(task, in: &many)

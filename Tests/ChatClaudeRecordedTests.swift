@@ -553,7 +553,8 @@ extension Tests {
         _ = crew.take("task_progress", line(#"{"task_id":"a","tool_use_id":"one","description":"Running Cat src/orders.js"}"#))
         crew.asking(["a"], calls: [])
         let now = crew.news()
-        check(now.count == 1 && now[0].step == "Running Cat src/orders.js" && now[0].call == "one" && now[0].asks && crew.news().isEmpty, "The list hears of an agent once for each thing that is new: \(now)")
+        check(now.count == 1 && now[0].step == "Cat src/orders.js" && now[0].call == "one" && now[0].asks && crew.news().isEmpty, "The list hears of an agent once for each thing that is new: \(now)")
+        check(["Running Run the rounding tests", "Running npm test", "Reading Cart.swift", "Running "].map(ClaudeCrew.step) == ["Run the rounding tests", "Running npm test", "Reading Cart.swift", "Running "], "A step says what a command is for once, with no Running before its own verb")
         _ = crew.take("task_notification", line(#"{"task_id":"a","status":"failed","summary":"No model"}"#))
         let ended = crew.take("background_tasks_changed", line(#"{"tasks":[]}"#))
         check(ended.map(\.call) == ["one"] && ended.first?.end == .failed && ended.first?.says == "No model" && crew.isEmpty && crew.roll == ChatCrew(failed: 1),

@@ -107,6 +107,25 @@ extension PickerState {
         noteSwitches()
     }
     func takeBack(_ name: String, project path: String) { networks.save(path) { $0.remove(name) } }
+    /// Another address for a site of a chat's list: it gets the person's word on the old one, which goes. One that was let through is so for
+    /// the same ones, after the question that names it. `always`: in the project's list as well.
+    func change(_ stand: SiteStand, to site: String, in chat: OpenChat, always: Bool, shares: Bool, on hub: NetworkHub? = nil) {
+        let hub = hub ?? network, pass = stand.pass(for: site, shares: shares)
+        guard let name = NetSite.listed(site), hub.list(chat.id).changed(stand.name, to: name, pass: pass, given: always) != nil else { return }
+        if always { change(stand, to: name, project: chat.folder, shares: shares) }
+        hub.change(chat.id, stand.name, to: name, pass: pass, given: always)
+        noteSwitches()
+    }
+    /// The same in a project's list, for its new chats.
+    func change(_ stand: SiteStand, to site: String, project path: String, shares: Bool) {
+        guard let name = NetSite.listed(site), name != stand.name else { return }
+        let pass = stand.pass(for: name, shares: shares)
+        if pass != nil, NetAllowance.name(name) == nil || network.refuses?(name) == true || networks.of(path).network.off.contains(where: { $0 != stand.name && name.hasSuffix("." + $0) }) { return }
+        networks.save(path) { list in
+            list.remove(stand.name)
+            if let pass { list.allow(name, pass) } else { list.set(name, on: stand.word != .blocked) }
+        }
+    }
     /// Tries a site that the person wants to let through, before it is. Only then: until they ask for it, its name is a program's
     /// word, and looking it up would send it out.
     func tryOut(_ host: String) async -> NetTry { await Self.trying(host) }

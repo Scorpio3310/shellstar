@@ -8,6 +8,7 @@ import Synchronization
 extension Tests {
     static func networkWaits(_ root: URL) async throws {
         networkWaitWords()
+        try await networkWaitsOut(root)
         try await networkWaitsInChat(root)
         try await networkWaitsInTerminal(root)
     }
@@ -83,6 +84,52 @@ extension Tests {
             try? await Task.sleep(for: .milliseconds(5))
         }
         return true
+    }
+
+    /// The last blocked site is unblocked: the chat runs on in the sandbox, and gets out of it by the restart that the page offers. While a
+    /// reply is written that waits for its end.
+    private static func networkWaitsOut(_ root: URL) async throws {
+        let (state, folder, _) = try await networkWaitWindow(root, "waits-out", plan: "exec cat"), hub = state.network
+        func until(_ done: () async -> Bool) async -> Bool { await networkWaitUntil(.seconds(20), done) }
+        var runs: [(engine: FakeChatEngine, switches: NetSwitches)] = []
+        state.terminals.chatMode.engine = { chat, _ in
+            let engine = FakeChatEngine()
+            runs.append((engine, state.network.starting(chat.id)))
+            state.networkRestarts[chat.id] = nil
+            return engine
+        }
+        let chat = OpenChat.still(folder: folder.path, model: large, tool: "claude", mode: .resume, phase: .running, title: "out"), id = chat.id
+        chat.note(session: UUID().uuidString.lowercased())
+        state.terminals.add(chat)
+        hub.set(id, NetSwitches())
+        _ = await chat.switchToChat()
+        guard await until({ chat.running && chat.conversation?.phase == .running }), let conversation = chat.conversation else { return check(false, "A chat of the Chat view runs") }
+        func words() -> String? { NetworkWords.held(hub.list(id), enclosed: hub.enclosed.contains(id) && !hub.wanted(id).enclosed, holds: hub.holds(id), wait: hub.waiting[id], blocked: false, over: chat.over) }
+        /// Blocks a site and lets it go again: what is left is the sandbox.
+        func enclose() async -> Bool {
+            let count = runs.count
+            state.say("video.example", on: false, in: chat, always: false)
+            let held = await until { runs.count == count + 1 && conversation.phase == .running && hub.holds(id) }
+            state.say("video.example", on: true, in: chat, always: false)
+            await state.settled()
+            return held && runs.last?.switches.enclosed == true && runs.count == count + 1 && hub.enclosed.contains(id) && !hub.wanted(id).enclosed
+        }
+        let first = await enclose()
+        check(first && words()?.hasSuffix("need a restart to get online.") == true, "Unblocked, the chat runs on in the sandbox of the site that was, and its page says so: \(words() ?? "nothing")")
+        hub.startAgain(id)
+        let idle = await until { runs.count == 3 && conversation.phase == .running }
+        check(idle && runs.last?.switches.enclosed == false && !hub.enclosed.contains(id) && words() == nil, "Restart starts it again without the sandbox, and nothing is said any more: \(runs.map(\.switches.enclosed))")
+        let second = await enclose()
+        Task { try? await conversation.send("One") }
+        _ = await until { conversation.busy }
+        hub.startAgain(id)
+        try await Task.sleep(for: .milliseconds(200))
+        let asked = await runs[3].engine.asked
+        check(second && conversation.busy && runs.count == 4 && !asked.contains("stop") && hub.waiting[id] != nil && words()?.hasSuffix("get online from the next message on.") == true, "While a reply is written it waits, and the reply goes on: \(asked), \(words() ?? "nothing")")
+        await runs[3].engine.say(.turnEnded(.endTurn, usage: nil))
+        let later = await until { runs.count == 5 && conversation.phase == .running && hub.waiting[id] == nil }
+        check(later && runs.last?.switches.enclosed == false && !hub.enclosed.contains(id) && words() == nil, "Once it has ended the chat starts again, out of the sandbox")
+        state.terminals.close(chat)
     }
 
     private static func networkWaitsInChat(_ root: URL) async throws {

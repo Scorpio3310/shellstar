@@ -72,6 +72,18 @@ struct ChatSites: Equatable, Sendable {
         given.remove(name)
         passes[name] = nil
     }
+    /// The list with another address in a site's place, on or off as that one is. Nil where it can't be: two sites don't become one, and one
+    /// that was let through (`pass`: for whom the new one is) can't be under a blocked one.
+    func changed(_ old: String, to name: String, pass: SitePass?, given isGiven: Bool) -> ChatSites? {
+        guard off.contains(old) || on.contains(old), !off.contains(name), !on.contains(name) else { return nil }
+        var made = self
+        let isOn = on.contains(old)
+        made.remove(old)
+        guard let pass else { made.set(name, on: isOn, given: isGiven); return made }
+        guard isOn, NetAllowance.name(name) != nil, made.above(name) == nil else { return nil }
+        made.allow(name, pass, given: isGiven)
+        return made
+    }
     /// The site that is off and has this one under it.
     func above(_ name: String) -> String? { off.filter { name.hasSuffix("." + $0) }.max { $0.count < $1.count } }
 }

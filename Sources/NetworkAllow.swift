@@ -96,6 +96,8 @@ extension NetAllowance {
 extension NetworkWords {
     static let onlySecure = "Only a secure connection to a site can be allowed."
     static let onlyNamed = "Only a site with a name can be allowed, not a number."
+    static let cloud = "A cloud model runs there. Choose it for the chat with Block Internet off."
+    static func under(_ above: String) -> String { "You blocked \(NetName.cut(above)), with everything under it." }
     static let ownProxy = "It would go through a proxy of your own, where nobody here sees which site it reaches."
     static let statistics = "The harness’s own statistics or updates. No chat needs them."
     static func gateway(_ harness: String) -> String {
@@ -117,10 +119,10 @@ extension NetworkHub {
         let host = flow.host ?? "", site = NetAllowance(host: host, commands: true)?.site
         if flow.allowance.map({ lets(flow.chat, $0) }) == true { return nil }
         if let why = allowsNone?(flow.chat) { return why }
-        if let site, let above = list(flow.chat).above(site) { return "You blocked \(above), with everything under it." }
+        if let site, let above = list(flow.chat).above(site) { return NetworkWords.under(above) }
         if case .address = NetSite.host(host) { return NetworkWords.onlyNamed }
         guard site != nil, flow.port == 443 else { return NetworkWords.onlySecure }
-        if refuses?(host) == true { return "A cloud model runs there. Choose it for the chat with Block Internet off." }
+        if refuses?(host) == true { return NetworkWords.cloud }
         if case .harness(let what) = flow.cause, what.map(NetCauses.aside.contains) == true { return NetworkWords.statistics }
         return flow.allowance == nil ? NetworkWords.ownProxy : nil
     }
@@ -135,6 +137,9 @@ extension NetworkHub {
     }
     /// The person took back what they said of a site: open connections to it end.
     func takeBack(_ chat: UUID, _ name: String) { arrange(chat, allowing: true) { $0.remove(name) } }
+    /// The chat's programs start again as the person has it, although nothing was switched: what started in the sandbox for a site stays in
+    /// it until then (`enclosed`). While a reply is written it waits for its end, as a switch does.
+    func startAgain(_ chat: UUID) { restart?(chat, wanted(chat)) }
     /// A site is let through no longer and stays in the list: with Block Internet it is as blocked as everything else. For a chat
     /// whose single sites can't be blocked (`ruleable`), where switched off can mean no more.
     func shutAgain(_ chat: UUID, _ name: String) {
@@ -142,6 +147,14 @@ extension NetworkHub {
             guard list.on.contains(name) else { return }
             list.passes[name] = nil
             list.given.remove(name)
+        }
+    }
+    /// Another address for a site of the list (`SiteChange`). `pass`: what lets the new one through, which the person has said yes to. Where
+    /// it can't be let through nothing changes, and the old one stays. In one step, so that nothing is open or shut in between.
+    func change(_ chat: UUID, _ old: String, to name: String, pass: SitePass?, given: Bool = false) {
+        arrange(chat, allowing: true) { list in
+            guard let made = list.changed(old, to: name, pass: pass, given: given), pass == nil || refuses?(name) != true else { return }
+            list = made
         }
     }
     /// The sites let through for a chat, by name.
@@ -156,8 +169,10 @@ struct SiteStand: Equatable, Identifiable, Sendable {
     /// The project's word, and not only this chat's.
     var always = false
     var keeping = NetworkBook.Keeping.kept
-    /// A name of this Mac, which is reached in any case.
+    /// A name of this Mac that nothing keeps the chat from.
     var here = false
+    /// A name of this Mac, blocked or not. A block holds for the name alone: its server is reached by number (`NetworkWords.limitsHere`).
+    var own = false
     /// The provider would open other sites through it too, or nobody could tell.
     var shares = false
     var id: String { name }
@@ -165,7 +180,8 @@ struct SiteStand: Equatable, Identifiable, Sendable {
     init(_ site: OwnSite, always: Bool, keeping: NetworkBook.Keeping) {
         (name, self.always, self.keeping) = (site.name, always, keeping)
         word = site.pass.map { .allowed($0.passes(site.name)) } ?? (site.on ? .unsaid : .blocked)
+        own = LocalNames.here(site.name)
         // One that the person blocked is blocked, wherever it leads.
-        (here, shares) = (word != .blocked && LocalNames.here(site.name), site.pass?.shares == true)
+        (here, shares) = (word != .blocked && own, site.pass?.shares == true)
     }
 }

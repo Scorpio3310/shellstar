@@ -253,6 +253,8 @@ struct NetChoices: Equatable {
             return gone
         }
     }
+    /// The person put a site in the list, or changed its address: it is there at once.
+    func renew(sites: [SiteStand]) { kept?.sites = sites }
     /// The person took a site off the list itself, where it goes at once.
     func drop(_ site: String) { kept?.sites.removeAll { $0.name == site } }
 }

@@ -115,7 +115,7 @@ struct NetworkAnswer: Equatable {
     /// The question before the first site is blocked, which starts the chat again.
     /// `servers`: the ports of those that end with the harness's programs.
     static func block(_ site: String, harness: String, servers: [Int] = []) -> (title: String, text: String) {
-        ("Block \(NetName.cut(site, 60)) for this chat?", "Then \(NetName.cut(site)) is blocked for every program of this chat, with every name under it. " + limits + " " + costs(harness) + EndedServers.ends(servers))
+        ("Block \(NetName.cut(site, 60)) for this chat?", "Then \(NetName.cut(site)) is blocked for every program of this chat, with every name under it. " + limits(site) + " " + costs(harness) + EndedServers.ends(servers))
     }
     /// Under Block Internet: what being on or off means, or why it can't help.
     static func block(on: Bool, wait: NetworkWait?, place: String?, allowed: Int, shares: Bool = false, lan: Bool = false, harness: String) -> String {
@@ -311,28 +311,43 @@ struct NetworkPage: View {
             }
             .padding(.horizontal, 4)
         } else {
-            let allows = AddSite.Allows(only: state.sitesRefused(chat, on: hub) != nil, harness: chat.harness.name, allowed: Set(stands.filter(\.allowed).map(\.name)), keeps: state.networks.keepingChats != .unkept, tryOut: state.tryOut)
+            let allows = AddSite.Allows(only: state.sitesRefused(chat, on: hub) != nil, harness: chat.harness.name, allowed: Set(stands.filter(\.allowed).map(\.name)), keeps: state.networks.keepingChats != .unkept,
+                                        refuses: { hub.refuses?($0) == true }, tryOut: state.tryOut)
+            // What was added or changed is there at once, wherever the pointer is.
+            let renew = { still.renew(sites: state.stands(chat, on: hub)) }
             VStack(alignment: .leading, spacing: 7) {
                 if project != nil, state.networks.of(chat.folder).doubted { SitesDoubt { state.networks.settle(chat.folder, trust: $0) } }
-                YourSites(stands: stands, blocked: blocked, project: project, harness: chat.harness.name, off: list.off) { stand, on in
+                YourSites(stands: stands, blocked: blocked, project: project, harness: chat.harness.name, off: list.off,
+                          blocks: hub.ruleable(id), asksBlock: !blocked && state.startsAgain(chat, on: hub)) { stand, on in
                     if on { state.say(stand.name, on: true, in: chat, always: false, on: hub) } else { block(stand.name, hub) }
-                } question: { stand, close in
-                    question(stand.name, NetAllowance.both(stand.name), hub, close: close)
+                } question: { stand, always, close in
+                    always ? alwaysQuestion(stand, hub, close: close) : question(stand.name, NetAllowance.both(stand.name), hub, close: close)
                 } choices: { stand in
-                    let always = project.flatMap { stand.always || stand.word == .unsaid || stand.here ? nil : YourSites.Choice(title: "Always in \($0)") { self.always(stand, hub) } }
+                    // One that isn't blocked here is news to a project only where that has it blocked.
+                    let news = !stand.always && (stand.word != .unsaid || state.networks.of(chat.folder).network.off.contains(stand.name))
+                    let always = project.flatMap { news ? YourSites.Choice(title: "Always in \($0)" + (stand.allowed ? "…" : ""), asks: stand.allowed) { self.always(stand, hub) } : nil }
                     return [always, .init(title: "Remove from This Chat", destructive: true) { still.drop(stand.name); state.takeBack(stand.name, in: chat, on: hub) }].compactMap { $0 }
+                } change: { stand in
+                    AddSite(project: project, allows: allows, change: .init(stand: stand, stands: stands, blocked: blocked) { name, always, shares in
+                        state.change(stand, to: name, in: chat, always: always, shares: shares, on: hub)
+                        renew()
+                    }) { _, _ in }
                 } sheet: {
                     AddSite(project: project, costs: !blocked && state.startsAgain(chat, on: hub) ? NetworkWords.costs(chat.harness.name) : nil, blocked: list.off, allows: blocked ? allows : nil,
-                            allow: { site, always, shares in state.allow(NetAllowance.both(site), in: chat, always: always, shares: shares, on: hub) },
-                            add: { state.say($0, on: false, in: chat, always: $1, on: hub) })
+                            allow: { site, always, shares in state.allow(NetAllowance.both(site), in: chat, always: always, shares: shares, on: hub); renew() },
+                            add: { state.say($0, on: false, in: chat, always: $1, on: hub); renew() })
                 }
-                if let held = NetworkWords.held(list, enclosed: hub.enclosed.contains(id), holds: hub.holds(id), wait: hub.waiting[id], blocked: blocked, over: chat.over) {
+                if let held = NetworkWords.held(list, enclosed: hub.enclosed.contains(id) && !hub.wanted(id).enclosed, holds: hub.holds(id), wait: hub.waiting[id], blocked: blocked, over: chat.over) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(held).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
-                        if !hub.holds(id), hub.waiting[id] != nil {
+                        if hub.waiting[id] != nil, !hub.holds(id) || list.off.isEmpty {
                             Spacer(minLength: 0)
                             let now = restart()
                             Button(now.title, action: now.act).controlSize(.small).fixedSize().help(now.help).accessibilityLabel("Restart Now")
+                        } else if hub.holds(id), list.off.isEmpty {
+                            Spacer(minLength: 0)
+                            Button("Restart") { hub.startAgain(id) }.controlSize(.small).fixedSize()
+                                .help("Starts \(chat.harness.name) again once it isn’t replying, in the same conversation where it can go on with it. What it started, such as a dev server, ends.")
                         }
                     }
                     .padding(.horizontal, 4)
@@ -344,13 +359,23 @@ struct NetworkPage: View {
         NetQuestion(site: site, whom: whom, harness: chat.harness.name, project: state.projectName(of: chat), keeps: state.networks.keepingChats != .unkept, tryOut: state.tryOut,
                     allow: { scope, shares in state.allow(whom, in: chat, always: scope == .always, shares: shares, on: hub) }, close: close)
     }
+    /// A site that is let through here is asked about once more before it is in every new chat of the project, for the same ones.
+    private func alwaysQuestion(_ stand: SiteStand, _ hub: NetworkHub, close: @escaping () -> Void) -> NetQuestion {
+        let whom: Set<NetAllowance> = if case .allowed(let whom) = stand.word { whom } else { [] }
+        return NetQuestion(site: stand.name, browser: whom.isEmpty, whom: whom, harness: chat.harness.name, project: state.projectName(of: chat), projectOnly: true, keeps: state.networks.keepingChats != .unkept, tryOut: state.tryOut,
+                           allow: { _, shares in
+                               var asked = stand
+                               asked.shares = shares
+                               always(asked, hub)
+                           }, close: close)
+    }
     /// What was said for this chat is said for the whole project.
     private func always(_ stand: SiteStand, _ hub: NetworkHub) {
         switch stand.word {
         case .allowed(let whom) where whom.isEmpty: state.allowInBrowser([stand.name], in: chat, always: true, shares: stand.shares)
         case .allowed(let whom): state.allow(whom, in: chat, always: true, shares: stand.shares, on: hub)
         case .blocked: state.say(stand.name, on: false, in: chat, always: true, on: hub)
-        case .unsaid: break
+        case .unsaid: state.say(stand.name, on: true, in: chat, always: true, on: hub)
         }
     }
     /// Only the first one costs a start and the programs that go around the app, so only that one is asked about.
@@ -452,7 +477,7 @@ struct NetworkPage: View {
         var notes: [String] = []
         if step == nil, place.part == .stopped, place.latest.first?.service == nil, let why = place.latest.lazy.compactMap(hub.unoffered).first { notes.append(why) }
         if stand?.shares == true, stand?.allowed == true { notes.append("Other sites at its provider can be reached through it too.") }
-        if case .block = step { notes.append(NetworkWords.limits) }
+        if case .block(let site, _) = step { notes.append(NetworkWords.limits(site)) }
         let word: NetPlaceRow.Word? = if case .allowed = rule { .allowed(in: stand?.always == true ? project : nil) }
             else { rules.other(place).map { .other($0.commands ? "Allowed for commands only" : "Allowed for \(chat.harness.name) only") } }
         return NetPlaceRow(place: place, open: opened.contains(place.id), word: word, step: step, notes: notes,
@@ -466,7 +491,9 @@ struct NetworkPage: View {
             case .unblock(let site): state.say(site, on: true, in: chat, always: false, on: hub)
             }
         } forGood: {
-            if let stand { always(stand, hub) }
+            if let stand { if stand.allowed { asking = .allow(place.id) } else { always(stand, hub) } }
+        } forGoodQuestion: {
+            stand.map { alwaysQuestion($0, hub) { asking = nil } }
         } question: { allowance in
             question(allowance.host, [allowance], hub) { asking = nil }
         } close: { asking = nil }
@@ -531,6 +558,8 @@ struct NetPlaceRow: View {
     let toggle: () -> Void
     let act: (Step) -> Void
     var forGood: () -> Void = {}
+    /// The one that comes before that, at a row whose site is let through.
+    var forGoodQuestion: () -> NetQuestion? = { nil }
     var question: (NetAllowance) -> NetQuestion? = { _ in nil }
     var close: () -> Void = {}
     @State private var hovering = false
@@ -580,7 +609,7 @@ struct NetPlaceRow: View {
                 VStack(alignment: .leading, spacing: 7) {
                     NetPlaceDetails(place: place)
                     ForEach(notes, id: \.self) { Text($0).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary) }
-                    if let always { Button("Always in \(always)", action: forGood).controlSize(.small).lineLimit(1).truncationMode(.middle) }
+                    if let always { Button("Always in \(always)" + (allowed ? "…" : ""), action: forGood).controlSize(.small).lineLimit(1).truncationMode(.middle) }
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 12).padding(.bottom, 10)
@@ -593,7 +622,7 @@ struct NetPlaceRow: View {
         .contextMenu {
             if let step {
                 Button(step.spoken + (step.title.hasSuffix("…") ? "…" : "")) { act(step) }
-                if let always { Button("Always in \(always)", action: forGood) }
+                if let always { Button("Always in \(always)" + (allowed ? "…" : ""), action: forGood) }
                 Divider()
             }
             if place.latest.first?.service == nil {
@@ -674,7 +703,8 @@ struct NetPlaceRow: View {
         switch step {
         case .block: press.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
         case .allow(let allowance): press.controlSize(.small).panel(isPresented: Binding(get: { asked }, set: { if !$0 { close() } }), arrowEdge: .bottom) { question(allowance) }
-        case .takeBack, .unblock: press.controlSize(.small)
+        case .takeBack: press.controlSize(.small).panel(isPresented: Binding(get: { asked }, set: { if !$0 { close() } }), arrowEdge: .bottom) { forGoodQuestion() }
+        case .unblock: press.controlSize(.small)
         }
     }
     private static func copy(_ text: String) {

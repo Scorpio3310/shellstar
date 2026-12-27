@@ -10,6 +10,8 @@ extension Tests {
         check(NetworkBook.vault == nil, "The checks have no Keychain")
         networkSitesTyped()
         networkSitesWords()
+        try await networkSitesChange(root)
+        try await networkSitesOpen(root)
         try await networkSitesBook(root)
         try await networkSitesChats(root)
     }
@@ -58,14 +60,15 @@ extension Tests {
         defer { LocalNames.stand.withLock { $0 = nil } }
         let letting = { AddSite.words(NetSite.typed($0), blocked: ["youtube.com"], letting: true, allowed: ["github.com"]) }
         check(letting("example.com") == "Allows example.com, with or without www. before it, and no other name under it." && letting("github.com") == "github.com is allowed already." && letting("nas.local").hasPrefix("nas.local can’t be allowed by its name.")
-              && letting("youtube.com").hasPrefix("Allows youtube.com") && letting("shop.test") == "shop.test is on this Mac, so it is always reached." && field("shop.test").hasPrefix("Blocks shop.test"),
+              && letting("youtube.com").hasPrefix("Allows youtube.com") && letting("m.youtube.com") == "You blocked youtube.com, with everything under it." && letting("shop.test") == "shop.test is on this Mac, so it is reached without being allowed."
+              && AddSite.words(.site("shop.test"), blocked: ["shop.test"], letting: true).hasPrefix("shop.test is on this Mac, and you blocked it.") && field("shop.test").hasPrefix("Blocks shop.test"),
               "and with the internet blocked what it lets through, which is less than a block takes: \(letting("example.com"))")
     }
 
     /// A row of Your Sites.
-    static func stand(_ name: String, _ word: SiteStand.Word, shares: Bool = false, here: Bool = false) -> SiteStand {
+    static func stand(_ name: String, _ word: SiteStand.Word, shares: Bool = false, here: Bool = false, own: Bool = false) -> SiteStand {
         var made = SiteStand(OwnSite(name: name), always: false, keeping: .kept)
-        (made.word, made.shares, made.here) = (word, shares, here)
+        (made.word, made.shares, made.here, made.own) = (word, shares, here, here || own)
         return made
     }
 
@@ -103,8 +106,10 @@ extension Tests {
               && says(said, above: "github.com", blocked: false) == "Blocked with github.com" && says(said, blocked: true) == "Blocked, as everything else is"
               && says(passed, blocked: true, from: "this chat") == "Allowed · this chat" && says(passed, blocked: false) == "Not blocked now", "Each row says what is so now")
         check(says(stand(passed.name, .allowed(npm.filter(\.commands))), blocked: true) == "Allowed for commands" && says(stand(passed.name, .allowed(npm.filter { !$0.commands })), blocked: true) == "Allowed for Claude Code"
-              && says(stand(passed.name, .allowed(npm), shares: true), blocked: true) == "Allowed, with others at its provider" && says(stand("shop.test", .blocked, here: true), blocked: true, from: "this chat") == "On this Mac, always reached",
-              "and for whom, and what else comes with it; a name of this Mac is always reached")
+              && says(stand(passed.name, .allowed(npm), shares: true), blocked: true) == "Allowed, with others at its provider" && says(stand("shop.test", .unsaid, here: true), blocked: true, from: "this chat") == "On this Mac, not blocked"
+              && NetworkWords.site(stand("shop.test", .unsaid, here: true), blocked: true, harness: "Codex", blocks: false) == "On this Mac, always reached" && says(stand("shop.test", .blocked, own: true), blocked: true, from: "this chat") == "Blocked by its name · this chat"
+              && says(stand("api.shop.test", .unsaid, here: true), above: "shop.test", blocked: true) == "Blocked with shop.test",
+              "and for whom, and what else comes with it; a name of this Mac is reached unless it is blocked, and always where it can't be")
         check(NetworkWords.from(nil, .waiting, passes: true) == "this chat, stored once your Keychain is open" && NetworkWords.from(nil, .waiting) == "this chat" && NetworkWords.from(nil, .kept, passes: true) == "this chat"
               && NetworkWords.untold(.reading, locked: true) == "Your Keychain is locked. This chat stays blocked until it is open." && NetworkWords.untold(.reading, new: true, locked: true) == NetworkWords.untold(.reading, locked: true)
               && NetworkWords.untold(.read, locked: true) == NetworkWords.untold(.read) && NetworkWords.untold(.refused, locked: true) == NetworkWords.untold(.refused), "While the Keychain is locked the page says so, of what waits for it alone")
@@ -119,7 +124,7 @@ extension Tests {
         }
         check(held(one, enclosed: false, holds: false, wait: true)?.hasSuffix("until the reply has ended.") == true && held(one, enclosed: false, holds: false)?.hasSuffix("until the chat starts again.") == true,
               "What doesn't hold for every program yet is said")
-        check(held(one, enclosed: true, holds: true)?.hasPrefix("While a site is blocked, ssh") == true && held(ChatSites(), enclosed: true, holds: true)?.contains("until this chat starts again") == true
+        check(held(one, enclosed: true, holds: true)?.hasPrefix("While a site is blocked, ssh") == true && held(ChatSites(), enclosed: true, holds: true)?.hasPrefix("Nothing is blocked any more, but ssh") == true && held(ChatSites(), enclosed: true, holds: true, wait: true)?.hasSuffix("get online from the next message on.") == true
               && held(ChatSites(), enclosed: false, holds: true) == nil && held(one, enclosed: true, holds: true, blocked: true) == nil && held(one, enclosed: false, holds: false, over: true) == nil, "and what no longer works, as long as it doesn't")
         check(NetworkWords.block(on: true, wait: nil, place: nil, allowed: 0, lan: true, harness: "claude") == "Only this Mac, the model on it and your network.", "Block Internet says so where the local network is open")
         let words = [NetworkWords.costs("Claude Code"), NetworkWords.block("youtube.com", harness: "Claude Code").text, NetworkWords.lan(on: true, blocked: true), NetworkWords.doubt.text, NetworkWords.lanHelp,
@@ -131,6 +136,120 @@ extension Tests {
         let row = { ProjectSetting.network($0, doubted: $1, blocked: $2, terminal: $3) }, two = ProjectNetwork(sites: [off, OwnSite(name: "a.example"), on])
         check(row(ProjectNetwork(), false, false, true).value == "Open" && row(ProjectNetwork(), false, false, true).note == nil && row(two, false, false, false).value == "2 sites blocked" && row(two, false, true, false).value == "Blocked"
               && row(two, true, false, false).warns && row(two, false, false, true).note == "Chats that open in Terminal can’t be kept off the internet or a site", "The project's line")
+    }
+
+    /// Change Address…: what the new one gets, what becomes of the old one, and what the field says of both.
+    private static func networkSitesChange(_ root: URL) async throws {
+        LocalNames.standIn(hosts: "127.0.0.1 shop.test shop2.test")
+        defer { LocalNames.stand.withLock { $0 = nil } }
+        let state = PickerState(store: Store(root.appendingPathComponent("sites-change")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .ready) }, services: inert)
+        let chat = OpenChat.still(folder: root.appendingPathComponent("coffee-store").path, model: large, tool: "claude", phase: .running), hub = NetworkHub(), id = chat.id
+        hub.refuses = { $0 == "cloud.example" }
+        state.network.refuses = { $0 == "cloud.example" }
+        func begin(_ blocked: Bool, _ change: (inout ChatSites) -> Void) {
+            hub.set(id, NetSwitches(blocked: blocked))
+            hub.listed[id] = nil
+            state.networks.save(chat.folder) { $0.sites = nil }
+            hub.arrange(id, allowing: true, change)
+        }
+        func stand(_ name: String) -> SiteStand { state.stands(chat, on: hub).first { $0.name == name }! }
+        func change(_ old: String, _ new: String, always: Bool = false, shares: Bool = false) { state.change(stand(old), to: new, in: chat, always: always, shares: shares, on: hub) }
+        func field(_ old: String, _ new: String) -> (said: String, may: Bool) {
+            let change = SiteChange(stand: stand(old), stands: state.stands(chat, on: hub), blocked: hub.blocked.contains(id)) { _, _, _ in }
+            guard case .site(let name) = NetSite.typed(new) else { return ("", false) }
+            let problem = change.problem(name) { $0 == "cloud.example" }
+            return (problem ?? change.words(name, harness: "Claude Code"), problem == nil)
+        }
+
+        // Blocked stays blocked. The old one is open again, and the field says so.
+        begin(false) { $0.set("video.example", on: false); $0.set("other.example", on: true) }
+        check(field("video.example", "https://www.films.example/x") == ("Blocks films.example and everything under it. video.example is no longer blocked.", true), "The field says what becomes of both: \(field("video.example", "films.example"))")
+        check(field("video.example", "video.example") == ("This is the address as it is now.", false) && field("video.example", "other.example") == ("other.example is in the list already.", false), "Two sites don't become one, and the same address is no change")
+        change("video.example", "films.example")
+        check(hub.list(id) == ChatSites(off: ["films.example"], on: ["other.example"]) && hub.rules[id]?.sites == ["films.example"], "A blocked site's new address is blocked, and the old one goes: \(hub.list(id))")
+        change("films.example", "other.example")
+        check(hub.list(id) == ChatSites(off: ["films.example"], on: ["other.example"]), "One that is in the list already takes nobody's place")
+        change("films.example", "video.example", always: true)
+        check(hub.list(id) == ChatSites(off: ["video.example"], on: ["other.example"], given: ["video.example"]) && state.networks.of(chat.folder).network.list == [OwnSite(name: "video.example")], "Always is for the project as well: \(state.networks.of(chat.folder).network.list)")
+        change("video.example", "films.example")
+        check(hub.list(id).given.isEmpty && state.networks.of(chat.folder).network.off == ["video.example"], "Changed in the chat alone, the project keeps its own")
+        change("films.example", "video.example")
+        change("video.example", "films.example", always: true)
+        check(state.networks.of(chat.folder).network.list == [OwnSite(name: "films.example")], "and changed for the project the old one goes there too: \(state.networks.of(chat.folder).network.list)")
+
+        // Not blocked stays so, and lets nothing out once the internet is blocked.
+        check(field("other.example", "new.example").said == "Takes the place of other.example. It is not blocked." && field("other.example", "a.films.example").said == "Takes the place of other.example. It is blocked with films.example.", "A site that is only in the list says so")
+        hub.set(id, NetSwitches(blocked: true, rules: hub.rules[id] ?? NetRules()))
+        check(field("other.example", "new.example").said == "Takes the place of other.example. It is blocked, as everything else is.", "also with the internet blocked")
+        change("other.example", "new.example")
+        check(hub.list(id).on == ["new.example"] && hub.list(id).passes.isEmpty, "and is let through no more than before: \(hub.list(id))")
+
+        // Let through: for the same ones and nobody else, and only once it is said yes to. Until then the old one stays.
+        begin(true) { $0.allow("npm.example", SitePass(commands: true)); $0.set("video.example", on: false); $0.allow("docs.video.example", SitePass(commands: true, harness: true)); $0.allow("fonts.example", SitePass(browser: true)) }
+        check(field("npm.example", "registry.example") == ("Allows registry.example for commands, with or without www. before it, and no other name under it. npm.example is no longer allowed.", true)
+              && field("fonts.example", "type.example").said.hasPrefix("Allows type.example for the browser, "), "An allowed one says for whom: \(field("npm.example", "registry.example").said)")
+        for (new, why) in [("m.video.example", "You blocked video.example, with everything under it."), ("cloud.example", NetworkWords.cloud), ("nas.local", "nas.local can’t be allowed by its name. For a device on your network, use Local Network.")] {
+            let before = hub.list(id)
+            change("npm.example", new)
+            check(field("npm.example", new) == (why, false) && hub.list(id) == before, "Where the new one can't be let through the field says why, and the old one stays: \(new)")
+        }
+        change("npm.example", "registry.example", shares: true)
+        let commands = NetAllowance(host: "registry.example", commands: true)!, harness = NetAllowance(host: "registry.example", commands: false)!
+        check(hub.lets(id, commands) && !hub.lets(id, harness) && hub.list(id).passes["registry.example"] == SitePass(commands: true, shares: true) && hub.list(id).passes["npm.example"] == nil && !hub.list(id).on.contains("npm.example"),
+              "Allowed for commands stays allowed for commands alone, and the old one is let through no longer: \(hub.list(id).passes)")
+        change("fonts.example", "type.example")
+        check(hub.list(id).passes["type.example"] == SitePass(browser: true), "and for the browser for the browser alone")
+        change("registry.example", "shop.test")
+        check(field("docs.video.example", "shop2.test").said == "shop2.test is on this Mac, so it is reached without being allowed. docs.video.example is no longer allowed." && hub.list(id).passes["shop.test"] == nil && hub.list(id).on.contains("shop.test"), "A name of this Mac needs no word")
+
+        // A blocked site that kept an allowed one shut with it lets that one go: it is said before.
+        check(field("video.example", "films.example").said == "Blocks films.example and everything under it. video.example is then blocked by Block Internet alone. docs.video.example is allowed again." && field("video.example", "shop2.test").said.hasPrefix("Blocks shop2.test and everything under it."),
+              "What was shut with the old one and is allowed is named: \(field("video.example", "films.example").said)")
+        state.change(stand("docs.video.example"), to: "docs.example", in: chat, always: true, shares: false, on: hub)
+        check(state.networks.of(chat.folder).network.list == [OwnSite(name: "docs.example", on: true, pass: SitePass(commands: true, harness: true))], "Let through for the project it is so there: \(state.networks.of(chat.folder).network.list)")
+
+        // Codex's: nothing there can be blocked, and what is let through can get another address.
+        hub.unruled = { _ in true }
+        change("docs.example", "guide.example")
+        check(hub.list(id).passes["guide.example"] == SitePass(commands: true, harness: true) && hub.list(id).passes["docs.example"] == nil, "A chat whose single sites can't be blocked changes an allowed one as well")
+        await state.networks.settled()
+    }
+
+    /// What is open as a site is blocked or gets another address: from the person's word in the list to the connection itself, with the app's
+    /// own watch in between. The site is a stand-in on this Mac.
+    private static func networkSitesOpen(_ root: URL) async throws {
+        let program = try tunnelProgram(root)
+        /// A connection to `site` that stays open for as long as it is let, and how long it lasted after `act`.
+        func open(_ site: String, _ what: String, blocked: Bool, _ first: (NetworkHub, UUID) -> Void, spare: (NetworkHub, UUID) -> Void, _ act: (NetworkHub, UUID) -> Void) async throws {
+            let slow = try NetServer(size: 300, delay: 20), hub = NetworkHub(), chat = UUID(), port = slow.port, reports = NetReports()
+            defer { slow.stop() }
+            hub.policy.keepHistory = false
+            let watch = NetworkWatch(hub: hub, historyFile: root.appendingPathComponent("open.sqlite"), wires: false, scanOnly: true)
+            defer { watch.stop() }
+            hub.set(chat, NetSwitches(blocked: blocked))
+            first(hub, chat)
+            let wired = watch.setup
+            var setup = netSetup(reports)
+            setup.resolve = { _ in ["93.184.215.14"] }
+            setup.connect = { _, _ in Wire.connect("127.0.0.1", port, patience: 5) }
+            (setup.blocked, setup.allowed, setup.rules, setup.began, setup.ended) = (wired.blocked, wired.allowed, wired.rules, wired.began, wired.ended)
+            let network = try ChatNetwork(setup), clock = ContinuousClock(), start = clock.now
+            defer { network.end() }
+            async let said = netChat("/usr/bin/perl \(program) \(site):443 \(Self.said(site))", environment: network.harnessEnvironment()) { network.begin(chat: chat, leader: $0) }
+            while slow.requests == 0, clock.now - start < .seconds(10) { try await Task.sleep(for: .milliseconds(20)) }
+            spare(hub, chat)
+            try await Task.sleep(for: .milliseconds(300))
+            let still = network.connections, acted = clock.now
+            act(hub, chat)
+            _ = try await said
+            let took = clock.now - acted
+            check(slow.requests == 1 && still == 1 && took < .seconds(5), "\(what): an open connection to it ends at once (\(took)), and another site's word ends none (\(still) open before)")
+        }
+        try await open("www.video.example", "A site is blocked", blocked: false, { $0.enclosed.insert($1) }, spare: { $0.block($1, site: "other.example") }) { $0.block($1, site: "video.example") }
+        try await open("films.example", "A blocked site gets this address", blocked: false, { $0.block($1, site: "video.example") }, spare: { $0.change($1, "video.example", to: "other.example", pass: nil) }) { $0.change($1, "other.example", to: "films.example", pass: nil) }
+        try await open("npm.example", "An allowed site gets another address", blocked: true, { $0.allow($1, NetAllowance.both("npm.example")); $0.allow($1, NetAllowance.both("a.example")) },
+                       spare: { $0.change($1, "a.example", to: "b.example", pass: SitePass(commands: true, harness: true)) }) { $0.change($1, "npm.example", to: "registry.example", pass: SitePass(commands: true, harness: true)) }
+        try await open("npm.example", "An allowed site is switched off in a Codex chat", blocked: true, { hub, chat in hub.unruled = { _ in true }; hub.allow(chat, NetAllowance.both("npm.example")) }, spare: { $0.shutAgain($1, "a.example") }) { $0.shutAgain($1, "npm.example") }
     }
 
     private static func networkSitesBook(_ root: URL) async throws {

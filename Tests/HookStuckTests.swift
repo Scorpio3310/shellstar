@@ -235,6 +235,23 @@ extension Tests {
               "A call that comes to something else each time gets on: a counter, a job that is waited for")
         check(found((1 ... 4).map { ran("curl", "\($0) %", "curl", changes: true) } + Array(repeating: ran("curl", "4 %", "curl", changes: true), count: 4))?.count == 5,
               "Until it stands still")
+        // Three other steps, and it has moved on: what it repeated goes, and comes back with the next of it, for nobody to be called again.
+        var past = StuckWatch(at: start)
+        for second in 1 ... 5 { past.record(ran("grep", "none", "grep"), at: at(Double(second))) }
+        let called = past.shown.map { past.tell($0) } ?? false
+        past.record(ran("read 1", "a"), at: at(6))
+        past.record(ran("read 2", "b"), at: at(7))
+        check(called && past.shown?.count == 5, "Two other steps may be part of the round")
+        past.record(ran("read 3", "c"), at: at(8))
+        check(past.shown == nil, "After three it has moved on")
+        past.record(ran("grep", "none", "grep"), at: at(9))
+        check(past.shown?.count == 6 && !past.tell(past.shown!), "Back at it, it shows again, and nobody is called twice")
+        past.record(ran("edit new", "ok", file: "h"), at: at(10))
+        check(past.shown == nil, "An edit that worked ends it at once")
+        var fails = StuckWatch(at: start)
+        for second in 1 ... 3 { fails.record(step("make", failed: true), at: at(Double(second))) }
+        for second in 4 ... 6 { fails.record(ran("look \(second)", "x"), at: at(Double(second))) }
+        check(fails.shown == nil, "So it is with a failure")
         // A click in the browser is the hub's to count, by what was seen of it. A look at the page is a step as any other.
         func helper(_ words: String) -> HookStep? { HookEvents.step(name: "bash", input: ["command": "\"$SHELLSTAR_BROWSER_HELPER\" " + words], failed: false, error: nil, answer: "same", key: HookPrint.key(HookPrint.newKey())!) }
         check(helper("click e5 && \"$SHELLSTAR_BROWSER_HELPER\" snapshot")?.clicks == true && helper("press Enter")?.clicks == true && helper("snapshot")?.clicks == nil
@@ -269,8 +286,10 @@ extension Tests {
 
         // No flicker: what shows stays while it lasts; another waits behind it, and shows once this one is put away.
         watch.begin(at: start)
-        for second in 1 ... 3 { watch.record(step("c4", failed: true), at: at(Double(second))) }
-        for second in 4 ... 6 { watch.record(step("e5", failed: true, name: "Edit", file: "f2"), at: at(Double(second))) }
+        for second in 1 ... 3 {
+            watch.record(step("c4", failed: true), at: at(Double(2 * second - 1)))
+            watch.record(step("e5", failed: true, name: "Edit", file: "f2"), at: at(Double(2 * second)))
+        }
         check(watch.shown?.kind == .failing && watch.shown?.count == 3, "A second finding does not take the place of the first")
         watch.record(step("c4", failed: true), at: at(7))
         check(watch.shown?.kind == .failing && watch.shown?.count == 4, "The first goes on, counted")

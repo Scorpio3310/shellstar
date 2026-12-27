@@ -264,6 +264,17 @@ extension Tests {
         check(ChatDock.notice(state, chat, conversation) == .stuck, "and comes back with the turn")
         chat.dismissStuck()
         check(chat.stuck == nil && ChatDock.notice(state, chat, conversation) == nil, "Put away, it is gone for the turn")
+        // The question goes into the turn where the harness takes it, and else after a stop, before what waits. What is written stays.
+        chat.stands(BrowserHub.Still(step: .init(at: "e5", name: "Place Order", role: "button"), tab: "t1", generation: 1, page: 0, times: 7))
+        check(chat.stuck?.kind == .clicking && ChatDock.notice(state, chat, conversation) == .stuck, "A click again and again is told by the browser itself")
+        conversation.draft = "Later: the colours"
+        chat.askWhy()
+        let asked = "You clicked “Place Order” 7 times and nothing changed. Stop, tell me what blocks you, and propose another approach before you go on."
+        check(await soon { conversation.transcript.turns.flatMap(\.items).contains { if case .user(let said) = $0.content { said.text == asked } else { false } } },
+              "Ask Why sends the question about it")
+        check(chat.stuck == nil && conversation.draft == "Later: the colours" && conversation.queued.isEmpty, "The strip goes, and the composer keeps what was being written")
+        conversation.draft = ""
+        _ = await soon { chat.activity == .working }
         let terminal = OpenChat.still(folder: folder, model: name, tool: "codex", phase: .running, activity: .working)
         state.terminals.add(terminal)
         fail(terminal)

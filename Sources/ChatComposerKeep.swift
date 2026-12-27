@@ -67,6 +67,14 @@ extension ChatSessionController {
         await stop()
     }
 
+    /// Sends a message of the app's own that the person asked for with a button, as Send Now does. The composer keeps what it holds.
+    /// One that could not be sent waits over the composer, where the person sees it.
+    func sendAtOnce(_ text: String) async {
+        let message = ChatQueuedMessage(text: text)
+        queued.insert(message, at: 0)
+        do { try await sendNow(message.id) } catch { note("The question could not be sent now, and waits for the end of the turn.") }
+    }
+
     /// The turn that a Send Now stopped has ended: its message goes, and the rest of the queue waits. False when no
     /// message is waiting to go now.
     func sendJumping() -> Bool {

@@ -129,12 +129,9 @@ extension Tests {
         }
         apply(.text(id: "m1", "<tool_call>{\"name\": \"read\", \"arguments\": {}}</tool_call>"))
         apply(.turnEnded(.endTurn, usage: nil))
-        let loopNote = transcript.item("shellstar-check-tool-loop-t1").flatMap { item -> ChatNote? in if case .notice(let note) = item.content { note } else { nil } }
-        check(notes.map(\.id) == ["shellstar-check-tool-loop-t1", "shellstar-check-tool-loop-t1", "shellstar-check-tool-as-text-t1"]
-              && notes[0].note.text.contains("3 times in a row (src/a.ts)") && notes[0].note.level == .warning
-              && loopNote?.text.contains("4 times in a row (src/a.ts)") == true
-              && transcript.turns.last?.items.filter { $0.id.hasPrefix("shellstar-check-") }.count == 2,
-              "Each finding is said once a turn, as a note in the conversation: the loop from its third call on, counting, the call as text at the turn's end")
+        check(notes.map(\.id) == ["shellstar-check-tool-as-text-t1"] && notes[0].note.level == .warning
+              && transcript.turns.last?.items.filter { $0.id.hasPrefix("shellstar-check-") }.count == 1,
+              "Each finding is said once a turn, as a note in the conversation, and the same call again and again only over the composer")
 
         // MARK: A model with less context than its harness needs to start
         check(HarnessStart.needs("codex") == 16 * 1024 && HarnessStart.needs("claude") == 18 * 1024 && HarnessStart.needs("qwen") == 13 * 1024

@@ -57,10 +57,13 @@ struct StuckFinding: Equatable, Sendable {
 /// before, and that worked. So the tests may run after each edit, and the state of the repository be asked for as often as one
 /// likes, while an edit and its opposite by turns, or the same two commands, are a circle. Without the call's answer, as in a
 /// harness's terminal that does not say it, the same input alone counts.
-/// Otherwise what was found stays until the turn ends, so that the bar does not come and go. Put away, a finding stays
+/// What was found stays while it lasts, and goes once the chat has done three other steps since, or the turn ends. When it
+/// comes back the person is not called again. Put away, a finding stays
 /// away for the rest of the turn; another one can still show.
 struct StuckWatch: Sendable {
     static let failures = 3, repeats = 5, edits = 3
+    /// So many other steps, and the chat has moved on. Those that go round together are fewer.
+    static let past = 3
     static let longReply: TimeInterval = 8 * 60
     /// The engine and the app have clocks of their own, and a report takes a moment to arrive: a reply that seems to have
     /// begun this long before the chat's last tool call ended may have begun after it.
@@ -75,6 +78,8 @@ struct StuckWatch: Sendable {
     /// How many times each call came to the same since something new was done, and what it came to.
     private var runs: [String: Int] = [:]
     private var answers: [String: String] = [:]
+    /// How many other steps have ended since each call last did, and since each file's last edit.
+    private var since: [String: Int] = [:]
     /// How many times each call ended in each failure since it last worked, by the call and the error.
     private var failures: [String: Int] = [:]
     /// The calls that failed since they last worked. Their failures say what they repeat.
@@ -105,6 +110,9 @@ struct StuckWatch: Sendable {
         reply = nil
         if calls[step.call] == nil, step.changes == true, step.failed != true { runs = [:] }
         calls[step.call] = Call(name: step.name, command: step.command, file: step.file)
+        for key in since.keys where key != step.call && key != step.file { since[key, default: 0] += 1 }
+        since[step.call] = 0
+        if let file = step.file { since[file] = 0 }
         // Another answer than the last time: it got somewhere, as a page further on or a job that comes along.
         if let answer = step.answer {
             if let last = answers[step.call], last != answer { runs[step.call] = 0 }
@@ -159,18 +167,20 @@ struct StuckWatch: Sendable {
 
     private mutating func update() {
         var found: [StuckFinding] = []
+        func lasts(_ key: String) -> Bool { since[key] ?? 0 < Self.past }
         for (key, count) in failures where count >= Self.failures {
             let call = String(key.prefix { $0 != "|" }), about = calls[call]
+            guard lasts(call) else { continue }
             found.append(StuckFinding(kind: .failing, count: count, name: about?.name ?? "", command: about?.command, subject: "failing " + key))
         }
         var edited: Set<String> = []
-        for (file, count) in edits where count >= Self.edits {
+        for (file, count) in edits where count >= Self.edits && lasts(file) {
             edited.insert(file)
             let name = calls.values.first { $0.file == file }?.name ?? ""
             found.append(StuckFinding(kind: .editing, count: count, name: name, file: names[file], subject: "editing " + file))
         }
         // A call that fails is told by its failures, and an edit of a file whose edits fail by those.
-        for (call, count) in runs where count >= Self.repeats && !failing.contains(call) {
+        for (call, count) in runs where count >= Self.repeats && !failing.contains(call) && lasts(call) {
             let about = calls[call]
             if let file = about?.file, edited.contains(file) { continue }
             found.append(StuckFinding(kind: .repeating, count: count, name: about?.name ?? "", command: about?.command, subject: "repeating " + call))
@@ -256,7 +266,9 @@ enum StuckWords {
         case .writing: return "\(model(finding.name)) has written one reply for \(minutes(finding.count))"
         }
     }
-    /// What Interrupt and Ask Why sends the model. Nil for a long reply: there is no step to ask about.
+    /// The harnesses whose turn takes a message as it runs (`ChatEngine.steer`), so that nothing has to be stopped to ask.
+    static let joins: Set<String> = ["claude", "codex"]
+    /// What Interrupt and Ask Why, and in the Chat view Ask Why, sends the model. Nil for a long reply: there is no step to ask about.
     static func question(_ finding: StuckFinding) -> String? {
         let ask = " Stop, tell me what blocks you, and propose another approach before you go on."
         let times = "\(finding.count) times"

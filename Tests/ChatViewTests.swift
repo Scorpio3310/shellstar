@@ -2124,8 +2124,8 @@ extension Tests {
         state.show(localChat)
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
         let noted = local.turns.last?.items.compactMap { item -> String? in if case .notice = item.content { item.id } else { nil } } ?? []
-        check(noted == ["shellstar-check-tool-loop-" + (local.turns.last?.id ?? ""), "shellstar-check-tool-as-text-" + (local.turns.last?.id ?? "")],
-              "A local model that runs one command three times and writes its edit as text gets two quiet notes · " + suffix)
+        check(noted == ["shellstar-check-tool-as-text-" + (local.turns.last?.id ?? "")],
+              "A local model that writes its edit as text gets a quiet note · " + suffix)
         try render(window, "ChatView-LocalChecks-" + suffix, Self.chatViewSize)
         terminals.close(localChat)
 

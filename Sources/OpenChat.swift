@@ -883,6 +883,14 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     var interrupts: Bool { running && (conversation != nil || StuckKeys.escapes(tool) != nil) }
     /// Whether Interrupt and Ask Why can be offered: the harness says when its turn is over, and there is a step to ask about.
     var asksWhy: Bool { interrupts && conversation == nil && StuckKeys.answers(tool) && stuck.flatMap(StuckWords.question) != nil }
+    /// In the Chat view: the question about what it repeats, sent as Send Now sends a message. Claude Code and Codex take it into the
+    /// turn that runs; elsewhere the turn is stopped, and it goes as the next message.
+    func askWhy() {
+        guard let conversation, let finding = stuck, let question = StuckWords.question(finding) else { return }
+        _ = watch.tell(finding)
+        dismissStuck()
+        Task { await conversation.sendAtOnce(question) }
+    }
     /// Presses the harness's own key that stops its turn, as the person would. In Chat mode the engine stops it.
     func interrupt() {
         if let conversation {

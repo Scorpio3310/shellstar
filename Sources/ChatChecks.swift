@@ -1,14 +1,13 @@
 import Foundation
 
 // Quiet checks on what local models get wrong, run on the events as they come (see ChatSessionController's `take`):
-// a tool call written as text instead of made, the same tool call over and over, output that repeats itself, and the
+// a tool call written as text instead of made, output that repeats itself, and the
 // model's own tokens (`<think>`, harmony's `<|channel|>`) left in its words. Each finding is said once a turn, as a
 // note in the conversation with what helps, and nothing is stopped: the person decides.
 
 /// One kind of finding.
 enum ChatCheck: String, CaseIterable, Sendable {
     case toolAsText = "tool-as-text"
-    case toolLoop = "tool-loop"
     case repeating
     case leaked
 
@@ -19,9 +18,6 @@ enum ChatCheck: String, CaseIterable, Sendable {
             // The reply itself is folded into a row that says it wrote a tool call as text (`ChatCallAsText`).
             return ChatNote(level: .warning, text: "Nothing ran: the engine may not parse this model’s tool calls. "
                 + "Try another model, or a lower temperature.")
-        case .toolLoop:
-            return ChatNote(level: .warning, text: "The model made the same tool call\(detail). "
-                + "Stop the turn and say what to do instead, or try another model.")
         case .repeating:
             return ChatNote(level: .warning, text: "The reply is repeating itself. "
                 + "Stop the turn; a lower temperature or a repetition penalty in the engine’s settings helps.")
@@ -95,20 +91,12 @@ enum ChatCheck: String, CaseIterable, Sendable {
         return false
     }
 
-    /// The tool call repeated at the end of a turn's calls, and how many times in a row, from three times on.
-    static func loop(_ calls: [ChatToolCall]) -> (call: ChatToolCall, times: Int)? {
-        guard let last = calls.last else { return nil }
-        let key = { (call: ChatToolCall) in call.name + "\u{0}" + (call.input.isEmpty ? call.title : call.input) }
-        let times = calls.reversed().prefix { key($0) == key(last) }.count
-        return times >= 3 ? (last, times) : nil
-    }
 }
 
-/// What the checks have said in a run, so that each says its finding once a turn, and where they last looked. The
-/// note of a loop goes on counting under its id as the loop goes on.
+/// What the checks have said in a run, so that each says its finding once a turn, and where they last looked. The same call
+/// again and again is not among them: the strip over the composer says that, and once (`StuckWatch`).
 struct ChatChecks {
     private var said = Set<String>()
-    private var loops: [String: Int] = [:]
     /// The length of each text item when it was last looked at, so that a long reply is looked at every 1,500 characters.
     private var looked: [String: Int] = [:]
 
@@ -126,17 +114,6 @@ struct ChatChecks {
         case .text(let id, _):
             guard case .assistant(let text)? = transcript.item(id)?.content else { break }
             found += Self.text(text.text)
-        case .toolStarted, .toolInput, .toolFinished:
-            let calls = turn.items.compactMap { item -> ChatToolCall? in
-                guard item.parent == nil, case .tool(let call) = item.content else { return nil }
-                return call
-            }
-            if let (call, times) = ChatCheck.loop(calls), times > loops[turn.id] ?? 0 {
-                loops[turn.id] = times
-                said.remove(turn.id + "\u{0}" + ChatCheck.toolLoop.rawValue)
-                let what = call.title.isEmpty ? call.name : call.title
-                found.append((.toolLoop, " \(times) times in a row (\(what.count > 60 ? String(what.prefix(59)) + "…" : what))"))
-            }
         case .turnEnded:
             // The turn's last words, after which no call came: a call in them was never made.
             let last = turn.items.last { item in

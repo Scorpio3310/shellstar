@@ -512,6 +512,31 @@ struct ClaudeStreamAssistant: Sendable, Equatable, Decodable {
     static let unanswered = "No response requested."
 }
 
+/// Who wrote a line that stands in the person's name. Claude Code writes such lines itself: that an agent, a workflow or a
+/// command in the background has ended (`<task-notification>`), reminders to the model, the output of its own commands. They
+/// go by their sender, which newer versions name, so that a person who pastes such a text sees their message.
+enum ClaudeSender {
+    /// Whether the sender a line names (`origin`) is Claude Code: neither the person nor somebody who writes to the chat from
+    /// elsewhere. False for a line that names none.
+    static func harness(_ origin: String?) -> Bool { origin.map { !["human", "channel", "peer"].contains($0) } ?? false }
+
+    /// The forms of what Claude Code writes down in the person's name without saying so: a command that it ran itself, as
+    /// written down and with its output, and a Stop.
+    static func form(_ text: String) -> Bool {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ["<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>", "<command-name>", "<command-message>", "<command-args>", "<bash-input>", "<bash-stdout>",
+                "<bash-stderr>", "<user-memory-input>", "[Request interrupted by user"].contains { words.hasPrefix($0) }
+    }
+
+    /// Whether a record of a conversation has the person's words. `source` is its `promptSource`, of which `sources` are the
+    /// person's. Older versions name neither: there words that begin with a tag are Claude Code's.
+    static func person(origin: String?, source: String?, sources: Set<String> = ["typed", "queued", "sdk"], text: String) -> Bool {
+        guard !harness(origin), !form(text) else { return false }
+        if let source { return sources.contains(source) }
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<")
+    }
+}
+
 /// A user message: tool results, the person's own words, or text Claude Code adds to the conversation.
 struct ClaudeStreamUser: Sendable, Equatable, Decodable {
     var content: [ClaudeStreamBlock]
@@ -528,6 +553,8 @@ struct ClaudeStreamUser: Sendable, Equatable, Decodable {
     /// The command Claude Code ran itself whose output this message is, such as `model` after a `set_model` request or
     /// `compact` after /compact (`local_command_run`). It comes as an echo of a message nobody sent.
     var localCommand: String?
+    /// Who wrote it, where Claude Code says so, such as `task-notification` (`ClaudeSender`).
+    var origin: String?
 
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: ClaudeStreamKey.self)
@@ -539,15 +566,12 @@ struct ClaudeStreamUser: Sendable, Equatable, Decodable {
         isSynthetic = fields.bool("isSynthetic") ?? false
         toolUseResult = fields.json("tool_use_result")
         localCommand = fields.nested("local_command_run")?.string("command")
+        origin = fields.json("origin")?["kind"]?.string
     }
 
-    /// Claude Code's own words in the conversation rather than the person's: a local command's output, or the command
-    /// as Claude Code writes it down (`<command-name>/context</command-name>…`).
-    var local: Bool {
-        if localCommand != nil { return true }
-        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return ["<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>", "<command-name>"].contains { words.hasPrefix($0) }
-    }
+    /// Claude Code's own words in the conversation rather than the person's: that an agent has ended, a reminder, a local
+    /// command's output, or the command as Claude Code writes it down (`<command-name>/context</command-name>…`).
+    var harness: Bool { isSynthetic || localCommand != nil || ClaudeSender.harness(origin) || ClaudeSender.form(text) }
 
     var toolResults: [ClaudeStreamToolResult] {
         content.compactMap { if case .toolResult(let result) = $0 { result } else { nil } }

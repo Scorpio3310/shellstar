@@ -200,15 +200,14 @@ enum Sessions {
     static func prompt(_ record: [String: Any]) -> String? {
         guard record["isMeta"] as? Bool != true, record["isSidechain"] as? Bool != true,
               record["isCompactSummary"] as? Bool != true, record["toolUseResult"] == nil,
-              ["typed", "queued"].contains(record["promptSource"] as? String ?? "typed"),
               let content = (record["message"] as? [String: Any])?["content"] else { return nil }
         let text: String
         if let plain = content as? String { text = plain }
         else if let parts = content as? [[String: Any]] {
             text = parts.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: " ")
         } else { return nil }
-        guard let line = tidy(text), !line.hasPrefix("<") else { return nil }
-        return line
+        guard ClaudeSender.person(origin: (record["origin"] as? [String: Any])?["kind"] as? String, source: record["promptSource"] as? String, sources: ["typed", "queued"], text: text) else { return nil }
+        return tidy(text)
     }
 
     static func tidy(_ value: Any?) -> String? {

@@ -246,7 +246,7 @@ extension ClaudeHistory {
             if let parent = record["parentUuid"]?.string ?? record["logicalParentUuid"]?.string { parents[id] = parent }
             guard ["user", "assistant", "system", "attachment"].contains(type) else { continue }
             leaf = id
-            if type == "user", record["toolUseResult"] == nil, record["isMeta"]?.bool != true, !line.contains("\"tool_result\"") {
+            if type == "user", record["toolUseResult"] == nil, record["isMeta"]?.bool != true, !ClaudeSender.harness(record["origin"]?["kind"]?.string), !line.contains("\"tool_result\"") {
                 prompts.append(id)
             }
         }

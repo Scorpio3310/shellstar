@@ -357,6 +357,7 @@ extension Tests {
         chatClaudeCrew()
         try await chatClaudeCrewLulls()
         try await chatClaudeCrewEnds()
+        try await chatClaudeOwnLines()
         try chatClaudeRecordedUnanswered()
         chatClaudeNewConversation()
     }
@@ -672,6 +673,53 @@ extension Tests {
         for line in lines { played.say(line) }
         await log.settle()
         return (played, engine, log)
+    }
+
+    /// Lines that stand in the person's name and are Claude Code's: after a Stop the next message brings one for each agent that
+    /// was killed (as Claude Code 2.1.353 sent it). Neither live nor from the records is it a message, and a person who writes
+    /// the same words sees them.
+    static func chatClaudeOwnLines() async throws {
+        func users(_ turns: [ChatTurn]) -> [String] { turns.flatMap(\.items).compactMap { if case .user(let message) = $0.content { message.text } else { nil } } }
+        let killed = "<task-notification>\\n<task-id>a</task-id>\\n<tool-use-id>one</tool-use-id>\\n<status>killed</status>\\n<summary>Task \\\"a\\\" was stopped</summary>\\n</task-notification>"
+        func own(_ uuid: String, _ text: String, _ more: String) -> String { #"{"type":"user","message":{"role":"user","content":"\#(text)"},"parent_tool_use_id":null,"uuid":"\#(uuid)","isReplay":true\#(more)}"# }
+        let sender = #","origin":{"kind":"task-notification","runId":"r"}"#
+        let (claude, engine, log) = try await played(Played.atWork)
+        await engine.interrupt()
+        claude.say(Played.ended("a", "killed"), Played.live(), Played.ended("b", "killed"), Played.idle)
+        await log.settle()
+        try await engine.send(ChatUserMessage(text: "Go on"))
+        claude.say(Played.begins, own("u-own", killed, sender), own("u-reminder", "<system-reminder>\\nBe brief\\n</system-reminder>", #","isSynthetic":true"#), own("u-stop", "[Request interrupted by user]", ""),
+                   Played.words("m2", "On it."), Played.result(1), Played.idle)
+        await log.settle()
+        check(users(log.chat.turns) == ["Look at both", "Go on"] && log.chat.turns.count == 2 && log.chat.turns.last?.stop == .endTurn && log.chat.turns.last?.items.count == 2,
+              "What Claude Code writes in the person's name after a Stop is no message: \(users(log.chat.turns)) \(log.chat.turns.map { $0.stop.map { "\($0)" } ?? "open" })")
+        // A command in the background that has ended: Claude Code answers it by itself, in a turn without a message.
+        claude.say(Played.begins, own("u-command", killed, sender), Played.words("m3", "The server has ended."), Played.result(1), Played.idle)
+        await log.settle()
+        check(log.chat.turns.count == 3 && users(log.chat.turns) == ["Look at both", "Go on"] && log.chat.turns.last?.items.count == 1 && log.chat.turns.last?.stop == .endTurn, "Its answer to such a line stands without one: \(log.chat.turns.count) \(users(log.chat.turns))")
+        // The person writes the same words, and Claude Code echoes them by their id.
+        let pasted = "<task-notification>\nWhy did I get this?"
+        try await engine.send(ChatUserMessage(text: pasted))
+        await log.settle()
+        check(users(log.chat.turns).last == pasted, "A person who pastes such a text sees their message: \(users(log.chat.turns))")
+        await engine.stop()
+
+        func record(_ uuid: String, _ text: String, _ more: String) -> String { #"{"type":"user","uuid":"\#(uuid)","isSidechain":false,"message":{"role":"user","content":"\#(text)"},"timestamp":"2026-12-27T10:11:28.570Z"\#(more)}"# }
+        func reply(_ uuid: String, _ text: String) -> String { #"{"type":"assistant","uuid":"\#(uuid)","isSidechain":false,"message":{"id":"\#(uuid)","role":"assistant","content":[{"type":"text","text":"\#(text)"}],"stop_reason":"end_turn"},"timestamp":"2026-12-27T10:11:29.570Z"}"# }
+        let sdk = #","promptSource":"sdk","turnOrigin":"sdk""#, system = #","promptSource":"system","turnOrigin":"task_notification","origin":{"kind":"task-notification","producer":"session-task"}"#
+        let lines = [record("1", "Look at both", sdk), reply("2", "Two agents look at it."), record("3", killed, system), record("4", "<system-reminder>\\nBe brief\\n</system-reminder>", #","isMeta":true"#), record("5", "Go on", sdk), reply("6", "On it."),
+                     record("7", "<task-notification>\\nWhy did I get this?", sdk), reply("8", "It is Claude Code's."), record("9", "<command-name>/context</command-name>", sdk), record("10", "<div>What is wrong here?</div>", sdk), reply("11", "Nothing."),
+                     #"{"type":"attachment","uuid":"12","attachment":{"type":"queued_command","commandMode":"task-notification","prompt":"\#(killed)"}}"#, #"{"type":"attachment","uuid":"13","attachment":{"type":"queued_command","commandMode":"prompt","prompt":"<b>And this?</b>"}}"#]
+        var past = ChatTranscript(session: ChatSession(harness: "claude", folder: "/p", model: "m", permission: .ask))
+        for event in ClaudeHistory.events(lines.map { Substring($0) }, folder: "/p") { past.apply(event) }
+        check(users(past.turns) == ["Look at both", "Go on", "<task-notification>\nWhy did I get this?", "<div>What is wrong here?</div>", "<b>And this?</b>"] && past.turns.count == 4, "The records go by who sent a line: \(users(past.turns)) in \(past.turns.count)")
+        let old = [record("1", "Look", ""), reply("2", "Yes."), record("3", killed, ""), record("4", "Go on", "")]
+        var older = ChatTranscript(session: ChatSession(harness: "claude", folder: "/p", model: "m", permission: .ask))
+        for event in ClaudeHistory.events(old.map { Substring($0) }, folder: "/p") { older.apply(event) }
+        check(users(older.turns) == ["Look", "Go on"], "In older records, which name no sender, by its form: \(users(older.turns))")
+        func title(_ line: String) -> String? { (try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]).flatMap(Sessions.prompt) }
+        let typed = #","promptSource":"typed""#
+        check(title(record("1", killed, system)) == nil && title(record("1", killed, "")) == nil && title(record("1", "Look at both", typed)) == "Look at both" && title(record("1", "<div> is empty", typed)) == "<div> is empty", "Nor is such a line a conversation's title")
     }
 
     /// Every way a turn with agents could stay open for ever, or end while they work.

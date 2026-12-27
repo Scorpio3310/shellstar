@@ -1001,9 +1001,14 @@ actor ClaudeStreamEngine: ChatEngine {
         }
         let text = user.text
         if user.isReplay {
-            // Claude Code echoes its own local commands too, as messages nobody sent: the output of the `/model` that a
-            // `set_model` request runs, and after a /compact the ones it keeps. They are not the person's.
-            guard !echoed(user.uuid, text), user.parentToolUseID == nil, !user.local else { return }
+            // Claude Code echoes lines of its own too, as messages nobody sent: the output of the `/model` that a `set_model`
+            // request runs, after a /compact the ones it keeps, and with the message after a Stop that the agents were killed.
+            // They are not the person's. What the person wrote here is known by its id, whatever it says.
+            guard !echoed(user.uuid, text), user.parentToolUseID == nil else { return }
+            guard !user.harness else {
+                if text.hasPrefix("[Request interrupted by user") { interrupted = true }
+                return
+            }
             let id = user.uuid ?? "\(tag)-user-\(turns + 1)"
             open(id)
             item(.user(id: id, ChatUserMessage.restored(text)))

@@ -151,6 +151,7 @@ extension Tests {
         try await undoReviewStrip(root)
         try await undoReviewStripBlind(root)
         try await undoReviewSaidAgain(root)
+        try await undoReviewTerminal(root)
         try await undoReviewGlance(root)
         try await undoReviewGlanceGives(root)
         if env["SHELLSTAR_TEST_LARGE"] != nil { try await undoReviewGlanceCost(root) }
@@ -624,5 +625,60 @@ extension Tests {
         let numbers = try await through(many, "again-199")
         print("MEASURED 200 turns of ten steps said again, taken in: \(ContinuousClock.now - began)")
         check(many.undo.turns.count == 40 && many.undo.turns["again-199"]?.count == 1 && numbers == [40], "again: of two hundred turns every one has what it had: \(many.undo.turns.count), \(numbers)")
+    }
+
+    /// A turn made in the terminal has no pictures, and the strip says so; one that changed nothing had them, and is known for it
+    /// after a new start too, also where another turn began with the same words.
+    @MainActor private static func undoReviewTerminal(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review terminal"), bench = it.bench
+        try bench.write("a.txt", "1\n")
+        await it.keeper.store(bench.project).warm()
+        let began = Date()
+        func turn(_ words: String, _ command: () throws -> Void = {}) async throws {
+            let before = it.chat.turns.count
+            try await it.chat.send(words)
+            try await it.until { it.chat.turns.count > before && it.chat.busy }
+            await it.engine.say(.toolStarted(id: "go-\(before)", name: "Bash", kind: .execute, title: "make"), .toolFinished(id: "go-\(before)", output: "", failed: false))
+            try command()
+            await it.engine.say(.turnEnded(.endTurn, usage: nil))
+            try await it.until { !it.chat.busy }
+            _ = await it.chat.undo.result(of: it.chat.turns.last?.id ?? "")
+        }
+        try await turn("Go on") { try bench.write("a.txt", "2\n") }
+        try await turn("Go on")
+        check(it.chat.undo.turns.count == 1 && it.chat.undo.unmoved.count == 1 && it.chat.blind == nil, "terminal: one turn changed a file, and one nothing")
+        // As the records have them, with their times and under other ids, and one more from the terminal.
+        func history(_ terminal: Bool, at time: Date = Date()) -> ChatHistory {
+            var turns = it.chat.turns.enumerated().map { index, turn in
+                ChatTurn(id: "kept-\(index)", items: turn.items, stop: turn.stop, began: began.addingTimeInterval(1), ended: Date())
+            }
+            if terminal {
+                let call = ChatToolCall(name: "Bash", kind: .execute, title: "make", inputState: .whole, status: .done)
+                turns.append(ChatTurn(id: "terminal", items: [ChatItem(id: "t-1", content: .user(ChatUserMessage(text: "In the terminal"))), ChatItem(id: "t-2", content: .tool(call))],
+                                      stop: .endTurn, began: time, ended: time))
+            }
+            return ChatHistory(turns: turns)
+        }
+        func again(_ history: ChatHistory) async throws -> ChatSessionController {
+            let chat = ChatSessionController(harness: "claude", folder: bench.project, model: "m", session: it.chat.session, copies: UndoKeeper(it.keeper.base, limits: it.keeper.limits, tools: bench.tools)) { _ in FakeChatEngine() }
+            chat.load(history)
+            try await it.until { chat.undo.known }
+            return chat
+        }
+        let same = try await again(history(false))
+        check(same.undo.turns["kept-0"]?.count == 1 && same.undo.turns["kept-1"] == nil && same.undo.unchanged("kept-1"), "terminal: after a new start each has what is its own, though both began with the same words: \(same.undo.turns.keys.sorted())")
+        check(same.blind == nil, "terminal: and nothing is said of a turn that changed nothing")
+        let terminal = try await again(history(true))
+        check(terminal.blind == .unseen && ChatChangesStrip.blind(.unseen) == "What some commands changed isn’t counted: no copies are made while a chat runs in its terminal.",
+              "terminal: of one that ran in the terminal the strip says that only edits count: \(String(describing: terminal.blind))")
+        check(terminal.standing.map { ChatRevert.relative($0.path, folder: bench.project) } == ["a.txt"], "terminal: and the list is what it was")
+        // A store from before such turns were written down says nothing of the time before.
+        let paper = it.keeper.store(bench.project).place.appendingPathComponent("turns.json")
+        var book = try JSONSerialization.jsonObject(with: Data(contentsOf: paper)) as? [String: Any] ?? [:]
+        check(book["since"] != nil && (book["still"] as? [Any])?.count == 1, "terminal: both are in the book")
+        (book["since"], book["still"]) = (nil, nil)
+        try JSONSerialization.data(withJSONObject: book).write(to: paper)
+        let old = try await again(history(true, at: began))
+        check(old.blind == nil && old.undo.turns.count == 1, "terminal: of the time before that nothing is claimed: \(String(describing: old.blind))")
     }
 }

@@ -149,14 +149,15 @@ extension ChatUndo {
     var vanished: Set<String> { Set(passed.filter { $0.value.all && turns[$0.key] == nil && without[$0.key] == nil }.keys) }
 
     /// Why what the commands of a turn changed is not known: it ran one, and there are no pictures. Nil when it is known, and when
-    /// there is no saying, as a turn from before that changed nothing leaves nothing either.
+    /// there is no saying, as a turn that changed nothing left nothing either before these were written down (`since`).
     func blind(_ turn: ChatTurn) -> UndoReason? {
         guard turns[turn.id] == nil, !ending.contains(turn.id), !unchanged(turn.id), Self.ran(turn) else { return nil }
         if let kept = without[turn.id] { return kept.before.isEmpty ? kept.missing : nil }
         if let reason = unpictured(turn.id) ?? off { return reason }
         guard keeps else { return .off }
-        guard !turn.open, let ended = turn.ended ?? turn.began, Date().timeIntervalSince(ended) > age else { return nil }
-        return .gone
+        guard !turn.open, looking == 0, let ended = turn.ended ?? turn.began else { return nil }
+        if Date().timeIntervalSince(ended) > age { return .gone }
+        return since.map { (turn.began ?? ended) > $0 } == true ? .unseen : nil
     }
     /// One name for a file, however the harness writes it, on a disk that may take capitals and small letters for the same.
     static func key(_ path: String, folder: String) -> UndoPath { UndoPath(ChatRevert.relative(path, folder: folder)).folded }

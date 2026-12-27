@@ -55,6 +55,8 @@ enum UndoReason: Error, Equatable, Sendable, Codable {
     case elsewhere
     /// The copies of this turn are not there any more.
     case gone
+    /// None were ever made of it: it ran in the terminal, or outside the app.
+    case unseen
     /// The project's folder is not where it was: moved, renamed, or on a disk that is away. The copies are kept.
     case away
 
@@ -73,6 +75,7 @@ enum UndoReason: Error, Equatable, Sendable, Codable {
         case .switched: "This turn switched to another branch, so its files can’t be put back here."
         case .elsewhere: "The project is on another branch now, so this turn’s files can’t be put back here."
         case .gone: "The copies for this turn are gone."
+        case .unseen: "No copies were made during this turn."
         case .away: "The project’s folder isn’t there now. The copies are kept."
         }
     }
@@ -97,6 +100,7 @@ enum UndoReason: Error, Equatable, Sendable, Codable {
         case .failed: "the project’s folder could not be looked through."
         case .switched, .elsewhere: "the project is on another branch now."
         case .gone: "the copies are gone."
+        case .unseen: "no copies are made while a chat runs in its terminal."
         case .away: "the project’s folder isn’t there now."
         }
     }
@@ -126,6 +130,8 @@ struct UndoLimits: Sendable {
     var grace: Duration = .milliseconds(500)
     var age: TimeInterval = 7 * 86_400
     var turns = 100
+    /// The turns that changed nothing, of which only a line each is kept.
+    var still = 1_000
     /// All the copies together, and the space the Mac must have left for any.
     var store: Int64 = 5_000_000_000
     var free: Int64 = 5_000_000_000
@@ -330,6 +336,8 @@ struct UndoTurn: Codable, Equatable, Identifiable, Sendable {
     /// then is in it too.
     var cut: Bool?
     var undone: Undone?
+    /// It changed nothing: it is kept only to be known as one that had pictures.
+    var rested: Bool { before.isEmpty && missing == nil }
     /// The files the harness was told of as undone, while it takes them for that; and those of them that were redone,
     /// which it has not been told of yet.
     var told: [String]?
@@ -475,6 +483,10 @@ actor TurnUndo {
         /// A picture has been taken whole: from then on only what changed has to be read.
         var whole = false
         var turns: [UndoTurn] = []
+        /// The turns that changed nothing, by no more than what finds them again, and since when they are written down: a turn from
+        /// after that which is in neither list had no pictures.
+        var still: [UndoTurn]?
+        var since: Date?
         /// Why there are no pictures of the folder.
         var off: UndoReason?
         var used: Date
@@ -743,7 +755,7 @@ actor TurnUndo {
             turn.others = open.filter { $0.ticket != one.ticket && !$0.name.isEmpty }.map(\.name)
             var why = trouble
             if let after {
-                do throws(UndoReason) { guard try finish(&turn, after) else { continue } } catch { why = error }
+                do throws(UndoReason) { guard try finish(&turn, after) else { rested(turn); continue } } catch { why = error }
             }
             if let why { turn = Self.unknown(turn, why) }
             update { $0.turns.append(turn) }
@@ -791,7 +803,7 @@ actor TurnUndo {
                 turn.before = picture
                 turn.headBefore = start.head
                 turn.ended = tools.now()
-                do throws(UndoReason) { guard try finish(&turn, after) else { return nil } } catch {
+                do throws(UndoReason) { guard try finish(&turn, after) else { rested(turn); return nil } } catch {
                     // A picture that can't be read: this turn has no undo, and the next one is not to go the same way.
                     if error == .gone, !sound() { erase() }
                     throw error
@@ -815,7 +827,7 @@ actor TurnUndo {
             var told = made
             (told.before, told.headBefore) = (before, start.head)
             if let changed = try? held({ () throws(UndoReason) in try finish(&told, after) }) {
-                guard changed else { return nil }
+                guard changed else { _ = try? held { () throws(UndoReason) in rested(made) }; return nil }
                 made = told
             }
         }
@@ -824,6 +836,22 @@ actor TurnUndo {
             update { $0.turns.append(made) }
         }
         return made
+    }
+    /// A turn that changed nothing.
+    private func rested(_ turn: UndoTurn) {
+        var turn = Self.unknown(turn, .gone)
+        (turn.missing, turn.others, turn.headBefore, turn.headAfter) = (nil, [], nil, nil)
+        update { book in
+            let all = (book.still ?? []) + [turn]
+            // The oldest go. Of the time before them nothing is said any more.
+            if all.count > limits.still, let last = all.dropLast(limits.still).last { book.since = max(book.since ?? last.ended, last.ended) }
+            book.still = Array(all.suffix(limits.still))
+        }
+    }
+    /// The turns of a conversation that changed nothing, and since when such turns are written down.
+    func still(harness: String, session: String?) -> (turns: [UndoTurn], since: Date?) {
+        guard let session, fm.fileExists(atPath: place.appendingPathComponent("turns.json").path), let book = try? opened() else { return ([], nil) }
+        return (book.still?.filter { $0.harness == harness && $0.session == session } ?? [], book.since)
     }
     /// Writes down what lies between the turn's first picture and `after`. False when nothing does.
     private func finish(_ turn: inout UndoTurn, _ after: String) throws(UndoReason) -> Bool {
@@ -869,7 +897,10 @@ actor TurnUndo {
     }
     /// The harness has said what the conversation is called since.
     func named(_ ids: [UUID], session: String) {
-        update { book in for index in book.turns.indices where ids.contains(book.turns[index].id) { book.turns[index].session = session } }
+        update { book in
+            for index in book.turns.indices where ids.contains(book.turns[index].id) { book.turns[index].session = session }
+            for index in book.still?.indices ?? 0 ..< 0 where ids.contains(book.still![index].id) { book.still![index].session = session }
+        }
         let under = running.filter { ids.contains($0.value.turn.id) }.keys
         for ticket in under { running[ticket]?.turn.session = session }
         if !under.isEmpty { keep() }
@@ -2184,10 +2215,12 @@ actor TurnUndo {
         if let data = try? Data(contentsOf: file) {
             if let read = try? JSONDecoder().decode(Book.self, from: data), read.version == 1, fm.fileExists(atPath: store.appendingPathComponent("HEAD").path) {
                 book = read
+                // A store from before these were written down begins now.
+                if read.since == nil { book?.since = tools.now() }
                 written = paper()
                 // The next picture says them anew.
                 lastNotes = nil
-                return read
+                return book ?? read
             }
             erase()
         }
@@ -2225,7 +2258,7 @@ actor TurnUndo {
               // This file outranks every .gitattributes: no filter runs, and no file is changed on its way in.
               write(Array("* -filter -text !eol -ident !working-tree-encoding !diff\n".utf8), to: store.appendingPathComponent("info/attributes")),
               write(Array("ref: refs/heads/none\n".utf8), to: store.appendingPathComponent("HEAD")) else { throw .failed }
-        let fresh = Book(top: folder, used: tools.now())
+        let fresh = Book(top: folder, since: tools.now(), used: tools.now())
         book = fresh
         reconsider = true
         guard save({ _ in }) else { book = nil; throw .failed }
@@ -2332,7 +2365,8 @@ actor TurnUndo {
                     erase()
                     return 0
                 }
-                if turns.count != book.turns.count { update { $0.turns = turns } }
+                let still = book.still?.filter { now.timeIntervalSince($0.ended) < limits.age }
+                if turns.count != book.turns.count || still?.count != book.still?.count { update { $0.turns = turns; $0.still = still } }
                 let needed = Set(turns.flatMap { [$0.before, $0.after] + ($0.undone.map { [$0.picture] } ?? []) } + starts.values.flatMap { [$0.picture, $0.last].compactMap(\.self) } + under.map(\.turn.before) + (book.last.map { [$0] } ?? []))
                 let names = store.appendingPathComponent("refs/pictures")
                 var dropped = false

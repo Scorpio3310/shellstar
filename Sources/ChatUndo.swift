@@ -30,6 +30,10 @@ final class ChatUndo {
     /// their cards say why.
     private(set) var without: [String: UndoTurn] = [:] { didSet { stamp += 1 } }
     @ObservationIgnored private var lost: [UndoTurn] = []
+    /// The turns that had pictures and changed nothing, which of the chat's turns these are, and since when they are written down.
+    @ObservationIgnored private var calm: [UndoTurn] = []
+    private(set) var unmoved = Set<String>() { didSet { if unmoved != oldValue { stamp += 1 } } }
+    @ObservationIgnored private(set) var since: Date?
     /// The turns whose last picture has taken a second already: their cards say that Undo is being prepared.
     private(set) var preparing = Set<String>()
     /// The turns that have a card for what is known here, whatever their harness said of them.
@@ -107,8 +111,11 @@ final class ChatUndo {
         let harness = harness, session = session
         looking += 1
         store.schedule { [weak self] store in
-            let kept = store.turns(harness: harness, session: session)
+            let kept = store.turns(harness: harness, session: session), still = store.still(harness: harness, session: session)
             Task { @MainActor in
+                self?.since = still.since
+                let known = Set(self?.calm.map(\.id) ?? [])
+                self?.calm += still.turns.filter { !known.contains($0.id) }
                 self?.found(kept)
                 self?.looking -= 1
             }
@@ -250,9 +257,11 @@ final class ChatUndo {
             // Of a turn that changed very many files, all their names with it: until they are there its card has more than Review.
             var names: [UndoFile]?
             if case .success(let turn?) = answer, turn.count > turn.files.count, !turn.before.isEmpty { names = try? store.files(of: turn.id).get() }
+            let over = record
             Task { @MainActor in
                 if case .success(let turn?) = answer, let names { self?.names[turn.id] = names }
                 self?.pass([id], gone)
+                if case .success(nil) = answer { self?.calm.append(over) }
                 self?.took(id, answer)
             }
         }
@@ -331,6 +340,7 @@ final class ChatUndo {
         turns = [:]
         lost = []
         without = [:]
+        (calm, unmoved) = ([], [])
         answers = [:]
         refused = [:]
         asking = nil
@@ -355,7 +365,10 @@ final class ChatUndo {
         case .success(let turn?):
             put(turn, as: id)
             name(turn)
-        case .success(nil): break
+        case .success(nil):
+            unmoved.insert(id)
+            // It may have been written down before the conversation had its id.
+            if let session { adopt(session) }
         case .failure(let reason): if reason.lasts { off = reason }
         }
         for waiter in waiters.removeValue(forKey: id) ?? [] { waiter.resume(returning: answer) }
@@ -375,10 +388,11 @@ final class ChatUndo {
     private func adopt(_ session: String) {
         // The turn at work has begun without it, and is written down already.
         let under = [going?.turn, unasked?.turn].compactMap(\.self)
-        let nameless = (kept + lost + under).filter { $0.session == nil }.map(\.id)
+        let nameless = (kept + lost + calm + under).filter { $0.session == nil }.map(\.id)
         guard !nameless.isEmpty else { return }
         for index in kept.indices where kept[index].session == nil { kept[index].session = session }
         for index in lost.indices where lost[index].session == nil { lost[index].session = session }
+        for index in calm.indices where calm[index].session == nil { calm[index].session = session }
         going?.turn.session = session
         unasked?.turn.session = session
         store.schedule { $0.named(nameless, session: session) }
@@ -388,8 +402,10 @@ final class ChatUndo {
     /// kept ones are found among them again.
     func arrange(_ turns: [ChatTurn]) {
         shown = turns
-        let places = Self.places((kept + lost).sorted { $0.ended < $1.ended }, among: turns)
-        self.turns = places.filter { $0.value.missing == nil }
+        // The ones that changed nothing too: else the pictures of a turn before them with the same words were taken for theirs.
+        let places = Self.places((kept + lost + calm).sorted { $0.ended < $1.ended }, among: turns)
+        self.turns = places.filter { $0.value.missing == nil && !$0.value.rested }
+        unmoved = Set(places.filter { $0.value.rested }.keys)
         without = places.filter { $0.value.missing != nil }
         judge(note(made: turns.filter { made[$0.id] == nil }))
     }
@@ -438,14 +454,15 @@ final class ChatUndo {
     func result(of id: String) async -> Answer {
         if ending.contains(id) { return await withCheckedContinuation { waiters[id, default: []].append($0) } }
         if let turn = turns[id] { return .success(turn) }
+        if unmoved.contains(id) { return .success(nil) }
         return answers[id] ?? .failure(.gone)
     }
     /// Why a turn of this run has no pictures, whether any are taken from here on, and how long they are kept.
     func unpictured(_ id: String) -> UndoReason? { if case .failure(let reason)? = answers[id] { reason } else { blind[id] } }
     var keeps: Bool { keeper.keeps }
     var age: TimeInterval { keeper.limits.age }
-    /// It has ended in this run of the app, and its pictures are the same.
-    func unchanged(_ id: String) -> Bool { if case .success(nil)? = answers[id] { true } else { false } }
+    /// Its pictures from before and after are the same.
+    func unchanged(_ id: String) -> Bool { if case .success(nil)? = answers[id] { true } else { unmoved.contains(id) } }
     /// Every file the turn changed, however many.
     func files(of id: String) async -> Result<[UndoFile], UndoReason> {
         guard let turn = turns[id] else { return .failure(.gone) }

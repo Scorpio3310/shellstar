@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.0.3
+
+### New
+
+- **The agent's steps take less room.** Between two texts they are one line, "Ran 4 commands, read 2 files · 48 s", and while the agent works only the newest step stands under it. A click opens the line to every step. Edits, what failed and your answers keep a line of their own, and agents have their frame.
+- **Commands read as what they do.** The way into the project's folder is left out, and a step in the browser that the agent takes by a command says "Clicked Checkout". The opened step has the whole command. ⌘F finds the words of the steps too.
+- **You see what each agent does.** Where Claude Code, Codex, Mistral Vibe or OpenCode set agents to work, one frame in the chat has them all: "2 agents at work, 1 waiting for you, 1 done", and each with its task, what it does now and its time. One that asks you or failed is always in view, and **Stop** ends one alone, or all of them, where the harness can. Once they are through it is one line, "3 agents done · 1 min 12 s", which opens to what each came back with.
+
+### Mended
+
+- **Stop in a Codex chat ends its subagents too.** Until now it ended only the main turn: the chat said Stopped, and the subagents went on, ran more commands and changed files. If you use Codex with subagents, please update. Now Stop ends every one of them, those they started and what they run, and the chat says Stopped only once nothing runs any more. What can't be ended is named.
+- **A Codex chat is at work until its subagents are,** as with Claude Code. It said Done while they worked on. Now it says how many work, other chats wait their turn, a finished one has its report in its row, one that failed says why, **Stop** beside one ends that one, and what they changed is in the turn's changes and in **Undo**.
+- **Stop in a Mistral Vibe chat ends its subagents too.** They worked on after Stop, for minutes, and their questions came up under a turn that was over. Now they end with it, which takes a few seconds, as Vibe is started again on the same conversation. The chat is at work until they are through, and each has its report.
+- **Subagents in OpenCode no longer stand still for ever.** OpenCode 1 doesn't pass a subagent's question on, so one that wanted to run a command or edit a file waited until you pressed Stop. Now such a step is refused, the subagent says in its report what is left to do, and the main agent does it and asks you.
+- **The buttons of a question stay whole in a narrow chat.** Beside an open pane **Allow Once** could be cut to "Al…", and **Deny** stood alone under the others. Now the long answer has a line of its own, with **Deny** and **Allow Once** under it.
+
 ## 1.0.2
 
 ### Mended

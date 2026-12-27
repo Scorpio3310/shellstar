@@ -132,7 +132,7 @@ extension Tests {
         chat.apply(.child(of: "b", .toolStarted(id: "c", name: "mcp__shellstar-browser__browser_open", kind: .other, title: "x")))
         chat.apply(.child(of: "b", .toolUpdated(id: "c", ChatToolUpdate(status: .running))))
         let beside = ChatProgress.step(chat.openTurn)
-        check(beside == "Waiting for a subagent", "One subagent is one, whatever runs beside it and in it: \(beside ?? "-")")
+        check(beside == "Waiting for its agent", "One subagent is one, whatever runs beside it and in it: \(beside ?? "-")")
     }
 
     private static func chatBrowserStepNames() {

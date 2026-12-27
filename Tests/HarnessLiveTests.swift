@@ -282,7 +282,10 @@ private final class LiveLaunch: Sendable {
                 let pipe = try start(words, begun.folder)
                 return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() })
             }
-            default: return AcpEngine(harness: harness) { begun, words in
+            default:
+                // The checks' program leads the app's own places away from the person's: the harness writes in the run's home.
+                let records = harness == "vibe" ? ProcessInfo.processInfo.environment["HOME"].map { URL(fileURLWithPath: $0 + "/.vibe/logs/session/unified", isDirectory: true) } : nil
+                return AcpEngine(harness: harness, vibe: records) { begun, words in
                 let pipe = try start(words, begun.folder)
                 return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() }, browser: .init(servers: launched == nil ? servers : []))
             }
@@ -489,6 +492,10 @@ extension Tests {
         if given["SHELLSTAR_LIVE_STEPS"] == "stops" {
             for round in 1 ... 5 { await liveStop(run, run.harness == "claude" ? "bash" : "cmd", round: round, behind: run.harness == "codex" && round > 3) }
             if run.harness == "codex" { await liveOutlived(run); await liveUnallowed(run) }
+            try run.finish(shape: nil, compared: false)
+        }
+        if given["SHELLSTAR_LIVE_STEPS"] == "agents" {
+            if run.harness == "opencode" { await liveRefusedAgents(run) } else { await liveAgents(run) }
             try run.finish(shape: nil, compared: false)
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "quit" {
@@ -706,6 +713,80 @@ extension Tests {
             if served { run.say("beside a server \(round)", serves() && calls().first?.status == .runsOn, "its line: \(words(calls().first))") }
             await run.end(chat)
         }
+    }
+
+    /// OpenCode's subagents, which can't ask: a command of theirs is refused, also one tried twice, and doesn't stand still; what a
+    /// rule of the person's lets them run they run; and the main agent does what is left and asks for it.
+    @MainActor private static func liveRefusedAgents(_ run: LiveRun) async {
+        func rows(_ chat: ChatSessionController) -> String {
+            chat.turns.last?.items.compactMap { if case .tool(let call) = $0.content { "\(call.name) \(call.status) \(call.output.prefix(400).replacing("\n", with: " "))" } else { nil } }.joined(separator: " | ") ?? "-"
+        }
+        let chat = run.chat(), start = ContinuousClock.now
+        let went = await run.turn(chat, "[agents cmd touch one.txt | twice touch two.txt] Use subagents")
+        run.say("refused, and the main agent asks", went.ended && went.asked == 1 && run.file("one.txt") == nil && run.file("two.txt") != nil && ContinuousClock.now - start < .seconds(60),
+                "asked \(went.asked) one \(run.file("one.txt") != nil) two \(run.file("two.txt") != nil) after \(ContinuousClock.now - start) \(rows(chat))")
+        await run.end(chat)
+        // By a rule in the project's own opencode.json, which run.sh wrote.
+        let second = run.chat()
+        let ran = await run.turn(second, "[agents cmd touch allowed.txt | cmd touch allowed-too.txt] Use subagents")
+        run.say("what a rule allows", ran.ended && ran.asked == 0 && run.file("allowed.txt") != nil && run.file("allowed-too.txt") != nil, "asked \(ran.asked) \(rows(second))")
+        await run.end(second)
+    }
+
+    /// Subagents that work on once the reply is over: the chat waits for them, a Stop ends all of them, those they started and
+    /// what they run, one of them ends by its own Stop, and what they changed is in the turn's changes and its Undo.
+    @MainActor private static func liveAgents(_ run: LiveRun) async {
+        /// A command is known by its last words, which no other process has.
+        func runs(_ words: String) -> Bool { ProcessTree.table().contains { ProcessTree.arguments(of: $0.pid).last?.contains(words) == true && $0.pid != getpid() } }
+        func starts(_ call: ChatToolCall) -> Bool { ChatToolWords.delegated(call) || call.name == "agents.spawn" }
+        func rows(_ chat: ChatSessionController) -> [String] {
+            chat.turns.last?.items.compactMap { if case .tool(let call) = $0.content, starts(call) { "\(call.status)" } else { nil } } ?? []
+        }
+        let codex = run.harness == "codex", mode = codex ? ChatPermission.auto : .bypass
+        func how(_ chat: ChatSessionController) -> String { "busy \(chat.busy) \(chat.transcript.crew?.words ?? "-") rows \(rows(chat)) \(run.last(chat))" }
+
+        // To their own end. Codex's model waits ten seconds for a command, and one that goes on after that is a server to it.
+        let chat = run.chat(permission: mode)
+        do { try await chat.send("[agents cmd sleep 4; echo one > one.txt | cmd sleep 8; echo two > two.txt | \(codex ? "patch" : "write") three.txt] Use subagents") } catch { print("LIVE agents: \(error)") }
+        _ = await run.until(.seconds(40)) { run.file("three.txt") != nil && chat.transcript.crew != nil }
+        run.say("they work on", chat.busy && chat.transcript.crew != nil && run.file("two.txt") == nil, how(chat))
+        _ = await run.until(.seconds(60)) { !chat.busy }
+        let there = ["one.txt", "two.txt", "three.txt"].map { run.file($0) != nil }
+        run.say("the chat waits for all", there == [true, true, true] && chat.turns.count == 1 && chat.turns.last?.stop == .endTurn && rows(chat) == ["done", "done", "done"], "\(there) \(how(chat))")
+        let result = await chat.undo.result(of: chat.turns.last?.id ?? ""), files = if case .success(let kept?) = result { kept.files.map(\.shown).sorted() } else { [String]() }
+        run.say("what they changed", files == ["one.txt", "three.txt", "two.txt"] && (!codex || chat.turnDiff.map(\.path) == ["three.txt"]), "undo has \(files), said \(chat.turnDiff.map(\.path))")
+        await run.end(chat)
+
+        // Stopped: while two run a command, and while one waits for one of its own.
+        for (round, prompt) in ["[agents cmd sleep 31; echo a > late-a.txt | cmd sleep 32; echo b > late-b.txt] Use subagents",
+                                "[agents agents cmd sleep 33; echo c > late-c.txt | cmd sleep 34; echo d > late-d.txt] Use subagents"].enumerated() {
+            let long = run.chat(permission: mode), names = round == 0 ? ["late-a.txt", "late-b.txt"] : ["late-c.txt", "late-d.txt"]
+            do { try await long.send(prompt) } catch { print("LIVE agents: \(error)") }
+            let began = await run.until(.seconds(40)) { names.allSatisfy(runs) }
+            try? await Task.sleep(for: .milliseconds(600))
+            let before = how(long), start = ContinuousClock.now
+            await long.stop()
+            _ = await run.until(.seconds(20)) { !long.busy }
+            let took = ContinuousClock.now - start, left = names.filter(runs)
+            try? await Task.sleep(for: .seconds(4))
+            run.say(round == 0 ? "Stop ends them" : "and those they started", began && left.isEmpty && !names.contains(where: runs) && long.turns.last?.stop == .cancelled,
+                    "began \(began) left \(left) after \(took), before: \(before), after: \(how(long))")
+            let went = await run.turn(long, "Say hello")
+            run.say("the chat goes on \(round + 1)", went.ended && run.last(long).contains("Hello"), run.last(long))
+            await run.end(long)
+            // Only Codex starts more from one, and ends one alone.
+            guard codex else { return }
+        }
+
+        // One by its own Stop.
+        let two = run.chat(permission: mode)
+        do { try await two.send("[agents cmd sleep 35; echo e > late-e.txt | cmd sleep 9; echo f > late-f.txt] Use subagents") } catch { print("LIVE agents: \(error)") }
+        let began = await run.until(.seconds(40)) { runs("late-e.txt") && runs("late-f.txt") }
+        if let id = two.turns.last?.items.first(where: { if case .tool(let call) = $0.content { starts(call) } else { false } })?.id { await two.end(command: id) }
+        let gone = !runs("late-e.txt") && runs("late-f.txt") && two.busy, middle = how(two)
+        _ = await run.until(.seconds(40)) { !two.busy }
+        run.say("one by itself", began && gone && run.file("late-e.txt") == nil && run.file("late-f.txt") != nil && two.turns.last?.stop == .endTurn && rows(two) == ["cancelled", "done"], "began \(began) gone \(gone) \(middle), then \(how(two))")
+        await run.end(two)
     }
 
     /// A question of the harness's answered with a message from the composer: with Return and a choice ticked, with a queued

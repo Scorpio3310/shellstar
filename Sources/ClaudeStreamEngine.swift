@@ -103,7 +103,7 @@ actor ClaudeStreamEngine: ChatEngine {
         case reply(CheckedContinuation<ClaudeStreamJSON?, any Error>)
     }
     /// Claude Code's requests that wait for the person, by their ids.
-    private var asked: [String: Asked] = [:]
+    private var asked: [String: Asked] = [:] { didSet { if asked.count != oldValue.count { tellAgents() } } }
     private struct Asked {
         /// Claude Code's id for the request, which the answer goes to: the same as the id it is asked under, unless it was
         /// asked again in a later turn.
@@ -340,9 +340,10 @@ actor ClaudeStreamEngine: ChatEngine {
 
     /// Stop beside a subagent or a workflow that works on: that one alone ends (`stop_task`), and the turn goes on without it.
     func end(command id: String) async -> Bool {
-        guard let task = crew.task(of: id) else { return true }
+        // By the agent's own name too, as the chat's list has it.
+        guard let task = crew.task(of: id) ?? (crew.all.contains(id) ? id : nil) else { return true }
         _ = try? await request(.other("stop_task", ["task_id": .string(task)]))
-        return !crew.works(id)
+        return !crew.all.contains(task)
     }
 
     func respond(to approval: String, with option: ChatApproval.Option) async throws {
@@ -1059,7 +1060,10 @@ actor ClaudeStreamEngine: ChatEngine {
         // A subagent or a workflow that works on: the result is a note to the model that it does, and no more.
         let works = !result.isError && crew.works(id)
         item(.toolFinished(id: id, output: works ? nil : ClaudeStreamTools.output(result), failed: result.isError), parent: call.parent)
-        if works { item(.toolUpdated(id: id, ChatToolUpdate(status: .runsOn)), parent: call.parent) }
+        if works { item(.toolUpdated(id: id, ChatToolUpdate(status: .runsOn)), parent: call.parent) } else {
+            crew.answered(id, failed: result.isError, says: ClaudeStreamTools.output(result))
+            tellAgents()
+        }
         if result.isError, let refused = ClaudeStreamTools.refused(result.text, live: true) { item(.toolUpdated(id: id, refused), parent: call.parent) }
     }
 
@@ -1214,6 +1218,20 @@ actor ClaudeStreamEngine: ChatEngine {
         if crewTold { say(.crew(nil)) }
         crewTold = false
     }
+    /// What is new of the agents, for the chat's list. One that another agent began stands with the call of the main
+    /// conversation that its work belongs to.
+    private func tellAgents() {
+        crew.asking(Set(asked.values.compactMap(\.permission.agentID)), calls: Set(asked.values.compactMap(\.parent)))
+        for var agent in crew.news() {
+            guard !agent.call.isEmpty else { continue }
+            var call = agent.call
+            while let above = calls[call]?.parent { (agent.by, call) = (agent.by ?? crew.task(of: above) ?? above, above) }
+            agent.call = call
+            if agent.task.isEmpty { agent.task = calls[call]?.title ?? "" }
+            if !agent.live, interrupted || signalled { (agent.state, agent.says) = (.stopped, nil) }
+            say(.agent(agent))
+        }
+    }
     private func tellCrew() {
         crewTold = true
         say(.crew(crew.roll))
@@ -1228,6 +1246,7 @@ actor ClaudeStreamEngine: ChatEngine {
             let status: ChatToolCall.Status = switch interrupted || signalled ? .stopped : ended.end { case .done: .done; case .failed: .failed; case .stopped: .cancelled }
             say(.toolUpdated(id: ended.call, ChatToolUpdate(status: status)), parent: call.parent)
         }
+        tellAgents()
         guard rests else { return }
         // Stop ends them one after another, and that is no news of how they get on.
         if interrupted || signalled { return settle() }
@@ -1279,6 +1298,7 @@ actor ClaudeStreamEngine: ChatEngine {
     /// The turn ends, whatever its agents do.
     private func leave() {
         crew.forget()
+        tellAgents()
         rests = true
         settle()
     }

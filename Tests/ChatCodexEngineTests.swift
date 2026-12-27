@@ -750,9 +750,22 @@ extension Tests {
                   "Codex: once it is answered and done, the turn ends as it had")
             await engine.stop()
         }
-        // The subagent asks when no turn runs: a turn of its own holds the card, and Stop ends it.
+        // The subagent asks once the reply is over: it works, so the turn is open still, and Stop ends both.
         do {
-            let (engine, script, watch) = try await started([spawned, codexEnded(turn)] + begins + [asks, answer, .app(#"{"id":4,"method":"turn/interrupt","params":{}}"#)])
+            let (engine, script, watch) = try await started([spawned, codexEnded(turn)] + begins + [asks, answer, .app(#"{"id":4,"method":"turn/interrupt","params":{}}"#), .server(#"{"id":4,"result":{}}"#),
+                .server(#"{"method":"turn/completed","params":{"threadId":"\#(child)","turn":{"id":"\#(childTurn)","items":[],"status":"interrupted"}}}"#),
+                .app(#"{"id":5,"method":"thread/backgroundTerminals/clean","params":{}}"#), .server(#"{"id":5,"result":{}}"#)])
+            let chat = await watch.wait { $0.pendingApproval != nil }
+            check(chat.turns.count == 1 && chat.session.status == .waitingApproval && chat.item("call_child")?.parent == "call_spawn", "Codex: a subagent that asks once the reply is over does so in the same turn")
+            await engine.interrupt()
+            let after = await watch.wait { $0.turns.last?.stop != nil }
+            check(after.turns.map(\.stop) == [.cancelled] && script.log.contains { $0.contains(#""decision":"cancel""#) } && script.mismatches.isEmpty,
+                  "Codex: Stop refuses it and ends the subagent, and with it the turn: \(script.mismatches)")
+            await engine.stop()
+        }
+        // One that Codex never said who started asks when no turn runs: a turn of its own holds the card, and Stop ends it.
+        do {
+            let (engine, script, watch) = try await started([codexEnded(turn)] + begins + [asks, answer, .app(#"{"id":4,"method":"turn/interrupt","params":{}}"#)])
             let chat = await watch.wait { $0.pendingApproval != nil }
             check(chat.turns.count == 2 && chat.turns.first?.stop == .endTurn && chat.session.status == .waitingApproval
                   && chat.turns.last?.items.first?.id == "call_child", "Codex: a subagent that asks between turns is heard")

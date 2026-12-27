@@ -26,6 +26,9 @@ instructions, are replaced by placeholders that keep the shape ("A model 1.", "A
   handshake; the thread's id is session.jsonl's.
 - mcp, subagent: a tool of an MCP server, and a subagent that asks from a thread of its own, both written down by
   `Tests/live/run.sh codex installed more`, whose app is the engine itself.
+- subagents-stopped: Stop once the reply is over, while a subagent and one that another subagent started run a command: a
+  turn/interrupt for each thread that works and thread/backgroundTerminals/clean for each subagent, and the conversation
+  goes on. By `Tests/live/run.sh codex installed agents`.
 
 What the recordings settled, for the engine:
 - initialize's result echoes clientInfo in `userAgent` ("shellstar/0.179.0 (…) unknown (shellstar; 1.0)").

@@ -509,22 +509,31 @@ extension Tests {
               "The card says what the workflow is for, and an agent's what it wants to run: \(cards.map(\.summary))")
         check(workflow.chat.turns.count == 1 && workflow.chat.turns[0].usage?.output == 60, "One turn, with what all of it took: \(workflow.chat.turns.map { $0.usage?.output ?? 0 })")
 
+        let flow = workflow.chat.agents.all, asked = workflow.log.events.contains { if case .agent(let agent) = $0 { agent.asks && agent.live } else { false } }
+        check(flow.count == 1 && flow[0].call == "toolu_1" && flow[0].state == .done && flow[0].many == ChatCrew(done: 3) && flow[0].task == "Canned fan-out" && asked && !flow[0].asks,
+              "In the chat's list a workflow is one, with the numbers of its agents, and asks while one of them does: \(flow.map { "\($0.state) \($0.many?.words ?? "-") \($0.task)" })")
+
         let agents = try await replayed("agents"), said = words(agents)
         check(agents.mismatches.isEmpty && agents.done, "A message sent while agents work goes to Claude Code: \(agents.mismatches.prefix(2))")
         check(said == ["began", "2 agents at work", "–", "2 agents at work", "1 agent at work, 1 done", "2 agents done", "–", "ended endTurn"],
               "The turn takes the message in, and goes on until the agents are done: \(said)")
         check(agents.chat.recordedCalls.map(\.output) == ["done AGENT 0", "done AGENT 1"] && agents.chat.recordedCalls.allSatisfy { $0.status == .done },
               "A subagent's row has what it came back with: \(agents.chat.recordedCalls.map(\.output))")
+        let list = agents.chat.agents.all
+        check(list.map(\.call) == agents.chat.recordedCalls.indices.map { "toolu_1_\($0)" } && list.map(\.task) == ["a0", "a1"] && list.map(\.state) == [.done, .done] && list.map(\.says) == ["done AGENT 0", "done AGENT 1"]
+              && list.allSatisfy { $0.stops && $0.began != nil && $0.ended != nil && $0.step == nil && $0.many == nil }, "In the chat's list each has its task, its end and its report: \(list.map { "\($0.call) \($0.task) \($0.state) \($0.says ?? "-")" })")
 
         let stopped = try await replayed("workflow-stopped"), left = words(stopped)
         check(stopped.mismatches.isEmpty && stopped.done && stopped.skipped.isEmpty, "Stop is sent while only agents work: \(stopped.mismatches.prefix(2)) \(stopped.skipped)")
         check(left == ["began", "1 agent at work, 3 waiting", "ended cancelled"] && stopped.chat.session.status == .ended(error: nil)
               && stopped.chat.recordedCalls.map(\.status) == [.cancelled], "Stop ends the agents, and the turn with them: \(left) \(stopped.chat.recordedCalls.map(\.status))")
+        check(stopped.chat.agents.all.map(\.state) == [.stopped], "And in the chat's list they were stopped: \(stopped.chat.agents.all.map { "\($0.state)" })")
 
         let one = try await replayed("agent-stopped"), rest = words(one)
         check(one.mismatches.isEmpty && one.done, "One agent is stopped by itself: \(one.mismatches.prefix(2))")
         check(rest == ["began", "2 agents at work", "1 agent at work", "–", "1 agent at work", "1 agent done", "–", "ended endTurn"]
               && one.chat.recordedCalls.map(\.status) == [.done, .cancelled], "The turn goes on with the others: \(rest) \(one.chat.recordedCalls.map(\.status))")
+        check(one.chat.agents.all.map(\.state) == [.done, .stopped] && one.chat.agents.all[1].says == nil, "In the chat's list one is done and one was stopped: \(one.chat.agents.all.map { "\($0.state)" })")
     }
 
     /// What of the background a turn waits for, line by line.
@@ -535,9 +544,15 @@ extension Tests {
         _ = crew.take("task_started", line(#"{"task_id":"w","task_type":"local_agent","tool_use_id":"own","ambient":true}"#))
         _ = crew.take("background_tasks_changed", line(#"{"tasks":[{"task_id":"b","task_type":"local_bash"},{"task_id":"w","task_type":"local_agent","ambient":true}]}"#))
         check(crew.isEmpty && !crew.works("server") && !crew.works("own"), "A server in the background holds no turn, and nor does what Claude Code runs for itself")
+        _ = crew.take("task_started", line(#"{"task_id":"c","task_type":"local_bash","owned_by_subagent":true,"parent_task_id":"a","tool_use_id":"inner"}"#))
+        check(crew.news().isEmpty, "None of them is an agent in the chat's list, nor a command that an agent runs for long")
         _ = crew.take("background_tasks_changed", line(#"{"tasks":[{"task_id":"a","task_type":"local_agent"},{"task_id":"b","task_type":"local_bash"}]}"#))
         check(crew.roll == ChatCrew(working: 1) && crew.call(of: "a") == nil, "An agent counts from when it is listed, also before the line that says who began it")
         _ = crew.take("task_started", line(#"{"task_id":"a","task_type":"local_agent","tool_use_id":"one"}"#))
+        _ = crew.take("task_progress", line(#"{"task_id":"a","tool_use_id":"one","description":"Running Cat src/orders.js"}"#))
+        crew.asking(["a"], calls: [])
+        let now = crew.news()
+        check(now.count == 1 && now[0].step == "Running Cat src/orders.js" && now[0].call == "one" && now[0].asks && crew.news().isEmpty, "The list hears of an agent once for each thing that is new: \(now)")
         _ = crew.take("task_notification", line(#"{"task_id":"a","status":"failed","summary":"No model"}"#))
         let ended = crew.take("background_tasks_changed", line(#"{"tasks":[]}"#))
         check(ended.map(\.call) == ["one"] && ended.first?.end == .failed && ended.first?.says == "No model" && crew.isEmpty && crew.roll == ChatCrew(failed: 1),

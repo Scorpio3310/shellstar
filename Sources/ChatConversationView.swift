@@ -105,6 +105,8 @@ struct ChatConversationView: View {
         // Where a turn ends that was kept out of something.
         let keptOut = conversation.keptOut, kept = keptOut.isEmpty ? [:]
             : Dictionary(keptOut.keys.compactMap { turn in placed.last { $0.turn == turn }.map { ($0.id, turn) } }) { $1 }
+        // The steps that may still come go into the last block of the turn that runs.
+        let next = placed.last.flatMap { $0.turn == conversation.openTurn ? $0.id : nil }
         let rows = conversation.rows
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -113,11 +115,7 @@ struct ChatConversationView: View {
                 ChatRows(heights: rows.heights) { ForEach(rows.rows(of: placed, type: .beside(terminal: state.terminals.fontSize))) { row in
                     let entry = row.entry
                     VStack(alignment: .leading, spacing: 14) {
-                        ChatBlockView(state: state, chat: chat, conversation: conversation, block: entry.block,
-                                      shown: entry.turn == hovered || entry.turn == newest,
-                                      live: folds.watched.contains(entry.turn), headed: entry.headed,
-                                      unfolded: entry.turn == found || folds.shows(ChatWork.id(entry.turn), standard: false),
-                                      last: entry.turn == changed)
+                        block(entry, folds: folds, newest: newest, next: next, found: found, changed: changed)
                             .environment(\.chatFindMark, ChatFinding.mark(entry.id, query: looking, chosen: chosen))
                             .environment(\.chatEditing, edited)
                             .opacity(going.contains(entry.id) && entry.id != edited ? 0.4 : 1)
@@ -159,26 +157,26 @@ struct ChatConversationView: View {
         // A message the person sent, from the composer or with Send Now: to the end, wherever they had scrolled.
         .onChange(of: conversation.sends) { scroll.toEnd() }
         // The chosen match comes into view, in the middle of the column; the column lets go of its end for it.
-        .onChange(of: chosen) {
+        .onChange(of: Target(match: chosen, step: shown.step?.id)) {
             // A chat that a search opened goes to the match at its place, not to the first (see `go`).
             guard let chosen, conversation.sought == nil else { return }
             // The work that opened for the match stays open.
             if let found, !folds.watched.contains(found) { conversation.folds.unfold(found) }
-            scroll.find(chosen.block)
+            reveal(chosen, shown.step, live: found.map(folds.watched.contains) ?? false)
         }
         .onChange(of: conversation.find.shown) { scroll.bar() }
         // What opened by itself in a turn stays open while the person may be reading it: until they send a message, or
         // open the chat again.
-        .onChange(of: conversation.transcript.openTurn?.id, initial: true) { _, open in
+        .onChange(of: conversation.openTurn, initial: true) { _, open in
             if let open { conversation.folds.watch(open) }
         }
-        .onChange(of: conversation.sends) { conversation.folds.settle(but: conversation.transcript.openTurn?.id) }
+        .onChange(of: conversation.sends) { conversation.folds.settle(but: conversation.openTurn) }
         // A queued message that goes by itself is their next one too, unless they have scrolled up to read what is before
         // it. A turn that the harness begins without a message is none.
         .onChange(of: ChatFolds.newest(conversation.turns)) { _, message in
-            if message != nil, scroll.pinned { conversation.folds.settle(but: conversation.transcript.openTurn?.id) }
+            if message != nil, scroll.pinned { conversation.folds.settle(but: conversation.openTurn) }
         }
-        .onAppear { conversation.folds.settle(but: conversation.transcript.openTurn?.id) }
+        .onAppear { conversation.folds.settle(but: conversation.openTurn) }
         .onChange(of: scroll.pinned && conversation.transcript.openTurn == nil ? conversation.turns.last?.id : nil, initial: true) { _, turn in
             if let turn, scroll.pinned { ended = turn }
         }
@@ -235,6 +233,16 @@ struct ChatConversationView: View {
         .environment(\.chatType, .beside(terminal: state.terminals.fontSize))
     }
 
+    /// A row's block. `newest`: the turn of the newest reply, `next` the block that the next steps go into, `found` the turn
+    /// that find's match is in, and `changed` the one of the newest card of changes.
+    private func block(_ entry: ChatBlock.Placed, folds: ChatFolds, newest: String?, next: String?, found: String?, changed: String?) -> ChatBlockView {
+        ChatBlockView(state: state, chat: chat, conversation: conversation, block: entry.block,
+                      shown: entry.turn == hovered || entry.turn == newest,
+                      live: folds.watched.contains(entry.turn), going: entry.id == next, headed: entry.headed,
+                      unfolded: entry.turn == found || folds.shows(ChatWork.id(entry.turn), standard: false),
+                      last: entry.turn == changed)
+    }
+
     /// The chat has come into the window, or its turns from the records have: it shows what was asked last and the answer
     /// from its first word. One that asks shows the question, one at work and one whose last turn went wrong their end. An
     /// open chat never moves by itself.
@@ -258,6 +266,11 @@ struct ChatConversationView: View {
                             seen: last?.id == conversation.restoredTurn ? last?.id : ended)
     }
 
+    /// Where find goes: a match, and the step it is in. The first match of other words can have the same number in the same group.
+    private struct Target: Equatable {
+        var match: ChatFindMatch?
+        var step: String?
+    }
     /// What the column shows now.
     private struct Shown {
         var placed: [ChatBlock.Placed]
@@ -268,6 +281,8 @@ struct ChatConversationView: View {
         var matches: [ChatFindMatch] = []
         var chosen: ChatFindMatch?
         var found: String?
+        /// The step whose row has the chosen match, and its group.
+        var step: (id: String, group: [ChatItem])?
     }
     /// The turn with the newest card of changes.
     static func changed(_ placed: [ChatBlock.Placed]) -> String? { placed.last { if case .changes = $0.block { true } else { false } }?.turn }
@@ -287,22 +302,35 @@ struct ChatConversationView: View {
         // Find looks through all that was said, folded or not.
         if let looking = conversation.find.looking {
             let every = column { _ in .whole }
-            shown.matches = ChatFinding.matches(every.map(\.block), looking, kept: conversation.found)
+            shown.matches = ChatFinding.matches(every.map(\.block), looking, folder: conversation.folder, kept: conversation.found)
             shown.chosen = shown.matches.isEmpty ? nil : shown.matches[min(conversation.find.current, shown.matches.count - 1)]
-            shown.found = shown.chosen.flatMap { match in every.first { $0.id == match.block }?.turn }
+            let entry = shown.chosen.flatMap { match in every.first { $0.id == match.block } }
+            shown.found = entry?.turn
+            if let chosen = shown.chosen, case .tools(let items)? = entry?.block {
+                shown.step = ChatRuns.found(chosen.index, looking, in: items, folder: conversation.folder).map { ($0, items) }
+            }
         }
         let folds = conversation.folds
         shown.placed = column { turn in
             if folds.watched.contains(turn) { return .whole }
             return turn == shown.found || folds.shows(ChatWork.id(turn), standard: false) ? .opened : .folded
         }
-        // A short one that is over stays with it until it is known what comes after: it may have no line of its own.
+        // One that is over stays with it until it is known what comes after: with a step it has no line of its own.
         if shown.lined, case .thinking(let item, let thinking)? = shown.placed.last?.block,
-           thinking.streaming || ChatSteps.tucks(thinking, seconds: conversation.thought[item.id], opened: false) {
+           thinking.streaming || !ChatFolds.opensThinking(thinking) {
             shown.thought = (item.id, thinking)
             shown.placed.removeLast()
         }
         return shown
+    }
+
+    /// Find's match comes into view, with the line of several steps open that it is in. That stays open.
+    private func reveal(_ match: ChatFindMatch, _ step: (id: String, group: [ChatItem])?, live: Bool) {
+        guard let step else { return scroll.find(match.block) }
+        // An agent's task is in its frame, which opens to all of them.
+        if let frame = ChatCrewPart.frame(of: step.id, in: step.group, told: conversation.agents), !conversation.folds.shows(frame, standard: false) { conversation.folds.flip(frame) }
+        if !conversation.folds.runs(step.id) { conversation.folds.run([step.id], open: true) }
+        scroll.find(match.block, part: ChatRuns.place(of: step.id, in: step.group, ChatRuns.Look(conversation, live: live, going: false)))
     }
 
     /// Files open in the person's editor; a page of a server on this Mac in the browser beside the chat, where the
@@ -419,6 +447,8 @@ struct ChatBlockView: View {
     var shown = false
     /// The block's turn runs, or ended before the person's eyes (`ChatFolds.watched`).
     var live = false
+    /// The turn runs, and the steps that come next in it go into this block.
+    var going = false
     /// The line of the turn's work says its time.
     var headed = false
     /// The turn's work is open under its line.
@@ -444,7 +474,7 @@ struct ChatBlockView: View {
         case .thinking(let item, let thinking):
             ChatThinkingView(conversation: conversation, id: item.id, thinking: thinking)
         case .tools(let items):
-            ChatToolGroup(conversation: conversation, items: items, live: live)
+            ChatToolGroup(conversation: conversation, items: items, live: live, going: going)
         case .approval(let item, let approval):
             if let plan = approval.plan {
                 ChatPlanCard(state: state, chat: chat, conversation: conversation, id: item.id, approval: approval, plan: plan)

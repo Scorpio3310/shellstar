@@ -151,17 +151,17 @@ enum ChatBlock: Identifiable, Equatable {
 
     private static func of(_ turn: ChatTurn, folder: String?, reverted: Set<String>, undoable: Bool, emptied: Bool, checked: Bool,
                            parts: inout [String: Int], into blocks: inout [ChatBlock]) {
-        // What is thought between two calls goes with the next one, once there is one; the calls stay one group.
-        var group: [ChatItem] = [], thoughts: [ChatItem] = [], stepped = false
+        // What is thought before a call goes with it, once there is one; the calls stay one group.
+        var group: [ChatItem] = [], thoughts: [ChatItem] = [], plan: ChatBlock?
         func close() {
             if !group.isEmpty { blocks.append(.tools(group)) }
-            group = []
+            if let plan { blocks.append(plan) }
+            (group, plan) = ([], nil)
         }
         func flush() {
             close()
             for item in thoughts { if case .thinking(let thinking) = item.content { blocks.append(.thinking(item, thinking)) } }
             thoughts = []
-            stepped = false
         }
         // A plan's call that has its card is shown by the card alone.
         let carded = Set(turn.items.compactMap { item -> String? in
@@ -198,13 +198,12 @@ enum ChatBlock: Identifiable, Equatable {
                 continue
             }
             if case .tool(let call) = item.content {
-                if carded.contains(item.id) { continue }
+                if carded.contains(item.id) || ChatToolWords.asides.contains(call.name) { continue }
                 if call.name == proposing, let plan = (call.arguments?["plan"] as? String), !plan.isEmpty {
                     flush(); blocks.append(.proposal(item, plan: plan, call)); continue
                 }
                 group += thoughts
                 thoughts = []
-                stepped = true
                 group.append(item)
                 group += inner[item.id] ?? []
                 group += answers[item.id] ?? []
@@ -214,11 +213,14 @@ enum ChatBlock: Identifiable, Equatable {
             case .user(let message):
                 flush(); blocks.append(.user(item, message))
             case .assistant(let text):
-                guard text.streaming || !text.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                // Nor is white space that still comes: many models write a line break before each call.
+                guard text.text.contains(where: { !$0.isWhitespace }) else { continue }
+                // What was thought after the last call and before the words is the end of that work.
+                if !group.isEmpty { (group, thoughts) = (group + thoughts, []) }
                 flush(); blocks.append(ChatText.isPlan(item.id) ? .planned(item, text) : .text(item, text))
             case .thinking(let thinking):
                 guard thinking.streaming || !thinking.text.isEmpty || !(thinking.summary ?? "").isEmpty else { continue }
-                if stepped { thoughts.append(item) } else { flush(); blocks.append(.thinking(item, thinking)) }
+                thoughts.append(item)
             case .approval(let approval):
                 // One that waits comes after the call it is about, or was about no call the column has.
                 flush(); blocks.append(.approval(item, approval))
@@ -226,9 +228,9 @@ enum ChatBlock: Identifiable, Equatable {
                 flush(); blocks.append(.question(item, question))
             case .plan(let todos):
                 guard !todos.isEmpty else { continue }
-                // A plan that changes is shown once, where it is now.
+                // A plan that changes is shown once, where it is now: after the steps it was changed among, which stay one group.
                 blocks.removeAll { if case .plan(let old, _) = $0 { old.id == item.id } else { false } }
-                close(); blocks.append(.plan(item, todos))
+                if group.isEmpty { blocks.append(.plan(item, todos)) } else { plan = .plan(item, todos) }
             case .notice(let note) where note.git != nil: steps.append(.notice(item, note))
             case .notice(let note):
                 flush(); blocks.append(.notice(item, note))
@@ -294,7 +296,13 @@ enum ChatSteps {
         return steps
     }
 
-    /// A thought shorter than this, between two steps, has no line of its own: it is in the step after it, opened.
+    /// What was thought after the group's last step.
+    static func after(_ group: [ChatItem]) -> [ChatItem] {
+        let last = group.lastIndex { if case .thinking = $0.content { false } else { true } }
+        return Array(group[(last.map { $0 + 1 } ?? group.count)...])
+    }
+
+    /// A thought shorter than this has no line of its own among the steps: it is in the step after it, opened.
     static let brief: TimeInterval = 5
     /// Whether a thought is that short. One that comes in or was opened is not hidden, nor one whose time nobody knows, nor
     /// a summary, which is written to be read.
@@ -415,6 +423,19 @@ struct ChatFolds: Equatable, Sendable {
     /// The turns that ran while the column showed: what opened by itself in them stays open until the person has moved on
     /// (`settle`).
     private(set) var watched: Set<String> = []
+    /// The steps that the person opened where they stood. Such a one keeps its row, and goes into no line with the others while
+    /// they may be looking, or for as long as it is open (`ChatRuns`).
+    private(set) var kept: Set<String> = []
+
+    mutating func keep(_ step: String) { kept.insert(step) }
+    /// Whether the line of several steps that this one is in stands open. It is said of any of them: a line that grows, or that
+    /// is one with the next once what parted them is put right, stays as it was.
+    func runs(_ step: String) -> Bool { flipped.contains("run:" + step) }
+    /// Opens the line of these steps, or closes it.
+    mutating func run(_ steps: [String], open: Bool) {
+        for step in steps { flipped.remove("run:" + step) }
+        if open, let first = steps.first { flipped.insert("run:" + first) }
+    }
 
     /// The calls that are open while nobody has chosen. In a turn before the person's eyes (`live`) every failure is, as
     /// it was when it came, and every command that ran long and prints (`long`, see `ChatStepClock`). Afterwards only the
@@ -492,7 +513,8 @@ struct ChatToolSummary: Equatable, Sendable {
         // Refused is not broken: it says so quietly.
         if failed, call.denied { return ChatToolSummary(text: "Denied", tone: .plain) }
         if call.kind == .edit, !call.diffs.isEmpty, !failed { return nil }
-        if call.kind == .execute || call.kind == .other, let tests = tests(call.output) { return tests }
+        // What a page says is no test's word.
+        if call.kind == .execute || call.kind == .other, let tests = tests(call.output), ChatMCPTool.steps(call).isEmpty { return tests }
         if failed { return ChatToolSummary(text: "Failed", tone: .bad) }
         let lines = lineCount(call.output)
         switch call.kind {
@@ -543,14 +565,16 @@ enum ChatToolWords {
     /// its first words, once it is done. Of a step in the browser, what came of it. Nil for any other call.
     static func under(_ step: ChatSteps.Step, folder: String) -> String? {
         // A step in the browser is done by no one else: under it stands what came of it, where that says more.
-        if step.inner.isEmpty, let (command, _) = ChatMCPTool.browser(step.call.name, input: step.call.arguments) {
-            guard let news = ChatBrowserReply.news(command, step.call), ChatMCPTool.words(step.call)?.title.contains(news) != true else { return nil }
+        let browser = step.inner.isEmpty ? ChatMCPTool.steps(step.call, folder: folder) : []
+        if let only = browser.first {
+            guard browser.count == 1, let news = ChatBrowserReply.news(only.command, step.call),
+                  ChatMCPTool.words(step.call, folder: folder)?.title.contains(news) != true else { return nil }
             return ChatMarks.shown(news)
         }
         guard delegated(step.call) || !step.inner.isEmpty else { return nil }
         switch step.call.status {
         case .pending, .running:
-            return step.inner.last.map { verb($0) + " " + title($0, folder: folder) } ?? (step.call.status == .running ? "Starting" : nil)
+            return step.inner.last.map { verb($0, folder: folder) + " " + title($0, folder: folder) } ?? (step.call.status == .running ? "Starting" : nil)
         case .done, .failed, .cancelled, .runsOn, .ranOn:
             let first = step.call.output.prefix(2_000).split(whereSeparator: \.isNewline).first { $0.contains(where: \.isLetter) }
             return first.map { ChatMarks.shown($0.trimmingCharacters(in: CharacterSet(charactersIn: " #*->")).replacing("**", with: "").replacing("`", with: "")) }
@@ -558,9 +582,11 @@ enum ChatToolWords {
     }
 
     /// What the call did, in the same verbs for every harness: Ran, Read, Edited, Searched, Fetched, Delegated.
-    static func verb(_ call: ChatToolCall) -> String {
+    static func verb(_ call: ChatToolCall) -> String { verb(call, folder: nil) }
+    /// `folder`: the chat's, as for `title`.
+    static func verb(_ call: ChatToolCall, folder: String?) -> String {
         // An MCP server's tool, the app's own browser among them, whatever kind its harness gives it.
-        if let words = ChatMCPTool.words(call) { return words.verb }
+        if let words = ChatMCPTool.words(call, folder: folder) { return words.verb }
         // One that waits to be allowed has not started.
         if call.status == .pending, call.kind == .execute || call.kind == .edit { return call.kind == .execute ? "Run" : change(call) }
         // Nor did one the person denied, or never answered: it says what it would have done, as a card asks it.
@@ -599,7 +625,9 @@ enum ChatToolWords {
     }
     /// Tools that look something up on the web, and tools that start a subagent.
     static let searches: Set<String> = ["WebSearch", "web_search", "websearch"]
-    static let delegates: Set<String> = ["Task", "Agent", "task", "agent", "spawn_agent", "subagent"]
+    static let delegates: Set<String> = ["Task", "Agent", "task", "agent", "spawn_agent", "subagent", "agents.spawn", "delegate_task"]
+    /// Calls that only wait for agents, whose own lines say how they get on: they have no line.
+    static let asides: Set<String> = ["self.wait"]
 
     /// A tool of no kind the column knows by its own name, an MCP server's (`mcp__server__tool`) by the tool's: its
     /// line says the server.
@@ -613,7 +641,8 @@ enum ChatToolWords {
     static func delegated(_ call: ChatToolCall) -> Bool { call.kind == .other && delegates.contains(call.name) }
     /// Whether the call's line is said in words rather than a command or a path: what a subagent was set to do, or a step in
     /// the browser.
-    static func prose(_ call: ChatToolCall) -> Bool { delegated(call) || call.name == "Workflow" || ChatMCPTool.browser(call.name, input: call.arguments) != nil }
+    static func prose(_ call: ChatToolCall) -> Bool { prose(call, folder: nil) }
+    static func prose(_ call: ChatToolCall, folder: String?) -> Bool { delegated(call) || call.name == "Workflow" || !ChatMCPTool.steps(call, folder: folder).isEmpty }
 
     /// What a change does to its files: makes them ("Add"), deletes them ("Delete"), or else changes them ("Edit").
     static func change(_ call: ChatToolCall) -> String {
@@ -622,10 +651,17 @@ enum ChatToolWords {
         return "Edit"
     }
 
-    /// What it was about, with the project's folder left off a path in it, and characters that do not show marked.
+    /// What it was about, with the project's folder left off a path in it, and characters that do not show marked. Of a
+    /// command, what goes without saying is left out (`ChatShellWords`).
     static func title(_ call: ChatToolCall, folder: String) -> String {
-        let title = ChatMCPTool.words(call)?.title ?? (call.title.isEmpty ? (call.locations.first?.path ?? "") : call.title)
+        if let words = ChatMCPTool.words(call, folder: folder) { return ChatMarks.shown(short(words.title, folder: folder)) }
+        let title = call.title.isEmpty ? (call.locations.first?.path ?? "") : call.kind == .execute ? ChatShellWords.row(call.title, tool: call.name, folder: folder) : call.title
         return ChatMarks.shown(short(title, folder: folder))
+    }
+    /// The whole command, for the row that is open, where its line says it otherwise, or may cut it for want of room.
+    static func whole(_ call: ChatToolCall, harness: String, folder: String) -> String? {
+        guard call.kind == .execute, let command = command(call, harness: harness)?.trimmingCharacters(in: .whitespacesAndNewlines), !command.isEmpty else { return nil }
+        return command.count <= 36 && title(call, folder: folder) == command ? nil : command
     }
 
     /// The text with the project's folder left off the paths in it. Only where a path begins: in `/backup/Users/me/app/x`
@@ -645,6 +681,10 @@ enum ChatToolWords {
         return out + rest
     }
 
+    /// A step in the browser has the browser's mark, however its harness takes it.
+    static func symbol(_ call: ChatToolCall, folder: String) -> String {
+        symbol(ChatMCPTool.steps(call, folder: folder).isEmpty ? call.kind : .fetch)
+    }
     static func symbol(_ kind: ChatToolCall.Kind) -> String {
         switch kind {
         case .read: "doc.text"
@@ -1758,7 +1798,8 @@ extension ChatSessionController {
     /// total". Nil for the model's own.
     func asker(of id: String) -> String? {
         guard let parent = transcript.item(id)?.parent, case .tool(let call)? = transcript.item(parent)?.content else { return nil }
-        let title = ChatToolWords.title(call, folder: folder)
+        // One that this agent started may be the one that asks: the list knows.
+        let title = ChatAgentWords.brief(agents.of(parent).first(where: \.asks)?.task ?? ChatAgentWords.task(call))
         let kind = (call.arguments?["subagent_type"] as? String).flatMap { $0.isEmpty || $0 == "general-purpose" ? nil : $0 }
         return kind.map { "\($0) agent: \(title)" } ?? "Agent: \(title)"
     }

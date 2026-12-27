@@ -579,6 +579,9 @@ enum CodexHistory {
         return nil
     }
 
+    /// The model's calls about subagents it has started, by their names in Codex's records.
+    static let about: Set<String> = ["wait_agent", "close_agent", "send_input", "resume_agent", "wait", "list_agents", "send_message", "followup_task"]
+
     private struct Reader {
         var waiting: Bool
         var events: [ChatEvent] = []
@@ -603,6 +606,8 @@ enum CodexHistory {
         /// The commands that ran on when the model had waited long enough. Codex writes down how each ended whenever it does,
         /// as long as its program lives.
         var outliving: Set<String> = []
+        /// The call that started each subagent whose end nobody has told yet, by the subagent's thread.
+        var agents: [String: String] = [:]
         /// The project's folder, for the names of the files a change makes.
         var folder = ""
         var times = ChatRecordTimes()
@@ -625,7 +630,7 @@ enum CodexHistory {
                 if let named = payload["model"]?.string, !named.isEmpty { model = named }
                 if let cwd = payload["cwd"]?.string { folder = cwd }
             case "event_msg": event(payload)
-            case "response_item": if !waiting, turn != nil { item(payload) }
+            case "response_item": if !waiting, !told(payload), turn != nil { item(payload) }
             case "compacted":
                 guard !waiting else { return }
                 made += 1
@@ -740,8 +745,18 @@ enum CodexHistory {
                 let action = payload["action"] ?? .object([:])
                 call(payload["call_id"]?.string ?? payload["id"]?.string, name: "local_shell", input: action)
             case "function_call_output", "custom_tool_call_output":
-                guard let id = payload["call_id"]?.string, calls[id] != nil else { return }
+                guard let id = payload["call_id"]?.string, let called = calls[id] else { return }
                 let (output, failed) = Self.output(payload["output"])
+                if called == CodexAppServerEngine.spawning, !failed, let agent = output.flatMap(Self.object)?["agent_id"]?.string {
+                    // It works from here on, and whether it still did when Codex ended is known only once its end was told.
+                    agents[agent] = id
+                    events.append(.toolFinished(id: id, output: nil, failed: false))
+                    return events.append(.toolUpdated(id: id, ChatToolUpdate(status: .ranOn)))
+                }
+                if CodexHistory.about.contains(called) {
+                    if case .object(let states)? = output.flatMap(Self.object)?["status"] { for (agent, state) in states { ended(agent, state) } }
+                    return
+                }
                 if !described.contains(id) { events.append(.toolFinished(id: id, output: output, failed: failed)) }
                 if !described.contains(id), CodexHistory.runsOn(payload["output"]?.string) {
                     outliving.insert(id)
@@ -761,6 +776,37 @@ enum CodexHistory {
                 break
             }
             if payload["type"]?.string != "message" { replied = false }
+        }
+
+        /// Codex's word to the model that a subagent has ended, which it writes down in the person's name, also after the turn.
+        /// True for one, which is no message.
+        mutating func told(_ payload: CodexAppServer.JSON) -> Bool {
+            guard payload["type"]?.string == "message", payload["role"]?.string == "user" else { return false }
+            var found = false
+            for part in payload["content"]?.array ?? [] {
+                guard let text = part["text"]?.string, let start = text.range(of: "<subagent_notification>"), let end = text.range(of: "</subagent_notification>"), start.upperBound <= end.lowerBound,
+                      text[..<start.lowerBound].allSatisfy(\.isWhitespace) else { continue }
+                found = true
+                if let said = Self.object(String(text[start.upperBound ..< end.lowerBound])), let agent = said["agent_path"]?.string ?? said["agent_id"]?.string, let state = said["status"] { ended(agent, state) }
+            }
+            return found
+        }
+        /// How a subagent ended: `{"completed": "its report"}`, `{"errored": "why"}`, or a word alone.
+        mutating func ended(_ agent: String, _ state: CodexAppServer.JSON) {
+            guard let call = agents[agent] else { return }
+            let status: ChatToolCall.Status, words: String?
+            if let said = state["completed"] { (status, words) = (.done, said.string) }
+            else if let said = state["errored"] { (status, words) = (.failed, said.string) }
+            else if state.string == "completed" { (status, words) = (.done, nil) }
+            else if ["interrupted", "shutdown"].contains(state.string) { (status, words) = (.cancelled, nil) }
+            else { return }
+            agents[agent] = nil
+            if let words, !words.isEmpty { events.append(.toolOutputDelta(id: call, words)) }
+            events.append(.toolUpdated(id: call, ChatToolUpdate(status: status)))
+        }
+        private static func object(_ text: String) -> CodexAppServer.JSON? {
+            guard let value = try? JSONDecoder().decode(CodexAppServer.JSON.self, from: Data(text.utf8)), case .object = value else { return nil }
+            return value
         }
 
         /// A command as Codex finished it: what it read the command as (a read, a search, a list of files, or a command
@@ -881,6 +927,8 @@ enum CodexHistory {
                 events.append(.toolInput(id: id, CodexAppServerEngine.text(.object(["command": .string(command), "cwd": input["workdir"] ?? .null]))))
                 return
             }
+            // Calls that wait for its subagents or close them are not shown, as live.
+            if CodexHistory.about.contains(name) { return }
             // What a subagent was set to do, and an MCP server's tool, read as they did live.
             let title = name == CodexAppServerEngine.spawning ? CodexAppServerEngine.task(input["message"]?.string ?? input["prompt"]?.string ?? "")
                 : ChatMCPTool.parts(name).map { "\($0.tool) (\($0.server))" } ?? name

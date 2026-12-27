@@ -130,6 +130,8 @@ extension Tests {
         chatReadingType()
         chatReadingSteps()
         chatReadingThoughts()
+        chatRuns()
+        try await chatAgents()
         chatReadingAnswers()
         chatReadingWork()
         chatReadingAgents()
@@ -178,9 +180,9 @@ extension Tests {
             case .work: "work"
             }
         }
-        check(kinds == ["user", "thinking", "tools 2", "text", "tools 1", "approval"],
-              "The column: the message, the thinking, the read and the test in one group, the words, the edit, and the approval, which holds the command that waits: \(kinds)")
-        guard case .tools(let first) = blocks[2], case .tools(let second) = blocks[4] else { return check(false, "Two groups of tool calls") }
+        check(kinds == ["user", "tools 3", "text", "tools 1", "approval"],
+              "The column: the message, the thinking with the read and the test in one group, the words, the edit, and the approval, which holds the command that waits: \(kinds)")
+        guard case .tools(let first) = blocks[1], case .tools(let second) = blocks[3] else { return check(false, "Two groups of tool calls") }
         var folds = ChatFolds()
         check(folds.opens("bash-1", in: first) && !folds.opens("read-1", in: first) && !folds.opens("edit-1", in: second),
               "The test that failed is open by itself; the read and the edit are a line each")

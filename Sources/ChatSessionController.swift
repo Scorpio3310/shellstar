@@ -400,6 +400,8 @@ final class ChatSessionController {
 
     /// Every turn of the conversation, the ones from before first. Each has an id of its own in the chat.
     var turns: [ChatTurn] { Self.joined(earlier, transcript.turns) }
+    /// The turn that runs, by its id among them: one of the turns from before may have the id that the program gave it.
+    var openTurn: String? { transcript.openTurn == nil ? nil : turns.last?.id }
     /// The same with the message that is on its way to the harness, as a turn of its own, where it will stand.
     var said: [ChatTurn] {
         turns + (underway.map { [ChatTurn(id: Self.underway, items: [ChatItem(id: Self.underway, content: .user($0))])] } ?? [])
@@ -1338,6 +1340,20 @@ final class ChatSessionController {
         for (event, came) in pieces { take(event, run: run, came: came) }
     }
 
+    /// The agents of the whole chat, also of the runs before this one. It is written only as one of them has news, so what shows
+    /// them is not drawn again for each word of the reply.
+    private(set) var agents = ChatAgents()
+    private func hear(_ event: ChatEvent) {
+        var next = agents
+        if next.hear(event) { agents = next }
+    }
+    /// Agents at work that stand in the open turn, in a frame there.
+    var framed: Bool {
+        guard let turn = transcript.openTurn else { return false }
+        let calls = Set(agents.all.lazy.filter(\.live).map(\.call))
+        return !calls.isEmpty && turn.items.contains { calls.contains($0.id) }
+    }
+
     /// The browser's refs in a call by the names on the page, from the moment its input is there: the agent looked at the page
     /// before it, so the browser knows them, and once a click has led elsewhere it does not any more.
     private func name(_ event: ChatEvent) {
@@ -1349,7 +1365,7 @@ final class ChatSessionController {
         default: return
         }
         guard case .tool(let call)? = transcript.item(id)?.content, call.status == .pending || call.status == .running else { return }
-        let names = ChatMCPTool.refs(call).filter { call.names[$0] == nil }.reduce(into: [String: String]()) { $0[$1] = naming($1) }
+        let names = ChatMCPTool.refs(call, folder: folder).filter { call.names[$0] == nil }.reduce(into: [String: String]()) { $0[$1] = naming($1) }
         if !names.isEmpty { transcript.name(id, names) }
     }
     /// A question about a step in the browser by the same names, wherever it is asked: on its card, in the sidebar, in a
@@ -1372,6 +1388,7 @@ final class ChatSessionController {
         }
         let event = named(answering(event, run: run))
         transcript.apply(event)
+        hear(event)
         if !replaying { name(event) }
         if !replaying { follow(event, run: run) }
         // Under the message whose files were copied in, once: which name each has there.

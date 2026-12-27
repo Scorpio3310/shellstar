@@ -112,7 +112,7 @@ const args = (tool, ctx) => value('', tool.parameters || tool.input_schema || { 
 const EDIT_FILL = ['old_str', 'new_str', 'old_string', 'new_string', 'old_text', 'new_text', 'oldtext', 'newtext', 'before', 'after'];
 function plan(body) {
   const list = tools(body), { prompt, results, last } = scene(body);
-  const m = prompt.match(/\[(cmd|write|edit|ask|todo|think|slow|tool|grep|glob)(?:\s+([^\]]+))?\]/) || [];
+  const m = prompt.match(/\[(cmd|twice|write|edit|ask|todo|think|slow|tool|agents|grep|glob)(?:\s+([^\]]+))?\]/) || [];
   const arg = (m[2] || '').trim(), call = 'call_fake' + String(count).padStart(4, '0');
   if (!list.length) return [{ kind: 'text', text: m[1] ? 'Canned title' : 'Hello from the canned model.' }];
   const done = (what) => [{ kind: 'text', text: what + (last ? ': ' + short(last).slice(0, 160) : '.') }];
@@ -122,6 +122,26 @@ function plan(body) {
       const t = find(list, SHELL) || findLike(list, /shell|bash|exec|command|terminal/i);
       if (!t) return [{ kind: 'text', text: 'There is no shell tool among: ' + list.map((t) => t.name).join(', ') }];
       return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify(args(t, { command: arg || 'echo made-by-the-harness > made.txt && echo made', fill: ['description'] })) }];
+    }
+    // One that doesn't take a no: the command again after the first answer.
+    case 'twice': {
+      const t = find(list, SHELL) || findLike(list, /shell|bash|exec|command|terminal/i);
+      if (results > 1 || !t) return done(t ? 'Tried ' + results + ' times' : 'There is no shell tool');
+      return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify(args(t, { command: arg, fill: ['description'] })) }];
+    }
+    // Several subagents at once, each with the words between two bars for its own prompt: "[agents cmd touch x | cmd touch y]".
+    case 'agents': {
+      const each = arg.split(' | ').map((words) => '[' + words + '] Do this');
+      // What a subagent was refused, as it can't ask, the main agent does itself.
+      const left = each.length === results && /rule which prevents you|no way to ask the person/.test(last) && find(list, SHELL);
+      if (left) return [{ kind: 'call', name: left.name, call, arguments: JSON.stringify(args(left, { command: arg.split(' | ').pop().replace(/^\w+ /, ''), fill: ['description'] })) }];
+      if (results) return [{ kind: 'text', text: 'The subagents are at work.' }];
+      const script = find(list, ['run_typescript']);
+      // Mistral Vibe starts them in a program of the model's.
+      if (script) return [{ kind: 'call', name: script.name, call, arguments: JSON.stringify({ code: 'async function main() {\n' + each.map((message, i) => '  await tools.agents.spawn(' + JSON.stringify({ name: 'one' + i, message, instructions: 'Do as you are told.' }) + ');').join('\n') + '\n  return "started";\n}' }) }];
+      const t = find(list, ['task', 'subagent', 'agent', 'delegate_task', 'delegate']);
+      if (!t) return [{ kind: 'text', text: 'There is no tool for subagents among: ' + list.map((t) => t.name).join(', ') }];
+      return each.map((words, i) => ({ kind: 'call', name: t.name, call: call + 'abcdefgh'[i], arguments: JSON.stringify(args(t, { over: { prompt: words, description: 'Part ' + (i + 1), subagent_type: 'general' } })) }));
     }
     case 'write': {
       if (results) return done('The write said');

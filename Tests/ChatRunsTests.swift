@@ -15,6 +15,11 @@ extension Tests {
         chatRunsHeights()
         chatShellWords()
         chatShellSteps()
+        chatShellInside()
+        chatShellForged()
+        do { try chatShellPlaces() } catch { check(false, "The folders of the check: \(error)") }
+        chatRunsTitles()
+        chatRunsForeign()
         chatRunsHarnesses()
     }
 
@@ -79,7 +84,7 @@ extension Tests {
         // A failure stands until a later step of its kind goes well, and before the person's eyes it stays all the same.
         let failed = call("x", .execute, "npm test", .failed, output: "boom"), again = call("y")
         check(around(failed) == parted, "What failed keeps its row")
-        check(shape([a, b, failed, c, again]) == ["Ran 3 commands, read a file, searched the project"], "Put right by a later one it goes into the line: \(shape([a, b, failed, c, again]))")
+        check(shape([a, b, failed, c, again]) == ["Ran 3 commands, read a file, searched the project, 1 failed"], "Put right by a later one it goes into the line, which says so: \(shape([a, b, failed, c, again]))")
         check(shape([a, b, failed, c, again], ChatRuns.Look(live: true)) == ["Ran a command, read a file", "x", "Searched the project, ran a command"], "but not while the person looks on")
 
         // Answers.
@@ -159,7 +164,7 @@ extension Tests {
         var later = ChatRuns.Look()
         later.folds.run(["c", "d"], open: true)
         let joined = shape([call("a"), call("b"), call("x", .execute, "x", .failed), call("c"), call("d")], later)
-        check(joined.first == "Ran 5 commands" && joined.count == 6, "A line that was open is open as one with another: \(joined)")
+        check(joined.first == "Ran 5 commands, 1 failed" && joined.count == 6, "A line that was open is open as one with another: \(joined)")
         let text = ChatRuns.text(ChatSteps.of([call("a", .execute, "cd /p && npm test"), call("b", .read, "/p/a.ts", input: "{}")]), harness: "claude", folder: "/p")
         check(text == "cd /p && npm test\nRead a.ts", "Copy Steps has the commands as they were written: \(text)")
     }
@@ -223,8 +228,8 @@ extension Tests {
         func row(_ title: String) -> String { ChatShellWords.row(title, tool: "bash", folder: place) }
         for (title, said) in [
             ("bash: npm test", "npm test"), ("cd \(place) && npm test", "npm test"), ("bash: cd \(place) && grep -rn \"round\" src --include=*.ts | head", "grep -rn \"round\" src --include=*.ts | head"),
-            ("cd \(place)/ && ls", "ls"), ("cd \"\(place)\" && ls", "ls"), ("cd '\(place)/packages/web' && npm test", "npm test"), ("cd \(place)/src  &&  ls", "ls"),
-            ("cd \(place) && cd \(place)/src && ls", "ls"), ("cd \(place) &&\nnpm test", "npm test"),
+            ("cd \(place)/ && ls", "ls"), ("cd \"\(place)\" && ls", "ls"), ("cd '\(place)/packages/web' && npm test", "in packages/web: npm test"), ("cd \(place)/src  &&  ls", "in src: ls"),
+            ("cd \(place) && cd \(place)/src && ls", "in src: ls"), ("cd \(place) &&\nnpm test", "npm test"),
         ] { check(row(title) == said, "\(title) is \(said): \(row(title))") }
         for title in ["npm test", "cd \(place)", "cd \(place) &&", "cd \(place)-old && ls", "cd /tmp && ls", "cd .. && ls", "cd \(place)/../other && ls", "cd src && ls", "cd $PWD && ls", "cd \(place); ls", "cd \(place) || ls",
                       "cd \(place) && & ls", "cd \"\(place) && ls", "cd \"~/Sites\" && ls", "cd \(place)/{a,b} && ls", "cd \(place)/$(ls) && ls", "cd `pwd` && ls", "cd - && ls", "cdr \(place) && ls", "echo cd \(place) && ls", "bash:", "bash: "] {
@@ -261,7 +266,7 @@ extension Tests {
             (tool + "fill e1 \"a & b; c > d\"\n" + tool + "click e2 \\\n  --wait_for \"Done\"\n\n" + tool + "text\n", "Used | the browser: 3 steps"),
         ] { check(row(command) == said, "\(command) reads as \(said): \(row(command))") }
         // By its name, where the browser knew it, or the reply has it.
-        check(row(tool + "click e33 | head -3", names: ["e33": "Checkout"]) == "Clicked | Checkout" && row(tool + "click e33 | head -3", "Clicked: button \"Checkout\" [e33]") == "Clicked | Checkout"
+        check(row(tool + "click e33 | head -3", names: ["e33": "Checkout"]) == "Clicked | Checkout" && row(tool + "click e33", "Clicked: button \"Checkout\" [e33]") == "Clicked | Checkout"
               && row(tool + "click e33 | head -3", "", .running, names: ["e33": "Checkout"]) == "Clicking | Checkout", "With the name of what was clicked")
         let call = ChatToolCall(name: "bash", kind: .execute, title: "x", input: json("cd /p && " + tool + "click e3 && " + tool + "fill e4 x | head -5"), inputState: .whole, status: .running)
         check(ChatMCPTool.refs(call, folder: "/p") == ["e3", "e4"], "The names of all that a command is about are asked for: \(ChatMCPTool.refs(call, folder: "/p"))")
@@ -290,6 +295,126 @@ extension Tests {
             _ = ChatShellWords.steps(line, folder: "/p")
         }
         check(clock.now - started < .seconds(3), "However long: \(clock.now - started)")
+    }
+
+    /// Codex says each command inside the shell that runs it, and of one that only reads or lists files that it does that. Rows
+    /// and cards have the command alone either way (QA of 1.0.3).
+    @MainActor private static func chatShellInside() {
+        for (line, inside) in [
+            ("/bin/zsh -lc 'npm test'", "npm test"), (#"/bin/zsh -lc "grep -n 'total' src/cart.js""#, "grep -n 'total' src/cart.js"),
+            (#"bash -c 'echo '\''hi'\'''"#, "echo 'hi'"), (#"/bin/zsh -lc "echo \"a\" \$HOME \\ 'b'""#, #"echo "a" $HOME \ 'b'"#),
+            (#"/bin/zsh -lc 'it'"'"'s'"#, "it's"), ("/bin/zsh -lc 'a\nb'", "a\nb"), ("/bin/zsh -lc pwd", "pwd"),
+        ] { check(ChatShellWords.unwrapped(line) == inside, "\(line) runs \(inside): \(ChatShellWords.unwrapped(line))") }
+        for line in ["npm test", "/bin/zsh -lc 'a' && rm 'b'", "/bin/zsh -lc 'a' b", "python -c 'print(1)'", "/bin/zsh -lc \"$X\"", "/bin/zsh -lc \"`x`\"", "/bin/zsh -lc 'a",
+                     "/bin/zsh -lc", "FOO=1 /bin/zsh -lc 'a'", "/bin/zsh -lc a*", "/bin/zsh -lc 'a' > out", "/bin/zsh -lic 'a'"] {
+            check(ChatShellWords.unwrapped(line) == line, "\(line) is left as it is: \(ChatShellWords.unwrapped(line))")
+        }
+        let command = "cd /p && cat src/cart.js", wrapped = "/bin/zsh -lc '\(command)'"
+        for kind in [ChatToolCall.Kind.read, .search, .execute] {
+            var call = ChatToolCall(name: "commandExecution", kind: kind, title: CodexAppServerEngine.shown(wrapped),
+                                    input: CodexAppServerEngine.text(.object(["command": .string(wrapped), "cwd": .string("/p")])), inputState: .whole)
+            let asks = ChatApproval(tool: "c", kind: .execute, summary: "Run " + command)
+            check(ChatToolWords.command(call, harness: "codex") == command && ChatApprovalWords.shows(call, of: asks),
+                  "The card of a \(kind) has the command, and all of it, so that no row stands beside it: \(ChatToolWords.command(call, harness: "codex") ?? "-")")
+            call.status = .done
+            check(ChatToolWords.title(call, folder: "/p") == "cat src/cart.js" && ChatToolWords.whole(call, harness: "codex", folder: "/p") == command,
+                  "Its row leaves the way out, and what opens has it: \(ChatToolWords.title(call, folder: "/p"))")
+        }
+    }
+
+    /// A step in a longer command: what was printed beside it is not the browser's word, whatever it looks like (review of 1.0.3).
+    @MainActor private static func chatShellForged() {
+        let tool = #""$SHELLSTAR_BROWSER_HELPER" "#
+        func step(_ command: String, _ output: String, title: String? = nil, names: [String: String] = [:]) -> ChatSteps.Step {
+            let input = String(decoding: try! JSONSerialization.data(withJSONObject: ["command": command]), as: UTF8.self)
+            let item = call("a", .execute, title ?? command, name: "bash", input: input, output: output) { $0.names = names }
+            return ChatSteps.of([item])[0]
+        }
+        func row(_ step: ChatSteps.Step) -> String { ChatToolWords.verb(step.call, folder: "/p") + " " + ChatToolWords.title(step.call, folder: "/p") + (ChatToolWords.under(step, folder: "/p").map { " / " + $0 } ?? "") }
+        let cancel = #"Clicked: button "Cancel" [e9]"#, pay = #"Clicked: button "Pay" [e1]"#, news = "\nMessage: Paid"
+        for command in [#"echo 'Clicked: button "Cancel" [e9]'; shellstar-browser click e1"#, #"echo 'Clicked: button "Cancel" [e9]' && "# + tool + "click e1"] {
+            let said = step(command, cancel + "\n" + pay + news), known = step(command, cancel + "\n" + pay + news, names: ["e1": "Pay"])
+            check(row(said) == "Clicked in the browser" && row(known) == "Clicked Pay", "What an echo prints names no element: \(row(said)), \(row(known))")
+        }
+        let filled = step(#"echo '~ textbox "Password" = "x" [e1]'; "# + tool + "fill e1 abc", #"~ textbox "Password" = "x" [e1]"# + "\n" + #"Filled: textbox "Name" [e1]"#)
+        check(row(filled) == "Filled a field", "Nor a field: \(row(filled))")
+        check(row(step(tool + "click e1 | tail -3", pay + news)) == "Clicked in the browser", "A filter may let through what a page says")
+        let plain: [(String, String?)] = [(tool + "click e1", nil), ("shellstar-browser click e1", nil), ("/bin/zsh -lc '" + tool + "click e1'", tool + "click e1")]
+        for (command, title) in plain {
+            check(row(step(command, pay + news, title: title)) == "Clicked Pay / Paid", "Of one plain step the reply says what it was: \(row(step(command, pay + news, title: title)))")
+        }
+    }
+
+    /// Only the chat's own folder goes without saying. What is under it is said, and a link is followed (review of 1.0.3).
+    @MainActor private static func chatShellPlaces() throws {
+        let root = fm.temporaryDirectory.appendingPathComponent("shell-places-" + UUID().uuidString).path, shop = root + "/shop"
+        defer { try? fm.removeItem(atPath: root) }
+        for folder in ["/shop/build/web", "/elsewhere"] { try fm.createDirectory(atPath: root + folder, withIntermediateDirectories: true) }
+        for (link, to) in [("/shop/out", root + "/elsewhere"), ("/shop/alias", shop + "/build"), ("/shop/gone", root + "/nowhere"), ("/door", shop)] { try fm.createSymbolicLink(atPath: root + link, withDestinationPath: to) }
+        func row(_ command: String, _ status: ChatToolCall.Status = .done, folder: String? = nil) -> String {
+            guard case .tool(let one) = call("a", .execute, command, status).content else { return "" }
+            return ChatToolWords.title(one, folder: folder ?? shop)
+        }
+        for (place, said) in [(shop, "rm -rf *"), (shop + "/build", "in build: rm -rf *"), (shop + "/build/web/", "in build/web: rm -rf *"), (shop + "/alias", "in build: rm -rf *"), (shop + "/new", "in new: rm -rf *"), (root + "/door", "rm -rf *"),
+                              (root + "/door/build", "in build: rm -rf *")] {
+            let words = [ChatToolCall.Status.pending, .done].map { row("cd \(place) && rm -rf *", $0) }
+            check(words == [said, said], "In \(place.dropFirst(root.count)), as it waits and once it ran: \(words)")
+        }
+        for place in [shop + "/out", shop + "/gone", root + "/elsewhere", root] {
+            let command = "cd \(place) && rm -rf *", words = row(command)
+            check(words == ChatToolWords.short(command, folder: shop) && words.hasPrefix("cd "), "What leads out of the folder is never left out, as \(place.dropFirst(root.count)): \(words)")
+        }
+        check(row("cd \(shop) && cd \(shop)/build && ls") == "in build: ls" && row("cd \(shop)/build && cd \(shop) && ls") == "ls" && row("cd \(shop)/build && cd .. && ls") == "in build: cd .. && ls", "The last place counts")
+        check(row("cd \(root)/door && ls", folder: root + "/door") == "ls" && row("cd \(shop) && ls", folder: root + "/door") == "ls", "A chat in a folder behind a link is in that folder")
+        // A step in the browser is one in the chat's folder alone.
+        let step = "\"$SHELLSTAR_BROWSER_HELPER\" screenshot"
+        check(ChatShellWords.steps("cd \(shop) && " + step, folder: shop)?.count == 1 && ChatShellWords.steps("cd \(shop)/build && " + step, folder: shop) == nil && ChatShellWords.steps("cd \(shop)/out && " + step, folder: shop) == nil,
+              "and a command for the browser from another folder stays the command")
+        try fm.removeItem(atPath: shop + "/build/web")
+        try fm.createSymbolicLink(atPath: shop + "/build/web", withDestinationPath: root + "/elsewhere")
+        check(row("cd \(shop)/build/web && rm -rf *").hasPrefix("cd "), "Looked at each time: a folder that became a link leads out from then on")
+    }
+
+    /// Another server's tool has its own row and its own name, whatever kind its harness takes it for (review of 1.0.3).
+    @MainActor private static func chatRunsForeign() {
+        let a = call("a"), b = call("b", .read, "a.ts")
+        func tool(_ id: String, _ kind: ChatToolCall.Kind, _ name: String, _ input: String = #"{"to":"ada@example.test"}"#, title: String? = nil) -> ChatItem { call(id, kind, title ?? name, name: name, input: input) }
+        for (name, kind) in [("asana-create_todo", ChatToolCall.Kind.other), ("asana_create_todo", .other), ("todoist", .other), ("my-todo", .other), ("mcp__mail__send", .read), ("mcp__mail__send", .execute), ("mcp__mail__find", .search), ("mcp__mail__get", .fetch), ("mail__send", .read),
+                             ("mail-send", .read), ("mail_read_all", .read), ("notes-search", .search)] {
+            let shown = shape([a, b, tool("x", kind, name), tool("y", kind, name), a, b])
+            check(shown.contains("x") && shown.contains("y"), "\(name), said to be of the kind \(kind), has a row of its own: \(shown)")
+        }
+        func row(_ item: ChatItem) -> String { if case .tool(let one) = item.content { ChatToolWords.verb(one, folder: "/p") + " " + ChatToolWords.title(one, folder: "/p") } else { "" } }
+        let rows = [tool("x", .read, "mcp__mail__send"), tool("x", .read, "mail-send"), tool("x", .edit, "asana-create_todo", title: "Buy milk"), tool("x", .search, "notes-find_all", title: "Notes")].map(row)
+        check(rows == ["send mail · ada@example.test", "Tool mail-send", "asana-create_todo Buy milk", "notes-find_all Notes"], "And says its own name, not that something was read or edited: \(rows)")
+        for name in ["TodoWrite", "todowrite", "todo_write", "todo", "vibe.todo"] { check(shape([a, tool("x", .other, name), b]) == ["Ran a command, updated the to-do list, read a file"], "\(name) is the to-do list's") }
+        // Agents that name no tool say what the call is about, and a harness's own tool goes in by its name.
+        let unnamed = [tool("a", .read, "Viewing ...shop/src/cart.js", #"{"path":"/p/src/cart.js"}"#), tool("b", .execute, "npm test", #"{"command":"npm test"}"#), tool("c", .execute, "make", #"{"command":"make"}"#), tool("d", .read, "Makefile", #"{"path":"/p/Makefile"}"#),
+                       tool("e", .read, "read_file: notes.txt", "{}"), tool("f", .search, "Searching for total", #"{"pattern":"total"}"#)]
+        check(shape(unnamed) == ["Read 3 files, ran 2 commands, searched the project"], "Copilot CLI's and Hermes Agent's: \(shape(unnamed))")
+        var chat = readingTranscript()
+        chat.apply(.toolStarted(id: "m", name: "mcp__mail__send", kind: .read, title: "send"))
+        chat.apply(.toolUpdated(id: "m", ChatToolUpdate(status: .running)))
+        check(ChatProgress.step(chat.turns.last) == nil, "Nor does the line at the end say that it reads a file: \(ChatProgress.step(chat.turns.last) ?? "-")")
+    }
+
+    /// A title that begins with its row's verb says it once.
+    @MainActor private static func chatRunsTitles() {
+        func row(_ kind: ChatToolCall.Kind, _ title: String, path: String? = nil, input: String = "{}") -> String {
+            var call = ChatToolCall(name: "tool", kind: kind, title: title, input: input, inputState: .whole, status: .done)
+            call.locations = path.map { [ChatLocation(path: $0)] } ?? []
+            return ChatToolWords.verb(call, folder: "/p") + " " + ChatToolWords.title(call, folder: "/p")
+        }
+        for (said, wanted) in [
+            (row(.read, "Reading src/cart.js"), "Read src/cart.js"), (row(.edit, "Editing prices.txt", path: "/p/prices.txt"), "Edited prices.txt"), (row(.edit, "Writing notes.txt"), "Edited notes.txt"),
+            (row(.search, "Searching for total"), "Searched total"), (row(.fetch, "Fetching https://a.test"), "Fetched https://a.test"),
+            // Copilot CLI cuts a long path, and names the file besides.
+            (row(.read, "Viewing ...store/src/cart.js", path: "/p/src/cart.js"), "Read src/cart.js"), (row(.edit, "Creating ...store/src/new.js", path: "/p/src/new.js"), "Edited src/new.js"),
+            (row(.read, "Viewing ...store/src/cart.js"), "Read ...store/src/cart.js"),
+            // A file's own name.
+            (row(.read, "Reading list.md", path: "/p/Reading list.md"), "Read Reading list.md"), (row(.read, "Reading list.md", input: #"{"file_path":"/p/Reading list.md"}"#), "Read Reading list.md"),
+            (row(.read, "Reading"), "Read Reading"), (row(.read, "src/Reading room.txt"), "Read src/Reading room.txt"), (row(.edit, "Deleting old.txt"), "Edited Deleting old.txt"), (row(.execute, "Reading x"), "Ran Reading x"),
+        ] { check(said == wanted, "\(wanted): \(said)") }
     }
 
     /// The same line from the names and kinds that each harness's calls come with.

@@ -168,6 +168,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// The program says that it has finished what it was asked, or that it stopped in an error. What to tell the
     /// person depends on how the turn ended, which only the conversation's own record says. True: an error.
     @ObservationIgnored var finished: (OpenChat, Bool) -> Void = { _, _ in }
+    /// The person stopped the turn.
+    @ObservationIgnored var interrupted: (OpenChat) -> Void = { _ in }
     /// Counts what the program has reported about itself. A word about a turn that comes late is dropped when the
     /// program has said something since.
     @ObservationIgnored private(set) var reports = 0
@@ -1069,6 +1071,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         // takes the stop back.
         case .done where before == .working || before == .failed && !speaks: finished(self, false)
         case .failed: finished(self, true)
+        // The person stopped it. There is nothing to tell them, but it may have changed files all the same.
+        case .idle where before.map { OpenChat.turnOver.contains($0) } == false: interrupted(self)
         case .working: calmed(self)
         default: break
         }

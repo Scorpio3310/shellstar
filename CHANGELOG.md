@@ -15,6 +15,8 @@
 - **Stop in a Mistral Vibe chat ends its subagents too.** They worked on after Stop, for minutes, and their questions came up under a turn that was over. Now they end with it, which takes a few seconds, as Vibe is started again on the same conversation. The chat is at work until they are through, and each has its report.
 - **Subagents in OpenCode no longer stand still for ever.** OpenCode 1 doesn't pass a subagent's question on, so one that wanted to run a command or edit a file waited until you pressed Stop. Now such a step is refused, the subagent says in its report what is left to do, and the main agent does it and asks you.
 - **After Stop, Claude Code's own notes no longer look like yours.** With agents at work, the message after a Stop brought a second bubble with raw text, "<task-notification>…", as if you had written it. And a message of yours that begins with a tag, such as pasted HTML, is there after a new start too.
+- **Esc on a question denies it and no more.** With the keyboard in the composer it ended the whole turn, though **Deny** has the key. And a command that waited for you as you pressed **Stop** reads "Not run", no longer "Ran".
+- **Commit…** is there after **Stop** too. It said that everything was committed, with new changes in the folder.
 - **The buttons of a question stay whole in a narrow chat.** Beside an open pane **Allow Once** could be cut to "Al…", and **Deny** stood alone under the others. Now the long answer has a line of its own, with **Deny** and **Allow Once** under it.
 
 ## 1.0.2

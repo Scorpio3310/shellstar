@@ -31,7 +31,7 @@ function scene(body) {
     if (it.type === 'function_call_output' || it.type === 'custom_tool_call_output') { if (!last) last = short(typeof it.output === 'string' ? it.output : JSON.stringify(it.output)); results++; continue; }
     if (it.type === 'message' && it.role === 'user' || (!it.type && it.role === 'user')) {
       const t = textOf(it.content);
-      if (/^\s*<(environment_context|user_instructions|permissions|subagent_notification)/.test(t) || /^# AGENTS\.md/.test(t) || /^Shellstar: the person stopped /.test(t)) continue;
+      if (/^\s*<(environment_context|user_instructions|permissions|subagent_notification)/.test(t) || /^# AGENTS\.md/.test(t) || /^Note from Shellstar, the app that runs this chat\. /.test(t)) continue;
       prompt = t; break;
     }
   }

@@ -767,8 +767,10 @@ extension Tests {
             await withTaskGroup(of: Void.self) { group in for agent in all.agents.all { group.addTask { await all.end(command: agent.id) } } }
             let over = await run.until(.seconds(20)) { !all.busy }, took = ContinuousClock.now - start
             let users = all.turns.last?.items.count { if case .user = $0.content { true } else { false } }
-            run.say("Stop All, and the chat goes on", began && over && took < .seconds(8) && !runs("late-g.txt") && !runs("late-h.txt") && all.turns.last?.stop == .endTurn && users == 1 && all.agents.all.map(\.state) == [.stopped, .stopped],
-                    "began \(began) over \(over) after \(took), \(how(all)), messages \(users ?? 0)")
+            // The model reads which ones by the ids that Codex gave it as it started them.
+            let ids = all.agents.all.map(\.id).joined(separator: ", "), named = run.told("The person stopped the subagents with the agent_ids \(ids). ")
+            run.say("Stop All, and the chat goes on", began && over && took < .seconds(8) && !runs("late-g.txt") && !runs("late-h.txt") && all.turns.last?.stop == .endTurn && users == 1 && all.agents.all.map(\.state) == [.stopped, .stopped] && named,
+                    "began \(began) over \(over) after \(took), \(how(all)), messages \(users ?? 0), told of \(ids) \(named)")
             await run.end(all)
         } else {
             // Each asks before it does anything, the first before Vibe has said who it is.

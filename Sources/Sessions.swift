@@ -206,7 +206,9 @@ enum Sessions {
         else if let parts = content as? [[String: Any]] {
             text = parts.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: " ")
         } else { return nil }
-        guard ClaudeSender.person(origin: (record["origin"] as? [String: Any])?["kind"] as? String, source: record["promptSource"] as? String, sources: ["typed", "queued"], text: text) else { return nil }
+        // What somebody else wrote to the chat is shown in it, and is not its title.
+        let source = record["promptSource"] as? String, origin = (record["origin"] as? [String: Any])?["kind"] as? String
+        guard ["typed", "queued"].contains(source ?? "typed"), !["peer", "channel"].contains(origin), !ClaudeSender.fromSession(text), ClaudeSender.shows(origin: origin, source: source, text: text) else { return nil }
         return tidy(text)
     }
 

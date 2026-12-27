@@ -51,6 +51,73 @@ extension Tests {
         try await vibeCrewStops()
         try vibeCrewBefore()
         try await vibeCrewAsksFirst()
+        try await vibeCrewTraps()
+    }
+
+    /// The journals are another program's files: what stands in a journal's place and isn't a plain file keeps nobody waiting.
+    static func vibeCrewTraps() async throws {
+        let records = VibeRecords(), prompts = VibeLog<AcpJSON>(), made = VibeLog<Bool>(), pipe = records.root.appendingPathComponent("pipe").path
+        defer { records.gone() }
+        func folder(_ child: String) -> URL { records.root.appendingPathComponent(child + "/journal", isDirectory: true) }
+        try fm.createDirectory(at: folder("child-1"), withIntermediateDirectories: true)
+        guard mkfifo(pipe, 0o600) == 0 else { return check(false, "A pipe is made") }
+        try fm.createSymbolicLink(atPath: folder("child-1").path + "/0000000000000009.jsonl", withDestinationPath: pipe)
+        let first = vibe(prompts) { program, method, _ in
+            guard method == "session/cancel" else { return false }
+            if let asked = prompts.all.first { program.reply(asked, #"{"stopReason":"cancelled"}"#) }
+            return true
+        }
+        let second = MadeProgram.acp(AcpScript.asking("vibe")) { _, _, _ in false }
+        let engine = AcpEngine(harness: "vibe", vibe: records.root) { _, _ in made.add(true) == 1 ? first.agent : second.agent }, watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        Task { try await engine.send(ChatUserMessage(text: "Go")) }
+        await watch.wait { vibeRow($0, "2") != nil }
+        try await Task.sleep(for: .milliseconds(300))
+        Task { await engine.interrupt() }
+        let chat = await watch.wait(.seconds(8)) { !$0.turns.isEmpty && $0.openTurn == nil }, free = chat.openTurn == nil && chat.turns.last?.stop == .cancelled
+        check(free && made.all.count == 2, "acp: a link to a pipe in a journal's place doesn't keep Stop waiting: \(chat.turns.map { $0.stop.map { "\($0)" } ?? "open" }) \(made.all.count)")
+        // Whoever waits at the pipe all the same is let go.
+        let end = open(pipe, O_RDWR | O_NONBLOCK)
+        try await Task.sleep(for: .milliseconds(200))
+        close(end)
+        guard free else { return }
+        await engine.stop()
+
+        // Each in the place of a journal, or of its folder: the subagent is only known to have begun.
+        let plain = records.root.appendingPathComponent("plain").path
+        try Data((VibeRecords.record([VibeRecords.running]) + "\n").utf8).write(to: URL(fileURLWithPath: plain))
+        func look(_ child: String, _ put: (String) throws -> Void) rethrows -> VibeCrew.State? {
+            try? fm.createDirectory(at: folder(child), withIntermediateDirectories: true)
+            try put(folder(child).path + "/0000000000000009.jsonl")
+            var crew = VibeCrew(root: records.root)
+            crew.began(child, call: "x", task: "x")
+            _ = crew.look()
+            _ = crew.owner(of: "effect-7c9c")
+            return crew.agents.first?.state
+        }
+        let start = ContinuousClock.now
+        let states: [(String, VibeCrew.State?)] = [
+            ("a link to a plain file", try look("a") { try fm.createSymbolicLink(atPath: $0, withDestinationPath: plain) }), ("a pipe", look("b") { mkfifo($0, 0o600) }),
+            ("a link to a device without an end", try look("c") { try fm.createSymbolicLink(atPath: $0, withDestinationPath: "/dev/zero") }), ("a folder", try look("d") { try fm.createDirectory(atPath: $0, withIntermediateDirectories: true) }),
+            ("a link in the folder's place", try look("e") { file in
+                let journal = (file as NSString).deletingLastPathComponent, away = records.root.appendingPathComponent("elsewhere").path
+                try fm.createDirectory(atPath: away, withIntermediateDirectories: true)
+                try fm.copyItem(atPath: plain, toPath: away + "/0000000000000009.jsonl")
+                try fm.removeItem(atPath: journal)
+                try fm.createSymbolicLink(atPath: journal, withDestinationPath: away)
+            }),
+        ]
+        check(states.allSatisfy { $0.1 == .begun } && ContinuousClock.now - start < .seconds(2), "Vibe's subagents: only plain files in their own folder are read: \(states)")
+        // Of a long one the end alone.
+        let long = try look("f") { try Data((String(repeating: "x", count: 3 << 20) + "\n" + VibeRecords.record([VibeRecords.running]) + "\n").utf8).write(to: URL(fileURLWithPath: $0)) }
+        check(long == .working, "Vibe's subagents: of a long journal the end is read: \(long.map { "\($0)" } ?? "-")")
+        // What was read before the newest word on one is no news.
+        var crew = VibeCrew(root: records.root)
+        crew.began("f", call: "x", task: "x")
+        let early = crew.readings()
+        records.write("f", VibeRecords.says("Report: fine"), VibeRecords.done)
+        _ = crew.look()
+        check(crew.agents[0].state == .done && crew.take(early).isEmpty && crew.agents[0].state == .done, "Vibe's subagents: a reading that comes late changes nothing: \(crew.agents[0].state)")
     }
 
     /// Vibe says who a subagent is only once the subagent's first question has its answer: the question is under the call that

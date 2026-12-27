@@ -966,7 +966,7 @@ actor AcpEngine: ChatEngine {
         watching = true
         Task {
             while !ended, !endsCrew, crew.fresh() || !crew.working.isEmpty || held != nil {
-                heardOfCrew()
+                await lookAtCrew()
                 try? await Task.sleep(for: Self.look)
             }
             watching = false
@@ -996,8 +996,16 @@ actor AcpEngine: ChatEngine {
         emit(.agent(ChatAgent(id: agent.call, call: agent.call, task: agent.task, state: state, step: step, began: agent.since ?? agent.began, ended: agent.ended, asks: agent.asks, says: words)))
     }
 
-    private func heardOfCrew() {
-        let news = crew.look()
+    /// Reads the records away from here: the disk may take its time, and a Stop doesn't wait for it. `over`: the reply has just
+    /// ended, and if nothing of them is at work any more the turn ends with it.
+    private func lookAtCrew(over: Bool = false) async {
+        let crew = crew, run = generation
+        let found = await VibeCrew.away { crew.readings() }
+        guard !ended, !endsCrew, run == generation else { return }
+        heardOfCrew(found, over: over)
+    }
+    private func heardOfCrew(_ found: [VibeCrew.Reading], over: Bool) {
+        let news = crew.take(found)
         for agent in news { show(agent) }
         for agent in news where agent.state.ended {
             let why: String? = if case .failed(let why) = agent.state { why } else { agent.says }
@@ -1011,20 +1019,19 @@ actor AcpEngine: ChatEngine {
         }
         tellCrew()
         // Vibe may go on by itself with what they came back with: the turn is over once it says nothing more.
-        if let held, crew.working.isEmpty, !crew.fresh(), approvals.isEmpty, ContinuousClock.now - heardAt >= Self.look * 2 {
+        if let held, crew.working.isEmpty, !crew.fresh(), approvals.isEmpty, asksWhose == 0, over || ContinuousClock.now - heardAt >= Self.look * 2 {
             self.held = nil
             close(held)
         }
     }
 
-    /// Whether the turn stays open though its reply is over: subagents of it work on.
+    /// Whether the turn stays open though its reply is over: subagents of it work on, or may, until their records have been read.
     private func holds(_ stop: ChatTurn.Stop) -> Bool {
         if endsCrew { return true }
         guard harness == "vibe", !crew.left.isEmpty else { return false }
-        heardOfCrew()
-        guard !crew.working.isEmpty || crew.fresh() else { return false }
         held = stop
         endSegment()
+        Task { await lookAtCrew(over: true) }
         watchCrew()
         tellCrew()
         return true
@@ -1356,8 +1363,27 @@ actor AcpEngine: ChatEngine {
         }
     }
 
+    /// Whose question it is, by the subagents' records.
+    private enum Whose { case unread, nobody, call(String) }
+    /// Questions whose asker is being looked for.
+    private var asksWhose = 0
+    /// Looks in the records whose question it is, away from here, and then asks it. A program that has been started again since
+    /// has no such question.
+    private func whose(_ step: String, _ request: AcpJSON, _ params: AcpJSON, looked: Int, after pause: Duration = .zero) {
+        let run = generation
+        asksWhose += 1
+        Task {
+            if pause > .zero { try? await Task.sleep(for: pause) }
+            let crew = crew
+            let call = await VibeCrew.away { crew.owner(of: step)?.call }
+            asksWhose -= 1
+            guard !ended, run == generation else { return }
+            permission(request, params, looked: looked, by: call.map(Whose.call) ?? .nobody)
+        }
+    }
+
     /// A permission request: an approval, with the agent's own options, or a question that Qwen Code asks this way.
-    private func permission(_ request: AcpJSON, _ params: AcpJSON, looked: Int = 0) {
+    private func permission(_ request: AcpJSON, _ params: AcpJSON, looked: Int = 0, by found: Whose = .unread) {
         // One that was on its way as the person stopped the turn, or comes once it is over about a call of it: nobody is
         // asked, and the call is not allowed.
         let about = params["toolCall"]?["toolCallId"]?.string.flatMap { tools[$0]?.turn }
@@ -1371,20 +1397,20 @@ actor AcpEngine: ChatEngine {
         // Mistral Vibe asks for a subagent as if the main conversation asked: the card goes under the call that started it.
         var asker: String?
         if harness == "vibe", tools[toolID] == nil {
-            if let agent = crew.owner(of: toolID) {
-                asker = agent.call
+            switch found {
+            case .unread where !crew.left.isEmpty: return whose(toolID, request, params, looked: looked)
+            case .call(let call):
+                asker = call
                 // Its record says by now that it waits.
-                Task { heardOfCrew() }
-            } else if let opening {
-                asker = opening
-                asksAsItBegins(opening)
-            } else if !crew.working.isEmpty, looked < 8 {
-                // It may be writing the step down just now. The card comes once it is known whose it is, and doesn't move then.
-                Task {
-                    try? await Task.sleep(for: .milliseconds(50))
-                    if !ended { permission(request, params, looked: looked + 1) }
+                Task { await lookAtCrew() }
+            case .unread, .nobody:
+                if let opening {
+                    asker = opening
+                    asksAsItBegins(opening)
+                } else if !crew.working.isEmpty, looked < 8 {
+                    // It may be writing the step down just now. The card comes once it is known whose it is, and doesn't move then.
+                    return whose(toolID, request, params, looked: looked + 1, after: .milliseconds(50))
                 }
-                return
             }
         }
         if turn == nil { open() }

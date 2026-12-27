@@ -85,8 +85,9 @@ extension AcpHistory {
 
     /// The files of a conversation's journal, oldest first: each is named after the number of its first record.
     static func vibeJournal(_ folder: URL) -> [URL] {
-        ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasSuffix(".jsonl") && $0.dropLast(6).allSatisfy(\.isNumber) }.sorted().map(folder.appendingPathComponent)
+        ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).filter(vibeJournal).sorted().map(folder.appendingPathComponent)
     }
+    static func vibeJournal(_ name: String) -> Bool { name.hasSuffix(".jsonl") && name.dropLast(6).allSatisfy(\.isNumber) }
     /// Does to the entries what the records after `last` say was done to them (`ProjectionOp` in Vibe's `_storage.py`). An
     /// entry is there once, by its id, should the snapshot hold it already. A line that was cut off as Vibe ended says nothing.
     private static func journal(_ folder: URL, after last: Int, onto entries: inout [[String: Any]]) {

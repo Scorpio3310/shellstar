@@ -934,12 +934,13 @@ actor CodexAppServerEngine: ChatEngine {
             (letting, lettingGo) = ([], false)
             guard !ended, !stopping, !stops else { return }
             let waited = turn
-            if let turn, let thread {
+            // Who started them is told: the main agent, or the subagent whose own they were.
+            for parent in Set(gone.compactMap(\.parent)).sorted() {
+                guard let working = parent == thread ? turn : crew.agent(parent)?.turn, let words = Self.note(on: gone.filter { $0.parent == parent }.map(\.thread)) else { continue }
                 messages += 1
                 let id = "\(tag)-\(messages)"
                 sent.insert(id)
-                let words = ChatUserMessage(text: Self.dismissal(gone.map(\.task)))
-                if let (_, line) = try? correlator.send(.turnSteer(.init(threadId: thread, expectedTurnId: turn, input: Self.input(words), clientUserMessageId: id))) { write(line) }
+                if let (_, line) = try? correlator.send(.turnSteer(.init(threadId: parent, expectedTurnId: working, input: Self.input(ChatUserMessage(text: words)), clientUserMessageId: id))) { write(line) }
             }
             for agent in gone.flatMap({ crew.below($0.thread) }) where agent.state.ended && !agent.closed {
                 crew.closed(agent.thread)
@@ -952,13 +953,25 @@ actor CodexAppServerEngine: ChatEngine {
             emit(.notice(id: nil, ChatNote(level: .info, text: "Codex still waits for what you stopped, for as long as its model said. Stop ends the turn.")))
         }
     }
-    /// What the model reads of subagents that the person stopped. It stands in the person's name in Codex's records, and isn't
-    /// theirs: the chat doesn't show it, and knows it by how it begins.
-    static func dismissal(_ tasks: [String]) -> String {
-        dismissal + (tasks.count == 1 ? "this subagent: " : "these subagents: ") + tasks.map { "“" + ChatAgentWords.brief($0) + "”" }.joined(separator: ", ")
-            + (tasks.count == 1 ? ". Go on without it." : ". Go on without them.")
+    /// What a model reads of subagents that the person stopped. Codex takes it in the person's name, so it says whose it is, and
+    /// nothing in it was written by a model: a task's own words could say more in that name. The subagents go by the ids that
+    /// Codex gave them, which the model has from the calls that started them. Nil for an id of another form.
+    static func note(on threads: [String]) -> String? {
+        guard !threads.isEmpty, threads.allSatisfy(plain) else { return nil }
+        let (head, tail) = threads.count == 1 ? noteOnOne : noteOnMore
+        return head + threads.joined(separator: ", ") + tail
     }
-    static let dismissal = "Shellstar: the person stopped "
+    /// Whether a message in the person's name is that note, from its first word to its last. The chat doesn't show it. What a
+    /// person writes about it, or with it, is theirs.
+    static func isNote(_ text: String) -> Bool {
+        [noteOnOne, noteOnMore].contains { head, tail in
+            text.count > head.count + tail.count && text.hasPrefix(head) && text.hasSuffix(tail) && text.dropFirst(head.count).dropLast(tail.count).components(separatedBy: ", ").allSatisfy(plain)
+        }
+    }
+    private static func plain(_ id: String) -> Bool { (1 ... 80).contains(id.utf8.count) && id.utf8.allSatisfy { (48 ... 57).contains($0) || (65 ... 90).contains($0) || (97 ... 122).contains($0) || $0 == 45 } }
+    private static let whose = "Note from Shellstar, the app that runs this chat. The person did not write it. The person stopped the subagent"
+    private static let noteOnOne = (whose + " with the agent_id ", ". It is shut down and will not report. Go on without it.")
+    private static let noteOnMore = (whose + "s with the agent_ids ", ". They are shut down and will not report. Go on without them.")
 
     /// Commands whose processes the app has ended, and those whose own Stop the person pressed.
     private var endedByHand: Set<String> = [], pressed: Set<String> = []
@@ -1656,7 +1669,7 @@ actor CodexAppServerEngine: ChatEngine {
             return
         }
         if own.contains(message.id) { return }
-        if Self.message(message).text.hasPrefix(Self.dismissal) {
+        if Self.isNote(Self.message(message).text) {
             own.insert(message.id)
             return
         }

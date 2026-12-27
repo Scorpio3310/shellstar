@@ -243,9 +243,9 @@ enum ClaudeHistory {
                 return
             }
             let text = user.text
-            let origin = record["origin"]?["kind"]?.string, source = record["promptSource"]?.string, person = ClaudeSender.person(origin: origin, source: source, text: text)
+            let origin = record["origin"]?["kind"]?.string, source = record["promptSource"]?.string, person = ClaudeSender.shows(origin: origin, source: source, text: text)
             if text.hasPrefix("<task-notification>"), !person, !background.isEmpty { told(text) }
-            if text.hasPrefix("[Request interrupted by user") {
+            if ClaudeSender.stop(origin, text) {
                 placed()
                 close(.cancelled)
                 return
@@ -290,7 +290,7 @@ enum ClaudeHistory {
             let text = prompt.string ?? parts.filter { $0["type"]?.string == "text" }.compactMap { $0["text"]?.string }.joined(separator: "\n")
             let images = parts.compactMap { $0["type"]?.string == "image" ? $0["source"]?["data"]?.string : nil }
             // That it was the person's is said by its kind ("prompt"), whatever it begins with.
-            guard !ClaudeSender.harness(sent["origin"]?["kind"]?.string), !ClaudeSender.form(text), !text.isEmpty || !images.isEmpty else { return }
+            guard !ClaudeSender.own(sent["origin"]?["kind"]?.string, text), !text.isEmpty || !images.isEmpty else { return }
             placed()
             let kept = pictures.map { folder in images.compactMap { Data(base64Encoded: $0).flatMap { ChatAttachments.keep($0, in: folder) } } }
             events.append(.user(id: sent["source_uuid"]?.string ?? record["uuid"]?.string ?? "joined-\(events.count)", ChatUserMessage.restored(text, pictures: kept ?? [])))
@@ -716,7 +716,7 @@ enum CodexHistory {
         mutating func prompt(_ message: ChatUserMessage) {
             let text = message.text
             // The app's own word to the model, that the person stopped subagents.
-            guard !text.hasPrefix(CodexAppServerEngine.dismissal) else { return }
+            guard !CodexAppServerEngine.isNote(text) else { return }
             if prompted, !busy, said == text { return }
             if turn == nil || prompted || busy { begin(nil) }
             waiting = false

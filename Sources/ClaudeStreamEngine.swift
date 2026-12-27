@@ -1006,7 +1006,7 @@ actor ClaudeStreamEngine: ChatEngine {
             // They are not the person's. What the person wrote here is known by its id, whatever it says.
             guard !echoed(user.uuid, text), user.parentToolUseID == nil else { return }
             guard !user.harness else {
-                if text.hasPrefix("[Request interrupted by user") { interrupted = true }
+                if ClaudeSender.stop(user.origin, text) { interrupted = true }
                 return
             }
             let id = user.uuid ?? "\(tag)-user-\(turns + 1)"
@@ -1016,7 +1016,7 @@ actor ClaudeStreamEngine: ChatEngine {
         }
         // Claude Code's own words in the conversation, a skill's instructions and a subagent's prompt are not shown.
         // One agent that was stopped alone has the same words in its own conversation.
-        if user.parentToolUseID == nil, text.hasPrefix("[Request interrupted by user") { interrupted = true }
+        if user.parentToolUseID == nil, ClaudeSender.stop(user.origin, text) { interrupted = true }
     }
 
     /// Whether Claude Code's echo is of a message the app sent, which is shown already.

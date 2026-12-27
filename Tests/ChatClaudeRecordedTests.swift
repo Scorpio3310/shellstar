@@ -697,6 +697,13 @@ extension Tests {
         claude.say(Played.begins, own("u-command", killed, sender), Played.words("m3", "The server has ended."), Played.result(1), Played.idle)
         await log.settle()
         check(log.chat.turns.count == 3 && users(log.chat.turns) == ["Look at both", "Go on"] && log.chat.turns.last?.items.count == 1 && log.chat.turns.last?.stop == .endTurn, "Its answer to such a line stands without one: \(log.chat.turns.count) \(users(log.chat.turns))")
+        // Another session, a channel, and a sender the app has never heard of: whatever they write is shown.
+        for (kind, text) in [("peer", "<bash-stdout>3 failed</bash-stdout>"), ("channel", "[Request interrupted by user] is what I saw"), ("moon", "<task-notification>Hello")] {
+            let before = log.chat.turns.count
+            claude.say(Played.begins, own("u-" + kind, text, #","origin":{"kind":"\#(kind)"}"#), Played.words("m-" + kind, "I see."), Played.result(1), Played.idle)
+            await log.settle()
+            check(users(log.chat.turns).last == text && log.chat.turns.count == before + 1 && log.chat.turns.last?.stop == .endTurn, "What a \(kind) writes is shown, whatever it begins with: \(users(log.chat.turns).last ?? "-") \(log.chat.turns.last?.stop.map { "\($0)" } ?? "open")")
+        }
         // The person writes the same words, and Claude Code echoes them by their id.
         let pasted = "<task-notification>\nWhy did I get this?"
         try await engine.send(ChatUserMessage(text: pasted))
@@ -713,13 +720,21 @@ extension Tests {
         var past = ChatTranscript(session: ChatSession(harness: "claude", folder: "/p", model: "m", permission: .ask))
         for event in ClaudeHistory.events(lines.map { Substring($0) }, folder: "/p") { past.apply(event) }
         check(users(past.turns) == ["Look at both", "Go on", "<task-notification>\nWhy did I get this?", "<div>What is wrong here?</div>", "<b>And this?</b>"] && past.turns.count == 4, "The records go by who sent a line: \(users(past.turns)) in \(past.turns.count)")
+        let others = [record("1", "Look", sdk), reply("2", "Yes."), record("3", "[Request interrupted by user] is what I saw", #","promptSource":"system","origin":{"kind":"channel"}"#), reply("4", "I see."),
+                      record("5", "<bash-stdout>3 failed</bash-stdout>", #","origin":{"kind":"peer"}"#), reply("6", "I see."), record("7", "<task-notification>Hello", #","promptSource":"later","origin":{"kind":"moon"}"#), reply("8", "Hello."),
+                      record("9", "<cross-session-message from=\\\"b\\\">Are you done?</cross-session-message>", ""), reply("10", "Yes.")]
+        var elsewhere = ChatTranscript(session: ChatSession(harness: "claude", folder: "/p", model: "m", permission: .ask))
+        for event in ClaudeHistory.events(others.map { Substring($0) }, folder: "/p") { elsewhere.apply(event) }
+        check(users(elsewhere.turns) == ["Look", "[Request interrupted by user] is what I saw", "<bash-stdout>3 failed</bash-stdout>", "<task-notification>Hello", "<cross-session-message from=\"b\">Are you done?</cross-session-message>"]
+              && elsewhere.turns.map(\.stop) == Array(repeating: .endTurn, count: 5), "So it is from the records, and another session's message where no sender is named: \(users(elsewhere.turns)) \(elsewhere.turns.map { $0.stop.map { "\($0)" } ?? "open" })")
         let old = [record("1", "Look", ""), reply("2", "Yes."), record("3", killed, ""), record("4", "Go on", "")]
         var older = ChatTranscript(session: ChatSession(harness: "claude", folder: "/p", model: "m", permission: .ask))
         for event in ClaudeHistory.events(old.map { Substring($0) }, folder: "/p") { older.apply(event) }
         check(users(older.turns) == ["Look", "Go on"], "In older records, which name no sender, by its form: \(users(older.turns))")
         func title(_ line: String) -> String? { (try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]).flatMap(Sessions.prompt) }
         let typed = #","promptSource":"typed""#
-        check(title(record("1", killed, system)) == nil && title(record("1", killed, "")) == nil && title(record("1", "Look at both", typed)) == "Look at both" && title(record("1", "<div> is empty", typed)) == "<div> is empty", "Nor is such a line a conversation's title")
+        check(title(record("1", killed, system)) == nil && title(record("1", killed, "")) == nil && title(record("1", "Look at both", typed)) == "Look at both" && title(record("1", "<div> is empty", typed)) == "<div> is empty"
+              && title(record("1", "<cross-session-message from=\\\"b\\\">Hi</cross-session-message>", "")) == nil && title(record("1", "Hi", #","origin":{"kind":"peer"}"#)) == nil && title(record("1", "Look at both", #","promptSource":"typed","origin":{"kind":"human"}"#)) == "Look at both", "Nor is such a line a conversation's title")
     }
 
     /// Every way a turn with agents could stay open for ever, or end while they work.

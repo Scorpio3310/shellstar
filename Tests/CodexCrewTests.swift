@@ -19,6 +19,8 @@ private final class CodexStage: Sendable {
         var log: [String] = []
         /// Threads that hear of no Stop this many times.
         var deaf: [String: Int] = [:]
+        /// The threads that the main agent waits for by its own call, and what it says after that. Threads that stay open.
+        var waits: [String] = [], after = "", keeps = false
         /// Commands that nothing ends, and a Codex that doesn't know the requests for them.
         var stubborn: Set<String> = [], old = false
         var ended = false
@@ -56,6 +58,16 @@ private final class CodexStage: Sendable {
     var over: Bool { state.withLock { $0.ended } }
     func set(deaf thread: String, times: Int) { state.withLock { $0.deaf[thread] = times } }
     func set(stubborn command: String) { _ = state.withLock { $0.stubborn.insert(command) } }
+    func keeps() { state.withLock { $0.keeps = true } }
+    /// The main agent waits by its own call until one of the threads is closed, then says `words` and is through.
+    func wait(for threads: [String], then words: String) {
+        state.withLock { ($0.waits, $0.after) = (threads, words) }
+        waited("item/started", "inProgress", threads, "{}")
+    }
+    private func waited(_ method: String, _ status: String, _ threads: [String], _ states: String) {
+        let turn = state.withLock { $0.turns[Self.main] ?? "" }, list = threads.map { "\"\($0)\"" }.joined(separator: ",")
+        say(method, #"{"threadId":"\#(Self.main)","turnId":"\#(turn)","item":{"type":"collabAgentToolCall","id":"wait-1","tool":"wait","status":"\#(status)","senderThreadId":"\#(Self.main)","receiverThreadIds":[\#(list)],"agentsStates":\#(states)}}"#)
+    }
     func setOld() { state.withLock { $0.old = true } }
 
     func say(_ method: String, _ params: String) { continuation.yield(.line(Data(#"{"method":"\#(method)","params":\#(params)}"#.utf8))) }
@@ -92,6 +104,22 @@ private final class CodexStage: Sendable {
             guard !deaf, state.withLock({ $0.turns[thread] == value["params"]?["turnId"]?.string }) else { refuse("no active turn to interrupt"); return true }
             answer("{}")
             finish(thread, "interrupted")
+        case "turn/steer":
+            answer(#"{"turnId":"\#(value["params"]?["expectedTurnId"]?.string ?? "")"}"#)
+            let turn = state.withLock { $0.turns[Self.main] ?? "" }, text = value["params"]?["input"].map(CodexAppServerEngine.text) ?? "[]"
+            // As a Codex that doesn't say the app's id of it back.
+            say("item/completed", #"{"threadId":"\#(Self.main)","turnId":"\#(turn)","item":{"type":"userMessage","id":"steered","content":\#(text)}}"#)
+        case "thread/archive":
+            if state.withLock({ $0.keeps }) { refuse("Invalid request: unknown variant"); return true }
+            answer("{}")
+            say("thread/archived", #"{"threadId":"\#(thread)"}"#)
+            let (waits, after) = state.withLock { state in
+                defer { if state.waits.contains(thread) { state.waits = [] } }
+                return (state.waits, state.after)
+            }
+            guard waits.contains(thread) else { return true }
+            waited("item/completed", "completed", waits, #"{"\#(thread)":{"status":"shutdown","message":null}}"#)
+            finish(Self.main, "completed", after)
         case "thread/backgroundTerminals/clean":
             if state.withLock({ $0.old }) { refuse("Invalid request: unknown variant"); return true }
             answer("{}")
@@ -183,6 +211,38 @@ extension Tests {
         try await codexCrewGoesOn()
         try await codexCrewBefore()
         try await codexCrewTold()
+        try await codexCrewLetsGo()
+    }
+
+    /// The main agent waits for its subagents by its own call, which an interrupted one doesn't end: only a closed thread does.
+    static func codexCrewLetsGo() async throws {
+        let stage = try CodexStage(), (engine, watch) = try await staged(stage)
+        for (thread, task) in [("a", "Check the discount codes. Then stop."), ("b", "List the tests")] { stage.spawn(thread, task) }
+        stage.wait(for: ["a", "b"], then: "They were stopped.")
+        await watch.wait { $0.agents.all.count == 2 }
+        // Stop All ends each by itself, at once.
+        async let first = engine.end(command: "a"), second = engine.end(command: "b")
+        _ = await (first, second)
+        var chat = await watch.wait { $0.openTurn == nil }
+        let steps = stage.log.compactMap { line -> String? in CodexStage.value(line)?["method"]?.string }.filter { ["turn/steer", "thread/archive"].contains($0) }
+        let told = stage.log.first { $0.contains("turn/steer") || $0.contains("turn\\/steer") }.flatMap(CodexStage.value)?["params"]?["input"]?.array?.first?["text"]?.string
+        check(chat.turns.map(\.stop) == [.endTurn] && steps == ["turn/steer", "thread/archive", "thread/archive"] && stage.asked("thread/archive").sorted() == ["archive a", "archive b"],
+              "Codex' subagents: after Stop All the main agent, which waited for them, goes on: \(how(chat)) \(steps)")
+        check(told == "Shellstar: the person stopped these subagents: “Check the discount codes”, “List the tests”. Go on without them.", "Codex' subagents: and it reads who stopped them, once: \(told ?? "nothing")")
+        let users = chat.turns.flatMap(\.items).compactMap { if case .user(let message) = $0.content { message.text } else { nil } }
+        check(users == ["Check the shop"] && chat.agents.all.map(\.state) == [.stopped, .stopped] && notes(chat).isEmpty, "Codex' subagents: that word isn't shown as the person's: \(users) \(notes(chat))")
+        await engine.stop()
+
+        // A Codex that doesn't close a thread: the chat says why it goes on waiting.
+        let old = try CodexStage(), (waiting, heard) = try await staged(grace: .milliseconds(200), old)
+        old.keeps()
+        old.spawn("a", "Check the codes")
+        old.wait(for: ["a"], then: "")
+        await heard.wait { $0.agents.all.count == 1 }
+        _ = await waiting.end(command: "a")
+        chat = await heard.wait { !notes($0).isEmpty }
+        check(chat.openTurn != nil && notes(chat) == ["Codex still waits for what you stopped, for as long as its model said. Stop ends the turn."], "Codex' subagents: else the chat says what it waits for: \(notes(chat))")
+        await waiting.stop()
     }
 
     /// A chat on a stage, its first message sent.

@@ -28,6 +28,8 @@ struct VibeCrew: Sendable {
         let call: String
         let task: String
         let began: Date
+        /// Since when it works, where it was heard of before it was known: it asked as it began.
+        var since: Date?
         var state = State.begun
         /// It waits for the person's answer.
         var asks = false
@@ -66,12 +68,16 @@ struct VibeCrew: Sendable {
 
     /// A turn begins: what ended before it is not of it.
     mutating func begin() { agents.removeAll { $0.state.ended } }
-    mutating func began(_ session: String, call: String, task: String, at now: Date = Date()) {
+    mutating func began(_ session: String, call: String, task: String, since: Date? = nil, at now: Date = Date()) {
         guard ChatHistory.plain(session), !agents.contains(where: { $0.id == session }) else { return }
-        agents.append(Agent(id: session, call: call, task: task, began: now))
+        agents.append(Agent(id: session, call: call, task: task, began: now, since: since))
     }
     /// Their program has gone, and they with it.
-    mutating func leave() { for place in agents.indices where !agents[place].state.ended { agents[place].state = .stopped } }
+    mutating func leave(at now: Date = Date()) {
+        for place in agents.indices where !agents[place].state.ended { (agents[place].state, agents[place].ended, agents[place].asks) = (.stopped, now, false) }
+    }
+    /// The tool that starts one.
+    static let starting = "agents.spawn"
 
     /// Reads the journals of those that have not ended, where they grew. Returns the agents of which something is new.
     mutating func look(at now: Date = Date()) -> [Agent] {

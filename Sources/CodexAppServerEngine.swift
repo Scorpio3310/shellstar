@@ -228,6 +228,8 @@ actor CodexAppServerEngine: ChatEngine {
     private var pursuits = 0
     /// The turns the person stopped. A subagent of one that begins only then is stopped as it does.
     private var stopped: Set<String> = []
+    /// Subagents that were stopped by themselves, whose threads are still to be closed (`letGo`), and whether that is under way.
+    private var letting: Set<String> = [], lettingGo = false
     /// The subagents the person stopped by themselves, for the same reason.
     private var dismissed: Set<String> = []
     /// What the open turn changed, as Codex says it as a whole and edit by edit; what it had changed before it went on in
@@ -904,7 +906,10 @@ actor CodexAppServerEngine: ChatEngine {
             stopAgents(agents.flatMap { crew.below($0.thread) }.filter { !$0.state.ended })
             let limit = clock.now + max(again, grace / 2)
             while !ended, clock.now < limit {
-                if !agents.contains(where: { crew.below($0.thread).contains { !$0.state.ended } }) { return true }
+                if !agents.contains(where: { crew.below($0.thread).contains { !$0.state.ended } }) {
+                    letGo(agents)
+                    return true
+                }
                 try? await Task.sleep(for: .milliseconds(20))
             }
         }
@@ -912,6 +917,48 @@ actor CodexAppServerEngine: ChatEngine {
         emit(.notice(id: nil, ChatNote(level: .warning, text: "Codex did not stop this subagent, and it still works: \(Self.brief(first.task)). Stop ends all of them.")))
         return false
     }
+
+    /// For Codex a subagent whose turn was interrupted may still go on: a model that waits for it by its own call waits up to
+    /// the call's time limit, a minute or an hour. Only a closed thread is an end to it. So the thread is archived, which
+    /// closes it, and the model reads first who stopped it. Several Stops at once, as by Stop All, are said in one.
+    private func letGo(_ agents: [CodexCrew.Agent]) {
+        letting.formUnion(agents.map(\.thread))
+        guard !letting.isEmpty, !lettingGo else { return }
+        lettingGo = true
+        Task {
+            for _ in 0 ..< 20 {
+                try? await Task.sleep(for: .milliseconds(50))
+                if !crew.working.contains(where: { dismissed.contains($0.thread) }) { break }
+            }
+            let gone = crew.agents(of: letting)
+            (letting, lettingGo) = ([], false)
+            guard !ended, !stopping, !stops else { return }
+            let waited = turn
+            if let turn, let thread {
+                messages += 1
+                let id = "\(tag)-\(messages)"
+                sent.insert(id)
+                let words = ChatUserMessage(text: Self.dismissal(gone.map(\.task)))
+                if let (_, line) = try? correlator.send(.turnSteer(.init(threadId: thread, expectedTurnId: turn, input: Self.input(words), clientUserMessageId: id))) { write(line) }
+            }
+            for agent in gone.flatMap({ crew.below($0.thread) }) where agent.state.ended && !agent.closed {
+                crew.closed(agent.thread)
+                if let (_, line) = try? correlator.send(.call("thread/archive", .object(["threadId": .string(agent.thread)]))) { write(line) }
+            }
+            // A Codex that doesn't close it: the chat says why it goes on waiting.
+            guard waited != nil, waitsForCrew else { return }
+            try? await Task.sleep(for: again + again)
+            guard !ended, !stops, turn == waited, waitsForCrew, crew.working.isEmpty else { return }
+            emit(.notice(id: nil, ChatNote(level: .info, text: "Codex still waits for what you stopped, for as long as its model said. Stop ends the turn.")))
+        }
+    }
+    /// What the model reads of subagents that the person stopped. It stands in the person's name in Codex's records, and isn't
+    /// theirs: the chat doesn't show it, and knows it by how it begins.
+    static func dismissal(_ tasks: [String]) -> String {
+        dismissal + (tasks.count == 1 ? "this subagent: " : "these subagents: ") + tasks.map { "“" + ChatAgentWords.brief($0) + "”" }.joined(separator: ", ")
+            + (tasks.count == 1 ? ". Go on without it." : ". Go on without them.")
+    }
+    static let dismissal = "Shellstar: the person stopped "
 
     /// Commands whose processes the app has ended, and those whose own Stop the person pressed.
     private var endedByHand: Set<String> = [], pressed: Set<String> = []
@@ -1609,6 +1656,10 @@ actor CodexAppServerEngine: ChatEngine {
             return
         }
         if own.contains(message.id) { return }
+        if Self.message(message).text.hasPrefix(Self.dismissal) {
+            own.insert(message.id)
+            return
+        }
         // A server that does not say the app's id back: the first message of the app's turn is the app's.
         if unsaid.remove(turn) != nil {
             own.insert(message.id)
@@ -1851,7 +1902,7 @@ actor CodexAppServerEngine: ChatEngine {
         var shown = shown
         if child {
             childAsks(tool, thread: thread, turn: turn, made: made)
-            shown.detail = Self.lines("A subagent asks.", shown.detail)
+            shown.detail = Self.lines(ChatApprovalWords.asked, shown.detail)
         } else if !turn.isEmpty {
             join(turn)
         }

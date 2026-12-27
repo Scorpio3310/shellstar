@@ -152,11 +152,12 @@ enum ChatBlock: Identifiable, Equatable {
     private static func of(_ turn: ChatTurn, folder: String?, reverted: Set<String>, undoable: Bool, emptied: Bool, checked: Bool,
                            parts: inout [String: Int], into blocks: inout [ChatBlock]) {
         // What is thought before a call goes with it, once there is one; the calls stay one group.
-        var group: [ChatItem] = [], thoughts: [ChatItem] = [], plan: ChatBlock?
+        var group: [ChatItem] = [], thoughts: [ChatItem] = [], plan: ChatBlock?, asks: [ChatBlock] = []
         func close() {
             if !group.isEmpty { blocks.append(.tools(group)) }
             if let plan { blocks.append(plan) }
-            (group, plan) = ([], nil)
+            blocks += asks
+            (group, plan, asks) = ([], nil, [])
         }
         func flush() {
             close()
@@ -189,10 +190,11 @@ enum ChatBlock: Identifiable, Equatable {
         var steps: [ChatBlock] = []
         for item in turn.items where !told.contains(item.id) {
             if item.parent != nil {
-                // A subagent's approval or question is the person's to answer, in the column: its card names the agent.
+                // A subagent's approval or question is the person's to answer, in the column: its card names the agent. It
+                // stands under all the agents that were started together, also under one that was started since.
                 switch item.content {
-                case .approval(let approval): flush(); blocks.append(.approval(item, approval))
-                case .question(let question): flush(); blocks.append(.question(item, question))
+                case .approval(let approval): asks.append(.approval(item, approval))
+                case .question(let question): asks.append(.question(item, question))
                 default: break
                 }
                 continue
@@ -839,10 +841,15 @@ enum ChatApprovalWords {
     }
     static let withheldWords = "This looks as if it holds a key or a password. It can be allowed once only, as an answer that is remembered would save it in a file."
 
+    /// What an engine says of a question that isn't the main conversation's.
+    static let asked = "A subagent asks."
+
     /// What the card says under its command: the approval's paragraphs, without one that the card shows already, such
-    /// as the command's purpose beside it.
-    static func detail(_ approval: ChatApproval, apart shown: [String?]) -> String? {
-        let paragraphs = (approval.detail ?? "").components(separatedBy: "\n\n").filter { paragraph in
+    /// as the command's purpose beside it. `named`: the card names the subagent that asks.
+    static func detail(_ approval: ChatApproval, apart shown: [String?], named: Bool = false) -> String? {
+        var said = approval.detail ?? ""
+        if named, said.hasPrefix(asked) { said = said.dropFirst(asked.count).trimmingCharacters(in: .whitespacesAndNewlines) }
+        let paragraphs = said.components(separatedBy: "\n\n").filter { paragraph in
             let words = paragraph.trimmingCharacters(in: .whitespacesAndNewlines)
             return !words.isEmpty && !shown.contains { $0?.trimmingCharacters(in: .whitespacesAndNewlines) == words }
         }

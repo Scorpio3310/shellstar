@@ -160,7 +160,8 @@ enum ChatAgentWords {
     /// "2 agents at work, 1 done", "1 agent at work, 1 waiting for you".
     static func working(_ agents: [ChatAgent]) -> String {
         let roll = ChatAgents.roll(agents)
-        if roll != ChatCrew() { return roll.words }
+        let stopped = agents.count { $0.state == .stopped }
+        if roll != ChatCrew() { return roll.words + (stopped > 0 ? ", \(stopped) stopped" : "") }
         return count(agents.count) + (agents.contains { $0.state == .begun } ? " started" : " starting")
     }
     /// "3 agents done", "2 agents done, 1 stopped". What failed is said apart, in its colour.
@@ -186,20 +187,31 @@ enum ChatAgentWords {
         case .waiting: return "Not begun yet"
         case .working: return agent.many.map(\.words) ?? agent.step ?? "Starting"
         case .done: return agent.says.flatMap(first) ?? "Done"
-        case .failed: return agent.says.flatMap(first).map { "Failed: " + $0 } ?? "Failed"
+        case .failed: return agent.says.map(reason).flatMap(first).map { "Failed: " + $0 } ?? "Failed"
         case .stopped: return "Stopped"
         case .begun: return "Started. How it gets on is not known here"
         case .left: return "Was still at work"
         }
+    }
+    /// Why it failed, in the words that an engine's answer has for people: `{"error":{"message":"…"}}`. Else as it was said.
+    static func reason(_ says: String) -> String {
+        guard let start = says.firstIndex(of: "{"), let end = says.lastIndex(of: "}"), start < end,
+              let said = try? JSONSerialization.jsonObject(with: Data(says[start ... end].utf8)) as? [String: Any] else { return says }
+        let error = said["error"] as? [String: Any]
+        guard let words = error?["message"] as? String ?? said["error"] as? String ?? said["message"] as? String ?? said["detail"] as? String, words.contains(where: \.isLetter) else { return says }
+        return words
     }
     /// A report's first words.
     static func first(_ says: String) -> String? {
         says.prefix(2_000).split(whereSeparator: \.isNewline).first { $0.contains(where: \.isLetter) }
             .map { ChatMarks.shown($0.trimmingCharacters(in: CharacterSet(charactersIn: " #*->")).replacing("**", with: "").replacing("`", with: "")) }
     }
-    /// The row for VoiceOver.
-    static func spoken(_ agent: ChatAgent, at now: Date) -> String {
-        let time = agent.began.map { (agent.live ? now : agent.ended ?? now).timeIntervalSince($0) }.map(ChatTimes.length)
+    /// The row for VoiceOver. Of one at work it says since when: how long that is would be wrong a second later.
+    static func spoken(_ agent: ChatAgent) -> String {
+        var time: String?
+        if let began = agent.began {
+            if agent.live { time = "since " + began.formatted(date: .omitted, time: .shortened) } else if let ended = agent.ended { time = ChatTimes.length(ended.timeIntervalSince(began)) }
+        }
         return [brief(agent.task), agent.live && !agent.asks ? "at work" : nil, under(agent), time].compactMap { $0 }.joined(separator: ", ")
     }
 

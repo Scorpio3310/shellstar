@@ -186,19 +186,25 @@ struct ChatAgentRow: View {
     let stop: () -> Void
     @State private var over = false
     @Environment(\.chatType) private var type
+    /// A row that opens is a button, any other one words.
+    private var traits: AccessibilityTraits {
+        var traits: AccessibilityTraits = agent.live ? .updatesFrequently : []
+        if !opens { _ = traits.insert(.isStaticText) }
+        return traits
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: ChatStep.gap) {
                 Button(action: toggle) { words }.buttonStyle(.plain).allowsHitTesting(opens)
-                    .accessibilityLabel(ChatAgentWords.spoken(agent, at: .now) + marks.map { ", " + $0 }.joined())
+                    .accessibilityLabel(ChatAgentWords.spoken(agent) + marks.map { ", " + $0 }.joined())
                     .accessibilityValue(opens ? open ? "Expanded" : "Collapsed" : "")
                     .accessibilityHint(opens ? open ? "Hides its report" : "Shows its report" : "")
-                    .accessibilityAddTraits(agent.live ? .updatesFrequently : [])
+                    .accessibilityAddTraits(traits)
                     .accessibilityRemoveTraits(opens ? [] : .isButton)
                 if agent.live, agent.stops {
                     Button("Stop", action: stop).buttonStyle(.plain).foregroundStyle(Color(nsColor: .linkColor)).fixedSize().frame(height: line).padding(.top, Self.edge)
-                        .help("Ends this agent and what it runs, and leaves the rest at work").accessibilityLabel("Stop " + ChatAgentWords.brief(agent.task))
+                        .help("Ends this agent. The chat goes on.").accessibilityLabel("Stop " + ChatAgentWords.brief(agent.task))
                 }
             }
             if open, let says = agent.says {

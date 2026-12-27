@@ -130,7 +130,7 @@ extension Tests {
 
         let some = [agent("a", step: "Reading cart.ts"), agent("b", .done, says: "# Report\n**Two** codes are expired"), agent("c", .failed, says: "No model"), agent("d", asks: true), agent("e", .stopped), agent("f", .waiting)]
         check(some.map(ChatAgentWords.under) == ["Reading cart.ts", "Report", "Failed: No model", "Waiting for you", "Stopped", "Not begun yet"], "Agents: the second line of each: \(some.map(ChatAgentWords.under))")
-        check(ChatAgentWords.working(some) == "2 agents at work, 1 waiting for you, 1 done, 1 failed", "Agents: how they are together, the one that asks apart: \(ChatAgentWords.working(some))")
+        check(ChatAgentWords.working(some) == "2 agents at work, 1 waiting for you, 1 done, 1 failed, 1 stopped", "Agents: how they are together, the one that asks apart: \(ChatAgentWords.working(some))")
         check(ChatAgentWords.working([agent("d", asks: true)]) == "1 agent waiting for you" && ChatAgentWords.more([agent("a"), agent("d", asks: true), agent("b", .done)]) == "3 more: 1 at work, 1 waiting for you, 1 done",
               "Agents: also where nothing else goes on, and in the line of those not in view")
         let over = ChatAgentWords.over([agent("a", .done), agent("b", .done), agent("c", .failed), agent("d", .stopped)])
@@ -142,8 +142,12 @@ extension Tests {
         asking.asks = true
         check(ChatAgentWords.working([asking]) == "3 agents at work, 1 waiting for you, 9 waiting, 3 done", "Agents: one of a workflow's asks: \(ChatAgentWords.working([asking]))")
         check(ChatAgentWords.working([flow]) == "4 agents at work, 9 waiting, 3 done" && ChatAgentWords.under(flow) == "4 agents at work, 9 waiting, 3 done", "Agents: of a workflow the numbers are said, as nothing else is known")
-        let spoken = ChatAgentWords.spoken(agent("a", step: "Reading cart.ts", took: 0 ... 0), at: Date(timeIntervalSince1970: 38))
-        check(spoken == "Task a, at work, Reading cart.ts, 38 s", "Agents: VoiceOver says a row in words: \(spoken)")
+        let live = agent("a", step: "Reading cart.ts", took: 0 ... 0), spoken = ChatAgentWords.spoken(live), done = ChatAgentWords.spoken(agent("a", .done, says: "Two", took: 0 ... 38))
+        check(spoken == "Task a, at work, Reading cart.ts, since " + live.began!.formatted(date: .omitted, time: .shortened) && done == "Task a, Two, 38 s", "Agents: VoiceOver says a row in words, and nothing that is wrong a second later: \(spoken); \(done)")
+        let reasons = [#"{"error":{"message":"The model refuses this.","type":"invalid_request_error"}}"#: "The model refuses this.", #"unexpected status 400: {"error":"No such model"}"#: "No such model", #"{"message":"Busy"}"#: "Busy", "No {model}": "No {model}", #"{"code":4}"#: #"{"code":4}"#]
+        let odd = reasons.filter { ChatAgentWords.under(agent("c", .failed, says: $0.key)) != "Failed: " + $0.value }
+        check(odd.isEmpty, "Agents: why one failed is said in the words an engine has for people: \(odd.keys.map { ChatAgentWords.under(agent("c", .failed, says: $0)) })")
+        check(ChatAgentWords.working([agent("a"), agent("b", .stopped), agent("c", .done)]) == "1 agent at work, 1 done, 1 stopped", "Agents: one that was stopped is counted")
     }
 
     static func chatAgentsShown() {
@@ -199,6 +203,12 @@ extension Tests {
         let parts = ChatCrewPart.of(ChatRuns.rows(group, ChatRuns.Look(live: true, going: true, folder: "/p")))
         let shape = parts.map { part in switch part.kind { case .row(let row): row.id; case .crew(let steps): steps.map(\.id).joined(separator: "+") } }
         check(shape == ["r", "a+b", "s", "c"], "Agents: those started one after another are one frame, and a call that waits for them has no line: \(shape)")
+        // A question of one that waits doesn't part it from those that are started after it, nor move as they come.
+        let asks = [items[1], ChatItem(id: "ask", content: .approval(ChatApproval(kind: .execute, summary: "Run ls", options: [.once, .deny])), parent: "a"), items[3]]
+        let around = ChatBlock.placed([ChatTurn(id: "t", items: asks)], folder: "/p").map(\.block).map { block -> String in
+            switch block { case .tools(let items): items.map(\.id).joined(separator: "+"); case .approval(let item, _): item.id; default: "other" }
+        }
+        check(around == ["a+b", "ask"], "Agents: a question of one stands under the frame of all: \(around)")
         check(ChatCrewPart.frame(of: "b", in: group, told: ChatAgents()) == "crew:a" && ChatCrewPart.frame(of: "s", in: group, told: ChatAgents()) == nil && ChatCrewPart.frame(of: "c", in: group, told: ChatAgents()) == "crew:c", "Agents: find opens the frame that a task is in")
     }
 
@@ -250,6 +260,22 @@ extension Tests {
         let calls = read.turns.flatMap(\.items).compactMap { item -> ChatToolCall? in if case .tool(let call) = item.content { call } else { nil } }
         check(read.turns.count == 1 && calls.map(\.status) == [.done, .failed, .cancelled, .ranOn] && calls.map(\.output) == ["Report: two expired", "No model", "", ""],
               "Agents: Codex's records say how each ended, once, and nothing of what waited for them: \(calls.map { "\($0.name) \($0.status) \($0.output)" })")
+        // The person's Stop ended the turn and its agents, of which Codex writes nothing; what the app told the model is no message.
+        var halted = ChatTranscript(session: ChatSession(harness: "codex", folder: "/p", model: "m", permission: .ask))
+        let word = line("event_msg", #"{"type":"item_completed","item":{"type":"UserMessage","id":"v","content":[{"type":"text","text":"\#(CodexAppServerEngine.dismissal(["Check the codes"]))"}]}}"#)
+        var short: [String] = Array(lines[0 ..< 3])
+        short += spawn("a", "Check the codes", "A")
+        short.append(word)
+        short += spawn("b", "List the tests", "B")
+        short.append(line("event_msg", #"{"type":"turn_aborted","turn_id":"t1","reason":"interrupted"}"#))
+        for event in CodexHistory.events(short.map { Substring($0) }) { halted.apply(event) }
+        let ends = halted.turns.flatMap(\.items).compactMap { item -> String? in
+            switch item.content { case .tool(let call): "\(call.status)"; case .user(let message): message.text; default: nil }
+        }
+        check(halted.turns.count == 1 && ends == ["Check the shop", "cancelled", "cancelled"] && ChatAgentWords.over(ChatAgents.of(halted.turns.first, told: ChatAgents(), folder: "/p")).words == "2 agents stopped", "Agents: those of a turn that was stopped were stopped with it: \(halted.turns.count) \(ends)")
+        let named = ChatApproval(kind: .execute, summary: "Run ls", detail: "A subagent asks.\nCommands like this start with ls", options: [.once])
+        check(ChatApprovalWords.detail(named, apart: []) == named.detail && ChatApprovalWords.detail(named, apart: [], named: true) == "Commands like this start with ls" && ChatApprovalWords.detail(ChatApproval(kind: .execute, summary: "x", detail: "A subagent asks.", options: [.once]), apart: [], named: true) == nil,
+              "Agents: a card that names its agent doesn't say again that one asks")
         let agents = ChatAgents.of(read.turns.first, told: ChatAgents(), folder: "/p")
         check(agents.map(\.task) == ["Check the codes", "List the tests", "Build it", "Look on"] && !agents.contains(where: \.live) && ChatAgentWords.over(agents).words == "1 agent done, 1 stopped, 1 still at work when the chat ended",
               "Agents: and none of them is at work after a new start: \(ChatAgentWords.over(agents))")

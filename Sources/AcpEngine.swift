@@ -408,7 +408,7 @@ actor AcpEngine: ChatEngine {
         cancelApprovals()
         cancelQuestions()
         write(Acp.notification("session/cancel", .object(["sessionId": .string(session)])))
-        if !crew.left.isEmpty { return endCrew(turn) }
+        if !crew.left.isEmpty || opening != nil { return endCrew(turn) }
         let grace = grace, again = AcpHarness.cancelsAgain(harness) ? grace / 3 : nil
         Task {
             if let again {
@@ -939,10 +939,25 @@ actor AcpEngine: ChatEngine {
     private func began(_ id: String, _ update: AcpJSON) -> Bool {
         guard harness == "vibe", !loading, let said = update["_meta"], said["effect_kind"]?.string == "subagent", let child = said["child_session_id"]?.string else { return false }
         tools[id]?.done = true
-        crew.began(child, call: id, task: said["task"]?.string ?? tools[id]?.title ?? "")
+        crew.began(child, call: id, task: said["task"]?.string ?? tools[id]?.title ?? "", since: unnamed.removeValue(forKey: id)?.since)
         if let agent = crew.agents.last, agent.id == child { show(agent) }
         watchCrew()
         return true
+    }
+
+    /// The call that starts a subagent and isn't over. Vibe says who the subagent is only as that call ends, and that is once the
+    /// subagent's first question has its answer: until then a question about no call that is known is this one's.
+    private var opening: String? {
+        guard harness == "vibe" else { return nil }
+        let open = tools.filter { $0.value.name == VibeCrew.starting && !$0.value.done && $0.value.turn == turn }
+        return open.count == 1 ? open.first?.key : nil
+    }
+    /// Those calls whose subagent has asked, as the chat's list has them.
+    private var unnamed: [String: (task: String, since: Date)] = [:]
+    private func asksAsItBegins(_ call: String) {
+        let one = unnamed[call] ?? (tools[call]?.input?["task"]?.string ?? tools[call]?.title ?? "", Date())
+        unnamed[call] = one
+        emit(.agent(ChatAgent(id: call, call: call, task: one.task, state: .working, began: one.since, asks: true)))
     }
 
     /// Reads what the subagents' own records say, once a second while one may work.
@@ -977,7 +992,8 @@ actor AcpEngine: ChatEngine {
             let title = command ?? AcpHarness.path(step.input) ?? step.input["pattern"]?.string ?? step.input["query"]?.string ?? ""
             return ChatAgentWords.step(ChatToolCall(name: name, kind: Acp.kind(named: name), title: title), folder: begun?.folder ?? "")
         }
-        emit(.agent(ChatAgent(id: agent.id, call: agent.call, task: agent.task, state: state, step: step, began: agent.began, ended: agent.ended, asks: agent.asks, says: words)))
+        // By its call, which is known before the subagent is.
+        emit(.agent(ChatAgent(id: agent.call, call: agent.call, task: agent.task, state: state, step: step, began: agent.since ?? agent.began, ended: agent.ended, asks: agent.asks, says: words)))
     }
 
     private func heardOfCrew() {
@@ -1041,6 +1057,8 @@ actor AcpEngine: ChatEngine {
             guard let model = begun?.model, (try? await restart(on: model)) != nil else { return }
             crew.leave()
             for agent in crew.agents where agent.state == .stopped { show(agent) }
+            for (call, one) in unnamed { emit(.agent(ChatAgent(id: call, call: call, task: one.task, state: .stopped, began: one.since, ended: Date()))) }
+            unnamed = [:]
             endsCrew = false
             crewTold = nil
             emit(.turnEnded(.cancelled, usage: usage == ChatUsage() ? nil : usage))
@@ -1339,7 +1357,7 @@ actor AcpEngine: ChatEngine {
     }
 
     /// A permission request: an approval, with the agent's own options, or a question that Qwen Code asks this way.
-    private func permission(_ request: AcpJSON, _ params: AcpJSON) {
+    private func permission(_ request: AcpJSON, _ params: AcpJSON, looked: Int = 0) {
         // One that was on its way as the person stopped the turn, or comes once it is over about a call of it: nobody is
         // asked, and the call is not allowed.
         let about = params["toolCall"]?["toolCallId"]?.string.flatMap { tools[$0]?.turn }
@@ -1350,9 +1368,27 @@ actor AcpEngine: ChatEngine {
         heardAt = .now
         let call = params["toolCall"] ?? .object([:])
         let toolID = call["toolCallId"]?.string ?? "permission-\(asking + 1)"
-        if turn == nil { open() }
         // Mistral Vibe asks for a subagent as if the main conversation asked: the card goes under the call that started it.
-        if harness == "vibe", tools[toolID] == nil { nesting = crew.owner(of: toolID)?.call }
+        var asker: String?
+        if harness == "vibe", tools[toolID] == nil {
+            if let agent = crew.owner(of: toolID) {
+                asker = agent.call
+                // Its record says by now that it waits.
+                Task { heardOfCrew() }
+            } else if let opening {
+                asker = opening
+                asksAsItBegins(opening)
+            } else if !crew.working.isEmpty, looked < 8 {
+                // It may be writing the step down just now. The card comes once it is known whose it is, and doesn't move then.
+                Task {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    if !ended { permission(request, params, looked: looked + 1) }
+                }
+                return
+            }
+        }
+        if turn == nil { open() }
+        nesting = asker
         defer { nesting = nil }
         if tools[toolID] == nil {
             // A request about no call the agent said: its card shows what the request does, as Hermes Agent's diff.

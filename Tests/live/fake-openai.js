@@ -10,6 +10,7 @@
 //   [tool <name> <text>]  a call of the tool by that name, an MCP server's too, with the text as its words, then text
 //   [agent <word …>]  a subagent whose own prompt is the rest in brackets, "[agent cmd touch x]" one that runs a command
 //   [agents <words> | <words>]  several of them at once
+//   [waiting <words> | <words>] the same, and then the main agent waits for them by its own call, for up to a minute
 //   [slow]           text that streams for about 15 seconds (for interrupts)
 //   anything else    one line of text; a title request gets a title
 // Every request's body goes to bodies/ in its folder, one line each to requests.log.
@@ -30,7 +31,7 @@ function scene(body) {
     if (it.type === 'function_call_output' || it.type === 'custom_tool_call_output') { if (!last) last = short(typeof it.output === 'string' ? it.output : JSON.stringify(it.output)); results++; continue; }
     if (it.type === 'message' && it.role === 'user' || (!it.type && it.role === 'user')) {
       const t = textOf(it.content);
-      if (/^\s*<(environment_context|user_instructions|permissions|subagent_notification)/.test(t) || /^# AGENTS\.md/.test(t)) continue;
+      if (/^\s*<(environment_context|user_instructions|permissions|subagent_notification)/.test(t) || /^# AGENTS\.md/.test(t) || /^Shellstar: the person stopped /.test(t)) continue;
       prompt = t; break;
     }
   }
@@ -54,7 +55,7 @@ function plan(body) {
   const schema = body.text && body.text.format && body.text.format.schema;
   if (schema && schema.properties && schema.properties.title) return [{ kind: 'text', text: JSON.stringify({ title: 'Canned title' }) }];
   const { prompt, results, last } = scene(body);
-  const m = prompt.match(/\[(cmd|patch|think|slow|ask|tool|agents|agent|grep|glob)(?:\s+([^\]]+))?\]/) || [];
+  const m = prompt.match(/\[(cmd|patch|think|slow|ask|tool|agents|waiting|agent|grep|glob)(?:\s+([^\]]+))?\]/) || [];
   const arg = (m[2] || '').trim(), tools = toolNames(body), call = 'call_fake' + String(count).padStart(4, '0');
   switch (m[1]) {
     case 'cmd': {
@@ -91,7 +92,13 @@ function plan(body) {
       if (!t) return [{ kind: 'text', text: 'There is no tool ' + name + ' among: ' + allTools(body).map((t) => (t.namespace ? t.namespace + '/' : '') + (t.name || t.type)).join(', ') }];
       return [{ kind: 'call', name: t.name, namespace: t.namespace, call, arguments: filled(t, text) }];
     }
-    case 'agents': {
+    case 'agents': case 'waiting': {
+      const w = m[1] === 'waiting' && allTools(body).find((t) => t.name === 'wait_agent'), said = (body.input || []).filter((i) => i.type === 'function_call_output').map((i) => String(textOf(i.output)));
+      if (w && results && !said.some((o) => /"timed_out"/.test(o))) {
+        const ids = said.flatMap((o) => (o.match(/"agent_id":\s*"([^"]+)"/) || []).slice(1));
+        return [{ kind: 'call', name: w.name, namespace: w.namespace, call, arguments: JSON.stringify({ targets: ids, timeout_ms: 60000 }) }];
+      }
+      if (w && results) return [{ kind: 'text', text: 'Waited: ' + last.slice(0, 300) }];
       if (results) return [{ kind: 'text', text: 'The subagents are at work.' }];
       const t = allTools(body).find((t) => t.name === 'spawn_agent');
       if (!t) return [{ kind: 'text', text: 'There is no tool spawn_agent' }];

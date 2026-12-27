@@ -676,6 +676,11 @@ enum CodexHistory {
                 let words = payload["error"]?["message"]?.string
                 close(CodexAppServerEngine.cut(words) ? .maxTokens : words.map { .error($0) } ?? .endTurn)
             case "turn_aborted":
+                // The person's Stop ended its subagents too, of which Codex writes nothing down.
+                if turn != nil, payload["reason"]?.string == "interrupted" {
+                    for call in agents.values.sorted() { events.append(.toolUpdated(id: call, ChatToolUpdate(status: .cancelled))) }
+                    agents = [:]
+                }
                 close(payload["reason"]?.string == "interrupted" ? .cancelled : .error(payload["reason"]?.string))
             case "token_count":
                 guard !waiting, let info = payload["info"], let last = info["last_token_usage"] else { return }
@@ -710,6 +715,8 @@ enum CodexHistory {
         /// event and as an item, shows them once.
         mutating func prompt(_ message: ChatUserMessage) {
             let text = message.text
+            // The app's own word to the model, that the person stopped subagents.
+            guard !text.hasPrefix(CodexAppServerEngine.dismissal) else { return }
             if prompted, !busy, said == text { return }
             if turn == nil || prompted || busy { begin(nil) }
             waiting = false

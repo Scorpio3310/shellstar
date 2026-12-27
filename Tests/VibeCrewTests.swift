@@ -50,6 +50,50 @@ extension Tests {
         try await vibeCrewWorks()
         try await vibeCrewStops()
         try vibeCrewBefore()
+        try await vibeCrewAsksFirst()
+    }
+
+    /// Vibe says who a subagent is only once the subagent's first question has its answer: the question is under the call that
+    /// starts it all the same, and Stop ends it.
+    static func vibeCrewAsksFirst() async throws {
+        let records = VibeRecords(), made = VibeLog<ChatStart>()
+        defer { records.gone() }
+        let about = #""tool_name":"agents.spawn","effect_kind":"subagent","agent":"generic","task":"Check the codes""#
+        func program() -> MadeProgram {
+            MadeProgram.acp(AcpScript.asking("vibe")) { program, method, _ in
+                guard method == "session/prompt" else { return false }
+                program.words("I split this.")
+                program.update(#"{"sessionUpdate":"tool_call","toolCallId":"spawn-1","title":"Starting codes","kind":"think","status":"in_progress","rawInput":{"agent":"generic","task":"Check the codes"},"_meta":{\#(about)}}"#)
+                program.ask(92, "effect-unheard-of")
+                return true
+            }
+        }
+        var first = program(), engine = AcpEngine(harness: "vibe", vibe: records.root) { [first] start, _ in _ = made.add(start); return first.agent }, watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        var chat = await watch.wait { $0.pendingApproval != nil }
+        check(chat.pendingApproval.flatMap { chat.item($0.id)?.parent } == "spawn-1" && chat.agents.all.map(\.task) == ["Check the codes"] && chat.agents.all.map(\.asks) == [true],
+              "acp: a subagent of Vibe's that asks before Vibe says who it is: \(chat.agents.all) \(chat.pendingApproval.flatMap { chat.item($0.id)?.parent } ?? "-")")
+        let since = chat.agents.all.first?.began
+        records.write("child-1", VibeRecords.call("7c9c", "npm test"), VibeRecords.running)
+        if let id = chat.pendingApproval?.id { try await engine.respond(to: id, with: .once) }
+        first.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"spawn-1","status":"completed","title":"Starting codes","_meta":{\#(about),"child_session_id":"child-1"}}"#)
+        chat = await watch.wait { $0.agents.all.first?.step != nil }
+        check(chat.agents.all.count == 1 && chat.agents.all[0].step == "Running npm test" && !chat.agents.all[0].asks && chat.agents.all[0].began == since, "acp: it stays one agent once it is known, at work since then: \(chat.agents.all)")
+        await engine.stop()
+
+        // Stop while it asks: only the end of the program ends it.
+        first = program()
+        let second = MadeProgram.acp(AcpScript.asking("vibe")) { _, _, _ in false }
+        engine = AcpEngine(harness: "vibe", vibe: records.root) { [first] start, _ in made.add(start) == 2 ? first.agent : second.agent }
+        watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        await watch.wait { $0.pendingApproval != nil }
+        await engine.interrupt()
+        chat = await watch.wait(.seconds(8)) { $0.openTurn == nil }
+        check(chat.turns.map(\.stop) == [.cancelled] && made.all.count == 3 && chat.agents.all.map(\.state) == [.stopped] && chat.pendingApproval == nil, "acp: Stop ends that one with Vibe's program too: \(chat.turns.map(\.stop)) \(made.all.count) \(chat.agents.all.map(\.state))")
+        await engine.stop()
     }
 
     /// A conversation read from Vibe's records: each subagent's end is in its own journal, and none is at work.
@@ -156,7 +200,7 @@ extension Tests {
         check(vibeRow(chat, "1")?.output == "Report: fine" && chat.openTurn != nil && chat.crew?.words == "1 agent at work, 1 done", "acp: one that is done has its report: \(chat.crew?.words ?? "-")")
         records.write("child-2", VibeRecords.state(#"{"message":"No model","type":"failed"}"#, #"{"status":"failed"}"#))
         chat = await watch.wait(.seconds(8)) { $0.openTurn == nil }
-        check(chat.agents.all.map(\.id) == ["child-1", "child-2"] && chat.agents.all.map(\.state) == [.done, .failed] && chat.agents.all.map(\.says) == ["Report: fine", "No model"] && !chat.agents.all.contains(where: \.stops),
+        check(chat.agents.all.map(\.id) == ["spawn-1", "spawn-2"] && chat.agents.all.map(\.state) == [.done, .failed] && chat.agents.all.map(\.says) == ["Report: fine", "No model"] && !chat.agents.all.contains(where: \.stops),
               "acp: Vibe's subagents in the chat's list: \(chat.agents.all.map { "\($0.state) \($0.says ?? "-")" })")
         check(vibeRow(chat, "2")?.status == .failed && vibeRow(chat, "2")?.output == "No model" && chat.turns.count == 1 && chat.turns[0].stop == .endTurn, "acp: with the last of them the turn ends: \(chat.turns.map(\.open))")
         await engine.stop()

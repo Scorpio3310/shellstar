@@ -946,3 +946,6 @@ extension Tests {
               "A message's @-mentions are shown as typed, and the files Claude Code reads for them are not calls")
     }
 }
+
+/// All that the engine says of a recording, for the checks of what Aster shows.
+func asterClaudeEvents(_ name: String) async throws -> [ChatEvent] { try await replayed(name).log.events }

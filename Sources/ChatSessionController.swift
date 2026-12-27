@@ -99,6 +99,12 @@ final class ChatSessionController {
     private(set) var restored = false
     /// The last turn read from the records, while there is one.
     var restoredTurn: String? { restored ? earlier.last?.id : nil }
+    /// The last turn that ended in this run of the app, as its harness said it then and not again as it goes on. Aster acts out no
+    /// other's end.
+    private(set) var endedHere: String?
+    /// The turn whose tick Aster has had before the person's eyes for long enough (`AsterTick`). Not the row's mark, which goes as
+    /// soon as the app comes to the front.
+    var tickSeen: AsterSeen?
     /// This run's.
     private(set) var transcript: ChatTranscript
     /// The harness's records have been read, or there was nothing to read.
@@ -1410,6 +1416,7 @@ final class ChatSessionController {
             if !replaying, notice != nil { notice = nil }
             if !replaying, refusal != nil { refusal = nil }
             if !replaying {
+                endedHere = transcript.turns.last?.id
                 // Before a queued message goes, which gets a picture of its own.
                 if let turn = turns.last {
                     undo.ended(turn)

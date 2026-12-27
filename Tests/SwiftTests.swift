@@ -449,6 +449,8 @@ struct Tests {
         if only == "checksetup" { try renderCheckSetup(Store(store.dir.appendingPathComponent("check-pictures"))); return }
         // SHELLSTAR_RENDER_ONLY=undo draws the states of Undo a Turn, into build/undo.
         if only == "undo" { try renderUndo(); return }
+        // SHELLSTAR_RENDER_ONLY=aster draws the star over the composer in every act, into build/aster.
+        if only == "aster" { try renderAster(); return }
         if only == "commands" { try renderCommands(); return }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
                                 chats: { _ in pageRecords.get() ?? sample }, fetch: { _, _ in fatalError("Unexpected request during render") },
@@ -1153,6 +1155,8 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=scrolling scrolls the Chat view's column through conversations of every shape alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "scrolling" { try await chatScrolling(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "menubar" { try await menuBarMark(temp); return }
+        // SHELLSTAR_TEST_ONLY=aster runs the checks of the star over the composer alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "aster" { try await aster(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "diffs" { try await chatDiffs(temp); return }
         // SHELLSTAR_TEST_ONLY=turns runs the checks of chats that take turns on an engine alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "turns" { try await chatTurns(temp); return }
@@ -2118,6 +2122,7 @@ struct Tests {
         try await projectPage(temp)
         try await escapeCloses(temp)
         try await windowKeyboard(temp)
+        try await aster(temp)
         try await turnUndo(temp)
         try await benchOwn(temp)
         try await gitCrashes(temp)

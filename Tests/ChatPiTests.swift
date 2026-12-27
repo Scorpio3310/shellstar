@@ -1195,3 +1195,6 @@ extension Tests {
               "pi: a terminal Pi that went on with the conversation by its id has it open; a pager showing its file does not")
     }
 }
+
+/// All that the engine says of a recording, for the checks of what Aster shows.
+func asterPiEvents(_ name: String, _ temp: URL) async throws -> [ChatEvent] { try await piReplayed(name, temp: temp).watch.events }

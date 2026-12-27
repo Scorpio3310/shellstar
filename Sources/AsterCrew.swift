@@ -1,0 +1,148 @@
+import Foundation
+
+/// The subagents at work, as Aster needs them: it shows five at the most, and the others as a number.
+struct AsterCrew: Equatable, Sendable {
+    enum State: Sendable { case works, asks, failed }
+    struct Agent: Equatable, Sendable, Identifiable {
+        /// The same from its start to its end.
+        let id: String
+        var state: State
+    }
+    /// First come, first. One that has finished, or that the person stopped, isn't in it.
+    var agents: [Agent] = []
+    /// Set to work and not begun: a workflow runs only so many at once. They count, and have no figure.
+    var waiting = 0
+
+    var asks: Bool { agents.contains { $0.state == .asks } }
+    var works: Bool { waiting > 0 || agents.contains { $0.state != .failed } }
+
+    /// A workflow of which only numbers are known: as many figures as work.
+    mutating func add(workflow id: String, working: Int, waiting more: Int) {
+        for number in 0 ..< max(0, working) { agents.append(Agent(id: "\(id)#\(number)", state: .works)) }
+        waiting += max(0, more)
+    }
+}
+
+/// The small ones beside the big star. Places stick: one that goes leaves its place to the next, and the others don't move.
+struct AsterRow: Equatable, Sendable {
+    static let places = 5
+    /// One comes or goes in this time at the most, and stays for as long at least. The number changes no faster either.
+    static let least = Duration.milliseconds(1200)
+    /// How long one that failed stays.
+    static let mourned = Duration.seconds(10)
+
+    typealias Moment = ContinuousClock.Instant
+    struct Place: Equatable, Sendable {
+        var id: String
+        var state: AsterCrew.State
+        fileprivate(set) var since: Moment
+        fileprivate var failed: Moment?
+    }
+    /// From the big star to the left.
+    private(set) var shown: [Place?] = Array(repeating: nil, count: places)
+    /// How many more are at work: "+N" at the far left. Nought for no number.
+    private(set) var more = 0
+    /// Those that failed and have gone, or had failed before anybody looked.
+    private var gone: Set<String> = []
+    private var moved: Moment?, counted: Moment?
+    private var begun = false
+
+    /// Where "+N" stands: after the last one.
+    var end: Int { (shown.lastIndex { $0 != nil } ?? -1) + 1 }
+
+    /// Takes in how the subagents are now. Returns when to look again if nothing changes until then.
+    mutating func look(_ crew: AsterCrew, now: Moment) -> Moment? {
+        let first = !begun
+        begun = true
+        let states = Dictionary(crew.agents.map { ($0.id, $0.state) }) { $1 }
+        if first { gone = Set(crew.agents.filter { $0.state == .failed }.map(\.id)) }
+        gone.formIntersection(states.keys)
+        var again: Moment?
+        func wake(_ at: Moment) { again = again.map { min($0, at) } ?? at }
+
+        // How the ones shown are: at once.
+        for index in shown.indices {
+            guard var place = shown[index], let state = states[place.id] else { continue }
+            if state == .failed, place.state != .failed { place.failed = now }
+            place.state = state
+            shown[index] = place
+        }
+        // One from behind the number that asks or has failed takes the place of the last quiet one. They look alike, so nothing
+        // moves: the one that stands there has its sign now.
+        func hidden() -> [AsterCrew.Agent] {
+            let here = Set(shown.compactMap { $0?.id })
+            return crew.agents.filter { !here.contains($0.id) && !gone.contains($0.id) }
+        }
+        if !shown.contains(where: { $0 == nil }) {
+            let calls = hidden().filter { $0.state == .asks } + hidden().filter { $0.state == .failed }
+            for agent in calls {
+                guard let last = shown.lastIndex(where: { $0?.state == .works && states[$0?.id ?? ""] == .works }) else { break }
+                shown[last] = Place(id: agent.id, state: agent.state, since: now, failed: agent.state == .failed ? now : nil)
+            }
+        }
+
+        if first {
+            // The chat comes into view: they stand there.
+            for agent in hidden().prefix(Self.places).enumerated() { shown[agent.offset] = Place(id: agent.element.id, state: agent.element.state, since: now) }
+            moved = now
+        } else {
+            // Those that are over, the longest shown first.
+            func over(_ place: Place) -> Bool { states[place.id] == nil || place.failed.map { now >= $0 + Self.mourned } == true }
+            let leaving = shown.indices.filter { shown[$0].map(over) == true }.sorted { shown[$0]!.since < shown[$1]!.since }
+            let free = shown.firstIndex { $0 == nil }, next = hidden().first
+            if !leaving.isEmpty || free != nil && next != nil {
+                let may = moved.map { $0 + Self.least } ?? now
+                if let one = leaving.first(where: { now >= shown[$0]!.since + Self.least }), now >= may {
+                    if shown[one]!.state == .failed { gone.insert(shown[one]!.id) }
+                    shown[one] = nil
+                    moved = now
+                } else if let free, let next, now >= may {
+                    shown[free] = Place(id: next.id, state: next.state, since: now, failed: next.state == .failed ? now : nil)
+                    moved = now
+                }
+                // Another one may be waiting to come or go.
+                let left = shown.indices.contains { shown[$0].map(over) == true }, comes = shown.contains { $0 == nil } && !hidden().isEmpty
+                if left || comes { wake(max((moved ?? now) + Self.least, now + .milliseconds(50))) }
+            }
+        }
+        for place in shown { if let failed = place?.failed, now < failed + Self.mourned { wake(failed + Self.mourned) } }
+
+        // Those with a place free for them are on their way, and don't count.
+        let lost = shown.count { $0?.state == .failed }, working = crew.agents.count { $0.state != .failed }
+        let wanted = crew.waiting + max(0, working - (Self.places - lost))
+        if wanted != more {
+            if first || counted.map({ now >= $0 + Self.least }) ?? true { (more, counted) = (wanted, now) } else if let counted { wake(counted + Self.least) }
+        }
+        return again
+    }
+    /// Nobody could see them for a while: the next look puts them straight to how they are then.
+    mutating func away() { self = AsterRow() }
+}
+
+extension AsterCrew {
+    /// From the calls that set subagents to work, until the chat keeps a list of its own: those that run, in the foreground or on
+    /// in the background, with what they ask.
+    static func of(_ turn: ChatTurn?) -> AsterCrew {
+        var crew = AsterCrew()
+        let items = turn?.items ?? []
+        for item in items where item.parent == nil {
+            guard case .tool(let call) = item.content, ChatToolWords.delegated(call) else { continue }
+            let state: State
+            switch call.status {
+            case .running, .runsOn:
+                state = items.contains { inner in
+                    guard inner.parent == item.id else { return false }
+                    return switch inner.content {
+                    case .approval(let approval): approval.pending
+                    case .question(let question): question.pending
+                    default: false
+                    }
+                } ? .asks : .works
+            case .failed where !call.denied && !call.stopped: state = .failed
+            default: continue
+            }
+            crew.agents.append(Agent(id: item.id, state: state))
+        }
+        return crew
+    }
+}

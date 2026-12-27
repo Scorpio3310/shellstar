@@ -60,8 +60,10 @@ enum ChatRuns {
         /// They run now, several at once.
         var now = false
         var open = false
-        /// Steps that failed and stand. They have a row of their own while the line is folded, so only an open one has any.
+        /// Steps that failed. In a closed line they are put right, or they would have a row of their own.
         var failed = 0
+        /// One of them still stands.
+        var stands = false
     }
 
     static func rows(_ items: [ChatItem], _ look: Look) -> [Row] {
@@ -99,8 +101,9 @@ enum ChatRuns {
         guard run.count > 1 else { return run.map { row($0, newest: going) } + after.map { Row(id: $0.id, kind: .thought($0, fold: nil)) } }
         let ids = run.map(\.id), done = run.filter { !works($0.call) }, now = run.filter { works($0.call) }
         func line(_ steps: [ChatSteps.Step], now: Bool, open: Bool = false) -> Row {
-            let failed = !open ? 0 : steps.count { $0.call.status == .failed && !$0.call.denied && (look.live || failures.contains($0.id)) }
-            return Row(id: (now ? "now:" : "run:") + ids[0], kind: .line(Line(steps: steps, run: ids, now: now, open: open, failed: failed)))
+            let failed = steps.filter { $0.call.status == .failed && !$0.call.denied }
+            return Row(id: (now ? "now:" : "run:") + ids[0], kind: .line(Line(steps: steps, run: ids, now: now, open: open, failed: failed.count,
+                                                                              stands: failed.contains { look.live || failures.contains($0.id) })))
         }
         guard !open else {
             // One that was opened before its step came stays open here.
@@ -162,11 +165,12 @@ enum ChatRuns {
     // MARK: What a line says
 
     enum Deed: Hashable { case command, file, search, web, page, browser, list }
-    /// The kind of step that goes into a line. Nil for one that never does: an edit, a subagent, a tool of its own kind.
+    /// The kind of step that goes into a line. Nil for one that never does: an edit, a subagent, another server's tool.
     static func deed(_ call: ChatToolCall, folder: String) -> Deed? {
         ChatMCPTool.steps(call, folder: folder).isEmpty ? deed(call) : .browser
     }
     private static func deed(_ call: ChatToolCall) -> Deed? {
+        guard call.kind == .other || ChatToolWords.own(call) else { return nil }
         switch call.kind {
         case .execute: return .command
         case .read: return .file
@@ -174,7 +178,7 @@ enum ChatRuns {
         case .fetch: return ChatToolWords.searches.contains(call.name) ? .web : .page
         case .edit: return nil
         // The list itself shows over the composer: the call that writes it has nothing more to say.
-        case .other: return !call.name.contains("__") && call.name.lowercased().contains("todo") ? .list : nil
+        case .other: return ChatToolWords.lists.contains(call.name) ? .list : nil
         }
     }
 
@@ -293,7 +297,7 @@ struct ChatRunLine: View {
 
     var body: some View {
         let tally = ChatRuns.Tally(line.steps, folder: conversation.folder), words = tally.words(now: line.now)
-        let time = line.now ? nil : conversation.meter.clock.words(line.steps), failed = line.failed > 0 ? "\(line.failed) failed" : nil
+        let time = line.now ? nil : conversation.meter.clock.words(line.steps)
         Button(action: toggle) {
             ChatStepLine(symbol: ChatRuns.symbol(tally.order.first), open: line.open, holds: true) {
                 // Whole where there is room; in a narrow column the kinds that came first, and how many steps besides.
@@ -303,19 +307,23 @@ struct ChatRunLine: View {
                     text(tally.words(now: line.now, most: 1))
                 }
                 if let time { Text("· " + time).monospacedDigit().fixedSize().padding(.leading, -4) }
-                if let failed { Text("· " + failed).foregroundStyle(ChatColumn.removed).fixedSize().padding(.leading, -4) }
                 if line.now { running }
             }
         }
         .buttonStyle(.plain)
         .contextMenu { Button("Copy Steps") { ChatCopy.put(ChatRuns.text(line.steps, harness: conversation.harness, folder: conversation.folder)) } }
         .help(line.open ? "Fold the steps away" : "Show every step")
-        .accessibilityLabel([words, time, failed].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel([words + failed, time].compactMap { $0 }.joined(separator: ", "))
         .accessibilityValue(line.open ? "Expanded" : "Collapsed")
         .accessibilityHint(line.open ? "Hides the steps" : "Shows the steps")
     }
 
-    private func text(_ words: String) -> some View { Text(words).fontWeight(.medium).monospacedDigit().lineLimit(1) }
+    /// ", 1 failed", in red while one of them stands.
+    private var failed: String { line.failed > 0 ? ", \(line.failed) failed" : "" }
+    private func text(_ words: String) -> some View {
+        let end = line.stands ? Text(failed).foregroundStyle(ChatColumn.removed) : Text(failed)
+        return Text("\(Text(words))\(end)").fontWeight(.medium).monospacedDigit().lineLimit(1)
+    }
 
     /// One clock for all, from when the first began.
     private var running: some View {

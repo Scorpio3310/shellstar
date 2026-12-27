@@ -569,7 +569,7 @@ enum ChatToolWords {
         // A step in the browser is done by no one else: under it stands what came of it, where that says more.
         let browser = step.inner.isEmpty ? ChatMCPTool.steps(step.call, folder: folder) : []
         if let only = browser.first {
-            guard browser.count == 1, let news = ChatBrowserReply.news(only.command, step.call),
+            guard browser.count == 1, ChatMCPTool.alone(step.call), let news = ChatBrowserReply.news(only.command, step.call),
                   ChatMCPTool.words(step.call, folder: folder)?.title.contains(news) != true else { return nil }
             return ChatMarks.shown(news)
         }
@@ -589,6 +589,7 @@ enum ChatToolWords {
     static func verb(_ call: ChatToolCall, folder: String?) -> String {
         // An MCP server's tool, the app's own browser among them, whatever kind its harness gives it.
         if let words = ChatMCPTool.words(call, folder: folder) { return words.verb }
+        if guessed(call) { return call.name == call.title ? "Tool" : named(call.name) }
         // One that waits to be allowed has not started.
         if call.status == .pending, call.kind == .execute || call.kind == .edit { return call.kind == .execute ? "Run" : change(call) }
         // Nor did one the person denied, or never answered: it says what it would have done, as a card asks it.
@@ -628,6 +629,47 @@ enum ChatToolWords {
     /// Tools that look something up on the web, and tools that start a subagent.
     static let searches: Set<String> = ["WebSearch", "web_search", "websearch"]
     static let delegates: Set<String> = ["Task", "Agent", "task", "agent", "spawn_agent", "subagent", "agents.spawn", "delegate_task"]
+    /// The tools that write or read the to-do list, as each harness names its own.
+    static let lists: Set<String> = ["TodoWrite", "TodoRead", "todo_write", "todo_read", "todowrite", "todoread", "todo", "update_todo", "vibe.todo", "todo__todo_write", "todo__todo_read"]
+    /// The harnesses' own tools that run a command, read, search or fetch. Another server's tool can have any other name, and
+    /// whatever kind its harness gives it.
+    private static let tools: Set<String> = [
+        "Bash", "BashOutput", "KillShell", "KillBash", "PowerShell", "bash", "shell", "exec", "terminal", "run", "command", "execute", "exec_command", "commandExecution", "local_shell",
+        "run_shell_command", "developer__shell", "Read", "NotebookRead", "LS", "read", "read_file", "read_many_files", "read_image", "view", "cat", "Glob", "Grep", "grep", "glob", "find", "ls",
+        "list", "rg", "search", "tree", "grep_search", "search_file_content", "search_files", "list_directory", "list_files", "WebFetch", "WebSearch", "webSearch", "web_search", "web_fetch",
+        "websearch", "webfetch", "web_extract", "fetch", "browse",
+    ]
+    /// Whether a call is one of the harness's own tools, by its exact name, which may have what it is about after it ("read_file:
+    /// notes.txt"). An agent that gives no name says what the call is about instead, as Copilot CLI's "Viewing /p/cart.js": then
+    /// its input has to say so too.
+    static func own(_ call: ChatToolCall) -> Bool {
+        let name = call.name
+        if tools.contains(name) { return true }
+        for joint in [": ", " · "] { if let cut = name.range(of: joint), tools.contains(String(name[..<cut.lowerBound])) { return true } }
+        guard !name.contains("__") else { return false }
+        let about = about(call)
+        return isWord(name) ? about.contains { $0 == name || ($0 as NSString).lastPathComponent == name } : !about.isEmpty
+    }
+    /// Could be a tool's name: one word, as no command with an argument is, and no path.
+    private static func isWord(_ name: String) -> Bool { name.wholeMatch(of: /[A-Za-z0-9_\-]+/) != nil }
+    /// What a call's input names of what its kind is about: the command, the file, the words looked for, the page.
+    private static func about(_ call: ChatToolCall) -> [String] {
+        let input = call.arguments
+        func said(_ keys: String...) -> [String] { keys.compactMap { input?[$0] as? String }.filter { !$0.isEmpty } }
+        return switch call.kind {
+        case .execute: said("command", "cmd", "code")
+        case .read, .edit: said("path", "file_path", "filePath", "absolute_path", "fileName") + call.locations.map(\.path)
+        case .search: said("pattern", "query", "regex", "glob", "path")
+        case .fetch: said("url", "uri", "query")
+        case .other: []
+        }
+    }
+    /// Another server's tool in the spelling of a harness that joins the two, `asana-create_todo`, whose kind is only a guess: the
+    /// row says its own name, and not that something was read or edited.
+    private static func guessed(_ call: ChatToolCall) -> Bool {
+        call.kind != .other && call.diffs.isEmpty && isWord(call.name) && call.name.contains { $0 == "-" || $0 == "_" } && !own(call) && !edits.contains(call.name) && about(call).isEmpty
+    }
+    private static let edits: Set<String> = ["write_file", "edit_file", "apply_patch", "multi_edit", "text_editor", "str_replace"]
     /// Calls that only wait for agents, whose own lines say how they get on: they have no line.
     static let asides: Set<String> = ["self.wait"]
 

@@ -214,6 +214,8 @@ extension ChatProgress {
         if !ChatMCPTool.steps(last, folder: folder).isEmpty, let words = ChatMCPTool.words(last, folder: folder) {
             return ChatMarks.shown(TerminalText.plain(words.title.isEmpty ? words.verb : words.verb + " " + words.title, limit: 70))
         }
+        // Another server's tool, whatever kind its harness gives it.
+        guard ChatMCPTool.parts(last.name) == nil else { return nil }
         switch last.kind {
         case .execute: return "Running a command"
         case .read: return "Reading a file"

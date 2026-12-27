@@ -132,6 +132,8 @@ enum RunsScene: String, CaseIterable {
         func click(_ ref: String, _ name: String) -> String { "<untrusted-content source=\"localhost:5173/cart\">\nClicked: button \"\(name)\" [\(ref)]\n</untrusted-content>" }
         var first = thought("t0", "The total is off by a cent. Where is it rounded?")
         first += [.text(id: "say-0", "Now checking how the totals are rounded.")]
+        // One that failed and was put right by the next: with the turn read later, the closed line says so.
+        if scene == .later { first += shell("a0", cd + "npm test -- totals", took: 3, output: "No test files found.", failed: true) }
         first += thought("t1", "Look for every call of round.")
         first += shell("a1", cd + "grep -rn \"round\" src --include=*.ts | head", took: 1, output: "src/cart.ts:44:  return Math.round(total * 100) / 100;\nsrc/lines.ts:18:  return Math.round(line.price * line.count * 100) / 100;")
         first += thought("t2", "Two places. Read both.")

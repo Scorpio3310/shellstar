@@ -575,14 +575,24 @@ enum ChatToolWords {
         }
     }
 
-    /// Why a call failed, for the line under its row: the last thing that it printed. Nil for one that went well or was refused.
+    /// Why a call failed, for the line under its row: the last thing that it printed. Of tests, whose count stands in the
+    /// row, the name of one that failed. Nil for a call that went well or was refused, and for tests that name none.
     static func why(_ call: ChatToolCall) -> String? {
         guard call.status == .failed, !call.denied else { return nil }
-        let end = String(decoding: call.output.utf8.suffix(4_000), as: UTF8.self).replacing(/\u{1B}\[[0-9;?]*[A-Za-z]/, with: "").split(whereSeparator: \.isNewline).last { $0.contains { $0.isLetter || $0.isNumber } }
-        return end.flatMap { line in
+        let lines = String(decoding: call.output.utf8.suffix(4_000), as: UTF8.self).replacing(/\u{1B}\[[0-9;?]*[A-Za-z]/, with: "").split(whereSeparator: \.isNewline)
+        let said = fell(call) != nil ? lines.last { failing($0) } : lines.last { $0.contains { $0.isLetter || $0.isNumber } }
+        return said.flatMap { line in
             let words = TerminalText.plain(String(line), limit: 200).trimmingCharacters(in: .whitespaces)
             return words.isEmpty ? nil : ChatMarks.shown(words)
         }
+    }
+    /// How many tests failed in a call that did, as its row says it: "1 failed".
+    static func fell(_ call: ChatToolCall) -> String? { ChatToolSummary.of(call).map(\.text).flatMap { call.status == .failed && $0.hasSuffix(" failed") ? $0 : nil } }
+    /// Whether a test runner names a failed test here: Vitest, Jest, Mocha, Playwright, pytest, Go, TAP and cargo.
+    private static func failing(_ line: Substring) -> Bool {
+        let words = line.trimmingPrefix { $0 == " " || $0 == "\t" }
+        return ["\u{2717} ", "\u{D7} ", "\u{2715} ", "\u{2716} ", "\u{2718} ", "\u{25CF} ", "FAIL ", "FAILED ", "--- FAIL: ", "not ok "].contains { words.hasPrefix($0) }
+            || words.hasPrefix("test ") && words.hasSuffix(" ... FAILED")
     }
 
     /// What the call did, in the same verbs for every harness: Ran, Read, Edited, Searched, Fetched, Delegated.

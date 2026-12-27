@@ -138,7 +138,12 @@ extension Tests {
         lit.layouts = 0
         try await Task.sleep(for: .milliseconds(1_000))
         guard let light = within(lit, ChatLightView.self).first else { return check(false, "The words have a light") }
-        check(light.shines && !light.isHidden && lit.layouts <= 2 && light.drawn == 1, "The light goes on by itself, and draws nothing of the window again: \(lit.layouts) layouts in a second, \(light.drawn) times the words")
+        check(light.shines && !light.isHidden && lit.layouts <= 2 && light.drawn == 1, "A light comes by itself, and draws nothing of the window again: \(lit.layouts) layouts in a second, \(light.drawn) times the words")
+        light.pass()
+        let go = light.layer?.mask?.animation(forKey: ChatLightView.name) as? CAKeyframeAnimation, places = go?.values?.count ?? 0
+        check(go?.calculationMode == .discrete && go?.repeatCount == 0 && (12 ... 25).contains(places) && Double(places) / (go?.duration ?? 1) <= 15 && (go?.duration ?? 9) < ChatLightView.period / 2,
+              "One light takes few places and ends; most of the time there is none: \(places) in \(go?.duration ?? 0) of \(ChatLightView.period) s")
+        check([20, 330, 5_000].map { ChatLightView.way($0) } == [1.1, 1.1, 2], "A short word has no flash, and a long line no crawl")
         for (name, change) in [("With Reduce Motion or in Low Power Mode", { quiet = true }), ("In a window that nobody sees", { quiet = false; shown = false })] as [(String, () -> Void)] {
             change()
             NotificationCenter.default.post(name: .NSProcessInfoPowerStateDidChange, object: nil)

@@ -234,7 +234,12 @@ struct ChatCounts: View {
         }
         .monospacedDigit().fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(added) lines added, \(removed) removed")
+        .accessibilityLabel(Self.said(added, removed))
+    }
+    /// The same for VoiceOver: "1 line added, 2 removed", and a count of none is left out too.
+    static func said(_ added: Int, _ removed: Int) -> String {
+        guard added > 0 || removed == 0 else { return "\(words(removed)) \(removed == 1 ? "line" : "lines") removed" }
+        return "\(words(added)) \(added == 1 ? "line" : "lines") added" + (removed > 0 ? ", \(words(removed)) removed" : "")
     }
 }
 

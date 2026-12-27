@@ -101,13 +101,17 @@ private struct ChatLightLayer<Words: View>: NSViewRepresentable {
     }
 }
 
-/// The words in the light's colour, of which only a band shows that goes from their beginning to their end. Core Animation is given
-/// that once: neither SwiftUI nor the app does anything for it, on a Mac whose GPU works for the model (see Breathing.swift).
+/// The words in the light's colour, of which only a band shows that goes from their beginning to their end, and
+/// then nothing for a while. Each time Core Animation is given the way once, in a few places: an animation that goes on for good has
+/// the window server look at every frame, also while it stands still, on a Mac that works for the model (see Breathing.swift).
 final class ChatLightView: NSView {
     /// The animation's name on the band.
     static let name = "light"
-    /// From one light to the next, and how much of that it is on its way; how wide the band is.
-    static let period = 2.6, way = 0.62, band: CGFloat = 110
+    /// From one light to the next; how wide the band is, and how many places and points it goes a second.
+    static let period = 5.0, band: CGFloat = 110, rate = 12.0, speed: CGFloat = 400
+    /// How long it is on its way over so many points: no flash over a short word, and at most two seconds over a long line.
+    static func way(_ across: CGFloat) -> Double { min(max(Double((across + band) / speed), 1.1), 2) }
+
     /// Lighter than the words: a quiet grey in light, white in dark.
     static let color = NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.92) : NSColor(white: 0.8, alpha: 1) }
 
@@ -124,7 +128,9 @@ final class ChatLightView: NSView {
     private var watchers: [(NotificationCenter, NSObjectProtocol)] = []
     /// How often the words were drawn, for the checks.
     private(set) var drawn = 0
-    var shines: Bool { light.animation(forKey: Self.name) != nil }
+    private var clock: Timer?
+    /// Whether a light comes from time to time.
+    var shines: Bool { clock != nil }
 
     init() {
         super.init(frame: .zero)
@@ -166,32 +172,38 @@ final class ChatLightView: NSView {
         shine()
     }
 
-    /// Lets the light go, or takes it away with all that it costs.
+    /// Lets the light come from time to time, or takes it away with all that it costs.
     private func shine() {
         guard let window, let layer, bounds.width > 4, !Self.still(), Self.seen(window) else {
             isHidden = true
+            clock?.invalidate()
+            clock = nil
             light.removeAnimation(forKey: Self.name)
             layer?.mask = nil
             return
         }
+        guard clock == nil else { return }
         isHidden = false
+        light.position = CGPoint(x: -Self.band, y: bounds.midY)
         layer.mask = light
-        let size = CGSize(width: Self.band, height: bounds.height)
-        guard light.bounds.size != size || light.animation(forKey: Self.name) == nil || light.value(forKey: "across") as? CGFloat != bounds.width else { return }
-        light.setValue(bounds.width, forKey: "across")
-        light.bounds.size = size
+        // The same moments for every line there is, so that steps that follow each other quickly don't bring a light each.
+        let now = Date.timeIntervalSinceReferenceDate
+        let clock = Timer(fire: Date(timeIntervalSinceReferenceDate: (now / Self.period).rounded(.up) * Self.period), interval: Self.period, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pass() }
+        }
+        clock.tolerance = 0.2
+        RunLoop.main.add(clock, forMode: .common)
+        self.clock = clock
+    }
+    /// One light over the words, as wide as they are now.
+    func pass() {
+        let places = Int(Self.way(bounds.width) * Self.rate), across = bounds.width + Self.band
+        light.bounds.size = CGSize(width: Self.band, height: bounds.height)
         light.position = CGPoint(x: -Self.band, y: bounds.midY)
         let go = CAKeyframeAnimation(keyPath: "position.x")
-        go.values = [-Self.band / 2, bounds.width + Self.band / 2, bounds.width + Self.band / 2]
-        go.keyTimes = [0, NSNumber(value: Self.way), 1]
-        go.duration = Self.period
-        go.repeatCount = .infinity
-        go.isRemovedOnCompletion = false
-        // Slow and soft, it needs no more pictures than this.
-        go.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 24, preferred: 20)
-        // The words change under the light, which goes on where it was.
-        let now = light.convertTime(CACurrentMediaTime(), from: nil)
-        go.beginTime = now - now.truncatingRemainder(dividingBy: Self.period)
+        go.values = (0 ... places).map { across * CGFloat($0) / CGFloat(places) - Self.band / 2 }
+        go.calculationMode = .discrete
+        go.duration = Double(places + 1) / Self.rate
         light.add(go, forKey: Self.name)
     }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); shine() }
@@ -225,7 +237,7 @@ final class ChatLightView: NSView {
     func failed(_ call: ChatToolCall, folder: String) {
         guard Self.listens() else { return }
         let what = (ChatToolWords.verb(call, folder: folder) + " " + ChatToolWords.title(call, folder: folder)).trimmingCharacters(in: .whitespaces)
-        Self.says([what + ", failed", ChatToolWords.why(call)].compactMap { $0 }.joined(separator: ". "), true)
+        Self.says([what + ", " + (ChatToolWords.fell(call) ?? "failed"), ChatToolWords.why(call)].compactMap { $0 }.joined(separator: ". "), true)
     }
     func hush() { waits?.cancel() }
 }

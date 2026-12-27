@@ -108,6 +108,16 @@ extension Tests {
         }
         check(["Exit code 1", "\u{1B}[31m× rounds each line\u{1B}[0m\n----\n", ""].map { output in ChatToolWords.why({ var call = ChatToolCall(name: "Bash", kind: .execute, title: "x", status: .failed); call.output = output; return call }()) } == ["Exit code 1", "× rounds each line", nil],
               "in plain characters, and nothing where it printed none")
+        check([(1, 0), (1, 1), (0, 2), (0, 1), (2_001, 3), (0, 0)].map { ChatCounts.said($0.0, $0.1) }
+                  == ["1 line added", "1 line added, 1 removed", "2 lines removed", "1 line removed", "2,001 lines added, 3 removed", "0 lines added"], "VoiceOver says one line as one")
+        // The row says how many tests failed; under it stands which, and not the same count again or how long it took.
+        for (output, says) in [(" FAIL  src/total.test.ts > rounds once\nAssertionError: expected 3 to be 2\n Tests  1 failed | 40 passed (41)\n Duration  1.20s", "FAIL src/total.test.ts > rounds once"),
+                               ("FAILED tests/test_total.py::test_rounds - assert 3 == 2\n==== 1 failed, 40 passed in 0.31s ====", "FAILED tests/test_total.py::test_rounds - assert 3 == 2"),
+                               ("× rounds each line\n1 failed, 40 passed", "× rounds each line"), ("1 failed, 40 passed", nil),
+                               ("12 passed\nERROR: Coverage for lines (71%) is under 80%", "ERROR: Coverage for lines (71%) is under 80%")] as [(String, String?)] {
+            let got = ChatToolWords.why({ var call = ChatToolCall(name: "Bash", kind: .execute, title: "npm test", status: .failed); call.output = output; return call }())
+            check(got == says, "Under failed tests: \(got ?? "nothing")")
+        }
         // Two dev servers run on, each with its Stop.
         check(shape([a, call("r1", .execute, "npm run dev", .runsOn), b, call("r2", .execute, "npm run api", .runsOn)]) == ["Ran a command, read a file", "r1", "r2"], "Each that runs on has its own row")
 
@@ -295,8 +305,9 @@ extension Tests {
         ChatSpoken.listens = { true }
         spoken.now("Reading a.ts"); spoken.now("Running npm test")
         try? await Task.sleep(for: .milliseconds(250))
-        if case .tool(let bad) = call("a", .execute, "npm test", .failed, output: "ok\n1 failed").content { spoken.failed(bad, folder: "/p") }
-        check(said == ["Running npm test", "Ran npm test, failed. 1 failed!"], "VoiceOver hears of a step that goes on, not of each that flits by, and of a failure: \(said)")
+        if case .tool(let bad) = call("a", .execute, "npm test", .failed, output: "× rounds once\n1 failed").content { spoken.failed(bad, folder: "/p") }
+        if case .tool(let bad) = call("a", .execute, "make", .failed, output: "no rule").content { spoken.failed(bad, folder: "/p") }
+        check(said == ["Running npm test", "Ran npm test, 1 failed. × rounds once!", "Ran make, failed. no rule!"], "VoiceOver hears of a step that goes on, not of each that flits by, and of a failure: \(said)")
     }
 
     /// Of two calls side by side one is through and the other runs: the turn's foot names that one for as long as it runs, and says that

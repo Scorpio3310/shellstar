@@ -425,7 +425,7 @@ struct ChatRunLine: View {
                 if line.now { running }
             }
         }
-        .accessibilityLabel([words + failed, time, lines.map { "\($0.added) lines added, \($0.removed) removed" }].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel([words + failed, time, lines.map { ChatCounts.said($0.added, $0.removed) }].compactMap { $0 }.joined(separator: ", "))
     }
     /// Several that didn't: a row for all of them, with the newest one's last word where they failed.
     private func several(_ word: String, _ symbol: String, under: String? = nil) -> some View {

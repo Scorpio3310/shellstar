@@ -330,6 +330,12 @@ extension Tests {
         let bench = AsterBench(), view = bench.view
         defer { bench.end() }
         bench.follow()
+        func hops(_ way: AsterShow.Way) -> Bool? {
+            view.show(.dots, .straight)
+            view.show(.asks, way)
+            return view.run.map { run in stride(from: 0.0, to: 2, by: 0.02).contains { run.stance(run.begun + $0).up > 0 } }
+        }
+        check(hops(.hops) == true && hops(.comes) == false, "It hops as it asks, and not as it asks again soon after")
         var apart: [String] = [], looked = 0
         let pairs: [(AsterAct, AsterAct)] = [(.rests, .dots), (.dots, .uses(.reading)), (.uses(.reading), .uses(.editing)), (.uses(.editing), .uses(.command)), (.uses(.command), .failed(.command)), (.failed(.command), .uses(.command)),
                                              (.uses(.command), .uses(.browser)), (.uses(.browser), .compacts), (.compacts, .writes), (.writes, .asks), (.asks, .waitsTurn), (.waitsTurn, .waitsForCrew), (.waitsForCrew, .finished), (.finished, .rests),

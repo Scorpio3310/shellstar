@@ -84,6 +84,8 @@ extension Tests {
         _ = row.look(crew([0, 1, 2]), now: at(0))
         let again = row.look(crew([0, 2], through: ["a1"]), gives: true, now: at(5))
         check(row.shown[1]?.gives == true && again == at(7.83), "One that is through throws its spark, and stays until that is caught: \(String(describing: again.map { AsterRig.start.duration(to: $0) }))")
+        _ = row.look(crew([0, 2], through: ["a1"]), gives: true, now: at(7.2))
+        check(row.shown[1]?.gives == true, "It is still there while its spark is being caught")
         _ = row.look(crew([0, 2], through: ["a1"]), gives: true, now: at(7.83))
         check(row.shown[1] == nil, "Then it goes")
         // Several at once: one after the other, a second apart or more. With others waiting for a place none.
@@ -331,6 +333,8 @@ extension Tests {
             func top(_ t: Double) -> Double { next.parts(next.begun + t).first { $0.name.rawValue == name }?.y ?? 99 }
             return top(0.02) - top(0.6)
         }
+        let fails = AsterRun(.fails(.command), after: AsterRun(.runs, begun: 0), now: 9)
+        check(!stride(from: 0.0, to: 0.5, by: 0.02).contains { t in fails.parts(fails.begun + t).contains { ["runs.screen", "runs.text"].contains($0.name.rawValue) } }, "From the first moment there is one screen, the one that failed, and none sinks behind it")
         check(abs(rises(.fails(.command), "runs.failed")) < 1.01 && rises(.edits, "edits.sheet") > 20, "A step that fails keeps its thing where it is, and another thing comes up from below: \(rises(.fails(.command), "runs.failed")), \(rises(.edits, "edits.sheet"))")
 
         let began = ContinuousClock.now

@@ -665,7 +665,7 @@ enum AsterMotion {
 
     /// A small one that is through throws its spark to the big one so long after it has begun to wave, and the big one looks at it, catches it with its left hand
     /// and glows for a moment. All of it together takes so long.
-    static let throwing = 0.6, catching = 2.7
+    static let catching = 2.7
     /// The big star as it catches: what else it does goes on, but its left hand and its eyes are there for this. `s`: since the small one began.
     static func catches(_ stance: AsterStance, _ s: Double) -> AsterStance {
         let u = s + 0.5

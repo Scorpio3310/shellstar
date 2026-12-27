@@ -8,6 +8,8 @@ final class SettingsNavigation {
     var pane: SettingsPane {
         didSet { if pane != oldValue { UserDefaults.standard.set(pane.rawValue, forKey: Self.key) } }
     }
+    /// The section that the pane goes to as it is shown, where someone asked for that and not for the pane alone.
+    var section: String?
     /// What is typed in the sidebar's search field.
     var search = ""
     /// Whether that field has the keyboard. ⌘F in the window sets it.
@@ -19,8 +21,9 @@ final class SettingsNavigation {
     /// The search as it is looked up. Blanks alone are no search.
     var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
     /// Shows a pane, in place of any search.
-    func show(_ pane: SettingsPane) {
+    func show(_ pane: SettingsPane, section: String? = nil) {
         self.pane = pane
+        self.section = section
         search = ""
     }
 }
@@ -151,7 +154,11 @@ struct SettingsPaneView: View {
                         Text(note).font(.subheadline).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    ForEach(section.rows.filter(state.offers)) { SettingsRow(state: state, text: $0) }
+                    let rows = section.rows.filter(state.offers)
+                    ForEach(rows) { row in
+                        SettingsRow(state: state, text: row)
+                            .background { if row.id == rows.first?.id { SettingsMark(navigation: state.settingsNavigation, section: section.title, rows: rows.count) } }
+                    }
                 } header: {
                     VStack(alignment: .leading, spacing: 0) {
                         if pane == .about && section == sections.first { AboutHero().padding(.bottom, 20) }
@@ -165,6 +172,37 @@ struct SettingsPaneView: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// Behind a section's first row: brings the section into view where someone asked for it (`SettingsNavigation.section`). A grouped
+/// form of rows with controls doesn't follow a `ScrollViewReader`.
+private struct SettingsMark: NSViewRepresentable {
+    let navigation: SettingsNavigation
+    let section: String
+    let rows: Int
+
+    final class Mark: NSView {
+        var asked: @MainActor () -> Bool = { false }, found: @MainActor () -> Void = {}
+        var rows = 1
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); look() }
+        func look() { DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.show() } } }
+        private func show() {
+            guard asked(), let window, enclosingScrollView != nil else { return }
+            found()
+            window.contentView?.layoutSubtreeIfNeeded()
+            // Its heading over it, and the rows under it.
+            let below = CGFloat(rows - 1) * 64 + 12
+            scrollToVisible(CGRect(x: 0, y: -below, width: bounds.width, height: below + bounds.height + 44))
+        }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+    func makeNSView(context: Context) -> Mark { Mark() }
+    func updateNSView(_ view: Mark, context: Context) {
+        view.rows = rows
+        view.asked = { [weak navigation, section] in navigation?.section == section }
+        view.found = { [weak navigation] in navigation?.section = nil }
+        if navigation.section == section { view.look() }
     }
 }
 
@@ -358,8 +396,8 @@ struct SettingsRow: View {
                 }
                 .labelsHidden().pickerStyle(.menu).fixedSize()
             }
-        case "aster":
-            toggle(Binding(get: { state.aster }, set: state.setAster))
+        case AsterSettings.shows, AsterSettings.agents, AsterSettings.moves:
+            AsterSettingLine(state: state, text: text)
         case "stuck-chats":
             toggle(Binding(get: { state.noticesStuck }, set: state.setNoticesStuck))
         case "undo-copies":

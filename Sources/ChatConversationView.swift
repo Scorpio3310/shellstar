@@ -206,6 +206,10 @@ struct ChatConversationView: View {
                 ChatDock(state: state, chat: chat, conversation: conversation, opens: false, aster: AsterPlace(state: state, chat: chat, conversation: conversation, scroll: scroll))
                 // The docked bars and the composer keep to the conversation's column: one edge on each side for all.
                 .frame(maxWidth: ChatColumn.width)
+                // Over the column and under the dock with its shadow: what Aster stands before while words pass there.
+                .background(alignment: .topTrailing) {
+                    if state.aster { AsterGroundFigure(ground: scroll.ground).offset(x: -AsterPlace.end, y: -AsterView.size.height).allowsHitTesting(false).accessibilityHidden(true) }
+                }
                 .padding(.horizontal, ChatColumn.margin).padding(.top, 4).padding(.bottom, 14)
                 .frame(maxWidth: .infinity)
                 .background(alignment: .top) {
@@ -230,6 +234,7 @@ struct ChatConversationView: View {
         .environment(\.chatLinks, links)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { foot = $0 }
         .environment(\.chatFoot, foot)
+        .coordinateSpace(.named(AsterPlace.chat))
         // ⌘+, ⌘− and ⌘0 are of both views of a chat.
         .environment(\.chatType, .beside(terminal: state.terminals.fontSize))
     }
@@ -393,6 +398,9 @@ struct ChatLatestPlace: View {
                 ChatLatestButton(below: away ? .waiting : scroll.standing == .inView ? .plain : below, up: scroll.standing == .above) {
                     if away { scroll.toQuestion() } else { scroll.toEnd() }
                 }
+                // Aster's small ones make room for it.
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(AsterPlace.chat)).maxX.rounded(.up) } action: { scroll.ground.button = $0 }
+                .onDisappear { scroll.ground.button = nil }
                 .padding(.bottom, 10)
                 .transition(ChatMotion.chip(reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion))
             }

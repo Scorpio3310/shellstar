@@ -58,6 +58,24 @@ struct AsterCells: Hashable, Sendable {
         for (j, row) in art.enumerated() { for (i, letter) in row.enumerated() { dot(x + i, y + j, other[letter] ?? letter) } }
     }
 
+    /// Only where something is.
+    var outline: AsterCells {
+        var all = self
+        for index in all.cells.indices where all.cells[index] != "." { all.cells[index] = "M" }
+        return all
+    }
+    func with(_ other: AsterCells) -> AsterCells {
+        var all = self
+        for (index, letter) in other.cells.enumerated() where letter != "." { all.cells[index] = "M" }
+        return all
+    }
+    func part(_ x: Int, _ y: Int, _ wide: Int, _ high: Int) -> AsterCells {
+        var all = AsterCells(wide, high)
+        for j in 0 ..< high { for i in 0 ..< wide where has(x + i, y + j) { all.dot(i, j, self[x + i, y + j]) } }
+        return all
+    }
+    func has(_ x: Int, _ y: Int) -> Bool { x >= 0 && y >= 0 && x < wide && y < high && self[x, y] != "." }
+
     /// The picture, a pixel for each cell.
     func image(_ ink: AsterInk) -> CGImage? {
         var bytes = [UInt8](repeating: 0, count: wide * high * 4)
@@ -350,6 +368,9 @@ enum AsterFilm {
         }
         return pictures
     }
+
+    /// Where an act's pictures have something, all of its round together. Its two hops are not in it: they are over soon.
+    static func outline(_ act: AsterAct) -> AsterCells { round(act).reduce(still(act).outline) { $0.with($1) } }
 
     /// The round in which one small star after the other blinks, `every` pictures apart: this one at its place's turn.
     static let every = 16, blinks = 96

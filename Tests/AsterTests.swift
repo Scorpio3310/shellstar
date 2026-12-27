@@ -36,6 +36,7 @@ struct AsterRig {
 
 extension Tests {
     static func aster(_ temp: URL) async throws {
+        try await asterSettings(temp)           // AsterSettingsTests.swift
         asterOrder()
         asterSources()
         asterTimes()

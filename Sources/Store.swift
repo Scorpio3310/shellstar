@@ -384,7 +384,7 @@ struct Store {
     /// Changes when this or another process rewrites one of the shared files.
     var signature: [Date?] {
         (["recent-folders", "pinned-folders", Store.harnesses, Store.options, "config", "interface", "chats", "notifications",
-          "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats", "stuck-chats", "aster", Store.turns,
+          "font-size", "font-family", "status-bar", Store.statusItems, "menu-bar", "harness", "harness-updates", "restore-chats", "stuck-chats", AsterSettings.shows, AsterSettings.agents, AsterSettings.moves, Store.turns,
           Store.appUpdates, Store.updateChannel, Store.engine, Store.engines, EndpointSettings.file, Store.benchmarkKeep, Store.fence, ProjectChecks.file] + EngineKind.allCases.map(Store.models)).map {
             (try? fm.attributesOfItem(atPath: file($0).path))?[.modificationDate] as? Date
         }
@@ -459,12 +459,16 @@ struct Store {
     func setNoticesStuck(_ on: Bool) throws {
         try locked { try write(on ? "on\n" : "off\n", "stuck-chats") }
     }
-    /// Whether Aster stands over the composer in the Chat view. It does, unless the file says off.
-    var aster: Bool {
-        ((try? read("aster")) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) != "off"
+    /// Whether Aster stands over the composer in the Chat view, whether a small star stands there for each agent, and whether it
+    /// moves. All of it is so, unless the file says off.
+    var aster: Bool { aster(AsterSettings.shows) }
+    var asterAgents: Bool { aster(AsterSettings.agents) }
+    var asterMoves: Bool { aster(AsterSettings.moves) }
+    private func aster(_ file: String) -> Bool {
+        ((try? read(file)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) != "off"
     }
-    func setAster(_ on: Bool) throws {
-        try locked { try write(on ? "on\n" : "off\n", "aster") }
+    func setAster(_ on: Bool, _ file: String = AsterSettings.shows) throws {
+        try locked { try write(on ? "on\n" : "off\n", file) }
     }
     /// The engines whose chats don't take turns, a name a line: Chats Take Turns, switched off for them.
     static let turns = "turns-off"

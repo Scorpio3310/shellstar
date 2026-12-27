@@ -38,8 +38,21 @@ final class AsterView: NSView {
     var clock: @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now }
     /// The person has the app in front.
     var front: @MainActor () -> Bool = { NSApp.isActive }
+    /// Settings › Chats › Let Aster Move. Off, it is as with Reduce Motion.
+    var moves = true { didSet { if moves != oldValue { redraw() } } }
+    /// Settings › Chats › Show a Small Star for Each Agent. Off, there is none and no number, and the big star looks after the
+    /// agents all the same.
+    var agents = true {
+        didSet {
+            guard agents != oldValue else { return }
+            row = AsterRow()
+            if visible { stand(from: nil); read() }
+        }
+    }
     /// The person has seen the tick of a turn.
     var seen: @MainActor (_ turn: String) -> Void = { _ in }
+    /// Where figures stand has changed.
+    var stands: @MainActor (_ figures: [AsterShape], _ limit: CGFloat) -> Void = { _, _ in }
     /// The two items of its menu.
     var hide: @MainActor () -> Void = {}
     var settings: @MainActor () -> Void = {}
@@ -102,7 +115,7 @@ final class AsterView: NSView {
 
     // MARK: Following a chat
 
-    /// Whether it may stand there now. It goes at once, as words would pass under it otherwise, and comes back as things are then.
+    /// Whether it may stand there now. It goes at once, and comes back as things are then.
     var shown = true {
         didSet {
             guard shown != oldValue else { return }
@@ -157,15 +170,16 @@ final class AsterView: NSView {
             past.away()
             row.away()
             _ = tick.look(nil, before: false, now: clock())
-            return
+            return tell()
         }
         let back = !visible, now = clock()
         visible = true
         settle()
         let show = asterAct(look.mood, look.turn, look.crew, now: now, &past)
         if back || show.way != .stays { self.show(show.act, show.way) }
-        let before = row, next = row.look(look.crew, now: now)
+        let before = row, next = row.look(agents ? look.crew : AsterCrew(), now: now)
         if back || before != row { stand(from: back ? nil : before) }
+        tell()
         let turn = show.act == .finished ? look.turn.finished : nil
         let looked = tick.look(turn, before: front(), now: now)
         wake(at: [show.again, next, looked.again, settles].compactMap { $0 }.min())
@@ -223,7 +237,9 @@ final class AsterView: NSView {
 
     /// Takes the wishes and the look as they are now. Returns whether anything is another than before.
     @discardableResult private func dress() -> Bool {
-        let wish = wishes(), ink = AsterInk.of(effectiveAppearance, strong: wish.strong)
+        var wish = wishes()
+        wish.still = wish.still || !moves
+        let ink = AsterInk.of(effectiveAppearance, strong: wish.strong)
         guard wish != self.wish || ink != self.ink else { return false }
         if ink != self.ink { made = [:] }
         (self.wish, self.ink) = (wish, ink)
@@ -238,6 +254,39 @@ final class AsterView: NSView {
         made[cells] = one
         return one
     }
+    /// What is left of this isn't Aster's now: the button to the column's end is there. The small ones and the number give way where
+    /// they would reach into it, all of them, and are back as it goes. The big star stays.
+    var limit = -CGFloat.infinity {
+        didSet {
+            guard limit != oldValue else { return }
+            if visible, yields != yielded { stand(from: nil) }
+            tell()
+        }
+    }
+    private(set) var yielded = false
+    private var yields: Bool {
+        guard limit > -.infinity, row.end > 0 || row.more > 0 else { return false }
+        return numberFrame.minX < limit
+    }
+    /// Where the number is, or would be: the far left of the row.
+    private var numberFrame: CGRect {
+        let cells = row.more > 0 ? AsterArt.count(row.more).wide : -2, cell = AsterArt.cell
+        return CGRect(x: star.frame.minX - CGFloat(row.end * AsterArt.apart + 2 + cells) * cell, y: 0, width: CGFloat(max(cells, 0)) * cell, height: CGFloat(AsterArt.smallHigh) * cell)
+    }
+    /// The figures that stand there now, the big star and its thing as one, each with all that it has something in during its act.
+    var figures: [AsterShape] {
+        guard shown, let act else { return [] }
+        let big = AsterShape(frame: star.frame, cells: outlines[act] ?? AsterFilm.outline(act))
+        guard !yields else { return [big] }
+        let little = zip(small, row.shown).compactMap { one, place in place.map { AsterShape(frame: one.frame, cells: AsterArt.small($0.state).outline) } }
+        return [big] + little + (row.more > 0 ? [AsterShape(frame: numberFrame, cells: AsterArt.count(row.more).outline)] : [])
+    }
+    private var outlines: [AsterAct: AsterCells] = [:]
+    private func tell() {
+        if let act, outlines[act] == nil { outlines[act] = AsterFilm.outline(act) }
+        stands(figures, limit)
+    }
+
     /// How many pictures it has made, for the checks.
     var pictures: Int { made.count }
 
@@ -288,6 +337,14 @@ final class AsterView: NSView {
 
     /// The small ones as the row has them. `from`: how they stood, for what comes and goes; nil puts them there.
     private func stand(from before: AsterRow?) {
+        let was = yielded
+        yielded = yields
+        guard !yielded else {
+            for one in small + [number] { one.removeAllAnimations(); one.contents = nil }
+            return
+        }
+        // Back after the button they stand there, and don't come.
+        let before = was ? nil : before
         for (index, one) in small.enumerated() {
             let was = before?.shown[index], now = row.shown[index]
             if let was, let now, was.id == now.id, was.state == now.state, one.contents != nil { continue }
@@ -304,9 +361,8 @@ final class AsterView: NSView {
             add(once, to: one, from: moment())
         }
         guard row.more > 0 else { number.contents = nil; return }
-        let cells = AsterArt.count(row.more), cell = AsterArt.cell
-        number.contents = image(cells)
-        number.frame = CGRect(x: star.frame.minX - CGFloat(row.end * AsterArt.apart + 2 + cells.wide) * cell, y: 0, width: CGFloat(cells.wide) * cell, height: CGFloat(cells.high) * cell)
+        number.contents = image(AsterArt.count(row.more))
+        number.frame = numberFrame
     }
 
     /// Pictures one after the other, each as long as `AsterFilm.picture`; those that are the same are one. Nil where nothing changes.
@@ -338,7 +394,7 @@ final class AsterView: NSView {
         guard let act else { return false }
         // Where it has nothing at its right, there is only the star.
         let alone = act == .rests || act == .waitsForCrew, big = alone ? CGRect(x: star.frame.minX, y: 0, width: 15 * AsterArt.cell, height: star.frame.height) : star.frame
-        return big.contains(point) || zip(small, row.shown).contains { $1 != nil && $0.frame.contains(point) } || row.more > 0 && number.frame.contains(point)
+        return big.contains(point) || !yielded && small.indices.contains { row.shown[$0] != nil && small[$0].frame.contains(point) } || !yielded && row.more > 0 && number.frame.contains(point)
     }
     /// Only a click for a menu is its own. Every other one goes to what is under it.
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -369,6 +425,9 @@ struct AsterFigure: NSViewRepresentable {
     var chat: UUID
     var source: @MainActor () -> AsterView.Look?
     var shown = true
+    var agents = true, moves = true
+    var limit = -CGFloat.infinity
+    var stands: @MainActor ([AsterShape], CGFloat) -> Void = { _, _ in }
     var seen: @MainActor (_ turn: String) -> Void = { _ in }
     var hide: @MainActor () -> Void = {}
     var settings: @MainActor () -> Void = {}
@@ -377,13 +436,18 @@ struct AsterFigure: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> AsterView { AsterView() }
     func updateNSView(_ view: AsterView, context: Context) {
-        (view.seen, view.hide, view.settings) = (seen, hide, settings)
+        (view.seen, view.hide, view.settings, view.stands) = (seen, hide, settings, stands)
+        (view.agents, view.moves) = (agents, moves)
+        view.limit = limit
         view.shown = shown
         guard context.coordinator.chat != chat else { return }
         context.coordinator.chat = chat
         view.follow(source)
     }
-    static func dismantleNSView(_ view: AsterView, coordinator: Coordinator) { view.leave() }
+    static func dismantleNSView(_ view: AsterView, coordinator: Coordinator) {
+        view.leave()
+        view.stands([], -.infinity)
+    }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: AsterView, context: Context) -> CGSize? { AsterView.size }
 }
 
@@ -409,18 +473,25 @@ struct AsterPlace: View {
         if state.aster {
             GeometryReader { composer in
                 // The card over the composer, where there is one, begins the dock.
-                let edge = -composer.frame(in: .named(ChatDock.space)).minY
-                figure.offset(x: composer.size.width - AsterView.size.width - Self.end, y: edge - AsterView.size.height)
+                let edge = -composer.frame(in: .named(ChatDock.space)).minY, left = composer.size.width - AsterView.size.width - Self.end
+                // The button to the column's end, in Aster's own room, with the air there has to be between them.
+                let limit = scroll.ground.button.map { $0 + Self.air - composer.frame(in: .named(Self.chat)).minX - left } ?? -.infinity
+                figure(limit: limit).offset(x: left, y: edge - AsterView.size.height)
             }
         }
     }
-    private var figure: some View {
-        AsterFigure(chat: chat.id, source: { [weak state, weak chat, weak conversation] in
+    /// The chat's room, in which the composer and the button to the column's end find each other.
+    static let chat = "chat"
+    static let air: CGFloat = 8
+
+    private func figure(limit: CGFloat) -> some View {
+        let ground = scroll.ground
+        return AsterFigure(chat: chat.id, source: { [weak state, weak chat, weak conversation] in
             // Behind other windows only that is asked.
             guard let state, let chat, let conversation, state.onScreen else { return nil }
             return .of(chat, conversation)
-        }, shown: scroll.showsEnd && !covered, seen: { [weak conversation] turn in conversation?.tickSeen = AsterSeen(turn: turn, at: .now) },
-                    hide: { [weak state] in state?.setAster(false) }, settings: { [weak state] in state?.openSettings(pane: .chats) })
+        }, shown: scroll.roomy && !covered, agents: state.asterAgents, moves: state.asterMoves, limit: limit, stands: { [weak ground] in ground?.stand($0, limit: $1) }, seen: { [weak conversation] turn in conversation?.tickSeen = AsterSeen(turn: turn, at: .now) },
+                    hide: { [weak state] in state?.setAster(false) }, settings: { [weak state] in state?.openSettings(pane: .chats, section: AsterSettings.section) })
             .accessibilityHidden(true)
     }
 }

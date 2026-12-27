@@ -468,8 +468,10 @@ final class PickerState {
     private(set) var notifications = true
     /// Settings › Chats › Notice Stuck Chats.
     private(set) var noticesStuck = true
-    /// Settings › Chats › Show Aster in the Chat View.
+    /// The section Aster of Settings › Chats: whether it stands in the Chat view, whether small ones stand there for the agents, and whether it moves.
     private(set) var aster = true
+    private(set) var asterAgents = true
+    private(set) var asterMoves = true
     private var asterSaves = 0
     /// The engines whose chats don't take turns: Settings › Engine › Chats Take Turns, switched off.
     private(set) var turnless: Set<EngineKind> = []
@@ -1160,7 +1162,11 @@ final class PickerState {
             if terminals.fontFamily != store.fontFamily { terminals.setFontFamily(store.fontFamily) }
         }
         if barSaves == 0 { statusBar = store.statusBar }
-        if asterSaves == 0, aster != store.aster { aster = store.aster }
+        if asterSaves == 0 {
+            if aster != store.aster { aster = store.aster }
+            if asterAgents != store.asterAgents { asterAgents = store.asterAgents }
+            if asterMoves != store.asterMoves { asterMoves = store.asterMoves }
+        }
         if itemSaves == 0 {
             let items = store.statusItems
             if items != statusItems { statusItems = items }
@@ -1739,16 +1745,19 @@ final class PickerState {
             catch { newChats = previous; settingsNotice = explain(error, "Could not save your preference.") }
         }
     }
-    /// Settings › Chats › Show Aster in the Chat View, and Hide Aster in its own menu. At once, for every chat.
-    func setAster(_ on: Bool) {
-        let previous = aster
+    /// The switches of the section Aster in Settings › Chats, and Hide Aster in its own menu. At once, for every chat.
+    func setAster(_ on: Bool) { setAster(\.aster, AsterSettings.shows, on) }
+    func setAsterAgents(_ on: Bool) { setAster(\.asterAgents, AsterSettings.agents, on) }
+    func setAsterMoves(_ on: Bool) { setAster(\.asterMoves, AsterSettings.moves, on) }
+    private func setAster(_ choice: ReferenceWritableKeyPath<PickerState, Bool>, _ file: String, _ on: Bool) {
+        let previous = self[keyPath: choice]
         guard on != previous else { return }
-        aster = on
+        self[keyPath: choice] = on
         asterSaves += 1
         enqueue { [self] in
             defer { asterSaves -= 1 }
-            do { try await save { try $0.setAster(on) }; settingsNotice = "" }
-            catch { aster = previous; settingsNotice = explain(error, "Could not save your preference.") }
+            do { try await save { try $0.setAster(on, file) }; settingsNotice = "" }
+            catch { self[keyPath: choice] = previous; settingsNotice = explain(error, "Could not save your preference.") }
         }
     }
     /// Settings › Chats › Notice Stuck Chats. New chats with hooks get a key for the fingerprints of their tool calls
@@ -1820,8 +1829,8 @@ final class PickerState {
         if let chat = terminals.chats.first(where: { $0.id == id }) { show(chat, focus: true) }
     }
     /// Opens Settings at a pane, such as Status Bar from the bar's own menu.
-    func openSettings(pane: SettingsPane) {
-        settingsNavigation.show(pane)
+    func openSettings(pane: SettingsPane, section: String? = nil) {
+        settingsNavigation.show(pane, section: section)
         openSettings()
     }
     func dismissSettingsNotice() { settingsNotice = "" }
@@ -1844,6 +1853,8 @@ final class PickerState {
         setChatPlace(.window)
         setNewChats(.chat)
         setAster(true)
+        setAsterAgents(true)
+        setAsterMoves(true)
         // Set again when it is on already, it would write over the record of the open chats.
         if !restoresChats { setRestoresChats(true) }
         setNotifications(true)

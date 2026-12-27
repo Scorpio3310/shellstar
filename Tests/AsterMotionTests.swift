@@ -209,8 +209,21 @@ extension Tests {
             let stood = AsterMotion.stance(last, at, calms: true)
             return { AsterMotion.parts(scene, $0, from: stood, after: last, at, calms: true) }
         case "idea":
+            switch rest[0] {
             // Until it sleeps. On the page it wakes soon after.
-            return { AsterMotion.parts(.sleeps, 0.65 + $0, calms: true) }
+            case "bud": return { AsterMotion.parts(.sleeps, 0.65 + $0, calms: true) }
+            // It is caught by a star that does nothing else.
+            case "spark": return { s in
+                let at = s + 0.4031
+                return AsterMotion.gives(AsterMotion.catches(AsterStance(), at).parts, from: 0, at) + [AsterMotion.small(0, 9, .through, since: at, gives: true)].compactMap { $0 }
+            }
+            case "falls": return { s in
+                let at = s + 0.0031, stands = at - AsterMotion.falling
+                return AsterMotion.fall(to: 0, at) + (stands > 0 ? [AsterMotion.small(0, stands, since: stands, fell: true)].compactMap { $0 } : [])
+            }
+            case "sky": return { s in AsterMotion.sky(7, 9, gone: s + 5.0031 > 6.7 ? s + 5.0031 - 6.7 : nil) }
+            default: return nil
+            }
         case "small":
             guard let place = Int(rest[0]) else { return nil }
             let states: [Substring: AsterCrew.State] = ["asks": .asks, "through": .through, "failed": .failed]

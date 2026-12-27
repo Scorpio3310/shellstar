@@ -4,37 +4,74 @@ import AppKit
 // The cards of the reading column: tool calls in groups, a short diff, an approval and a question in the flow of the
 // conversation, and what a turn changed.
 
-/// Tool calls one after another, a line each, without a frame: they are how the answer came about, not the answer.
+/// Tool calls one after another, without a frame: they are how the answer came about, not the answer. Several that are over
+/// are one line, which opens to a row for each; what the person has to see has its row either way (`ChatRuns`).
 struct ChatToolGroup: View {
     let conversation: ChatSessionController
     let items: [ChatItem]
     /// The turn runs, or ended before the person's eyes: nothing in it closes by itself.
     var live = false
+    /// More steps may come (`ChatRuns.Look.going`).
+    var going = false
     @Environment(\.chatScroll) private var scroll
+    @Environment(\.chatFindMark) private var mark
 
     var body: some View {
-        let long = live ? conversation.meter.clock.long : []
+        let look = ChatRuns.Look(conversation, live: live, going: going), (long, folds, folder) = (look.long, look.folds, look.folder)
+        let rows = ChatRuns.rows(items, look)
+        let standard = ChatFolds.standard(items, live: live, long: long), firsts = firsts()
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(ChatSteps.of(items)) { step in
-                let tucked = step.thoughts.filter(tucks), open = conversation.folds.opens(step.id, in: items, live: live, long: long)
-                ForEach(step.thoughts.filter { !tucked.contains($0) }) { item in
-                    if case .thinking(let thinking) = item.content { ChatThinkingView(conversation: conversation, id: item.id, thinking: thinking) }
+            ForEach(rows) { row in
+                Group {
+                    switch row.kind {
+                    case .line(let line):
+                        ChatRunLine(conversation: conversation, line: line) {
+                            scroll.fold(opens: !line.open) { conversation.folds.run(line.run, open: !line.open) }
+                        }
+                    case .thought(let item, let fold):
+                        if case .thinking(let thinking) = item.content { ChatThinkingView(conversation: conversation, id: item.id, thinking: thinking, fold: fold) }
+                    case .step(let step):
+                        let open = folds.chosen[step.id] ?? standard.contains(step.id), agent = !step.inner.isEmpty || ChatToolWords.delegated(step.call)
+                        ChatToolRow(conversation: conversation, id: step.id, call: step.call, open: open, thoughts: step.thoughts, children: step.inner.count,
+                                    under: row.newest && !agent ? nil : ChatToolWords.under(step, folder: folder), answers: step.answers,
+                                    brief: step.call.kind == .execute && (step.call.status == .running || long.contains(step.id)),
+                                    mark: mark, first: firsts[step.id] ?? 0) {
+                            scroll.fold(opens: !open) {
+                                if !row.inside { conversation.folds.keep(step.id) }
+                                conversation.folds.toggle(step.id, in: items, live: live, long: long)
+                            }
+                        }
+                    }
                 }
-                ChatToolRow(conversation: conversation, id: step.id, call: step.call,
-                            open: open, thoughts: tucked,
-                            children: step.inner.count, under: ChatToolWords.under(step, folder: conversation.folder), answers: step.answers,
-                            brief: step.call.kind == .execute && (step.call.status == .running || long.contains(step.id))) {
-                    scroll.fold(opens: !open) { conversation.folds.toggle(step.id, in: items, live: live, long: long) }
-                }
+                .modifier(ChatRunInside(inside: row.inside))
             }
         }
         // A command that runs long opens by itself as one does by hand.
         .animation(ChatMotion.snappy, value: long)
     }
 
-    private func tucks(_ item: ChatItem) -> Bool {
-        guard case .thinking(let thinking) = item.content else { return false }
-        return ChatSteps.tucks(thinking, seconds: conversation.thought[item.id], opened: conversation.folds.shows(item.id, standard: false))
+    /// Which of find's matches in the group is the first in each step's row.
+    private func firsts() -> [String: Int] {
+        guard let mark else { return [:] }
+        var firsts: [String: Int] = [:], count = 0
+        for step in ChatSteps.of(items) {
+            firsts[step.id] = count
+            count += ChatFinding.ranges(of: mark.query, in: ChatToolWords.title(step.call, folder: conversation.folder)).count
+        }
+        return firsts
+    }
+}
+
+/// The rows of an open line stand under its words, behind a bar that goes down from its mark.
+private struct ChatRunInside: ViewModifier {
+    let inside: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.leading, inside ? ChatStep.indent : 0)
+            .overlay(alignment: .leading) {
+                if inside { Rectangle().fill(ChatColumn.bar).frame(width: 1).padding(.leading, ChatStep.mark / 2 - 0.5).accessibilityHidden(true) }
+            }
     }
 }
 
@@ -44,7 +81,7 @@ struct ChatToolRow: View {
     let id: String
     let call: ChatToolCall
     let open: Bool
-    /// The short thoughts before it, which it shows opened (`ChatSteps.tucks`).
+    /// The thoughts before it that have no line of their own: it shows them opened.
     var thoughts: [ChatItem] = []
     /// Steps of an agent the call started, and what it does now or came back with.
     var children = 0
@@ -53,6 +90,9 @@ struct ChatToolRow: View {
     var answers: [ChatSteps.Answer] = []
     /// A command that runs, or ran long before the person's eyes: it shows the newest lines it printed.
     var brief = false
+    /// Find's marks, and which of the group's matches is the first in this row.
+    var mark: ChatFindMark? = nil
+    var first = 0
     let toggle: () -> Void
     /// What the open call shows first.
     var start = ChatToolTab.shown
@@ -61,19 +101,19 @@ struct ChatToolRow: View {
     @Environment(\.chatType) private var type
 
     var body: some View {
-        let shows = ChatToolWords.opens(call), opens = shows || !thoughts.isEmpty
+        let shows = ChatToolWords.opens(call), opens = shows || !thoughts.isEmpty, folder = conversation.folder
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: ChatStep.gap) {
                 Button(action: toggle) {
-                    ChatStepLine(symbol: ChatToolWords.symbol(call.kind), open: open, opens: opens, under: open ? nil : under) { line }
+                    ChatStepLine(symbol: ChatToolWords.symbol(call, folder: folder), open: open, opens: opens, under: open ? nil : under) { line }
                 }
                 .buttonStyle(.plain)
                 .allowsHitTesting(opens)
                 .contextMenu { ChatToolMenu(call: call, harness: conversation.harness, folder: conversation.folder) }
-                .accessibilityLabel(ChatToolWords.verb(call) + " " + ChatToolWords.title(call, folder: conversation.folder))
-                .help(answers.map { ChatApprovalWords.answered($0.approval, harness: conversation.harness) }.filter { $0 != "Allowed once" }.joined(separator: "\n"))
+                .accessibilityLabel(ChatToolWords.verb(call, folder: folder) + " " + ChatToolWords.title(call, folder: folder))
+                .help((answers.map { ChatApprovalWords.answered($0.approval, harness: conversation.harness) }.filter { $0 != "Allowed once" } + thought).joined(separator: "\n"))
                 .accessibilityValue(([ChatToolSummary.of(call)?.text, call.status == .running ? "Running" : conversation.meter.clock.words(id, running: false, at: .now),
-                                      children > 0 ? (children == 1 ? "1 step" : "\(children) steps") : nil, under] + marks).compactMap { $0 }.joined(separator: ", "))
+                                      children > 0 ? (children == 1 ? "1 step" : "\(children) steps") : nil, under] + marks + thought).compactMap { $0 }.joined(separator: ", "))
                 .accessibilityHint(opens ? (open ? "Hides the output" : "Shows the output") : "")
                 if call.status == .runsOn {
                     Button("Stop") { Task { await conversation.end(command: id) } }
@@ -97,10 +137,20 @@ struct ChatToolRow: View {
         }
     }
 
+    /// A thought that went on for a while and has no line: "Thought for 9 s", for the row's help and for VoiceOver.
+    private var thought: [String] {
+        thoughts.compactMap { item in
+            guard case .thinking(let thinking) = item.content, let seconds = conversation.thought[item.id], seconds >= ChatSteps.brief else { return nil }
+            return ChatProgress.thought(thinking, seconds: seconds)
+        }
+    }
+
     /// What the open call shows, in one box with one header: what else there is to see at its left, and Copy at its right.
     @ViewBuilder private var opened: some View {
         let tabs = ChatToolTab.tabs(call), chosen = tab ?? start, shown = tabs.contains(chosen) ? chosen : tabs.first ?? .input
         let choice = ChatToolTabs(tabs: tabs, call: call, shown: Binding(get: { shown }, set: { tab = $0 }))
+        // The command as it was written, where the line says it otherwise or may cut it.
+        let whole = ChatToolWords.whole(call, harness: conversation.harness, folder: conversation.folder)
         switch shown {
         case .shown where call.kind == .edit && call.diffs.count == 1:
             ChatDiffView(diff: call.diffs[0], tabs: choice)
@@ -112,9 +162,9 @@ struct ChatToolRow: View {
             }
         case .shown, .output:
             ChatOutputView(output: call.output, tail: call.kind == .execute, command: ChatToolWords.command(call, harness: conversation.harness),
-                           brief: brief, tabs: choice)
+                           brief: brief, tabs: choice, whole: whole)
         case .input:
-            ChatOutputView(output: ChatToolTab.input(call), label: "Copy Input", tabs: choice)
+            ChatOutputView(output: ChatToolTab.input(call), label: "Copy Input", tabs: choice, whole: whole)
         }
     }
 
@@ -132,11 +182,14 @@ struct ChatToolRow: View {
 
     /// The call in a line: "Ran npm test  12 passed". What came of it follows what it was, for the eye to read on.
     @ViewBuilder private var line: some View {
-        Text(ChatToolWords.verb(call)).fontWeight(.medium).fixedSize()
+        let title = ChatToolWords.title(call, folder: conversation.folder)
+        // Find's chosen match shows, also where the words are cut for want of room.
+        let chosen = mark?.current.map { $0 >= first && $0 < first + ChatFinding.ranges(of: mark?.query ?? "", in: title).count } ?? false
+        Text(ChatToolWords.verb(call, folder: conversation.folder)).fontWeight(.medium).fixedSize()
         // Commands and paths in the code font; what a subagent was set to do in words.
-        Text(ChatToolWords.title(call, folder: conversation.folder))
-            .font(ChatToolWords.prose(call) ? type.stepFont : type.outputFont)
-            .lineLimit(1).truncationMode(.middle)
+        (mark == nil ? Text(title) : Text(ChatFinding.marked(title, mark, first: first)))
+            .font(ChatToolWords.prose(call, folder: conversation.folder) ? type.stepFont : type.outputFont)
+            .lineLimit(chosen ? nil : 1).truncationMode(.middle)
             .padding(.leading, -3)
         if children > 0 {
             Text(children == 1 ? "1 step" : "\(children) steps").fixedSize()
@@ -262,6 +315,8 @@ struct ChatOutputView: View {
     var brief = false
     /// What else the call can show.
     var tabs: ChatToolTabs? = nil
+    /// The command as it was written, over the output, where the call's line says it otherwise.
+    var whole: String? = nil
     /// In a sheet, which is no taller than its window (`SheetRoom`): the box is lower, and gives way before the words and
     /// the buttons around it do.
     var yields = false
@@ -340,6 +395,7 @@ struct ChatOutputView: View {
                     ChatCopyButton(text: output, label: label)
                 }
             }
+            if let whole { ChatWholeCommand(command: whole) }
             content()
         }
         .chatInset()
@@ -378,6 +434,29 @@ struct ChatOutputView: View {
             }
         }
         return styled
+    }
+}
+
+/// A command as it was written, over what it printed. A long one is gone through in its own place.
+struct ChatWholeCommand: View {
+    let command: String
+    @Environment(\.chatType) private var type
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Text("$").foregroundStyle(ChatInk.secondary).accessibilityHidden(true)
+                    Text(ChatMarks.shown(command)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+                .font(type.outputFont).lineSpacing(2)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 130).fixedSize(horizontal: false, vertical: true)
+            Divider().opacity(0.6)
+        }
+        .accessibilityElement(children: .contain).accessibilityLabel("Command")
     }
 }
 

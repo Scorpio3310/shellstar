@@ -56,6 +56,22 @@ enum ChatMCPTool {
         return BrowserStepCommand.parse(line)
     }
 
+    /// The steps in the app's own browser that a call is, for its row: a tool's one, or those of a command for the shell, which
+    /// may be several and may shorten what they say (`ChatShellWords`). Empty for any other call. `folder`: the chat's. A call
+    /// that waits for the person or was refused is said as it was written, but for one that is a plain step.
+    static func steps(_ call: ChatToolCall, folder: String? = nil) -> [(command: BrowserCommand, input: [String: Any])] {
+        if let command = browser(call.name) { return [(command, call.arguments ?? [:])] }
+        guard [call.input, call.title].contains(where: { $0.contains(BrowserWire.helperVariable) || $0.contains("shellstar") }) else { return [] }
+        let arguments = call.arguments, given = (arguments?["command"] ?? arguments?["cmd"]) as? String
+        if let given, let step = BrowserStepCommand.parse(given) { return [step] }
+        guard call.kind == .execute, call.status != .pending || call.inputState == .streaming, !call.denied, !call.unanswered else { return [] }
+        if let given, let steps = ChatShellWords.steps(given, folder: folder) { return steps }
+        // Codex gives the command inside the shell that runs it, and as it was written for a title. One that was cut may go on
+        // with anything.
+        guard given == nil || given?.hasPrefix("/bin/") == true, !call.title.hasSuffix("…") else { return [] }
+        return ChatShellWords.steps(ChatShellWords.bare(call.title, tool: call.name), folder: folder) ?? []
+    }
+
     /// Whether a call is a step in the app's own browser for certain, which Use Browser Tools Without Asking lets through. Its
     /// name may be a title that the model had a part in, so its arguments have to be that tool's and no others, as a shell's
     /// command is not; and one without arguments has to be named as the tool and nothing after it.
@@ -67,10 +83,13 @@ enum ChatMCPTool {
     }
 
     /// The words of a call's row. Nil for a tool that is no MCP server's.
-    static func words(_ call: ChatToolCall) -> Words? {
+    static func words(_ call: ChatToolCall, folder: String? = nil) -> Words? {
         // One that waits, was refused or failed did not do what it names.
         let stage: Stage = call.denied || call.status == .pending || call.status == .failed || call.status == .cancelled ? .asked
             : call.status == .running ? .running : .done
+        let steps = steps(call, folder: folder)
+        if steps.count > 1 { return Words(verb: stage == .running ? "Using" : stage == .done ? "Used" : "Use", title: "the browser: \(steps.count) steps") }
+        if let only = steps.first { return step(only.command, only.input, call.output, stage, call.names) }
         return words(call.name, input: call.arguments, output: call.output, stage: stage, names: call.names)
     }
 
@@ -97,10 +116,11 @@ enum ChatMCPTool {
     }
 
     /// The refs and tabs that a call names, whose names the browser knows. Empty for any other call.
-    static func refs(_ call: ChatToolCall) -> [String] {
-        guard let (command, input) = browser(call.name, input: call.arguments) else { return [] }
-        if command == .tabs { return (input["tab"] as? String).map { [$0] } ?? [] }
-        return ([input["ref"] as? String].compactMap { $0 } + ((input["fields"] as? [String: Any])?.keys.sorted() ?? [])).filter(BrowserHub.isRef).map(key)
+    static func refs(_ call: ChatToolCall, folder: String? = nil) -> [String] {
+        steps(call, folder: folder).flatMap { command, input -> [String] in
+            if command == .tabs { return (input["tab"] as? String).map { [$0] } ?? [] }
+            return ([input["ref"] as? String].compactMap { $0 } + ((input["fields"] as? [String: Any])?.keys.sorted() ?? [])).filter(BrowserHub.isRef).map(key)
+        }
     }
     /// A ref as the names are kept by: `@e12` and `[e12]` are `e12`.
     static func key(_ ref: String) -> String {
@@ -133,7 +153,8 @@ enum ChatMCPTool {
         case .reload: return said("Reload", "Reloading", "Reloaded", "the page")
         case .click:
             let point = (input["x"] as? NSNumber).flatMap { x in (input["y"] as? NSNumber).map { "at \(x.intValue), \($0.intValue)" } }
-            return said("Click", "Clicking", "Clicked", (stage == .done ? clicked(output) : nil) ?? element() ?? point)
+            // Of one that nobody knows the name of, a row says where it was: "Clicked in the browser".
+            return said("Click", "Clicking", "Clicked", (stage == .done ? clicked(output) : nil) ?? element(stage == .asked ? "an element" : "in the browser") ?? point)
         case .fill:
             // A form: the fields by name. What goes into them may be a password.
             if let fields = input["fields"] as? [String: Any], !fields.isEmpty {
@@ -295,7 +316,7 @@ enum BrowserStepCommand {
 
     /// The line's words as a shell cuts them, or nil for a line that is more than one plain command. It is read by Unicode
     /// scalars, as the shell reads bytes: a `;` with an accent on it, or a return with its line feed, is one Character here.
-    private static func words(_ line: String) -> [String]? {
+    static func words(_ line: String) -> [String]? {
         var words: [String] = [], word = String.UnicodeScalarView(), open = false, quote: Unicode.Scalar?
         var scalars = Array(line.trimmingCharacters(in: CharacterSet(charactersIn: " \t\n")).unicodeScalars)[...]
         let name = Array(BrowserWire.helperVariable.unicodeScalars)

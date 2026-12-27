@@ -476,7 +476,7 @@ struct ChatPhaseLine: View {
                                                   crew: conversation.transcript.crew)
                     ChatStepLine(symbol: "sparkle", open: open, opens: thought != nil, holds: thought != nil, live: true) {
                         Text(Self.words(phase, turn: turn, left: meter.reads.end?.timeIntervalSince(context.date),
-                                        elapsed: conversation.turnBegan.map { context.date.timeIntervalSince($0) }))
+                                        elapsed: conversation.turnBegan.map { context.date.timeIntervalSince($0) }, folder: conversation.folder))
                             .monospacedDigit().lineLimit(1)
                         // How far the prompt is read, where the engine says.
                         if let share = phase.share {

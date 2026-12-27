@@ -47,6 +47,8 @@ actor AcpEngine: ChatEngine {
     nonisolated let harness: String
     nonisolated let events: AsyncStream<ChatEvent>
     private let continuation: AsyncStream<ChatEvent>.Continuation
+    private let tally = Mutex(0)
+    nonisolated var eventCount: Int? { tally.withLock { $0 } }
     private let connect: @Sendable (ChatStart, [String]) throws -> Connection
     private let patience: Duration, grace: Duration, lull: Duration
     private let first: @Sendable (ChatStart) -> Duration?
@@ -1780,6 +1782,7 @@ actor AcpEngine: ChatEngine {
 
     private func emit(_ event: ChatEvent) {
         if quiet, !Self.kept(event) { return }
+        tally.withLock { $0 += 1 }
         continuation.yield(nesting.map { .child(of: $0, event) } ?? event)
     }
     /// What a program started again on the same session still says: what it asks, and how it ends.

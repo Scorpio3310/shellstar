@@ -38,6 +38,7 @@ extension Tests {
                 await engine.say(.toolStarted(id: id, name: "Edit", kind: .edit, title: edit.path), .toolUpdated(id: id, ChatToolUpdate(diffs: [edit])), .toolFinished(id: id, output: "", failed: false))
             }
             await engine.say(.toolStarted(id: "run-\(number)", name: "Bash", kind: .execute, title: "make"), .toolFinished(id: "run-\(number)", output: "", failed: false))
+            try await until { chat.items.contains { $0.id == "run-\(number)" } }
             try command()
             await engine.say(.turnEnded(.endTurn, usage: nil))
             try await until { !chat.busy }
@@ -60,6 +61,16 @@ extension Tests {
         func file(_ name: String) -> DiffModel? { chat.standing.first { ChatRevert.relative($0.path, folder: bench.project) == name } }
         func sum() -> (Int, Int, Int) { let all = chat.standing; return (all.count, all.reduce(0) { $0 + $1.added }, all.reduce(0) { $0 + $1.removed }) }
         func same(_ turn: String) -> Bool { let card = card(turn), all = sum(); return card.count == all.0 && card.added == all.1 && card.removed == all.2 }
+        /// What the strip over the composer has, by name.
+        var strip: [String] { ChatChangesStrip.files(of: chat).map { ChatRevert.relative($0.path, folder: bench.project) } }
+        /// The chat as the next start has it, once its turns are looked up.
+        func again() async throws -> ChatSessionController {
+            let again = ChatSessionController(harness: "claude", folder: bench.project, model: "m", session: chat.session, copies: UndoKeeper(keeper.base, limits: keeper.limits, tools: bench.tools)) { _ in FakeChatEngine() }
+            again.reverted = chat.reverted
+            again.load(ChatHistory(turns: chat.turns))
+            try await until { again.undo.known }
+            return again
+        }
         /// What git says is not as it was committed.
         func dirt() throws -> [String] { try bench.git(["status", "--porcelain", "--untracked-files=all"]).split(separator: "\n").map(String.init) }
     }
@@ -137,6 +148,12 @@ extension Tests {
         try await undoReviewOrder(root)
         try await undoReviewTurns(root)
         try await undoReviewMany(root)
+        try await undoReviewStrip(root)
+        try await undoReviewStripBlind(root)
+        try await undoReviewSaidAgain(root)
+        try await undoReviewGlance(root)
+        try await undoReviewGlanceGives(root)
+        if env["SHELLSTAR_TEST_LARGE"] != nil { try await undoReviewGlanceCost(root) }
     }
 
     /// Several turns, an undo, and a chat that was reviewed before there were pictures in it.
@@ -222,5 +239,387 @@ extension Tests {
         print("MEASURED Review's list of 2,001 files: made in \(ContinuousClock.now - anew), asked for again in \(kept)")
         check(await chat.takeBack(chat.standing).isEmpty && !bench.there("many") && chat.standing.isEmpty && !it.shows(turn), "And all go back at once")
         check(chat.reverted.count == 1, "Remembered as one turn, not as thousands of files: \(chat.reverted.count)")
+    }
+
+    /// The strip over the composer has what the whole chat changed, Review's list to the number: every turn since it began, what
+    /// commands made too, at rest and at work, and after a new start.
+    @MainActor private static func undoReviewStrip(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review strip"), bench = it.bench, chat = it.chat
+        try bench.repository()
+        for name in ["a.txt", "b.txt", "c.txt", "mine.txt"] { try bench.write(name, "1\n") }
+        try bench.write(".gitignore", "*.log\n.env\n")
+        try bench.write(".env", "KEY=made up\n")
+        try bench.git(["add", "-A"])
+        try bench.git(["commit", "-qm", "First"])
+        await it.keeper.store(bench.project).warm()
+        func edit(_ name: String, _ old: String, _ new: String) -> DiffModel { .replacing(old, with: new, path: bench.path(name), line: 1) }
+        func made(_ name: String, _ text: String) -> DiffModel { .writing(text, path: bench.path(name)) }
+        func same(_ chat: ChatSessionController) -> Bool {
+            let strip = ChatChangesStrip.files(of: chat)
+            return strip == chat.standing && !strip.isEmpty
+        }
+        func cards(_ turns: [String]) -> (Int, Int) { let all = turns.map(it.card); return (all.reduce(0) { $0 + $1.added }, all.reduce(0) { $0 + $1.removed }) }
+
+        // One turn that changed something, and its card says it.
+        var running: [String] = []
+        let one = try await it.turn([edit("a.txt", "1\n", "2\n")]) {
+            running = it.strip
+            try bench.write("a.txt", "2\n")
+            try bench.write("made.txt", "by a command\n")
+        }
+        check(running == ["a.txt"], "strip: while the first turn runs it has the turn's edit: \(running)")
+        check(it.names == ["a.txt", "made.txt"] && it.strip.isEmpty && it.shows(one), "strip: once it is over its card says all of that, and the strip is not there twice")
+
+        // What the person changes in between is not the chat's. The next turn's command changes, makes and deletes.
+        try bench.write("mine.txt", "the person's\n")
+        let two = try await it.turn {
+            running = it.strip
+            try bench.write("b.txt", "2\n")
+            try fm.removeItem(atPath: bench.path("c.txt"))
+            try bench.write("later.txt", "x\ny\n")
+        }
+        check(running == ["a.txt", "made.txt"], "strip: at the next turn it has what the chat changed before, from its first moment: \(running)")
+        check(it.strip == ["a.txt", "made.txt", "b.txt", "c.txt", "later.txt"] && same(chat), "strip: then what both turns changed, new and deleted files of a command too, and not what the person did: \(it.strip)")
+        check(it.sum() == (5, 5, 3) && cards([one, two]) == (5, 3), "strip: with the numbers of Review and of both cards together: \(it.sum()), \(cards([one, two]))")
+        check(ChatChangesStrip.words(5) == "5 files changed in this chat" && ChatChangesStrip.words(1) == "1 file changed in this chat", "strip: it says that it is the chat's")
+
+        // A turn that changes nothing, one that commits, and one whose files come and go.
+        try await it.turn()
+        check(it.strip.count == 5 && same(chat), "strip: a turn that changes nothing leaves it")
+        try await it.turn { try bench.git(["add", "a.txt"]); try bench.git(["commit", "-qm", "Second"]) }
+        check(it.strip.count == 5 && it.sum() == (5, 5, 3), "strip: and so does a commit: it is about the chat, not about git: \(it.sum())")
+        let four = try await it.turn([made("scratch.py", "print(1)\n")]) { try bench.write("scratch.py", "print(1)\n"); try fm.removeItem(atPath: bench.path("scratch.py")) }
+        check(it.strip.count == 5 && !it.names.contains("scratch.py") && !it.shows(four), "strip: a file made and deleted in a turn is on no list, and has no card: \(it.names) \(it.shows(four))")
+        let five = try await it.turn([made("scratch.py", "print(1)\n"), edit("b.txt", "2\n", "3\n")]) {
+            try bench.write("scratch.py", "print(1)\n")
+            try fm.removeItem(atPath: bench.path("scratch.py"))
+            try bench.write("b.txt", "3\n")
+            try fm.removeItem(atPath: bench.path("later.txt"))
+        }
+        check(it.names == ["a.txt", "made.txt", "b.txt", "c.txt"] && same(chat), "strip: nor is one that a turn made and a later one deleted: \(it.names)")
+        check(it.card(five).rows.map(\.path) == ["b.txt", "later.txt"], "strip: the card has what its own turn did, without the one that came and went: \(it.card(five).rows.map(\.path))")
+        // What git ignores and the harness wrote is there by its word. What a command did to a secret is named, without a copy.
+        try await it.turn([made("debug.log", "x\n")]) { try bench.write("debug.log", "x\n"); try bench.write(".env", "KEY=another one\n") }
+        check(it.names.contains("debug.log") && !it.names.contains(".env") && chat.asides.map(\.shown) == [".env"] && same(chat), "strip: an ignored file the harness wrote counts, and what is never copied is named apart: \(it.names) \(chat.asides.map(\.shown))")
+
+        // One that the harness says it moved is the old name gone and the new one there, on the card and in both lists.
+        try bench.write("mine.txt", "the person's\n")
+        let before = it.names.count, six = try await it.turn([DiffModel(path: bench.path("moved.txt"), oldPath: bench.path("mine.txt"))]) { try fm.moveItem(atPath: bench.path("mine.txt"), toPath: bench.path("moved.txt")) }
+        check(it.names.count == before + 2 && it.card(six).count == 2 && it.card(six).added == 1 && it.card(six).removed == 1 && same(chat), "strip: a file that the harness moved counts alike on the card and in the lists: \(it.names.count - before) and \(it.card(six).count) +\(it.card(six).added) −\(it.card(six).removed)")
+
+        // A name of which a command changed only the letters' size, on a disk that takes both for one, and files that git ignores.
+        try bench.write("readme.txt", "1\n")
+        check(!chat.allChanges.ignored, "strip: no word of ignored files where the commands made none")
+        let seven = try await it.turn { try fm.moveItem(atPath: bench.path("readme.txt"), toPath: bench.path("README.txt")); try bench.write("build.log", "x\n") }
+        let named = it.file("README.txt")
+        check(named?.words == UndoLines.name && named?.oldPath == bench.path("readme.txt") && it.card(seven).rows.map(\.path) == ["README.txt"] && it.card(seven).rows.first?.badge == "Renamed" && same(chat),
+              "strip: a file of which only the letters changed has its new name: \(it.names) \(it.card(seven).rows)")
+        check(chat.allChanges.ignored && !it.names.contains("build.log"), "strip: Review says that ignored files aren't listed where a command made one")
+
+        // The next start, before anything of it is read, and after.
+        let sum = it.sum(), again = try await it.again()
+        func total(_ chat: ChatSessionController) -> (Int, Int, Int) { (chat.standing.count, chat.allChanges.added, chat.allChanges.removed) }
+        check(total(again) == sum && same(again) && again.standing.map(\.path) == chat.standing.map(\.path), "strip: after a new start it is the same: \(total(again)) and \(sum)")
+        await again.undo.read()
+        check(total(again) == sum && same(again) && again.standing.contains { !$0.hunks.isEmpty }, "strip: and no other once Review has read the lines: \(total(again))")
+
+        // Taken back in Review it leaves the strip, and what is undone too.
+        check(await chat.takeBack([it.file("made.txt")!]).isEmpty && !it.strip.contains("made.txt") && same(chat), "strip: a file taken back in Review leaves it")
+        await chat.undo.undo(two, edits: [])
+        if chat.undo.asking != nil { await chat.undo.confirm(Set(chat.undo.asking!.plan.ticked)) }
+        check(!it.strip.contains("c.txt") && bench.there("c.txt") && same(chat), "strip: and what Undo put back: \(it.strip)")
+
+        // At every word of a turn the list is asked for, and only made again when what changed is another.
+        let long = try ReviewBench(root, "review strip long")
+        await long.keeper.store(long.bench.project).warm()
+        for number in 0 ..< 40 { try await long.turn { try long.bench.write("f\(number).txt", "\(number)\n") } }
+        try await long.turn { for number in 0 ..< 300 { try long.bench.write("many/\(number).txt", "\(number)\n") } }
+        check(long.strip.count == 340 && long.sum() == (340, 340, 0), "strip: a turn with more files than its card names counts whole: \(long.strip.count)")
+        let next = try await long.again()
+        check(ChatChangesStrip.files(of: next).count == 340 && next.allChanges.added == 340, "strip: after a new start too, at once: \(ChatChangesStrip.files(of: next).count)")
+        try await long.chat.send("On")
+        try await long.until { long.chat.openTurn != nil }
+        await long.engine.say(.toolStarted(id: "on-1", name: "Edit", kind: .edit, title: "x"), .toolUpdated(id: "on-1", ChatToolUpdate(diffs: [.replacing("0\n", with: "9\n", path: long.bench.path("f0.txt"), line: 1)])), .toolFinished(id: "on-1", output: "", failed: false))
+        try await long.until { long.chat.standing.first?.added == 2 }
+        let made = long.chat.changeList?.turns.last?.items.count
+        for number in 0 ..< 50 { await long.engine.say(.textDelta(id: "words", "word \(number) ")) }
+        try await long.until { long.chat.items.contains(where: { if case .assistant(let said) = $0.content { said.text.contains("word 49") } else { false } }) }
+        let began = ContinuousClock.now
+        for _ in 0 ..< 100 { _ = ChatChangesStrip.files(of: long.chat) }
+        print("MEASURED the strip of 41 turns with 340 files at a word: \((ContinuousClock.now - began) / 100)")
+        check(long.strip.count == 340 && long.chat.changeList?.turns.last?.items.count == made, "strip: a word of the turn that runs doesn't make the list again")
+        await long.engine.say(.turnEnded(.endTurn, usage: nil))
+        try await long.until { !long.chat.busy }
+    }
+
+    /// Without pictures only what the harness said is known, and the strip says so.
+    @MainActor private static func undoReviewStripBlind(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review strip blind"), bench = it.bench, chat = it.chat
+        for name in ["a.txt", "b.txt"] { try bench.write(name, "1\n") }
+        it.keeper.keeps = false
+        func edit(_ name: String) throws -> DiffModel { try bench.write(name, "2\n"); return .replacing("1\n", with: "2\n", path: bench.path(name), line: 1) }
+        try await it.turn([try edit("a.txt")]) { try bench.write("unknown.txt", "x\n") }
+        try await it.turn([try edit("b.txt")])
+        check(it.strip == ["a.txt", "b.txt"] && chat.blind == .off, "strip: with Keep Copies for Undo off it has the harness's edits, and says why no more: \(it.strip) \(String(describing: chat.blind))")
+        check(ChatChangesStrip.blind(.off) == "What some commands changed isn’t counted: Keep Copies for Undo is off in Settings › Chats.", "strip: in the words of the cards")
+        try bench.write("new.txt", "x\n")
+        try await it.turn([.writing("x\n", path: bench.path("new.txt"))])
+        check(it.strip == ["a.txt", "b.txt", "new.txt"], "strip: a file it made counts: \(it.strip)")
+        try await it.turn { try fm.removeItem(atPath: bench.path("new.txt")) }
+        try await it.until { !it.names.contains("new.txt") }
+        check(it.strip == ["a.txt", "b.txt"], "strip: until it is gone again, whoever says so: \(it.strip)")
+        let again = try await it.again()
+        check(ChatChangesStrip.files(of: again).map(\.path) == chat.standing.map(\.path), "strip: and after a new start it is the same: \(again.standing.map(\.path))")
+
+        let known = try ReviewBench(root, "review strip known")
+        try known.bench.write("a.txt", "1\n")
+        await known.keeper.store(known.bench.project).warm()
+        try await known.turn { try known.bench.write("a.txt", "2\n") }
+        try await known.turn()
+        check(known.strip == ["a.txt"] && known.chat.blind == nil, "strip: with pictures nothing is said, also of a command that changed nothing")
+        let later = try await known.again()
+        check(later.blind == nil, "strip: nor after a new start")
+
+        // Another chat in the folder meanwhile: whose a change is can't be told, and Review says that.
+        let shared = try ReviewBench(root, "review strip shared")
+        try shared.bench.write("a.txt", "1\n")
+        await shared.keeper.store(shared.bench.project).warm()
+        try await shared.turn { try shared.bench.write("a.txt", "2\n") }
+        check(shared.chat.others(shared.chat.standing).isEmpty, "strip: alone in the folder nobody else is named")
+        let company = UUID()
+        shared.keeper.company.began(company, folder: TurnUndo.real(shared.bench.project), chat: "other", name: "Fix the header")
+        try await shared.turn { try shared.bench.write("b.txt", "1\n") }
+        check(shared.chat.others(shared.chat.standing) == ["Fix the header"] && shared.chat.others(shared.chat.standing.filter { $0.path.hasSuffix("a.txt") }).isEmpty,
+              "strip: another chat that worked there is, for the files of that time: \(shared.chat.others(shared.chat.standing))")
+        check(ChatReviewSheet.others(["Fix the header"]) == "Fix the header worked here at the same time. Some of these changes may be its own."
+              && ChatReviewSheet.others(["A", "B"])?.hasSuffix("may be theirs.") == true && ChatReviewSheet.others([]) == nil, "strip: in Undo's words")
+    }
+
+    /// While a turn runs, the strip and Review have what its commands did too, with the numbers that its end will have.
+    @MainActor private static func undoReviewGlance(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review glance"), bench = it.bench, chat = it.chat, engine = it.engine
+        try bench.repository()
+        for name in ["a.txt", "b.txt", "c.txt"] { try bench.write(name, "1\n") }
+        try bench.write(".gitignore", ".env\n")
+        try bench.write(".env", "KEY=made up\n")
+        try bench.git(["add", "-A"])
+        try bench.git(["commit", "-qm", "First"])
+        await it.keeper.store(bench.project).warm()
+        chat.undo.rest = { _ in .milliseconds(20) }
+        var number = 0
+        func step(_ kind: ChatToolCall.Kind = .execute, in agent: String? = nil, _ work: () throws -> Void = {}) async throws {
+            number += 1
+            let id = "step-\(number)"
+            func say(_ event: ChatEvent) async { await engine.say(agent.map { .child(of: $0, event) } ?? event) }
+            await say(.toolStarted(id: id, name: "Step", kind: kind, title: "make"))
+            try work()
+            await say(.toolFinished(id: id, output: "", failed: false))
+        }
+        try await chat.send("Go")
+        try await it.until { chat.openTurn != nil }
+        try await step {
+            try bench.write("a.txt", "2\n")
+            try bench.write("made/by command.txt", "x\ny\n")
+            try fm.removeItem(atPath: bench.path("b.txt"))
+            try bench.write(".env", "KEY=another\n")
+        }
+        try await it.until { it.strip.count == 3 }
+        check(it.strip == ["a.txt", "b.txt", "made/by command.txt"] && it.sum() == (3, 3, 2), "glance: a command's files are in the strip while the turn runs, changed, deleted and new: \(it.strip) \(it.sum())")
+        check(chat.standing == ChatChangesStrip.files(of: chat) && it.file("b.txt")?.deleted == true && it.file("made/by command.txt")?.created == true && chat.asides.map(\.shown) == [".env"],
+              "glance: and in Review, with what is never copied by its name")
+        check(chat.standing.allSatisfy { $0.words == DiffModel.later && $0.stays == DiffModel.waits && !$0.parts }, "glance: which says that their lines, and putting them back, come with the turn's end")
+        let problems = await chat.takeBack([it.file("a.txt")!])
+        check(problems == ["a.txt stays as it is. It can be put back once the turn is over."] && bench.read("a.txt") == "2\n", "glance: none is put back under a turn at work: \(problems)")
+
+        // A step that reads is no reason to look. A subagent's command is, and so is an edit.
+        let looks = chat.undo.looks
+        try await step(.read)
+        try await step(.search)
+        try? await Task.sleep(for: .milliseconds(300))
+        check(chat.undo.looks == looks, "glance: a step that reads sets off no look: \(chat.undo.looks - looks)")
+        try await step(in: "agent-1") { try bench.write("agent.txt", "x\n") }
+        try await it.until { it.strip.contains("agent.txt") }
+        check(it.strip.count == 4, "glance: what a subagent's command wrote counts at once")
+        // The harness's own edit stands as it said it, and what comes and goes within the turn is gone again.
+        try bench.write("scratch.py", "print(1)\n")
+        let made = DiffModel.writing("print(1)\n", path: bench.path("scratch.py")), edit = DiffModel.replacing("1\n", with: "2\n", path: bench.path("c.txt"), line: 1)
+        try bench.write("c.txt", "2\n")
+        for (id, diff) in [("w-1", made), ("w-2", edit)] { await engine.say(.toolStarted(id: id, name: "Edit", kind: .edit, title: diff.path), .toolUpdated(id: id, ChatToolUpdate(diffs: [diff])), .toolFinished(id: id, output: "", failed: false)) }
+        try await it.until { it.strip.contains("scratch.py") }
+        check(it.file("c.txt")?.hunks == edit.hunks && it.file("c.txt")?.stays == nil && it.strip.count == 6, "glance: an edit of the harness's has its lines meanwhile: \(it.strip)")
+        try await step { try fm.removeItem(atPath: bench.path("scratch.py")) }
+        try await it.until { !it.strip.contains("scratch.py") }
+        check(it.strip.count == 5, "glance: a file made and deleted again leaves the strip")
+        let sum = it.sum(), names = it.names.sorted()
+
+        await engine.say(.turnEnded(.endTurn, usage: nil))
+        try await it.until { !chat.busy }
+        var lowest = Int.max
+        while !chat.undo.ending.isEmpty { lowest = min(lowest, it.strip.count); try? await Task.sleep(for: .milliseconds(2)) }
+        check(lowest == .max || lowest == 5, "glance: until the turn's own picture is there the number stands: \(lowest)")
+        let turn = chat.turns.last?.id ?? ""
+        _ = await chat.undo.result(of: turn)
+        check(it.names.sorted() == names && it.sum() == sum && it.same(turn) && chat.undo.glanced == nil, "glance: and the turn's end has the same: \(it.sum()) and \(sum), \(it.names)")
+        await chat.undo.read()
+        check(chat.standing.allSatisfy { $0.words == nil && $0.stays == nil }, "glance: with the lines, and all of it can be put back")
+        check(ChatUndo.rest(after: .milliseconds(50), saving: false) == .seconds(2) && ChatUndo.rest(after: .milliseconds(600), saving: false) == .seconds(6)
+              && ChatUndo.rest(after: .milliseconds(50), saving: true) == .seconds(15) && ChatUndo.rest(after: .seconds(2), saving: true) == .seconds(20), "glance: a look is followed by ten times its own rest, two seconds or 15 at the least")
+    }
+
+    /// A look gives way to a message and to a turn's end, and wherever it is stopped the pictures after it are whole.
+    @MainActor private static func undoReviewGlanceGives(_ root: URL) async throws {
+        let bench = try UndoBench(root, "review glance gives"), store = bench.store
+        try bench.repository()
+        for number in 0 ..< 2_000 { try bench.write("d\(number % 40)/f\(number).txt", "\(number)\n") }
+        _ = await store.warm()
+        func turn() -> UndoTurn { UndoTurn(harness: "claude", session: "s", turn: UUID().uuidString, began: Date(), ended: Date()) }
+        var wrong: [String] = [], stopped = 0, seen = 0, longest = Duration.zero
+        for round in 0 ..< 60 {
+            let ticket = store.ask("one", turn())
+            await store.wait(for: ticket)
+            try bench.write("d1/f1.txt", "round \(round)\n")
+            try bench.write("new \(round).txt", "x\n")
+            if round % 3 == 0 { try? fm.removeItem(atPath: bench.path("new \(round - 1).txt")) }
+            async let looked = store.glance(ticket)
+            try? await Task.sleep(for: .milliseconds(round * 4 % 130))
+            let asked = ContinuousClock.now, record = turn(), hurries = store.hurries
+            // A message of another chat, at every second one, and then the end.
+            let other = round % 2 == 0 ? store.ask("two", turn()) : nil
+            let ended = await withCheckedContinuation { answer in store.schedule { answer.resume(returning: $0.end(ticket, record, chat: "one", hurries: hurries, ran: true)) } }
+            longest = max(longest, .now - asked)
+            switch await looked {
+            case .seen(let found): seen += 1; if found?.count != (round % 3 == 0 && round > 0 ? 3 : 2) { wrong.append("\(round): the look has \(found?.count ?? 0)") }
+            case .busy: stopped += 1
+            case .blind: wrong.append("\(round): blind")
+            }
+            let files = (try? ended.get())??.files.map(\.shown).sorted() ?? []
+            let true_ = (["d1/f1.txt", "new \(round).txt"] + (round % 3 == 0 && round > 0 ? ["new \(round - 1).txt"] : [])).sorted()
+            if files != true_ { wrong.append("\(round): \(files)") }
+            if let other { store.schedule { $0.drop(other) } }
+        }
+        check(wrong.isEmpty, "glance: wherever a look is stopped, the turn's own picture has everything: \(wrong.prefix(4)) (\(seen) seen, \(stopped) stopped)")
+        check(stopped > 0 && seen > 0, "glance: both came: \(seen) seen, \(stopped) stopped")
+        print("MEASURED the longest wait for a turn's end behind a look, with its own picture: \(longest)")
+        let ticket = store.ask("one", turn())
+        await store.wait(for: ticket)
+        try bench.write("d1/f1.txt", "last\n")
+        // The picture is there a moment before the store is at rest.
+        try? await Task.sleep(for: .milliseconds(200))
+        async let first = store.glance(ticket)
+        async let second = store.glance(ticket)
+        let both = await [first, second], busy = both.count { if case .busy = $0 { true } else { false } }
+        check(busy == 1, "glance: never two at once: \(busy)")
+        await store.drop(ticket)
+        if case .blind = await store.glance(ticket) {} else { check(false, "glance: without a picture from before there is nothing to compare with") }
+    }
+
+    /// What a look costs, in a usual project and in one of nearly the most files that have pictures.
+    @MainActor private static func undoReviewGlanceCost(_ root: URL) async throws {
+        for (name, count) in [("usual", 1_500), ("large", 49_000)] {
+            let bench = try UndoBench(root, "review glance " + name), store = bench.store
+            try bench.repository()
+            for number in 0 ..< count { try bench.write("d\(number / 1_000)/e\(number / 100 % 10)/f\(number).ts", "export const value = \(number)\n") }
+            let warm = ContinuousClock.now
+            _ = await store.warm()
+            print("MEASURED \(count) files: the first picture \(ContinuousClock.now - warm)")
+            let ticket = store.ask("one", UndoTurn(harness: "claude", session: "s", turn: "t", began: Date(), ended: Date()))
+            await store.wait(for: ticket)
+            try? await Task.sleep(for: .milliseconds(200))
+            var times: [Duration] = [], still: [Duration] = []
+            for round in 0 ..< 6 {
+                try bench.write("d0/e0/f0.ts", "round \(round)\n")
+                try bench.write("new\(round).ts", "x\n")
+                var began = ContinuousClock.now
+                guard case .seen(let found) = await store.glance(ticket), found?.count == round + 2 else { check(false, "glance: a look at \(count) files finds the change"); continue }
+                times.append(.now - began)
+                began = .now
+                _ = await store.glance(ticket)
+                still.append(.now - began)
+            }
+            print("MEASURED \(count) files: a look \(times.sorted()), and with nothing new \(still.sorted())")
+        }
+    }
+
+    /// A harness that goes on with a conversation says its turns again. However slowly they are taken in, every turn is found
+    /// among the kept ones after it, with its files and Undo, and the strip never counts half of them.
+    @MainActor private static func undoReviewSaidAgain(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review said again"), bench = it.bench
+        await it.keeper.store(bench.project).warm()
+        for number in 0 ..< 3 { try await it.turn { try bench.write("f\(number).txt", "\(number)\n") } }
+        let whole = it.sum(), session = it.chat.session
+        /// The turns as the harness says them again, under ids of its own.
+        func said(_ turns: [ChatTurn], steps: Int = 1) -> [ChatEvent] {
+            turns.enumerated().flatMap { index, turn -> [ChatEvent] in
+                guard case .user(let message)? = turn.items.first?.content else { return [] }
+                return [.turnStarted(id: "again-\(index)"), .user(id: "again-user-\(index)", message)]
+                    + (0 ..< steps).flatMap { step -> [ChatEvent] in
+                        [.toolStarted(id: "again-\(index)-\(step)", name: "run_shell_command", kind: .execute, title: "make"), .toolFinished(id: "again-\(index)-\(step)", output: "", failed: false)]
+                    } + [.turnEnded(.endTurn, usage: nil)]
+            }
+        }
+        func back(_ engine: SayingAgainEngine, _ turns: [ChatTurn], _ keeper: UndoKeeper, _ folder: String) async throws -> ChatSessionController {
+            let chat = ChatSessionController(harness: "claude", folder: folder, model: "m", session: session, copies: UndoKeeper(keeper.base, limits: keeper.limits, tools: bench.tools)) { _ in engine }
+            chat.load(ChatHistory(turns: turns))
+            try await it.until { !chat.undo.turns.isEmpty }
+            return chat
+        }
+        /// Until the last of the turns is said, and a moment for what comes after it. What the strip had meanwhile.
+        func through(_ chat: ChatSessionController, _ last: String) async throws -> Set<Int> {
+            var counts = Set<Int>()
+            try await it.until {
+                counts.insert(ChatChangesStrip.files(of: chat).count)
+                return chat.turns.last?.id == last && chat.turns.last?.stop != nil
+            }
+            let end = ContinuousClock.now + .milliseconds(400)
+            while ContinuousClock.now < end { counts.insert(ChatChangesStrip.files(of: chat).count); try? await Task.sleep(for: .milliseconds(5)) }
+            return counts
+        }
+
+        // A moment longer between two of them than the app took for silence.
+        let slow = try await back(SayingAgainEngine(harness: "qwen", turns: said(it.chat.turns), pace: .milliseconds(70)), it.chat.turns, it.keeper, bench.project)
+        check(ChatChangesStrip.files(of: slow).count == 3, "again: before the harness says them the strip has all three")
+        slow.begin()
+        let counts = try await through(slow, "again-2")
+        check(slow.undo.turns.count == 3 && slow.turns.allSatisfy { slow.undo.turns[$0.id]?.count == 1 }, "again: said again slowly, each turn has its files and Undo: \(slow.undo.turns.keys.sorted())")
+        check(slow.standing.count == whole.0 && counts == [3], "again: and the strip had all of them all the while: \(counts)")
+        check(slow.turns.map { slow.undo.card($0.id, files: [], busy: false).undo } == [.can, .can, .can], "again: their cards offer it")
+        // The next message matches them once more, which changes nothing.
+        let turns = slow.turns, places = slow.undo.turns
+        _ = try await slow.ready()
+        check(slow.turns == turns && slow.undo.turns == places, "again: matched once more they are the same")
+
+        // A turn that the harness says only after its start: matched when it comes.
+        let late = SayingAgainEngine(harness: "qwen", turns: said(Array(it.chat.turns.prefix(2)))), chat = try await back(late, it.chat.turns, it.keeper, bench.project)
+        chat.begin()
+        try await it.until { chat.turns.last?.id == "again-1" && chat.turns.last?.stop != nil && !chat.repeating }
+        check(chat.undo.turns.count == 2, "again: two of three are there: \(chat.undo.turns.count)")
+        for event in said(it.chat.turns).suffix(5) { await late.say(event) }
+        _ = try await through(chat, "again-2")
+        check(chat.undo.turns.count == 3 && chat.undo.turns["again-2"]?.count == 1, "again: a turn that comes after the others were matched is found too: \(chat.undo.turns.keys.sorted())")
+
+        // The program says them and hangs before it is there: no turn is said to have lost its Undo, and the number stands.
+        let stuck = try await back(SayingAgainEngine(harness: "qwen", turns: said(it.chat.turns), hangs: true), it.chat.turns, it.keeper, bench.project)
+        stuck.begin()
+        let stands = try await through(stuck, "again-2")
+        check(stands == [3] && stuck.turns.allSatisfy { stuck.undo.card($0.id, files: [], busy: false).foot?.hasPrefix("Can’t be undone") != true }, "again: while a program hangs the strip keeps its number: \(stands)")
+        await stuck.end()
+
+        // Two hundred turns, each with ten steps, of which the last ones change files.
+        let long = try ReviewBench(root, "review said again long")
+        await long.keeper.store(long.bench.project).warm()
+        for number in 0 ..< 40 { try await long.turn { try long.bench.write("f\(number).txt", "\(number)\n") } }
+        let before = (0 ..< 160).map { number in
+            ChatTurn(id: "old-\(number)", items: [ChatItem(id: "old-user-\(number)", content: .user(ChatUserMessage(text: "Before \(number)")))], stop: .endTurn)
+        }
+        let all = before + long.chat.turns
+        let engine = SayingAgainEngine(harness: "qwen", turns: said(all, steps: 10), pace: .microseconds(300))
+        let many = ChatSessionController(harness: "claude", folder: long.bench.project, model: "m", session: long.chat.session, copies: UndoKeeper(long.keeper.base, limits: long.keeper.limits, tools: long.bench.tools)) { _ in engine }
+        many.load(ChatHistory(turns: all))
+        try await it.until { many.undo.turns.count == 40 }
+        let began = ContinuousClock.now
+        many.begin()
+        let numbers = try await through(many, "again-199")
+        print("MEASURED 200 turns of ten steps said again, taken in: \(ContinuousClock.now - began)")
+        check(many.undo.turns.count == 40 && many.undo.turns["again-199"]?.count == 1 && numbers == [40], "again: of two hundred turns every one has what it had: \(many.undo.turns.count), \(numbers)")
     }
 }

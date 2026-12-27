@@ -67,6 +67,8 @@ actor CodexAppServerEngine: ChatEngine {
     nonisolated let harness = "codex"
     nonisolated let events: AsyncStream<ChatEvent>
     private let continuation: AsyncStream<ChatEvent>.Continuation
+    private let tally = Mutex(0)
+    nonisolated var eventCount: Int? { tally.withLock { $0 } }
     private let connect: @Sendable (ChatStart, [String]) throws -> Connection
     private let kept: Bool
     private let patience: Duration, grace: Duration
@@ -1984,7 +1986,10 @@ actor CodexAppServerEngine: ChatEngine {
         continuation.finish()
     }
 
-    private func emit(_ event: ChatEvent) { continuation.yield(nesting.map { .child(of: $0, event) } ?? event) }
+    private func emit(_ event: ChatEvent) {
+        tally.withLock { $0 += 1 }
+        continuation.yield(nesting.map { .child(of: $0, event) } ?? event)
+    }
     /// The warnings held for a turn, now.
     private func say(_ notes: [ChatNote]) {
         held = []

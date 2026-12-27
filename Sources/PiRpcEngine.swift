@@ -45,6 +45,8 @@ actor PiRpcEngine: ChatEngine {
     nonisolated let harness = "pi"
     nonisolated let events: AsyncStream<ChatEvent>
     private let continuation: AsyncStream<ChatEvent>.Continuation
+    private let tally = Mutex(0)
+    nonisolated var eventCount: Int? { tally.withLock { $0 } }
     private let connect: @Sendable (ChatStart, [String]) throws -> Connection
     /// The app's extension, as a file the program loads. Without it Pi runs as it does in its terminal, asking nothing.
     private let extensionFile: String?
@@ -1088,6 +1090,7 @@ actor PiRpcEngine: ChatEngine {
 
     private func emit(_ event: ChatEvent, under parent: String? = nil) {
         if quiet, !Self.kept(event) { return }
+        tally.withLock { $0 += 1 }
         continuation.yield(parent.map { .child(of: $0, event) } ?? event)
     }
     /// What a program started again on the same conversation still says: what it asks, and how it ends.

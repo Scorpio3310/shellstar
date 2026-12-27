@@ -67,6 +67,9 @@ protocol ChatEngine: AnyObject, Sendable {
     var harness: String { get }
     /// Everything the engine has to say, in order. The stream ends after `ChatEvent.ended`, once the program has gone.
     var events: AsyncStream<ChatEvent> { get }
+    /// How many events it has said so far. By it the app knows when it has taken in all that was said by some moment, such as
+    /// the turns of a conversation that a harness says again before its `start` returns. Nil: it doesn't count them.
+    var eventCount: Int? { get }
 
     func start(_ start: ChatStart) async throws
     /// Sends the person's message. The engine says it back as `ChatEvent.user`, so that it is in the transcript once.
@@ -158,6 +161,7 @@ protocol ChatEngine: AnyObject, Sendable {
 }
 
 extension ChatEngine {
+    var eventCount: Int? { nil }
     /// An engine that says nothing of reasoning effort offers none, and the Chat view's model menu has no Effort then.
     nonisolated var efforts: [String] { [] }
     nonisolated var effortStanding: ChatEffort.Standing { .init() }

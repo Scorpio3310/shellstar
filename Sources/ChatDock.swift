@@ -70,7 +70,7 @@ struct ChatDock: View {
 
     var body: some View {
         let todos = conversation.pinnedPlan?.todos
-        // What the turn that runs has changed so far. Once it is over, its card in the column says it instead.
+        // What the whole chat has changed, where the newest turn's card doesn't say it.
         let changed = ChatChangesStrip.files(of: conversation)
         let notice = Self.notice(state, chat, conversation, putAway: conversation.contextPutAway)
         let shape = RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous)

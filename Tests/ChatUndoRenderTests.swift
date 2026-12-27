@@ -125,6 +125,16 @@ extension Tests {
         stayed.count = 2_002
         stayed.undone = Undone(picture: "", files: [], stayed: [UndoPath("many/1999.txt")], mark: "", finished: true, at: time)
         func preparing(_ files: [DiffModel]) -> ChatTurnChanges { ChatTurnChanges(files, nil, folder: folder, preparing: true) }
+        // The line over the composer of what the whole chat changed.
+        let names = ChatChangesStrip.names(three + lots.files.map { DiffModel(path: folder + "/" + $0.shown) }, folder: folder)
+        func strip(_ count: Int = 9, _ names: String = names, outside: String? = nil, asides: [UndoAside] = [], blind: UndoReason? = nil) -> AnyView {
+            AnyView(ChatChangesLine(count: count, added: 214, removed: 31, names: names, outside: outside, asides: asides, blind: blind) {}
+                .environment(\.chatDocked, true).background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous)))
+        }
+        states += [
+            ("strip", 680, page { strip(); strip(1, "validate.ts"); strip(1_204, blind: .off); strip(asides: never.aside); strip(outside: "2 outside the project") }),
+            ("strip-narrow", 398, page { strip(); strip(1, "validate.ts"); strip(1_204, blind: .off); strip(asides: never.aside); strip(outside: "2 outside the project") }),
+        ]
         states += [
             ("cant-many", 460, page { card(changes([], late), review: false) }),
             ("cant-unknown", 460, page { card(changes([], unknown), review: false) }),

@@ -538,14 +538,14 @@ extension Tests {
         talk.find.open()
         try await rest(20)
         check(shows("part-20-s") && named(line) != nil, "Find opens it, and the line in it")
-        // Two lines with an edit between them: only the one with the match opens, and that is in view however far down it is.
+        // Two lines with words between them: only the one with the match opens, and that is in view however far down it is.
         talk.find.close()
         try await talk.send("Once more")
         talk.sends += 1
         for number in 0 ..< 60 {
             let step = part(number, turn: "t")
             for event in step.begins + step.ends { await open.fake.say(event) }
-            if number == 29 { for event in call("edit", .edit, "/tmp/coffee-store/src/total.js", diffs: [change("src/total.js", 2)]) { await open.fake.say(event) } }
+            if number == 29 { await open.fake.say(.text(id: "half", "Half of it.")) }
             watch.alive()
         }
         try await say([.text(id: "more", "Done."), .turnEnded(.endTurn, usage: nil)])

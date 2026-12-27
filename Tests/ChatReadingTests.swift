@@ -172,11 +172,11 @@ extension Tests {
         for id in ["t1", "t2", "t3"] { conversation.thought[id] = 2 }
         let few = height()
         check(abs(folded - line) < 1 && abs(all - 9 * line) < 1 && abs(few - 6 * line) < 1, "All of it is one line; open, three steps and five thoughts stand under it, and three short thoughts are three lines less: \(folded), \(all), \(few)")
-        conversation.folds.toggle("b", in: items)
+        conversation.folds.toggle("b")
         let open = height()
         conversation.folds.flip("in:t1")
         check(open > few + line && height() > open + 10, "The step opened has the thought's line, which opens to what was thought")
-        conversation.folds.toggle("b", in: items)
+        conversation.folds.toggle("b")
         conversation.folds.flip("t2")
         check(height() > few + line, "One that the person opened before the step came stays in view")
     }
@@ -289,11 +289,10 @@ extension Tests {
             let group = ChatToolGroup(conversation: conversation, items: [ChatItem(id: "a", content: .tool(now))], live: live)
             return NSHostingController(rootView: group).sizeThatFits(in: CGSize(width: 640, height: 9_000)).height
         }
-        let line = height(.running, live: true)
-        conversation.meter.clock.long = ["a"]
-        let running = height(.running, live: true), done = height(.done, live: true), failed = height(.failed, live: true), later = height(.done, live: false)
-        check(line < 30 && running > 150 && running == done && done == failed && later == line,
-              "It opens once it has run a while, stays as tall when it ends, and is a line again later: \(line), \(running), \(done), \(failed), \(later)")
+        let closed = [height(.running, live: true), height(.done, live: true), height(.done, live: false)], failed = height(.failed, live: true)
+        check(closed.allSatisfy { $0 < 30 } && failed > 30 && failed < 48, "However long it ran, no box opens by itself, and one that failed says why on a second line: \(closed), \(failed)")
+        conversation.folds.toggle("a")
+        check(height(.running, live: true) > 150 && height(.done, live: true) > 150 && height(.failed, live: false) > 150, "What the person opened stays open")
     }
 
     /// A subagent's line has a second one: its newest step, then what it came back with. One line in both.
@@ -315,7 +314,7 @@ extension Tests {
             return []
         }
         let group = items()
-        check(ChatFolds.standard(group, live: true).isEmpty && ChatFolds.standard(group).isEmpty, "What failed inside an agent opens nothing")
+        check(ChatFolds.failures(group).isEmpty, "What failed inside an agent is not its call's failure")
         chat.apply(.toolFinished(id: "agent", output: "\n## **The total** is made in `cart.ts`\nand more", failed: false))
         check(under() == "The total is made in cart.ts", "Done, what it found, by its first words: \(under() ?? "-")")
         chat.call("b", .execute, "npm test")
@@ -324,7 +323,7 @@ extension Tests {
 
     /// The line of what goes on: what it is, and one time.
     @MainActor static func chatReadingNow() {
-        func words(_ phase: ChatTurnPhase, _ turn: ChatTurn? = nil, left: TimeInterval? = nil) -> String { ChatPhaseLine.words(phase, turn: turn, left: left, elapsed: 41) }
+        func words(_ phase: ChatTurnPhase, _ turn: ChatTurn? = nil, left: TimeInterval? = nil) -> String { ChatPhaseLine.words(phase, turn: turn, left: left, elapsed: 41, folder: "/p") }
         let reading = ChatTurnPhase.reading(EngineTurnActivity.Reading(done: 40, total: 100))
         check(words(.writing) == "Writing · 0:41" && words(.thinking) == "Thinking · 0:41" && words(reading) == "Reading your message · 0:41",
               "What goes on, and how long the turn has taken")
@@ -334,7 +333,7 @@ extension Tests {
         var chat = readingTranscript()
         chat.apply(.toolStarted(id: "a", name: "Edit", kind: .edit, title: "/p/src/cart.ts"))
         chat.apply(.toolUpdated(id: "a", ChatToolUpdate(status: .running)))
-        check(words(.other("Working"), chat.openTurn) == "Editing cart.ts · 0:41", "A call that runs is said by what it does")
+        check(words(.other("Working"), chat.openTurn) == "Editing src/cart.ts · 0:41", "A call that runs is said by what it does")
         chat.apply(.toolFinished(id: "a", output: "ok", failed: false))
         check(words(reading, chat.openTurn, left: 12) == "Reading the results · about 15 s left", "After a call it reads what came of it, not the message")
 
@@ -679,7 +678,7 @@ extension Tests {
         try narrow(work, working, "ReadWork", 980)
         // Its work open, with a step of it.
         working.folds.unfold(turn)
-        working.folds.toggle("edit-1", in: working.items)
+        working.folds.toggle("edit-1")
         try render(window, "ChatView-ReadWorkOpen-" + suffix, CGSize(width: 1040, height: 1560))
         try narrow(work, working, "ReadWorkOpen", 1560)
         // The text two sizes larger, as View > Bigger makes it.
@@ -713,7 +712,6 @@ extension Tests {
             going.turnBegan = Date().addingTimeInterval(-221)
             going.meter.clock.began["long"] = Date().addingTimeInterval(-134)
             going.meter.clock.printed["long"] = Date().addingTimeInterval(-74)
-            going.meter.clock.long = ["long"]
             state.show(live)
             RunLoop.current.run(until: Date().addingTimeInterval(0.2))
             try render(window, "ChatView-ReadLive-\(harness)-" + suffix, CGSize(width: 1040, height: 1120))

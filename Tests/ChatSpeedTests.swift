@@ -126,6 +126,29 @@ extension Tests {
         row.layouts = 0
         try await Task.sleep(for: .milliseconds(1_000))
         check(SidebarMood.of(chat) == .working && row.layouts <= 3, "Nor does the sidebar's mark of a chat at work: \(row.layouts) layouts in a second")
+        // The light over the words of what goes on.
+        let (rests, sees) = (ChatLightView.still, ChatLightView.seen)
+        defer { (ChatLightView.still, ChatLightView.seen) = (rests, sees) }
+        var (quiet, shown) = (false, true)
+        ChatLightView.still = { quiet }
+        ChatLightView.seen = { _ in shown }
+        let (lit, under) = stage(ChatLit(key: "Running npm test") { Text("Running npm test") }.frame(width: 300, alignment: .leading))
+        defer { close(under) }
+        try await Task.sleep(for: .milliseconds(300))
+        lit.layouts = 0
+        try await Task.sleep(for: .milliseconds(1_000))
+        guard let light = within(lit, ChatLightView.self).first else { return check(false, "The words have a light") }
+        check(light.shines && !light.isHidden && lit.layouts <= 2 && light.drawn == 1, "The light goes on by itself, and draws nothing of the window again: \(lit.layouts) layouts in a second, \(light.drawn) times the words")
+        for (name, change) in [("With Reduce Motion or in Low Power Mode", { quiet = true }), ("In a window that nobody sees", { quiet = false; shown = false })] as [(String, () -> Void)] {
+            change()
+            NotificationCenter.default.post(name: .NSProcessInfoPowerStateDidChange, object: nil)
+            try await Task.sleep(for: .milliseconds(60))
+            check(!light.shines && light.isHidden, "\(name) there is no light and nothing runs")
+        }
+        shown = true
+        NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: under)
+        try await Task.sleep(for: .milliseconds(60))
+        check(light.shines, "Seen again, it goes on")
         let (still, last) = stage(Image(systemName: "sparkle").breathing(still: true))
         defer { close(last) }
         check(within(still, BreathingView.self).isEmpty, "With Reduce Motion the mark stays still")

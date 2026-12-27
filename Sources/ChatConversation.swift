@@ -152,12 +152,13 @@ enum ChatBlock: Identifiable, Equatable {
     private static func of(_ turn: ChatTurn, folder: String?, reverted: Set<String>, undoable: Bool, emptied: Bool, checked: Bool,
                            parts: inout [String: Int], into blocks: inout [ChatBlock]) {
         // What is thought before a call goes with it, once there is one; the calls stay one group.
-        var group: [ChatItem] = [], thoughts: [ChatItem] = [], plan: ChatBlock?, asks: [ChatBlock] = []
+        var group: [ChatItem] = [], thoughts: [ChatItem] = [], plan: ChatBlock?, asks: [ChatBlock] = [], warns: [ChatBlock] = []
         func close() {
             if !group.isEmpty { blocks.append(.tools(group)) }
+            blocks += warns
             if let plan { blocks.append(plan) }
             blocks += asks
-            (group, plan, asks) = ([], nil, [])
+            (group, plan, asks, warns) = ([], nil, [], [])
         }
         func flush() {
             close()
@@ -234,6 +235,9 @@ enum ChatBlock: Identifiable, Equatable {
                 blocks.removeAll { if case .plan(let old, _) = $0 { old.id == item.id } else { false } }
                 if group.isEmpty { blocks.append(.plan(item, todos)) } else { plan = .plan(item, todos) }
             case .notice(let note) where note.git != nil: steps.append(.notice(item, note))
+            // What the harness only tells in the middle of the work goes with the steps. A warning has its row under them, and the steps
+            // stay one group.
+            case .notice(let note) where !group.isEmpty: if note.tells { group.append(item) } else { warns.append(.notice(item, note)) }
             case .notice(let note):
                 flush(); blocks.append(.notice(item, note))
             case .compaction(let compaction):
@@ -272,6 +276,8 @@ enum ChatSteps {
         var inner: [ChatToolCall] = []
         /// How the person answered it when it asked, and what a subagent it started asked.
         var answers: [Answer] = []
+        /// What the harness said since the step before it, that needs nothing of the person (`ChatNote.tells`).
+        var notes: [ChatItem] = []
         var id: String { item.id }
     }
     struct Answer: Equatable {
@@ -282,13 +288,14 @@ enum ChatSteps {
     }
 
     static func of(_ group: [ChatItem]) -> [Step] {
-        var steps: [Step] = [], thoughts: [ChatItem] = []
+        var steps: [Step] = [], thoughts: [ChatItem] = [], notes: [ChatItem] = []
         for item in group {
             switch item.content {
             case .thinking: thoughts.append(item)
+            case .notice: notes.append(item)
             case .tool(let call) where item.parent == nil || steps.isEmpty:
-                steps.append(Step(item: item, call: call, thoughts: thoughts))
-                thoughts = []
+                steps.append(Step(item: item, call: call, thoughts: thoughts, notes: notes))
+                (thoughts, notes) = ([], [])
             case .tool(let call): steps[steps.count - 1].inner.append(call)
             case .approval(let approval) where !steps.isEmpty:
                 steps[steps.count - 1].answers.append(Answer(id: item.id, approval: approval, inner: item.parent != nil))
@@ -299,9 +306,12 @@ enum ChatSteps {
     }
 
     /// What was thought after the group's last step.
-    static func after(_ group: [ChatItem]) -> [ChatItem] {
-        let last = group.lastIndex { if case .thinking = $0.content { false } else { true } }
-        return Array(group[(last.map { $0 + 1 } ?? group.count)...])
+    static func after(_ group: [ChatItem]) -> [ChatItem] { rest(group).filter { if case .thinking = $0.content { true } else { false } } }
+    /// What the harness said after it.
+    static func notes(_ group: [ChatItem]) -> [ChatItem] { rest(group).filter { if case .notice = $0.content { true } else { false } } }
+    private static func rest(_ group: [ChatItem]) -> ArraySlice<ChatItem> {
+        let last = group.lastIndex { switch $0.content { case .thinking, .notice: false; default: true } }
+        return group[(last.map { $0 + 1 } ?? group.count)...]
     }
 
     /// A thought shorter than this has no line of its own among the steps: it is in the step after it, opened.
@@ -414,44 +424,30 @@ enum ChatRhythm {
     }
 }
 
-/// What is open in the reading column. Every tool call is a line; one that failed opens by itself, and so does a command
-/// that runs long and prints. The person opens and closes any of them. Thinking starts closed, a summary of reasoning open, and a turn's list of changes without its
-/// diffs. Nothing closes by itself while the person may be looking at it.
+/// What is open in the reading column. Every tool call is a line, also one that failed and one that ran for long: none opens by
+/// itself, and what the person opened stays open. Thinking starts closed, a summary of reasoning open, and a turn's list of changes
+/// without its diffs.
 struct ChatFolds: Equatable, Sendable {
     /// The calls the person opened or closed.
     private(set) var chosen: [String: Bool] = [:]
     /// Blocks the person opened or closed against how they start.
     private(set) var flipped: Set<String> = []
-    /// The turns that ran while the column showed: what opened by itself in them stays open until the person has moved on
-    /// (`settle`).
+    /// The turns that ran while the column showed: what failed in them keeps its row until the person has moved on (`settle`).
     private(set) var watched: Set<String> = []
     /// The steps that the person opened where they stood. Such a one keeps its row, and goes into no line with the others while
     /// they may be looking, or for as long as it is open (`ChatRuns`).
     private(set) var kept: Set<String> = []
 
     mutating func keep(_ step: String) { kept.insert(step) }
-    /// Whether the line of several steps that this one is in stands open. It is said of any of them: a line that grows, or that
-    /// is one with the next once what parted them is put right, stays as it was.
-    func runs(_ step: String) -> Bool { flipped.contains("run:" + step) }
+    /// Whether the line of several steps that this one is in stands open. It is said of any of them: a line that grows stays as it
+    /// was. `sort`: that of all the steps, or of those that failed, were stopped or denied.
+    func runs(_ step: String, _ sort: ChatRuns.Sort = .run) -> Bool { flipped.contains(sort.rawValue + ":" + step) }
     /// Opens the line of these steps, or closes it.
-    mutating func run(_ steps: [String], open: Bool) {
-        for step in steps { flipped.remove("run:" + step) }
-        if open, let first = steps.first { flipped.insert("run:" + first) }
+    mutating func run(_ steps: [String], open: Bool, _ sort: ChatRuns.Sort = .run) {
+        for step in steps { flipped.remove(sort.rawValue + ":" + step) }
+        if open, let first = steps.first { flipped.insert(sort.rawValue + ":" + first) }
     }
 
-    /// The calls that are open while nobody has chosen. In a turn before the person's eyes (`live`) every failure is, as
-    /// it was when it came, and every command that ran long and prints (`long`, see `ChatStepClock`). Afterwards only the
-    /// failure that still stands: a later call of its kind that went well, as a run of the tests after the fix, put the
-    /// others right.
-    static func standard(_ group: [ChatItem], live: Bool = false, long: Set<String> = []) -> Set<String> {
-        guard live else { return failure(group).map { [$0] } ?? [] }
-        return Set(group.compactMap { item in
-            guard item.parent == nil, case .tool(let call) = item.content, broke(call) || long.contains(item.id) && !call.denied, !call.output.isEmpty else { return nil }
-            return item.id
-        })
-    }
-    /// The last failure among the calls that no later call of its kind put right.
-    static func failure(_ group: [ChatItem]) -> String? { failures(group).first { !$0.output.isEmpty }?.id }
     /// The failures that no later call of their kind put right, the last first.
     static func failures(_ group: [ChatItem]) -> [(id: String, output: String)] {
         var right: [ChatToolCall.Kind] = [], failures: [(id: String, output: String)] = []
@@ -465,13 +461,9 @@ struct ChatFolds: Equatable, Sendable {
     /// It failed, and not because it was refused.
     private static func broke(_ call: ChatToolCall) -> Bool { call.status == .failed && !call.denied }
 
-    func opens(_ id: String, in group: [ChatItem], live: Bool = false, long: Set<String> = []) -> Bool {
-        chosen[id] ?? Self.standard(group, live: live, long: long).contains(id)
-    }
+    func opens(_ id: String) -> Bool { chosen[id] ?? false }
     /// Opens the call, or closes it. The others stay as they are.
-    mutating func toggle(_ id: String, in group: [ChatItem], live: Bool = false, long: Set<String> = []) {
-        chosen[id] = !opens(id, in: group, live: live, long: long)
-    }
+    mutating func toggle(_ id: String) { chosen[id] = !opens(id) }
 
     /// Has the work of a turn open under its line.
     mutating func unfold(_ turn: String) { if !flipped.contains(ChatWork.id(turn)) { flipped.insert(ChatWork.id(turn)) } }
@@ -573,13 +565,23 @@ enum ChatToolWords {
                   ChatMCPTool.words(step.call, folder: folder)?.title.contains(news) != true else { return nil }
             return ChatMarks.shown(news)
         }
-        guard delegated(step.call) || !step.inner.isEmpty else { return nil }
+        guard delegated(step.call) || !step.inner.isEmpty else { return why(step.call) }
         switch step.call.status {
         case .pending, .running:
             return step.inner.last.map { verb($0, folder: folder) + " " + title($0, folder: folder) } ?? (step.call.status == .running ? "Starting" : nil)
         case .done, .failed, .cancelled, .runsOn, .ranOn:
             let first = step.call.output.prefix(2_000).split(whereSeparator: \.isNewline).first { $0.contains(where: \.isLetter) }
             return first.map { ChatMarks.shown($0.trimmingCharacters(in: CharacterSet(charactersIn: " #*->")).replacing("**", with: "").replacing("`", with: "")) }
+        }
+    }
+
+    /// Why a call failed, for the line under its row: the last thing that it printed. Nil for one that went well or was refused.
+    static func why(_ call: ChatToolCall) -> String? {
+        guard call.status == .failed, !call.denied else { return nil }
+        let end = String(decoding: call.output.utf8.suffix(4_000), as: UTF8.self).replacing(/\u{1B}\[[0-9;?]*[A-Za-z]/, with: "").split(whereSeparator: \.isNewline).last { $0.contains { $0.isLetter || $0.isNumber } }
+        return end.flatMap { line in
+            let words = TerminalText.plain(String(line), limit: 200).trimmingCharacters(in: .whitespaces)
+            return words.isEmpty ? nil : ChatMarks.shown(words)
         }
     }
 
@@ -639,6 +641,8 @@ enum ChatToolWords {
         "list", "rg", "search", "tree", "grep_search", "search_file_content", "search_files", "list_directory", "list_files", "WebFetch", "WebSearch", "webSearch", "web_search", "web_fetch",
         "websearch", "webfetch", "web_extract", "fetch", "browse",
     ]
+    /// A harness's own tool, by its exact name.
+    static func known(_ name: String) -> Bool { tools.contains(name) || lists.contains(name) || edits.contains(name) }
     /// Whether a call is one of the harness's own tools, by its exact name, which may have what it is about after it ("read_file:
     /// notes.txt"). An agent that gives no name says what the call is about instead, as Copilot CLI's "Viewing /p/cart.js": then
     /// its input has to say so too.

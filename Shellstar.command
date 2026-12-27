@@ -1003,7 +1003,8 @@ ensure_server() {  # [checked] when check_server has just asked
     "Install oMLX in /Applications, or point OMLX_CLI in $CONFIG_FILE at it."
   ((SERVER_UP)) && return 0
   # A custom endpoint is someone else's server: there is nothing here to start.
-  if [ "$SERVER_STATE" = offline ] && [ "$ENGINE" != endpoint ]; then
+  # On pipes nobody can answer, and the Chat view has a button for it.
+  if [ "$SERVER_STATE" = offline ] && [ "$ENGINE" != endpoint ] && ((!PIPED)); then
     printf '\n  %s○ %s is offline%s\n' "$WARN" "$ENGINE_NAME" "$RST"
     if ask_yn "Start it now?" y; then
       printf '  Starting %s…\n' "$ENGINE_NAME"

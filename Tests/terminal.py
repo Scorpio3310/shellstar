@@ -997,6 +997,10 @@ json.dump({"args": sys.argv[1:], "folder": os.getcwd(), "environment": dict(os.e
         else:
             os.close(master)
             ended(code)
+    # In the Chat view nobody can answer it, and its words would stand in the chat.
+    said = subprocess.run([str(script), "--native", "new", str(one), "Qwen4", "claude"], cwd=temp, input="", capture_output=True, text=True,
+                          env=dict(env, SHELLSTAR_EMBEDDED="pipes", SHELLSTAR_PIPE_WORDS="--piped", SHELLSTAR_PIPE_READY="a-word"))
+    assert said.returncode == 78 and "Start it now" not in said.stderr + said.stdout and "oMLX offline" in said.stderr, (said.returncode, said.stdout, said.stderr)
     assert launches() == count
     chat("new", str(one), "Qwen4")
     wait_for("Start it now?")

@@ -155,10 +155,10 @@ extension Tests {
         await bench.rest(40)
         check(view.isHidden && view.star.animationKeys() == nil, "Scrolled up, it is gone: words pass there")
         let away = view.looks
-        bench.conversation.note("A line")
+        bench.conversation.queued = [ChatQueuedMessage(text: "A message that waits", kept: true)]
         await bench.rest(600)
         check(view.looks == away, "And nothing of the chat is read for it")
-        bench.conversation.note(nil)
+        bench.conversation.queued = []
         await bench.rest(200)
         bench.scroll(to: .greatestFiniteMagnitude)
         for _ in 0 ..< 4 { await bench.rest(60) }

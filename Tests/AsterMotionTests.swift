@@ -156,7 +156,7 @@ extension Tests {
         check(out.isEmpty, "Nothing leaves its box: \(out.prefix(6))")
 
         // Where it may not move everything stands on whole cells.
-        let between = AsterScene.all.filter { ![.wave, .round, .stretch, .shooting].contains($0) }.filter { scene in AsterMotion.still(scene).contains { $0.x != $0.x.rounded() || $0.y != $0.y.rounded() } }
+        let between = (AsterScene.all + [.watches]).filter { ![.wave, .round, .stretch, .shooting].contains($0) }.filter { scene in AsterMotion.still(scene).contains { $0.x != $0.x.rounded() || $0.y != $0.y.rounded() } }
         check(between.isEmpty, "Every still picture stands on whole cells: \(between)")
 
         // Each act cut off by the next at any moment: the star goes on from where it is, and jumps nowhere.
@@ -176,6 +176,25 @@ extension Tests {
         let waited = run.begun > 1.72 && run.begun <= 2.22
         run.before = nil
         check(waited && run.parts(1.72) == AsterMotion.parts(.thinks, 0), "An act that waits for the one before begins with its first picture where that one is gone")
+
+        // From one act into the next, as the view plays it: no part of the star jumps, wherever the first one is cut off.
+        var leaps: [String] = []
+        for at in stride(from: 0.6, to: 24, by: 0.41) {
+            for scene in [AsterScene.thinks, .edits, .rest, .asks] {
+                let next = AsterRun(scene, after: AsterRun(.runs, begun: 0), now: at)
+                let (last, first) = (next.stance(next.begun - 0.001), next.stance(next.begun + 0.001))
+                if AsterStance.glides.contains(where: { abs(last[keyPath: $0] - first[keyPath: $0]) > 0.35 }) { leaps.append("\(scene) \(at)") }
+                if scene == .asks, next.begun != at { leaps.append("it asks late, at \(at)") }
+            }
+        }
+        check(leaps.isEmpty, "Each act goes on from where the one before it stands, and a question waits for nothing: \(leaps.prefix(6))")
+        // A step that fails shows that on its own thing, which stays where it is; any other thing goes down first.
+        func rises(_ scene: AsterScene, _ name: String) -> Double {
+            let next = AsterRun(scene, after: AsterRun(.runs, begun: 0), now: 9)
+            func top(_ t: Double) -> Double { next.parts(next.begun + t).first { $0.name.rawValue == name }?.y ?? 99 }
+            return top(0.02) - top(0.6)
+        }
+        check(abs(rises(.fails(.command), "runs.failed")) < 1.01 && rises(.edits, "edits.sheet") > 20, "A step that fails keeps its thing where it is, and another thing comes up from below: \(rises(.fails(.command), "runs.failed")), \(rises(.edits, "edits.sheet"))")
 
         let began = ContinuousClock.now
         var parts = 0

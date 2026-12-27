@@ -568,6 +568,8 @@ enum AsterMotion {
         }
         var stance = scene.times.calm ?? plays(scene, at)
         stance.lid = 0
+        // Its eyes too are on whole cells there.
+        (stance.lookX, stance.lookY) = (stance.lookX.rounded(), stance.lookY.rounded())
         return ordered(stance.parts + things(scene, at, 0, 2, stance, calm: scene.times.calm != nil))
     }
     /// How long a scene should still go on before another takes its place, half a second at the most: until its hands and knees rest. Never

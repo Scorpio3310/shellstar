@@ -80,10 +80,12 @@ struct DiffModel: Equatable, Sendable {
                          overwritten: previous == nil && existed != false)
     }
 
-    /// Whether this is a file written whole over nobody knows what, and `seen` the very same write, made by one who saw what
-    /// was there: each line that `seen` has of the new file stands here in its place.
+    /// Whether this is a file written whole over nobody knows what, or over nothing, and `seen` the very same write, made by one who
+    /// saw what was there: each line that `seen` has of the new file stands here in its place. Said again, a new file reads as one
+    /// that was there and empty.
     func knownBetter(by seen: DiffModel) -> Bool {
-        guard overwritten, !seen.overwritten, !seen.deleted, !seen.binary, seen.numbered, seen.path == path else { return false }
+        let bare = seen.created && !created && !hunks.contains { $0.lines.contains { $0.kind == .removed } }
+        guard overwritten || bare, !seen.overwritten, !seen.deleted, !seen.binary, seen.numbered, seen.path == path else { return false }
         let whole = hunks.flatMap(\.lines).filter { $0.kind != .removed }.map(\.text)
         if seen.created, seen.added != whole.count { return false }
         return seen.hunks.allSatisfy { hunk in

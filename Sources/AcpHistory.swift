@@ -156,13 +156,13 @@ enum AcpHistory {
             if let arguments, Acp.kind(named: name) == .edit { edits[id] = arguments }
         }
         /// A call's result, once it ran. `diff`: the change it made, where the records keep that. `edited`: it went through, where
-        /// a failure isn't told by `failed`.
-        mutating func result(_ id: String, output: String?, failed: Bool, diff: String? = nil, edited: Bool = true) {
+        /// a failure isn't told by `failed`. `new`: the file was not there before, where the records say that apart from its words.
+        mutating func result(_ id: String, output: String?, failed: Bool, diff: String? = nil, edited: Bool = true, new: Bool? = nil) {
             guard open, let index = calls.firstIndex(of: id) else { return }
             calls.remove(at: index)
             let output = output.flatMap { $0.isEmpty ? nil : $0 }
             if let given = edits.removeValue(forKey: id), !failed, edited {
-                let made = AcpHistory.diffs(given, output: output, diff: diff)
+                let made = AcpHistory.diffs(given, output: output, diff: diff, new: new)
                 if !made.isEmpty { events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(diffs: made))) }
             }
             events.append(.toolFinished(id: "\(tag)-tool-\(id)", output: output, failed: failed))
@@ -267,9 +267,9 @@ enum AcpHistory {
     /// What an edit that went through changed, as the running chat has it from the agent: by the diff the records keep with it,
     /// else by what it was given to write or to replace. Without it a chat read from its records knew the harness's own edits
     /// only from Undo's pictures, and a file outside the project not at all.
-    static func diffs(_ given: [String: Any], output: String?, diff: String?) -> [DiffModel] {
+    static func diffs(_ given: [String: Any], output: String?, diff: String?, new: Bool? = nil) -> [DiffModel] {
         guard let input = json(given).flatMap({ AcpJSON.parse($0) }) else { return [] }
-        let new = output.map(created) ?? false
+        let new = new ?? output.map(created) ?? false
         let kept = diff.map { AcpJSON.object(["details": .object(["diff": .string($0)])]) }
         let path = AcpHarness.path(input)
         return AcpHarness.diffs(input: input, output: kept) { _ in new ? false : nil }.map { diff in

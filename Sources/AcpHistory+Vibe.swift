@@ -41,7 +41,8 @@ extension AcpHistory {
                 let output = state?["output"] as? [String: Any], structured = output?["structured_content"] as? [String: Any]
                 let said = [structured?["stdout"] as? String, structured?["stderr"] as? String].compactMap { $0 }.filter { !$0.isEmpty }
                 let text = said.isEmpty ? texts(output?["content"]) : said.joined(separator: "\n")
-                built.result(id, output: text, failed: status == "failed" || output?["type"] as? String == "error")
+                built.result(id, output: text, failed: status == "failed" || output?["type"] as? String == "error",
+                             new: (structured?["file_existed"] as? Bool).map { !$0 })
             default:
                 break
             }

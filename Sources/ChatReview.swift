@@ -311,7 +311,11 @@ struct ChatChangesStrip: View {
     }
     static func words(_ count: Int) -> String { short(count) + " in this chat" }
     static func short(_ count: Int) -> String { (count == 1 ? "1 file" : ChatCounts.words(count) + " files") + " changed" }
-    static let counts = "Every turn since the chat began, also what commands made, but not what you changed in between"
+    /// What it counts, and what it can't.
+    static func help(_ blind: UndoReason?, _ asides: [UndoAside] = []) -> String {
+        [blind == nil ? "Every turn since the chat began, also what commands made, but not what you changed in between."
+            : "Every turn since the chat began, but not what you changed in between.", blind.map(Self.blind), ChatTurnChanges.aside(asides)].compactMap(\.self).joined(separator: " ")
+    }
     /// Why it has the edits alone, for some of the turns.
     static func blind(_ reason: UndoReason) -> String { "What some commands changed isn’t counted: " + reason.because }
 
@@ -361,28 +365,28 @@ struct ChatChangesLine: View {
         .font(.system(size: type.step))
         .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 6)
         .chatStripCard()
-        .help(ChatChangesStrip.counts)
         .accessibilityElement(children: .combine)
     }
 
     private func line(_ words: String, names shown: Bool = false, notes: Bool = true, brief: Bool = false) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "plusminus").foregroundStyle(ChatInk.secondary).frame(width: 18).padding(.trailing, 2).accessibilityHidden(true)
-            Text(words).fontWeight(.medium).fixedSize()
-            ChatCounts(added: added, removed: removed).fixedSize()
-            if shown {
-                Text(names).foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.tail).frame(minWidth: 60, idealWidth: 60, maxWidth: .infinity, alignment: .leading)
-                    .layoutPriority(-1)
-            }
-            if notes {
-                if let outside { ChatFileBadge(words: brief ? outside.replacingOccurrences(of: " the project", with: "") : outside).help(ChatFileBadge.outsideWords) }
-                if !asides.isEmpty {
-                    Text("\(asides.count) not copied").foregroundStyle(ChatInk.secondary).fixedSize().help(ChatTurnChanges.aside(asides) ?? "")
+            HStack(spacing: 8) {
+                Image(systemName: "plusminus").foregroundStyle(ChatInk.secondary).frame(width: 18).padding(.trailing, 2).accessibilityHidden(true)
+                Text(words).fontWeight(.medium).fixedSize()
+                if added + removed > 0 { ChatCounts(added: added, removed: removed).fixedSize() }
+                if shown {
+                    Text(names).foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.tail).frame(minWidth: 60, idealWidth: 60, maxWidth: .infinity, alignment: .leading)
+                        .layoutPriority(-1)
                 }
-                if let blind {
-                    Text("edits only").foregroundStyle(ChatInk.secondary).fixedSize().help(ChatChangesStrip.blind(blind))
+                if notes {
+                    if let outside { ChatFileBadge(words: brief ? outside.replacingOccurrences(of: " the project", with: "") : outside) }
+                    if !asides.isEmpty { Text("\(asides.count) not copied").foregroundStyle(ChatInk.secondary).fixedSize() }
+                    if blind != nil { Text("edits only").foregroundStyle(ChatInk.secondary).fixedSize() }
                 }
             }
+            // One for all of it: of two, one within the other, only the outer one shows.
+            .contentShape(Rectangle())
+            .help(ChatChangesStrip.help(blind, asides))
             if !shown { Spacer(minLength: 0) }
             Button("Review", action: review)
                 .controlSize(.small).fixedSize()
@@ -441,7 +445,9 @@ struct ChatReviewSheet: View {
                     Text("Changes in This Chat").font(.headline)
                     HStack(spacing: 6) {
                         Text(files.count == 1 ? "1 file" : ChatCounts.words(files.count) + " files").foregroundStyle(ChatInk.secondary)
-                        ChatCounts(added: files.reduce(0) { $0 + $1.added }, removed: files.reduce(0) { $0 + $1.removed })
+                        let added = files.reduce(0) { $0 + $1.added }, removed = files.reduce(0) { $0 + $1.removed }
+                        // An empty file is a change without lines.
+                        if added + removed > 0 { ChatCounts(added: added, removed: removed) }
                         if files.count > 1 {
                             let every = Set(files.map(\.path)), shut = every.isSubset(of: folded)
                             Button(shut ? "Open All" : "Fold All") { folded = shut ? [] : every }

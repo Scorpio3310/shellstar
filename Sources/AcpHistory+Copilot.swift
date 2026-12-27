@@ -12,6 +12,9 @@ extension AcpHistory {
         var built = Builder("copilot")
         for line in read.lines {
             guard let record = object(line), let type = record["type"] as? String, let data = record["data"] as? [String: Any] else { continue }
+            // What a subagent is told, says and runs is in the same file, by its id. It is no turn of the chat's: the call that started
+            // it has its report.
+            guard record["agentId"] == nil else { continue }
             // When each part of the conversation was: Copilot's own records of the session, as its shutdown when the
             // app quits or the chat moves to its terminal, would make the last turn run up to then.
             defer { if Self.copilotSaid(type) { built.at(record["timestamp"] as? String) } }

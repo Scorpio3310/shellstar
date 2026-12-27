@@ -343,6 +343,27 @@ extension Tests {
         check(files.first.map { $0.hunks.first?.newStart == 7 && $0.added == 1 && $0.removed == 1 && !$0.created } == true
               && files.last.map { $0.created && !$0.overwritten && $0.added == 1 && ChatChanges.outside($0.path, folder: folder) } == true, "acp: with its lines and their numbers, and that a file is new")
 
+        // Copilot CLI writes what a subagent is told, says and runs into the chat's own file, by the subagent's id.
+        let copilot = temp.appendingPathComponent("copilot/" + session)
+        try fm.createDirectory(at: copilot, withIntermediateDirectories: true)
+        let told = [
+            #"{"type":"user.message","data":{"content":"Go"}}"#,
+            #"{"type":"tool.execution_start","data":{"toolCallId":"t1","toolName":"task","arguments":{"description":"Change a line","prompt":"Change the one line","agent_type":"general-purpose"}}}"#,
+            #"{"type":"subagent.started","agentId":"a1","data":{"toolCallId":"t1"}}"#,
+            #"{"type":"user.message","agentId":"a1","data":{"content":"Change the one line","source":"agent-1"}}"#,
+            #"{"type":"tool.execution_start","agentId":"a1","data":{"toolCallId":"t2","toolName":"edit","arguments":{"path":"/tmp/shop/agent.ts","old_str":"1","new_str":"2"}}}"#,
+            #"{"type":"tool.execution_complete","agentId":"a1","data":{"toolCallId":"t2","success":true,"result":{"content":"File /tmp/shop/agent.ts updated with changes."}}}"#,
+            #"{"type":"assistant.message","agentId":"a1","data":{"content":"agent.ts is changed."}}"#,
+            #"{"type":"tool.execution_complete","data":{"toolCallId":"t1","success":true,"result":{"content":"agent.ts is changed."}}}"#,
+            #"{"type":"assistant.message","data":{"content":"Done."}}"#,
+            #"{"type":"user.message","data":{"content":"And the rest"}}"#,
+            #"{"type":"assistant.message","data":{"content":"All done."}}"#,
+        ]
+        try Data((told.joined(separator: "\n") + "\n").utf8).write(to: copilot.appendingPathComponent("events.jsonl"))
+        places.copilot = temp.appendingPathComponent("copilot")
+        let own = AcpHistory.read(harness: "copilot", session: session, places: places)?.turns ?? []
+        check(own.count == 2 && own.first.map { $0.items.count == 3 } == true, "acp: a subagent of Copilot CLI's makes no turn of the chat's: \(own.map(\.items.count))")
+
         func edits(_ harness: String, _ name: String, _ given: [String: Any], _ output: String, failed: Bool = false, diff: String? = nil, edited: Bool = true) -> [DiffModel] {
             var built = AcpHistory.Builder(harness)
             built.prompt("Go")
@@ -372,6 +393,16 @@ extension Tests {
             check(made.count == 1 && made[0].added == 1 && made[0].removed == 1 && !made[0].created, "acp: \(harness)'s edit is read: \(made.map(\.added))")
         }
         check(edits("omp", "edit", ["input": "@@:open /p/a.ts\n@@:find\n1\n@@:rep\n2\n", "path": "/p/a.ts"], "[/p/a.ts]\n1:2", diff: "@@ -1 +1 @@\n-1\n+2\n").first?.added == 1, "acp: Oh My Pi's edit by the diff its records keep")
+        // As Mistral Vibe keeps it: no words, and that the file was not there beside them.
+        var vibe = AcpHistory.Builder("vibe")
+        vibe.prompt("Go")
+        vibe.call("c", name: "file_system.write_file", input: ["path": "/p/a.ts", "content": text])
+        vibe.result("c", output: nil, failed: false, new: true)
+        check(vibe.end().contains { if case .toolUpdated(_, let update) = $0 { update.diffs?.first?.created == true } else { false } }, "acp: Mistral Vibe's records say apart from the words that a file is new")
+        // Said again as the conversation goes on, a new file reads as one that was there and empty: who saw it made knows better.
+        let again = DiffModel.writing(text, path: "/p/a.ts", previous: ""), seen = DiffModel.writing(text, path: "/p/a.ts")
+        check(!again.created && again.knownBetter(by: seen) && !seen.knownBetter(by: again) && !DiffModel.replacing("1", with: "2", path: "/p/a.ts").knownBetter(by: seen)
+              && !again.knownBetter(by: .writing("another\n", path: "/p/a.ts")), "acp: a new file stays one when the harness says its turns again")
         check(edits("hermes", "patch", ["path": "/p/a.ts", "old_string": "1", "new_string": "2"], "no", edited: false).isEmpty
               && edits("goose", "write", ["path": "/p/a.ts", "content": text], "no", failed: true).isEmpty && edits("goose", "shell", ["command": "make"], "ok").isEmpty,
               "acp: a write that failed changed nothing, and a command says nothing of files")

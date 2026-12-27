@@ -366,6 +366,8 @@ extension Tests {
         try await it.turn([try edit("b.txt")])
         check(it.strip == ["a.txt", "b.txt"] && chat.blind == .off, "strip: with Keep Copies for Undo off it has the harness's edits, and says why no more: \(it.strip) \(String(describing: chat.blind))")
         check(ChatChangesStrip.blind(.off) == "What some commands changed isn’t counted: Keep Copies for Undo is off in Settings › Chats.", "strip: in the words of the cards")
+        check(ChatChangesStrip.help(.off) == "Every turn since the chat began, but not what you changed in between. What some commands changed isn’t counted: Keep Copies for Undo is off in Settings › Chats."
+              && ChatChangesStrip.help(nil).contains("also what commands made"), "strip: its help says that commands count only where they do")
         try bench.write("new.txt", "x\n")
         try await it.turn([.writing("x\n", path: bench.path("new.txt"))])
         check(it.strip == ["a.txt", "b.txt", "new.txt"], "strip: a file it made counts: \(it.strip)")

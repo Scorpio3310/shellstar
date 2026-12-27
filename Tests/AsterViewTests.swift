@@ -47,7 +47,7 @@ final class AsterBench {
     var wishes = AsterView.Wishes(), front = false
 
     init(dark: Bool = true, still: Bool = false, strong: Bool = false) {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 100), styleMask: .borderless, backing: .buffered, defer: false)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 110), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView?.wantsLayer = true
@@ -94,6 +94,7 @@ extension Tests {
 
     static func asterView() async throws {
         asterFilm()
+        await asterIdles()
         try asterDrawing()
         // Colours: the outlines and the number with Increase Contrast, and every sign without it.
         for dark in [true, false] {
@@ -356,6 +357,35 @@ extension Tests {
         }
     }
 
+    /// The small things it does of itself are played by its view, and none of them where it may not move.
+    private static func asterIdles() async {
+        for still in [false, true] {
+            let bench = AsterBench(still: still), view = bench.view
+            defer { bench.end() }
+            var now = AsterRig.start
+            view.clock = { now }
+            func look(_ mood: SidebarMood, at seconds: Double) async {
+                now = AsterRig.at(seconds)
+                let reads = bench.stage.reads
+                bench.stage.look = AsterView.Look(mood: mood, turn: AsterTurn(quiet: AsterRig.start))
+                _ = await until { bench.stage.reads > reads }
+            }
+            bench.stage.look = AsterView.Look(mood: .running, turn: AsterTurn(quiet: AsterRig.start))
+            bench.follow()
+            check(view.act == .rests && !view.plays(AsterView.once), "It comes to a chat at rest and only stands there")
+            await look(.running, at: 41)
+            check(view.act == .rests && view.plays(AsterView.once) == !still, still ? "With Reduce Motion it does nothing of itself at rest" : "After 40 seconds at rest it does a small thing")
+            // Once that is over, the next look leaves nothing of it on the layer.
+            _ = await until(.seconds(5)) { !view.plays(AsterView.once) }
+            await look(.running, at: 45)
+            check(view.star.animation(forKey: AsterView.once) == nil && view.act == .rests, "What is over is on no layer after the next look")
+            await look(.waiting, at: 50)
+            _ = await until(.seconds(5)) { !view.plays(AsterView.once) }
+            await look(.waiting, at: 71)
+            check(view.act == .asks && view.plays(AsterView.once) == !still, still ? "And waves to nobody" : "It asks, and after 20 seconds it waves")
+        }
+    }
+
     /// Whether a view that stands out over the dock's frame gets a click for a menu, and no other.
     static func asterMenu() async throws {
         let stage = AsterStage(), window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480), styleMask: [.titled], backing: .buffered, defer: false)
@@ -368,10 +398,15 @@ extension Tests {
         check(await until { host.layoutSubtreeIfNeeded(); return find(host)?.act != nil }, "Aster is in the window")
         guard let view = find(host) else { return }
         let place = view.convert(view.bounds, to: nil), star = view.convert(CGPoint(x: view.star.frame.minX + 15, y: 15), to: nil)
-        check(place.size == AsterView.size && place.maxX == 640 - 24 - 18 && place.minY == 14 + 90, "It stands on the dock's edge, 18 points before its end: \(place)")
+        check(place.size == AsterSize.small.box && place.maxX == 640 - 24 - 18 && place.minY == 14 + 90, "It stands on the dock's edge, 18 points before its end: \(place)")
         func event(_ type: NSEvent.EventType, _ point: CGPoint, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
             NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
         }
+        // A large one takes its clicks where it is seen, and no more: at rest the star alone, half as wide again.
+        view.size = .large
+        let large = view.star.frame
+        check(large.size == CGSize(width: 90, height: 66) && view.covers(CGPoint(x: large.minX + 43, y: 40)) && !view.covers(CGPoint(x: large.minX + 45, y: 40)) && !view.covers(CGPoint(x: large.minX - 1, y: 40)), "The large star has the clicks that fall on it, and none beside it")
+        view.size = .small
         var opened: [NSMenu] = []
         view.opens = { opened.append($0); return nil }
         let frame = window.contentView?.superview
@@ -442,14 +477,15 @@ extension Tests {
         func turn(_ seconds: Double = 0.01) { RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds)) }
         func write(_ sheet: NSBitmapImageRep, _ name: String) throws { try sheet.representation(using: .png, properties: [:])!.write(to: folder.appendingPathComponent(name + ".png")) }
         /// How many pixels of the view's picture, from a place on, aren't what the cells say.
-        func apart(_ picture: NSBitmapImageRep, _ cells: AsterCells, _ ink: AsterInk, x: CGFloat) -> Int {
+        func apart(_ picture: NSBitmapImageRep, _ cells: AsterCells, _ ink: AsterInk, x: CGFloat, _ size: AsterSize = .small) -> Int {
+            let side = Int(size.cell * 2)
             var count = 0
             for row in 0 ..< cells.high {
                 for column in 0 ..< cells.wide {
                     let colour = ink.colour(cells[column, row]) ?? (ink.dark ? 0x1E1E1E : 0xFFFFFF)
-                    for (i, j) in [(0, 0), (1, 1)] {
+                    for (i, j) in [(0, 0), (side - 1, side - 1)] {
                         var pixel = [Int](repeating: 0, count: 5)
-                        picture.getPixel(&pixel, atX: (Int(x) + column) * 2 + i, y: picture.pixelsHigh - (cells.high - row) * 2 + j)
+                        picture.getPixel(&pixel, atX: Int(x * 2) + column * side + i, y: picture.pixelsHigh - (cells.high - row) * side + j)
                         if (0 ..< 3).contains(where: { abs(pixel[$0] - Int(colour >> UInt32(16 - $0 * 8) & 255)) > 1 }) { count += 1 }
                     }
                 }
@@ -457,12 +493,12 @@ extension Tests {
             return count
         }
         func image(_ picture: NSBitmapImageRep) -> NSImage {
-            let image = NSImage(size: AsterView.size)
-            picture.size = AsterView.size
+            let image = NSImage(size: AsterSize.small.box)
+            picture.size = AsterSize.small.box
             image.addRepresentation(picture)
             return image
         }
-        let wide = CGFloat(AsterArt.wide), high = CGFloat(AsterArt.high), box = NSRect(x: AsterView.size.width - wide, y: 0, width: wide, height: high)
+        let wide = CGFloat(AsterArt.wide), high = CGFloat(AsterArt.high), whole = AsterSize.small.box.width, box = NSRect(x: whole - wide, y: 0, width: wide, height: high)
         var off: [String] = []
 
         for (name, dark, strong) in [("dark", true, false), ("light", false, false), ("dark-contrast", true, true), ("light-contrast", false, true)] {
@@ -477,9 +513,13 @@ extension Tests {
                 bench.view.redraw()
                 bench.view.show(act, .straight)
                 turn()
-                let picture = bench.picture(), count = apart(picture, AsterFilm.still(act), ink, x: AsterView.size.width - wide)
+                let picture = bench.picture(), count = apart(picture, AsterFilm.still(act), ink, x: whole - wide)
                 stills.append(image(picture))
                 if count > 0 { off.append("\(asterName(act)) \(name) \(count)") }
+                bench.view.size = .large
+                let large = apart(bench.picture(), AsterFilm.still(act), ink, x: AsterSize.large.box.width - bench.view.star.frame.width, .large)
+                if large > 0 { off.append("\(asterName(act)) \(name), large: \(large)") }
+                bench.view.size = .small
                 bench.wishes.still = false
                 bench.view.redraw()
                 bench.view.show(act == .dots ? .rests : .dots, .straight)
@@ -519,20 +559,23 @@ extension Tests {
                     }
                     let picture = one.picture()
                     rows.append(("\(count)" + (signs ? ", one asks, one failed" : ""), image(picture)))
-                    for place in 0 ..< min(count, AsterRow.places) {
-                        let state: AsterCrew.State = !signs ? .works : place == 1 ? .asks : place == 3 ? .failed : .works
-                        let wrong = apart(picture, AsterFilm.stands(state), ink, x: AsterView.size.width - wide - CGFloat((place + 1) * AsterArt.apart))
-                        if wrong > 0 { off.append("small one \(place) of \(rows.last!.0), \(name): \(wrong)") }
-                    }
-                    if count > AsterRow.places {
-                        let more = AsterArt.count(count - AsterRow.places), x = one.view.number.frame.minX
-                        let wrong = apart(picture, more, ink, x: x)
-                        if wrong > 0 || x < 0 { off.append("number of \(rows.last!.0), \(name): \(wrong) at \(x)") }
+                    for size in AsterSize.allCases {
+                        one.view.size = size
+                        let picture = size == .small ? picture : one.picture()
+                        for place in 0 ..< min(count, AsterRow.places) {
+                            let state: AsterCrew.State = !signs ? .works : place == 1 ? .asks : place == 3 ? .failed : .works
+                            let wrong = apart(picture, AsterFilm.stands(state), ink, x: size.box.width - CGFloat(AsterArt.wide + (place + 1) * AsterArt.apart) * size.cell, size)
+                            if wrong > 0 { off.append("small one \(place) of \(rows.last!.0), \(name), \(size): \(wrong)") }
+                        }
+                        if count > AsterRow.places {
+                            let more = AsterArt.count(count - AsterRow.places), x = one.view.number.frame.minX
+                            let wrong = apart(picture, more, ink, x: x, size)
+                            if wrong > 0 || x < 0 { off.append("number of \(rows.last!.0), \(name), \(size): \(wrong) at \(x)") }
+                        }
                     }
                     one.end()
                 }
             }
-            let whole = AsterView.size.width
             try write(asterSheet(CGSize(width: whole + 190, height: CGFloat(rows.count) * 54 + 8), dark) {
                 for (index, one) in rows.enumerated() {
                     let y = CGFloat(rows.count - index - 1) * 54 + 4
@@ -542,7 +585,7 @@ extension Tests {
             }, "row-" + name)
             if !strong { try asterMoving(folder.appendingPathComponent("moving-\(name).gif"), dark: dark) }
         }
-        check(off.isEmpty, "The view shows every act, small one and number cell by cell, in each look: \(off.prefix(10).joined(separator: ", "))")
+        check(off.isEmpty, "The view shows every act, small one and number cell by cell, in each look and in both sizes: \(off.prefix(10).joined(separator: ", "))")
         try asterBeside(folder)
     }
 
@@ -596,10 +639,10 @@ extension Tests {
                         NSImage(cgImage: page, size: CGSize(width: wide, height: high)).draw(in: NSRect(x: x, y: y, width: wide, height: high))
                     }
                     bench.view.show(act, .straight)
-                    let picture = bench.picture(), app = NSImage(size: AsterView.size)
-                    picture.size = AsterView.size
+                    let picture = bench.picture(), app = NSImage(size: AsterSize.small.box)
+                    picture.size = AsterSize.small.box
                     app.addRepresentation(picture)
-                    app.draw(in: NSRect(x: x + wide + 10, y: y, width: wide, height: high), from: NSRect(x: AsterView.size.width - wide / scale, y: 0, width: wide / scale, height: high / scale), operation: .copy, fraction: 1)
+                    app.draw(in: NSRect(x: x + wide + 10, y: y, width: wide, height: high), from: NSRect(x: AsterSize.small.box.width - wide / scale, y: 0, width: wide / scale, height: high / scale), operation: .copy, fraction: 1)
                     asterSay(asterName(act), x, y - 15, dark)
                 }
             }

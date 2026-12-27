@@ -1,6 +1,27 @@
 import AppKit
 import SwiftUI
 
+/// How large Aster stands over a chat's composer: half as large again where there is room for it. That goes by the room the window
+/// gives the chat alone, never by what Aster does or how many agents are at work, so that its size stays while something goes on.
+enum AsterSize: CaseIterable, Sendable {
+    case small, large
+    /// A cell's width in points: two pixels of a Retina screen, or three.
+    var cell: CGFloat { self == .large ? 1.5 : 1 }
+    /// Room for the big star's box, five small ones and "+99".
+    var box: CGSize { CGSize(width: CGFloat(AsterArt.wide + AsterRow.places * AsterArt.apart + AsterArt.gap + 3 * AsterArt.digit) * cell, height: CGFloat(AsterArt.high) * cell) }
+
+    /// The large one comes in a column so wide, where five small ones and "+5" have their place beside the button to its end, and in a
+    /// chat so high. Once there it stays to a little under that: a window's edge held at the border doesn't move the words back and forth.
+    static let comes = CGSize(width: 640, height: 500), stays = CGSize(width: 620, height: 480)
+    /// The size in so much room for a chat. `scale`: the screen's pixels to a point. Where three pixels don't make a cell, as on one that
+    /// isn't Retina, a large one's cells would be uneven.
+    func fitting(_ room: CGSize, scale: CGFloat) -> AsterSize {
+        let least = self == .large ? Self.stays : Self.comes, pixels = AsterSize.large.cell * scale
+        let column = min(room.width - 2 * ChatColumn.margin, ChatColumn.width)
+        return pixels == pixels.rounded() && column >= least.width && room.height >= least.height ? .large : .small
+    }
+}
+
 /// The big star and the small ones, over the composer. Core Animation is given each act's pictures once and shows them without the
 /// app: SwiftUI's own animations, and any timer, would have the window laid out for each picture, for as long as a model is at
 /// work, on the GPU it works with (see Breathing.swift). What stands still has no animation at all.
@@ -29,8 +50,6 @@ final class AsterView: NSView {
     }
     /// How long after a change the chat is read: a transcript changes up to 25 times a second.
     static let pause = Duration.milliseconds(400)
-    /// Room for the big star's box, five small ones and "+99".
-    static let size = CGSize(width: CGFloat(AsterArt.wide + AsterRow.places * AsterArt.apart + AsterArt.gap + 3 * AsterArt.digit) * AsterArt.cell, height: CGFloat(AsterArt.high) * AsterArt.cell)
     /// The animations' names: what is shown once; under it the act's first rounds, in which hands play along; and under those the round
     /// that goes on.
     static let once = "once", hands = "hands", round = "round"
@@ -48,6 +67,15 @@ final class AsterView: NSView {
             guard agents != oldValue else { return }
             row = AsterRow()
             if visible { stand(from: nil); read() }
+        }
+    }
+    /// How large it is. Another size changes where the figures stand and nothing of what they do.
+    var size = AsterSize.small {
+        didSet {
+            guard size != oldValue else { return }
+            arrange()
+            if visible, yields != yielded { stand(from: nil) }
+            tell()
         }
     }
     /// The person has seen the tick of a turn.
@@ -90,7 +118,7 @@ final class AsterView: NSView {
     private var made: [AsterCells: CGImage] = [:], last: [AsterCells: CGImage] = [:], little: [AsterCells: CGImage] = [:]
 
     init() {
-        super.init(frame: CGRect(origin: .zero, size: Self.size))
+        super.init(frame: CGRect(origin: .zero, size: size.box))
         wantsLayer = true
         layerContentsRedrawPolicy = .never
         setAccessibilityElement(false)
@@ -102,16 +130,23 @@ final class AsterView: NSView {
             one.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "hidden": NSNull()]
             layer?.addSublayer(one)
         }
-        let cell = AsterArt.cell, right = Self.size.width
+        number.anchorPoint = .zero
+        arrange()
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("Not from a nib") }
+    /// Where each figure stands in the view.
+    private func arrange() {
+        let cell = size.cell, right = size.box.width
+        setFrameSize(size.box)
+        invalidateIntrinsicContentSize()
         star.frame = CGRect(x: right - CGFloat(AsterArt.wide) * cell, y: 0, width: CGFloat(AsterArt.wide) * cell, height: CGFloat(AsterArt.high) * cell)
         for (place, one) in small.enumerated() {
             one.frame = CGRect(x: star.frame.minX - CGFloat((place + 1) * AsterArt.apart) * cell, y: 0, width: CGFloat(AsterArt.smallWide) * cell, height: CGFloat(AsterArt.smallHigh) * cell)
         }
-        number.anchorPoint = .zero
+        number.frame = numberFrame
     }
-    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("Not from a nib") }
 
-    override var intrinsicContentSize: NSSize { Self.size }
+    override var intrinsicContentSize: NSSize { size.box }
     override func isAccessibilityElement() -> Bool { false }
 
     // MARK: Following a chat
@@ -279,7 +314,7 @@ final class AsterView: NSView {
     }
     /// Where the number is, or would be: the far left of the row.
     private var numberFrame: CGRect {
-        let cells = row.more > 0 ? AsterArt.count(row.more).wide : -AsterArt.gap, cell = AsterArt.cell
+        let cells = row.more > 0 ? AsterArt.count(row.more).wide : -AsterArt.gap, cell = size.cell
         return CGRect(x: star.frame.minX - CGFloat(row.end * AsterArt.apart + AsterArt.gap + cells) * cell, y: 0, width: CGFloat(max(cells, 0)) * cell, height: CGFloat(AsterArt.smallHigh) * cell)
     }
     /// The figures that stand there now, the big star and its thing as one, each with all that it has something in during its act.
@@ -287,8 +322,8 @@ final class AsterView: NSView {
         guard shown, let act else { return [] }
         let big = AsterShape(frame: star.frame, cells: outlines[act] ?? AsterFilm.outline(act))
         guard !yields else { return [big] }
-        let little = zip(small, row.shown).compactMap { one, place in place.map { AsterShape(frame: one.frame, cells: AsterArt.small($0.state).outline) } }
-        return [big] + little + (row.more > 0 ? [AsterShape(frame: numberFrame, cells: AsterArt.count(row.more).outline, read: true)] : [])
+        let little = zip(small, row.shown).compactMap { one, place in place.map { AsterShape(frame: one.frame, cells: AsterArt.small($0.state).outline, close: true) } }
+        return [big] + little + (row.more > 0 ? [AsterShape(frame: numberFrame, cells: AsterArt.count(row.more).outline, close: true)] : [])
     }
     private var outlines: [AsterAct: AsterCells] = [:]
     private func tell() {
@@ -415,7 +450,7 @@ final class AsterView: NSView {
     func covers(_ point: CGPoint) -> Bool {
         guard let act else { return false }
         // Where it has nothing at its right, there is only the star.
-        let alone = act == .rests || act == .waitsForCrew, big = alone ? CGRect(x: star.frame.minX, y: 0, width: CGFloat(AsterArt.starWide) * AsterArt.cell, height: star.frame.height) : star.frame
+        let alone = act == .rests || act == .waitsForCrew, big = alone ? CGRect(x: star.frame.minX, y: 0, width: CGFloat(AsterArt.starWide) * size.cell, height: star.frame.height) : star.frame
         return big.contains(point) || !yielded && small.indices.contains { row.shown[$0] != nil && small[$0].frame.contains(point) } || !yielded && row.more > 0 && number.frame.contains(point)
     }
     /// Only a click for a menu is its own. Every other one goes to what is under it.
@@ -448,6 +483,7 @@ struct AsterFigure: NSViewRepresentable {
     var source: @MainActor () -> AsterView.Look?
     var shown = true
     var agents = true, moves = true
+    var size = AsterSize.small
     var limit = -CGFloat.infinity
     var stands: @MainActor ([AsterShape], CGFloat) -> Void = { _, _ in }
     var seen: @MainActor (_ turn: String) -> Void = { _ in }
@@ -460,6 +496,7 @@ struct AsterFigure: NSViewRepresentable {
     func updateNSView(_ view: AsterView, context: Context) {
         (view.seen, view.hide, view.settings, view.stands) = (seen, hide, settings, stands)
         (view.agents, view.moves) = (agents, moves)
+        view.size = size
         view.limit = limit
         view.shown = shown
         guard context.coordinator.chat != chat else { return }
@@ -470,7 +507,7 @@ struct AsterFigure: NSViewRepresentable {
         view.leave()
         view.stands([], -.infinity)
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: AsterView, context: Context) -> CGSize? { AsterView.size }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: AsterView, context: Context) -> CGSize? { size.box }
 }
 
 /// Where Aster stands: on the edge of the dock's topmost card, before the round of its end. The composer has it, over its card and
@@ -495,10 +532,10 @@ struct AsterPlace: View {
         if state.aster {
             GeometryReader { composer in
                 // The card over the composer, where there is one, begins the dock.
-                let edge = -composer.frame(in: .named(ChatDock.space)).minY, left = composer.size.width - AsterView.size.width - Self.end
+                let box = state.asterSize.box, edge = -composer.frame(in: .named(ChatDock.space)).minY, left = composer.size.width - box.width - Self.end
                 // The button to the column's end, in Aster's own room, with the air there has to be between them.
                 let limit = scroll.ground.button.map { $0 + Self.air - composer.frame(in: .named(Self.chat)).minX - left } ?? -.infinity
-                figure(limit: limit).offset(x: left, y: edge - AsterView.size.height)
+                figure(limit: limit).offset(x: left, y: edge - box.height)
             }
         }
     }
@@ -512,8 +549,19 @@ struct AsterPlace: View {
             // Behind other windows only that is asked.
             guard let state, let chat, let conversation, state.onScreen else { return nil }
             return .of(chat, conversation)
-        }, shown: scroll.roomy && !covered, agents: state.asterAgents, moves: state.asterMoves, limit: limit, stands: { [weak ground] in ground?.stand($0, limit: $1) }, seen: { [weak conversation] turn in conversation?.tickSeen = AsterSeen(turn: turn, at: .now) },
+        }, shown: scroll.roomy && !covered, agents: state.asterAgents, moves: state.asterMoves, size: state.asterSize, limit: limit, stands: { [weak ground] in ground?.stand($0, limit: $1) }, seen: { [weak conversation] turn in conversation?.tickSeen = AsterSeen(turn: turn, at: .now) },
                     hide: { [weak state] in state?.setAster(false) }, settings: { [weak state] in state?.openSettings(pane: .chats, section: AsterSettings.section) })
             .accessibilityHidden(true)
+    }
+}
+
+/// Tells the app how much room the window gives a chat, for Aster's size (`AsterSize`). It hears of it only as the size changes.
+struct AsterRoom: ViewModifier {
+    let state: PickerState
+    @Environment(\.displayScale) private var scale
+
+    func body(content: Content) -> some View {
+        let scale = scale, size = state.asterSize
+        content.onGeometryChange(for: AsterSize.self) { size.fitting($0.size, scale: scale) } action: { state.asterSize = $0 }
     }
 }

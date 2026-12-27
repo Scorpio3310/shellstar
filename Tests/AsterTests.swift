@@ -407,6 +407,16 @@ extension Tests {
         check(waving(row) == [1] && ids(row) == ["0", "1", "2", "8", "-"], "The next one has another place meanwhile: \(ids(row))")
         again = row.look(ended, now: at(6.8))
         check(ids(row) == ["0", "-", "2", "8", "-"] && again == nil, "Then it goes: \(ids(row))")
+        // One that goes on after all, as an agent does that is told more, has done with waving and stays.
+        row = AsterRow()
+        _ = row.look(crew(3), now: at(0))
+        ended = crew(3)
+        ended.agents.remove(at: 1)
+        ended.through = ["a1"]
+        _ = row.look(ended, now: at(5))
+        _ = row.look(crew(3), now: at(5.5))
+        _ = row.look(crew(3), now: at(7))
+        check(waving(row).isEmpty && ids(row) == ["0", "1", "2", "-", "-"] && row.shown[1]?.state == .works, "One that goes on after all stays: \(ids(row))")
         // Where another one wants the place it goes at once.
         row = AsterRow()
         _ = row.look(crew(6), now: at(0))

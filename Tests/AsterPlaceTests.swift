@@ -15,6 +15,8 @@ private final class AsterHost: NSHostingView<AnyView> {
 final class AsterChat {
     let state: PickerState, chat: OpenChat, conversation: ChatSessionController, engine = FakeChatEngine(), window: NSWindow
     private let host: AsterHost
+    /// Gives the chat other room, as a window's edge does, and the screen's pixels to a point.
+    private let room: (CGSize, CGFloat) -> AnyView
 
     static func turns(_ count: Int, long: Int = 3) -> [ChatTurn] {
         (0 ..< count).map { number in
@@ -30,7 +32,7 @@ final class AsterChat {
         let text = [line, line, "```swift\n\(code)\n```", line, table, line + " " + line, line].joined(separator: "\n\n")
         return turns(6) + [ChatTurn(id: "mixed", items: [AsterRig.item("mu", .user(ChatUserMessage(text: "Is it rounded twice?"))), AsterRig.item("ma", .assistant(ChatText(text: text, streaming: false)))], stop: .endTurn)]
     }
-    init(_ root: URL, _ turns: [ChatTurn], size: CGSize = CGSize(width: 760, height: 620), dark: Bool = false, aster: Bool = true, folder: String = "/tmp/coffee-store") {
+    init(_ root: URL, _ turns: [ChatTurn], size: CGSize = CGSize(width: 760, height: 620), dark: Bool = false, aster: Bool = true, scale: CGFloat = 2, folder: String = "/tmp/coffee-store") {
         let fake = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) }), engine = engine
         state = PickerState(store: Store(root.appendingPathComponent("aster-place-\(UUID().uuidString)")), handoff: { _ in }, chats: { _ in [] },
                             fetch: { _, _ in Catalog(state: .timeout) }, services: Tests.inert, engines: { _, _ in fake })
@@ -42,12 +44,19 @@ final class AsterChat {
         window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        host = AsterHost(rootView: AnyView(ChatConversationView(state: state, chat: chat, conversation: conversation).frame(width: size.width, height: size.height).environment(\.appearsActive, true)))
+        let (state, chat, conversation) = (state, chat, conversation)
+        room = { AnyView(ChatConversationView(state: state, chat: chat, conversation: conversation).frame(width: $0.width, height: $0.height).environment(\.appearsActive, true).environment(\.displayScale, $1)) }
+        host = AsterHost(rootView: room(size, scale))
         window.contentView = host
     }
     func rest(_ milliseconds: Int = 20) async {
         try? await Task.sleep(for: .milliseconds(milliseconds))
         host.layoutSubtreeIfNeeded()
+    }
+    func resize(_ size: CGSize, scale: CGFloat = 2) async {
+        window.setContentSize(size)
+        host.rootView = room(size, scale)
+        for _ in 0 ..< 3 { await rest(40) }
     }
     /// Until the column has come to rest at its end.
     func settle() async {
@@ -85,7 +94,9 @@ final class AsterChat {
 
 extension Tests {
     static func asterPlace(_ root: URL) async throws {
-        try await asterStands(root)
+        try await asterFits(root)
+        try await asterStands(root, wide: 760, .large)
+        try await asterStands(root, wide: 660, .small)
         try await asterHides(root)
         try await asterStays(root)
         try await asterMovesNothing(root)
@@ -95,10 +106,65 @@ extension Tests {
         try await asterReads(root)
     }
 
-    /// The column's length, its place and the dock's height in every act, with every number of subagents, on and off.
-    private static func asterStands(_ root: URL) async throws {
+    /// How large it is goes by the chat's room and the screen alone, and the words move once as a window crosses the border.
+    private static func asterFits(_ root: URL) async throws {
+        func fits(_ size: AsterSize, _ column: CGFloat, _ height: CGFloat = 600, _ scale: CGFloat = 2) -> AsterSize { size.fitting(CGSize(width: column + 2 * ChatColumn.margin, height: height), scale: scale) }
+        check(fits(.small, 640) == .large && fits(.small, 639) == .small && fits(.large, 620) == .large && fits(.large, 619) == .small, "It is large in a column of 640 points, and stays so to 620")
+        check(fits(.small, 680, 500) == .large && fits(.small, 680, 499) == .small && fits(.large, 680, 480) == .large && fits(.large, 680, 479) == .small, "In a chat 500 points high, and stays so to 480")
+        check(AsterSize.allCases.allSatisfy { fits($0, 680, 600, 1) == .small && fits($0, 2000, 900) == .large }, "On a screen that isn't Retina it is small, in any room")
+        // The large row beside the button, which is 30 points wide in the middle: as narrow as it may be.
+        let row = CGFloat(AsterArt.wide + AsterRow.places * AsterArt.apart + AsterArt.gap + 2 * AsterArt.digit) * AsterSize.large.cell + AsterPlace.end
+        check(row + AsterPlace.air + 15 <= AsterSize.stays.width / 2, "There five small ones and +5 leave the button its room: \(row) of \(AsterSize.stays.width / 2)")
+        for size in AsterSize.allCases {
+            let side = size.cell * 2
+            check(side == side.rounded() && size.box.width * 2 == (size.box.width * 2).rounded() && ChatColumn.under(aster: size) == size.box.height - 4, "A cell of the \(size) one is \(side) whole pixels wide, and the column ends over it")
+        }
+        check(ChatColumn.under(aster: .small) == 40 && ChatColumn.under(aster: .large) == 62 && ChatColumn.under(aster: nil) == 12, "The room under the last row: 40, 62, and 12 without it")
+
+        // A window drawn over the border and back, in steps: once each way, and the column stays at its end.
         let bench = AsterChat(root, AsterChat.turns(12))
         await bench.settle()
+        check(bench.state.asterSize == .large && bench.aster?.size == .large && bench.patch?.size == .large, "In a chat of 760 points it is large")
+        var sizes: [AsterSize] = [bench.state.asterSize], away: [String] = [], widths: [CGFloat] = []
+        for wide in Array(stride(from: CGFloat(700), through: 650, by: -5)) + [668, 687, 668, 687, 668] + Array(stride(from: CGFloat(650), through: 700, by: 5)) + [687, 668, 687] {
+            await bench.resize(CGSize(width: wide, height: 620))
+            if bench.state.asterSize != sizes.last { sizes.append(bench.state.asterSize); widths.append(wide) }
+            guard let view = bench.aster, let column = bench.column else { away.append("\(wide): gone"); continue }
+            for _ in 0 ..< 20 where abs(ChatScrollEnd(column).gap) > 1 { await bench.rest(20) }
+            let place = view.convert(view.bounds, to: nil), words = column.contentView.contentInsets.bottom + ChatColumn.under(aster: bench.state.asterSize)
+            if abs(ChatScrollEnd(column).gap) > 1 || view.size != bench.state.asterSize || view.bounds.size != view.size.box || bench.patch?.bounds.size != view.size.box || words < place.maxY - 0.5 || abs(place.maxX - ((wide + min(wide - 48, 680)) / 2 - 18)) > 1 {
+                away.append("\(wide): \(ChatScrollEnd(column).gap) \(view.size) \(place) \(words)")
+            }
+        }
+        check(sizes == [.large, .small, .large] && widths == [665, 690], "A window drawn narrower and wider changes it once each way, and not back and forth at the border: \(sizes) at \(widths)")
+        check(away.isEmpty, "At every width the column is at its end over it, and it stands where it should: \(away.prefix(4))")
+        await bench.resize(CGSize(width: 760, height: 470))
+        check(bench.aster?.size == .small, "In a low chat it is small")
+        await bench.resize(CGSize(width: 760, height: 620))
+        check(bench.aster?.size == .large, "And large again in a high one")
+        await bench.resize(CGSize(width: 760, height: 620), scale: 1)
+        check(bench.aster?.size == .small, "On another screen it is small")
+        await bench.resize(CGSize(width: 760, height: 620))
+        // At work: the same animations go on through a change of size.
+        guard let view = bench.aster else { return check(false, "Aster stands there") }
+        view.show(.uses(.command), .straight)
+        let before = view.star.animation(forKey: AsterView.round)?.beginTime
+        await bench.resize(CGSize(width: 650, height: 620))
+        check(view === bench.aster && view.size == .small && view.star.animation(forKey: AsterView.round)?.beginTime == before && before != nil && view.act == .uses(.command), "What it does goes on as its size changes")
+        await bench.close()
+        // The size is the app's, so the next chat opens with it.
+        let low = AsterChat(root, AsterChat.turns(3), size: CGSize(width: 360, height: 620))
+        low.state.asterSize = .large
+        await low.settle()
+        check(low.aster?.size == .small && low.state.asterSize == .small, "A narrow chat that opens after a wide one has the small one")
+        await low.close()
+    }
+
+    /// The column's length, its place and the dock's height in every act, with every number of subagents, on and off.
+    private static func asterStands(_ root: URL, wide: CGFloat, _ size: AsterSize) async throws {
+        let bench = AsterChat(root, AsterChat.turns(12), size: CGSize(width: wide, height: 620))
+        await bench.settle()
+        check(bench.aster?.size == size, "In a chat \(Int(wide)) points wide it is \(size)")
         guard let view = bench.aster, let column = bench.column else { return check(false, "Aster stands in a chat that has begun") }
         let calm = bench.stand
         check(!view.isHidden && view.act == .rests && abs(calm[3]) <= 1, "Aster stands in a chat that has begun and shows its end, and rests: \(String(describing: view.act)) \(calm)")
@@ -112,9 +178,10 @@ extension Tests {
         check(moved.isEmpty, "In each of the \(AsterAct.all.count) acts the column is as long, stands where it stood, and the dock is as high: \(calm) \(moved.joined(separator: "; "))")
 
         // On the edge of the dock's card, before the round of its end, and over no row.
-        let place = view.convert(view.bounds, to: nil), dock = column.contentView.contentInsets.bottom, right = (bench.window.frame.width + ChatColumn.width) / 2
+        let place = view.convert(view.bounds, to: nil), dock = column.contentView.contentInsets.bottom, right = (wide + min(wide - 2 * ChatColumn.margin, ChatColumn.width)) / 2
         check(abs(place.minY - (dock - 4)) < 1 && abs(place.maxX - (right - AsterPlace.end)) < 1, "It stands on the topmost card's edge, 18 points before its end: \(place), the dock is \(dock) high")
-        let words = dock + ChatColumn.under(aster: true)
+        check(bench.aster?.size == size && place.size == size.box, "And no act has changed its size")
+        let words = dock + ChatColumn.under(aster: size)
         check(words >= place.maxY - 0.5, "The last row ends over it: at \(words), and it is \(place.maxY) high")
 
         // Out of the composer's shadow, in dark, where that is deep; and under what hangs over the composer.
@@ -174,11 +241,11 @@ extension Tests {
         check(crewed.aster == nil && ([one.star, one.number] + one.small).allSatisfy { $0.animationKeys() == nil } && one.looks == looks, "Switched off while ten agents work it is gone at once, and nothing of it goes on")
         await crewed.close()
 
-        // Off, at once: no view, and the 28 points are the text's again. And on.
+        // Off, at once: no view, and its room is the text's again. And on.
         bench.state.setAster(false)
         for _ in 0 ..< 3 { await bench.rest(100) }
         let off = bench.stand
-        check(bench.aster == nil && calm[0] - off[0] == 28 && off[2] == calm[2] && abs(off[3]) <= 1, "Off, there is no view of it, 12 points are under the last row, and the dock is as high: \(off)")
+        check(bench.aster == nil && calm[0] - off[0] == ChatColumn.under(aster: size) - 12 && off[2] == calm[2] && abs(off[3]) <= 1, "Off, there is no view of it, 12 points are under the last row, and the dock is as high: \(off)")
         bench.state.setAster(true)
         for _ in 0 ..< 3 { await bench.rest(100) }
         check(bench.aster?.isHidden == false && bench.stand == calm, "And on again it is as it was: \(bench.stand)")
@@ -334,8 +401,8 @@ extension Tests {
             await bench.settle()
             guard let column = bench.column else { continue }
             var way: [CGFloat] = []
-            // What the last row ends over is Aster's 28 points: the text itself is measured from the column's top.
-            let end = ChatScrollEnd(column).offset - (on ? 28 : 0)
+            // What the last row ends over is Aster's room: the text itself is measured from the column's top.
+            let end = ChatScrollEnd(column).offset - (on ? ChatColumn.under(aster: bench.state.asterSize) - 12 : 0)
             NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: column)
             for up in [CGFloat(0), 5, 12, 40, 300, 900, 2000] {
                 bench.scroll(to: end - up)
@@ -370,14 +437,14 @@ extension Tests {
     /// Long lines, code, a table and a card pass under it: they don't run through it, and everything beside it is as without it.
     private static func asterPasses(_ root: URL) async throws {
         for dark in [true, false] {
-            let with = AsterChat(root, AsterChat.mixed, dark: dark), without = AsterChat(root, AsterChat.mixed, dark: dark, aster: false)
+            let room = CGSize(width: dark ? 760 : 660, height: 620), with = AsterChat(root, AsterChat.mixed, size: room, dark: dark), without = AsterChat(root, AsterChat.mixed, size: room, dark: dark, aster: false)
             await with.settle()
             await without.settle()
             guard let view = with.aster, let patch = with.patch, let column = with.column else { check(false, "Aster stands there"); continue }
             let end = ChatScrollEnd(column).offset
             guard let calm = with.picture() else { continue }
             var through: [String] = [], beside: [String] = [], passed = 0
-            // From where both have left their ends, 28 points apart, up over all there is in the turn.
+            // From where both have left their ends, which are not at one place, up over all there is in the turn.
             for up in stride(from: CGFloat(66), through: 710, by: 43) {
                 // The button comes with the first step, and takes a moment.
                 for bench in [with, without] { bench.scroll(to: end - up); await bench.rest(up < 100 ? 600 : 30); bench.scroll(to: end - up) }
@@ -394,9 +461,11 @@ extension Tests {
             await without.close()
         }
         // Between two arms of the star it is as much as on the star itself, and beside an arm less with every point.
-        let cells = AsterFilm.outline(.rests), cover = AsterGroundView.cover(cells), edge = Int(AsterGroundView.fade) * 2, wide = cells.wide * AsterGroundView.pixels + edge * 2
-        func at(_ x: Int, _ y: Int) -> Double { cover[(edge + y * AsterGroundView.pixels) * wide + edge + x * AsterGroundView.pixels] }
-        check(at(11, 17) == 1 && at(14, 30) == 1 && at(-1, 21) < 1 && at(-1, 21) > at(-3, 21) && at(-5, 21) < 0.2 && cover[(edge + 50) * wide] < 0.02, "Its ground lies in the gaps between the arms and is soon over outside: \([at(11, 17), at(-1, 21), at(-3, 21), at(-5, 21)])")
+        for pixels in [2, 3] {
+        let cells = AsterFilm.outline(.rests), cover = AsterGroundView.cover(cells, pixels: pixels), edge = Int(AsterGroundView.fade) * 2, wide = cells.wide * pixels + edge * 2
+        func at(_ x: Int, _ y: Int) -> Double { cover[(edge + y * pixels) * wide + edge + x * pixels] }
+        check(at(7, 17) == 1 && at(14, 41) == 1 && !cells.has(7, 17) && !cells.has(14, 41) && at(-1, 21) < 1 && at(-1, 21) > at(-3, 21) && at(-5, 21) < 0.2 && cover[(edge + 50) * wide] < 0.02, "Its ground lies in the gaps between the arms and is soon over outside, \(pixels) pixels to a cell: \([at(7, 17), at(14, 41), at(-1, 21), at(-3, 21), at(-5, 21)])")
+        }
         // The card that asks, with its buttons at that end.
         let asks = AsterChat(root, AsterChat.turns(8), dark: true)
         await asks.settle()
@@ -424,7 +493,7 @@ extension Tests {
 
     /// The button to the column's end and the small ones: where there is no room for both, those give way while it is there.
     private static func asterYields(_ root: URL) async throws {
-        for (width, gives) in [(360.0, true), (760, false)] {
+        for (width, gives) in [(360.0, true), (660, false), (690, false), (760, false)] {
             let bench = AsterChat(root, AsterChat.turns(12), size: CGSize(width: width, height: 640))
             await bench.settle()
             Task { try? await bench.conversation.send("Split this") }
@@ -446,8 +515,8 @@ extension Tests {
                   "In a window \(Int(width)) wide with ten agents the small ones \(gives ? "give way to" : "stand beside") the button, and Aster stays: \(view.figures.count) figures")
             check(nearest >= button + AsterPlace.air - 0.5 && (ground >= button + AsterPlace.air - 0.5 || nearest - ground <= AsterGroundView.fade) && ground >= button, "Neither they nor their ground reach the button: it ends at \(button), they begin at \(nearest) and their ground at \(ground)")
             check(patch.patches.count { !$0.isHidden } == view.figures.count && patch.lies == 1, "Each that stands there has its ground")
-            let most = view.figures.map { figure in (figure.read, patch.made[figure.cells].map { Self.steps($0).most } ?? 0) }
-            check(most.count { $0.0 } == (gives ? 0 : 1) && most.allSatisfy { $0.0 ? $0.1 > 220 : (140 ... 180).contains($0.1) }, "The number has more of it than the stars, so that no letter runs into it: \(most)")
+            let most = view.figures.map { figure in (figure.close, patch.made[figure.cells].map { Self.steps($0).most } ?? 0) }
+            check(most.count { $0.0 } == (gives ? 0 : 6) && most.allSatisfy { $0.0 ? $0.1 > 220 : (140 ... 180).contains($0.1) }, "The number and the small ones have more of it than the star, so that no letter runs into them: \(most)")
             bench.scroll(to: .greatestFiniteMagnitude)
             check(await until { bench.patch?.ground?.button == nil }, "At the end the button goes")
             for _ in 0 ..< 3 { await bench.rest(60) }
@@ -558,7 +627,7 @@ extension AsterChat {
     /// passes shows with more than half its strength. `beside`: pixels beyond their ground that are another than without Aster, and
     /// where. `under`: something of the column is where they stand.
     static func compare(_ one: NSBitmapImageRep, _ calm: NSBitmapImageRep, _ other: NSBitmapImageRep?, _ view: AsterView) -> (through: Int, loud: Int, beside: Int, under: Bool, box: CGRect) {
-        let place = view.convert(view.bounds, to: nil), cell = AsterArt.cell
+        let place = view.convert(view.bounds, to: nil), cell = view.size.cell, pixels = Int(cell * 2)
         let figures = view.figures.map { AsterShape(frame: $0.frame.offsetBy(dx: place.minX, dy: place.minY), cells: $0.cells) }
         guard let a = one.bitmapData, let c = calm.bitmapData else { return (-1, -1, -1, false, .null) }
         let b = other?.bitmapData, wide = one.pixelsWide, high = one.pixelsHigh, row = one.bytesPerRow
@@ -566,7 +635,7 @@ extension AsterChat {
             let k = (high - 1 - y) * row + x * 4
             return (0 ..< 3).map { abs(Int(one[k + $0]) - Int(two[k + $0])) }.max() ?? 0
         }
-        let fade = AsterGroundView.fade, grounds = figures.map { (from: $0.frame.insetBy(dx: -fade, dy: -fade), cover: AsterGroundView.cover($0.cells), wide: $0.cells.wide * AsterGroundView.pixels + Int(fade) * 4) }
+        let fade = AsterGroundView.fade, grounds = figures.map { (from: $0.frame.insetBy(dx: -fade, dy: -fade), cover: AsterGroundView.cover($0.cells, pixels: pixels), wide: $0.cells.wide * pixels + Int(fade) * 4) }
         // Inside the composer's card, whose edge is drawn a little otherwise with a view in it where no window is on a display.
         let card = CGRect(x: view.window.map { $0.frame.width - place.maxX } ?? 0, y: 20, width: 0, height: place.minY - 22).union(CGRect(x: place.maxX, y: 20, width: 0, height: place.minY - 22))
         var (through, loud, beside, under, box) = (0, 0, 0, false, CGRect.null)
@@ -607,7 +676,7 @@ extension AsterChat {
             for x in 0 ..< cells.wide {
                 guard let colour = ink.colour(cells[x, y]) else { continue }
                 var pixel = [Int](repeating: 0, count: 5)
-                picture.getPixel(&pixel, atX: Int((place.minX + (CGFloat(x) + 0.5) * AsterArt.cell) * 2), y: picture.pixelsHigh - Int((place.maxY - (CGFloat(y) + 0.5) * AsterArt.cell) * 2))
+                picture.getPixel(&pixel, atX: Int((place.minX + (CGFloat(x) + 0.5) * aster.size.cell) * 2), y: picture.pixelsHigh - Int((place.maxY - (CGFloat(y) + 0.5) * aster.size.cell) * 2))
                 all += 1
                 if (0 ..< 3).contains(where: { abs(pixel[$0] - Int(colour >> UInt32(16 - $0 * 8) & 255)) > 3 }) { off += 1 }
             }

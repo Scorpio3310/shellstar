@@ -9,8 +9,10 @@ import SwiftUI
 struct AsterShape: Equatable {
     var frame: CGRect
     var cells: AsterCells
-    /// It is read, as the number is: letters behind it would run into it.
-    var read = false
+    /// Letters behind it would run into it: the number, which is read, and the small ones, which stand close beside one another.
+    var close = false
+    /// A cell's width in points.
+    var cell: CGFloat { frame.width / CGFloat(max(cells.wide, 1)) }
 }
 
 /// What Aster (`AsterView`), the patch behind it (`AsterGroundView`), the column (`ChatScroll`) and the button to its end know of
@@ -42,21 +44,30 @@ final class AsterGround {
 
 /// The patch. It lies over the column and under the dock with its shadow, so that Aster stands on the same ground as at the end.
 final class AsterGroundView: NSView {
-    /// How much of the ground lies in a figure's gaps and at its edge, how much behind the number and with Increase Contrast, and how
-    /// far it fades out from there.
+    /// How much of the ground lies in a figure's gaps and at its edge, how much behind the number and the small ones and with Increase
+    /// Contrast, and how far it fades out from there.
     static let part = 0.6, strong = 0.9, fade: CGFloat = 6
     /// So many cells apart, what is between two parts of a figure is a gap of it, as between a star's arms.
-    static let gap = Int(10 / AsterArt.cell)
+    static let gap = 10
     private(set) weak var ground: AsterGround?
     /// Cut off at the card's edge under it.
     let room = CALayer()
     private(set) var patches: [CALayer] = []
     /// The patches of the outlines, each made once.
     private(set) var made: [AsterCells: CGImage] = [:]
-    private var colour: [Double] = []
+    private var colour: [Double] = [], cell: CGFloat = 0
+    /// As large as Aster's own view, on which it lies.
+    var size = AsterSize.small {
+        didSet {
+            guard size != oldValue else { return }
+            setFrameSize(size.box)
+            invalidateIntrinsicContentSize()
+            lay()
+        }
+    }
 
     init() {
-        super.init(frame: CGRect(origin: .zero, size: AsterView.size))
+        super.init(frame: CGRect(origin: .zero, size: size.box))
         wantsLayer = true
         layerContentsRedrawPolicy = .never
         setAccessibilityElement(false)
@@ -66,7 +77,7 @@ final class AsterGroundView: NSView {
         layer?.addSublayer(room)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("Not from a nib") }
-    override var intrinsicContentSize: NSSize { AsterView.size }
+    override var intrinsicContentSize: NSSize { size.box }
     override func isAccessibilityElement() -> Bool { false }
     // What is under it stays the column's: a click, a selection, a link.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -92,13 +103,13 @@ final class AsterGroundView: NSView {
     /// Puts a patch under each figure, or none where nothing passes.
     func lay() {
         guard let ground, ground.away > 0, !ground.figures.isEmpty, window != nil else { room.isHidden = true; return }
-        dress()
-        let reach = Self.fade
+        dress(ground.figures[0].cell)
+        let reach = Self.fade, box = size.box
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        let left = max(-reach, min(ground.limit, AsterView.size.width))
-        room.frame = CGRect(x: left, y: 0, width: AsterView.size.width + reach - left, height: AsterView.size.height + reach)
+        let left = max(-reach, min(ground.limit, box.width))
+        room.frame = CGRect(x: left, y: 0, width: box.width + reach - left, height: box.height + reach)
         while patches.count < ground.figures.count {
             let patch = CALayer()
             room.addSublayer(patch)
@@ -115,17 +126,17 @@ final class AsterGroundView: NSView {
         room.isHidden = false
     }
 
-    /// The page's colour, and how much of it, as they are now.
-    private func dress() {
+    /// The page's colour, how much of it, and how large the figures' cells are, as they are now.
+    private func dress(_ cell: CGFloat) {
         var page = NSColor.textBackgroundColor
         effectiveAppearance.performAsCurrentDrawingAppearance { page = NSColor.textBackgroundColor.usingColorSpace(.sRGB) ?? page }
         let now: [Double] = [page.redComponent, page.greenComponent, page.blueComponent].map { Double($0) } + [AsterView.Wishes.now.strong ? 1 : 0]
-        if now != colour { (colour, made) = (now, [:]) }
+        if now != colour || cell != self.cell { (colour, self.cell, made) = (now, cell, [:]) }
     }
     private func picture(_ figure: AsterShape) -> CGImage? {
-        let cells = figure.cells, most = figure.read || colour[3] == 1 ? Self.strong : Self.part
+        let cells = figure.cells, most = figure.close || colour[3] == 1 ? Self.strong : Self.part
         if let one = made[cells] { return one }
-        let cover = Self.cover(cells), wide = cells.wide * Self.pixels + Int(Self.fade) * 4, high = cover.count / wide
+        let pixels = Int((cell * 2).rounded()), cover = Self.cover(cells, pixels: pixels), wide = cells.wide * pixels + Int(Self.fade) * 4, high = cover.count / wide
         var bytes = [UInt8](repeating: 0, count: cover.count * 4)
         for (index, part) in cover.enumerated() where part > 0 {
             for one in 0 ..< 3 { bytes[index * 4 + one] = UInt8((colour[one] * part * most * 255).rounded()) }
@@ -137,11 +148,9 @@ final class AsterGroundView: NSView {
         made[cells] = one
         return one
     }
-    /// A cell's width in pixels: two for a point.
-    static let pixels = Int(AsterArt.cell * 2)
     /// How much of a patch is where, two pixels to a point, with room for its edge all around: all of it on the figure and in its
-    /// gaps, and less with every point away from there.
-    static func cover(_ cells: AsterCells) -> [Double] {
+    /// gaps, and less with every point away from there. `pixels`: how many a cell is wide.
+    static func cover(_ cells: AsterCells, pixels: Int = 2) -> [Double] {
         var whole = cells
         for y in 0 ..< cells.high {
             for x in 0 ..< cells.wide where !cells.has(x, y) {
@@ -178,7 +187,11 @@ final class AsterGroundView: NSView {
 /// The patch in a window of SwiftUI's.
 struct AsterGroundFigure: NSViewRepresentable {
     let ground: AsterGround
+    var size = AsterSize.small
     func makeNSView(context: Context) -> AsterGroundView { AsterGroundView() }
-    func updateNSView(_ view: AsterGroundView, context: Context) { view.join(ground) }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: AsterGroundView, context: Context) -> CGSize? { AsterView.size }
+    func updateNSView(_ view: AsterGroundView, context: Context) {
+        view.size = size
+        view.join(ground)
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: AsterGroundView, context: Context) -> CGSize? { size.box }
 }

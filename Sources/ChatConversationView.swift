@@ -9,8 +9,8 @@ enum ChatColumn {
     /// The room over the first row.
     static let over: CGFloat = 20
     /// And under the last one: with Aster on, as much as it stands over the composer's edge, whatever it does and also while it
-    /// hides. So it never stands over words, and the text never moves for it.
-    static func under(aster: Bool) -> CGFloat { aster ? 40 : 12 }
+    /// hides. So it never stands over words, and the text never moves for it. The dock begins 4 points over its first card.
+    static func under(aster: AsterSize?) -> CGFloat { aster.map { $0.box.height - 4 } ?? 12 }
 
     /// `contrast`: the colours with Increase Contrast on, where they differ.
     static func tone(_ light: NSColor, _ dark: NSColor, contrast: (light: NSColor, dark: NSColor)? = nil) -> Color {
@@ -136,7 +136,7 @@ struct ChatConversationView: View {
                 GoneOnLine(state: state, chat: chat).id("went")
                 if conversation.fromSearch, conversation.phase == .resting, !blocks.isEmpty, state.available(chat.folder) { ChatRestingLine(harness: chat.harness.name).padding(.top, 14) }
             }
-            .chatColumn(rows.heights, under: ChatColumn.under(aster: state.aster))
+            .chatColumn(rows.heights, under: ChatColumn.under(aster: state.aster ? state.asterSize : nil))
             .environment(\.chatScroll, scroll)
             .background(ChatScrollWatch(scroll: scroll))
         }
@@ -208,7 +208,7 @@ struct ChatConversationView: View {
                 .frame(maxWidth: ChatColumn.width)
                 // Over the column and under the dock with its shadow: what Aster stands before while words pass there.
                 .background(alignment: .topTrailing) {
-                    if state.aster { AsterGroundFigure(ground: scroll.ground).offset(x: -AsterPlace.end, y: -AsterView.size.height).allowsHitTesting(false).accessibilityHidden(true) }
+                    if state.aster { AsterGroundFigure(ground: scroll.ground, size: state.asterSize).offset(x: -AsterPlace.end, y: -state.asterSize.box.height).allowsHitTesting(false).accessibilityHidden(true) }
                 }
                 .padding(.horizontal, ChatColumn.margin).padding(.top, 4).padding(.bottom, 14)
                 .frame(maxWidth: .infinity)
@@ -235,6 +235,7 @@ struct ChatConversationView: View {
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { foot = $0 }
         .environment(\.chatFoot, foot)
         .coordinateSpace(.named(AsterPlace.chat))
+        .modifier(AsterRoom(state: state))
         // ⌘+, ⌘− and ⌘0 are of both views of a chat.
         .environment(\.chatType, .beside(terminal: state.terminals.fontSize))
     }

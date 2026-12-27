@@ -151,8 +151,6 @@ enum AsterArt {
     typealias Words = [(Int, Unicode.Scalar)]
     private typealias P = AsterPieces
 
-    /// A cell's width in points.
-    static let cell: CGFloat = 1
     /// The big star's box in cells: the star at its left, always in one place, and its thing in the rest. The star alone.
     static let wide = 60, high = 44, starWide = 29, starHigh = 30
     /// A small one's: 18 cells high, with room for its sign over it, and how far one stands from the next.

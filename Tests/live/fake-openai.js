@@ -113,9 +113,12 @@ function plan(body) {
 function sse(res, data) { res.write('event: ' + data.type + '\ndata: ' + JSON.stringify(data) + '\n\n'); }
 const chunks = (s, n) => { const o = []; for (let i = 0; i < s.length; i += n) o.push(s.slice(i, i + n)); return o; };
 
+// With SHELLSTAR_LIVE_COUNT, the address of a counter with a real tokenizer (Tests/live/count.py), a request takes what that says.
+const tally = async (body, quiet) => process.env.SHELLSTAR_LIVE_COUNT ? (await (await fetch(process.env.SHELLSTAR_LIVE_COUNT + (quiet ? '/quiet' : '/'), { method: 'POST', body: JSON.stringify(body) })).json()).total : 0;
+
 async function responses(body, res, k) {
   const parts = plan(body), rid = 'resp_fake' + String(k).padStart(4, '0'), created = Math.floor(Date.now() / 1000);
-  const input = Math.max(1, Math.round(JSON.stringify(body.input || []).length / 4) + Math.round((body.instructions || '').length / 4));
+  const input = await tally(body) || Math.max(1, Math.round(JSON.stringify(body.input || []).length / 4) + Math.round((body.instructions || '').length / 4));
   const output = Math.max(1, Math.round(JSON.stringify(parts).length / 4));
   const usage = { input_tokens: input, input_tokens_details: { cached_tokens: 0 }, output_tokens: output, output_tokens_details: { reasoning_tokens: parts.some((p) => p.kind === 'reasoning') ? 12 : 0 }, total_tokens: input + output };
   const base = { id: rid, object: 'response', created_at: created, model: body.model, output: [], parallel_tool_calls: false, tool_choice: 'auto', tools: [] };

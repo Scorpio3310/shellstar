@@ -2,7 +2,8 @@ import Foundation
 
 /// The context popover's side of the window: what it shows of a chat, and what its buttons do.
 extension PickerState {
-    /// Whether the app works out what fills a chat's context: Claude Code's and Codex's, in their terminal or the Chat view.
+    /// Whether the harness has a count of its own of what fills a chat's context, or records with its counts: Claude Code
+    /// and Codex, in their terminal or the Chat view. For the others the app estimates it (see `filledContext`).
     func measures(_ chat: OpenChat) -> Bool { ["claude", "codex"].contains(chat.tool) }
 
     /// The model's context window as the engine lists it, as the status bar has it. The list is of the selected project's
@@ -26,13 +27,23 @@ extension PickerState {
         return profile(of: chat).context.map { ($0, false) }
     }
 
-    /// What the context popover shows for a chat: its report, else the status bar's tokens alone.
-    func contextPanel(_ chat: OpenChat) -> ContextPanel {
+    /// The context's popover opened over a chat, or closed. What fills the context of a chat in the terminal of a harness other than
+    /// Claude Code and Codex is worked out from its records, which are read only then, and again every few seconds while it is open
+    /// and the chat counts.
+    func openedContext(_ chat: OpenChat, _ open: Bool) {
+        contextOpen = open ? chat.id : contextOpen == chat.id ? nil : contextOpen
+        contextLater?.cancel()
+        (contextLater, contextReadAt) = (nil, nil)
+        if open { measureContext(chat) } else { contextWeights[chat.id] = nil }
+    }
+    /// What the context popover shows for a chat: its report, else the status bar's tokens alone. Not `filled`: the count alone,
+    /// for what only asks how full it is, at every draw.
+    func contextPanel(_ chat: OpenChat, filled: Bool = true) -> ContextPanel {
         let facts = chat.conversation?.facts ?? chatFacts[chat.id]
         let known = StatusItem.model(launched: chat.model, facts: facts, catalog: catalog(of: chat))
         let said = facts?.model ?? "", tokens = StatusItem.tokens(facts: facts, usage: chat.usage)
         // The count and the window the status bar says too (see `shownContext`).
-        return ContextPanel.make(shownContext(chat), ContextPanel.Facts(
+        return ContextPanel.make(filled ? filledContext(chat) : shownContext(chat), ContextPanel.Facts(
             tool: chat.tool, model: known?.id ?? (said.isEmpty ? chat.model : said), engine: (chat.engine ?? engine).name,
             engineWindow: listedWindow(chat), tokens: tokens,
             folder: chat.folder, running: chat.running, chatMode: chat.conversation != nil,

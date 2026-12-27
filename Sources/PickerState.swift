@@ -98,6 +98,13 @@ struct Services: Sendable {
         default: nil
         }
     }
+    /// What fills the context of a Codex conversation in the Chat view, from its rollout.
+    var rollout: @Sendable (_ session: String, _ window: Int?) -> ContextReport? = { CodexStore.context(of: $0, window: $1) }
+    /// What a conversation in the terminal of another harness is made of, from its records.
+    var weight: @Sendable (_ tool: String, _ folder: String, _ session: String) -> ContextWeight? = { weigh($0, $1, $2) }
+    static func weigh(_ tool: String, _ folder: String, _ session: String) -> ContextWeight? {
+        ChatHistory.read(harness: tool, folder: folder, session: session, pictures: nil).map { .of($0.turns) }
+    }
     /// Whether the engine's own program is where it is looked for.
     var present: @Sendable (any Engine) -> Bool = { $0.present() }
     /// Which version a harness's own program says it is. The command line is whole, shell included.
@@ -782,6 +789,17 @@ final class PickerState {
         guard let claude = engine as? ClaudeStreamEngine else { return nil }
         return try await claude.contextUsage()
     }
+    /// The tools and MCP servers a chat's engine said it has, as one number: another one, other tools. Nil: it has not said.
+    @ObservationIgnored var contextSetup: @Sendable (any ChatEngine) -> Int? = { ($0 as? ClaudeStreamEngine)?.toolset }
+    /// What fills the context of the Codex chats in the Chat view, as their rollouts said it last.
+    var rolloutContext: [OpenChat.ID: ContextReport] = [:]
+    /// The chat whose context popover is open, and what its conversation in the terminal is made of (see `openedContext`).
+    @ObservationIgnored var contextOpen: OpenChat.ID?
+    var contextWeights: [OpenChat.ID: ContextWeight] = [:]
+    /// When those records were last read, how long until they may be again, and the read that waits for that.
+    @ObservationIgnored var contextReadAt: ContinuousClock.Instant?
+    @ObservationIgnored var contextPause: Duration = .seconds(5)
+    @ObservationIgnored var contextLater: Task<Void, Never>?
     /// The engines of the Claude Code chats in the Chat view, which are asked for that count (see `countingContext`).
     @ObservationIgnored var contextCounters: [OpenChat.ID: ContextCounter] = [:]
     /// Where Claude Code begins compacting by itself, by the window, as its own count in the Chat view last said it: 0
@@ -1456,14 +1474,43 @@ final class PickerState {
     /// or Claude Code's status line, a turn's end, a new reply. Only what the harness wrote since the last read is read,
     /// away from the main thread, and news that comes while it is read has it read once more after.
     func measureContext(_ chat: OpenChat) {
-        guard measures(chat), !chat.over, chat.mode != .update else { return }
+        guard !chat.over, chat.mode != .update else { return }
+        guard measures(chat) else {
+            // Another harness's records are read only while somebody looks at what fills the context.
+            guard contextOpen == chat.id, chat.conversation == nil, let session = chat.session else { return }
+            // They are read whole each time, so not again for every count while the chat works. What was read stands for the
+            // shares meanwhile, and the total is always the newest.
+            let since = contextReadAt.map { $0.duration(to: .now) } ?? contextPause
+            guard since >= contextPause else {
+                if contextLater == nil {
+                    contextLater = Task { [weak self] in
+                        try? await Task.sleep(for: (self?.contextPause ?? .zero) - since)
+                        guard !Task.isCancelled, let self else { return }
+                        contextLater = nil
+                        measureContext(chat)
+                    }
+                }
+                return
+            }
+            contextReadAt = .now
+            let services = services, tool = chat.tool, folder = chat.folder
+            return readContext(chat) { services.weight(tool, folder, session) } then: { state, found in
+                if state.contextOpen == chat.id, state.contextWeights[chat.id] != found { state.contextWeights[chat.id] = found }
+            }
+        }
         // In the Chat view the harness's engine says the total and the window itself. Claude Code says what fills them
-        // as well when it is asked, between turns; during a turn, and for Codex, the total stands alone.
+        // as well when it is asked, between turns; Codex's rollout has it, as for its terminal.
         if chat.conversation != nil {
             if countsContext(chat) { return }
             let found = chatModeTotal(chat)
             if chatContext[chat.id]?.total != found?.total || chatContext[chat.id]?.window != found?.window { chatContext[chat.id] = found }
             markCrowded(chat)
+            if chat.tool == "codex", let session = chat.conversation?.session {
+                let services = services, window = listedWindow(chat) ?? chat.limit
+                readContext(chat) { services.rollout(session, window) } then: { state, found in
+                    if state.rolloutContext[chat.id] != found { state.rolloutContext[chat.id] = found }
+                }
+            }
             return
         }
         guard let leader = chat.process else { return }
@@ -1484,6 +1531,22 @@ final class PickerState {
             if let found, case let report = found.map({ tool == "claude" ? compacted($0) : $0 }), chatContext[id] != report {
                 chatContext[id] = report
             }
+            if again { measureContext(chat) }
+        }
+    }
+    /// Reads something of a chat's context away from the main thread, one read of a chat at a time: news that comes while it
+    /// is read has it read once more after.
+    private func readContext<Found: Sendable>(_ chat: OpenChat, _ read: @escaping @Sendable () -> Found?,
+                                              then keep: @escaping @MainActor (PickerState, Found?) -> Void) {
+        let id = chat.id
+        guard measuringContext.insert(id).inserted else { contextAgain.insert(id); return }
+        Task {
+            let found = await Histories.reading(read) ?? nil
+            measuringContext.remove(id)
+            let again = contextAgain.remove(id) != nil
+            // The chat may have been closed while it was read.
+            guard terminals.chats.contains(where: { $0.id == id }) else { return }
+            keep(self, found)
             if again { measureContext(chat) }
         }
     }
@@ -3121,7 +3184,10 @@ final class PickerState {
             // was passed over for good (code review 2).
             let named = TerminalText.plain(SidebarWords.own(chat) ?? Self.prompt(conversation.turns) ?? "", limit: 300)
             let title = named.isEmpty ? "Untitled chat" : named
-            let key = chat.tool + "\u{0}" + session, now = last.id + "\u{0}" + title
+            // Counted in this chat, now or before: not what another one's says of it.
+            let system = conversation.contextBase.flatMap { $0.sure ? $0.fixed : nil }
+                ?? list.first { $0.harness == chat.tool && $0.session == session && $0.model == chat.model }?.system
+            let key = chat.tool + "\u{0}" + session, now = last.id + "\u{0}" + title + (system.map { "\u{0}\($0)" } ?? "")
             guard viewNoted[key] != now else { continue }
             let first = viewNoted[key] == nil
             let index = list.firstIndex { $0.harness == chat.tool && $0.session == session }
@@ -3133,7 +3199,8 @@ final class PickerState {
             // To the second, as the file says it.
             let moment = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
             let entry = ViewChat(folder: chat.folder, harness: chat.tool, session: session, title: title,
-                                 time: first ? index.map { list[$0].time } ?? moment : moment, model: chat.model)
+                                 time: first ? index.map { list[$0].time } ?? moment : moment, model: chat.model,
+                                 system: system)
             guard entry.sound else { continue }
             viewNoted[key] = now
             if let index { list.remove(at: index) }
@@ -3794,6 +3861,7 @@ final class PickerState {
            terminals.chats.contains(where: { $0 === replacing }) {
             chatFacts[replacing.id] = nil
             chatContext[replacing.id] = nil
+            rolloutContext[replacing.id] = nil
             carriedContext[replacing.id] = nil
             contextCounters[replacing.id] = nil
             // Another conversation in the row is another chat: a site let through for the one before stays behind.
@@ -4008,6 +4076,7 @@ final class PickerState {
         notice = ""
         chatFacts[chat.id] = nil
         chatContext[chat.id] = nil
+        rolloutContext[chat.id] = nil
         carriedContext[chat.id] = nil
         chat.limit = model.limit
         // The person chose it. Its next look says the same.
@@ -4101,6 +4170,7 @@ final class PickerState {
         if chat.folder == path { loadChats(); inspect() }
         chatFacts[chat.id] = nil
         chatContext[chat.id] = nil
+        rolloutContext[chat.id] = nil
         carriedContext[chat.id] = nil
         contextCounters[chat.id] = nil
         startWarnings[chat.id] = nil

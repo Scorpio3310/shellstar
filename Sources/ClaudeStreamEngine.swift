@@ -53,6 +53,9 @@ extension ClaudeStreamLink {
 /// AskUserQuestion as a question, not as tool calls. Lines that are not JSON, such as what the person's shell files print, are passed over, and standard error is
 /// shown only when the program ends in an error.
 actor ClaudeStreamEngine: ChatEngine {
+    /// The tools and the MCP servers it said it has, as one number (see `PickerState.contextSetup`).
+    nonisolated var toolset: Int? { tools.withLock { $0 } }
+    private nonisolated let tools = Mutex<Int?>(nil)
     nonisolated let harness = "claude"
     nonisolated let events: AsyncStream<ChatEvent>
     private let continuation: AsyncStream<ChatEvent>.Continuation
@@ -739,6 +742,8 @@ actor ClaudeStreamEngine: ChatEngine {
             say(.session(id: session, model: model, permission: start.permissionMode?.permission))
             skillNames = start.skills
             slashNames = start.slashCommands
+            let has = (start.tools.sorted() + start.mcpServers.map { $0.name + " " + $0.status }.sorted()).hashValue
+            tools.withLock { $0 = has }
             offerCommands()
         case .retry(let retry):
             open()

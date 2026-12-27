@@ -138,12 +138,15 @@ function members(json) { const out = []; let depth = 0, str = false, esc = false
 function sse(res, event, data) { res.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'); }
 function chunks(s, n) { const out = []; for (let i = 0; i < s.length; i += n) out.push(s.slice(i, i + n)); return out; }
 
+// With SHELLSTAR_LIVE_COUNT, the address of a counter with a real tokenizer (Tests/live/count.py), a request takes what that says.
+const tally = async (body, quiet) => process.env.SHELLSTAR_LIVE_COUNT ? (await (await fetch(process.env.SHELLSTAR_LIVE_COUNT + (quiet ? '/quiet' : '/'), { method: 'POST', body: JSON.stringify(body) })).json()).total : 0;
+
 async function messages(body, res, k) {
   let blocks = plan(body), slow = false;
   if (blocks[blocks.length - 1] === 'slow') { slow = true; blocks = blocks.slice(0, -1); }
   if (blocks[blocks.length - 1] === 'late') { blocks = blocks.slice(0, -1); await sleep(10000); }
   const model = body.model || 'demo-model', id = 'msg_fake' + String(k).padStart(4, '0');
-  const input = Math.max(1, Math.round(JSON.stringify(body.messages || []).length / 4) + Math.round(JSON.stringify(body.system || '').length / 4));
+  const input = await tally(body) || Math.max(1, Math.round(JSON.stringify(body.messages || []).length / 4) + Math.round(JSON.stringify(body.system || '').length / 4));
   const output = Math.max(1, Math.round(JSON.stringify(blocks).length / 4));
   const usage = { input_tokens: input, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: output };
   const stop = blocks.some((b) => b.type === 'tool_use') ? 'tool_use' : 'end_turn';
@@ -194,8 +197,9 @@ http.createServer((req, res) => {
     try {
       if (req.method === 'POST' && url === '/v1/messages') await messages(body, res, k);
       else if (req.method === 'POST' && url === '/v1/messages/count_tokens') {
+        const input_tokens = await tally(body, true) || Math.max(1, Math.round(raw.length / 4));
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ input_tokens: Math.max(1, Math.round(raw.length / 4)) }));
+        res.end(JSON.stringify({ input_tokens }));
       } else if (req.method === 'GET' && url.startsWith('/v1/models')) {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ data: [{ type: 'model', id: 'demo-model', display_name: 'Demo model', created_at: '2026-01-01T00:00:00Z' }, ...(process.env.FAKE_EYES ? [['demo-eyes', true], ['demo-blind', false]] : []).map(([id, vision]) => ({ id, type: 'model', display_name: id, created_at: '2026-01-01T00:00:00Z', capabilities: { vision }, architecture: { input_modalities: vision ? ['text', 'image'] : ['text'] } }))], has_more: false, first_id: 'demo-model', last_id: 'demo-model' }));

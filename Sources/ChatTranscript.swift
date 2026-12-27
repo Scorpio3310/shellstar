@@ -16,6 +16,10 @@ struct ChatTranscript: Equatable, Sendable {
     private(set) var turns: [ChatTurn] = []
     /// The newest usage the program gave, for the status bar.
     private(set) var usage: ChatUsage?
+    /// What the conversation is made of since it began or was last compacted, kept up item by item as they come.
+    private(set) var weight = ContextWeight()
+    /// How many times it was compacted in this run.
+    private(set) var compactions = 0
     /// The commands the harness offers, as it said them last (`ChatEvent.commands`).
     private(set) var commands: [ChatCommand] = []
     /// The conversation's name, once the harness has given it one (`ChatEvent.title`).
@@ -122,6 +126,7 @@ struct ChatTranscript: Equatable, Sendable {
             crew = nil
             retrying = false
             usage = nil
+            weight = ContextWeight()
             if let id { session.id = id }
 
         case .user(let id, let message):
@@ -273,6 +278,8 @@ struct ChatTranscript: Equatable, Sendable {
                 var counted = usage ?? ChatUsage()
                 counted.context = nil
                 usage = counted
+                weight = ContextWeight()
+                compactions += 1
             }
         case .child(let of, let inner):
             apply(inner, parent: of)
@@ -292,7 +299,9 @@ struct ChatTranscript: Equatable, Sendable {
         }
         let turn = turns.count - 1
         places[id] = Place(turn: turn, item: turns[turn].items.count)
-        turns[turn].items.append(ChatItem(id: id, content: fresh, parent: parent))
+        let item = ChatItem(id: id, content: fresh, parent: parent)
+        turns[turn].items.append(item)
+        weight += ContextWeight(item)
     }
     /// What the refs in a browser call's input are called.
     mutating func name(_ id: String, _ names: [String: String]) {
@@ -300,7 +309,9 @@ struct ChatTranscript: Equatable, Sendable {
     }
     private mutating func change(_ id: String, _ change: (inout ChatItem.Content) -> Void) {
         guard let place = places[id] else { return }
+        let before = ContextWeight(turns[place.turn].items[place.item])
         change(&turns[place.turn].items[place.item].content)
+        weight += ContextWeight(turns[place.turn].items[place.item]) - before
     }
 
     /// The person stops the turn: what fails in it from now on is what that ended.
@@ -392,6 +403,7 @@ struct ChatTranscript: Equatable, Sendable {
         guard let id else {
             turns = []
             places = [:]
+            weight = ContextWeight()
             settle()
             return
         }
@@ -404,6 +416,7 @@ struct ChatTranscript: Equatable, Sendable {
             for (item, entry) in made.items.enumerated() { places[entry.id] = Place(turn: turn, item: item) }
         }
         retrying = false
+        weight = .of(turns)
         settle()
     }
 
@@ -415,6 +428,7 @@ struct ChatTranscript: Equatable, Sendable {
         for (turn, made) in turns.enumerated() {
             for (item, entry) in made.items.enumerated() { places[entry.id] = Place(turn: turn, item: item) }
         }
+        weight = .of(turns)
         settle()
     }
 

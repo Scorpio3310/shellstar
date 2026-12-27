@@ -57,7 +57,7 @@ struct ContextReport: Equatable, Sendable {
         var count: Int? = nil
     }
     /// The names of the messages' items, in their order.
-    static let toolCalls = "Tool calls", assistant = "Assistant", user = "User"
+    static let toolCalls = "Tool calls", assistant = "Assistant", user = "User", summary = "Kept from earlier"
     /// Where the figures come from.
     enum Source: Sendable {
         /// Claude Code's own count, as `/context` gives it: in the Chat view its answer to `get_context_usage`. Every
@@ -67,8 +67,13 @@ struct ContextReport: Equatable, Sendable {
         case claudeTranscript
         /// Codex's rollout file. The total and the window are Codex's own counts; the parts are estimates.
         case codexRollout
-        /// The harness's own count of its newest request, with nothing on what fills it: a chat in Chat mode, whose
-        /// engine reports its tokens, or a chat whose file has not been read yet.
+        /// Claude Code's own last count while a turn works: its system prompt, tools, skills and memory files, and the
+        /// messages as what the newest total has beside them (see `grown`).
+        case grown
+        /// The app's own estimate from what it has of the chat (`ContextWeight`). The total is the harness's own count.
+        case chat
+        /// The harness's own count of its newest request, with nothing on what fills it: a chat whose text the app does
+        /// not have, or whose file has not been read yet.
         case total
     }
 
@@ -94,6 +99,10 @@ struct ContextReport: Equatable, Sendable {
     /// The larger window the harness counts against, where the engine holds the model to a smaller one, `window` (see
     /// `capped`). Nil where there was none larger.
     var claimed: Int? = nil
+    /// When the parts beside the messages were counted, where the total is newer than they are (`grown`).
+    var countedAt: Date? = nil
+    /// Nobody counted what the system prompt and the tools take in this chat (`ContextBase.guess`).
+    var guessed = false
 
     /// Every part is counted, none estimated.
     var exact: Bool { categories.allSatisfy(\.exact) }
@@ -139,16 +148,19 @@ extension ContextReport {
     /// replies and its tool calls, and how many calls.
     struct Talk: Equatable, Sendable {
         var user = 0, assistant = 0, calls = 0, count = 0
-        var characters: Int { user + assistant + calls }
+        /// What was kept of the conversation from before it was compacted.
+        var summary = 0
+        var characters: Int { user + assistant + calls + summary }
     }
     /// The messages' tokens shared between their tool calls, the model's replies and the person's prompts by their
     /// characters, so that the items add up to the part. None when there is nothing to share.
     static func items(_ tokens: Int, _ talk: Talk) -> [Item] {
         guard tokens > 0, talk.characters > 0 else { return [] }
         func share(_ characters: Int) -> Int { Int((Double(tokens) * Double(characters) / Double(talk.characters)).rounded()) }
-        let calls = share(talk.calls), assistant = min(share(talk.assistant), tokens - calls)
-        return [Item(name: toolCalls, tokens: calls, count: talk.count), Item(name: Self.assistant, tokens: assistant),
-                Item(name: user, tokens: tokens - calls - assistant)].filter { $0.tokens > 0 || ($0.name == toolCalls && talk.count > 0) }
+        let calls = min(share(talk.calls), tokens), assistant = min(share(talk.assistant), tokens - calls)
+        let summary = min(share(talk.summary), tokens - calls - assistant)
+        return [Item(name: Self.summary, tokens: summary), Item(name: toolCalls, tokens: calls, count: talk.count), Item(name: Self.assistant, tokens: assistant),
+                Item(name: user, tokens: tokens - calls - assistant - summary)].filter { $0.tokens > 0 || ($0.name == toolCalls && talk.count > 0) }
     }
     /// The harness's own count alone: Chat mode's engine says the total and the window, and nothing of what fills it.
     static func total(_ total: Int, window: Int?, harnessWindow: Bool = false, at: Date) -> ContextReport? {

@@ -79,7 +79,8 @@ final class ChatSessionController {
     /// The app remembers a harness that was lost (`HarnessUnread`).
     @ObservationIgnored var lost: @MainActor (ChatUnread.Loss) -> Void = { _ in }
     /// The turns from before this run.
-    private(set) var earlier: [ChatTurn] = []
+    private(set) var earlier: [ChatTurn] = [] { didSet { earlierWeight = .of(earlier) } }
+    @ObservationIgnored private var earlierWeight = ContextWeight()
     /// The turns the column showed before the harness said them again as it went on (`ChatCapabilities.replays`): what
     /// it says again may leave out some of what they had (see `carried`).
     @ObservationIgnored private var shown: [ChatTurn] = []
@@ -372,6 +373,21 @@ final class ChatSessionController {
     }
     /// When the engine last said anything.
     @ObservationIgnored private(set) var heardAt = ContinuousClock.now
+    /// What of the context is not the conversation, since a request was first counted here (see `ContextBase`).
+    @ObservationIgnored private(set) var contextBase: ContextBase?
+    /// When the newest count came.
+    @ObservationIgnored private(set) var countedAt: Date?
+    /// What was kept of the conversation from before it was last compacted, in bytes as the rest of `weight`, once a request after
+    /// that was counted; until then `compacted`.
+    @ObservationIgnored private var summary = 0
+    /// The newest count with the conversation as it was then, and of that what is not in the context any more, where the
+    /// harness compacted and didn't say so.
+    @ObservationIgnored private var newest: (context: Int, weight: ContextWeight)?
+    @ObservationIgnored private var gone = ContextWeight()
+    @ObservationIgnored private var compacted = false
+    /// The conversation begins anew for a count: a compaction, or a cleared conversation. What was counted before says
+    /// nothing of the messages after.
+    @ObservationIgnored private(set) var contextEpoch = 0
     /// The ended runs' newest tokens, or the records'.
     @ObservationIgnored private var before: ChatUsage?
     @ObservationIgnored private var stopping = false
@@ -444,6 +460,30 @@ final class ChatSessionController {
         guard var usage = transcript.usage else { return before }
         if usage.window == nil { usage.window = before?.window }
         return usage
+    }
+    /// What the conversation is made of since it began or was last compacted, for what fills the context.
+    var weight: ContextWeight {
+        var all = (whole - gone).floored
+        all.summary += summary
+        return all
+    }
+    private var whole: ContextWeight { transcript.compactions > 0 ? transcript.weight : earlierWeight + transcript.weight }
+    /// A request was counted: the first one tells the system prompt and the tools from the conversation, and the first
+    /// after a compaction what that left of it.
+    private func counted(_ context: Int, at date: Date) {
+        countedAt = date
+        // Copilot CLI and Goose compact by themselves and don't say so: the conversation is then much smaller from one count to
+        // the next, and what is in it is what came between the two, and what was kept of the rest.
+        if !compacted, let contextBase, let newest, newest.context > contextBase.fixed,
+           (context - contextBase.fixed) * 10 < (newest.context - contextBase.fixed) * 6 { (gone, summary, compacted) = (newest.weight, 0, true) }
+        newest = (context, whole)
+        if compacted, let contextBase, context > contextBase.fixed {
+            summary = max(0, context - contextBase.fixed - weight.tokens) * ContextReport.charactersPerToken
+            compacted = false
+        }
+        guard contextBase == nil || contextBase?.model != model else { return }
+        let beside = weight.tokens
+        contextBase = ContextBase(fixed: max(0, context - beside), beside: beside, model: model)
     }
     /// The `/` menu's commands: the harness's, as its engine said them last, with the app's own panels and what only
     /// the terminal has (see `ChatCommand.menu`). Before a program has run, the ones a chat of the same harness in the
@@ -1455,6 +1495,12 @@ final class ChatSessionController {
         }
         let event = named(answering(event, run: run))
         transcript.apply(event)
+        if !replaying {
+            switch event {
+            case .usage, .turnEnded(_, .some): if let context = transcript.usage?.context, context > 0 { counted(context, at: came) }
+            default: break
+            }
+        }
         hear(event)
         if !replaying { name(event) }
         if !replaying { follow(event, run: run) }
@@ -1527,12 +1573,18 @@ final class ChatSessionController {
         case .compaction(_, let compaction):
             // The transcript has dropped the count from before it (see `ChatTranscript`); a size that came with it is
             // reported as any other.
+            if compaction.done, !replaying {
+                (summary, compacted, newest, gone) = (0, true, nil, ContextWeight())
+                contextEpoch += 1
+            }
             if compaction.done, !replaying, transcript.usage?.context == nil { heard(.compacted) }
         case .cleared(let id):
             // A new conversation in the same program: the turns from before go, and the chat follows its id.
             cleared = true
             earlier = []
             before = nil
+            (contextBase, countedAt, summary, compacted, newest, gone) = (nil, nil, 0, false, nil, ContextWeight())
+            contextEpoch += 1
             folds = ChatFolds()
             thought = [:]
             thinkingSince = [:]

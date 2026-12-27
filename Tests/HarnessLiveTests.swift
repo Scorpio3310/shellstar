@@ -489,6 +489,10 @@ extension Tests {
             await liveShell(run, given)
             try run.finish(shape: nil, compared: false)
         }
+        if given["SHELLSTAR_LIVE_STEPS"] == "context" {
+            await liveContext(run, given)
+            try run.finish(shape: nil, compared: false)
+        }
         if given["SHELLSTAR_LIVE_STEPS"] == "search" {
             await liveSearch(run, given)
             try run.finish(shape: nil, compared: false)
@@ -1558,6 +1562,62 @@ extension Tests {
                     none ? "it has no tool for it" : "asked \(went.asked) found \(run.told(found)) \(run.told(found) ? "" : "its words: \(words.prefix(500).debugDescription)")"
                         + (notes.isEmpty ? "" : " the chat says \(notes.count) time: \(notes[0].prefix(230).debugDescription)") + " \(run.last(chat))")
         }
+    }
+
+    // MARK: What fills the context
+
+    /// What the popover says fills the context against what the requests held, by a real tokenizer (Tests/live/count.py).
+    @MainActor private static func liveContext(_ run: LiveRun, _ given: [String: String]) async {
+        let shell = run.harness == "claude" ? "bash" : "cmd", folder = given["SHELLSTAR_LIVE_READS"] ?? fm.currentDirectoryPath
+        func counts() -> [[String: Int]] {
+            ((try? String(contentsOfFile: given["SHELLSTAR_LIVE_COUNTED"] ?? "", encoding: .utf8)) ?? "").split(separator: "\n")
+                .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Int] }
+        }
+        func look(_ name: String, _ chat: ChatSessionController, base: ContextBase? = nil) {
+            guard let total = chat.usage?.context, total > 0 else { return run.say("context, \(name)", false, "no count") }
+            // The request this count is of: the harness asks the model for titles and the like as well.
+            guard let real = counts().suffix(8).min(by: { abs(($0["total"] ?? 0) - total) < abs(($1["total"] ?? 0) - total) }) else { return run.say("context, \(name)", false, "nothing counted") }
+            let report = ContextReport.total(total, window: 262_144, at: Date())?.filled(chat.weight, base: base ?? chat.contextBase)
+            let base = (base ?? chat.contextBase).map { "fixed \($0.fixed) beside \($0.beside)" } ?? "none"
+            guard let report else { return run.say("context, \(name)", false, "total \(total), no parts: \(chat.weight) base \(base)") }
+            func item(_ name: String) -> Int { report.categories.first { $0.kind == .messages }?.items.first { $0.name == name }?.tokens ?? 0 }
+            let parts = report.categories.filter(\.kind.used).reduce(0) { $0 + $1.tokens }
+            let fixed = (real["system"] ?? 0) + (real["tools"] ?? 0) + (real["added"] ?? 0), said = report.tokens(.other)
+            func pair(_ name: String, _ said: Int, _ real: Int) -> String { "\(name) \(said)/\(real)" }
+            run.say("context, \(name)", parts == total, "total " + pair("", total, real["total"] ?? 0) + " said/real: " + [
+                pair("system", said, fixed), pair("results", report.tokens(.toolResults), real["results"] ?? 0),
+                pair("calls", item(ContextReport.toolCalls), real["calls"] ?? 0), pair("assistant", item(ContextReport.assistant), real["assistant"] ?? 0),
+                pair("user", item(ContextReport.user), real["user"] ?? 0)].joined(separator: ", ")
+                + "; system is off by \(said - fixed), \((Double(said - fixed) / Double(max(1, total)) * 1000).rounded() / 10)% of the total; base \(base)")
+        }
+        let chat = run.chat()
+        let steps = ["Say hello", "[\(shell) head -c 24000 \(folder)/Sources/AcpEngine.swift] Read this", "[\(shell) ls -l \(folder)/Sources | head -200] And what is there",
+                     "[write notes.txt] Write that down", "[\(shell) head -c 28000 \(folder)/docs/how-it-works.md] Now the documentation",
+                     "[edit edit-me.txt] Change that line", "[\(shell) head -c 20000 \(folder)/Tests/live/run.sh] The script too", "Thank you, that will do. Popravil sem še zadnjo stvar, čeprav je bila majhna."]
+        for (index, step) in steps.enumerated() {
+            let went = await run.turn(chat, step)
+            if !went.ended { run.say("context, turn \(index + 1)", false, run.last(chat)) }
+            if [0, 1, 4, 7].contains(index) { look("after turn \(index + 1)", chat) }
+        }
+        let session = chat.session, before = chat.contextBase
+        await run.end(chat)
+        // The same conversation gone on with, as after the app started again, with no count of its beginning.
+        guard let session else { return run.say("context, gone on with", false, "no session") }
+        let next = run.chat(session)
+        let home = URL(fileURLWithPath: given["HOME"] ?? "")
+        next.load(ChatHistory.read(harness: run.harness, folder: run.project, session: session, claude: home.appendingPathComponent(".claude/projects"),
+                                   codex: home.appendingPathComponent(".codex"), pi: home.appendingPathComponent(".pi/agent/sessions"), pictures: nil))
+        let went = await run.turn(next, "And once more")
+        if !went.ended { run.say("context, gone on with", false, run.last(next)) }
+        look("gone on with, by the first count now", next)
+        look("gone on with, by the app's record", next, base: before)
+        look("gone on with, by the usual figure", next, base: ContextBase.usual[run.harness].map { ContextBase(fixed: $0, beside: 0, model: "demo-model", guess: true) })
+        let clock = ContinuousClock()
+        var read: ContextWeight?
+        let took = clock.measure { read = Services.weigh(run.harness, run.project, session) }
+        print("LIVE \(run.harness) its records took \(took) to weigh: \(read.map { "\($0)" } ?? "none")")
+        print("LIVE \(run.harness) base before \(before.map { "\($0.fixed)" } ?? "-"), weight \(next.weight)")
+        await run.end(next)
     }
 
     // MARK: What Claude Code alone has

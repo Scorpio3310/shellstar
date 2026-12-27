@@ -145,6 +145,9 @@ struct ViewChat: Codable, Equatable, Sendable {
     var time: Date
     /// The model it last ran on here, which it goes on with. Nil in a record from before it was kept.
     var model: String? = nil
+    /// What the system prompt and the tools take of its context with that model, once a request near its beginning was counted
+    /// here (`ContextBase`): gone on with later, the chat has no count of its beginning any more.
+    var system: Int? = nil
 
     /// Whether everything in it is something the app could have written.
     var sound: Bool {

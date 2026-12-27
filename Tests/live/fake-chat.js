@@ -222,9 +222,12 @@ function plan(body) {
 const short = (t) => String(t).replace(/\/(?:Users|private|var|tmp)\/[^\s"'`)]*\/([^\s"'`)/]+)/g, '$1').replace(/\s+/g, ' ');
 const chunks = (s, n) => { const o = []; for (let i = 0; i < s.length; i += n) o.push(s.slice(i, i + n)); return o; };
 
+// With SHELLSTAR_LIVE_COUNT, the address of a counter with a real tokenizer (Tests/live/count.py), a request takes what that says.
+const tally = async (body, quiet) => process.env.SHELLSTAR_LIVE_COUNT ? (await (await fetch(process.env.SHELLSTAR_LIVE_COUNT + (quiet ? '/quiet' : '/'), { method: 'POST', body: JSON.stringify(body) })).json()).total : 0;
+
 async function completions(body, res, k) {
   const parts = plan(body), id = 'chatcmpl-fake' + String(k).padStart(4, '0'), created = Math.floor(Date.now() / 1000);
-  const prompt_tokens = Math.max(1, Math.round(JSON.stringify(body.messages || []).length / 4));
+  const prompt_tokens = await tally(body) || Math.max(1, Math.round(JSON.stringify(body.messages || []).length / 4));
   const completion_tokens = Math.max(1, Math.round(JSON.stringify(parts).length / 4));
   const usage = { prompt_tokens, completion_tokens, total_tokens: prompt_tokens + completion_tokens };
   const calls = parts.filter((p) => p.kind === 'call');

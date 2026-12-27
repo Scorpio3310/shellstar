@@ -33,6 +33,8 @@ struct ContextPanel: Equatable {
         var title: String
         var enabled: Bool
         var help: String
+        /// The harness has something for it to do. A button that never could do anything is not shown.
+        var offered = true
     }
 
     /// The harness and the model: "Claude Code · Qwen4-35B-A3B".
@@ -70,9 +72,10 @@ struct ContextPanel: Equatable {
 
     static func number(_ value: Int) -> String { value.formatted(.number.locale(Locale(identifier: "en_US"))) }
     /// "14.3K", "980", "1.2M": the rows' sizes in the unit of the status bar and the rest of the app (`Chat.size`), where
-    /// a K is 1,024 tokens, to a tenth.
+    /// a K is 1,024 tokens, to a tenth. A thousand K and more are said in M, which the rows have room for: what is free of a
+    /// window of 1M was cut to "1005.…".
     static func tokens(_ value: Int) -> String {
-        if value >= 1_048_576 { return String(format: "%.1fM", Double(value) / 1_048_576) }
+        if value >= 1_023_949 { return String(format: "%.1fM", Double(value) / 1_048_576) }
         if value >= 1_024 { return String(format: "%.1fK", Double(value) / 1_024) }
         return "\(value)"
     }
@@ -187,10 +190,14 @@ extension ContextPanel {
         }
         switch report?.source {
         case .claudeTranscript?, .codexRollout?: why = "Only the total is exact; parts are estimated"
+        case .chat?: why = "Only the total is exact; parts are estimated"
+        case .grown?:
+            // The parts of the last count stand while a turn works, and the messages take the rest of the total.
+            why = "\(harness.name) counted all but the messages" + (report?.countedAt.map { " at \($0.formatted(clock))" } ?? "")
         case .total?:
-            // In the Chat view Claude Code says what fills it when it is asked between turns (see `countingContext`).
-            why = !chat.chatMode ? "What fills it is read after the next reply"
-                : chat.tool == "claude" ? "Claude Code says what fills it between turns" : "The Chat view reports the total alone"
+            // The app has none of the chat's text: not yet, or its harness's records in the terminal have none.
+            why = chat.chatMode || ["claude", "codex"].contains(chat.tool) ? "What fills it is read after the next reply"
+                : "\(harness.name)’s records of this chat say only the total"
         case .claudeCode?, nil: break
         }
         // What is exact shares the line with the time, unless the auto-compact point is there: then it has a line of its own.
@@ -203,6 +210,7 @@ extension ContextPanel {
         }
         if !second.isEmpty { footer.append(second.joined(separator: " · ")) }
         if let why { footer.append(why) }
+        if report?.guessed == true { footer.append("System prompt is a guess: this chat began before the app counted.") }
 
         // The buttons, and why Compact cannot be used now. In the Chat view the harness compacts at once, its program
         // started first if it rests; in the terminal its command waits there for Return.
@@ -217,10 +225,11 @@ extension ContextPanel {
         else if chat.busy { note = "Compact works when the chat is idle." }
         let compact = Action(title: "Compact", enabled: note == nil, help: note ?? (chat.chatMode
             ? "Has \(harness.name) summarize the conversation so far, and the summary takes its place in the context."
-            : "Types \(command) into the chat, which has \(harness.name) summarize the conversation so far. Press Return to send it."))
+            : "Types \(command) into the chat, which has \(harness.name) summarize the conversation so far. Press Return to send it."),
+                             offered: chat.chatMode ? chat.compacts : !command.isEmpty)
         let mcp = Action(title: "MCP Settings…", enabled: chat.mcpFile != nil, help: chat.mcpFile.map {
             "Opens \(Self.name($0, in: chat.folder)), where \(harness.name) keeps the MCP servers it starts"
-        } ?? "\(harness.name) has no file of MCP servers for this project")
+        } ?? "\(harness.name) has no file of MCP servers for this project", offered: ContextFiles.keepsServers(chat.tool))
         // The project's instructions: the same sheet as the project page's, with what each harness reads of them.
         let memory = Action(title: "Instructions…", enabled: chat.folder.hasPrefix("/"), help: chat.memoryFile.map {
             "Shows \(Self.name($0, in: chat.folder)) and what each harness reads in this project. New chats get the changes."
@@ -250,6 +259,8 @@ enum ContextFiles {
         let names = tool == "claude" ? ["CLAUDE.md", ".claude/CLAUDE.md", "AGENTS.md"] : ["AGENTS.md"]
         return names.map { base.appendingPathComponent($0).path }.first(where: regular)
     }
+    /// The harnesses whose file of MCP servers the app knows.
+    static func keepsServers(_ tool: String) -> Bool { ["claude", "codex"].contains(tool) }
     /// Where the harness keeps the MCP servers it starts in this project: for Claude Code the project's `.mcp.json`, else
     /// its own `.claude.json` (in `CLAUDE_CONFIG_DIR` when that is set), where `claude mcp add` writes; for Codex its
     /// `config.toml`. Nil when there is none.
@@ -365,6 +376,8 @@ struct ContextAnchorKey: PreferenceKey {
 struct ContextStatusLabel: View {
     let item: StatusItem
     var open = false
+    /// It opens the popover. Only then does it light up under the pointer: what lights up can be pressed.
+    var presses = true
     /// Without its word, "Context", in a bar with little room.
     var tight = false
     /// Its short form, "8K" for "8K of 128K", in a bar too narrow for the whole. It is never cut.
@@ -383,7 +396,7 @@ struct ContextStatusLabel: View {
         .padding(.horizontal, 6).padding(.vertical, 2)
         .background {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.primary.opacity(open ? 0.1 : hovered ? 0.05 : 0))
+                .fill(Color.primary.opacity(open ? 0.1 : hovered && presses ? 0.05 : 0))
         }
         .padding(.horizontal, -6)
         .contentShape(Rectangle())
@@ -503,10 +516,14 @@ struct ContextPopover: View {
     }
     private var choices: some View {
         Group {
-            Button(panel.compact.title) { actions.compact(); close() }
-                .disabled(!panel.compact.enabled).help(panel.compact.help)
-            Button(panel.mcp.title) { actions.mcp(); close() }
-                .disabled(!panel.mcp.enabled).help(panel.mcp.help)
+            if panel.compact.offered {
+                Button(panel.compact.title) { actions.compact(); close() }
+                    .disabled(!panel.compact.enabled).help(panel.compact.help)
+            }
+            if panel.mcp.offered {
+                Button(panel.mcp.title) { actions.mcp(); close() }
+                    .disabled(!panel.mcp.enabled).help(panel.mcp.help)
+            }
             Button(panel.memory.title) { actions.memory(); close() }
                 .disabled(!panel.memory.enabled).help(panel.memory.help)
         }
@@ -609,7 +626,7 @@ struct ContextTag: View {
                 }
             }
             .fixedSize()
-            .help(exact ? "Counted by the harness, or worked out from its counts alone" : "Estimated from the conversation's file")
+            .help(exact ? "Counted by the harness, or worked out from its counts alone" : "Estimated from the conversation's text")
     }
 }
 

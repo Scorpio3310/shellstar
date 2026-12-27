@@ -15,9 +15,20 @@ final class ContextCounter {
     var answered = false, answeredAt: ChatUsage?, hooksAt: Int?
     /// The answer is of the run before: it stands until this one has said its own.
     var kept = false
+    /// The newest answer, with what the conversation was made of then, for while a turn works (see `PickerState.grown`).
+    var last: Last?
+    struct Last {
+        var report: ContextReport
+        var weight: ContextWeight
+        var epoch: Int
+        /// The model it was counted with, and the engine's tools and MCP servers then.
+        var model: String
+        var setup: Int?
+    }
 
     init(_ engine: any ChatEngine, after last: ContextCounter? = nil) {
         self.engine = engine
+        self.last = last?.last
         guard let last, last.answered else { return }
         (answered, answeredAt, hooksAt, kept) = (true, last.answeredAt, last.hooksAt, true)
     }
@@ -26,7 +37,7 @@ final class ContextCounter {
 /// Claude Code's own count of what fills the context, for its chats in the Chat view. Its engine answers the
 /// `get_context_usage` request without a turn, so it is asked only while the chat is idle: once the program has started
 /// or resumed the conversation, and after each turn. Until it answers, during a turn, when it does not answer in time
-/// or cannot, and for Codex, the engine's total stands alone (`chatModeTotal`).
+/// or cannot, the engine's total is the count (`chatModeTotal`), with the last answer's parts beside the messages (`grown`).
 extension PickerState {
     /// Chat mode's engines, each Claude Code engine followed so that its count is asked for when its chat is idle.
     func countingContext(_ host: ChatModeHost) -> ChatModeHost {
@@ -85,6 +96,55 @@ extension PickerState {
         uncapped(chat)?.capped(at: engineCap(chat))
     }
 
+    /// The same count with what fills it, for the context's popover alone: nothing of this is worked out while nobody looks.
+    /// Claude Code's own count, or its last one with what came since; Codex's rollout; and for every other harness, and
+    /// where those have nothing, the app's estimate from the chat's text. The total alone where the app has none of it.
+    func filledContext(_ chat: OpenChat) -> ContextReport? {
+        guard let count = uncapped(chat) ?? hookedTotal(chat) else { return nil }
+        return (parts(of: count, in: chat) ?? count).capped(at: engineCap(chat))
+    }
+    /// What the hooks or the records of a harness other than Claude Code and Codex say in its terminal: the total alone.
+    private func hookedTotal(_ chat: OpenChat) -> ContextReport? {
+        guard !measures(chat), chat.conversation == nil else { return nil }
+        return ContextReport.total(StatusItem.tokens(facts: chatFacts[chat.id], usage: chat.usage), window: listedWindow(chat) ?? chat.limit, at: .distantPast)
+    }
+    private func parts(of count: ContextReport, in chat: OpenChat) -> ContextReport? {
+        guard count.source == .total else { return nil }
+        guard let conversation = chat.conversation else {
+            return measures(chat) ? nil : contextWeights[chat.id].flatMap { count.filled($0, base: contextBase(of: chat)) }
+        }
+        if chat.tool == "claude", let grown = grown(count, in: chat, conversation) { return grown }
+        if chat.tool == "codex", let read = rolloutContext[chat.id] {
+            if read.total == count.total { return read }
+            if let grown = read.grown(to: count, since: ContextWeight()) { return grown }
+        }
+        return count.filled(conversation.weight, base: contextBase(of: chat))
+    }
+    /// What the system prompt and the tools take in a chat: as a request near its beginning said it, in this run or in one
+    /// the app's record is of; else as in the newest chat of the harness with the same model, in this project first; else what
+    /// the harness usually takes. The first request counted long after a chat began says nothing of it: what the
+    /// estimate misses of a long conversation was up to three quarters of the total (`ContextBase.sure`).
+    func contextBase(of chat: OpenChat) -> ContextBase? {
+        let conversation = chat.conversation, here = conversation?.contextBase
+        if let here, here.sure { return here }
+        let session = conversation?.session ?? chat.session, model = chat.model
+        let known = viewChatRecord().filter { $0.harness == chat.tool && $0.model == model && ($0.system ?? 0) > 0 }
+        func base(_ found: ViewChat?, guess: Bool = false) -> ContextBase? {
+            found?.system.map { ContextBase(fixed: $0, beside: 0, model: model, guess: guess) }
+        }
+        return base(known.first { $0.session == session }) ?? base(known.first { $0.folder == chat.folder })
+            ?? base(known.first, guess: true) ?? ContextBase.usual[chat.tool].map { ContextBase(fixed: $0, beside: 0, model: model, guess: true) }
+    }
+    /// Claude Code's last count under a newer total: what it said of the system prompt, the tools, the skills and the memory files
+    /// stands while the turn works, without asking it again. Not after a compaction, nor with another model, other
+    /// tools or other MCP servers than it was counted with.
+    private func grown(_ count: ContextReport, in chat: OpenChat, _ conversation: ChatSessionController) -> ContextReport? {
+        guard let counter = contextCounters[chat.id], let last = counter.last, last.epoch == conversation.contextEpoch,
+              last.model == conversation.model else { return nil }
+        if let had = last.setup, let has = counter.engine.flatMap(contextSetup), had != has { return nil }
+        return last.report.grown(to: count, since: conversation.weight - last.weight)
+    }
+
     /// The window the engine holds the chat's model to, by its list: oMLX's `max_context_window`, which its settings lower
     /// below the model's own (a model's own setting, the policy cap), and the context Ollama runs the model at. Nil while the
     /// list does not say, for a chat on another engine than the list's, and where the engine only guesses it until it loads
@@ -112,7 +172,8 @@ extension PickerState {
         // Before any report, Claude Code's window is the one its engine or its records said, as `chatModeTotal` has it.
         let harness = harnessWindow(chat), said = chat.tool == "claude" ? conversation.usage?.window : nil
         return ContextReport.total(tokens, window: report?.window ?? harness?.size ?? said ?? listedWindow(chat),
-                                   harnessWindow: report?.harnessWindow ?? harness?.said ?? false, at: report?.measuredAt ?? .distantPast)
+                                   harnessWindow: report?.harnessWindow ?? harness?.said ?? false,
+                                   at: report?.measuredAt ?? conversation.countedAt ?? .distantPast)
     }
 
     /// The chat's row says that its context is almost full by the count the status bar shows (`shownContext`).
@@ -183,6 +244,10 @@ extension PickerState {
                 return
             }
             if let answer, let report = ContextReport.claudeCode(answer, at: Date()) {
+                if let conversation = chat.conversation {
+                    counter.last = .init(report: report, weight: conversation.weight, epoch: conversation.contextEpoch, model: conversation.model,
+                                         setup: self.contextSetup(engine))
+                }
                 (counter.answered, counter.kept) = (true, false)
                 (counter.answeredAt, counter.hooksAt) = (usage, hooks)
                 if self.chatContext[id] != report { self.chatContext[id] = report }

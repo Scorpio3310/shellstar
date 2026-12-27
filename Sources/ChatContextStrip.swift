@@ -19,7 +19,7 @@ struct ChatContextStrip: View {
     }
 
     var body: some View {
-        let panel = state.contextPanel(chat)
+        let panel = state.contextPanel(chat, filled: false)
         if let percent = panel.percent {
             let summary = state.summaryRefusal(chat)
             ChatBanner(symbol: "exclamationmark.triangle.fill", title: "Context \(percent) full",

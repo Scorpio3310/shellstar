@@ -20,6 +20,10 @@ extension Tests {
         try contextSessions(root)
         contextNews(root)
         contextPanels()
+        contextWeights()
+        contextFilled()
+        try await contextPressed(root)
+        try await contextOthers(root)
         contextCompaction(root)
         try contextFiles(root)
         try contextStatusItem()
@@ -628,10 +632,10 @@ extension Tests {
         check(chat?.source == .total && chat?.exact == true && chat?.categories == [ContextReport.Part(kind: .freeSpace, tokens: 77_072, exact: true)]
               && ContextReport.total(0, window: 1_000, at: at) == nil && ContextReport.total(10, window: nil, at: at)?.categories == []
               && chatMode.rows.isEmpty && chatMode.percent == "41%"
-              && chatMode.footer == ["Window 131,072 tokens from Claude Code.", "Claude Code says what fills it between turns · updated \(clock)"]
+              && chatMode.footer == ["Window 131,072 tokens from Claude Code.", "What fills it is read after the next reply · updated \(clock)"]
               && ContextPanel.make(chat, contextFacts("codex", window: nil, chatMode: true)).footer.last
-                == "The Chat view reports the total alone · updated \(clock)",
-              "In the Chat view the engine's count is the total alone until Claude Code says its parts, and the window the harness said")
+                == "What fills it is read after the next reply · updated \(clock)",
+              "In the Chat view the engine's count is the total alone while the app has nothing of the chat, and the window the harness said")
         let alone = ContextPanel.make(ContextReport.total(54_000, window: nil, at: at), contextFacts("codex", window: nil, chatMode: true))
         check(chatMode.segments.map(\.tokens) == [54_000, 77_072] && chatMode.segments.first?.kind == .messages
               && alone.segments.map(\.tokens) == [54_000] && own.segments.reduce(0) { $0 + $1.tokens } == 131_072
@@ -665,9 +669,271 @@ extension Tests {
               && !ContextPanel.busy(.done) && !ContextPanel.busy(.idle) && !ContextPanel.busy(nil),
               "A chat at work, or waiting for the person, is not idle")
         check(ContextPanel.tokens(980) == "980" && ContextPanel.tokens(1_000) == "1000" && ContextPanel.tokens(1_024) == "1.0K"
-              && ContextPanel.tokens(54_000) == "52.7K" && ContextPanel.tokens(1_234_567) == "1.2M" && ContextPanel.percent(0.004) == "<1%"
+              && ContextPanel.tokens(54_000) == "52.7K" && ContextPanel.tokens(1_234_567) == "1.2M"
+              && ContextPanel.tokens(1_029_769) == "1.0M" && ContextPanel.tokens(1_023_948) == "999.9K" && ContextPanel.percent(0.004) == "<1%"
               && ContextPanel.percent(0) == "0%" && ContextPanel.share(0.0024) == "0.2%",
               "Tokens in the status bar's unit, where a K is 1,024 of them, and shares as the rows and the heading give them")
+    }
+
+    // MARK: The app's own estimate
+
+    /// The transcript keeps up what the conversation is made of as its items come, and it is what the whole conversation read
+    /// again would say.
+    static func contextWeights() {
+        var transcript = ChatTranscript(session: ChatSession(harness: "vibe", folder: "/p", model: "m", permission: .ask))
+        func whole() -> ContextWeight { .of(transcript.turns) }
+        let events: [ChatEvent] = [
+            .turnStarted(id: "1"), .user(id: "u1", ChatUserMessage(text: "Read the cart")), .thinkingDelta(id: "th", "The person wants it read"),
+            .textDelta(id: "a1", "I read "), .textDelta(id: "a1", "it."), .text(id: "a1", "I will read it."),
+            .toolStarted(id: "t1", name: "read", kind: .read, title: "cart.ts"), .toolInputDelta(id: "t1", #"{"path":"#), .toolInput(id: "t1", #"{"path":"cart.ts"}"#),
+            .toolOutputDelta(id: "t1", "const "), .toolOutputDelta(id: "t1", "cart = []"), .toolFinished(id: "t1", output: "const cart = []\n", failed: false),
+            .toolStarted(id: "t2", name: "task", kind: .other, title: "Look around"),
+            .child(of: "t2", .textDelta(id: "c1", "What a subagent says is its own")), .toolFinished(id: "t2", output: "Nothing there", failed: false),
+        ]
+        var same = true
+        for event in events { transcript.apply(event); same = same && transcript.weight == whole() }
+        check(same && transcript.weight == ContextWeight(user: 13, assistant: 15, calls: 4 + 18 + 4 + 11, results: 16 + 13, count: 2),
+              "The prompts, the replies, the calls with their input and what they gave back, piece by piece, without thinking or a subagent's own words: \(transcript.weight)")
+        transcript.apply(.turnEnded(.endTurn, usage: nil))
+        transcript.apply(.turnStarted(id: "2"))
+        transcript.apply(.user(id: "u2", ChatUserMessage(text: "And now?")))
+        transcript.forget(from: "u2")
+        check(transcript.weight == whole() && transcript.weight.user == 13, "A message taken back is not in it")
+        transcript.carry(transcript.turns)
+        check(transcript.weight == whole() && transcript.weight.count == 2, "and turns put in the place of others are")
+        transcript.apply(.compaction(id: "c", ChatCompaction(automatic: true, before: 100, done: true)))
+        transcript.apply(.textDelta(id: "a2", "Go on"))
+        check(transcript.weight == ContextWeight(assistant: 5) && transcript.weight == whole() && transcript.compactions == 1,
+              "After a compaction it is what came since, also read again from the turns")
+        transcript.apply(.cleared(session: nil))
+        check(transcript.weight == ContextWeight(), "and a cleared conversation is made of nothing")
+
+        // A long chat costs no more than a new one: what an event adds is added, and nothing is gone through again.
+        func write(_ long: inout ChatTranscript, _ id: String) -> Double {
+            let clock = ContinuousClock(), piece = "word "
+            return clock.measure { for _ in 0 ..< 20_000 { long.apply(.textDelta(id: id, piece)) } } / .microseconds(20_000)
+        }
+        var short = ChatTranscript(session: ChatSession(harness: "vibe", folder: "/p", model: "m", permission: .ask)), long = short
+        short.apply(.turnStarted(id: "0"))
+        for turn in 0 ..< 40 {
+            long.apply(.turnStarted(id: "l\(turn)"))
+            for step in 0 ..< 25 {
+                long.apply(.toolStarted(id: "l\(turn)-\(step)", name: "read", kind: .read, title: "cart.ts"))
+                long.apply(.toolFinished(id: "l\(turn)-\(step)", output: String(repeating: "const cart = []\n", count: 105), failed: false))
+            }
+        }
+        long.apply(.turnStarted(id: "last"))
+        let one = write(&short, "s"), many = write(&long, "s"), clock = ContinuousClock()
+        let base = ContextBase(fixed: 10_000, beside: 0, model: "m"), total = ContextReport.total(460_000, window: 1_000_000, at: .distantPast), weight = long.weight
+        let made = clock.measure { for _ in 0 ..< 1_000 { _ = total?.filled(weight, base: base) } } / .microseconds(1_000)
+        check(long.weight.tokens > 400_000 && many < one * 10 + 20, String(format: "A piece of a reply takes %.2f µs in a new chat and %.2f µs in one of %d tokens; the parts take %.1f µs, once the popover asks",
+                                                                          one, many, long.weight.tokens, made))
+    }
+
+    static func contextFilled() {
+        let at = contextMoment("2026-12-27T21:00:00.000Z")
+        func parts(_ report: ContextReport?) -> Int { report?.categories.filter(\.kind.used).reduce(0) { $0 + $1.tokens } ?? 0 }
+        let weight = ContextWeight(user: 400, assistant: 1_600, calls: 2_000, results: 36_000, count: 12)
+        let total = ContextReport.total(22_000, window: 131_072, harnessWindow: true, at: at)
+        let known = total?.filled(weight, base: ContextBase(fixed: 12_000, beside: 100, model: "m"))
+        check(known?.source == .chat && known?.tokens(.other) == 12_000 && known?.tokens(.toolResults) == 9_000 && known?.tokens(.messages) == 1_000 && parts(known) == 22_000
+              && known?.categories.first { $0.kind == .messages }?.items == [.init(name: "Tool calls", tokens: 500, count: 12), .init(name: "Assistant", tokens: 400), .init(name: "User", tokens: 100)]
+              && known?.categories.filter(\.kind.used).allSatisfy { !$0.exact } == true && known?.tokens(.freeSpace) == 109_072 && known?.harnessWindow == true,
+              "With the first request's count known, the rest of the total is the conversation, shared by the length of its text: \(known?.categories.map { "\($0.kind) \($0.tokens)" } ?? [])")
+        let guessed = total?.filled(weight, base: ContextBase(fixed: 10_400, beside: 0, model: "m", guess: true))
+        check(parts(guessed) == 22_000 && guessed?.guessed == true && known?.guessed == false
+              && ContextPanel.make(guessed, contextFacts("vibe", chatMode: true)).footer.last == "System prompt is a guess: this chat began before the app counted.",
+              "A guess of the system prompt is said to be one")
+        let sums = [4_401, 4_407, 10_001, 12_001, 21_999, 404_321].map { total in
+            parts(ContextReport.total(total, window: 1_000_000, at: at)?.filled(weight, base: ContextBase(fixed: 4_400, beside: 0, model: "m"))) - total
+        }
+        check(sums.allSatisfy { $0 == 0 }, "Whatever the total, the parts are never more than it nor less: \(sums)")
+        check(total?.filled(weight, base: nil) == nil && total?.filled(ContextWeight(), base: ContextBase(fixed: 10, beside: 0, model: "m")) == nil && total?.filled(weight, base: ContextBase(fixed: 22_000, beside: 0, model: "m")) == nil,
+              "With nothing of the chat's text, or nothing left for it, no part is said")
+        let panel = ContextPanel.make(known, contextFacts("vibe", window: 131_072, chatMode: true, compacts: true))
+        check(panel.rows.map(\.title) == ["System prompt and tools", "Messages"] && panel.rows.allSatisfy { $0.exact == false } && panel.totalTag
+              && panel.row("messages")?.children.map(\.title) == ["Tool results", "Tool calls", "Assistant", "User"]
+              && panel.footer.last?.hasPrefix("Only the total is exact; parts are estimated") == true && panel.compact.offered && !panel.mcp.offered,
+              "Mistral Vibe's popover: its parts, each an estimate, the total exact, and Compact, which it has, but no MCP Settings: \(panel.footer)")
+        let none = ContextPanel.make(known, contextFacts("opencode", window: 131_072, chatMode: true))
+        check(!none.compact.offered && !none.mcp.offered && none.memory.offered && none.note == "OpenCode cannot compact in the Chat view.",
+              "One that can't compact has no button for it, and the popover says so")
+
+        check(!ContextBase(fixed: 5_000, beside: 21_000, model: "m").sure && ContextBase(fixed: 10_000, beside: 12, model: "m").sure
+              && ChatSurface.harnesses.allSatisfy { (ContextBase.usual[$0] ?? 0) > 1_000 },
+              "A count long after the chat began tells nothing of the system prompt, and each harness has a usual figure")
+        // What Hermes Agent says only the start of counts as long as it says it was.
+        func tool(_ output: String) -> ContextWeight {
+            var call = ChatToolCall(name: "terminal", kind: .execute, title: "head cart.ts")
+            call.output = output
+            return ContextWeight(ChatItem(id: "t", content: .tool(call)))
+        }
+        check(tool("import Foundation\n... (23996 chars total, truncated)\n- **exit_code:** 0").results == 23_996 && tool("a (12 chars total) b").results == 20,
+              "An output cut by its harness counts whole")
+
+        // A newer total under a harness's own count.
+        let own = contextOwnReport(at)
+        func newer(_ total: Int) -> ContextReport { ContextReport.total(total, window: 131_072, harnessWindow: true, at: at.addingTimeInterval(60))! }
+        let more = own.grown(to: newer(64_000), since: ContextWeight(user: 100, assistant: 900, results: 9_000))
+        check(more?.tokens(.toolResults) == 14_200 + 9_000 && parts(more) == 64_000 && more?.tokens(.systemTools) == 14_600 && more?.countedAt == at
+              && more?.categories.first { $0.kind == .mcpTools }?.items.count == 2 && more?.compactsAt == 98_072 && more?.tokens(.autoCompactBuffer) == 33_000,
+              "What came since is shared by its length, the parts beside the messages stay: \(more?.categories.map { "\($0.kind) \($0.tokens)" } ?? [])")
+        let less = own.grown(to: newer(42_500), since: ContextWeight(user: 100))
+        check(less?.tokens(.toolResults) == 7_100 && less?.tokens(.messages) == 4_400 && parts(less) == 42_500, "One that grew smaller takes from each its share")
+        check(own.grown(to: newer(30_000), since: ContextWeight()) == nil, "A total smaller than what was counted beside the messages makes it untrue")
+    }
+
+    /// Every chat's figure opens the popover once something has counted, and only then does it light up under the pointer.
+    static func contextPressed(_ root: URL) async throws {
+        let state = PickerState(store: Store(root.appendingPathComponent("context-pressed")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        for harness in Harness.known.map(\.id) where ChatSurface.offered(harness) {
+            let chat = OpenChat.still(folder: root.path, model: "demo-model", tool: harness, phase: .running, activity: .idle)
+            state.network.set(chat.id, NetSwitches())
+            state.terminals.add(chat)
+            chat.limit = 131_072
+            chat.hookReported(HookReport(context: 54_000))
+            state.chatContext[chat.id] = ContextReport.total(54_000, window: 131_072, at: Date())
+            let window = LauncherWindow.make(root: VStack(spacing: 0) { Spacer(); ChatStatusLine(state: state, chat: chat) }, size: CGSize(width: 1_100, height: 60), minimum: CGSize(width: 100, height: 40))
+            try await settle(window)
+            let found = elements(window).filter { $0.role == "AXButton" && $0.text.hasPrefix("Tokens the conversation takes") }
+            check(found.count == 1, "\(harness): the context's figure is a button: \(found.count)")
+            check(state.contextOpen == nil && found.first?.press() == true, "\(harness): it can be pressed")
+            try await settle(window)
+            check(state.contextOpen == chat.id, "\(harness): and opens what fills the context")
+            window.contentViewController = nil
+            window.close()
+            state.contextOpen = nil
+            state.terminals.close(chat)
+        }
+        let item = StatusItem(kind: .context, text: "1M", help: "The window")
+        check(!item.counted, "Before anything is counted there is nothing to press")
+    }
+
+    /// The other harnesses' chats at work in the Chat view, and in their terminal.
+    static func contextOthers(_ root: URL) async throws {
+        let reads = Shared(0)
+        var services = inert
+        services.weight = { tool, _, _ in
+            reads.update { $0 += 1 }
+            return tool == "goose" ? ContextWeight(user: 400, results: 3_600) : nil
+        }
+        services.rollout = { _, window in
+            ContextReport.estimate(total: 30_000, window: window, fixed: 11_000, memory: [.init(name: "/p/AGENTS.md", tokens: 1_000)], messages: 1_000, results: 3_000,
+                                   rest: [.systemPrompt, .systemTools, .mcpTools], source: .codexRollout, at: Date(), talk: .init(user: 1_000))
+        }
+        let state = PickerState(store: Store(root.appendingPathComponent("context-others")), handoff: { _ in }, chats: { _ in [] },
+                                fetch: { _, _ in Catalog(state: .offline) }, services: services)
+        func until(_ done: () -> Bool) async -> Bool {
+            let clock = ContinuousClock(), end = clock.now + .seconds(5)
+            while !done() {
+                if clock.now >= end { return false }
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            return true
+        }
+        state.terminals.chatMode.history = { _, _, _ in nil }
+        state.terminals.chatMode.retire = { _ in }
+        func opened(_ tool: String, _ session: String) async -> (OpenChat, FakeChatEngine) {
+            let engine = FakeChatEngine(harness: tool)
+            state.terminals.chatMode.engine = { _, _ in engine }
+            let chat = OpenChat.still(folder: root.path, model: "demo-model", tool: tool, mode: .resume, phase: .running, activity: .idle)
+            chat.note(session: session)
+            state.network.set(chat.id, NetSwitches())
+            state.terminals.add(chat)
+            _ = await chat.switchToChat()
+            _ = await until { chat.running && chat.conversation != nil }
+            return (chat, engine)
+        }
+        let (vibe, engine) = await opened("vibe", "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e80")
+        try await vibe.conversation?.send("Read the cart")
+        await engine.say(.usage(ChatUsage(context: 5_000, window: 1_048_576)))
+        check(await until { vibe.conversation?.usage?.context == 5_000 } && ContextPanel.busy(vibe.activity), "A Mistral Vibe chat at work")
+        let base = vibe.conversation?.contextBase
+        check(base?.fixed == 5_000 - (base?.beside ?? 0) && (base?.beside ?? 99) < 10, "Its first request tells the system prompt and the tools: \(String(describing: base))")
+        await engine.say(.toolStarted(id: "r1", name: "read_file", kind: .read, title: "cart.ts"))
+        await engine.say(.toolFinished(id: "r1", output: String(repeating: "const cart = []; ", count: 12_000), failed: false))
+        await engine.say(.usage(ChatUsage(context: 56_000, window: 1_048_576)))
+        check(await until { vibe.conversation?.usage?.context == 56_000 }, "It has read a file")
+        let panel = state.contextPanel(vibe)
+        check(panel.total == 56_000 && panel.rows.map(\.title) == ["System prompt and tools", "Messages"] && panel.rows.reduce(0) { $0 + $1.tokens } == 56_000
+              && panel.row("other")?.tokens == base?.fixed && (panel.row("messages.results")?.tokens ?? 0) > 50_000 && panel.rows.allSatisfy { $0.exact == false },
+              "While it works, the popover says what fills the context: \(panel.rows.map { "\($0.title) \($0.tokens)" })")
+        await engine.say(.compaction(id: "c1", ChatCompaction(automatic: true, done: true)))
+        await engine.say(.usage(ChatUsage(context: 7_000, window: 1_048_576)))
+        check(await until { vibe.conversation?.usage?.context == 7_000 } && state.contextPanel(vibe).row("other")?.tokens == base?.fixed
+              && state.contextPanel(vibe).row("messages.Kept from earlier")?.tokens == 7_000 - (base?.fixed ?? 0),
+              "After it compacted, the system prompt is the same and the rest is what was kept: \(state.contextPanel(vibe).allRows.map { "\($0.title) \($0.tokens)" })")
+        await engine.say(.textDelta(id: "a9", String(repeating: "word ", count: 800)))
+        await engine.say(.usage(ChatUsage(context: 8_000, window: 1_048_576)))
+        check(await until { (state.contextPanel(vibe).row("messages.Assistant")?.tokens ?? 0) > 800 }, "and what comes after it goes beside it")
+        // Copilot CLI and Goose don't say that they compacted: a much smaller count does.
+        await engine.say(.toolStarted(id: "r2", name: "read_file", kind: .read, title: "shop.ts"))
+        await engine.say(.toolFinished(id: "r2", output: String(repeating: "const shop = []; ", count: 8_000), failed: false))
+        await engine.say(.usage(ChatUsage(context: 44_000, window: 1_048_576)))
+        check(await until { vibe.conversation?.usage?.context == 44_000 } && (state.contextPanel(vibe).row("messages.results")?.tokens ?? 0) > 30_000, "It has read another file")
+        await engine.say(.textDelta(id: "a10", "Done."))
+        await engine.say(.usage(ChatUsage(context: 6_500, window: 1_048_576)))
+        check(await until { vibe.conversation?.usage?.context == 6_500 } && (state.contextPanel(vibe).row("messages.results")?.tokens ?? 0) == 0
+              && (state.contextPanel(vibe).row("messages.Kept from earlier")?.tokens ?? 0) > 1_400,
+              "It compacted by itself: \(state.contextPanel(vibe).allRows.map { "\($0.title) \($0.tokens)" })")
+        check(reads.get() == 0, "None of this reads the harness's records")
+        // The record keeps what its system prompt takes, for when it is gone on with and for the next chat of the same project.
+        state.noteViewChats()
+        let kept = state.viewChatRecord().first { $0.harness == "vibe" }
+        check(kept?.system == base?.fixed && kept?.system != nil, "The app's record keeps it: \(String(describing: kept?.system))")
+        state.terminals.close(vibe)
+        let (again, more) = await opened("vibe", "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e80")
+        try await again.conversation?.send(String(repeating: "A long story. ", count: 4_000))
+        await more.say(.usage(ChatUsage(context: 30_000, window: 1_048_576)))
+        check(await until { again.conversation?.usage?.context == 30_000 } && again.conversation?.contextBase?.sure == false
+              && state.contextPanel(again).row("other")?.tokens == base?.fixed && !state.contextPanel(again).footer.contains { $0.contains("guess") },
+              "Gone on with, the chat has it from there, and not what the first count now would say: \(state.contextPanel(again).rows.map(\.tokens))")
+        state.terminals.close(again)
+        let (omp, first) = await opened("omp", "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e81")
+        try await omp.conversation?.send(String(repeating: "A long story. ", count: 4_000))
+        await first.say(.usage(ChatUsage(context: 30_000, window: 1_048_576)))
+        check(await until { omp.conversation?.usage?.context == 30_000 } && state.contextPanel(omp).row("other")?.tokens == 10_100
+              && state.contextPanel(omp).footer.last?.hasPrefix("System prompt is a guess") == true,
+              "One that nobody counted from its beginning has the harness's usual figure, and says that it is a guess: \(state.contextPanel(omp).footer)")
+        state.terminals.close(omp)
+
+        let (codex, server) = await opened("codex", "01a27400-0000-7000-8000-0000000000c2")
+        try await codex.conversation?.send("Read the cart")
+        await server.say(.usage(ChatUsage(context: 30_000, window: 131_072)))
+        check(await until { state.rolloutContext[codex.id] != nil } && state.contextPanel(codex).rows.map(\.id) == ["other", "memoryFiles", "messages"]
+              && state.contextPanel(codex).total == 30_000, "Codex in the Chat view has the parts its rollout says, as in its terminal: \(state.contextPanel(codex).rows.map(\.id))")
+        await server.say(.usage(ChatUsage(context: 34_000, window: 131_072)))
+        check(await until { state.contextPanel(codex).total == 34_000 } && state.contextPanel(codex).rows.reduce(0) { $0 + $1.tokens } == 34_000
+              && state.contextPanel(codex).row("other")?.tokens == 10_000, "and a newer count than the rollout's goes to the messages")
+        state.terminals.close(codex)
+
+        // In its terminal a chat of another harness is read only while its popover is open.
+        let goose = OpenChat.still(folder: root.path, model: "demo-model", tool: "goose", mode: .resume, phase: .running, activity: .idle)
+        goose.note(session: "20261227_4")
+        state.network.set(goose.id, NetSwitches())
+        state.terminals.add(goose)
+        goose.hookReported(HookReport(context: 5_000))
+        state.measureContext(goose)
+        try? await Task.sleep(for: .milliseconds(100))
+        check(reads.get() == 0 && state.contextPanel(goose).rows.isEmpty, "Its records are not read while nobody looks")
+        state.openedContext(goose, true)
+        check(await until { !state.contextPanel(goose).rows.isEmpty } && reads.get() == 1 && state.contextPanel(goose).rows.map(\.tokens) == [4_400, 600],
+              "They are once the popover opens: \(state.contextPanel(goose).rows.map { "\($0.title) \($0.tokens)" })")
+        for total in 0 ..< 5 { goose.hookReported(HookReport(context: 6_000 + total)) }
+        try? await Task.sleep(for: .milliseconds(100))
+        check(reads.get() == 1 && state.contextPanel(goose).total == 6_004 && state.contextPanel(goose).rows.map(\.tokens) == [4_400, 1_604],
+              "While the chat works the newest total stands, and the records are not read again at every count: \(reads.get())")
+        state.contextPause = .milliseconds(150)
+        goose.hookReported(HookReport(context: 7_000))
+        check(await until { reads.get() == 2 }, "but once the pause is over they are")
+        state.openedContext(goose, false)
+        state.measureContext(goose)
+        try? await Task.sleep(for: .milliseconds(100))
+        check(reads.get() == 2 && state.contextOpen == nil, "Closed, no more")
+        state.terminals.close(goose)
     }
 
     // MARK: The files the buttons open
@@ -1088,7 +1354,37 @@ extension Tests {
         check(await until { ContextPanel.busy(chat.activity) }, "A turn begins")
         await engine.say(.usage(ChatUsage(context: 60_000, window: 1_000_000)))
         check(await until { report()?.total == 60_000 } && report()?.source == .total && asks.asked == 2 && line()?.text == "59K of 1M",
-              "During a turn nothing is asked: the engine's total stands alone, in the status bar too")
+              "During a turn nothing is asked: the engine's total is the count, in the status bar too")
+        // What fills it doesn't go away while the turn works: the last count's parts stand, and the messages take the rest.
+        let own = ContextReport.claudeCode(usage!, at: Date())
+        func grown() -> ContextReport? { state.filledContext(chat) }
+        let kept: [ContextReport.Kind] = [.systemPrompt, .systemTools, .mcpTools, .memoryFiles, .skills, .other]
+        let working = grown(), rows = state.contextPanel(chat)
+        check(working?.source == .grown && working?.total == 60_000 && kept.allSatisfy { working?.tokens($0) == own?.tokens($0) }
+              && (working?.categories.filter(\.kind.used).reduce(0) { $0 + $1.tokens }) == 60_000
+              && (working?.categories.reduce(0) { $0 + $1.tokens }) == 1_000_000 && working?.compactsAt == 967_000
+              && (working?.categories.filter { $0.kind.used }.allSatisfy { $0.exact == kept.contains($0.kind) }) == true,
+              "At work the last count's system prompt, tools and skills stand, the messages are the rest, as an estimate, and all of it is the total: "
+              + "\(working?.categories.map { "\($0.kind) \($0.tokens)" } ?? [])")
+        check(rows.rows.map(\.id) == panel.rows.map(\.id) && rows.row("messages")?.exact == false && rows.footer.last?.hasPrefix("Claude Code counted all but the messages at ") == true,
+              "and the popover keeps its rows, and says when they were counted: \(rows.footer)")
+        await engine.say(.toolStarted(id: "read-1", name: "Read", kind: .read, title: "cart.ts"))
+        await engine.say(.toolFinished(id: "read-1", output: String(repeating: "const cart = []; ", count: 4_000), failed: false))
+        await engine.say(.usage(ChatUsage(context: 80_000, window: 1_000_000)))
+        check(await until { grown()?.total == 80_000 } && (grown()?.tokens(.toolResults) ?? 0) - (working?.tokens(.toolResults) ?? 0) > 18_000,
+              "What came since goes to what it was: a file that was read, to the tool results: \(grown()?.tokens(.toolResults) ?? 0)")
+        // Other tools than were counted: what was counted of them is not true any more.
+        let setup = state.contextSetup, had = Shared(7)
+        state.contextCounters[chat.id]?.last?.setup = 7
+        state.contextSetup = { _ in had.get() }
+        check(grown()?.source == .grown, "With the tools and MCP servers it was counted with, the count stands")
+        had.set(8)
+        check(grown()?.source != .grown, "With others it goes: \(grown().map { "\($0.source)" } ?? "-")")
+        state.contextSetup = setup
+        await engine.say(.compaction(id: "compact-1", ChatCompaction(automatic: true, before: 80_000, done: true)))
+        await engine.say(.usage(ChatUsage(context: 60_000, window: 1_000_000)))
+        check(await until { chat.conversation?.usage?.context == 60_000 && chat.conversation?.contextEpoch == 1 } && grown()?.source != .grown,
+              "and after a compaction, until Claude Code counts again")
         await engine.say(.turnEnded(.endTurn, usage: ChatUsage(context: 61_000, window: 1_000_000)))
         check(await until { report()?.source == .claudeCode && !ContextPanel.busy(chat.activity) } && asks.asked == 3,
               "Once the turn has ended, Claude Code is asked again")
@@ -1100,8 +1396,8 @@ extension Tests {
         check(await until { ContextPanel.busy(chat.activity) }, "Another turn begins")
         await engine.say(.turnEnded(.endTurn, usage: ChatUsage(context: 70_000, window: 1_000_000)))
         check(await until { report()?.total == 70_000 && asks.asked >= 4 } && report()?.source == .total
-              && state.contextPanel(chat).footer.last?.hasPrefix("Claude Code says what fills it between turns") == true,
-              "With no answer in time the engine's total stands alone, not an older count")
+              && state.filledContext(chat)?.source == .grown,
+              "With no answer in time the engine's total is the count, not an older one, with the last count's parts")
 
 
         // After a compact and a resume the engine's last count is of a conversation that is no more: Claude Code's own,

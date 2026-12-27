@@ -364,7 +364,7 @@ struct ChatStatusLine: View {
                 ChatStatusBar(items: Self.said(items, composer: chat.conversation != nil), lead: { AnyView(EngineStatusMenu(state: state, chat: chat, model: model, says: chat.conversation == nil, shortens: $0)) },
                               chosen: state.statusItems, choose: state.setStatusItem,
                               hide: { state.setStatusBar(false) }, settings: { state.openSettings(pane: .statusBar) },
-                              context: state.measures(chat) ? { state.contextPanel(chat) } : nil,
+                              context: { state.contextPanel(chat) }, opened: { state.openedContext(chat, $0) },
                               actions: ContextActions(compact: { state.compactContext(chat) }, mcp: { state.openMCPSettings(chat) },
                                                       memory: { state.openMemoryFile(chat) }))
             }
@@ -389,6 +389,8 @@ struct ChatStatusBar: View {
     var settings: () -> Void = {}
     /// What the context popover shows, asked for while it is open. Nil: the context's figure opens nothing.
     var context: (() -> ContextPanel)?
+    /// The popover opened, or closed: what fills the context of a chat in its terminal is read only while somebody looks.
+    var opened: (Bool) -> Void = { _ in }
     var actions = ContextActions()
     @State private var contextOpen = false
     @Environment(\.contextStandIn) private var standIn
@@ -447,6 +449,8 @@ struct ChatStatusBar: View {
                 }
             }
         }
+        .onChange(of: contextOpen) { _, open in opened(open) }
+        .onDisappear { if contextOpen { opened(false) } }
         // The whole width answers a right click, also where no fact is.
         .contentShape(Rectangle())
         .contextMenu { StatusBarMenu(chosen: chosen, choose: choose, hide: hide, settings: settings) }
@@ -467,10 +471,11 @@ struct ChatStatusBar: View {
 
     /// The context's figure: a button that opens the popover, once there is a count to show in it.
     @ViewBuilder private func contextItem(_ item: StatusItem, _ layout: Layout) -> some View {
-        let label = ContextStatusLabel(item: item, open: contextOpen || standIn != nil, tight: layout.tight, short: layout.short)
+        let presses = context != nil && item.counted
+        let label = ContextStatusLabel(item: item, open: contextOpen || standIn != nil, presses: presses, tight: layout.tight, short: layout.short)
             .foregroundStyle(Self.style(item))
             .accessibilityLabel(item.help + ": " + item.text)
-        if context != nil, item.counted {
+        if presses {
             Button { contextOpen.toggle() } label: { label }
                 .buttonStyle(.plain)
                 .help(item.help + ". Click to see what fills it")

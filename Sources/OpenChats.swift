@@ -196,6 +196,7 @@ final class OpenChats {
         chat.stuckChanged = { [weak self] in self?.stuckChanged($0, fresh: $1) }
         chat.noticesStuck = noticesStuck
         chat.finished = { [weak self] in self?.finished($0, failed: $1) }
+        chat.interrupted = { [weak self] in self?.turned($0) }
         chat.ended = { [weak self] in self?.ended($0) }
         chat.bell = effects.bell
         chat.devServer = { [weak self] in self?.devServer($0, $1, $2) ?? false }

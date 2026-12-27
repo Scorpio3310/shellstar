@@ -252,7 +252,7 @@ A chat is in its terminal or in the Chat view, a conversation in a reading colum
 | --- | --- |
 | Send the message, answer the card that waits with it, or queue it while a turn runs | Return or ⌘Return |
 | Start a new line | ⇧Return or ⌥Return |
-| Stop the turn | ⌘., or Escape in the composer |
+| Stop the turn | ⌘., or Escape in the composer while no card asks |
 | Bring back your last message, to change and send again | ↑ in an empty composer |
 | The harness's commands and the app's panels | / at the start of the composer |
 | A file of the project | @ |

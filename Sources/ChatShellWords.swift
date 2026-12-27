@@ -58,6 +58,43 @@ enum ChatShellWords {
         return path.hasPrefix("/private/") ? String(path.dropFirst("/private".count)) : path
     }
 
+    /// The command inside the shell that runs it, `/bin/zsh -lc '…'`, as Codex says each: it quotes one with a single quote in
+    /// it the other way, `"grep 'x' a"`. A line that is anything more, or that the outer shell would fill in, is left as it is.
+    static func unwrapped(_ line: String) -> String {
+        guard let words = plain(line), words.count == 3, ["-lc", "-c"].contains(words[1]), !words[0].contains(" "),
+              ["sh", "bash", "zsh"].contains(words[0].split(separator: "/").last.map(String.init) ?? "") else { return line }
+        return words[2]
+    }
+    /// The words of a line in which a shell has nothing to do but to take the quotes off. Nil for any other.
+    private static func plain(_ line: String) -> [String]? {
+        var words: [String] = [], word = String.UnicodeScalarView(), open = false, quote: Unicode.Scalar?
+        var scalars = line.unicodeScalars[...]
+        while let next = scalars.popFirst() {
+            if quote == "'" {
+                if next == "'" { quote = nil } else { word.append(next) }
+                continue
+            }
+            switch next {
+            case "\"": (quote, open) = (quote == nil ? "\"" : nil, true)
+            case "'" where quote == nil: (quote, open) = ("'", true)
+            case "\\":
+                guard let escaped = scalars.popFirst() else { return nil }
+                // In double quotes the backslash stays before anything but these, and takes a line's break with it.
+                if quote != nil, !["\"", "\\", "$", "`", "\n"].contains(escaped) { word.append(next) }
+                if escaped != "\n" { word.append(escaped) }
+                open = true
+            case "$", "`": return nil
+            case _ where quote == nil && ";&|<>()#*?[]{}~!\n".unicodeScalars.contains(next): return nil
+            case " " where quote == nil, "\t" where quote == nil:
+                if open || !word.isEmpty { words.append(String(word)); word = String.UnicodeScalarView(); open = false }
+            default: word.append(next)
+            }
+        }
+        guard quote == nil else { return nil }
+        if open || !word.isEmpty { words.append(String(word)) }
+        return words
+    }
+
     // MARK: Steps in the browser
 
     /// The steps in the app's browser that a command is made of, in their order. Nil for one that does anything besides, or

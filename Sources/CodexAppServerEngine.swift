@@ -1819,6 +1819,8 @@ actor CodexAppServerEngine: ChatEngine {
             }
             var approval = ChatApproval(tool: asked.itemId, kind: .execute, summary: summary, detail: Self.lines(asked.reason, network, input), options: options)
             approval.rules = amendment.map { [Self.rule($0)] } ?? []
+            // What it would type goes to a command that runs, and one asked about again has run in the sandbox.
+            approval.runs = asked.kind == "writeStdin" || asked.approvalId != nil
             wait(id, .command(amendment: amendment), thread: asked.threadId, turn: asked.turnId, approval: asked.approvalId, approval,
                  made: [.toolStarted(id: asked.itemId, name: "commandExecution", kind: .execute, title: command),
                         .toolInput(id: asked.itemId, Self.text(.object(["command": .string(asked.command ?? ""), "cwd": asked.cwd.map { .string($0) } ?? .null])))])
@@ -2096,19 +2098,7 @@ extension CodexAppServerEngine {
 
     /// A command as it was written: Codex 0.179.0 runs each in the person's shell and says it so, `/bin/zsh -lc '…'`.
     /// One that is not just that is left as it is.
-    static func shown(_ command: String) -> String {
-        guard command.hasSuffix("'") else { return command }
-        let quote = "'\\''"
-        for flag in [" -lc '", " -c '"] {
-            guard let range = command.range(of: flag) else { continue }
-            let shell = command[..<range.lowerBound]
-            guard !shell.contains(" "), ["sh", "bash", "zsh"].contains(shell.split(separator: "/").last.map(String.init) ?? "") else { continue }
-            let inner = String(command[range.upperBound ..< command.index(before: command.endIndex)])
-            guard !inner.replacingOccurrences(of: quote, with: "").contains("'") else { return command }
-            return inner.replacingOccurrences(of: quote, with: "'")
-        }
-        return command
-    }
+    static func shown(_ command: String) -> String { ChatShellWords.unwrapped(command) }
 
     /// What a command does, as Codex read it, and the files it reads or searches.
     static func sort(_ actions: CodexAppServer.JSON?) -> (ChatToolCall.Kind, [ChatLocation]) {

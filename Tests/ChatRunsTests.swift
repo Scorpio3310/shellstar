@@ -15,6 +15,8 @@ extension Tests {
         chatRunsHeights()
         chatShellWords()
         chatShellSteps()
+        chatShellInside()
+        chatRunsTitles()
         chatRunsHarnesses()
     }
 
@@ -290,6 +292,50 @@ extension Tests {
             _ = ChatShellWords.steps(line, folder: "/p")
         }
         check(clock.now - started < .seconds(3), "However long: \(clock.now - started)")
+    }
+
+    /// Codex says each command inside the shell that runs it, and of one that only reads or lists files that it does that. Rows
+    /// and cards have the command alone either way (QA of 1.0.3).
+    @MainActor private static func chatShellInside() {
+        for (line, inside) in [
+            ("/bin/zsh -lc 'npm test'", "npm test"), (#"/bin/zsh -lc "grep -n 'total' src/cart.js""#, "grep -n 'total' src/cart.js"),
+            (#"bash -c 'echo '\''hi'\'''"#, "echo 'hi'"), (#"/bin/zsh -lc "echo \"a\" \$HOME \\ 'b'""#, #"echo "a" $HOME \ 'b'"#),
+            (#"/bin/zsh -lc 'it'"'"'s'"#, "it's"), ("/bin/zsh -lc 'a\nb'", "a\nb"), ("/bin/zsh -lc pwd", "pwd"),
+        ] { check(ChatShellWords.unwrapped(line) == inside, "\(line) runs \(inside): \(ChatShellWords.unwrapped(line))") }
+        for line in ["npm test", "/bin/zsh -lc 'a' && rm 'b'", "/bin/zsh -lc 'a' b", "python -c 'print(1)'", "/bin/zsh -lc \"$X\"", "/bin/zsh -lc \"`x`\"", "/bin/zsh -lc 'a",
+                     "/bin/zsh -lc", "FOO=1 /bin/zsh -lc 'a'", "/bin/zsh -lc a*", "/bin/zsh -lc 'a' > out", "/bin/zsh -lic 'a'"] {
+            check(ChatShellWords.unwrapped(line) == line, "\(line) is left as it is: \(ChatShellWords.unwrapped(line))")
+        }
+        let command = "cd /p && cat src/cart.js", wrapped = "/bin/zsh -lc '\(command)'"
+        for kind in [ChatToolCall.Kind.read, .search, .execute] {
+            var call = ChatToolCall(name: "commandExecution", kind: kind, title: CodexAppServerEngine.shown(wrapped),
+                                    input: CodexAppServerEngine.text(.object(["command": .string(wrapped), "cwd": .string("/p")])), inputState: .whole)
+            let asks = ChatApproval(tool: "c", kind: .execute, summary: "Run " + command)
+            check(ChatToolWords.command(call, harness: "codex") == command && ChatApprovalWords.shows(call, of: asks),
+                  "The card of a \(kind) has the command, and all of it, so that no row stands beside it: \(ChatToolWords.command(call, harness: "codex") ?? "-")")
+            call.status = .done
+            check(ChatToolWords.title(call, folder: "/p") == "cat src/cart.js" && ChatToolWords.whole(call, harness: "codex", folder: "/p") == command,
+                  "Its row leaves the way out, and what opens has it: \(ChatToolWords.title(call, folder: "/p"))")
+        }
+    }
+
+    /// A title that begins with its row's verb says it once.
+    @MainActor private static func chatRunsTitles() {
+        func row(_ kind: ChatToolCall.Kind, _ title: String, path: String? = nil, input: String = "{}") -> String {
+            var call = ChatToolCall(name: "tool", kind: kind, title: title, input: input, inputState: .whole, status: .done)
+            call.locations = path.map { [ChatLocation(path: $0)] } ?? []
+            return ChatToolWords.verb(call, folder: "/p") + " " + ChatToolWords.title(call, folder: "/p")
+        }
+        for (said, wanted) in [
+            (row(.read, "Reading src/cart.js"), "Read src/cart.js"), (row(.edit, "Editing prices.txt", path: "/p/prices.txt"), "Edited prices.txt"), (row(.edit, "Writing notes.txt"), "Edited notes.txt"),
+            (row(.search, "Searching for total"), "Searched total"), (row(.fetch, "Fetching https://a.test"), "Fetched https://a.test"),
+            // Copilot CLI cuts a long path, and names the file besides.
+            (row(.read, "Viewing ...store/src/cart.js", path: "/p/src/cart.js"), "Read src/cart.js"), (row(.edit, "Creating ...store/src/new.js", path: "/p/src/new.js"), "Edited src/new.js"),
+            (row(.read, "Viewing ...store/src/cart.js"), "Read ...store/src/cart.js"),
+            // A file's own name.
+            (row(.read, "Reading list.md", path: "/p/Reading list.md"), "Read Reading list.md"), (row(.read, "Reading list.md", input: #"{"file_path":"/p/Reading list.md"}"#), "Read Reading list.md"),
+            (row(.read, "Reading"), "Read Reading"), (row(.read, "src/Reading room.txt"), "Read src/Reading room.txt"), (row(.edit, "Deleting old.txt"), "Edited Deleting old.txt"), (row(.execute, "Reading x"), "Ran Reading x"),
+        ] { check(said == wanted, "\(wanted): \(said)") }
     }
 
     /// The same line from the names and kinds that each harness's calls come with.

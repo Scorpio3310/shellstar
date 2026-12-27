@@ -1515,7 +1515,7 @@ enum ClaudeStreamTools {
         return text.hasPrefix("Tool permission request failed")
     }
     /// A failed call's result that says it never ran: refused, by the app's answer (`ClaudeStreamPermission.deny`), by
-    /// the mode, or in Claude Code's own terminal, it reads Denied; one whose turn was stopped first reads Stopped.
+    /// the mode, or in Claude Code's own terminal, it reads Denied; one whose turn was stopped first reads Not run.
     ///
     /// Claude Code gives a call that was stopped while it ran the words of a refusal too. 2.1.353 corrects them in the same
     /// text; an older one may not. In the Chat view (`live`) they only ever come of a stop: the person's no there has the
@@ -1523,8 +1523,9 @@ enum ClaudeStreamTools {
     static func refused(_ text: String, live: Bool = false) -> ChatToolUpdate? {
         var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("Error: ") { text.removeFirst("Error: ".count) }
-        if cutOff(text) { return ChatToolUpdate(status: .cancelled, unanswered: true) }
-        if text == stopped || text == unanswered || text.hasPrefix("[Request interrupted by user") { return ChatToolUpdate(status: .cancelled) }
+        // The app's own two answers are for a call that waited: it never ran.
+        if cutOff(text) || text == stopped || text == unanswered { return ChatToolUpdate(status: .cancelled, unanswered: true) }
+        if text.hasPrefix("[Request interrupted by user") { return ChatToolUpdate(status: .cancelled) }
         if text.hasPrefix("Permission to use "), text.contains(" has been denied") { return ChatToolUpdate(denied: true) }
         if text.hasPrefix("The user doesn't want to proceed with this tool use") || text.hasPrefix("The user doesn't want to take this action") {
             return live || text.contains("this call was stopped while running") ? ChatToolUpdate(status: .cancelled) : ChatToolUpdate(denied: true)

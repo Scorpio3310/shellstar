@@ -43,6 +43,8 @@ struct ChatComposer: View {
     /// When the composer's own handling last took the Return key. The field's submit that follows the same key, a
     /// moment later, does nothing more.
     @State private var returned: ContinuousClock.Instant?
+    /// The card that Escape refuses, until the harness has heard it.
+    @State private var refusing: String?
     /// How wide the field is, once it was laid out.
     @State private var fieldWidth: CGFloat?
 
@@ -184,8 +186,8 @@ struct ChatComposer: View {
                     insert(row.command)
                     return .handled
                 }
-                // Escape closes a panel or the menu; else it stops the turn that runs, as in the harness's own terminal
-                // and as ⌘. does here.
+                // Escape closes a panel or the menu, and a card that asks has it for its Deny; else it stops the turn that runs,
+                // as in the harness's own terminal and as ⌘. does here.
                 .onKeyPress(.escape, phases: .down) { _ in
                     if panel != nil { panel = nil; return .handled }
                     if self.menu != nil || self.mentions != nil { closedAt = conversation.draft; return .handled }
@@ -202,9 +204,22 @@ struct ChatComposer: View {
                     }
                     // A message written again is left as it was, as the banner's Cancel leaves it.
                     if conversation.editing != nil { conversation.cancelEdit(); return .handled }
-                    guard ChatComposerAction.of(conversation.status, draft: "") == .stop || conversation.held != nil,
-                          !ChatComposerKeys.composing() else { return .ignored }
-                    chat.interrupt()
+                    guard !ChatComposerKeys.composing() else { return .ignored }
+                    switch conversation.escape {
+                    case .find: conversation.find.close()
+                    case .refuse(let id, let approval):
+                        // Pressed again before the harness has heard it, it is the same answer.
+                        guard refusing != id else { break }
+                        refusing = id
+                        Task {
+                            await conversation.asked { try await conversation.refuse(id, approval) }
+                            refusing = nil
+                        }
+                    case .nothing: break
+                    case .stop:
+                        guard ChatComposerAction.of(conversation.status, draft: "") == .stop || conversation.held != nil else { return .ignored }
+                        chat.interrupt()
+                    }
                     return .handled
                 }
                 // A Return the key handler took submits the field too: what it did is all it does.

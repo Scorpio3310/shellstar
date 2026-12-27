@@ -113,6 +113,8 @@ enum AcpHistory {
         private var stop = ChatTurn.Stop.endTurn
         /// The calls that have begun and not ended, by the harness's ids, in the order they began.
         private var calls: [String] = []
+        /// What the ones that edit were given.
+        private var edits: [String: [String: Any]] = [:]
         /// A call with those words, and how many events there were then.
         private var unallowed: (key: String, at: Int)?
         /// When the open turn's records were, where they say.
@@ -151,12 +153,18 @@ enum AcpHistory {
                                        title: program ? "a program" : AcpHistory.title(name: name, arguments)))
             events.append(.toolInput(id: key, arguments.flatMap(AcpHistory.json) ?? (input as? String)))
             calls.append(id)
+            if let arguments, Acp.kind(named: name) == .edit { edits[id] = arguments }
         }
-        /// A call's result, once it ran.
-        mutating func result(_ id: String, output: String?, failed: Bool) {
+        /// A call's result, once it ran. `diff`: the change it made, where the records keep that. `edited`: it went through, where
+        /// a failure isn't told by `failed`.
+        mutating func result(_ id: String, output: String?, failed: Bool, diff: String? = nil, edited: Bool = true) {
             guard open, let index = calls.firstIndex(of: id) else { return }
             calls.remove(at: index)
             let output = output.flatMap { $0.isEmpty ? nil : $0 }
+            if let given = edits.removeValue(forKey: id), !failed, edited {
+                let made = AcpHistory.diffs(given, output: output, diff: diff)
+                if !made.isEmpty { events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(diffs: made))) }
+            }
             events.append(.toolFinished(id: "\(tag)-tool-\(id)", output: output, failed: failed))
             // A call the person refused, or stopped, which the records keep as one that failed (Goose's "Tool call
             // cancelled"): it reads Denied, or Stopped, as it did live.
@@ -221,6 +229,7 @@ enum AcpHistory {
             unallowed = nil
             for id in calls { events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(status: .cancelled))) }
             calls = []
+            edits = [:]
             events += times.said()
             events.append(.turnEnded(stop, usage: nil))
             open = false
@@ -253,6 +262,29 @@ enum AcpHistory {
             }
         }
         return name
+    }
+
+    /// What an edit that went through changed, as the running chat has it from the agent: by the diff the records keep with it,
+    /// else by what it was given to write or to replace. Without it a chat read from its records knew the harness's own edits
+    /// only from Undo's pictures, and a file outside the project not at all.
+    static func diffs(_ given: [String: Any], output: String?, diff: String?) -> [DiffModel] {
+        guard let input = json(given).flatMap({ AcpJSON.parse($0) }) else { return [] }
+        let new = output.map(created) ?? false
+        let kept = diff.map { AcpJSON.object(["details": .object(["diff": .string($0)])]) }
+        let path = AcpHarness.path(input)
+        return AcpHarness.diffs(input: input, output: kept) { _ in new ? false : nil }.map { diff in
+            var diff = diff
+            // A kept diff may name the file alone, as Qwen Code's does: where it is, the call says.
+            if let path { diff.path = path }
+            guard new, !diff.hunks.contains(where: { $0.lines.contains { $0.kind != .added } }) else { return diff }
+            (diff.created, diff.overwritten) = (true, false)
+            return diff
+        }
+    }
+    /// Whether the result of a write says that the file was not there: Qwen Code's "Successfully created and wrote to new file",
+    /// Copilot CLI's and Goose's "Created …", Mistral Vibe's `file_existed`. OpenCode, Oh My Pi and Hermes don't say.
+    private static func created(_ output: String) -> Bool {
+        output.hasPrefix("Created ") || output.hasPrefix("Successfully created and wrote to new file") || output.contains(/"file_existed"\s*:\s*false/)
     }
 
     /// A JSON object from a line or a text, nil for anything else.

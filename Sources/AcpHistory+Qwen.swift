@@ -52,7 +52,8 @@ extension AcpHistory {
                 let response = parts.lazy.compactMap { ($0["functionResponse"] as? [String: Any])?["response"] as? [String: Any] }.first
                 let output = display as? String ?? (display as? [String: Any])?["output"] as? String
                     ?? response?["output"] as? String ?? response?["error"] as? String
-                built.result(id, output: output, failed: (result["status"] as? String).map { $0 != "success" } ?? false)
+                built.result(id, output: output, failed: (result["status"] as? String).map { $0 != "success" } ?? false,
+                             diff: (display as? [String: Any])?["fileDiff"] as? String)
             default:
                 break
             }

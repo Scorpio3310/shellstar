@@ -312,6 +312,71 @@ extension Tests {
         check(ChatBlock.of(read).contains { if case .problem = $0 { true } else { false } }, "acp history: the failed turn has its error card")
     }
 
+    /// A chat read from an ACP agent's records knows the agent's own edits, as the running chat does: also a file outside the
+    /// project, which no picture has. The calls and the results are as each agent wrote them, seen on 27 December 2026.
+    static func acpOwnEdits() throws {
+        let temp = fm.temporaryDirectory.appendingPathComponent("shellstar-acp-own-edits-" + UUID().uuidString, isDirectory: true)
+        scratch.append(temp)
+        let session = "344a4edf-51fb-4a46-9ce9-8424b7ebde48", folder = "/tmp/shop", chats = temp.appendingPathComponent("projects/" + Sessions.folderName(folder) + "/chats")
+        try fm.createDirectory(at: chats, withIntermediateDirectories: true)
+        func call(_ id: String, _ name: String, _ arguments: String) -> String {
+            #"{"type":"assistant","message":{"role":"model","parts":[{"functionCall":{"id":"\#(id)","name":"\#(name)","args":\#(arguments)}}]}}"#
+        }
+        func result(_ id: String, _ status: String, _ words: String, _ display: String) -> String {
+            #"{"type":"tool_result","message":{"role":"user","parts":[{"functionResponse":{"id":"\#(id)","response":{"output":"\#(words)"}}}]},"toolCallResult":{"callId":"\#(id)","status":"\#(status)","resultDisplay":\#(display)}}"#
+        }
+        let lines = [
+            #"{"type":"user","message":{"role":"user","parts":[{"text":"Go"}]}}"#,
+            call("c1", "edit", #"{"file_path":"/tmp/shop/late.ts","old_string":"const late = 1","new_string":"const late = 2"}"#),
+            result("c1", "success", "The file: /tmp/shop/late.ts has been updated.", #"{"fileDiff":"Index: late.ts\n===================================================================\n--- late.ts\tCurrent\n+++ late.ts\tProposed\n@@ -7,2 +7,2 @@\n // late\n-const late = 1\n+const late = 2\n","fileName":"late.ts"}"#),
+            call("c2", "write_file", #"{"file_path":"/tmp/next-door/out.ts","content":"export const out = 1\n"}"#),
+            result("c2", "success", "Successfully created and wrote to new file: /tmp/next-door/out.ts.", #"{"fileDiff":"Index: out.ts\n===================================================================\n--- out.ts\tOriginal\n+++ out.ts\tWritten\n@@ -0,0 +1,1 @@\n+export const out = 1\n","fileName":"out.ts"}"#),
+            call("c3", "edit", #"{"file_path":"/tmp/shop/never.ts","old_string":"a","new_string":"b"}"#),
+            result("c3", "error", "Failed to edit, could not find the string to replace.", #""Failed to edit""#),
+        ]
+        try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: chats.appendingPathComponent(session + ".jsonl"))
+        var places = AcpHistory.Places()
+        places.qwen = temp
+        let turns = AcpHistory.read(harness: "qwen", session: session, folder: folder, places: places)?.turns ?? []
+        let files = turns.first.map { ChatChanges.of($0, in: folder) } ?? []
+        check(files.map(\.path) == ["/tmp/shop/late.ts", "/tmp/next-door/out.ts"], "acp: Qwen Code's records say what its own tools edited, and not what failed: \(files.map(\.path))")
+        check(files.first.map { $0.hunks.first?.newStart == 7 && $0.added == 1 && $0.removed == 1 && !$0.created } == true
+              && files.last.map { $0.created && !$0.overwritten && $0.added == 1 && ChatChanges.outside($0.path, folder: folder) } == true, "acp: with its lines and their numbers, and that a file is new")
+
+        func edits(_ harness: String, _ name: String, _ given: [String: Any], _ output: String, failed: Bool = false, diff: String? = nil, edited: Bool = true) -> [DiffModel] {
+            var built = AcpHistory.Builder(harness)
+            built.prompt("Go")
+            built.call("c", name: name, input: given)
+            built.result("c", output: output, failed: failed, diff: diff, edited: edited)
+            var transcript = ChatTranscript(session: ChatSession(harness: harness, folder: "/p", model: "m", permission: .ask))
+            for event in built.end() { transcript.apply(event) }
+            return transcript.turns.first.map { ChatChanges.of($0) } ?? []
+        }
+        let text = "export const made = 1\n"
+        for (harness, name, given, output, new) in [
+            ("copilot", "create", ["path": "/p/a.ts", "file_text": text], "Created file /p/a.ts with 22 characters", true),
+            ("goose", "write", ["path": "/p/a.ts", "content": text], "Created /p/a.ts (1 lines)", true),
+            ("vibe", "write_file", ["path": "/p/a.ts", "content": text], #"{"bytes_written":22,"file_existed":false,"path":"/p/a.ts"}"#, true),
+            ("vibe", "write_file", ["path": "/p/a.ts", "content": text], #"{"bytes_written":22,"file_existed":true,"path":"/p/a.ts"}"#, false),
+            ("opencode", "write", ["filePath": "/p/a.ts", "content": text], "Wrote file successfully.", false),
+            ("omp", "write", ["path": "/p/a.ts", "content": text], "Successfully wrote 22 bytes to a.ts", false),
+            ("hermes", "write_file", ["path": "/p/a.ts", "content": text], #"{"bytes_written": 22, "dirs_created": true}"#, false),
+        ] as [(String, String, [String: Any], String, Bool)] {
+            let made = edits(harness, name, given, output)
+            check(made.count == 1 && made[0].path == "/p/a.ts" && made[0].added == 1 && made[0].created == new && made[0].overwritten != new, "acp: \(harness)'s write is read, new only where it says so: \(made.map { ($0.created, $0.added) })")
+        }
+        for (harness, name, given) in [("copilot", "edit", ["path": "/p/a.ts", "old_str": "1", "new_str": "2"]), ("goose", "edit", ["path": "/p/a.ts", "before": "1", "after": "2"]),
+                                       ("vibe", "edit", ["file_path": "/p/a.ts", "old_string": "1", "new_string": "2"]), ("opencode", "edit", ["filePath": "/p/a.ts", "oldString": "1", "newString": "2"]),
+                                       ("hermes", "patch", ["path": "/p/a.ts", "old_string": "1", "new_string": "2"])] {
+            let made = edits(harness, name, given, "done")
+            check(made.count == 1 && made[0].added == 1 && made[0].removed == 1 && !made[0].created, "acp: \(harness)'s edit is read: \(made.map(\.added))")
+        }
+        check(edits("omp", "edit", ["input": "@@:open /p/a.ts\n@@:find\n1\n@@:rep\n2\n", "path": "/p/a.ts"], "[/p/a.ts]\n1:2", diff: "@@ -1 +1 @@\n-1\n+2\n").first?.added == 1, "acp: Oh My Pi's edit by the diff its records keep")
+        check(edits("hermes", "patch", ["path": "/p/a.ts", "old_string": "1", "new_string": "2"], "no", edited: false).isEmpty
+              && edits("goose", "write", ["path": "/p/a.ts", "content": text], "no", failed: true).isEmpty && edits("goose", "shell", ["command": "make"], "ok").isEmpty,
+              "acp: a write that failed changed nothing, and a command says nothing of files")
+    }
+
     /// A Hermes Agent conversation that was compacted reads as Hermes shows it. It compacts in place, keeping the turns it
     /// takes out of the context and copying the last ones, or goes on in a session of its own; an undone turn stays in the
     /// table too, and a subagent's session is a child of the one that called it.

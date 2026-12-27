@@ -693,6 +693,7 @@ extension Tests {
         // The second line.
         check(ProjectChats.note(waits)?.text == SidebarWords.ask(waits) && ProjectChats.note(works)?.text == "Working", "Under the title stands what it asks, or that it is at work")
         check(ProjectChats.note(idle) == nil, "and nothing where nothing is known")
+        check(ProjectChats.count(26) == "26 files" && ProjectChats.count(1) == "1 file" && ProjectChats.count(0) == nil && ProjectChats.count(2_001) == "2,001 files", "how many files the chat changed, where it did")
         var said = sample[0]
         said.said = "Added the field and its check."
         check(ProjectChats.note(idle, said)?.text == "Added the field and its check.", "else the last thing its harness said")

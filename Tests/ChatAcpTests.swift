@@ -390,6 +390,7 @@ extension Tests {
         try await acpCompactAndWords()
         acpWriters()
         try acpHistories()
+        try acpOwnEdits()
         try acpHermesCompacted()
         try await acpElementsRestored()
         try acpListed()

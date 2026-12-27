@@ -75,7 +75,8 @@ extension AcpHistory {
                     let result = row.content.flatMap(object)
                     let output = result.map { [$0["output"] as? String, $0["error"] as? String].compactMap { $0 }.joined(separator: "\n") }
                     let code = (result?["exit_code"] as? NSNumber)?.intValue
-                    built.result(id, output: output ?? row.content, failed: code.map { $0 != 0 } ?? false)
+                    built.result(id, output: output ?? row.content, failed: code.map { $0 != 0 } ?? false,
+                                 edited: result?["success"] as? Bool != false && (result?["error"] as? String)?.isEmpty != false)
                 default:
                     break
                 }

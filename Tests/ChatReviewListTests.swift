@@ -316,6 +316,9 @@ extension Tests {
               "strip: a file of which only the letters changed has its new name: \(it.names) \(it.card(seven).rows)")
         check(chat.allChanges.ignored && !it.names.contains("build.log"), "strip: Review says that ignored files aren't listed where a command made one")
 
+        // What else says how much the chat changed says the same.
+        check(ProjectChats.changed(chat) == "\(it.sum().0) files", "strip: the project's page has the same number: \(ProjectChats.changed(chat) ?? "none") and \(it.sum().0)")
+
         // The next start, before anything of it is read, and after.
         let sum = it.sum(), again = try await it.again()
         func total(_ chat: ChatSessionController) -> (Int, Int, Int) { (chat.standing.count, chat.allChanges.added, chat.allChanges.removed) }

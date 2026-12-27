@@ -106,12 +106,14 @@ struct ProjectChats: View {
             let turn = chat.conversation?.turns.last
             return .init(text: ChatProgress.step(turn) ?? (chat.conversation == nil ? "Working" : ChatProgress.doing(turn)))
         default:
-            let files = chat.conversation?.chatDiff.count ?? 0, said = chat.conversation.flatMap(last) ?? record?.said
-            let count = files == 0 ? nil : files == 1 ? "1 file" : "\(files) files"
-            let words = [said, count].compactMap { $0 }.joined(separator: " · ")
+            let said = chat.conversation.flatMap(last) ?? record?.said
+            let words = [said, changed(chat.conversation)].compactMap { $0 }.joined(separator: " · ")
             return words.isEmpty ? nil : .init(text: words)
         }
     }
+    /// How many files the chat changed: the number of the strip over its composer and of Review. Nil while it is not known whole.
+    @MainActor static func changed(_ conversation: ChatSessionController?) -> String? { count(conversation?.steadyChanges?.standing.count ?? 0) }
+    static func count(_ files: Int) -> String? { files == 0 ? nil : files == 1 ? "1 file" : ChatCounts.words(files) + " files" }
     /// The newest words of the harness's in a conversation, in a line.
     @MainActor private static func last(_ conversation: ChatSessionController) -> String? {
         for turn in conversation.turns.suffix(6).reversed() {

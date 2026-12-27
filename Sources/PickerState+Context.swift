@@ -65,7 +65,7 @@ extension PickerState {
     func newChatFromSummary(_ chat: OpenChat) {
         if let refusal = summaryRefusal(chat) { notice = refusal; return }
         guard let conversation = chat.conversation else { return }
-        let text = ChatSummary.text(turns: conversation.turns, plan: conversation.plan, files: conversation.chatDiff.map(\.path),
+        let text = ChatSummary.text(turns: conversation.turns, plan: conversation.plan, files: conversation.standing.map(\.path),
                                     title: chat.title, harness: chat.harness.name)
         // What an older chat had, its summary's has too.
         if network.older.contains(chat.id) { return askOlder(.row(chat.id), harness: chat.harness.name) { [self] in newChatFromSummary(chat) } }

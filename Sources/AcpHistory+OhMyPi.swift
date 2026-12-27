@@ -65,7 +65,7 @@ extension AcpHistory {
                 if message["stopReason"] as? String == "aborted" { built.stopped() }
             case "toolResult":
                 guard let id = message["toolCallId"] as? String else { continue }
-                built.result(id, output: texts(content), failed: message["isError"] as? Bool == true)
+                built.result(id, output: texts(content), failed: message["isError"] as? Bool == true, diff: (message["details"] as? [String: Any])?["diff"] as? String)
             default:
                 break
             }

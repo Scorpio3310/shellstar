@@ -387,28 +387,40 @@ struct AsterFigure: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: AsterView, context: Context) -> CGSize? { AsterView.size }
 }
 
-/// Where Aster stands: on the edge of the dock's topmost card, before the round of its end. It is a background of the dock, stands
-/// out over it, and changes nothing of its height. Whoever puts it there says so (`alignmentGuide`): a guide in here doesn't get out
-/// past the `if`.
+/// Where Aster stands: on the edge of the dock's topmost card, before the round of its end. The composer has it, over its card and
+/// under its lists: so it is the same view while strips come and go over the composer, and a hop goes on. It stands out over the
+/// dock and changes nothing of its height.
 struct AsterPlace: View {
     let state: PickerState
     let chat: OpenChat
     let conversation: ChatSessionController
     let scroll: ChatScroll
+    /// A list or a panel hangs over the composer. It lies over Aster, whose feet would show in the gap between the two.
+    var covered = false
+    func covered(_ now: Bool) -> AsterPlace {
+        var place = self
+        place.covered = now
+        return place
+    }
     /// How far before the card's end the room for its thing ends.
     static let end: CGFloat = 18
 
     var body: some View {
-        // Where the folder is gone there is no composer.
-        if state.aster, state.available(chat.folder) {
-            AsterFigure(chat: chat.id, source: { [weak state, weak chat, weak conversation] in
-                // Behind other windows only that is asked.
-                guard let state, let chat, let conversation, state.onScreen else { return nil }
-                return .of(chat, conversation)
-            }, shown: scroll.showsEnd, seen: { [weak conversation] turn in conversation?.tickSeen = AsterSeen(turn: turn, at: .now) },
-                        hide: { [weak state] in state?.setAster(false) }, settings: { [weak state] in state?.openSettings(pane: .chats) })
-                .accessibilityHidden(true)
-                .padding(.trailing, Self.end)
+        if state.aster {
+            GeometryReader { composer in
+                // The card over the composer, where there is one, begins the dock.
+                let edge = -composer.frame(in: .named(ChatDock.space)).minY
+                figure.offset(x: composer.size.width - AsterView.size.width - Self.end, y: edge - AsterView.size.height)
+            }
         }
+    }
+    private var figure: some View {
+        AsterFigure(chat: chat.id, source: { [weak state, weak chat, weak conversation] in
+            // Behind other windows only that is asked.
+            guard let state, let chat, let conversation, state.onScreen else { return nil }
+            return .of(chat, conversation)
+        }, shown: scroll.showsEnd && !covered, seen: { [weak conversation] turn in conversation?.tickSeen = AsterSeen(turn: turn, at: .now) },
+                    hide: { [weak state] in state?.setAster(false) }, settings: { [weak state] in state?.openSettings(pane: .chats) })
+            .accessibilityHidden(true)
     }
 }

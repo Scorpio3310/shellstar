@@ -104,6 +104,34 @@ extension Tests {
         let words = dock + ChatColumn.under(aster: true)
         check(words >= place.maxY - 0.5, "The last row ends over it: at \(words), and it is \(place.maxY) high")
 
+        // Out of the composer's shadow, in dark, where that is deep; and under what hangs over the composer.
+        let dark = AsterChat(root, AsterChat.turns(6), size: CGSize(width: 440, height: 620), dark: true)
+        await dark.settle()
+        let clear = dark.dimmed(.rests)
+        check(clear.0 == 0 && clear.1 > 100, "No shadow falls on it: \(clear.0) of its \(clear.1) cells have another colour than the drawing's")
+        dark.conversation.draft = "/"
+        for _ in 0 ..< 4 { await dark.rest(100) }
+        let same = dark.aster
+        check(same?.isHidden == true, "While the list of commands hangs over the composer it is away: its feet would show in the gap between them")
+        same?.isHidden = false
+        let covered = dark.dimmed(.rests)
+        check(covered.0 > covered.1 * 9 / 10, "And the list lies over it: \(covered)")
+        same?.isHidden = true
+        dark.conversation.draft = ""
+        await dark.rest(200)
+        check(same?.isHidden == false && dark.aster === same, "The list goes, and it is there again")
+
+        // Strips come over the composer and go: the same star, on the edge of the topmost card.
+        Task { try? await dark.conversation.send("Go on") }
+        _ = await until { dark.conversation.status == .working }
+        await dark.engine.say(.plan(id: "p", [ChatTodo(text: "Look", status: .active), ChatTodo(text: "Mend", status: .pending)]))
+        for _ in 0 ..< 5 { await dark.rest(100) }
+        let high = (dark.aster?.convert(dark.aster!.bounds, to: nil).minY ?? 0, dark.column?.contentView.contentInsets.bottom ?? 0)
+        check(dark.conversation.pinnedPlan != nil && dark.aster === same && abs(high.0 - (high.1 - 4)) < 1 && high.1 > dock + 30, "With the plan over the composer the same star stands on the plan's card: \(high)")
+        await dark.engine.say(.turnEnded(.endTurn, usage: nil))
+        check(await until { same?.act == .finished } && dark.aster === same && same?.star.animation(forKey: AsterView.once) != nil, "And as the turn ends and the plan goes, it hops")
+        await dark.close()
+
         // Off, at once: no view, and the 28 points are the text's again. And on.
         bench.state.setAster(false)
         for _ in 0 ..< 3 { await bench.rest(100) }
@@ -293,18 +321,35 @@ extension AsterChat {
         spin(0.4)
     }
     /// The window as it looks, two pixels to a point, from its layers: what lies over what is as on a display, the dock's shadow too.
-    func save(_ file: URL) throws {
+    func picture() -> NSBitmapImageRep? {
         guard let view = window.contentView, let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width) * 2, pixelsHigh: Int(view.bounds.height) * 2, bitsPerSample: 8, samplesPerPixel: 4,
-                                                                        hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
+                                                                        hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
         rep.size = view.bounds.size
         // Once by AppKit's own way, which has every view draw itself.
         window.effectiveAppearance.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: rep) }
-        guard let context = NSGraphicsContext(bitmapImageRep: rep)?.cgContext else { return }
+        guard let context = NSGraphicsContext(bitmapImageRep: rep)?.cgContext else { return nil }
         context.interpolationQuality = .none
         context.translateBy(x: 0, y: view.bounds.height)
         context.scaleBy(x: 1, y: -1)
         view.layer?.render(in: context)
-        try rep.representation(using: .png, properties: [:])!.write(to: file)
+        return rep
+    }
+    func save(_ file: URL) throws { try picture()?.representation(using: .png, properties: [:])?.write(to: file) }
+    /// How many cells of the big star and its thing don't have the drawing's colour in the window, and how many there are.
+    func dimmed(_ act: AsterAct) -> (Int, Int) {
+        guard let picture = picture(), let aster else { return (-1, 0) }
+        let place = aster.convert(aster.star.frame, to: nil), cells = AsterFilm.still(act), ink = AsterInk.of(aster.effectiveAppearance, strong: false)
+        var (off, all) = (0, 0)
+        for y in 0 ..< cells.high {
+            for x in 0 ..< cells.wide {
+                guard let colour = ink.colour(cells[x, y]) else { continue }
+                var pixel = [Int](repeating: 0, count: 5)
+                picture.getPixel(&pixel, atX: Int(place.minX * 2) + x * 4 + 2, y: picture.pixelsHigh - Int(place.maxY * 2) + y * 4 + 2)
+                all += 1
+                if (0 ..< 3).contains(where: { abs(pixel[$0] - Int(colour >> UInt32(16 - $0 * 8) & 255)) > 3 }) { off += 1 }
+            }
+        }
+        return (off, all)
     }
 }
 
@@ -322,13 +367,14 @@ extension Tests {
             ("plan-edits", CGSize(width: 760, height: 520), [plan, .text(id: "s", "I round it once."), .toolStarted(id: "e", name: "Edit", kind: .edit, title: "src/cart.ts")]),
             ("agents-narrow", CGSize(width: 360, height: 640), [.text(id: "s", "I split this among ten agents.")] + (0 ..< 10).flatMap { [ChatEvent.toolStarted(id: "a\($0)", name: "Agent", kind: .other, title: "Check part \($0 + 1)"),
                                                                                                                                                     .toolInput(id: "a\($0)", "{\"description\":\"Check part \($0 + 1)\"}"), .toolUpdated(id: "a\($0)", ChatToolUpdate(status: .running))] }),
+            ("list", CGSize(width: 440, height: 520), [.text(id: "s", "I look at"), .turnEnded(.endTurn, usage: nil)]),
             ("finished", CGSize(width: 760, height: 520), [.text(id: "s", "The total is rounded once now, at the end, and all 41 tests pass."), .turnEnded(.endTurn, usage: nil)]),
             ("went-wrong", CGSize(width: 760, height: 520), [.text(id: "s", "I look at"), .turnEnded(.error("The model refuses this request: the context is full."), usage: nil)]),
         ]
         for (look, dark, strong) in [("dark", true, false), ("light", false, false), ("dark-contrast", true, true), ("light-contrast", false, true)] {
             ChatColumn.strong = strong
             defer { ChatColumn.strong = false }
-            for scene in scenes where !strong || scene.name != "plan-edits" {
+            for scene in scenes where !strong || scene.name != "plan-edits" && scene.name != "list" {
                 let bench = AsterChat(root, AsterChat.turns(3, long: 1), size: scene.size, dark: dark)
                 bench.spin(0.4)
                 Task { try? await bench.conversation.send("The total in the cart is sometimes a cent too high. Find out why and fix it.") }
@@ -340,8 +386,9 @@ extension Tests {
                 bench.aster?.shown = false
                 bench.aster?.shown = true
                 bench.spin(0.5)
+                if scene.name == "list" { bench.conversation.draft = "/"; bench.spin(0.5) }
                 try bench.save(folder.appendingPathComponent("place-\(scene.name)-\(look).png"))
-                check(bench.aster?.isHidden == false, "Drew Aster in the Chat view: \(scene.name), \(look): \(String(describing: bench.aster?.act))")
+                check(bench.aster?.isHidden == (scene.name == "list"), "Drew Aster in the Chat view: \(scene.name), \(look): \(String(describing: bench.aster?.act))")
                 bench.window.contentView = nil
                 bench.window.close()
             }

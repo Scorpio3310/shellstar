@@ -16,6 +16,8 @@ struct ChatComposer: View {
     /// It stands at the top, on a project's page and in a chat that has no message yet: an empty field is taller, and its
     /// lists hang down from it.
     var high = false
+    /// Who stands on the edge of the dock's topmost card.
+    var aster: AsterPlace?
     @Environment(\.chatFoot) private var foot
     /// Where the composer ends, in the window's content.
     @State private var bottom: CGFloat = 0
@@ -236,6 +238,8 @@ struct ChatComposer: View {
         // Lifted off the conversation as the popovers over it are; its edge darker where the keys go.
         .chatLifted(radius: ChatRadius.composer,
                     edge: contrast == .increased || focused ? Color.primary.opacity(contrast == .increased ? (focused ? 0.75 : 0.5) : 0.2) : nil)
+        // Over the composer's shadow, which would take its feet away, and under all that hangs over the composer.
+        .overlay { aster?.covered(panel != nil || mentions != nil || menu != nil) }
         // The `/` menu and the panels hang over the composer, left-aligned with it; under one that stands at
         // the top.
         .overlay(alignment: high ? .bottomLeading : .topLeading) {

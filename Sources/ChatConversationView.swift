@@ -203,11 +203,7 @@ struct ChatConversationView: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !opens {
-                ChatDock(state: state, chat: chat, conversation: conversation, opens: false)
-                // Over the column's ground and under all of the dock: its lists and panels cover it.
-                .background(alignment: .topTrailing) {
-                    AsterPlace(state: state, chat: chat, conversation: conversation, scroll: scroll).alignmentGuide(.top) { $0[.bottom] }
-                }
+                ChatDock(state: state, chat: chat, conversation: conversation, opens: false, aster: AsterPlace(state: state, chat: chat, conversation: conversation, scroll: scroll))
                 // The docked bars and the composer keep to the conversation's column: one edge on each side for all.
                 .frame(maxWidth: ChatColumn.width)
                 .padding(.horizontal, ChatColumn.margin).padding(.top, 4).padding(.bottom, 14)

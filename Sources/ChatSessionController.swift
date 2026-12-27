@@ -353,6 +353,23 @@ final class ChatSessionController {
     @ObservationIgnored let found = ChatFinding.Kept()
     /// Codex is saying the conversation's past turns again, which the chat has heard of already.
     @ObservationIgnored private var replaying = false
+    /// It is at it: the turns here are not all of them yet.
+    private(set) var repeating = false
+    /// How many of the engine's events this run has taken in (`ChatEngine.eventCount`).
+    @ObservationIgnored private var heardCount = 0
+    /// The turns said again were matched with what the column and Undo know of them (`replayed`), with the ones the column showed
+    /// before: once more, should one come after that.
+    @ObservationIgnored private var matched: (shown: [ChatTurn], left: [ChatTurn])?
+    @ObservationIgnored private var matching: Task<Void, Never>?
+    /// The chat's changes as they were last known whole.
+    @ObservationIgnored private var steady: ChatListed?
+    /// The list for the strip: while the harness says the turns again, or Undo looks them up, the last one that was whole, so
+    /// that no number of half the turns shows. Nil when there was none yet.
+    var steadyChanges: ChatListed? {
+        if repeating || transcript.openTurn == nil && undo.ending.isEmpty && !undo.known { return steady }
+        steady = allChanges
+        return steady
+    }
     /// When the engine last said anything.
     @ObservationIgnored private(set) var heardAt = ContinuousClock.now
     /// The ended runs' newest tokens, or the records'.
@@ -669,7 +686,13 @@ final class ChatSessionController {
     /// back (see `carried`).
     private func replayed() {
         // Under other ids, maybe: what can be undone is found among them again.
-        defer { shown = []; shownLeft = []; undo.arrange(self.turns) }
+        defer {
+            undo.arrange(self.turns)
+            repeating = false
+        }
+        let (shown, shownLeft) = matched ?? (shown, shownLeft)
+        if matched == nil { (self.shown, self.shownLeft) = ([], []) } else if transcript.openTurn != nil { return }
+        matched = (shown, shownLeft)
         guard !shown.isEmpty || !marks.isEmpty || !shownLeft.isEmpty, !transcript.turns.isEmpty else { return }
         // The column's own turns from before the terminal first: the harness says its calls under the ids they had
         // live, which the records may not keep (QA round 6, S1).
@@ -783,6 +806,7 @@ final class ChatSessionController {
         engine = made
         // A harness that says its past turns again as it goes on with a conversation has them take the place of these.
         replaying = made.capabilities.replays && start.resume != nil
+        (heardCount, matched, matching, repeating) = (0, nil, nil, false)
         offered(by: made, said: false)
         rewinding = made.rewinding
         let events = made.events, hold = hold
@@ -809,8 +833,8 @@ final class ChatSessionController {
                 self?.reviewHooks(made, run: run)
                 // The turns said again as it went on are heard out, and what they leave out of the ones shown is put back.
                 if let self, self.replaying, run == self.runs {
-                    await self.settled()
-                    self.replayed()
+                    await self.takenIn(made, run)
+                    if self.replaying, run == self.runs { self.replayed() }
                 }
                 return true
             } catch {
@@ -948,10 +972,11 @@ final class ChatSessionController {
         // Codex says the past turns all at once as it starts. They are heard out before the message goes, and what it
         // says from then on is this run's own.
         if replaying {
-            await settled()
+            await takenIn(engine, runs)
             replayed()
         }
         replaying = false
+        matched = nil
         return engine
     }
     /// The harness compacts the conversation when asked: it says it does (`ChatCapabilities.compacts`), or it offers a
@@ -1271,6 +1296,26 @@ final class ChatSessionController {
         begin()
     }
 
+    /// Returns once all that the engine has said by now is taken in, however long that takes on a busy Mac or in a long
+    /// conversation. A harness says the turns so far again before its start returns, so they are all among it then.
+    private func takenIn(_ engine: any ChatEngine, _ run: Int) async {
+        guard let said = engine.eventCount else { return await settled() }
+        while run == runs, heardCount < said, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+        takeWaiting(run)
+    }
+    /// A turn from before that came only after the others were matched: all of them are again, which changes nothing for those.
+    private func matchAgain(_ run: Int) {
+        guard matching == nil else { return }
+        matching = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(50))
+            guard let self, run == runs else { return }
+            matching = nil
+            guard replaying, let engine else { return }
+            await takenIn(engine, run)
+            if replaying, run == runs { replayed() }
+        }
+    }
+
     /// Returns once the engine has said nothing for a moment, or after a second. The moment counts from now at the
     /// earliest: what the engine said as its start returned may not have been taken yet.
     private func settled() async {
@@ -1313,6 +1358,7 @@ final class ChatSessionController {
     /// anything else at once, after the pieces before it.
     private func hear(_ event: ChatEvent, run: Int) {
         heardAt = ContinuousClock.now
+        if run == runs { heardCount += 1 }
         // Nothing shows of what the app does not know, however much of it comes.
         if case .unread(let name) = event {
             takeWaiting(run)
@@ -1400,6 +1446,12 @@ final class ChatSessionController {
         if replaying, case .turnStarted = event, !earlier.isEmpty {
             shown = earlier
             earlier = []
+        }
+        if replaying {
+            switch event {
+            case .turnStarted, .turnEnded, .user: if matched == nil { repeating = true } else { matchAgain(run) }
+            default: break
+            }
         }
         let event = named(answering(event, run: run))
         transcript.apply(event)
@@ -1563,6 +1615,7 @@ final class ChatSessionController {
         guard run == runs else { return }
         if case .ended = phase { return }
         takeWaiting(run)
+        repeating = false
         var error: String?
         if case .ended(let said) = transcript.session.status { error = said }
         if stopping { error = nil }

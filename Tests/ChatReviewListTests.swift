@@ -150,6 +150,7 @@ extension Tests {
         try await undoReviewMany(root)
         try await undoReviewStrip(root)
         try await undoReviewStripBlind(root)
+        try await undoReviewSaidAgain(root)
         try await undoReviewGlance(root)
         try await undoReviewGlanceGives(root)
         if env["SHELLSTAR_TEST_LARGE"] != nil { try await undoReviewGlanceCost(root) }
@@ -537,5 +538,88 @@ extension Tests {
             }
             print("MEASURED \(count) files: a look \(times.sorted()), and with nothing new \(still.sorted())")
         }
+    }
+
+    /// A harness that goes on with a conversation says its turns again. However slowly they are taken in, every turn is found
+    /// among the kept ones after it, with its files and Undo, and the strip never counts half of them.
+    @MainActor private static func undoReviewSaidAgain(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review said again"), bench = it.bench
+        await it.keeper.store(bench.project).warm()
+        for number in 0 ..< 3 { try await it.turn { try bench.write("f\(number).txt", "\(number)\n") } }
+        let whole = it.sum(), session = it.chat.session
+        /// The turns as the harness says them again, under ids of its own.
+        func said(_ turns: [ChatTurn], steps: Int = 1) -> [ChatEvent] {
+            turns.enumerated().flatMap { index, turn -> [ChatEvent] in
+                guard case .user(let message)? = turn.items.first?.content else { return [] }
+                return [.turnStarted(id: "again-\(index)"), .user(id: "again-user-\(index)", message)]
+                    + (0 ..< steps).flatMap { step -> [ChatEvent] in
+                        [.toolStarted(id: "again-\(index)-\(step)", name: "run_shell_command", kind: .execute, title: "make"), .toolFinished(id: "again-\(index)-\(step)", output: "", failed: false)]
+                    } + [.turnEnded(.endTurn, usage: nil)]
+            }
+        }
+        func back(_ engine: SayingAgainEngine, _ turns: [ChatTurn], _ keeper: UndoKeeper, _ folder: String) async throws -> ChatSessionController {
+            let chat = ChatSessionController(harness: "claude", folder: folder, model: "m", session: session, copies: UndoKeeper(keeper.base, limits: keeper.limits, tools: bench.tools)) { _ in engine }
+            chat.load(ChatHistory(turns: turns))
+            try await it.until { !chat.undo.turns.isEmpty }
+            return chat
+        }
+        /// Until the last of the turns is said, and a moment for what comes after it. What the strip had meanwhile.
+        func through(_ chat: ChatSessionController, _ last: String) async throws -> Set<Int> {
+            var counts = Set<Int>()
+            try await it.until {
+                counts.insert(ChatChangesStrip.files(of: chat).count)
+                return chat.turns.last?.id == last && chat.turns.last?.stop != nil
+            }
+            let end = ContinuousClock.now + .milliseconds(400)
+            while ContinuousClock.now < end { counts.insert(ChatChangesStrip.files(of: chat).count); try? await Task.sleep(for: .milliseconds(5)) }
+            return counts
+        }
+
+        // A moment longer between two of them than the app took for silence.
+        let slow = try await back(SayingAgainEngine(harness: "qwen", turns: said(it.chat.turns), pace: .milliseconds(70)), it.chat.turns, it.keeper, bench.project)
+        check(ChatChangesStrip.files(of: slow).count == 3, "again: before the harness says them the strip has all three")
+        slow.begin()
+        let counts = try await through(slow, "again-2")
+        check(slow.undo.turns.count == 3 && slow.turns.allSatisfy { slow.undo.turns[$0.id]?.count == 1 }, "again: said again slowly, each turn has its files and Undo: \(slow.undo.turns.keys.sorted())")
+        check(slow.standing.count == whole.0 && counts == [3], "again: and the strip had all of them all the while: \(counts)")
+        check(slow.turns.map { slow.undo.card($0.id, files: [], busy: false).undo } == [.can, .can, .can], "again: their cards offer it")
+        // The next message matches them once more, which changes nothing.
+        let turns = slow.turns, places = slow.undo.turns
+        _ = try await slow.ready()
+        check(slow.turns == turns && slow.undo.turns == places, "again: matched once more they are the same")
+
+        // A turn that the harness says only after its start: matched when it comes.
+        let late = SayingAgainEngine(harness: "qwen", turns: said(Array(it.chat.turns.prefix(2)))), chat = try await back(late, it.chat.turns, it.keeper, bench.project)
+        chat.begin()
+        try await it.until { chat.turns.last?.id == "again-1" && chat.turns.last?.stop != nil && !chat.repeating }
+        check(chat.undo.turns.count == 2, "again: two of three are there: \(chat.undo.turns.count)")
+        for event in said(it.chat.turns).suffix(5) { await late.say(event) }
+        _ = try await through(chat, "again-2")
+        check(chat.undo.turns.count == 3 && chat.undo.turns["again-2"]?.count == 1, "again: a turn that comes after the others were matched is found too: \(chat.undo.turns.keys.sorted())")
+
+        // The program says them and hangs before it is there: no turn is said to have lost its Undo, and the number stands.
+        let stuck = try await back(SayingAgainEngine(harness: "qwen", turns: said(it.chat.turns), hangs: true), it.chat.turns, it.keeper, bench.project)
+        stuck.begin()
+        let stands = try await through(stuck, "again-2")
+        check(stands == [3] && stuck.turns.allSatisfy { stuck.undo.card($0.id, files: [], busy: false).foot?.hasPrefix("Can’t be undone") != true }, "again: while a program hangs the strip keeps its number: \(stands)")
+        await stuck.end()
+
+        // Two hundred turns, each with ten steps, of which the last ones change files.
+        let long = try ReviewBench(root, "review said again long")
+        await long.keeper.store(long.bench.project).warm()
+        for number in 0 ..< 40 { try await long.turn { try long.bench.write("f\(number).txt", "\(number)\n") } }
+        let before = (0 ..< 160).map { number in
+            ChatTurn(id: "old-\(number)", items: [ChatItem(id: "old-user-\(number)", content: .user(ChatUserMessage(text: "Before \(number)")))], stop: .endTurn)
+        }
+        let all = before + long.chat.turns
+        let engine = SayingAgainEngine(harness: "qwen", turns: said(all, steps: 10), pace: .microseconds(300))
+        let many = ChatSessionController(harness: "claude", folder: long.bench.project, model: "m", session: long.chat.session, copies: UndoKeeper(long.keeper.base, limits: long.keeper.limits, tools: long.bench.tools)) { _ in engine }
+        many.load(ChatHistory(turns: all))
+        try await it.until { many.undo.turns.count == 40 }
+        let began = ContinuousClock.now
+        many.begin()
+        let numbers = try await through(many, "again-199")
+        print("MEASURED 200 turns of ten steps said again, taken in: \(ContinuousClock.now - began)")
+        check(many.undo.turns.count == 40 && many.undo.turns["again-199"]?.count == 1 && numbers == [40], "again: of two hundred turns every one has what it had: \(many.undo.turns.count), \(numbers)")
     }
 }

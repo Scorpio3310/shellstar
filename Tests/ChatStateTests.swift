@@ -3004,21 +3004,41 @@ actor SayingAgainEngine: ChatEngine {
     nonisolated let harness: String
     nonisolated let events: AsyncStream<ChatEvent>
     private let continuation: AsyncStream<ChatEvent>.Continuation
-    private let turns: [ChatEvent]
+    private let turns: [ChatEvent], hangs: Bool
     private var sent = 0
-    init(harness: String, turns: [ChatEvent]) {
+    private let tally = Mutex(0)
+    nonisolated var eventCount: Int? { tally.withLock { $0 } }
+    /// `pace`: how long each event takes on its way, as where the app is busy. `hangs`: it says the turns and never that it is there.
+    init(harness: String, turns: [ChatEvent], pace: Duration = .zero, hangs: Bool = false) {
         self.harness = harness
         self.turns = turns
-        (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
+        self.hangs = hangs
+        let (said, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
+        self.continuation = continuation
+        guard pace > .zero else { events = said; return }
+        let (late, onward) = AsyncStream.makeStream(of: ChatEvent.self)
+        events = late
+        Task {
+            for await event in said {
+                try? await Task.sleep(for: pace)
+                onward.yield(event)
+            }
+            onward.finish()
+        }
+    }
+    func say(_ event: ChatEvent) {
+        tally.withLock { $0 += 1 }
+        continuation.yield(event)
     }
     func start(_ start: ChatStart) async throws {
-        continuation.yield(.session(id: start.resume ?? "019a0000-0000-7000-8000-00000000000b", model: start.model, permission: start.permission))
-        if start.resume != nil { for event in turns { continuation.yield(event) } }
+        say(.session(id: start.resume ?? "019a0000-0000-7000-8000-00000000000b", model: start.model, permission: start.permission))
+        if start.resume != nil { for event in turns { say(event) } }
+        while hangs { try await Task.sleep(for: .seconds(1)) }
     }
     func send(_ message: ChatUserMessage) async throws {
         sent += 1
-        continuation.yield(.turnStarted(id: "sent-\(sent)"))
-        continuation.yield(.user(id: "sent-user-\(sent)", message))
+        say(.turnStarted(id: "sent-\(sent)"))
+        say(.user(id: "sent-user-\(sent)", message))
     }
     func interrupt() async { continuation.yield(.turnEnded(.cancelled, usage: nil)) }
     func respond(to approval: String, with option: ChatApproval.Option) async throws {}

@@ -301,7 +301,7 @@ struct ChatChangesStrip: View {
     @State private var reviewing = false
 
     var body: some View {
-        let list = conversation.allChanges
+        let list = conversation.steadyChanges ?? conversation.allChanges
         ChatChangesLine(count: files.count, added: list.added, removed: list.removed, names: Self.names(files, folder: conversation.folder),
                         outside: list.outside.isEmpty ? nil : ChatFileBadge.outside(files.count { list.outside.contains($0.path) }, of: files.count),
                         asides: list.asides, blind: conversation.blind) { reviewing = true }
@@ -319,13 +319,12 @@ struct ChatChangesStrip: View {
     /// whenever that is anything. At rest only where it says more than the newest turn's card, which stands right over it: a chat
     /// whose newest turn alone changed something has that card. Nothing while an earlier message is written again.
     @MainActor static func files(of conversation: ChatSessionController) -> [DiffModel] {
-        guard conversation.editing == nil else { return [] }
-        let list = conversation.allChanges
-        guard !list.standing.isEmpty else { return [] }
+        // As a chat comes back its turns are looked up first, and a harness may say them again: a number that changes a moment
+        // later is a wrong one. The last whole one stands meanwhile.
+        guard conversation.editing == nil, let list = conversation.steadyChanges, !list.standing.isEmpty else { return [] }
         // The picture after a turn is being taken still: what its commands changed comes with that.
-        if conversation.openTurn != nil || !conversation.undo.ending.isEmpty { return list.standing }
-        // As a chat comes back, its turns are looked up first: a number that changes a moment later is a wrong one.
-        guard conversation.undo.known, let newest = list.turns.last?.id, list.by != [newest] else { return [] }
+        if !conversation.repeating, conversation.openTurn != nil || !conversation.undo.ending.isEmpty { return list.standing }
+        guard let newest = list.turns.last?.id, list.by != [newest] else { return [] }
         return list.standing
     }
 
@@ -356,6 +355,7 @@ struct ChatChangesLine: View {
             line(ChatChangesStrip.words(count), names: true)
             line(ChatChangesStrip.words(count))
             line(ChatChangesStrip.short(count))
+            line(ChatChangesStrip.short(count), brief: true)
             line(ChatChangesStrip.short(count), notes: false)
         }
         .font(.system(size: type.step))
@@ -365,7 +365,7 @@ struct ChatChangesLine: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func line(_ words: String, names shown: Bool = false, notes: Bool = true) -> some View {
+    private func line(_ words: String, names shown: Bool = false, notes: Bool = true, brief: Bool = false) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "plusminus").foregroundStyle(ChatInk.secondary).frame(width: 18).padding(.trailing, 2).accessibilityHidden(true)
             Text(words).fontWeight(.medium).fixedSize()
@@ -375,7 +375,7 @@ struct ChatChangesLine: View {
                     .layoutPriority(-1)
             }
             if notes {
-                if let outside { ChatFileBadge(words: outside) }
+                if let outside { ChatFileBadge(words: brief ? outside.replacingOccurrences(of: " the project", with: "") : outside).help(ChatFileBadge.outsideWords) }
                 if !asides.isEmpty {
                     Text("\(asides.count) not copied").foregroundStyle(ChatInk.secondary).fixedSize().help(ChatTurnChanges.aside(asides) ?? "")
                 }

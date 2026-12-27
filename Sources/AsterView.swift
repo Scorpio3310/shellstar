@@ -10,13 +10,21 @@ final class AsterView: NSView {
         var mood: SidebarMood
         var turn: AsterTurn
         var crew = AsterCrew()
+
+        @MainActor static func of(_ chat: OpenChat, _ conversation: ChatSessionController) -> Look {
+            let open = conversation.transcript.openTurn, agents = ChatAgents.of(open, told: conversation.agents, folder: conversation.folder)
+            return Look(mood: .of(chat), turn: .of(conversation, activity: chat.activity), crew: AsterCrew(agents, asking: agents.isEmpty ? [] : AsterCrew.asking(in: open)))
+        }
     }
     /// How the Mac wants things to move and to look. The checks set it.
     struct Wishes: Equatable {
         var still = false, strong = false
         @MainActor static var now: Wishes {
-            Wishes(still: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || ProcessInfo.processInfo.isLowPowerModeEnabled,
-                   strong: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast)
+            var strong = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            #if TESTING
+            strong = strong || ChatColumn.strong
+            #endif
+            return Wishes(still: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || ProcessInfo.processInfo.isLowPowerModeEnabled, strong: strong)
         }
     }
     /// How long after a change the chat is read: a transcript changes up to 25 times a second.
@@ -94,6 +102,14 @@ final class AsterView: NSView {
 
     // MARK: Following a chat
 
+    /// Whether it may stand there now. It goes at once, as words would pass under it otherwise, and comes back as things are then.
+    var shown = true {
+        didSet {
+            guard shown != oldValue else { return }
+            isHidden = !shown
+            read()
+        }
+    }
     /// Follows a chat from here on: `source` reads it, and says nil while nothing of the window can be seen, without a look at
     /// anything else. Another chat comes straight to its state.
     func follow(_ source: @escaping @MainActor () -> Look?) {
@@ -120,6 +136,7 @@ final class AsterView: NSView {
         watching += 1
         looks += 1
         let latest = watching
+        guard shown else { return take(nil) }
         let look = withObservationTracking { source() } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.watching == latest, self.changing == nil else { return }
@@ -351,6 +368,7 @@ struct AsterFigure: NSViewRepresentable {
     /// Which chat it is: another one begins anew.
     var chat: UUID
     var source: @MainActor () -> AsterView.Look?
+    var shown = true
     var seen: @MainActor (_ turn: String) -> Void = { _ in }
     var hide: @MainActor () -> Void = {}
     var settings: @MainActor () -> Void = {}
@@ -360,10 +378,37 @@ struct AsterFigure: NSViewRepresentable {
     func makeNSView(context: Context) -> AsterView { AsterView() }
     func updateNSView(_ view: AsterView, context: Context) {
         (view.seen, view.hide, view.settings) = (seen, hide, settings)
+        view.shown = shown
         guard context.coordinator.chat != chat else { return }
         context.coordinator.chat = chat
         view.follow(source)
     }
     static func dismantleNSView(_ view: AsterView, coordinator: Coordinator) { view.leave() }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: AsterView, context: Context) -> CGSize? { AsterView.size }
+}
+
+/// Where Aster stands: on the edge of the dock's topmost card, before the round of its end. It is a background of the dock, stands
+/// out over it, and changes nothing of its height. Whoever puts it there says so (`alignmentGuide`): a guide in here doesn't get out
+/// past the `if`.
+struct AsterPlace: View {
+    let state: PickerState
+    let chat: OpenChat
+    let conversation: ChatSessionController
+    let scroll: ChatScroll
+    /// How far before the card's end the room for its thing ends.
+    static let end: CGFloat = 18
+
+    var body: some View {
+        // Where the folder is gone there is no composer.
+        if state.aster, state.available(chat.folder) {
+            AsterFigure(chat: chat.id, source: { [weak state, weak chat, weak conversation] in
+                // Behind other windows only that is asked.
+                guard let state, let chat, let conversation, state.onScreen else { return nil }
+                return .of(chat, conversation)
+            }, shown: scroll.showsEnd, seen: { [weak conversation] turn in conversation?.tickSeen = AsterSeen(turn: turn, at: .now) },
+                        hide: { [weak state] in state?.setAster(false) }, settings: { [weak state] in state?.openSettings(pane: .chats) })
+                .accessibilityHidden(true)
+                .padding(.trailing, Self.end)
+        }
+    }
 }

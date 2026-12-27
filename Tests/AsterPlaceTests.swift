@@ -1,0 +1,350 @@
+import AppKit
+import SwiftUI
+
+// Aster where it stands in the Chat view (`AsterPlace`): that nothing moves for it, that it is never over words, and that a long
+// chat scrolls with it as without it. Part of SHELLSTAR_TEST_ONLY=aster. The windows are never shown.
+
+/// Counts how often SwiftUI goes through what the window shows.
+private final class AsterHost: NSHostingView<AnyView> {
+    var layouts = 0
+    override func layout() { layouts += 1; super.layout() }
+}
+
+/// A chat of the app's own in a window, with Aster at its place.
+@MainActor
+final class AsterChat {
+    let state: PickerState, chat: OpenChat, conversation: ChatSessionController, engine = FakeChatEngine(), window: NSWindow
+    private let host: AsterHost
+
+    static func turns(_ count: Int, long: Int = 3) -> [ChatTurn] {
+        (0 ..< count).map { number in
+            let words = (0 ..< long).map { "Paragraph \($0 + 1) of answer \(number): the total is rounded once, at the end, and every price is a whole number of cents until then." }.joined(separator: "\n\n")
+            return ChatTurn(id: "t\(number)", items: [AsterRig.item("u\(number)", .user(ChatUserMessage(text: "Question \(number)"))), AsterRig.item("a\(number)", .assistant(ChatText(text: words, streaming: false)))], stop: .endTurn)
+        }
+    }
+    init(_ root: URL, _ turns: [ChatTurn], size: CGSize = CGSize(width: 760, height: 620), dark: Bool = false, aster: Bool = true, folder: String = "/tmp/coffee-store") {
+        let fake = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) }), engine = engine
+        state = PickerState(store: Store(root.appendingPathComponent("aster-place-\(UUID().uuidString)")), handoff: { _ in }, chats: { _ in [] },
+                            fetch: { _, _ in Catalog(state: .timeout) }, services: Tests.inert, engines: { _, _ in fake })
+        if !aster { state.setAster(false) }
+        chat = OpenChat.still(folder: folder, model: Tests.large, tool: "claude", mode: .resume, phase: .running, activity: .idle)
+        conversation = ChatSessionController(harness: "claude", folder: folder, model: Tests.large, permission: .ask) { _ in engine }
+        chat.enterChat(conversation, resting: true)
+        conversation.load(turns.isEmpty ? nil : ChatHistory(turns: turns))
+        window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        host = AsterHost(rootView: AnyView(ChatConversationView(state: state, chat: chat, conversation: conversation).frame(width: size.width, height: size.height).environment(\.appearsActive, true)))
+        window.contentView = host
+    }
+    func rest(_ milliseconds: Int = 20) async {
+        try? await Task.sleep(for: .milliseconds(milliseconds))
+        host.layoutSubtreeIfNeeded()
+    }
+    /// Until the column has come to rest at its end.
+    func settle() async {
+        for _ in 0 ..< 6 { await rest(150) }
+        for _ in 0 ..< 10 where column.map({ abs(ChatScrollEnd($0).gap) > 1 }) ?? false { conversation.sends += 1; await rest(200) }
+    }
+    func close() async {
+        window.contentView = nil
+        window.close()
+        await conversation.end()
+    }
+    func views<Kind: NSView>(_ kind: Kind.Type) -> [Kind] {
+        func within(_ view: NSView) -> [Kind] { ((view as? Kind).map { [$0] } ?? []) + view.subviews.flatMap(within) }
+        return within(host)
+    }
+    var aster: AsterView? { views(AsterView.self).first }
+    var column: NSScrollView? { views(ChatScrollWatch.Finder.self).first?.enclosingScrollView }
+    var layouts: Int { get { host.layouts } set { host.layouts = newValue } }
+    /// The row a wheel's step brings.
+    func scroll(to offset: CGFloat) {
+        guard let column else { return }
+        let end = ChatScrollEnd(column)
+        column.contentView.scroll(to: NSPoint(x: 0, y: min(max(-end.top, offset), max(-end.top, end.length - end.room))))
+        column.reflectScrolledClipView(column.contentView)
+        host.layoutSubtreeIfNeeded()
+    }
+    /// What must be the same whatever Aster does: how long the column is, where it stands, and how high the dock is.
+    var stand: [CGFloat] {
+        guard let column else { return [] }
+        let end = ChatScrollEnd(column)
+        return [column.documentView?.frame.height ?? 0, end.offset, column.contentView.contentInsets.bottom, end.gap]
+    }
+}
+
+extension Tests {
+    static func asterPlace(_ root: URL) async throws {
+        try await asterStands(root)
+        try await asterHides(root)
+        try await asterScrolls(root)
+        try await asterReads(root)
+    }
+
+    /// The column's length, its place and the dock's height in every act, with every number of subagents, on and off.
+    private static func asterStands(_ root: URL) async throws {
+        let bench = AsterChat(root, AsterChat.turns(12))
+        await bench.settle()
+        guard let view = bench.aster, let column = bench.column else { return check(false, "Aster stands in a chat that has begun") }
+        let calm = bench.stand
+        check(!view.isHidden && view.act == .rests && abs(calm[3]) <= 1, "Aster stands in a chat that has begun and shows its end, and rests: \(String(describing: view.act)) \(calm)")
+        var moved: [String] = []
+        for act in AsterAct.all {
+            view.show(act, .hops)
+            await bench.rest(30)
+            if bench.stand != calm { moved.append("\(act): \(bench.stand)") }
+        }
+        // The same by what the chat says itself: from a message to its end, with a card that asks nothing of the column's rows.
+        check(moved.isEmpty, "In each of the \(AsterAct.all.count) acts the column is as long, stands where it stood, and the dock is as high: \(calm) \(moved.joined(separator: "; "))")
+
+        // On the edge of the dock's card, before the round of its end, and over no row.
+        let place = view.convert(view.bounds, to: nil), dock = column.contentView.contentInsets.bottom, right = (bench.window.frame.width + ChatColumn.width) / 2
+        check(abs(place.minY - (dock - 4)) < 1 && abs(place.maxX - (right - AsterPlace.end)) < 1, "It stands on the topmost card's edge, 18 points before its end: \(place), the dock is \(dock) high")
+        let words = dock + ChatColumn.under(aster: true)
+        check(words >= place.maxY - 0.5, "The last row ends over it: at \(words), and it is \(place.maxY) high")
+
+        // Off, at once: no view, and the 28 points are the text's again. And on.
+        bench.state.setAster(false)
+        for _ in 0 ..< 3 { await bench.rest(100) }
+        let off = bench.stand
+        check(bench.aster == nil && calm[0] - off[0] == 28 && off[2] == calm[2] && abs(off[3]) <= 1, "Off, there is no view of it, 12 points are under the last row, and the dock is as high: \(off)")
+        bench.state.setAster(true)
+        for _ in 0 ..< 3 { await bench.rest(100) }
+        check(bench.aster?.isHidden == false && bench.stand == calm, "And on again it is as it was: \(bench.stand)")
+        await bench.state.settled()
+        check(bench.state.store.aster && (try? String(contentsOf: bench.state.store.file("aster"), encoding: .utf8)) == "on\n", "The settings folder says so")
+
+        // Its menu, where it stands in the app.
+        guard let aster = bench.aster else { return }
+        var opened: [NSMenu] = []
+        aster.opens = { opened.append($0); return nil }
+        let star = aster.convert(CGPoint(x: aster.star.frame.minX + 15, y: 15), to: nil)
+        func taker(_ type: NSEvent.EventType, _ point: CGPoint) -> NSView? {
+            let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: bench.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+            aster.event = { event }
+            return bench.window.contentView?.superview?.hitTest(point)
+        }
+        check(taker(.rightMouseDown, star) === aster && taker(.leftMouseDown, star) !== aster && taker(.rightMouseDown, CGPoint(x: star.x, y: star.y + 120)) !== aster,
+              "In the Chat view a right-click on it is its own, and no other click")
+        var pane = 0
+        bench.state.openSettings = { pane += 1 }
+        let menu = aster.menu(for: NSEvent.mouseEvent(with: .rightMouseDown, location: star, modifierFlags: [], timestamp: 0, windowNumber: bench.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+        check(menu == nil && opened.count == 1, "It has a menu")
+        let items = opened.first?.items ?? []
+        if items.count == 2 { _ = items[1].target?.perform(items[1].action, with: items[1]) }
+        check(pane == 1 && bench.state.settingsNavigation.pane == .chats, "Aster Settings… opens the pane Chats")
+        if items.count == 2 { _ = items[0].target?.perform(items[0].action, with: items[0]) }
+        await bench.rest(200)
+        await bench.state.settled()
+        check(bench.aster == nil && !bench.state.aster && !bench.state.store.aster, "Hide Aster takes it away in every chat, and the settings folder keeps that")
+        let next = PickerState(store: Store(bench.state.store.dir), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: inert)
+        next.reload()
+        check(!next.aster, "Also after a restart")
+        await bench.close()
+    }
+
+    /// Where it may not stand.
+    private static func asterHides(_ root: URL) async throws {
+        // Scrolled up, and back.
+        var bench = AsterChat(root, AsterChat.turns(12))
+        await bench.settle()
+        guard let view = bench.aster, let column = bench.column else { return check(false, "Aster stands there") }
+        let end = ChatScrollEnd(column).offset
+        bench.scroll(to: end - 200)
+        await bench.rest(40)
+        check(view.isHidden && view.star.animationKeys() == nil, "Scrolled up, it is gone: words pass there")
+        let away = view.looks
+        bench.conversation.note("A line")
+        await bench.rest(600)
+        check(view.looks == away, "And nothing of the chat is read for it")
+        bench.conversation.note(nil)
+        await bench.rest(200)
+        bench.scroll(to: .greatestFiniteMagnitude)
+        for _ in 0 ..< 4 { await bench.rest(60) }
+        check(!view.isHidden && bench.aster === view && view.star.animation(forKey: AsterView.once) == nil, "Back at the end it stands there, and doesn't hop for it")
+        await bench.close()
+
+        // With a hand on the column, a few points up are enough: the last line moves down to where it stands.
+        bench = AsterChat(root, AsterChat.turns(12))
+        await bench.settle()
+        if let view = bench.aster, let column = bench.column {
+            let end = ChatScrollEnd(column).offset
+            NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: column)
+            bench.scroll(to: end - 12)
+            await bench.rest(40)
+            check(view.isHidden, "Pulled up by 12 points it is gone as well")
+            bench.scroll(to: end)
+            NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: column)
+            for _ in 0 ..< 4 { await bench.rest(60) }
+            check(!view.isHidden, "Let go at the end, it is back")
+            // Another window over this one.
+            Task { try? await bench.conversation.send("Go on") }
+            check(await until { view.act == .dots && view.star.animation(forKey: AsterView.round) != nil }, "It works")
+            bench.state.onScreen = false
+            check(await until { view.star.animationKeys() == nil }, "With the window hidden nothing of it moves")
+            try? await Task.sleep(for: .milliseconds(500))
+            let looks = view.looks
+            await bench.engine.say(.textDelta(id: "w", "More"))
+            try? await Task.sleep(for: .milliseconds(700))
+            check(view.looks == looks, "And the chat isn't read")
+            bench.state.onScreen = true
+            check(await until { view.act == .writes }, "Seen again, it is as the chat is now")
+        }
+        await bench.close()
+
+        // A window so low that less than 200 points of the column show.
+        for (height, stands) in [(620.0, true), (270, false)] {
+            bench = AsterChat(root, AsterChat.turns(12), size: CGSize(width: 480, height: height))
+            await bench.settle()
+            let room = bench.column.map { ChatScrollEnd($0) }.map { $0.room - $0.top - (bench.column?.contentView.contentInsets.bottom ?? 0) } ?? 0
+            check(bench.aster.map { !$0.isHidden } == stands && (room >= ChatScroll.tall) == stands, "With \(Int(room)) points of the column in view it \(stands ? "stands there" : "hides"): \(String(describing: bench.aster?.isHidden))")
+            await bench.close()
+        }
+        // Before the first message, and where the folder is gone.
+        bench = AsterChat(root, [])
+        await bench.settle()
+        check(bench.aster == nil, "On the first screen there is none")
+        await bench.close()
+        let gone = root.appendingPathComponent("aster-gone")
+        try FileManager.default.createDirectory(at: gone, withIntermediateDirectories: true)
+        bench = AsterChat(root, AsterChat.turns(4), folder: gone.path)
+        try bench.state.store.record(gone.path, time: 100, limit: 10)
+        try FileManager.default.removeItem(at: gone)
+        bench.state.reload()
+        check(await until { !bench.state.available(gone.path) }, "The folder is gone")
+        await bench.settle()
+        check(bench.aster == nil, "Nor is there one where the folder is gone")
+        await bench.close()
+    }
+
+    /// A long chat, scrolled through with Aster and without. Counted; the times are only said, as the Mac may be busy.
+    private static func asterScrolls(_ root: URL) async throws {
+        var layouts: [Bool: [Int]] = [:], times: [Bool: [Double]] = [:]
+        for round in 0 ..< 3 {
+            for on in round % 2 == 0 ? [true, false] : [false, true] {
+                let bench = AsterChat(root, AsterChat.turns(120, long: 5), aster: on)
+                await bench.settle()
+                guard let column = bench.column else { continue }
+                let end = ChatScrollEnd(column).offset
+                bench.layouts = 0
+                let began = ContinuousClock.now
+                // Up from the end, down to it again, and a little about it, where Aster comes and goes.
+                for step in 1 ... 80 { bench.scroll(to: end - CGFloat(step) * 90) }
+                for step in (0 ... 80).reversed() { bench.scroll(to: end - CGFloat(step) * 90) }
+                for step in 0 ..< 40 { bench.scroll(to: end - (step % 2 == 0 ? 60 : 0)) }
+                times[on, default: []].append(began.duration(to: .now) / .milliseconds(1) / 201)
+                layouts[on, default: []].append(bench.layouts)
+                await bench.close()
+            }
+        }
+        func least<Number: Comparable>(_ all: [Number]?) -> Number? { all?.min() }
+        let with = least(layouts[true]) ?? 0, without = least(layouts[false]) ?? 0
+        check(with > 0 && with <= without + without / 20 + 2, "A chat of 120 turns is laid out no more often as it is scrolled with Aster than without: \(with) and \(without) times for 201 steps")
+        print(String(format: "NOTE  A step of the scroll takes %.2f ms with Aster and %.2f ms without, the quickest of three rounds", least(times[true]) ?? 0, least(times[false]) ?? 0))
+    }
+
+    /// What a look at the chat costs while a model writes, and how often it is made.
+    private static func asterReads(_ root: URL) async throws {
+        let bench = AsterChat(root, AsterChat.turns(6))
+        await bench.settle()
+        Task { try? await bench.conversation.send("Go on") }
+        check(await until { bench.conversation.status == .working }, "The turn runs")
+        guard let view = bench.aster else { return check(false, "Aster stands there") }
+        await bench.settle()
+        let looks = view.looks, began = ContinuousClock.now
+        bench.layouts = 0
+        for word in 0 ..< 150 {
+            await bench.engine.say(.textDelta(id: "w", "word\(word) "))
+            await bench.rest(15)
+        }
+        let seconds = began.duration(to: .now) / .seconds(1)
+        check(view.act == .writes && Double(view.looks - looks) <= seconds / 0.4 + 4, "While words stream in, the chat is read every 0.4 seconds at the most: \(view.looks - looks) looks in \(String(format: "%.1f", seconds)) s")
+        // Fifty agents with a hundred steps each: what one look at them takes.
+        var turn = AsterRig.open()
+        for agent in 0 ..< 50 {
+            turn.items.append(AsterRig.call("agent\(agent)", .other, .running, name: "Task"))
+            for step in 0 ..< 100 { turn.items.append(AsterRig.item("s\(agent)-\(step)", .tool(ChatToolCall(name: "Bash", kind: .execute, title: "npm test", input: "{\"command\":\"npm test\"}", inputState: .whole, status: .done)), in: "agent\(agent)")) }
+        }
+        var past = AsterPast(), spent = Duration.zero
+        for _ in 0 ..< 5 {
+            let start = ContinuousClock.now
+            _ = asterAct(.working, AsterTurn(open: turn, quiet: start), AsterCrew(ChatAgents.of(turn, told: ChatAgents(), folder: "/p")), now: start, &past)
+            spent += start.duration(to: .now)
+        }
+        print(String(format: "NOTE  A look at a turn of 5,050 items with 50 agents takes %.2f ms", spent / .milliseconds(1) / 5))
+        await bench.engine.say(.turnEnded(.endTurn, usage: nil))
+        check(await until { view.act == .finished }, "And its end is the tick")
+        await bench.close()
+    }
+}
+
+// MARK: Pictures
+
+extension AsterChat {
+    /// Lets the window come to rest, where nothing may wait.
+    func spin(_ seconds: Double) {
+        let end = Date(timeIntervalSinceNow: seconds)
+        while Date() < end { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03)); window.contentView?.layoutSubtreeIfNeeded() }
+        window.displayIfNeeded()
+    }
+    func say(_ events: [ChatEvent]) {
+        Task { for event in events { await engine.say(event) } }
+        spin(0.4)
+    }
+    /// The window as it looks, two pixels to a point, from its layers: what lies over what is as on a display, the dock's shadow too.
+    func save(_ file: URL) throws {
+        guard let view = window.contentView, let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width) * 2, pixelsHigh: Int(view.bounds.height) * 2, bitsPerSample: 8, samplesPerPixel: 4,
+                                                                        hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
+        rep.size = view.bounds.size
+        // Once by AppKit's own way, which has every view draw itself.
+        window.effectiveAppearance.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: rep) }
+        guard let context = NSGraphicsContext(bitmapImageRep: rep)?.cgContext else { return }
+        context.interpolationQuality = .none
+        context.translateBy(x: 0, y: view.bounds.height)
+        context.scaleBy(x: 1, y: -1)
+        view.layer?.render(in: context)
+        try rep.representation(using: .png, properties: [:])!.write(to: file)
+    }
+}
+
+extension Tests {
+    /// Aster at its place in the Chat view, in dark, light and with Increase Contrast, into build/aster.
+    static func renderAsterPlace(_ store: Store) throws {
+        let folder = URL(fileURLWithPath: "build/aster"), root = store.dir
+        let run = "npm test -- --reporter dot cart receipt"
+        let command: [ChatEvent] = [.text(id: "s", "I look at how the total is rounded, and run the tests."), .toolStarted(id: "r", name: "Read", kind: .read, title: "src/cart.ts"), .toolFinished(id: "r", output: "84 lines", failed: false),
+                                    .toolStarted(id: "b", name: "Bash", kind: .execute, title: run), .toolInput(id: "b", "{\"command\":\"\(run)\"}")]
+        let plan: ChatEvent = .plan(id: "p", [ChatTodo(text: "Find where the total is rounded", status: .done), ChatTodo(text: "Round once, at the end", status: .active), ChatTodo(text: "Run the tests", status: .pending)])
+        let scenes: [(name: String, size: CGSize, events: [ChatEvent])] = [
+            ("command", CGSize(width: 760, height: 520), command + [.toolUpdated(id: "b", ChatToolUpdate(status: .running))]),
+            ("asks-smallest", CGSize(width: 520, height: 430), command + [.approval(id: "q", ChatApproval(tool: "b", kind: .execute, summary: "Run " + run, options: [.once, .session, .deny]))]),
+            ("plan-edits", CGSize(width: 760, height: 520), [plan, .text(id: "s", "I round it once."), .toolStarted(id: "e", name: "Edit", kind: .edit, title: "src/cart.ts")]),
+            ("agents-narrow", CGSize(width: 360, height: 640), [.text(id: "s", "I split this among ten agents.")] + (0 ..< 10).flatMap { [ChatEvent.toolStarted(id: "a\($0)", name: "Agent", kind: .other, title: "Check part \($0 + 1)"),
+                                                                                                                                                    .toolInput(id: "a\($0)", "{\"description\":\"Check part \($0 + 1)\"}"), .toolUpdated(id: "a\($0)", ChatToolUpdate(status: .running))] }),
+            ("finished", CGSize(width: 760, height: 520), [.text(id: "s", "The total is rounded once now, at the end, and all 41 tests pass."), .turnEnded(.endTurn, usage: nil)]),
+            ("went-wrong", CGSize(width: 760, height: 520), [.text(id: "s", "I look at"), .turnEnded(.error("The model refuses this request: the context is full."), usage: nil)]),
+        ]
+        for (look, dark, strong) in [("dark", true, false), ("light", false, false), ("dark-contrast", true, true), ("light-contrast", false, true)] {
+            ChatColumn.strong = strong
+            defer { ChatColumn.strong = false }
+            for scene in scenes where !strong || scene.name != "plan-edits" {
+                let bench = AsterChat(root, AsterChat.turns(3, long: 1), size: scene.size, dark: dark)
+                bench.spin(0.4)
+                Task { try? await bench.conversation.send("The total in the cart is sometimes a cent too high. Find out why and fix it.") }
+                bench.spin(0.4)
+                bench.say(scene.events)
+                bench.spin(1.2)
+                bench.conversation.sends += 1
+                // The agents come one after the other: seen anew, they stand there.
+                bench.aster?.shown = false
+                bench.aster?.shown = true
+                bench.spin(0.5)
+                try bench.save(folder.appendingPathComponent("place-\(scene.name)-\(look).png"))
+                check(bench.aster?.isHidden == false, "Drew Aster in the Chat view: \(scene.name), \(look): \(String(describing: bench.aster?.act))")
+                bench.window.contentView = nil
+                bench.window.close()
+            }
+        }
+    }
+}

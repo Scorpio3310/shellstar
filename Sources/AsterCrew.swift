@@ -120,29 +120,30 @@ struct AsterRow: Equatable, Sendable {
 }
 
 extension AsterCrew {
-    /// From the calls that set subagents to work, until the chat keeps a list of its own: those that run, in the foreground or on
-    /// in the background, with what they ask.
-    static func of(_ turn: ChatTurn?) -> AsterCrew {
-        var crew = AsterCrew()
-        let items = turn?.items ?? []
-        for item in items where item.parent == nil {
-            guard case .tool(let call) = item.content, ChatToolWords.delegated(call) else { continue }
-            let state: State
-            switch call.status {
-            case .running, .runsOn:
-                state = items.contains { inner in
-                    guard inner.parent == item.id else { return false }
-                    return switch inner.content {
-                    case .approval(let approval): approval.pending
-                    case .question(let question): question.pending
-                    default: false
-                    }
-                } ? .asks : .works
-            case .failed where !call.denied && !call.stopped: state = .failed
-            default: continue
+    /// From the chat's own list, which its frame in the column has as well (`ChatAgents`). One that has not begun has no star, and
+    /// one of which nobody knows whether it still works has none either.
+    /// `asking`: the calls under which a question waits. Of an agent that is known by its call alone the list doesn't say that it
+    /// asks, as with Pi.
+    init(_ list: [ChatAgent], asking: Set<String> = []) {
+        for agent in list {
+            if let many = agent.many, agent.live {
+                add(workflow: agent.id, working: many.working, waiting: many.waiting)
+                // Which of them asks isn't known.
+                if agent.asks, let first = agents.firstIndex(where: { $0.id == agent.id + "#0" }) { agents[first].state = .asks }
+            } else if agent.state == .working {
+                agents.append(Agent(id: agent.id, state: agent.asks || agent.id == agent.call && asking.contains(agent.call) ? .asks : .works))
+            } else if agent.state == .failed {
+                agents.append(Agent(id: agent.id, state: .failed))
             }
-            crew.agents.append(Agent(id: item.id, state: state))
         }
-        return crew
+    }
+    static func asking(in turn: ChatTurn?) -> Set<String> {
+        Set((turn?.items ?? []).compactMap { item in
+            switch item.content {
+            case .approval(let approval) where approval.pending: item.parent
+            case .question(let question) where question.pending: item.parent
+            default: nil
+            }
+        })
     }
 }

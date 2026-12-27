@@ -450,7 +450,7 @@ struct Tests {
         // SHELLSTAR_RENDER_ONLY=undo draws the states of Undo a Turn, into build/undo.
         if only == "undo" { try renderUndo(); return }
         // SHELLSTAR_RENDER_ONLY=aster draws the star over the composer in every act, into build/aster.
-        if only == "aster" { try renderAster(); return }
+        if only == "aster" { try renderAster(); try renderAsterPlace(store); return }
         if only == "commands" { try renderCommands(); return }
         // SHELLSTAR_RENDER_ONLY=runs draws several steps as one line, and a long turn whole, into build/runs.
         // SHELLSTAR_RENDER_ONLY=crew draws the frame of the agents at work, and once they are through, into build/crew.

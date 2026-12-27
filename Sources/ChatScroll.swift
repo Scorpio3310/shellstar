@@ -83,6 +83,12 @@ import AppKit
     private(set) var standing = Standing.none
     enum Standing: Equatable { case none, inView, above, below }
 
+    /// The column shows its end and is tall enough: nothing of it passes where Aster stands (`AsterPlace`). It keeps so while the
+    /// column grows at its end, and changes only as it flips.
+    private(set) var showsEnd = false
+    /// So tall what shows of the column has to be.
+    static let tall: CGFloat = 200
+
     /// Begins to follow the scroll view, which is at its end or on its way there.
     func watch(_ scroll: NSScrollView) {
         guard scroll !== view else { return settle() }
@@ -189,6 +195,10 @@ import AppKit
     private func note() {
         let now = card(at: last.offset)
         if standing != now { standing = now }
+        // A column that keeps to its end is on its way there; with a hand on it, it may be a little off.
+        let end = keeps ? !leaving || last.gap <= 1 : last.short || last.gap <= 1
+        let shows = end && last.room - last.top - (view?.contentView.contentInsets.bottom ?? 0) >= Self.tall
+        if showsEnd != shows { showsEnd = shows }
     }
 
     /// Find takes the column to a match: it lets go of its end, and where the match is says nothing of the person.

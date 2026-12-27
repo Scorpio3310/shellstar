@@ -8,8 +8,9 @@ enum ChatColumn {
     static let margin: CGFloat = 24
     /// The room over the first row.
     static let over: CGFloat = 20
-    /// And under the last one.
-    static let under: CGFloat = 12
+    /// And under the last one: with Aster on, as much as it stands over the composer's edge, whatever it does and also while it
+    /// hides. So it never stands over words, and the text never moves for it.
+    static func under(aster: Bool) -> CGFloat { aster ? 40 : 12 }
 
     /// `contrast`: the colours with Increase Contrast on, where they differ.
     static func tone(_ light: NSColor, _ dark: NSColor, contrast: (light: NSColor, dark: NSColor)? = nil) -> Color {
@@ -135,7 +136,7 @@ struct ChatConversationView: View {
                 GoneOnLine(state: state, chat: chat).id("went")
                 if conversation.fromSearch, conversation.phase == .resting, !blocks.isEmpty, state.available(chat.folder) { ChatRestingLine(harness: chat.harness.name).padding(.top, 14) }
             }
-            .chatColumn(rows.heights)
+            .chatColumn(rows.heights, under: ChatColumn.under(aster: state.aster))
             .environment(\.chatScroll, scroll)
             .background(ChatScrollWatch(scroll: scroll))
         }
@@ -203,6 +204,10 @@ struct ChatConversationView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !opens {
                 ChatDock(state: state, chat: chat, conversation: conversation, opens: false)
+                // Over the column's ground and under all of the dock: its lists and panels cover it.
+                .background(alignment: .topTrailing) {
+                    AsterPlace(state: state, chat: chat, conversation: conversation, scroll: scroll).alignmentGuide(.top) { $0[.bottom] }
+                }
                 // The docked bars and the composer keep to the conversation's column: one edge on each side for all.
                 .frame(maxWidth: ChatColumn.width)
                 .padding(.horizontal, ChatColumn.margin).padding(.top, 4).padding(.bottom, 14)

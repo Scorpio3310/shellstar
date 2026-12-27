@@ -358,6 +358,8 @@ struct SettingsRow: View {
                 }
                 .labelsHidden().pickerStyle(.menu).fixedSize()
             }
+        case "aster":
+            toggle(Binding(get: { state.aster }, set: state.setAster))
         case "stuck-chats":
             toggle(Binding(get: { state.noticesStuck }, set: state.setNoticesStuck))
         case "undo-copies":

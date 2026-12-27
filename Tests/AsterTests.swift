@@ -46,6 +46,7 @@ extension Tests {
         try await asterRecorded(temp)
         try await asterView()
         try await asterMenu()
+        try await asterPlace(temp)              // AsterPlaceTests.swift
     }
 
     /// Every act against every other one: the earlier one in the order wins, whichever was there first.
@@ -361,11 +362,18 @@ extension Tests {
             if ids(before) != ids(row) { changes.append(time) }
         }
         check(changes.count > 5 && (zip(changes.dropFirst(), changes).map { $0 - $1 }.min() ?? 0) >= 1.19, "Subagents that come and go all the time make one change in 1.2 seconds: \(changes.count) in 20 seconds")
-        // From the calls, until the chat has a list.
+        // From the chat's list.
+        func agent(_ id: String, _ state: ChatAgent.State, asks: Bool = false, many: ChatCrew? = nil) -> ChatAgent { ChatAgent(id: id, call: id, task: "x", state: state, asks: asks, many: many) }
+        let list = [agent("a", .working), agent("b", .waiting), agent("c", .working, asks: true), agent("d", .done), agent("e", .failed), agent("f", .stopped), agent("g", .begun), agent("h", .left)]
+        check(AsterCrew(list) == AsterCrew(agents: [.init(id: "a", state: .works), .init(id: "c", state: .asks), .init(id: "e", state: .failed)]), "The chat's list: who works, asks or failed has a star, and nobody else: \(AsterCrew(list))")
+        let flows = AsterCrew([agent("w", .working, asks: true, many: ChatCrew(working: 2, waiting: 9)), agent("v", .done, many: ChatCrew(done: 4))])
+        check(flows == AsterCrew(agents: [.init(id: "w#0", state: .asks), .init(id: "w#1", state: .works)], waiting: 9), "A workflow by its numbers, and one that is over by none: \(flows)")
+        // From a turn's calls, where the harness tells of no agent.
         var turn = AsterRig.open(AsterRig.call("x", .other, .running, name: "Agent"), AsterRig.call("y", .other, .runsOn, name: "Task"), AsterRig.call("z", .execute, .running), AsterRig.call("f", .other, .failed, name: "Agent"),
                                  AsterRig.call("d", .other, .failed, name: "Agent", denied: true), AsterRig.call("o", .other, .done, name: "Agent"))
         turn.items.append(AsterRig.item("q", .approval(ChatApproval(kind: .execute, summary: "Run it")), in: "y"))
-        check(AsterCrew.of(turn).agents == [.init(id: "x", state: .works), .init(id: "y", state: .asks), .init(id: "f", state: .failed)], "The calls that set them to work: \(AsterCrew.of(turn).agents)")
+        let called = AsterCrew(ChatAgents.of(turn, told: ChatAgents(), folder: "/p"), asking: AsterCrew.asking(in: turn))
+        check(called.agents == [.init(id: "x", state: .works), .init(id: "y", state: .asks), .init(id: "f", state: .failed)], "The calls that set them to work: \(called.agents)")
     }
 
     /// A chat in the Chat view, with an engine that says what a check gives it.
@@ -381,7 +389,7 @@ extension Tests {
         func turn() -> AsterTurn { .of(conversation, activity: chat.activity) }
         func holds() -> AsterAct {
             var rig = AsterRig()
-            (rig.mood, rig.turn, rig.crew) = (.of(chat), turn(), .of(conversation.transcript.openTurn))
+            (rig.mood, rig.turn, rig.crew) = (.of(chat), turn(), AsterView.Look.of(chat, conversation).crew)
             return .holding(rig.mood, rig.turn, rig.crew, AsterStep.of(rig.turn.open, &rig.past), broken: nil, now: .now)
         }
         /// The person sends a message, and the harness begins its turn with it.
@@ -458,7 +466,7 @@ extension Tests {
                 }
                 time += 2.5
                 rig.turn = AsterTurn(open: chat.openTurn, awaits: chat.crew != nil, finished: own != nil && last?.id == own && activity == .done && last?.stop == .endTurn ? own : nil, quiet: AsterRig.at(time))
-                rig.crew = .of(chat.openTurn)
+                rig.crew = AsterCrew(ChatAgents.of(chat.openTurn, told: chat.agents, folder: "/p"))
                 said.insert(rig.look(time).act)
             }
             return said

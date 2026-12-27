@@ -1628,7 +1628,8 @@ extension Tests {
         again.layoutSubtreeIfNeeded()
         again.displayIfNeeded()
         let first = scrolls(again).max { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }.map(ChatScrollEnd.init)
-        check(first.map { $0.length > 1000 && $0.gap <= 24 } == true, "The chat opens at its end, in its first frame: \(String(describing: first))")
+        // At the start of its last turn, where that is so near: the room under the last row is all that is out of view.
+        check(first.map { $0.length > 1000 && $0.gap <= ChatColumn.under(aster: state.aster) + 12 } == true, "The chat opens at its end, in its first frame: \(String(describing: first))")
     }
 
     // MARK: Keys

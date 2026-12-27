@@ -132,6 +132,35 @@ extension Tests {
         check(await until { same?.act == .finished } && dark.aster === same && same?.star.animation(forKey: AsterView.once) != nil, "And as the turn ends and the plan goes, it hops")
         await dark.close()
 
+        // One Aster for the whole chat, also with ten agents: five small ones beside it and a number, and never one more. Nothing of it turns.
+        let crewed = AsterChat(root, AsterChat.turns(6))
+        await crewed.settle()
+        Task { try? await crewed.conversation.send("Split this") }
+        _ = await until { crewed.conversation.status == .working }
+        for part in 0 ..< 10 {
+            await crewed.engine.say(.toolStarted(id: "a\(part)", name: "Agent", kind: .other, title: "Part \(part)"), .toolInput(id: "a\(part)", "{}"), .toolUpdated(id: "a\(part)", ChatToolUpdate(status: .running)))
+        }
+        guard let one = crewed.aster else { return check(false, "Aster stands beside ten agents") }
+        check(await until(.seconds(12)) { one.row.shown.allSatisfy { $0 != nil } && one.row.more == 5 } && one.act == .waitsForCrew && crewed.views(AsterView.self).count == 1 && one.layer?.sublayers?.count == 7,
+              "With ten agents there is one Aster in the chat, with five small ones and +5: \(one.row.shown.count { $0 != nil }) and +\(one.row.more), \(crewed.views(AsterView.self).count) view")
+        var turned: Set<String> = []
+        for act in AsterAct.all {
+            one.show(act, .hops)
+            for layer in [one.star, one.number] + one.small {
+                if !CATransform3DIsIdentity(layer.transform) { turned.insert("\(act)") }
+                for key in layer.animationKeys() ?? [] where (layer.animation(forKey: key) as? CAKeyframeAnimation)?.keyPath != "contents" { turned.insert("\(act) \(key)") }
+            }
+        }
+        check(turned.isEmpty, "In no act does anything of it turn, slide or fade: only pictures change: \(turned)")
+        // Off in the middle of the work.
+        crewed.state.setAster(false)
+        await crewed.rest(60)
+        let looks = one.looks
+        await crewed.engine.say(.textDelta(id: "w", "More"))
+        try? await Task.sleep(for: .milliseconds(700))
+        check(crewed.aster == nil && ([one.star, one.number] + one.small).allSatisfy { $0.animationKeys() == nil } && one.looks == looks, "Switched off while ten agents work it is gone at once, and nothing of it goes on")
+        await crewed.close()
+
         // Off, at once: no view, and the 28 points are the text's again. And on.
         bench.state.setAster(false)
         for _ in 0 ..< 3 { await bench.rest(100) }

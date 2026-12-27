@@ -112,12 +112,28 @@ extension Tests {
         check([ChatToolCall.Kind.read, .search, .fetch].allSatisfy { works(call("a", $0, .running, "tool", "{}", false, true)) == .uses(.reading) }, "Reading, searching and fetching are one act")
         check(works(call("a", .other, .running, AsterRig.browser, "{}", false, true)) == .uses(.browser), "The app's browser is known by its tools, before the kind")
         check(works(call("a", .other, .running, "mcp__github__create_issue", "{}", false, true)) == .dots, "A tool the app doesn't know claims nothing")
+        for (name, kind) in [("mcp__mail__get", ChatToolCall.Kind.fetch), ("mcp__asana__create_task", .edit), ("asana-create_todo", .edit), ("mail-send", .read)] {
+            check(works(call("a", kind, .running, name, "{}", false, true)) == .dots, "Nor does another server's tool that its harness calls \(kind.rawValue): \(name)")
+        }
         check(works(call("a", .execute, .runsOn, "tool", "{}", false, true)) == .dots, "A server that runs on is no step")
+        // The browser by a command, as its row says it: several steps too, and after a way into the chat's folder.
+        let helper = "\"$" + BrowserWire.helperVariable + "\" "
+        for line in [helper + "click e3", helper + "click e3 && " + helper + "text", "cd /p && " + helper + "click e3; sleep 0.5; " + helper + "text | tail -20"] {
+            let input = String(decoding: (try? JSONSerialization.data(withJSONObject: ["command": line])) ?? Data(), as: UTF8.self)
+            var rig = AsterRig(), shown: [AsterAct] = []
+            rig.turn.folder = "/p"
+            for (place, status) in [ChatToolCall.Status.pending, .running].enumerated() {
+                rig.turn.open = AsterRig.open(AsterRig.call("a", .execute, status, name: "Bash", input: input))
+                shown.append(rig.look(Double(place) * 3).act)
+            }
+            check(shown.last == .uses(.browser), "A command that is steps in the browser is the browser, once it runs: \(line)")
+        }
         check(works(AsterRig.item("s", .tool(ChatToolCall(name: "Bash", kind: .execute, title: "x", status: .running)), in: "a")) == .dots, "A subagent's step isn't the chat's")
         // Writing, thinking, and waiting for the subagents.
         let agent = call("a", .other, .running, "Agent", "{}", false, true)
         check(works(AsterRig.words) == .writes && works(AsterRig.thought) == .dots, "Its words are writing, its thoughts are the dots")
         check(works(agent) == .waitsForCrew && works(call("a", .other, .running, "Workflow", "{}", false, true)) == .waitsForCrew, "A call that set agents to work: it waits for them")
+        check(works(agent, call("w", .other, .running, "self.wait", "{}", false, true)) == .waitsForCrew, "A call that only waits for them as well")
         check(works(agent, AsterRig.thought) == .dots && works(agent, AsterRig.words) == .writes, "Not while the model itself thinks or writes")
         check(works(agent, call("b", .execute, .running, "tool", "{}", false, true)) == .uses(.command), "Nor while a newer call runs")
         check(holds { $0.open = AsterRig.open(); $0.awaits = true } == .waitsForCrew, "The reply is over and its agents work on")
@@ -243,6 +259,10 @@ extension Tests {
         check(rig.look(3).act == .dots, "Over the dots nothing has the cross")
         rig.turn.open = AsterRig.open(AsterRig.call("d", .execute, .failed, denied: true))
         check(rig.look(4).act == .dots, "The person's Deny is no failure")
+        var never = AsterRig.call("n", .execute, .failed)
+        never.content.changeTool { $0.unanswered = true }
+        rig.turn.open = AsterRig.open(never)
+        check(rig.look(6).act == .dots, "What never ran, as nobody answered its question, is no failure")
         // One before the chat came into view, and one that a question came over.
         rig = AsterRig()
         rig.turn.open = AsterRig.open(AsterRig.call("a", .execute, .failed))

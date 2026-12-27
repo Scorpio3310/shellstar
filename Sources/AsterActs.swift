@@ -64,6 +64,8 @@ enum AsterAct: Hashable, Sendable {
 struct AsterTurn: Equatable, Sendable {
     /// The turn that runs.
     var open: ChatTurn?
+    /// The chat's folder: a command that goes into it first is still a step in the browser.
+    var folder: String?
     /// Nothing of the turn is at work but its agents (`ChatTranscript.crew`).
     var awaits = false
     /// The chat waits for the engine (`ChatSessionController.held`).
@@ -98,7 +100,7 @@ struct AsterPast: Sendable {
     fileprivate var known: Set<String> = []
     fileprivate var broken: (id: String, thing: AsterThing)?
     /// What each call works with, by its id: a call's arguments are read anew each time they are asked for.
-    fileprivate var things: [String: AsterThing?] = [:]
+    fileprivate var things: [String: AsterThing] = [:]
 
     /// Nobody could see it for a while: the next look goes straight to what holds then, and nothing is made up for.
     mutating func away() { (act, since, over, broken) = (nil, nil, nil, nil) }
@@ -123,7 +125,7 @@ struct AsterShow: Equatable, Sendable {
 
 /// The act for a chat, `now`. `past` is what this Aster showed before, and takes this look in.
 func asterAct(_ mood: SidebarMood, _ turn: AsterTurn, _ crew: AsterCrew, now: ContinuousClock.Instant, _ past: inout AsterPast) -> AsterShow {
-    let step = AsterStep.of(turn.open, &past)
+    let step = AsterStep.of(turn.open, folder: turn.folder, &past)
     past.look(for: step.failures, now)
     // What failed before anybody looked is not acted out.
     if past.act == nil { past.broken = nil }
@@ -189,15 +191,16 @@ struct AsterStep {
     /// The failed calls that no later one of their kind put right, the last first.
     var failures: [(id: String, thing: AsterThing?)] = []
 
-    static func of(_ turn: ChatTurn?, _ past: inout AsterPast) -> AsterStep {
+    static func of(_ turn: ChatTurn?, folder: String? = nil, _ past: inout AsterPast) -> AsterStep {
         var step = AsterStep(), newest = true
         guard let turn else { return step }
         for item in turn.items.reversed() where item.parent == nil {
             switch item.content {
             case .tool(let call) where !step.runs && (call.status == .running || call.status == .pending):
                 step.runs = true
-                step.thing = past.thing(item.id, call)
-                step.delegates = ChatToolWords.delegated(call) || call.name == "Workflow"
+                step.thing = past.thing(item.id, call, folder)
+                // One that only waits for them is as good as the one that started them.
+                step.delegates = ChatToolWords.delegated(call) || call.name == "Workflow" || ChatToolWords.asides.contains(call.name)
             case .assistant(let text): if text.streaming { step.writes = true }
             case .thinking(let thinking): if thinking.streaming { step.thinks = true }
             case .compaction(let compaction): if newest, !compaction.done { step.compacts = true }
@@ -209,28 +212,33 @@ struct AsterStep {
             default: newest = false
             }
         }
-        step.failures = ChatFolds.failures(turn.items).map { failure in
+        step.failures = ChatFolds.failures(turn.items).compactMap { failure in
             guard case .tool(let call)? = turn.items.last(where: { $0.id == failure.id })?.content else { return (failure.id, nil) }
-            return (failure.id, past.thing(failure.id, call))
+            // What never ran, as its question had no answer, says "Not run" and is no failure.
+            return call.unanswered ? nil : (failure.id, past.thing(failure.id, call, folder))
         }
         return step
     }
 }
 
 extension AsterPast {
-    /// What a call works with. Its arguments, which may say that a command is a step in the browser, are read once.
-    fileprivate mutating func thing(_ id: String, _ call: ChatToolCall) -> AsterThing? {
+    /// What a call works with. Its arguments, which may say that a command is a step in the browser, are read once it runs: while
+    /// it waits its row says less of it, and one that nothing is known of yet may still say more.
+    fileprivate mutating func thing(_ id: String, _ call: ChatToolCall, _ folder: String?) -> AsterThing? {
         if let known = things[id] { return known }
-        let thing = AsterThing.of(call)
-        if call.inputState != .streaming { things[id] = .some(thing) }
+        let thing = AsterThing.of(call, folder: folder)
+        if thing != nil, call.inputState != .streaming, call.status != .pending { things[id] = thing }
         return thing
     }
 }
 
 extension AsterThing {
-    /// The browser is asked first: its steps are of no kind, or a command.
-    static func of(_ call: ChatToolCall) -> AsterThing? {
-        if ChatMCPTool.browser(call.name, input: call.arguments) != nil { return .browser }
+    /// The browser is asked first: its steps are of no kind, or a command, which may be several of them. So Aster shows what the
+    /// step's row says.
+    static func of(_ call: ChatToolCall, folder: String? = nil) -> AsterThing? {
+        if !ChatMCPTool.steps(call, folder: folder).isEmpty { return .browser }
+        // Another server's tool, whatever kind its harness gives it or guesses: nobody knows what it works with.
+        guard ChatMCPTool.parts(call.name) == nil, !ChatToolWords.guessed(call) else { return nil }
         return switch call.kind {
         case .edit: .editing
         case .execute: .command
@@ -294,7 +302,7 @@ extension AsterTurn {
         // What a quit left in the queue goes only when the person says so.
         let sends = conversation.underway != nil || conversation.jumping != nil || conversation.queued.contains { !$0.kept }
         let quiet = seen.flatMap { $0.turn == last?.id ? max($0.at, conversation.heardAt) : nil } ?? conversation.heardAt
-        return AsterTurn(open: open, awaits: conversation.transcript.crew != nil, held: conversation.held != nil, sends: sends, checks: conversation.holdsEnd,
+        return AsterTurn(open: open, folder: conversation.folder, awaits: conversation.transcript.crew != nil, held: conversation.held != nil, sends: sends, checks: conversation.holdsEnd,
                          failed: conversation.endsInFailure && (own || gone),
                          finished: own && open == nil && activity == .done && last?.stop == .endTurn && seen?.turn != last?.id ? last?.id : nil, quiet: quiet)
     }

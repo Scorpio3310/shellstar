@@ -1022,7 +1022,7 @@ Once a day the app asks GitHub whether a newer release is out. When one is, a no
 
 - **General**: what opens at the start (the project window or the Terminal menu), whether the chats you had open are listed again, light or dark, the item in the menu bar, and the shortcut for a new chat from any app.
 - **Engine**: the engine of new projects, whether the chats on an engine take turns, and the custom endpoint's address and key.
-- **Chats**: whether chats run in the window or in Terminal, whether a new chat in the window begins in the Chat view or its terminal, whether stuck chats are noticed, notifications, the copies kept for Undo, and the network: watching each chat's connections, keeping their history, and whether new chats skip statistics and updates or start without the internet. **Search Inside Chats** is here too, with the size of its index and **Delete Index…**.
+- **Chats**: whether chats run in the window or in Terminal, whether a new chat in the window begins in the Chat view or its terminal, whether Aster stands over the composer there, whether stuck chats are noticed, notifications, the copies kept for Undo, and the network: watching each chat's connections, keeping their history, and whether new chats skip statistics and updates or start without the internet. **Search Inside Chats** is here too, with the size of its index and **Delete Index…**.
 - **Terminal**: the font and text size of every chat.
 - **Harnesses**: the harness a new project starts with, the daily question to the npm registry, and the Harness Benchmark with its last result.
 - **Status Bar**: whether the bar shows under a chat, and which of its nine facts.

@@ -666,7 +666,7 @@ enum ChatToolWords {
     }
     /// Another server's tool in the spelling of a harness that joins the two, `asana-create_todo`, whose kind is only a guess: the
     /// row says its own name, and not that something was read or edited.
-    private static func guessed(_ call: ChatToolCall) -> Bool {
+    static func guessed(_ call: ChatToolCall) -> Bool {
         call.kind != .other && call.diffs.isEmpty && isWord(call.name) && call.name.contains { $0 == "-" || $0 == "_" } && !own(call) && !edits.contains(call.name) && about(call).isEmpty
     }
     private static let edits: Set<String> = ["write_file", "edit_file", "apply_patch", "multi_edit", "text_editor", "str_replace"]

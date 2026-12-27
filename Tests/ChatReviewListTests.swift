@@ -650,7 +650,7 @@ extension Tests {
         // As the records have them, with their times and under other ids, and one more from the terminal.
         func history(_ terminal: Bool, at time: Date = Date()) -> ChatHistory {
             var turns = it.chat.turns.enumerated().map { index, turn in
-                ChatTurn(id: "kept-\(index)", items: turn.items, stop: turn.stop, began: began.addingTimeInterval(1), ended: Date())
+                ChatTurn(id: "kept-\(index)", items: turn.items, stop: turn.stop, began: began, ended: Date())
             }
             if terminal {
                 let call = ChatToolCall(name: "Bash", kind: .execute, title: "make", inputState: .whole, status: .done)

@@ -52,7 +52,7 @@ extension Tests {
         let free = UUID()
         hub.set(free, NetSwitches())
         func went(_ host: String?, _ address: String = "20.250.119.72:443") -> NetFlow { NetFlow(id: 1, chat: free, started: .now, host: host, address: address, port: 443, seenBy: .proxy, chain: ["claude", "node"], cause: .command("curl"), sent: 10) }
-        for (flow, words) in [(went(nil), NetworkWords.nameless), (went("20.250.119.72"), NetworkWords.nameless), (went("192.168.1.50", "192.168.1.50:443"), NetworkWords.nearby), (went("nas.local"), NetworkWords.nearby),
+        for (flow, words) in [(went(nil), NetworkWords.nameless), (went("20.250.119.72"), NetworkWords.nameless), (went("192.168.1.50", "192.168.1.50:443"), NetworkWords.nearby), (went("nas.local"), nil),
                               (went("github.io"), NetworkWords.many("github.io")), (went("example.com"), nil), (went("localhost", "127.0.0.1:443"), nil)] as [(NetFlow, String?)] {
             check(hub.unblockable(flow) == words && (words == nil || hub.canBlock(flow) == nil), "\(flow.host ?? flow.address): \(hub.unblockable(flow) ?? "it can be blocked, or never left")")
         }

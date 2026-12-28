@@ -92,6 +92,8 @@ struct NetFlow: Sendable, Equatable, Identifiable, Codable {
 enum NetSource: String, Sendable, Codable {
     /// Through the chat's own proxy, which knows the name asked for.
     case proxy
+    /// By the browser beside the chat, whose pages don't go through the chat's proxy. What it carried is not known.
+    case pane
     /// Seen as a socket of a chat's program that did not go through the proxy: an address, and a name only if the
     /// proxy resolved it for the chat before.
     case socket
@@ -169,10 +171,11 @@ struct NetSummary: Sendable, Equatable {
     var received: Int64 = 0
     /// Asked for, with no answer: nobody was there, or no such name. They are none of the hosts reached.
     var unanswered = 0
-    /// What the pages of the browser beside the chat loaded something from: sites, and devices on this Mac's own network. They are in none
-    /// of the numbers above.
+    /// What only the pages of the browser beside the chat reached, and none of its programs: sites, and devices on this Mac's own network.
     var pane = 0
     var paneNear = 0
+    /// The browser went somewhere, whether a program of the chat did too. What it carried is in none of the figures.
+    var browsed = false
     /// Attempts Block Internet stopped.
     var blocked = 0
     /// To and from the chat's model.
@@ -209,22 +212,30 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     private(set) var flows: [UUID: [NetFlow]] = [:]
     /// How many were let go per chat, past the limit.
     private(set) var dropped: [UUID: Int] = [:]
-    /// The other computers that the pages of the browser beside each chat loaded something from. They don't go through the chat's proxy, so
-    /// `flows` has none of them.
-    private(set) var pane: [UUID: PaneReach] = [:]
-    struct PaneReach: Equatable, Sendable {
-        var sites: Set<String> = []
-        var devices: Set<String> = []
-        /// One page can ask hundreds of places. More than so many say nothing more.
-        static let most = 500
-    }
-    /// A page beside the chat loaded something from there, or sent something to it.
-    func visited(_ chat: UUID, _ url: URL) {
-        guard ["http", "https", "ws", "wss"].contains(url.scheme?.lowercased() ?? ""), var host = url.host(percentEncoded: false)?.lowercased() else { return }
+    /// The other computers that the pages of the browser beside each chat went to or were kept from, the oldest first: one for each page and
+    /// place. The pages don't go through the chat's proxy, so `flows` has none of them, and the history neither.
+    private(set) var visits: [UUID: [NetFlow]] = [:]
+    @ObservationIgnored private var visited: [UUID: Set<String>] = [:]
+    /// A page can ask hundreds of places.
+    static let mostVisits = 1_000
+    /// A page beside the chat loaded something from there, sent something to it, or was kept from it.
+    func visited(_ chat: UUID, _ visit: BrowserVisit) {
+        let scheme = visit.url.scheme?.lowercased() ?? ""
+        guard ["http", "https", "ws", "wss"].contains(scheme), var host = visit.url.host(percentEncoded: false)?.lowercased() else { return }
         while host.hasSuffix(".") { host.removeLast() }
-        let known = pane[chat] ?? PaneReach()
-        guard !host.isEmpty, !known.sites.contains(host), !known.devices.contains(host), known.sites.count + known.devices.count < PaneReach.most, !BrowserTab.here(host), !NetFlow.local(host) else { return }
-        if BrowserWall.device(url) { pane[chat, default: PaneReach()].devices.insert(host) } else { pane[chat, default: PaneReach()].sites.insert(host) }
+        let port = visit.url.port ?? (["https", "wss"].contains(scheme) ? 443 : 80), place = "\(visit.page) \(host) \(port) \(visit.stopped?.rawValue ?? "")"
+        // This Mac is nowhere else, unless the person blocked one of its names.
+        guard !host.isEmpty, visited[chat]?.contains(place) != true, visit.stopped != nil || !BrowserTab.here(host) && !NetFlow.local(host) else { return }
+        visited[chat, default: []].insert(place)
+        let now = Date()
+        visits[chat, default: []].append(NetFlow(id: NetworkWatch.newID(), chat: chat, started: now, ended: now, host: host, address: ChatNetwork.joined(host, port), port: port, seenBy: .pane,
+                                                 outcome: visit.stopped == nil ? .closed : .blocked, stopped: visit.stopped))
+        if let count = visits[chat]?.count, count > Self.mostVisits + Self.spare { visits[chat]?.removeFirst(count - Self.mostVisits) }
+    }
+    /// Everything of a chat for its page: its programs' connections, and the browser's.
+    func all(_ chat: UUID) -> [NetFlow] {
+        guard let pages = visits[chat], !pages.isEmpty else { return flows[chat] ?? [] }
+        return ((flows[chat] ?? []) + pages).sorted { $0.started < $1.started }
     }
     /// The chats that run with Block Internet: only the Mac itself and the local model are reachable.
     var blocked: Set<UUID> = [] {
@@ -424,7 +435,15 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
             result.received += flow.received
             if flow.direct { result.direct += 1 }
         }
-        (result.pane, result.paneNear) = (pane[chat]?.sites.count ?? 0, pane[chat]?.devices.count ?? 0)
+        var pages = Set<String>(), devices = Set<String>()
+        for visit in visits[chat] ?? [] {
+            if visit.outcome == .blocked { result.blocked += 1; continue }
+            result.browsed = true
+            if hosts.contains(visit.name) { continue }
+            if visit.near { devices.insert(visit.name) } else { pages.insert(visit.name) }
+        }
+        (result.pane, result.paneNear) = (pages.count, devices.count)
+        silent.subtract(pages.union(devices))
         result.hosts = hosts.count
         result.unanswered = silent.subtracting(hosts).count
         result.near = near.count
@@ -435,7 +454,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     /// The chat closed: what is shown of it goes. The history keeps its own.
     func forget(_ chat: UUID) {
         flows[chat] = nil
-        pane[chat] = nil
+        visits[chat] = nil
+        visited[chat] = nil
         dropped[chat] = nil
         index[chat] = nil
         toolCalls[chat] = nil

@@ -42,6 +42,8 @@ struct NetPlace: Identifiable, Equatable {
     var plain = false
     /// To the chat's model.
     var model = false
+    /// The browser beside the chat asked: what it carried isn't known, and what lets it through is for the browser.
+    var pane: Bool { latest.first?.seenBy == .pane }
     /// macOS lets it through by now: a newer connection to the same place got further.
     var past = false
     var count = 0
@@ -97,6 +99,7 @@ struct NetPlace: Identifiable, Equatable {
     private static func asked(_ flow: NetFlow, part: NetPart, harness: String) -> String {
         // A service that is shut says so at once: else its row reads as if Docker, say, were broken.
         if flow.service != nil, let detail = flow.detail { return detail }
+        if flow.seenBy == .pane { return "The browser beside the chat" }
         return switch flow.cause {
         case .model: "Your prompts and the replies"
         case .command(let words): words
@@ -118,7 +121,7 @@ struct NetPlace: Identifiable, Equatable {
         }
     }
     private static func plain(_ flow: NetFlow, part: NetPart) -> Bool {
-        guard part != .here, flow.service == nil, !flow.near, flow.chain.count < 2 else { return false }
+        guard part != .here, flow.service == nil, flow.seenBy != .pane, !flow.near, flow.chain.count < 2 else { return false }
         return flow.cause == .unknown || flow.cause == .harness(nil)
     }
 
@@ -128,7 +131,7 @@ struct NetPlace: Identifiable, Equatable {
     var times: String? { count > 1 && !model ? "\(count) times" : nil }
     /// How much went each way, or that nobody answered. Nil for what was stopped.
     var amount: String? {
-        if part == .stopped { return nil }
+        if part == .stopped || pane { return nil }
         return unanswered == count ? "No answer" : NetBytes.both(sent: sent, received: received)
     }
     /// Who and why, and what to do about it where macOS is in the way.
@@ -140,6 +143,7 @@ struct NetPlace: Identifiable, Equatable {
     /// How it stands, for VoiceOver.
     var spoken: String {
         if part == .stopped { return "stopped" + (times.map { " " + $0 } ?? "") }
+        if pane { return times ?? "reached" }
         return [times, unanswered == count ? "no answer" : NetBytes.spoken(sent: sent, received: received)].compactMap { $0 }.joined(separator: ", ")
     }
 }
@@ -165,10 +169,13 @@ extension [NetPlace] {
 struct NetChoices: Equatable {
     var passes: Set<NetAllowance> = []
     var shut: Set<String> = []
+    /// The sites that the browser beside the chat opens: what is let through for anybody of the chat.
+    var doors: Set<String> = []
 
     enum Rule: Equatable { case allowed(NetAllowance), blocked(String) }
     /// The choice that a row is under. A blocked site takes the names under it with it.
     func of(_ place: NetPlace) -> Rule? {
+        if place.pane, let asked = place.latest.first?.host.flatMap({ NetAllowance(host: $0, commands: false) }), doors.contains(asked.site) { return .allowed(asked) }
         if let asked = place.latest.lazy.compactMap(\.allowance).first(where: { asked in passes.contains { $0.host == asked.site && $0.commands == asked.commands } }) { return .allowed(asked) }
         guard !shut.isEmpty, let host = place.latest.first?.host, let name = NetAllowance.name(host) else { return nil }
         return shut.filter { name == $0 || name.hasSuffix("." + $0) }.max { $0.count < $1.count }.map(Rule.blocked)

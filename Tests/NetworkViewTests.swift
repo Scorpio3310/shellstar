@@ -18,6 +18,7 @@ extension Tests {
         try await networkViewCodex(temp)
         try await networkViewAlways(temp)
         try await networkViewTakenBack(temp)
+        try await networkViewBrowser(temp)
         try await networkViewWindow(temp)
         try await networkViewHistoryWindow(temp)
     }
@@ -116,15 +117,16 @@ extension Tests {
         says(NetworkAnswer(NetSummary(hosts: 1, sent: 1_000, modelLeft: true), blocked: false), "1 site was reached", "↑ 1 KB ↓ 0 B. Earlier prompts went to a model elsewhere.", "The model came back to this Mac")
         says(NetworkAnswer(NetSummary(hosts: 3, near: 1), blocked: false, shut: 2), "2 sites were reached", "↑ 0 B ↓ 0 B. 1 device on your network too. 2 sites are blocked.", "With a device on the network and blocked sites")
         says(NetworkAnswer(NetSummary(hosts: 2, near: 2, sent: 4_000), blocked: false), "Only your network was reached", "2 devices, ↑ 4 KB ↓ 0 B.", "Only the network")
-        // The browser beside the chat goes around its proxy: what it reached is said, and never that nothing left this Mac.
-        says(NetworkAnswer(NetSummary(pane: 1), blocked: false), "The browser reached 1 site", "The chat’s programs reached none.", "Only the browser was online")
-        says(NetworkAnswer(NetSummary(hosts: 1, near: 1, pane: 3), blocked: false, shut: 1), "The browser reached 3 sites", "The chat’s programs reached 1 device on your network. 1 site is blocked.", "The browser, and a device by a command")
-        says(NetworkAnswer(NetSummary(hosts: 5, sent: 332_000, received: 11_500_000, pane: 2), blocked: false), "5 sites were reached", "↑ 332 KB ↓ 11.5 MB. Its browser reached 2 sites, not counted here. The model runs on this Mac.", "Both")
-        says(NetworkAnswer(NetSummary(paneNear: 1), blocked: false), "Only your network was reached", "1 device, by the browser beside the chat.", "The browser on the local network")
-        says(NetworkAnswer(NetSummary(pane: 2), blocked: true), "Nothing leaves this Mac", "Its browser reached 2 sites before.", "Blocked after the browser was online")
-        says(NetworkAnswer(NetSummary(pane: 1), blocked: false, watched: false), "Not watched", "What this chat sends can’t be shown. Watch Network Traffic in Settings › Chats counts for new chats. Its browser reached 1 site.", looks: true, "Not watched, with the browser")
-        let states = [NetworkAnswer(NetSummary(pane: 1), blocked: false), NetworkAnswer(NetSummary(paneNear: 1), blocked: false), NetworkAnswer(NetSummary(pane: 1), blocked: false, certain: false), NetworkAnswer(NetSummary(pane: 1), blocked: false, untraced: true)]
-        check(states.allSatisfy { !$0.title.hasPrefix("Nothing") } && NetworkStatus(summary: NetSummary(pane: 1), blocked: false, watched: true).help == "The browser beside this chat reached 1 other computer. The chat's programs reached none.",
+        // The browser beside the chat goes around its proxy: what it reached counts, and nobody says that nothing left this Mac.
+        says(NetworkAnswer(NetSummary(pane: 1, browsed: true), blocked: false), "1 site was reached", "By the browser beside the chat. The model runs on this Mac.", "Only the browser was online")
+        says(NetworkAnswer(NetSummary(hosts: 1, near: 1, sent: 4_000, pane: 3, browsed: true), blocked: false, shut: 1), "3 sites were reached", "↑ 4 KB ↓ 0 B, without its browser. 1 device on your network too. 1 site is blocked.", "The browser, and a device by a command")
+        says(NetworkAnswer(NetSummary(hosts: 5, sent: 332_000, received: 11_500_000, pane: 2, browsed: true), blocked: false), "7 sites were reached", "↑ 332 KB ↓ 11.5 MB, without its browser. The model runs on this Mac.", "Both")
+        says(NetworkAnswer(NetSummary(hosts: 5, sent: 332_000, received: 11_500_000, browsed: true), blocked: false), "5 sites were reached", "↑ 332 KB ↓ 11.5 MB, without its browser. The model runs on this Mac.", "Both, to the same sites")
+        says(NetworkAnswer(NetSummary(paneNear: 1, browsed: true), blocked: false), "Only your network was reached", "1 device, by the browser beside the chat.", "The browser on the local network")
+        says(NetworkAnswer(NetSummary(pane: 2, browsed: true, blocked: 1), blocked: true), "Nothing leaves this Mac", "1 attempt was stopped. 2 sites were reached before.", "Blocked after the browser was online")
+        says(NetworkAnswer(NetSummary(pane: 1, browsed: true), blocked: false, watched: false), "Not watched", "What this chat sends can’t be shown. Watch Network Traffic in Settings › Chats counts for new chats. Where its browser went is below.", looks: true, "Not watched, with the browser")
+        let states = [NetworkAnswer(NetSummary(pane: 1, browsed: true), blocked: false), NetworkAnswer(NetSummary(paneNear: 1, browsed: true), blocked: false), NetworkAnswer(NetSummary(pane: 1, browsed: true), blocked: false, certain: false), NetworkAnswer(NetSummary(pane: 1, browsed: true), blocked: false, untraced: true)]
+        check(states.allSatisfy { !$0.title.hasPrefix("Nothing") } && NetworkStatus(summary: NetSummary(pane: 1, browsed: true), blocked: false, watched: true).help == "The browser beside this chat reached 1 other computer. The chat's programs reached none.",
               "However sure the app is of the rest, and in the bar's tooltip: \(states.map(\.title))")
         says(NetworkAnswer(model, blocked: true), "Nothing leaves this Mac", "The chat reaches only this Mac and the model on it.", "Blocked, and nothing tried")
         says(NetworkAnswer(NetSummary(blocked: 1), blocked: true), "Nothing leaves this Mac", "1 attempt was stopped.", "Blocked, one attempt")
@@ -558,6 +560,57 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         hub.arrange(chat.id, allowing: true) { $0.allow(site, SitePass(commands: true), given: true) }
         state.say(site, on: false, in: chat, always: false, on: hub)
         check(hub.list(chat.id) == ChatSites(on: [site]), "The same for one from its project's list: \(hub.list(chat.id))")
+    }
+
+    /// The browser beside the chat has rows of its own: where its pages went, with Block, and what was kept from them, with Allow… for the
+    /// browser alone.
+    private static func networkViewBrowser(_ temp: URL) async throws {
+        let state = PickerState(store: Store(temp.appendingPathComponent("network-browser")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .ready) }, services: inert)
+        let chat = OpenChat.still(folder: home + "/Sites/coffee-store", model: large, tool: "claude", phase: .running), hub = NetworkHub(), id = chat.id
+        state.terminals.add(chat)
+        hub.set(id, NetSwitches())
+        hub.enclosed.insert(id)
+        func went(_ address: String, _ page: String, _ stopped: NetStop? = nil) { hub.visited(id, BrowserVisit(url: URL(string: address)!, page: page, stopped: stopped)) }
+        for (address, page) in [("https://docs.example.org/a", "t1 1"), ("https://docs.example.org/b.css", "t1 1"), ("https://docs.example.org/c", "t1 2"), ("http://192.168.1.50:8080/", "t1 3"), ("http://localhost:5173/", "t1 4"), ("about:blank", "t1 5")] { went(address, page) }
+        hub.record(networkViewFlow(1, "docs.example.org", .command("curl"), chat: id))
+        let summary = hub.summary(id)
+        check(summary.hosts == 1 && summary.pane == 0 && summary.paneNear == 1 && summary.browsed && hub.visits[id]?.count == 3, "One for each page and place, nothing of this Mac's, and a site that a program reached too counts once: \(summary)")
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 800), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close(); state.terminals.close(chat) }
+        window.contentView = NSHostingView(rootView: NetworkPage(state: state, chat: chat).environment(\.networkHub, hub))
+        try await settle(window)
+        func row(_ name: String) -> Element? { elements(window).first { $0.role == "AXButton" && $0.text == name + ", The browser beside the chat" } }
+        func button(_ name: String) -> [Element] { elements(window).filter { $0.role == "AXButton" && $0.text == name } }
+        check(row("docs.example.org")?.value == "2 times" && row("192.168.1.50:8080")?.value == "reached" && !elements(window).contains { $0.text.hasSuffix("The browser beside the chat") && $0.value.contains(" B") } && button("Block docs.example.org").count == 2,
+              "Its rows say who it was and how many pages, no size that nobody knows, and offer Block: \(row("docs.example.org")?.value ?? "none")")
+        _ = button("Block docs.example.org").first?.press()
+        try await settle(window)
+        check(hub.list(id).off == ["docs.example.org"] && button("Unblock docs.example.org").count == 2, "Blocked there it is for the chat and its browser: \(hub.list(id))")
+
+        // With the internet blocked: what a page was without, and by which rule.
+        hub.arrange(id) { $0 = ChatSites() }
+        hub.set(id, NetSwitches(blocked: true))
+        went("https://fonts.googleapis.com/css", "t1 6", .internet)
+        went("https://fonts.googleapis.com/css2", "t1 6", .internet)
+        went("http://plain.example/", "t1 6", .internet)
+        went("http://nas.local/", "t1 6", .lan)
+        try await settle(window)
+        let found = elements(window)
+        check(row("fonts.googleapis.com")?.value == "stopped" && button("Allow fonts.googleapis.com").count == 1 && button("Allow plain.example").isEmpty && button("Allow nas.local").isEmpty
+              && row("plain.example")?.help.contains(NetworkWords.onlySecure) == true && row("nas.local")?.help.contains(NetworkWords.lanOff) == true && found.contains { $0.text.hasPrefix("3 attempts were stopped.") },
+              "What was kept from a page is under Stopped, with Allow… where a site can be allowed, and else with the reason: \(found.map(\.text))")
+        state.allowInBrowser(["fonts.googleapis.com"], in: chat, always: false, shares: false, on: hub)
+        hub.visited(id, BrowserVisit(url: URL(string: "https://fonts.googleapis.com/css")!, page: "t1 7"))
+        try await settle(window)
+        check(hub.list(id).passes["fonts.googleapis.com"] == SitePass(browser: true) && row("fonts.googleapis.com")?.value.hasPrefix("Allowed for this chat") == true && button("Block fonts.googleapis.com Again").first?.press() == true,
+              "Allowed, it is under Went Out with the way back: \(row("fonts.googleapis.com")?.value ?? "none")")
+        try await settle(window)
+        check(hub.list(id).passes.isEmpty, "which takes it back")
+        hub.forget(id)
+        check(hub.visits[id] == nil, "A closed chat leaves none")
     }
 
     /// The switch of a site that is let through takes that back and no more: once the internet is open the site is reached like any other. It

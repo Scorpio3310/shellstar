@@ -111,8 +111,14 @@ struct BrowserDoing: Sendable, Equatable {
     var near: Set<UUID> = [] {
         didSet { for chat in near.symmetricDifference(oldValue) where offline.contains(chat) { nearChanged(chat) } }
     }
-    /// Told of each address that a page beside a chat loaded something from. Set by the window, for the chat's Network page.
-    @ObservationIgnored var went: (@MainActor (UUID, URL) -> Void)?
+    /// Told of each address that a page beside a chat loaded something from, or was kept from. Set by the window, for the chat's Network page.
+    @ObservationIgnored var went: (@MainActor (UUID, BrowserVisit) -> Void)?
+    /// `stopped`: Block Internet or a blocked site kept it out.
+    func visited(_ record: Record, _ url: URL, stopped: Bool) {
+        guard let went else { return }
+        let why: NetStop? = !stopped ? nil : barring(record.chat, url) == .site ? .site : BrowserWall.device(url) ? .lan : .internet
+        went(record.chat, BrowserVisit(url: url, page: "\(record.name) \(record.tab.trips)", stopped: why))
+    }
     /// Whether macOS keeps the app from a device on the local network, asked where one did not open. The app sets
     /// `LocalNetworkAsk.holds`; a check never makes macOS ask the person.
     @ObservationIgnored var held: @Sendable (String, Int) -> Bool = { _, _ in false }
@@ -736,6 +742,7 @@ struct BrowserDoing: Sendable, Equatable {
         var list = refusals[chat] ?? []
         list.append(refusal)
         refusals[chat] = Array(list.suffix(10))
+        if reason == .internet || reason == .site { visited(record, url, stopped: true) }
         if reason == .internet || reason == .site { say(unopened: barredWords(chat, url), chat) }
         if ![.closed, .off].contains(reason) { step(chat, .open, "Blocked \(Self.clip(refusal.site, 60))", ok: false, tab: record.name) }
         return refusal

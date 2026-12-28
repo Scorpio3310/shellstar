@@ -4,6 +4,15 @@ import SwiftUI
 // open lacks it, and Allow… lets the site through once the person says so. Nothing else does: an address can carry words out, a font
 // service's too.
 
+/// A place that a page beside a chat went to, or was kept from.
+struct BrowserVisit: Equatable {
+    let url: URL
+    /// The page it was for. However much of it comes from one place, that counts once.
+    var page = ""
+    /// What kept it out. Nil for one that was reached.
+    var stopped: NetStop?
+}
+
 /// What Block Internet kept from the page that is open in a tab.
 struct BrowserMissing: Equatable {
     /// One site, by the name that the page asked for.
@@ -50,6 +59,7 @@ struct BrowserMissing: Equatable {
 extension BrowserHub {
     /// A page asked for something that Block Internet keeps out.
     func keptOut(_ record: Record, _ url: URL) {
+        visited(record, url, stopped: true)
         guard offline.contains(record.chat), let host = url.host(percentEncoded: false)?.lowercased(), !host.isEmpty else { return }
         let page = record.tab.generation, scheme = url.scheme?.lowercased() ?? ""
         var now = missing[record.chat]?[record.name] ?? BrowserMissing(page: page)
@@ -97,8 +107,9 @@ extension BrowserHub {
 extension PickerState {
     /// Which sites that a page is without the person can let through for the browser, each with those it needs beside it, as one question
     /// names them. `why`: a sentence for when it is none.
-    func offers(_ sites: [BrowserMissing.Site], in chat: OpenChat) -> (asks: [[String]], why: String?) {
-        if let why = allowRefused(chat) { return ([], why) }
+    func offers(_ sites: [BrowserMissing.Site], in chat: OpenChat, on hub: NetworkHub? = nil) -> (asks: [[String]], why: String?) {
+        let network = hub ?? network
+        if let why = allowRefused(chat, on: hub) { return ([], why) }
         var asks: [[String]] = [], why: String?
         for site in sites where !site.device {
             guard let name = NetAllowance.name(site.host), let listed = Self.listed(name) else {
@@ -106,8 +117,8 @@ extension PickerState {
                 continue
             }
             guard site.secure else { why = why ?? NetworkWords.onlySecure; continue }
-            if network.refuses?(name) == true { why = why ?? "A cloud model runs there. Choose it for the chat with Block Internet off."; continue }
-            if let above = network.list(chat.id).above(listed) { why = why ?? "You blocked \(above), with everything under it."; continue }
+            if network.refuses?(name) == true { why = why ?? NetworkWords.cloud; continue }
+            if let above = network.list(chat.id).above(listed) { why = why ?? NetworkWords.under(above); continue }
             guard !asks.contains(where: { $0.contains(name) }) else { continue }
             let others = (BrowserMissing.partners[name] ?? []).filter { browsers.isKeptOut(chat.id, .init(host: $0)) }
             asks.removeAll { $0.allSatisfy(others.contains) }
@@ -119,8 +130,9 @@ extension PickerState {
     private static func listed(_ host: String) -> String? { NetAllowance(host: host, commands: true).flatMap { NetSite.listed($0.site) } }
     /// The person let sites through for the browser beside a chat, and for nothing else of it: neither the harness nor its commands get
     /// there by this.
-    func allowInBrowser(_ names: [String], in chat: OpenChat, always: Bool, shares: Bool) {
-        guard allowRefused(chat) == nil else { return }
+    func allowInBrowser(_ names: [String], in chat: OpenChat, always: Bool, shares: Bool, on hub: NetworkHub? = nil) {
+        guard allowRefused(chat, on: hub) == nil else { return }
+        let network = hub ?? network
         let pass = SitePass(browser: true, shares: shares)
         for site in names.compactMap(Self.listed) where network.refuses?(site) != true && network.list(chat.id).above(site) == nil {
             if always, !networks.of(chat.folder).network.off.contains(where: { site.hasSuffix("." + $0) }) { networks.save(chat.folder) { $0.allow(site, pass) } }

@@ -562,6 +562,8 @@ private struct Unchecked: @unchecked Sendable {
     var keptOut: ((URL) -> Void)?
     /// The page loaded something from there, or sent something to it.
     var went: ((URL) -> Void)?
+    /// How often it has set out for another page. What a page's own document came from is known before the page is there (`generation`).
+    private(set) var trips = 0
     /// A page is there, in place of the one before.
     var landed: ((URL) -> Void)?
     /// Whether macOS is what keeps the app from a device (`LocalNetworkAsk`).
@@ -2213,6 +2215,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         current = navigation
+        trips += 1
         navigationBegun = .now
         served = false
         unsigned.removeAll()

@@ -1117,6 +1117,23 @@ extension Tests {
             ran = await serial(place, misread)
             for _ in 0 ..< 40 where ran.longest > 45 { place += 10; try await Task.sleep(for: .milliseconds(120)); ran = await serial(place, misread) }
             check(ran.steps.isEmpty && ran.answers[1].contains("Not done: browser_fill"), "A step with a wrong argument counts as one that failed: \(ran.steps) \(ran.answers)")
+            // Side by side with one that is still at work, it doesn't end the waiting for that one.
+            place += 10
+            app.respond { request in
+                note(request)
+                return .later(request.command == .click ? 0.3 : 0.01, .success(request.id, "did \(request.command.rawValue)"))
+            }
+            try await Task.sleep(for: .milliseconds(120))
+            took.set([])
+            let first = place
+            turn(first, [("click", #"{"ref":"Slow"}"#), ("fill", #"{"ref":"Email","text":{"a":1}}"#), ("text", "{}")])
+            check(await until { (first ..< first + 3).allSatisfy { session.answer("\($0)") != nil } } && took.get() == ["Slow", "text"]
+                  && (session.index(of: "\(first)") ?? .max) < (session.index(of: "\(first + 2)") ?? -1),
+                  "What reads after a wrong argument waits for the step that is still at work: \(took.get())")
+            app.respond { request in
+                note(request)
+                return .reply(request.arguments.ref == "Emial" ? .failure(request.id, .noElement, "Nothing on the page is called Emial.") : .success(request.id, "did \(request.command.rawValue)"))
+            }
             place += 10
             let elsewhere = [("browser_click", #"{"ref":"t2:e4"}"#), ("browser_fill", #"{"ref":"Emial","text":"a"}"#), ("browser_click", #"{"ref":"t2:e5"}"#)]
             try await Task.sleep(for: .milliseconds(120))

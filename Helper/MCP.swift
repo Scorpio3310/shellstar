@@ -255,7 +255,9 @@ final class MCPServer: @unchecked Sendable {
             said += read.said
         } catch {
             // A model corrects a call it can read about, so a wrong argument is the tool's error, not the protocol's.
-            var step = CallOrder.Step(BrowserRequest(id: lock.withLock { counter }, command: tool.command), tool: tool)
+            // It has a number of its own: by the last one's a step still at work would count as answered.
+            let number = lock.withLock { counter += 1; return counter }
+            var step = CallOrder.Step(BrowserRequest(id: number, command: tool.command), tool: tool)
             if case .integer(let place) = id { step?.place = place }
             order.leave(step, failed: true)
             answer(Self.result(id, Self.content([Self.text(tool.explain(error))], isError: true)))

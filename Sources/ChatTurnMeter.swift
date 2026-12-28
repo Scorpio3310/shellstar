@@ -435,6 +435,8 @@ final class ChatTurnMeter {
         guard let activity, turn != nil else { return }
         losses.heard(activity, at: awake(now))
         if activity.loading != nil, asked != nil { loads = true }
+        // Of two requests on the model nobody says which is this chat's, and with an agent at work it may be the agent's.
+        guard activity.requests <= 1, !losses.agents else { return }
         if let reading = activity.reading {
             read = reading
             if let speed = reading.speed, speed > 0 { prefill = speed }
@@ -596,7 +598,8 @@ final class ChatTurnMeter {
         var result = ChatTurnFigures(firstToken: firstToken.flatMap { $0 >= 0.1 ? $0 : nil })
         let own = scales[writer.harness, writer.model].tokens(written, of: written)
         // A turn that was stopped may have only a part of its tokens told, or the few that its last request began with.
-        let known = usage.output.flatMap { $0 > 0 && Double($0) >= own / 2 ? $0 : nil } ?? tokens
+        // So may the engine's word, which is of the last look at one request.
+        let known = [usage.output, tokens].lazy.compactMap(\.self).first { $0 > 0 && Double($0) >= own / 2 }
         let output = known ?? (own > 0 ? max(1, Int(own.rounded())) : nil)
         result.output = output
         result.about = known == nil && output != nil

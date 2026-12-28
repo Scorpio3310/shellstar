@@ -88,6 +88,7 @@ extension Tests {
         lossCompacted()
         lossCounted()
         lossAsleep()
+        lossWhose()
         try await lossWatched()
         try await lossHolds()
         try await lossChosen()
@@ -445,6 +446,29 @@ extension Tests {
         later.meter.absent(); later.meter.goes()
         later.begin(); later.word(after: 128); later.meter.came(in: later.meter.losses.answered?.number ?? 0)
         check(later.end(after: 50) == nil, "What was seen before an earlier message says nothing of this one")
+    }
+
+    // MARK: Whose figures the engine's are
+
+    @MainActor private static func lossWhose() {
+        /// A turn in a harness that tells no tokens, of which the engine said this while it read and while it wrote.
+        func turn(agents: Bool = false, _ look: (SlowChat) -> Void) -> ChatTurnFigures? {
+            let chat = SlowChat(.measured, context: nil)
+            chat.meter.agents(agents)
+            chat.begin(); chat.pass(4)
+            look(chat)
+            chat.word(after: 1)
+            for _ in 0 ..< 4 { chat.pass(1); chat.say(.textDelta(id: "w", " and one more word of it")) }
+            chat.end(after: 1)
+            return chat.meter.figures["t1"]
+        }
+        let own = turn { $0.look([("a", 40_000, 30_000, 3)]); $0.look(writing: ["a"]) }
+        check(own?.cached == 0.75 && own?.prefill == 380 && own?.generation == 30, "What the engine says of the one request on the model is this chat's: \(String(describing: own))")
+        let beside = turn { $0.look([("a", 40_000, 30_000, 3), ("b", 9_000, 0, 1)]); $0.look(writing: ["a", "b"]) }, agent = turn(agents: true) { $0.look([("a", 40_000, 30_000, 3)]); $0.look(writing: ["a"]) }
+        check([beside, agent].allSatisfy { $0?.cached == nil && $0?.prefill == nil && $0?.about == true && $0?.generation != 30 && ($0?.output ?? 0) > 10 },
+              "Of two requests, or beside an agent, none of it is: the app's own count stands, and is marked: \(String(describing: beside)), \(String(describing: agent))")
+        let started = turn { $0.look(writing: ["a"]) }
+        check(started?.about == true && (started?.output ?? 0) > 10, "Nor are the five tokens that it had written at the last look all of a longer reply: \(started?.output ?? 0)")
     }
 
     // MARK: The Mac's sleep

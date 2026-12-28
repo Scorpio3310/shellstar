@@ -326,6 +326,8 @@ struct ChatChangesStrip: View {
     static let elsewhere = "A script can change files elsewhere that \(appName) doesn’t see."
     /// While a look at the folder is due and doesn't come, as on a busy Mac.
     static let overdue = "The folder hasn’t been looked through since the last steps, so what they changed may be missing."
+    /// It has lost some of what happened, says it very late, or a harness told of a command only long after that had written.
+    static let unheard = "macOS didn’t tell of every change outside the project."
     static func writing(_ names: [String]) -> String {
         some(names) + (names.count == 1 ? " is still running, and may be changing files." : " are still running, and may be changing files.")
     }
@@ -349,7 +351,7 @@ struct ChatChangesStrip: View {
         // The picture after a turn is being taken still: what its commands changed comes with that.
         if !conversation.repeating, conversation.openTurn != nil || !conversation.undo.ending.isEmpty { return list.standing }
         // What isn't sure, or goes on after the turn, no card says.
-        guard let newest = list.turns.last?.id, list.by != [newest] || !list.maybe.isEmpty || conversation.undo.writing != nil else { return [] }
+        guard let newest = list.turns.last?.id, list.by != [newest] || !list.maybe.isEmpty || list.unheard || conversation.undo.writing != nil else { return [] }
         return list.standing
     }
 
@@ -359,7 +361,8 @@ struct ChatChangesStrip: View {
         guard conversation.editing == nil, let list = conversation.steadyChanges, list.standing.isEmpty else { return nil }
         if !list.maybe.isEmpty { return (list.maybe.count == 1 ? "1 file" : ChatCounts.words(list.maybe.count) + " files") + " may have been changed by this chat" }
         if let left = conversation.undo.writing { return some(left.names) + (left.names.count == 1 ? " is" : " are") + " still running" }
-        return conversation.undo.overdue ? "Looking for changed files…" : nil
+        if conversation.undo.overdue { return "Looking for changed files…" }
+        return list.unheard ? "Files outside the project may have changed" : nil
     }
 
     /// The files' names, the first few.
@@ -443,6 +446,8 @@ struct ChatFileBadge: View {
     }
 
     static let outsideWords = "Outside the project"
+    /// With what became of it, which no lines tell there.
+    static func outside(_ file: DiffModel) -> String { file.deleted ? "Deleted, outside the project" : file.oldPath != nil ? "Renamed, outside the project" : outsideWords }
     /// What the strip says of the files outside the project, if any: that all are, or how many.
     static func outside(_ files: [DiffModel], folder: String) -> String? {
         outside(files.count { ChatChanges.outside($0.path, folder: folder) }, of: files.count)

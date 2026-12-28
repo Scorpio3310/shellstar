@@ -1013,6 +1013,17 @@ extension Tests {
             await engine.stop()
         }
 
+        // When a command began, by Codex's own clock: the word of it may come long after.
+        let clocked = CodexScript(try CodexScript.handshake() + codexRunning(turn) + [
+            .server(#"{"method":"item/started","params":{"threadId":"\#(codexThread)","turnId":"\#(turn)","startedAtMs":1700000000250,"item":{"type":"commandExecution","id":"call_t","command":"make","status":"inProgress"}}}"#), done])
+        let clock = CodexAppServerEngine(messages: "message", patience: .seconds(2)) { _, _ in clocked.connection }, heard = CodexWatch(clock, model: codexModel)
+        try await clock.start(ChatStart(folder: codexProject, model: codexModel, permission: .auto))
+        try await clock.send(ChatUserMessage(text: "Go"))
+        _ = await heard.wait { $0.turns.first?.stop != nil }
+        let began = heard.events.lazy.compactMap { if case .toolUpdated("call_t", let update) = $0 { update.began } else { nil } }.first
+        check(began == Date(timeIntervalSince1970: 1_700_000_000.25), "Codex: when a command began is known by its own clock: \(began.map { "\($0.timeIntervalSince1970)" } ?? "none")")
+        await clock.stop()
+
         // By its shell, which has the command as its last word, below Codex's program and nowhere else.
         let table = ProcessTree.table()
         if let own = table.first(where: { $0.pid == getpid() }), let above = table.first(where: { $0.pid == own.parent }) {

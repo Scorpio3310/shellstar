@@ -141,6 +141,8 @@ struct ChatListed {
     var repositories: [String] = []
     /// What is known to be missing, but for what the turn that runs may have done: each in a sentence.
     var least: [String] = []
+    /// Something outside the project may be missing.
+    var unheard = false
     /// Why what a command changed is not known, in one of the turns that are over.
     var blind: UndoReason?
     /// The turns made files that git ignores.
@@ -162,15 +164,25 @@ extension ChatUndo {
 
     /// Why what the commands of a turn changed is not known: it ran one, and there are no pictures. Nil when it is known, and when
     /// there is no saying, as a turn that changed nothing left nothing either before these were written down (`since`).
-    func blind(_ turn: ChatTurn) -> UndoReason? {
-        guard turns[turn.id] == nil, !ending.contains(turn.id), !unchanged(turn.id), Self.ran(turn) else { return nil }
-        if let kept = without[turn.id] { return kept.before.isEmpty ? kept.missing : nil }
-        if let reason = unpictured(turn.id) ?? gaps[turn.id] ?? off { return reason }
+    func blind(_ turn: ChatTurn) -> UndoReason? { Self.ran(turn) ? blind(turn.id, open: turn.open, began: turn.began, ended: turn.ended) : nil }
+    private func blind(_ id: String, open: Bool, began: Date?, ended: Date?) -> UndoReason? {
+        guard turns[id] == nil, !ending.contains(id), !unchanged(id) else { return nil }
+        if let kept = without[id] { return kept.before.isEmpty ? kept.missing : nil }
+        if let reason = unpictured(id) ?? gaps[id] ?? off { return reason }
         guard keeps else { return .off }
-        if turn.open, dark == turn.id { return .late }
-        guard !turn.open, looking == 0, let ended = turn.ended ?? turn.began else { return nil }
+        if open, dark == id { return .late }
+        guard !open, looking == 0, let ended = ended ?? began else { return nil }
         if Date().timeIntervalSince(ended) > age { return .gone }
-        return since.map { (turn.began ?? ended) > $0 } == true ? .unseen : nil
+        return since.map { (began ?? ended) > $0 } == true ? .unseen : nil
+    }
+    /// Why a turn that is over may have changed more than its card has, each reason in a sentence: those of the line over the composer, for
+    /// this turn alone. The chat itself isn't asked, which is another one at every word that comes.
+    func least(_ id: String) -> [String] {
+        // Asked for the card's sake: of what is looked up here not all is observed.
+        _ = stamp
+        let kept = turns[id] ?? without[id], maybe = unsure(id).count + (later[id]?.count ?? 0), blind = commanded[id].flatMap { blind(id, open: false, began: $0.began, ended: $0.ended) }
+        return [blind.map(ChatChangesStrip.blind)].compactMap(\.self) + ChatChangesStrip.unlisted(kept?.unlisted ?? [], unread: kept?.unread ?? [])
+            + (maybe > 0 ? [ChatChangesStrip.maybe(maybe)] : []) + (unheard.contains(id) ? [ChatChangesStrip.unheard] : [])
     }
     /// One name for a file, however the harness writes it, on a disk that may take capitals and small letters for the same.
     nonisolated static func key(_ path: String, folder: String) -> UndoPath { UndoPath(ChatRevert.relative(path, folder: folder)).folded }
@@ -404,6 +416,8 @@ extension ChatSessionController {
             }
             if !list.maybe.isEmpty { list.least.append(ChatChangesStrip.maybe(list.maybe.count)) }
         }
+        list.unheard = turns.contains { undo.unheard.contains($0.id) }
+        if list.unheard { list.least.append(ChatChangesStrip.unheard) }
         list.blind = turns.lazy.filter { !$0.open }.compactMap(undo.blind).first
         changeList = list
         return list

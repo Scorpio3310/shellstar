@@ -350,6 +350,9 @@ extension CodexAppServer {
         var threadId: String
         var turnId: String
         var item: ThreadItem
+        /// Milliseconds since 1970, with `item/started`. A command has begun up to 0.12 seconds before that (0.179.0), and the event may come
+        /// long after it on a busy Mac.
+        var startedAtMs: Int?
     }
 
     /// More text for an item that is open.

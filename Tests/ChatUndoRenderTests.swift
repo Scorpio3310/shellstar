@@ -135,8 +135,20 @@ extension Tests {
         states += [
             ("strip", 680, page { strip(); strip(1, "validate.ts"); strip(1_204, least: true); strip(outside: "2 outside the project"); strip(outside: "2 outside the project", least: true) }),
             ("strip-narrow", 398, page { strip(); strip(1, "validate.ts"); strip(1_204, least: true); strip(outside: "2 outside the project"); strip(outside: "2 outside the project", least: true) }),
-            ("strip-words", 398, page { word("Looking for changed files…"); word("watch.py is still running"); word("1 file may have been changed by this chat", reviews: true) }),
+            ("strip-words", 398, page { word("Looking for changed files…"); word("watch.py is still running"); word("1 file may have been changed by this chat", reviews: true); word("Files outside the project may have changed") }),
         ]
+        // One that changed only files outside the project: by a command, so without their lines.
+        func beyond(_ name: String, old: String? = nil, gone: Bool = false) -> DiffModel {
+            var file = DiffModel(path: "/Users/someone/Sites/site/" + name, oldPath: old.map { "/Users/someone/Sites/site/" + $0 }, deleted: gone)
+            file.words = DiffModel.elsewhere
+            return file
+        }
+        states.append(("outside-only", 560, page { card(changes([beyond("app.txt"), beyond("old.txt", gone: true), beyond("b.txt", old: "a.txt")], nil)); card(changes([beyond("old.txt", gone: true)], nil)) }))
+        // One of which something is known to be missing.
+        var fewer = changes([beyond("off.txt"), beyond("a.txt", gone: true)], nil)
+        fewer.least = [ChatChangesStrip.blind(.off)]
+        states.append(("outside-at-least", 560, page { card(fewer) }))
+        states.append(("outside-only-narrow", 340, page { card(changes([beyond("app.txt"), beyond("old.txt", gone: true)], nil)); card(changes([beyond("old.txt", gone: true)], nil)) }))
         // A turn that changed files in two repositories inside, and one outside.
         var inner = undoTurn([undoFile("README.md", 9, 1), undoFile("deploy.sh", 3, 2)])
         inner.inner = [UndoInner(path: UndoPath("shop-web"), shown: "shop-web", via: UndoPath("shop-web"), files: [undoFile("shop-web/data/menu.json", 214, 0, .new), undoFile("shop-web/index.html", 38, 12), undoFile("shop-web/styles/menu.css", 22, 4)], count: 3, added: 274, removed: 16),

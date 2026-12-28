@@ -265,6 +265,8 @@ struct ChatToolUpdate: Equatable, Sendable {
     var denied: Bool?
     var stopped: Bool?
     var unanswered: Bool?
+    /// When it began by the harness's own clock, where that says it: its word may come much later (`OutsideWatch`).
+    var began: Date?
 }
 
 /// One step of the model's plan, from Claude Code's to-do list or Codex's plan.

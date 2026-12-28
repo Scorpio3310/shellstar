@@ -452,7 +452,7 @@ final class ChatSessionController {
         rewinding = ChatRewinding.standard(harness)
         transcript = ChatTranscript(session: ChatSession(id: session, harness: harness, folder: folder, model: model, permission: permission))
         undo.undone = { [weak self] in self?.checker?.undone() }
-        outside.tell = { [weak self] in self?.undo.outside($0, in: $1) }
+        outside.tell = { [weak self] in self?.undo.outside($0, missing: $1, in: $2) }
     }
 
     /// How far a harness goes without asking until the person says otherwise: as each does in its terminal.
@@ -1580,6 +1580,8 @@ final class ChatSessionController {
         if case .work(let agent, let inner) = event {
             works[agent, default: ChatTranscript(session: ChatSession(harness: harness, folder: folder, model: model, permission: permission))].apply(inner)
             meter.clock.take(inner, at: came)
+            // What its commands change outside the project is the chat's work, too. The pictures have what they change inside.
+            if !replaying { outside.hear(event, in: openTurn) { id in if case .tool(let call)? = works[agent]?.item(id)?.content { call } else { nil } } }
             return
         }
         var holds = false

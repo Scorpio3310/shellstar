@@ -1411,8 +1411,7 @@ struct ChatChangesCard: View {
     /// With nothing taken back, what the harness said of this turn stands. The whole chat's changes are not worked out for
     /// that: they are other ones at every word that comes.
     var reviews: Bool {
-        guard !files.isEmpty || (conversation.undo.turns[turn] ?? conversation.undo.without[turn]).map({ $0.total > 0 }) == true else { return false }
-        return state.available(conversation.folder) && (conversation.reverted.isEmpty || !conversation.standing.isEmpty)
+        conversation.undo.reviews(turn, files) && state.available(conversation.folder) && (conversation.reverted.isEmpty || !conversation.standing.isEmpty)
     }
 
     var body: some View {
@@ -1421,18 +1420,18 @@ struct ChatChangesCard: View {
         let read = conversation.taken.turns.isEmpty ? read : Dictionary(uniqueKeysWithValues: read.map { path, diff in
             (path, (undo.turns[turn] ?? undo.without[turn]).map { conversation.taken.left(diff, $0.id, path, conversation.reverted) } ?? diff)
         })
-        let id = "changes:" + turn, open = conversation.folds.shows(id, standard: false)
+        let id = "changes:" + turn, open = conversation.folds.shows(id, standard: false), commits = changes.commits
         ChatTurnCard(changes: changes, folder: conversation.folder, open: open, read: read,
                      toggle: { scroll.fold(opens: !open) { conversation.folds.flip(id) } },
                      undo: { Task { await undo.undo(turn, edits: conversation.turns.first { $0.id == turn }.map(ChatUndo.edits) ?? []) } },
                      redo: { Task { await undo.redo(turn) } },
                      review: reviews ? { reviewing = true } : nil,
                      extras: LooseChats.is(conversation.folder) ? (last ? [GoOnButton.title] : [])
-                         : state.chat(of: conversation).flatMap { state.git.offer(state.gitChat($0)) } == nil ? [] : ["Commit…"],
+                         : !commits ? [] : state.chat(of: conversation).flatMap { state.git.offer(state.gitChat($0)) } == nil ? [] : ["Commit…"],
                      extra: {
                          // A chat without a project has Go On in a Project… where a project's has Commit….
                          if last { GoOnButton(state: state, conversation: conversation) }
-                         if let chat = state.chat(of: conversation) { GitCommitButton(desk: state.git, chat: state.gitChat(chat)) }
+                         if commits, let chat = state.chat(of: conversation) { GitCommitButton(desk: state.git, chat: state.gitChat(chat)) }
                      }, check: {
                          if let checker = conversation.checker, let run = checker.runs[turn] {
                              ChatCheckFoot(line: ChatCheckLine(run: run, open: conversation.checkOpen(turn), acts: checker.acts(turn), sends: checker.sends,

@@ -11,6 +11,9 @@ extension Tests {
         outsideLines()
         try await outsideFound(root)
         try await outsideLate(root)
+        try await outsideQuick(root)
+        try await outsideAgents(root)
+        try await outsideMissing(root)
         try await outsideOthers(root)
         #if !ALONE
         try await outsideWired(root)
@@ -98,14 +101,17 @@ extension Tests {
     /// A chat's commands on a made-up project with others beside it: each is said as a harness says it, and really run.
     @MainActor private final class OutsideBench {
         let place: String, watch: OutsideWatch
-        private(set) var said: [String: [UndoOutside]] = [:]
+        private(set) var said: [String: [UndoOutside]] = [:], missing: [String: Bool] = [:]
         private var calls: [String: ChatToolCall] = [:], number = 0
-        private(set) var turn = ""
+        private(set) var turn = "", ended = false
 
         init(_ place: String, project: String = "shop", company: OutsideCompany = OutsideCompany(), harness: String = "claude") {
             self.place = place
             watch = OutsideWatch(harness: harness, folder: place + "/" + project, company: company, rules: OutsideRules(project: place + "/" + project, home: place + "/home"))
-            watch.tell = { [weak self] in self?.said[$1] = $0 }
+            watch.tell = { [weak self] in
+                self?.said[$2] = $0
+                self?.missing[$2] = $1
+            }
         }
         /// Folders beside a project, with files that have been there for a while.
         static func world(_ root: URL, _ name: String) async throws -> String {
@@ -122,14 +128,31 @@ extension Tests {
             try await Task.sleep(for: .seconds(1.5))
             return place
         }
-        func begin(_ id: String) { turn = id; hear(.turnStarted(id: id)) }
-        func hear(_ event: ChatEvent) { watch.hear(event, in: turn) { calls[$0] } }
-        func say(_ line: String, _ status: ChatToolCall.Status = .running, background: Bool = false) -> String {
+        func begin(_ id: String) { (turn, ended) = (id, false); hear(.turnStarted(id: id)) }
+        func hear(_ event: ChatEvent) { watch.hear(event, in: ended ? nil : turn) { calls[$0] } }
+        /// `began`: when it did by the harness's own clock, as Codex says it.
+        func say(_ line: String, _ status: ChatToolCall.Status = .running, background: Bool = false, began: Date? = nil) -> String {
             number += 1
             let id = "run-\(number)", input = String(decoding: try! JSONSerialization.data(withJSONObject: ["command": line, "run_in_background": background]), as: UTF8.self)
             calls[id] = ChatToolCall(name: "Bash", kind: .execute, title: line, input: input, inputState: .whole, status: status)
             hear(.toolInput(id: id, input))
+            if let began { hear(.toolUpdated(id: id, ChatToolUpdate(began: began))) }
             return id
+        }
+        /// As an agent of Codex's does, in a conversation of its own. `asks`: its step is said in the chat as well.
+        func agent(_ line: String, asks: Bool = false) async throws {
+            number += 1
+            let id = "run-\(number)", input = String(decoding: try JSONSerialization.data(withJSONObject: ["command": line]), as: UTF8.self)
+            func say(_ event: ChatEvent) { hear(.work(of: "agent", event)); if asks { hear(.child(of: "spawn", event)) } }
+            hear(.work(of: "agent", .turnStarted(id: "its own")))
+            calls[id] = ChatToolCall(name: "commandExecution", kind: .execute, title: line, input: input, inputState: .whole, status: .running)
+            say(.toolStarted(id: id, name: "commandExecution", kind: .execute, title: line))
+            say(.toolInput(id: id, input))
+            say(.toolUpdated(id: id, ChatToolUpdate(began: Date())))
+            try await shell(line)
+            calls[id]?.status = .done
+            say(.toolFinished(id: id, output: "", failed: false))
+            hear(.work(of: "agent", .turnEnded(.endTurn, usage: nil)))
         }
         /// As OpenCode does: first "bash", then what it runs, and at the end no word of what kind of call it was.
         func named(_ line: String) async throws {
@@ -176,7 +199,11 @@ extension Tests {
             let end = ContinuousClock.now + .seconds(30)
             while watch.open > 0 { if ContinuousClock.now > end { throw UndoFault("macOS gave no answer") }; try await Task.sleep(for: .milliseconds(20)) }
         }
-        func end() async throws { hear(.turnEnded(.endTurn, usage: nil)); try await answered() }
+        func end() async throws {
+            ended = true
+            watch.hear(.turnEnded(.endTurn, usage: nil), in: turn) { calls[$0] }
+            try await answered()
+        }
         /// What the turn changed: + new, - deleted, ~ changed, > moved, and ? behind what may be another's.
         func list(_ turn: String? = nil) -> String {
             (said[turn ?? self.turn] ?? []).map { file in
@@ -194,7 +221,7 @@ extension Tests {
             ("rm ../lib/f1.txt", "-lib/f1.txt"), ("mv ../site/src/old.txt ../notes/old.txt", "site/src/old.txt>notes/old.txt"), ("cp app.js ../notes/plan.txt", "~notes/plan.txt"),
             ("rsync -a dist/ ../site/public/", "+site/public/p1.html +site/public/p2.html +site/public/p3.html +site/public/p4.html +site/public/p5.html"),
             ("cd ../lib && git init -q . && git add -A && echo two >> f2.txt", "~lib/f2.txt"), ("cd ../site && python3 ../shop/tools/save.py", "~site/src/settings.json"),
-            ("python3 tools/abs.py", "+site/src/abs.json?"), ("echo a > ../notes/t.txt && rm ../notes/t.txt", ""), ("mkdir ../notes/empty", ""), ("chmod 600 ../notes/plan.txt", ""),
+            ("python3 tools/abs.py", "+site/src/abs.json?"), ("echo a > ../notes/t.txt && rm ../notes/t.txt", ""), ("cd ../lib && make c && rm c.txt f1.txt", "-lib/f1.txt"), ("mkdir ../notes/empty", ""), ("chmod 600 ../notes/plan.txt", ""),
             ("mv ../lib ../lib2", "lib/Makefile>lib2/Makefile lib/f1.txt>lib2/f1.txt lib/f2.txt>lib2/f2.txt lib/f3.txt>lib2/f3.txt lib/f4.txt>lib2/f4.txt lib/f5.txt>lib2/f5.txt"), ("rm -r ../lib", "-lib/Makefile -lib/f1.txt -lib/f2.txt -lib/f3.txt -lib/f4.txt -lib/f5.txt"),
             ("mv app.js ../notes/", "+notes/app.js"), ("echo in > in.txt", ""), ("ln -s ../notes link && echo x > link/x.txt", "+notes/x.txt"), ("echo x >> ../Notes/PLAN.txt", "~notes/plan.txt"),
             ("mkdir ../site/new && mv ../lib/f1.txt ../lib/f2.txt ../site/new/", "lib/f1.txt>site/new/f1.txt lib/f2.txt>site/new/f2.txt"), ("cp -p dist/p1.html ../notes/plan.txt", "~notes/plan.txt"),
@@ -240,6 +267,14 @@ extension Tests {
         try fm.removeItem(atPath: bench.place + "/notes/gone.txt")
         try await bench.end()
         check(during == "+notes/gone.txt +notes/stays.txt" && bench.list() == "+notes/stays.txt", "A new file that is gone by the turn's end is no change, whoever took it away: \(bench.list())")
+        bench.begin("away")
+        try await bench.run("mv ../lib/f5.txt ../lib/g5.txt")
+        try await bench.answered()
+        let went = bench.list()
+        try await bench.run("rm ../lib/g5.txt")
+        try await bench.answered()
+        check(went == "lib/f5.txt>lib/g5.txt" && bench.list() == "-lib/f5.txt", "One that was moved and then taken away is gone from where it was, while the turn runs already: \(went), then \(bench.list())")
+        try await bench.end()
         bench.begin("background")
         let id = bench.say("sleep 1; echo up > ../lib/later.txt", background: true)
         bench.over(id)
@@ -254,20 +289,31 @@ extension Tests {
     /// Codex says a short command when it has written already.
     @MainActor static func outsideLate(_ root: URL) async throws {
         var wrong: [String] = []
-        for (index, (line, right)) in [("echo a > ../notes/a.txt", "+notes/a.txt"), ("echo more >> ../notes/plan.txt", "~notes/plan.txt"), ("cd ../lib && echo two >> f2.txt", "~lib/f2.txt"), ("mv ../lib/f1.txt ../notes/f1.txt", "+notes/f1.txt -lib/f1.txt"),
+        for (index, (line, right)) in [("echo a > ../notes/a.txt", "+notes/a.txt"), ("echo more >> ../notes/plan.txt", "~notes/plan.txt"), ("cd ../lib && echo two >> f2.txt", "~lib/f2.txt"), ("mv ../lib/f1.txt ../notes/f1.txt", "lib/f1.txt>notes/f1.txt"),
+                                          ("sed -i '' 's/80/8080/' ../site/src/site.conf", "~site/src/site.conf"), ("mv app.js ../notes/", "+notes/app.js"), ("cp -p dist/p1.html ../lib/", "+lib/p1.html"), ("mv ../notes ../lib/", "notes/plan.txt>lib/notes/plan.txt"),
                                           ("rm ../lib/f3.txt; rm -r ../notes", "-lib/f3.txt -notes"), ("echo a > ../notes/t.txt; rm ../notes/t.txt", "")].enumerated() {
             let bench = OutsideBench(try await OutsideBench.world(root, "late-\(index)"))
             bench.begin("t")
             try await bench.shell(line)
             bench.over(bench.say(line))
             try await bench.end()
-            // A move is two files' change where nobody saw the first one, and which of them macOS still tells of is not certain.
             let found = bench.list()
-            if found != right, index != 3 || !found.contains("notes/f1.txt") || found.contains("?") { wrong.append("\n    \(line)\n      found: \(found)\n      right: \(right)") }
+            if found != right { wrong.append("\n    \(line)\n      found: \(found)\n      right: \(right)") }
         }
         let beside = try await OutsideBench.world(root, "late-name")
         let words = OutsidePlaces.of("mv ../lib/a ../lib/b; rm ../lib/c ../lib/d; echo x > ../lib/c", OutsideRules(project: beside + "/shop"))
         check(Set(words.taken.map { ($0 as NSString).lastPathComponent }) == ["a", "d"], "What a command only takes away is known by its words: \(words.taken.count)")
+        // Written beside and then moved over another one, as many programs save: that one was there before, unless it was as new.
+        let saved = beside + "/notes/saved.txt"
+        fm.createFile(atPath: saved, contents: Data())
+        var info = stat(), swap = OutsideCommand(line: "", said: 0, began: Date(), from: (0, Date()))
+        lstat(saved, &info)
+        swap.places = OutsidePlaces(named: [saved])
+        let kinds = [0, kFSEventStreamEventFlagItemCreated].flatMap { flag in
+            swap.changes([OutsideEvents.Event(path: saved, flags: kFSEventStreamEventFlagItemRenamed, id: 1, number: UInt64(info.st_ino)),
+                          OutsideEvents.Event(path: saved, flags: kFSEventStreamEventFlagItemRenamed | flag, id: 2, number: 1)], OutsideRules(project: beside + "/shop")) { _ in false }.files.map(\.kind)
+        }
+        check(kinds == [.changed, .new], "A file that took the place of an older one has changed, and isn't new: \(kinds)")
         let slow = OutsideBench(beside)
         slow.begin("t")
         try await slow.named("cd ../lib && make b")
@@ -288,10 +334,133 @@ extension Tests {
         check(bench.list() == "+lib/b.txt +notes/a.txt", "And one that is said only at its end goes by the time since the last step: \(bench.list())")
     }
 
+    /// A turn's commands without a pause between them, on files that are some seconds old: macOS calls those new still, and what one command made
+    /// the next has taken away by the time that anybody asks. Said as they begin, and as Codex does, once they are over.
+    @MainActor static func outsideQuick(_ root: URL) async throws {
+        let lines = ["cp app.js ../site/app.txt", "sed -i '' s/a/b/ ../site/young.conf", "rm ../site/old.txt", "mv ../site/a.txt ../site/b.txt", "echo x > ../site/t.txt", "rm ../site/t.txt", "echo y > ../site/u.txt; mv ../site/u.txt ../site/v.txt",
+                     "echo more >> ../site/app.txt", "mv ../site/b.txt ../site/c.txt", "mv ../lib/f1.txt ../lib/g1.txt", "rm ../lib/g1.txt", "mv ../lib/f2.txt ../lib/way.txt && mv ../lib/way.txt ../lib/g2.txt"]
+        let right = "-lib/f1.txt lib/f2.txt>lib/g2.txt +site/app.txt site/a.txt>site/c.txt -site/old.txt +site/v.txt ~site/young.conf"
+        var wrong: [String] = []
+        for harness in ["claude", "codex", "codex without its clock"] {
+            let bench = OutsideBench(try await OutsideBench.world(root, "quick-\(harness.count)"))
+            for (name, text) in [("a.txt", "a"), ("young.conf", "a"), ("old.txt", "old")] { bench.write("site/" + name, text) }
+            try await Task.sleep(for: .seconds(1.2))
+            bench.begin("t")
+            if harness != "claude" { try await Task.sleep(for: .seconds(1)) }
+            for line in lines {
+                if harness == "claude" { let id = bench.say(line); try await bench.shell(line); bench.over(id); continue }
+                try await bench.shell(line)
+                bench.over(bench.say(line, began: harness == "codex" ? Date(timeIntervalSinceNow: -0.01) : nil))
+            }
+            try await bench.end()
+            if bench.list() != right || bench.missing["t"] != false { wrong.append("\n    \(harness), missing \(bench.missing["t"] ?? false)\n      found: \(bench.list())\n      right: \(right)") }
+        }
+        check(wrong.isEmpty, "\(lines.count) commands without a pause: what is made and gone is no change, a file changed in place isn't new, and a moved one is one row" + wrong.joined())
+
+        // The words of five commands come together, long after the first ones have written.
+        let burst = ["echo x >> ../home/.zshrc", "mkdir -p ../home/.config/tool && echo x > ../home/.config/tool/a", "echo x > ../lib/f1.txt", "mkdir -p ../home/Documents && echo x > ../home/Documents/c.txt", "cd ../lib && make b"]
+        var lists: [String] = []
+        for clock in [true, false] {
+            let bench = OutsideBench(try await OutsideBench.world(root, "burst-\(clock)"))
+            bench.begin("t")
+            try await Task.sleep(for: .seconds(1))
+            var began: [Date] = []
+            for line in burst { began.append(Date()); try await bench.shell(line); try await Task.sleep(for: .milliseconds(150)) }
+            try await Task.sleep(for: .seconds(1))
+            for (line, at) in zip(burst, began) { bench.over(bench.say(line, began: clock ? at.addingTimeInterval(0.1) : nil)) }
+            try await bench.end()
+            lists.append(bench.list() + (bench.missing["t"] == true ? " and more" : ""))
+        }
+        check(lists[0] == "+home/.zshrc +home/Documents/c.txt +lib/b.txt ~lib/f1.txt", "Words that come late find it all by the harness's own clock: \(lists[0])")
+        check(lists[1] == "+home/.zshrc? +home/Documents/c.txt? ~lib/f1.txt?", "And without one, what the commands write by their own words may be theirs: \(lists[1])")
+        let held = OutsideBench(try await OutsideBench.world(root, "held"))
+        held.begin("t")
+        try await Task.sleep(for: .seconds(0.7))
+        try await held.shell("cd ../lib && make b")
+        try await Task.sleep(for: .seconds(1.2))
+        // Even the harness's own word of the beginning is late.
+        held.over(held.say("cd ../lib && make b", began: Date(timeIntervalSinceNow: -0.4)))
+        try await held.end()
+        check(held.list() == "" && held.missing["t"] == true, "A file in a command's folder that changed before a word which was held up is no one's for certain, and the list says that something may be missing: \(held.list())")
+    }
+
+    /// Agents that have a conversation of their own.
+    @MainActor static func outsideAgents(_ root: URL) async throws {
+        let bench = OutsideBench(try await OutsideBench.world(root, "agents"), harness: "codex")
+        bench.begin("t")
+        try await bench.agent("cp app.js ../site/app.txt")
+        try await bench.agent("rm ../site/src/old.txt", asks: true)
+        try await bench.run("echo x > ../notes/own.txt")
+        try await bench.answered()
+        let during = bench.list()
+        try await bench.end()
+        try await Task.sleep(for: .seconds(0.7))
+        try await bench.agent("cd ../lib && make b")
+        try await bench.answered()
+        check(during == "+notes/own.txt +site/app.txt -site/src/old.txt" && bench.list() == "+lib/b.txt +notes/own.txt +site/app.txt -site/src/old.txt",
+              "What an agent changes in a conversation of its own is the turn's, also when it works on after that is over: \(during) | \(bench.list())")
+        bench.begin("next")
+        try await bench.run("echo y > ../notes/next.txt")
+        try await bench.end()
+        check(bench.list() == "+notes/next.txt" && bench.list("t").contains("+lib/b.txt"), "And the next turn's list is its own: \(bench.list())")
+    }
+
+    /// macOS has lost some of what happened, or is slow to say it.
+    @MainActor static func outsideMissing(_ root: URL) async throws {
+        let place = try await OutsideBench.world(root, "lost")
+        try fm.createDirectory(atPath: place + "/home/Documents/made", withIntermediateDirectories: true)
+        let bench = OutsideBench(place)
+        bench.watch.macOS = { _, _ in nil }
+        bench.begin("near")
+        for line in ["echo x > ../notes/n.txt", "sed -i '' 's/80/8080/' ../site/src/site.conf", "cd ../lib && make b && rm f1.txt && mv f2.txt g2.txt", "echo x >> ../home/.zshrc", "echo t > ../notes/t.txt", "rm ../notes/t.txt"] { try await bench.run(line) }
+        try await bench.end()
+        check(bench.list() == "+home/.zshrc +lib/b.txt -lib/f1.txt lib/f2.txt>lib/g2.txt +notes/n.txt ~site/src/site.conf" && bench.missing["near"] == false,
+              "Where macOS has lost something, the places are looked at again: \(bench.list()), missing \(bench.missing["near"] ?? false)")
+        bench.begin("far")
+        try await bench.run("cd ../home/Documents/made && echo x > x.txt && make")
+        try await bench.end()
+        check(bench.list() == "+home/Documents/made/x.txt" && bench.missing["far"] == true, "In a folder where macOS asks the person first nobody looks, and the list says that something may be missing: \(bench.list())")
+        bench.begin("gone")
+        try await bench.shell("rm ../notes/plan.txt")
+        bench.over(bench.say("rm ../notes/plan.txt"))
+        try await bench.end()
+        check(bench.list() == "" && bench.missing["gone"] == true, "Nor does anybody know of a file that was gone before it was looked at: \(bench.list())")
+
+        bench.watch.macOS = { try? await Task.sleep(for: .seconds(2.5)); return await OutsideEvents.since($0, at: $1) }
+        bench.begin("slow")
+        try await bench.run("echo x > ../notes/slow.txt")
+        try await Task.sleep(for: .seconds(2))
+        let meanwhile = bench.missing["slow"]
+        try await bench.end()
+        check(meanwhile == true && bench.missing["slow"] == false && bench.list() == "+notes/slow.txt", "While macOS is slow to answer the list says so, and no longer once it has: \(bench.list())")
+
+        var late = 0
+        for number in 0 ..< 30 {
+            let path = place + "/notes/quick-\(number)", since = OutsideEvents.newest
+            fm.createFile(atPath: path, contents: Data())
+            // At once, when it mostly doesn't know yet.
+            if await OutsideEvents.since(since, at: [path], rest: .zero)?.contains(where: { $0.path == path && $0.number != nil }) != true { late += 1 }
+        }
+        check(late == 0, "Asked right after a file was written, macOS knew of it each time: \(late) of 30 missed")
+        let rules = OutsideRules(project: place + "/shop", home: place + "/home"), words = OutsidePlaces.of("cp a ../lib/a; sed -i '' s/a/b/ ../lib/b; echo x >> ../lib/c; perl -pi -e 's/a/b/' ../lib/d; tool ../lib/e; echo x > ../lib/f; sed -i '' s/a/b/ ../lib/f; rm ../lib/g", rules)
+        func names(_ all: Set<String>) -> String { all.map { ($0 as NSString).lastPathComponent }.sorted().joined(separator: " ") }
+        check(names(words.written) == "a b c d f" && names(words.edited) == "b d" && names(words.taken) == "g", "What a command writes, only changes in place and only takes away is known by its words: \(names(words.written)) | \(names(words.edited)) | \(names(words.taken))")
+    }
+
     // MARK: Whose it was
 
     @MainActor static func outsideOthers(_ root: URL) async throws {
         let bench = OutsideBench(try await OutsideBench.world(root, "person"))
+        bench.begin("before")
+        try await bench.run("echo a > ../notes/before.txt")
+        try await bench.end()
+        try fm.removeItem(atPath: bench.place + "/lib/f5.txt")
+        try await Task.sleep(for: .seconds(1))
+        bench.begin("right after")
+        try await bench.run("cd ../lib && echo z > z.txt && make c")
+        try await bench.end()
+        check(bench.list() == "+lib/c.txt +lib/z.txt", "What the person took away before the turn began is none of its changes, however soon its first command came: \(bench.list())")
+        try fm.removeItem(atPath: bench.place + "/lib/c.txt")
         bench.begin("steps")
         try await bench.run("echo a > ../lib/a.txt")
         try await bench.answered()
@@ -364,13 +533,13 @@ extension Tests {
         try await Task.sleep(for: .milliseconds(300))
         check(before == 2 && open() == 0, "A chat that is closed in the middle of its work is at work nowhere any more: \(before), then \(open())")
 
-        var command = OutsideCommand(line: "cd ../lib && npm run dev", since: 0, said: 0, began: Date(timeIntervalSinceNow: -90), ended: Date())
+        var command = OutsideCommand(line: "cd ../lib && npm run dev", said: 0, began: Date(timeIntervalSinceNow: -90), from: (0, Date(timeIntervalSinceNow: -90)), ended: Date())
         command.places = OutsidePlaces(named: [place + "/lib", place + "/notes/plan.txt"])
-        let changes = command.changes([place + "/lib/three.txt", place + "/notes/plan.txt"].map { OutsideEvents.Event(path: $0, flags: kFSEventStreamEventFlagItemModified, id: 1) }, OutsideRules(project: place + "/shop")) { _ in false }
+        let changes = command.changes([place + "/lib/three.txt", place + "/notes/plan.txt"].map { OutsideEvents.Event(path: $0, flags: kFSEventStreamEventFlagItemModified, id: 1) }, OutsideRules(project: place + "/shop")) { _ in false }.files
         // Nobody looked there before the command, as in Documents or in a very large folder: then the file's own time alone tells.
         command.began = Date()
-        let older = command.changes([OutsideEvents.Event(path: place + "/lib/three.txt", flags: kFSEventStreamEventFlagItemModified, id: 1)], OutsideRules(project: place + "/shop")) { _ in false }
-        let renamed = command.changes([OutsideEvents.Event(path: place + "/lib/three.txt", flags: kFSEventStreamEventFlagItemRenamed, id: 1)], OutsideRules(project: place + "/shop")) { _ in false }
+        let older = command.changes([OutsideEvents.Event(path: place + "/lib/three.txt", flags: kFSEventStreamEventFlagItemModified, id: 1)], OutsideRules(project: place + "/shop")) { _ in false }.files
+        let renamed = command.changes([OutsideEvents.Event(path: place + "/lib/three.txt", flags: kFSEventStreamEventFlagItemRenamed, id: 1)], OutsideRules(project: place + "/shop")) { _ in false }.files
         check(older.isEmpty && renamed.isEmpty, "A file that changed last before the command is none of its changes, whatever macOS tells of it: \(older.map(\.path))")
         check(changes.map(\.path) == [place + "/lib/three.txt", place + "/notes/plan.txt"] && changes.map(\.sure) == [false, true],
               "In the folder of a command that ran longer than a minute, a change may be anybody's, and a file that it names itself is still the chat's: \(changes.map(\.sure))")

@@ -1108,9 +1108,9 @@ actor CodexAppServerEngine: ChatEngine {
                 running[command.id] = (event.threadId, command.command)
                 awaited.insert(command.id)
             }
-            guard ours(event.threadId) else { return childStarted(event.item, thread: event.threadId, turn: event.turnId) }
+            guard ours(event.threadId) else { return childStarted(event.item, thread: event.threadId, turn: event.turnId, began: event.startedAtMs) }
             join(event.turnId)
-            started(event.item, turn: event.turnId)
+            started(event.item, turn: event.turnId, began: event.startedAtMs)
         case .itemCompleted(let event):
             guard ours(event.threadId) else {
                 if case .commandExecution(let command) = event.item {
@@ -1268,7 +1268,7 @@ actor CodexAppServerEngine: ChatEngine {
         say()
         (taping, ofChild) = (nil, child)
     }
-    private func tape(_ item: CodexAppServer.ThreadItem, in thread: String, turn: String, whole: Bool) {
+    private func tape(_ item: CodexAppServer.ThreadItem, in thread: String, turn: String, whole: Bool, began: Int? = nil) {
         tape(thread) {
             switch item {
             // What it was told is with the call that did.
@@ -1281,7 +1281,7 @@ actor CodexAppServerEngine: ChatEngine {
                 emit(.toolInput(id: id, Self.text(.object(["prompt": .string(prompt)]))))
                 emit(whole ? .toolFinished(id: id, output: nil, failed: raw["status"]?.string == "failed") : .toolUpdated(id: id, ChatToolUpdate(status: .running)))
             case .unknown: break
-            default: if whole { finished(item, turn: turn) } else { started(item, turn: turn) }
+            default: if whole { finished(item, turn: turn) } else { started(item, turn: turn, began: began) }
             }
         }
     }
@@ -1342,10 +1342,10 @@ actor CodexAppServerEngine: ChatEngine {
         emit(.crew(news))
     }
 
-    private func childStarted(_ item: CodexAppServer.ThreadItem, thread: String, turn: String) {
+    private func childStarted(_ item: CodexAppServer.ThreadItem, thread: String, turn: String, began: Int? = nil) {
         if let id = Self.work(item) { crew.runs(id, in: thread) }
         does(item, in: thread)
-        tape(item, in: thread, turn: turn, whole: false)
+        tape(item, in: thread, turn: turn, whole: false, began: began)
         guard let id = Self.work(item) else { return }
         if case .fileChange(let change) = item { files[id] = change.changes.map(\.path) }
         childItems[id] = ChildItem(item: item, thread: thread, turn: turn)
@@ -1653,12 +1653,12 @@ actor CodexAppServerEngine: ChatEngine {
 
     // MARK: Items
 
-    private func started(_ item: CodexAppServer.ThreadItem, turn: String) {
+    private func started(_ item: CodexAppServer.ThreadItem, turn: String, began: Int? = nil) {
         switch item {
         case .userMessage(let message): user(message, turn: turn)
         case .commandExecution(let command):
             describe(command)
-            if command.status == .inProgress { emit(.toolUpdated(id: command.id, ChatToolUpdate(status: .running))) }
+            if command.status == .inProgress { emit(.toolUpdated(id: command.id, ChatToolUpdate(status: .running, began: began.map { Date(timeIntervalSince1970: Double($0) / 1000) }))) }
         case .fileChange(let change): changed(change, whole: false)
         case .mcpToolCall(let call): called(call, whole: false)
         case .webSearch(let search): searched(search, whole: false)

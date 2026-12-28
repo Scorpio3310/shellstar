@@ -10,8 +10,9 @@ import Foundation
 //  3. A wide place (`OutsideRules.wide`: the home folder, Documents, /tmp, a whole disk, a folder the project lies in) is never asked
 //     about as a whole, only about a file that the command names in it.
 //  4. A closed place (`OutsideRules.closed`: Library, the system, apps, a folder with a dot name in the home folder) is not asked
-//     about at all, nor is anything in it.
-//  5. A script is read only where the command names it, up to a megabyte. What only its text leads to is never sure.
+//     about at all, nor is anything in it. A file with such a name right in the home folder, as ~/.zshrc or ~/.netrc, is asked about
+//     when a command names it.
+//  5. A script is read only where the command names it, up to a megabyte, wherever it lies. What only its text leads to is never sure.
 //  6. What git, a package manager or a build keeps for itself is left out of what is found (`OutsideRules.leftOut`).
 
 /// The places outside the project that one command names.
@@ -27,6 +28,10 @@ struct OutsidePlaces: Equatable, Sendable {
     var scripted = Set<String>()
     /// Of the named ones those that the command only takes away: `rm`, and what `mv` moves.
     var taken = Set<String>()
+    /// Those that it only changes in place, and that so were there before it: `sed -i`.
+    var edited = Set<String>()
+    /// Those that it writes itself by its own words, as `>` and `cp` do.
+    var written = Set<String>()
     /// Something of it goes on when it is over: `&`.
     var leaves = false
     /// They were looked up before the command has run.
@@ -34,9 +39,10 @@ struct OutsidePlaces: Equatable, Sendable {
 
     var isEmpty: Bool { named.isEmpty && scripted.isEmpty }
     var all: [String] { named.union(scripted).sorted() }
+    static func has(_ path: String, in places: Set<String>) -> Bool { places.contains(path) || places.contains { Fence.within(path, $0) && Fence.within($0, path) } }
     /// How the command leads to a file. Nil when it doesn't.
     func way(to path: String) -> Way? {
-        if named.contains(where: { Fence.within(path, $0) && Fence.within($0, path) }) { return .file }
+        if Self.has(path, in: named) { return .file }
         if named.contains(where: { Fence.within(path, $0) }) { return .folder }
         return scripted.contains { Fence.within(path, $0) } ? .script : nil
     }
@@ -152,15 +158,19 @@ extension OutsidePlaces {
         return places
     }
 
-    private mutating func add(_ word: String, in folder: String?, _ rules: OutsideRules, bare: Bool, script: Bool, takes: Bool = false) {
+    /// What a command does with a file that it names.
+    private enum Does { case uses, takes, edits, writes }
+    private mutating func add(_ word: String, in folder: String?, _ rules: OutsideRules, bare: Bool, script: Bool, _ does: Does = .uses) {
         guard named.count + scripted.count < Self.most, let place = rules.place(word, in: folder, bare: bare) else { return }
         // What lies behind a link goes by where it leads. The link itself may be what is changed.
         let real = TurnUndo.real(place)
         // And a name in other letters goes by those that the disk has.
         for place in real.lowercased() == place.lowercased() ? [real] : rules.inside(real) || rules.closed(real) || rules.wide(real) ? [place] : [place, real] {
-            if script { scripted.insert(place) } else if !named.insert(place).inserted {
-                if !takes { taken.remove(place) }
-            } else if takes { taken.insert(place) }
+            guard !script else { scripted.insert(place); continue }
+            let first = named.insert(place).inserted
+            if does != .takes { taken.remove(place) } else if first { taken.insert(place) }
+            if does != .edits { edited.remove(place) } else if first { edited.insert(place) }
+            if does == .writes || does == .edits { written.insert(place) }
         }
     }
 
@@ -175,7 +185,7 @@ extension OutsidePlaces {
             case .inner(let line): take(line, in: folder, rules, script: script, depth: depth + 1, beside: beside)
             case .step(let step):
                 if step.leaves, !script { leaves = true }
-                for word in step.into { add(word, in: folder, rules, bare: true, script: script) }
+                for word in step.into { add(word, in: folder, rules, bare: true, script: script, .writes) }
                 if !step.words.isEmpty { take(step, in: &folder, rules, script: script, depth: depth) }
             }
         }
@@ -217,7 +227,9 @@ extension OutsidePlaces {
             } else if let input = step.input {
                 if shell { take(input, in: place, rules, script: script, depth: depth + 1) } else { paths(in: input, in: place, beside: nil, rules) }
             }
-            for word in left { add(word, in: place, rules, bare: false, script: script) }
+            // perl -pi -e 's/a/b/' ../site/site.conf
+            let edits = name == "perl" && rest.contains { $0.wholeMatch(of: /-[a-z0-9]*i(\..*)?/) != nil }
+            for word in left { add(word, in: place, rules, bare: false, script: script, edits ? .edits : .uses) }
             if let away { add(away, in: nil, rules, bare: false, script: script) }
             return
         }
@@ -238,12 +250,12 @@ extension OutsidePlaces {
         if Self.exact.contains(name) {
             let copies = Self.copies.contains(name)
             let taken = ["rm", "unlink"].contains(name) ? operands.count : name == "mv" ? operands.count - 1 : 0
-            for (index, word) in operands.enumerated() where !copies || index == operands.count - 1 { add(word, in: place, rules, bare: true, script: script, takes: index < taken) }
+            for (index, word) in operands.enumerated() where !copies || index == operands.count - 1 { add(word, in: place, rules, bare: true, script: script, index < taken ? .takes : name == "sed" ? .edits : ["rmdir", "chmod", "chown"].contains(name) ? .uses : .writes) }
             // Into a folder: by the names that come to lie there, as the folder may be a wide one.
             guard copies || name == "mv", operands.count > 1, let target = operands.last, !target.contains(OutsideLine.unknown),
                   operands.count > 2 || target.hasSuffix("/") || OutsideRules.whole(target, in: place).map(OutsideRules.folder) == true else { return }
             for word in operands.dropLast() where !word.contains(OutsideLine.unknown) && !word.hasSuffix("/") {
-                add(target + "/" + (word as NSString).lastPathComponent, in: place, rules, bare: true, script: script)
+                add(target + "/" + (word as NSString).lastPathComponent, in: place, rules, bare: true, script: script, .writes)
             }
             return
         }

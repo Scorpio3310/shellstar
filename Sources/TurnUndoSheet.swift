@@ -25,7 +25,8 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
     @Environment(\.chatType) private var type
     @State private var width: CGFloat?
 
-    private var one: ChatTurnChanges.Row? { changes.rows.count == 1 && changes.more == 0 && changes.undo != .partly ? changes.rows[0] : nil }
+    /// The one file, for the line itself. Not where there may be more: the line says how many are known then.
+    private var one: ChatTurnChanges.Row? { changes.rows.count == 1 && changes.more == 0 && changes.undo != .partly && (changes.least.isEmpty || changes.undo == .undone) ? changes.rows[0] : nil }
     private func shown(_ row: ChatTurnChanges.Row) -> String { row.diff.map { ChatToolWords.short($0.path, folder: folder) } ?? row.path }
 
     /// What the first line has room for.
@@ -125,6 +126,7 @@ struct ChatTurnCard<Extra: View, Check: View>: View {
                             .opacity(changes.undo == .undone ? 0.5 : 1)
                     } else {
                         Text(changes.heading).fontWeight(.medium).lineLimit(menu ? 2 : 1).multilineTextAlignment(.leading)
+                            .help(changes.undo == .undone ? "" : changes.least.joined(separator: " "))
                     }
                     if counts, changes.counts, changes.added + changes.removed > 0 {
                         ChatCounts(added: changes.added, removed: changes.removed)

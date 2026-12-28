@@ -420,6 +420,8 @@ struct UndoTurn: Codable, Equatable, Identifiable, Sendable {
     var said: [UndoSaid]?
     /// What its commands changed outside the project.
     var outside: [UndoOutside]?
+    /// They may have changed more there: macOS didn't tell of all of it.
+    var unheard: Bool?
     /// What changed after it was over and before the next message, while something that it had started ran on: that program's work,
     /// or the person's. The first few.
     var later: [UndoFile]?
@@ -980,14 +982,14 @@ actor TurnUndo {
         }
     }
     /// What a turn's commands changed outside the project is known a moment after its end.
-    func outside(_ id: UUID, _ files: [UndoOutside]) {
+    func outside(_ id: UUID, _ files: [UndoOutside], missing: Bool = false) {
         _ = try? held { () throws(UndoReason) in
             _ = try opened()
             update { book in
-                let some = files.isEmpty ? nil : files
-                for index in book.turns.indices where book.turns[index].id == id { book.turns[index].outside = some }
-                for index in book.still?.indices ?? 0 ..< 0 where book.still![index].id == id { book.still![index].outside = some }
-                for index in book.bare?.indices ?? 0 ..< 0 where book.bare![index].id == id { book.bare![index].outside = some }
+                func set(_ turn: inout UndoTurn) { (turn.outside, turn.unheard) = (files.isEmpty ? nil : files, missing ? true : nil) }
+                for index in book.turns.indices where book.turns[index].id == id { set(&book.turns[index]) }
+                for index in book.still?.indices ?? 0 ..< 0 where book.still![index].id == id { set(&book.still![index]) }
+                for index in book.bare?.indices ?? 0 ..< 0 where book.bare![index].id == id { set(&book.bare![index]) }
             }
         }
     }
@@ -2463,7 +2465,7 @@ actor TurnUndo {
         case .keep(let moment): (keep, went) = (true, moment)
         }
         var part = Self.unknown(turn, .gone)
-        (part.missing, part.said, part.outside, part.later, part.undone, part.others) = (nil, nil, nil, nil, nil, [])
+        (part.missing, part.said, part.outside, part.unheard, part.later, part.undone, part.others) = (nil, nil, nil, nil, nil, nil, [])
         (part.before, part.after, part.prefix, part.headBefore, part.headAfter) = (was, now, nil, a.head, b.head)
         return child(path).assumeIsolated { [part] in $0.between(part, keep: keep, went: went, most: most) }
     }

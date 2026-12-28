@@ -60,7 +60,7 @@ private actor AwayEngine: ChatEngine {
         await lag()
         mode = permission
     }
-    func stop() async { over = true; say(.ended(error: nil)); continuation.finish() }
+    func stop() async { over = true; await lag(); say(.ended(error: nil)); continuation.finish() }
     func say(_ event: ChatEvent) {
         if case .approval(let id, _) = event { card = id }
         continuation.yield(event)
@@ -641,6 +641,29 @@ extension Tests {
         await answered("b2")
         check(await until { conversation.permission == .auto }, "One that is refused in the middle of a turn leaves Auto on its way: \(conversation.permission.rawValue)")
         await bench.terminals.closeAll()
+
+        // The program that is on its way out says its mode only now, as one does that has just started. The next one asks first all the same.
+        for mode in [ChatPermission.bypass, .auto] {
+            let word = try Bench(root.appendingPathComponent("word-" + mode.rawValue)), chat = await word.open()
+            guard let talk = chat.conversation else { return }
+            await word.picker.choose(mode, for: talk)
+            _ = await until { talk.running }
+            talk.draft = "Add the export"
+            word.log.all = []
+            let before = word.engine
+            await before.lags(true)
+            let going = Task { await word.go(chat) }
+            check(await until(.seconds(20)) { talk.permission == .inFolder }, "From \(mode.rawValue): it is about to start again")
+            await before.say(.session(id: "away-1", model: nil, permission: mode))
+            for _ in 0 ..< 5 { try? await Task.sleep(for: .milliseconds(20)) }
+            await before.lags(false)
+            _ = await going.value
+            _ = await until(.seconds(20)) { talk.busy }
+            check(word.log.all.first == "start ask kept blocked" && talk.permission == .inFolder, "From \(mode.rawValue): what the old program says late doesn't start the next one in it: \(word.log.all), \(talk.permission.rawValue)")
+            chat.away?.back()
+            _ = await until { chat.away == nil }
+            await word.terminals.closeAll()
+        }
 
         // Cancel in the moment in which the harness is being told.
         let late = try Bench(root.appendingPathComponent("late")), other = await late.open()

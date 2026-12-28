@@ -54,6 +54,8 @@ enum AwayRule: String, CaseIterable {
     case gate
     /// A program that is still starting after two minutes ends it.
     case start
+    /// The program that is on its way out has no say in the mode that the next one begins in.
+    case next
     /// What a press begins is read at the press, and not brought along from a drawing.
     case press
     /// While it is on its own, the stricter of that one and the one from before is kept.

@@ -938,6 +938,7 @@ final class ChatSessionController {
         runs += 1
         firstRun = firstRun ?? Date()
         opening = false
+        nextMode = nil
         // A message the last run had has the conversation written down.
         if !recorded, transcript.turns.contains(where: Self.prompted) { recorded = true }
         let run = runs, start = ChatStart(folder: folder, model: model, permission: permission.told, resume: recorded ? session : nil,
@@ -1356,19 +1357,21 @@ final class ChatSessionController {
                 guard !busy else {
                     throw ChatEngineError.refused("\(ChatPermissionMode.named(next, harness: harness).title) starts Claude Code again. Wait for the turn to end, or stop it, then choose it again.")
                 }
-                permission = next
+                (permission, nextMode) = (next, nil)
                 // What was kept in the queue waits there for the person's word, also over this start.
                 await restart(keepsQueue: queued.contains(where: \.kept) && queued.allSatisfy(\.kept))
                 return
             }
             try await engine.setPermission(next.told)
         }
-        permission = next
+        (permission, nextMode) = (next, nil)
         if next == .inFolder { answerWaiting() }
     }
     /// The harness, or its records, say the mode it is in. Asking first is what it was told of Don't Ask in This Folder,
     /// which stays; any other is the harness's own change.
     private func follow(_ mode: ChatPermission) {
+        // The app has said how the next start begins: what the program before it still says of its own mode came too late.
+        if nextMode != nil, AwayRule.next.holds { return }
         if permission == .inFolder, mode == .ask || modes.contains(where: { $0.id == mode.rawValue && $0.nearest == .ask }) { return }
         permission = mode
     }
@@ -1407,9 +1410,11 @@ final class ChatSessionController {
     }
     /// Don't Ask in This Folder from the next start on, which is told to ask first (`ChatPermission.told`). Only for a start that is to be
     /// kept: until macOS says that it is, every card asks the person all the same (`allows`).
-    func unaskFromNextStart() { permission = .inFolder }
+    func unaskFromNextStart() { begins(in: .inFolder) }
+    /// The mode that the next start begins in, while the program from before is still there.
+    @ObservationIgnored private var nextMode: ChatPermission?
     /// Keep to This Folder was switched off: the chat asks again, and does not stop asking by itself when it is on again.
-    func asksAgain() { if permission == .inFolder { permission = .ask } }
+    func asksAgain() { if permission == .inFolder { (permission, nextMode) = (.ask, nil) } }
     private func allow(_ id: String, _ approval: ChatApproval, run: Int) {
         guard let engine else { return }
         Task { [weak self] in
@@ -1443,14 +1448,14 @@ final class ChatSessionController {
     /// One of the modes the harness offers in its own words (`modes`), by its id: the chat's permission from then on.
     func setMode(_ id: String) async throws {
         if let engine { try await engine.setMode(id) }
-        permission = ChatPermission(rawValue: id)
+        (permission, nextMode) = (ChatPermission(rawValue: id), nil)
     }
     /// A mode of the app's or of the harness's own, by whichever way it is set.
     func go(to mode: ChatPermission) async throws {
         if modes.contains(where: { $0.id == mode.rawValue }) { try await setMode(mode.rawValue) } else { try await setPermission(mode) }
     }
     /// The mode that the start which is about to come begins in.
-    func begins(in mode: ChatPermission) { permission = mode }
+    func begins(in mode: ChatPermission) { (permission, nextMode) = (mode, engine == nil ? nil : mode) }
     /// It is in the mode that asks first, by the app's name for it or the harness's.
     var asksFirst: Bool { permission.told == .ask || modes.contains { $0.id == permission.rawValue && $0.nearest == .ask } }
     /// The mode of a chat that has not begun: nothing runs, so nothing is asked.

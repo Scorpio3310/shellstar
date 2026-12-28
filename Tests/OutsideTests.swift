@@ -15,6 +15,7 @@ extension Tests {
         try await outsideAgents(root)
         try await outsideMissing(root)
         try await outsideOthers(root)
+        try await outsideLong(root)
         try await outsideFast(root)
         try await outsideMany(root)
         try await outsideAfter(root)
@@ -645,6 +646,19 @@ extension Tests {
         var answer = OutsideCommand.Answer()
         let time = ContinuousClock().measure { answer = command.changes(events, OutsideRules(project: place + "/shop")) { _ in false } }
         check(answer.files.count == 12_000 && time < .seconds(8), "Two thousand new files and ten thousand gone ones are told apart in good time: \(answer.files.count) in \(time)")
+    }
+
+    /// A turn of very many commands, with one that goes on beside them from the first.
+    @MainActor static func outsideLong(_ root: URL) async throws {
+        let bench = OutsideBench(try await OutsideBench.world(root, "long"))
+        bench.begin("t")
+        bench.over(bench.say("cd ../lib && npm run dev", background: true))
+        try await bench.answered()
+        try await bench.shell("echo up > ../lib/early.txt")
+        try await Task.sleep(for: .milliseconds(600))
+        for _ in 0 ..< 120 { bench.over(bench.say("ls")) }
+        try await bench.end()
+        check(bench.list() == "+lib/early.txt?", "What a command in the background did before a hundred others is found at the turn's end: \(bench.list())")
     }
 
     #if !ALONE

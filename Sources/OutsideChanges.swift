@@ -557,7 +557,8 @@ final class OutsideCompany: Sendable {
         open += 1
         var known = run.command
         // From the last moment noted before it can have begun. Of what the person allowed that is the moment of their yes.
-        if !known.allowed { known.from = notes.last { $0.at <= known.earliest } ?? notes.first ?? known.from }
+        // The notes of a long turn's beginning are gone by its end: then its own is the earliest there is.
+        if !known.allowed { known.from = notes.last { $0.at <= known.earliest } ?? notes.first.flatMap { $0.id < known.from.id ? $0 : nil } ?? known.from }
         // On a busy Mac the answer takes a while: until then something may be missing.
         let question = UUID(), waiting = Task { [weak self] in
             try? await Task.sleep(for: Self.slowly)

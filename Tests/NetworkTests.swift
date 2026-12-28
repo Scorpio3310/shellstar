@@ -19,6 +19,41 @@ extension Tests {
         try await networkPlaces(temp)
     }
 
+    /// What went online stays counted, by name and number, once a busy chat's older connections have gone, and those to this Mac go first.
+    private static func networkLetGo() {
+        let hub = NetworkHub(), chat = UUID(), full = NetworkHub.limit + NetworkHub.spare
+        var next: Int64 = 0
+        func add(_ host: String, _ cause: NetCause = .command("npm test"), sent: Int64 = 1, outcome: NetOutcome = .closed) {
+            next += 1
+            hub.record(NetFlow(id: next, chat: chat, started: Date(), host: host, address: host + ":443", port: 443, seenBy: .proxy, chain: ["claude", "zsh", "npm"], cause: cause, sent: sent, received: 2, outcome: outcome))
+        }
+        add("registry.npmjs.org", .command("npm install"), sent: 100)
+        add("telemetry.example", outcome: .blocked)
+        for _ in 0 ..< full + 50 { add("127.0.0.1") }
+        let kept = hub.flows[chat]?.prefix(2).map(\.name) ?? [], local = hub.summary(chat)
+        check(kept == ["registry.npmjs.org", "telemetry.example"] && (hub.dropped[chat] ?? 0) > 0 && local == NetSummary(hosts: 1, sent: 100, received: 2, blocked: 1),
+              "Tests against a server on this Mac don't push out what went online: \(kept), \(local)")
+        for _ in 0 ..< full + 50 { add("a.example") }
+        for _ in 0 ..< full + 50 { add("127.0.0.1") }
+        let all = hub.summary(chat), answer = NetworkAnswer(all, blocked: false)
+        check(hub.flows[chat]?.contains { $0.name == "registry.npmjs.org" } == false && all == NetSummary(hosts: 2, sent: Int64(100 + full + 50), received: Int64(2 + 2 * (full + 50)), blocked: 1),
+              "And what has gone all the same stays counted, by name and number: \(all)")
+        check(answer.title == "2 sites were reached", "So the headline never takes back that something left: \(answer.title)")
+        // One that is still open comes back with its next news, and would count twice.
+        let open = UUID()
+        func one(_ id: Int64, _ host: String, _ outcome: NetOutcome, sent: Int64) { hub.record(NetFlow(id: id, chat: open, started: Date(), host: host, address: host + ":443", port: 443, seenBy: .proxy, chain: ["claude"], cause: .unknown, sent: sent, received: 0, outcome: outcome)) }
+        one(1, "stream.example", .open, sent: 5)
+        for id in 2 ... Int64(full + 1) { one(id, "b.example", .closed, sent: 0) }
+        one(1, "stream.example", .closed, sent: 9)
+        check(hub.summary(open).sent == 9 && hub.summary(open).hosts == 2, "An open one is not let go: \(hub.summary(open))")
+        // The browser's places, of which there are at most a thousand and some.
+        let pages = UUID(), most = NetworkHub.mostVisits + NetworkHub.spare + 1
+        for page in 0 ..< most { hub.visited(pages, BrowserVisit(url: URL(string: page == 0 ? "https://first.example/" : "https://later.example/")!, page: "\(page)")) }
+        check(hub.visits[pages]?.count == NetworkHub.mostVisits && hub.summary(pages).pane == 2 && hub.dropped[pages] == NetworkHub.spare + 1, "Nor does the browser's count fall: \(hub.summary(pages))")
+        for each in [chat, open, pages] { hub.forget(each) }
+        check(hub.summary(chat) == NetSummary() && hub.summary(pages) == NetSummary(), "It goes with the chat")
+    }
+
     static func networkHub() {
         let hub = NetworkHub(), chat = UUID(), start = Date()
         func flow(_ id: Int64, _ host: String, _ cause: NetCause, sent: Int64, received: Int64,
@@ -50,6 +85,7 @@ extension Tests {
         check(hub.flows[busy]?.count == NetworkHub.limit + 1 && [most, NetworkHub.spare + 2, most + 2].allSatisfy { hub.known(busy, Int64($0))?.sent == 7 } && hub.known(busy, 1) == nil && hub.flows[busy]?.map(\.id) == (hub.flows[busy]?.map(\.id).sorted() ?? []),
               "and news of one that is there changes that one")
         hub.forget(busy)
+        networkLetGo()
         // Tried, and nobody there: not reached, until something answers.
         let lost = UUID()
         func tried(_ id: Int64, _ host: String, _ outcome: NetOutcome, received: Int64 = 0) { var made = flow(id, host, .command("curl"), sent: 0, received: received, outcome: outcome); made.chat = lost; hub.record(made) }

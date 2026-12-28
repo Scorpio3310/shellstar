@@ -538,7 +538,7 @@ struct NetworkPage: View {
     private func foot(_ hub: NetworkHub) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if let dropped = hub.dropped[chat.id], dropped > 0 {
-                Text("\(dropped) older connection\(dropped == 1 ? " is" : "s are") not counted here.")
+                Text("\(dropped) older connection\(dropped == 1 ? " is" : "s are") counted, but not listed.")
             }
             if hub.policy.keepHistory {
                 Button("Network History…") { state.openNetworkHistory(NetworkHistoryChat(chat)) }.buttonStyle(.plain)

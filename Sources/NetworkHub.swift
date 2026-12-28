@@ -196,6 +196,74 @@ struct NetSummary: Sendable, Equatable {
     var direct = 0
 }
 
+/// Adds connections up, one after the other, to what a chat's come to (`NetworkHub.summary`).
+struct NetTally: Sendable {
+    private var sum = NetSummary()
+    private var hosts: Set<String> = [], silent: Set<String> = [], near: Set<String> = []
+    /// Of the browser beside the chat.
+    private var pages: Set<String> = [], devices: Set<String> = []
+    private var there: [String: Int64] = [:]
+    /// Where the chat's models elsewhere were, the last one at the end.
+    private var models: [Model] = []
+    private struct Model: Equatable { var host: String; var passedOn: Bool }
+
+    mutating func add(_ flow: NetFlow) {
+        switch flow.seenBy {
+        case .server: sum.searches += 1
+        case .pane:
+            if flow.outcome == .blocked { sum.blocked += 1; return }
+            sum.browsed = true
+            if flow.near { devices.insert(flow.name) } else { pages.insert(flow.name) }
+        case .proxy, .socket: program(flow)
+        }
+    }
+    private mutating func program(_ flow: NetFlow) {
+        // A service on this Mac that is shut was no attempt to go online.
+        if flow.service != nil { return }
+        if flow.outcome == .blocked { sum.blocked += 1; return }
+        // Nothing was reached, whatever the device would have said.
+        if flow.stopped == .macos { return }
+        let online = flow.online
+        if flow.cause == .model {
+            sum.modelSent += flow.sent
+            sum.modelReceived += flow.received
+            if online {
+                sum.modelLeft = true
+                let model = Model(host: NetworkHistory.hostOnly(flow.name), passedOn: flow.passedOn)
+                there[NetEngine.bare(model.host), default: 0] += flow.sent
+                if models.last != model {
+                    models.removeAll { $0 == model }
+                    models.append(model)
+                }
+            }
+        }
+        guard online else { return }
+        if flow.silent { silent.insert(flow.name); return }
+        if hosts.insert(flow.name).inserted, flow.near { near.insert(flow.name) }
+        sum.sent += flow.sent
+        sum.received += flow.received
+        if flow.direct { sum.direct += 1 }
+    }
+    /// `now`: where the chat's model runs. `still`: an engine on this Mac passes its requests on, as far as that isn't known.
+    func summary(now: NetworkHub.ModelNow?, still: @autoclosure () -> Bool, searcher: String?) -> NetSummary {
+        var made = sum
+        // A connection says where the model was. The chat may have gone on with one on this Mac, or on another engine.
+        made.modelHost = models.last { model in
+            switch now {
+            case .here: false
+            case .elsewhere(let place): NetEngine.bare(place) == NetEngine.bare(model.host)
+            case nil: !model.passedOn || still()
+            }
+        }?.host
+        made.modelHostSent = made.modelHost.flatMap { there[NetEngine.bare($0)] } ?? 0
+        made.searcher = sum.searches > 0 ? searcher : nil
+        (made.pane, made.paneNear) = (pages.subtracting(hosts).count, devices.subtracting(hosts).count)
+        (made.hosts, made.near) = (hosts.count, near.count)
+        made.unanswered = silent.subtracting(hosts).subtracting(pages).subtracting(devices).count
+        return made
+    }
+}
+
 /// What the app watches and keeps, and how new chats start. Saved by the app with its other settings.
 struct NetworkPolicy: Sendable, Equatable, Codable {
     /// Watch the chats' connections at all.
@@ -217,6 +285,8 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     private(set) var flows: [UUID: [NetFlow]] = [:]
     /// How many were let go per chat, past the limit.
     private(set) var dropped: [UUID: Int] = [:]
+    /// What those come to, so that a site that was reached stays counted when its row has gone.
+    private var letGo: [UUID: NetTally] = [:]
     /// The other computers that the pages of the browser beside each chat went to or were kept from, the oldest first: one for each page and
     /// place. The pages don't go through the chat's proxy, so `flows` has none of them, and the history neither.
     private(set) var visits: [UUID: [NetFlow]] = [:]
@@ -235,7 +305,11 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         let now = Date()
         visits[chat, default: []].append(NetFlow(id: NetworkWatch.newID(), chat: chat, started: now, ended: now, host: host, address: ChatNetwork.joined(host, port), port: port, seenBy: .pane,
                                                  outcome: visit.stopped == nil ? .closed : .blocked, stopped: visit.stopped))
-        if let count = visits[chat]?.count, count > Self.mostVisits + Self.spare { visits[chat]?.removeFirst(count - Self.mostVisits) }
+        guard let list = visits[chat], list.count > Self.mostVisits + Self.spare else { return }
+        let extra = list.count - Self.mostVisits
+        for old in list.prefix(extra) { letGo[chat, default: NetTally()].add(old) }
+        visits[chat]?.removeFirst(extra)
+        dropped[chat, default: 0] += extra
     }
     /// Who answers a chat's web searches in place of its harness: the model's server, and where that looks. Nil where the harness searches by
     /// itself, whose connections the chat's proxy sees. Set by the window, which knows the engine.
@@ -418,68 +492,29 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
             index[flow.chat, default: [:]][flow.id] = count - 1
             return flow
         }
-        flows[flow.chat]?.removeFirst(count - Self.limit)
-        dropped[flow.chat, default: 0] += count - Self.limit
+        let gone = Self.spared(flows[flow.chat] ?? [], count - Self.limit)
+        for at in gone { if let old = flows[flow.chat]?[at] { letGo[flow.chat, default: NetTally()].add(old) } }
+        flows[flow.chat]?.remove(atOffsets: gone)
+        dropped[flow.chat, default: 0] += gone.count
         index[flow.chat] = Dictionary(uniqueKeysWithValues: (flows[flow.chat] ?? []).enumerated().map { ($1.id, $0) })
         return flow
+    }
+
+    /// Which of a chat's connections go when there are too many: the oldest that stayed on this Mac first, then the oldest that left it. One that
+    /// is still open goes last, as it would come back with its next news.
+    private static func spared(_ list: [NetFlow], _ count: Int) -> IndexSet {
+        let ranks = list.map { $0.outcome == .open ? 2 : $0.online ? 1 : 0 }
+        return IndexSet(ranks.indices.sorted { (ranks[$0], $0) < (ranks[$1], $1) }.prefix(count))
     }
 
     /// The chat's connections, the newest first.
     func latest(_ chat: UUID) -> [NetFlow] { (flows[chat] ?? []).reversed() }
 
     func summary(_ chat: UUID) -> NetSummary {
-        var result = NetSummary()
-        var hosts = Set<String>(), silent = Set<String>(), near = Set<String>(), there: [String: Int64] = [:]
-        lazy var still = modelPlace.map { $0(chat) != nil } ?? true
-        let now = modelNow?(chat)
-        for flow in flows[chat] ?? [] {
-            // A service on this Mac that is shut was no attempt to go online.
-            if flow.service != nil { continue }
-            if flow.outcome == .blocked { result.blocked += 1; continue }
-            // Nothing was reached, whatever the device would have said.
-            if flow.stopped == .macos { continue }
-            if flow.cause == .model {
-                result.modelSent += flow.sent
-                result.modelReceived += flow.received
-                if flow.online {
-                    result.modelLeft = true
-                    let host = NetworkHistory.hostOnly(flow.name)
-                    there[NetEngine.bare(host), default: 0] += flow.sent
-                    // A connection says where the model was. The chat may have gone on with one on this Mac, or on another engine.
-                    let stands = switch now {
-                    case .here: false
-                    case .elsewhere(let place): NetEngine.bare(place) == NetEngine.bare(host)
-                    case nil: !flow.passedOn || still
-                    }
-                    if stands { result.modelHost = host }
-                }
-            }
-            guard flow.online else { continue }
-            if flow.silent { silent.insert(flow.name); continue }
-            if hosts.insert(flow.name).inserted, flow.near { near.insert(flow.name) }
-            result.sent += flow.sent
-            result.received += flow.received
-            if flow.direct { result.direct += 1 }
-        }
-        var pages = Set<String>(), devices = Set<String>()
-        for visit in visits[chat] ?? [] {
-            if visit.seenBy == .server {
-                result.searches += 1
-                result.searcher = searches?(chat)?.server ?? result.searcher
-                continue
-            }
-            if visit.outcome == .blocked { result.blocked += 1; continue }
-            result.browsed = true
-            if hosts.contains(visit.name) { continue }
-            if visit.near { devices.insert(visit.name) } else { pages.insert(visit.name) }
-        }
-        (result.pane, result.paneNear) = (pages.count, devices.count)
-        silent.subtract(pages.union(devices))
-        result.hosts = hosts.count
-        result.unanswered = silent.subtracting(hosts).count
-        result.near = near.count
-        result.modelHostSent = result.modelHost.flatMap { there[NetEngine.bare($0)] } ?? 0
-        return result
+        var tally = letGo[chat] ?? NetTally()
+        for flow in flows[chat] ?? [] { tally.add(flow) }
+        for visit in visits[chat] ?? [] { tally.add(visit) }
+        return tally.summary(now: modelNow?(chat), still: modelPlace.map { $0(chat) != nil } ?? true, searcher: searches?(chat)?.server)
     }
 
     /// The chat closed: what is shown of it goes. The history keeps its own.
@@ -489,6 +524,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         visits[chat] = nil
         visited[chat] = nil
         dropped[chat] = nil
+        letGo[chat] = nil
         index[chat] = nil
         toolCalls[chat] = nil
         blocked.remove(chat)

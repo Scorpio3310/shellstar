@@ -1295,12 +1295,15 @@ extension PageScripts {
         if (!text.includes(HID)) return text;
         const s = text.replace(/\ufdd1(\s*)\ufdd0/g, '$1'), all = /^\ufdd0([^\ufdd0\ufdd1]*)\ufdd1$/.exec(s);
         if (all) return clean(all[1]) && '[not visible] ' + clean(all[1]);
-        // A bracket in the hidden words would end the mark before they do.
+        // A bracket in the hidden words would end the mark before they do. What the line says anyway, as a price that is there once more
+        // to be read out, isn't said twice.
+        const said = letters(s.replace(/\ufdd0[^\ufdd0\ufdd1]*\ufdd1/g, ' '));
         return clean(s.replace(/\ufdd0([^\ufdd0\ufdd1]*)\ufdd1/g, (_, part) => {
-          const words = clean(part).replace(/[[\uff3b\u3010\u3014\u27e6]/g, '(').replace(/[\]\uff3d\u3011\u3015\u27e7]/g, ')');
-          return words ? '[not visible: ' + words + ']' : ' ';
+          const words = clean(part).replace(/[[\uff3b\u3010\u3014\u27e6]/g, '(').replace(/[\]\uff3d\u3011\u3015\u27e7]/g, ')'), same = letters(words);
+          return words && !(same && said.includes(same)) ? '[not visible: ' + words + ']' : ' ';
         }));
       }
+      const letters = s => fold(s).replace(/[^\p{L}\p{N}]/gu, '');
       // The marks are the app's own: a page that has such characters has them for nothing else.
       const unmarks = text => text.replace(/[\ufdd0\ufdd1]/g, '');
       const mark = text => text.trim() ? HID + unmarks(text) + HAD : text;
@@ -1365,9 +1368,9 @@ extension PageScripts {
           if (cuts.el === n) cuts = cuts.next;
         }
         if (scrolls(style.overflowY)) return null;
-        if (!/hidden|clip/.test(style.overflowY) || style.overflowY === 'hidden' && el.scrollHeight <= el.clientHeight + 1) return cuts;
-        const r = el.getBoundingClientRect();
-        return r.height < viewOf(el).innerHeight / 2 ? { el, top: r.top, bottom: r.bottom, next: cuts } : cuts;
+        if (!/hidden|clip/.test(style.overflowY) || style.overflowY === 'hidden' && el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) return cuts;
+        const r = el.getBoundingClientRect(), low = r.height < viewOf(el).innerHeight / 2;
+        return { el, top: low ? r.top : -Infinity, bottom: low ? r.bottom : Infinity, left: r.left, right: r.right, next: cuts };
       }
       // How many of a text's characters are seen, from its beginning: all, none, or those above the edge of such a box.
       function seenOf(node, c, style) {
@@ -1381,7 +1384,8 @@ extension PageScripts {
         for (let rim = c.cuts; rim && end; rim = rim.next) {
           const r = box(0, end), edge = rim.bottom - 4;
           if (r.height < 1) return all;
-          if (r.bottom <= rim.top + 4) { end = 0; break; }
+          // A slide beside the one that is shown, of which the page itself says that it isn't.
+          if (r.bottom <= rim.top + 4 || c.quiet && (r.right <= rim.left + 1 || r.left >= rim.right - 1)) { end = 0; break; }
           if (r.bottom <= rim.bottom + 1) continue;
           let low = 0, high = end;
           while (low < high) { const mid = (low + high) >> 1; if (box(mid, end).top >= edge) high = mid; else low = mid + 1; }
@@ -1392,6 +1396,10 @@ extension PageScripts {
         for (let n = c.el; n; n = up(n)) if (going(n, k => MOVES.some(name => k[name] !== undefined) || k.height !== undefined || k.maxHeight !== undefined)) return all;
         return end;
       }
+      // What a page keeps from screen readers is often there to be seen, as a price drawn in pieces beside one to be read out. Not so what
+      // lies behind a dialog or on another slide, which has controls, nor the name of an icon that a font draws.
+      const keptQuiet = (el, style, c) => (c.quiet || el.getAttribute('aria-hidden') === 'true') &&
+        (!c.quiet && (el.matches(CONTROLS) || !!el.querySelector(CONTROLS)) || /icon|glyph|symbol/i.test(style.fontFamily.split(',')[0]));
       // What hides an element or what is in it, asked of all around it: past the limit of a list nobody has asked on the way.
       function standing(el) {
         const line = [];
@@ -1437,8 +1445,19 @@ extension PageScripts {
       // `all`: what no person sees is in it too, unmarked, as to wait for a text.
       function lines(root, heads, all) {
         const out = [];
-        let run = '';
-        const flush = () => { if (!run) return; const t = marked(clean(run)); run = ''; if (t) out.push(t); };
+        // `dim`: the letters of the last line, if nobody sees it.
+        let run = '', dim = '';
+        const flush = () => {
+          if (!run) return;
+          const t = marked(clean(run)), hid = run.includes(HID) && t.startsWith('[not visible] '), same = hid ? letters(t.slice(14)) : '';
+          run = '';
+          if (!t) return;
+          // The copy for screen readers of what is there to be seen: one of the two is enough.
+          if (same && out.length && letters(out[out.length - 1]).includes(same)) return;
+          if (!hid && dim && letters(t).includes(dim) && !(heads && heads.has(out.length))) out.pop();
+          dim = same;
+          out.push(t);
+        };
         // Preformatted text, such as a stack trace in a dev server's error overlay, keeps its lines.
         const visit = (node, c) => {
           const type = node.nodeType;
@@ -1455,10 +1474,11 @@ extension PageScripts {
           const el = node, tag = el.localName;
           if (SKIP.has(tag) || tag === 'svg' || tag === 'select' || tag === 'textarea') return;
           const style = styleOf(el);
-          if (!style || style.display === 'none' || el.hasAttribute('inert') || el.getAttribute('aria-hidden') === 'true') return;
+          if (!style || style.display === 'none' || el.hasAttribute('inert') || keptQuiet(el, style, c)) return;
           if (tag !== 'body' && tag !== 'html' && shut(el, style)) return;
           if (tag === 'br') { flush(); return; }
-          const block = isBlock(style), box = isBox(style);
+          // Of a price drawn in pieces the small ones stand apart.
+          const quiet = c.quiet || el.getAttribute('aria-hidden') === 'true', block = isBlock(style), box = isBox(style) || quiet && tag === 'sup';
           if (block) flush();
           const dark = c.dark || !all && veils(el, style);
           if (tag === 'iframe' || tag === 'frame') {
@@ -1473,7 +1493,7 @@ extension PageScripts {
           // Where each heading's line is, for a part of the text.
           if (heads && heading(el)) heads.add(out.length);
           if (box) run += ' ';
-          const inner = { invisible: style.visibility !== 'visible', pre: keeps(style), dark, shifted: c.shifted || !all && shifts(style), cuts: all ? null : edges(el, style, c), el, style };
+          const inner = { invisible: style.visibility !== 'visible', pre: keeps(style), dark, shifted: c.shifted || !all && shifts(style), cuts: all ? null : edges(el, style, c), quiet, el, style };
           if (style.contentVisibility !== 'hidden') for (const k of kids(el)) visit(k, inner);
           if (box) run += ' ';
           if (block) flush();
@@ -1601,10 +1621,11 @@ extension PageScripts {
           const el = node, tag = el.localName;
           if (SKIP.has(tag) || tag === 'svg' || tag === 'select' || tag === 'textarea') return;
           const style = styleOf(el);
-          if (!style || style.display === 'none' || el.hasAttribute('inert') || el.getAttribute('aria-hidden') === 'true') return;
+          if (!style || style.display === 'none' || el.hasAttribute('inert') || keptQuiet(el, style, c)) return;
           if (tag !== 'body' && tag !== 'html' && shut(el, style)) return;
           if (tag === 'br') { flush(); return; }
-          const block = isBlock(style), box = isBox(style);
+          // Of a price drawn in pieces the small ones stand apart.
+          const quiet = c.quiet || el.getAttribute('aria-hidden') === 'true', block = isBlock(style), box = isBox(style) || quiet && tag === 'sup';
           if (block) flush();
           const dark = c.dark || veils(el, style);
           if (block && tag !== 'body' && tag !== 'html') {
@@ -1627,7 +1648,7 @@ extension PageScripts {
             return;
           }
           if (box) run += ' ';
-          const inner = { invisible: style.visibility !== 'visible', pre: keeps(style), dark, shifted: c.shifted || shifts(style), cuts: edges(el, style, c), el, style };
+          const inner = { invisible: style.visibility !== 'visible', pre: keeps(style), dark, shifted: c.shifted || shifts(style), cuts: edges(el, style, c), quiet, el, style };
           if (style.contentVisibility !== 'hidden') for (const k of kids(el)) visit(k, clip, inner);
           if (box) run += ' ';
           if (block) flush();

@@ -278,7 +278,8 @@ extension Tests {
         check((try? await PageScripts.contains(tab, text: "for you only")) == true, "What is waited for is looked for in all of it")
     }
 
-    /// The mark of what no person sees holds: whatever the hidden words are, wherever they stand, and for all of what is hidden.
+    /// The mark of what no person sees holds: whatever the hidden words are, wherever they stand, and for all of what is hidden. And
+    /// what they do see is there, also where the page keeps it from screen readers.
     static func scrollMarks(_ temp: URL) async throws {
         let bench = try AnswersBench(temp)
         defer { bench.end() }
@@ -326,5 +327,22 @@ extension Tests {
         await bench.open("/heads")
         reply = await bench.send(.snapshot, BrowserArguments(all: true))
         check(["## [not visible] Clear head", "## [not visible] Inner head", "## [not visible] Thin head", "## Shown head"].allSatisfy(reply.text.components(separatedBy: "\n").contains), "Headings past the list's limit have the mark: \(reply.text.components(separatedBy: "\n").filter { $0.contains(" head") })")
+
+        // What is kept from screen readers and there to be seen.
+        bench.server.put("/quiet", title: "Quiet", scrollStyle + """
+            <style>.off{position:absolute;left:-9999px} .one{position:absolute;width:1px;height:1px;overflow:hidden}</style><h1>Quiet</h1><div style="height:900px"></div>
+            <p>Lamp <span class=off>19.99 €</span><span aria-hidden=true>19<sup>99</sup> €</span></p><p>Chair <span class=one>29.99 €</span><span aria-hidden=true>29<sup>99</sup> €</span></p>
+            <p>Table <span style="clip-path:inset(50%)">39.99 €</span> <span aria-hidden=true>39.99 €</span></p><p>Basket <span aria-hidden=true style="font-family:'Material Icons',sans-serif">shopping_cart</span></p>
+            <div aria-hidden=true>Behind it <a href="#x">Elsewhere</a></div>
+            <div style="width:300px;overflow:hidden"><div style="display:flex;transform:translateX(-300px)"><div aria-hidden=true style="flex:0 0 100%">Slide before</div><div style="flex:0 0 100%">Slide shown</div><div aria-hidden=true style="flex:0 0 100%">Slide after</div></div></div>
+            """)
+        await bench.open("/quiet")
+        for (what, text) in [("the text", await bench.send(.text).text), ("a scroll", await bench.send(.scroll, BrowserArguments(to: "end")).text)] {
+            let lines = text.components(separatedBy: "\n"), flat = lines.joined(separator: " ")
+            check(["Lamp 19 99 €", "Chair 29 99 €", "Table 39.99 €"].allSatisfy(flat.contains), "A price kept from screen readers is read as it is drawn, in \(what): \(lines.filter { l in ["Lamp", "Chair", "Table", "€"].contains { l.contains($0) } })")
+            check(!["19.99", "29.99", "[not visible: 39", "[not visible] 39"].contains(where: flat.contains), "And its copy to be read out isn't there beside it, in \(what): \(lines.filter { $0.contains("€") })")
+            check(!flat.contains("shopping_cart") && !flat.contains("Behind it") && flat.contains("Slide shown"), "Not the name of an icon, nor what lies behind something, in \(what): \(lines.suffix(6))")
+            check(what == "a scroll" ? !flat.contains("Slide before") && !flat.contains("Slide after") : lines.contains("[not visible] Slide before") && lines.contains("[not visible] Slide after"), "Another slide is not in view, in \(what): \(lines.filter { $0.contains("Slide") })")
+        }
     }
 }

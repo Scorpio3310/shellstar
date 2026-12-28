@@ -117,6 +117,17 @@ function plan(body) {
   const m = prompt.match(/\[(cmd|twice|write|edit|ask|todo|think|slow|tool|agents|grep|glob)(?:\s+([^\]]+))?\]/) || [];
   const arg = (m[2] || '').trim(), call = 'call_fake' + String(count).padStart(4, '0');
   if (!list.length) return [{ kind: 'text', text: m[1] ? 'Canned title' : 'Hello from the canned model.' }];
+  // Commands one after another, whatever is said meanwhile: "[chain a.txt b.txt]". One whose output didn't come is run again.
+  const all = Array.isArray(body.messages) ? body.messages : [], from = all.findLastIndex((one) => one.role === 'user' && /\[chain [^\]]+\]/.test(textOf(one.content)));
+  if (from >= 0 && !m[1]) {
+    const names = textOf(all[from].content).match(/\[chain ([^\]]+)\]/)[1].split(' '), said = all.slice(from).filter((one) => one.role === 'tool').map((one) => textOf(one.content));
+    const next = names.find((name) => !said.some((text) => text.includes('done ' + name))), t = find(list, SHELL) || findLike(list, /shell|bash|exec|command|terminal/i);
+    // Copilot CLI in Autopilot asks on and on until the model says that the task is complete.
+    const complete = find(list, ['task_complete']), told = all.slice(from).some((one) => (one.tool_calls || []).some((made) => (made.function || {}).name === 'task_complete'));
+    if (!next && complete && !told) return [{ kind: 'call', name: complete.name, call, arguments: JSON.stringify(args(complete, {})) }];
+    if (!next || !t || said.length > names.length + 6) return [{ kind: 'text', text: next ? 'The chain stopped at ' + next : 'The chain is done.' }];
+    return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify(args(t, { command: "perl -e 'select undef, undef, undef, 0.8' " + next + '; echo ran >> ' + next + '; echo done ' + next, fill: ['description'] })) }];
+  }
   const done = (what) => [{ kind: 'text', text: what + (last ? ': ' + short(last).slice(0, 160) : '.') }];
   switch (m[1]) {
     case 'cmd': {

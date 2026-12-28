@@ -52,6 +52,9 @@
 # "midway", for each, writes messages while a turn runs: one that is read after the step under way, one taken back, one while the
 # model writes, and one that a step is stopped for, and has the conversation said again.
 #
+# "hurry", for vibe, copilot, omp and opencode (2), writes one in each of SHELLSTAR_LIVE_TURNS turns (20) of three commands, with a model that
+# answers after SHELLSTAR_LIVE_THINKS milliseconds (120): nothing reads as failed, every command has run, and each message is read once.
+#
 # "outside", for each, has commands change files in a folder beside the project, which the chat has to list, and the person others.
 #
 # "words", for claude, codex and qwen, answers a question with choices with a message from the composer.
@@ -69,10 +72,11 @@ fail() { echo "LIVE ${harness:-?} not run: $*" >&2; exit 2; }
 
 [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ] || fail "real harnesses run only in a virtual machine"
 [[ $version =~ ^(newest|installed|[0-9]+(\.[0-9]+){1,3})$ ]] || fail "$version is no version"
-case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" left"|*" words"|*" door"|*" outside"|*" speed"|*" shell"|*" midway"|*" context"|"codex agents"|"vibe agents"|"opencode agents") ;; *) fail "the third word is more, for claude and codex, shared, search, history, words, files, stops, quit, left, speed, shell or midway, or agents for codex, vibe and opencode" ;; esac
+case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" left"|*" words"|*" door"|*" outside"|*" speed"|*" shell"|*" midway"|"vibe hurry"|"copilot hurry"|"omp hurry"|"opencode hurry"|*" context"|"codex agents"|"vibe agents"|"opencode agents") ;; *) fail "the third word is more, for claude and codex, shared, search, history, words, files, stops, quit, left, speed, shell or midway, agents for codex, vibe and opencode, or hurry for vibe, copilot, omp and opencode" ;; esac
 [ "$steps" != speed ] || [ -n "${SHELLSTAR_LIVE_SERVER:-}" ] || fail "SHELLSTAR_LIVE_SERVER is no address of a model server"
 # What is written while a turn runs is read before the next answer, which has to take a moment, as with a real model.
 [ "$steps" != midway ] || export SHELLSTAR_LIVE_THINKS=1200
+[ "$steps" != hurry ] || export SHELLSTAR_LIVE_THINKS=${SHELLSTAR_LIVE_THINKS:-120} SHELLSTAR_LIVE_TURNS=${SHELLSTAR_LIVE_TURNS:-20}
 command -v node > /dev/null || fail "it needs Node.js"
 checks=${SHELLSTAR_LIVE_CHECKS:-$root/build/SwiftTests}
 [ -x "$checks" ] || fail "there is no $checks: run Tests/build-checks.sh"

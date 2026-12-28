@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 import Synchronization
 
 // A message while a turn runs (ChatMidway.swift): each engine's way with it, and the queue's. What the made-up agents say is cut
@@ -68,6 +69,8 @@ extension Tests {
         try await chatMidwayClaude()
         try await chatMidwayQueue()
         try await chatMidwayQueueEnds()
+        try await chatMidwayField()
+        try await chatMidwayQuit()
         await chatMidwayWords()
     }
 
@@ -197,6 +200,44 @@ extension Tests {
         chat = await watch.wait { users($0).last == "And the total" }
         check(unsaid == .cancelled && status(chat) == .cancelled && next != .refused, "The call it ended reads as stopped, whether the agent says nothing of it or that it failed, and the next step is over in its time: \(String(describing: unsaid)) \(String(describing: status(chat))) \(users(chat))")
         await engine.stop()
+
+        // A quick model's next call begins as the cancel is on its way: it was stopped and didn't fail, and the model is told to run it again.
+        for ends in ["failed", "completed", ""] {
+            agent = StepAgent("vibe", cancelled: 2)
+            (engine, watch) = try await begun(agent)
+            _ = try await engine.add(message("Also the tax"), stopping: false)
+            agent.end("a")
+            _ = await commandSoon { agent.cancels == 1 }
+            agent.begin("b")
+            await watch.wait { $0.item("b") != nil }
+            if !ends.isEmpty { agent.end("b", ends) }
+            chat = await watch.wait { users($0).last == "Also the tax" }
+            let row = if case .tool(let call)? = chat.item("b")?.content { "\(call.status)" } else { "none" }, over = ends == "completed"
+            check(row == (over ? "done" : "cancelled") && agent.words.last == ChatMidway.told("Also the tax", stopping: !over) && chat.turns.count == 1 && chat.turns[0].stop == nil,
+                  "One that the cancel ends reads as stopped, and the message says that it was (\(ends)): \(row) \(agent.words.last ?? "-")")
+            await engine.stop()
+        }
+
+        // The next call asks first, before there was a gap: the message goes in before it, nobody is asked, and the model takes it again.
+        for harness in ["opencode", "omp", "copilot", "vibe"] {
+            agent = StepAgent(harness, takes: { agent, said in if harness == "opencode", agent.prompts.count == 2 { agent.refuse(said, "Session already has an active ACP prompt") } })
+            (engine, watch) = try await begun(agent, harness)
+            _ = try await engine.add(message("Also the tax"), stopping: false)
+            if harness == "opencode" { _ = await commandSoon { agent.prompts.count == 2 } }
+            agent.end("a")
+            agent.begin("b")
+            await watch.wait { $0.item("b") != nil }
+            // Within the first tenth of a second Vibe's next call counts as one of the same program.
+            if harness == "vibe" { try await Task.sleep(for: AcpEngine.pause + .milliseconds(30)) }
+            let quiet = agent.cancels == 0
+            agent.program.ask(9, "b")
+            chat = await watch.wait { users($0).last == "Also the tax" }
+            let row = if case .tool(let call)? = chat.item("b")?.content { "\(call.status) \(call.unanswered)" } else { "none" }
+            check(quiet && row == "cancelled true" && agent.program.answer(to: 9)?["result"]?["outcome"]?["outcome"]?.string == "cancelled" && chat.acpApprovals.isEmpty
+                  && agent.words.last == ChatMidway.told("Also the tax", stopping: true) && agent.cancels == 1 && chat.turns.count == 1,
+                  "\(harness): a call that asks before there was a gap makes room for the message: \(row) \(agent.program.answer(to: 9)?.text ?? "-") \(agent.words.last ?? "-")")
+            await engine.stop()
+        }
 
         // A turn that failed is over: its message is no answer to what waited.
         agent = StepAgent("vibe", cancelled: 9)
@@ -571,6 +612,152 @@ extension Tests {
         _ = await commandSoon { !chat.agents.all.isEmpty }
         check(!chat.stopsStep && chat.time(of: ChatQueuedMessage(text: "x"))?.stop == nil, "and with agents that would stop too it can't")
         await chat.end()
+    }
+
+    /// Edit on a message that waits puts it into the field at once, also where others wait on, and what is typed next goes on after it.
+    static func chatMidwayField() async throws {
+        let root = fm.temporaryDirectory.appendingPathComponent("midway-field-" + UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let state = PickerState(store: Store(root), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .timeout) }, services: inert,
+                                engines: { _, _ in FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) }) })
+        let folder = root.appendingPathComponent("project").path, fake = FakeChatEngine(harness: "vibe", adding: .kept)
+        let conversation = ChatSessionController(harness: "vibe", folder: folder, model: "m") { _ in fake }
+        let chat = OpenChat.still(folder: folder, model: "m", tool: "vibe", mode: .new, phase: .running, activity: .idle)
+        chat.enterChat(conversation, resting: true)
+        state.terminals.add(chat)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 400), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let composer = NSHostingView(rootView: ChatComposer(state: state, chat: chat, conversation: conversation)), writing = ChatComposerKeys.writing
+        window.contentView = composer
+        ChatComposerKeys.writing = { window.firstResponder as? NSTextView }
+        defer { ChatComposerKeys.writing = writing; window.contentView = nil; window.close(); state.terminals.close(chat) }
+        func find(_ view: NSView) -> NSView? {
+            if (view as? NSTextField)?.isEditable == true || (view as? NSTextView)?.isEditable == true { return view }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        try await conversation.send("Go")
+        _ = await commandSoon { composer.layoutSubtreeIfNeeded(); return conversation.status == .working && find(composer) != nil }
+        window.makeFirstResponder(find(composer))
+        try await Task.sleep(for: .milliseconds(200))
+        func shown() -> String { (window.firstResponder as? NSTextView)?.string ?? "no text has the keys" }
+        func type(_ words: String) {
+            for letter in words {
+                window.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                                                  characters: String(letter), charactersIgnoringModifiers: String(letter), isARepeat: false, keyCode: letter == "\r" ? 36 : 0)!)
+            }
+        }
+        for words in ["The first waits", "The second waits too", "And a third"] {
+            type(words + "\r")
+            _ = await commandSoon { conversation.queued.last?.text == words && conversation.queued.last?.given?.isEmpty == false && shown().isEmpty }
+            try await Task.sleep(for: .milliseconds(120))
+        }
+        let waits = conversation.queued.map(\.text)
+        await conversation.takeToField(conversation.queued[0].id)
+        let at = shown()
+        type("!")
+        let typed = (shown(), conversation.draft)
+        try await Task.sleep(for: .milliseconds(250))
+        check(waits.count == 3 && at == "The first waits" && typed == ("The first waits!", "The first waits!") && shown() == conversation.draft && conversation.queued.map(\.text) == ["The second waits too", "And a third"],
+              "Edit on the first of several puts it into the field at once, and a letter typed then goes behind it: \(waits) \(at.debugDescription) \(typed)")
+        await conversation.takeToField(conversation.queued[0].id)
+        let both = shown()
+        type("?")
+        check(both == "The second waits too\n\nThe first waits!" && conversation.draft == both + "?", "The next goes before what is written there: \(both.debugDescription) \(conversation.draft.debugDescription)")
+        // Without the keyboard, as after a click in the sidebar's list, SwiftUI writes them there, and once.
+        window.makeFirstResponder(nil)
+        await conversation.takeToField(conversation.queued[0].id)
+        _ = await commandSoon { composer.layoutSubtreeIfNeeded(); return (find(composer) as? NSTextField)?.stringValue == conversation.draft }
+        window.makeFirstResponder(find(composer))
+        try await Task.sleep(for: .milliseconds(100))
+        let after = shown()
+        ChatComposerKeys.toEnd()
+        type(".")
+        check(after == "And a third\n\n" + both + "?" && conversation.draft == after + "." && conversation.queued.isEmpty, "Also where the field gets the keyboard only then: \(after.debugDescription) \(conversation.draft.debugDescription)")
+        await conversation.end()
+    }
+
+    /// What waits as the app goes, and may have reached the model by then.
+    static func chatMidwayQuit() async throws {
+        let written = Date(), folder = "/Users/person/midway"
+        func turn(_ id: String, _ began: Date?, _ said: [String]) -> ChatTurn {
+            ChatTurn(id: id, items: said.enumerated().map { ChatItem(id: "\(id)-\($0)", content: .user(ChatUserMessage(text: $1))) } + [ChatItem(id: id + "-a", content: .assistant(ChatText(text: "Fine", streaming: false)))], stop: .cancelled, began: began)
+        }
+        /// A chat with those words waiting that goes, and what its next start makes of them with those records. Nil: it has none that are read.
+        func back(_ waiting: [(String, ChatWhen)], _ records: [ChatTurn]?, taken: Bool = true, before: [String] = [], late: Bool = false) async throws -> (ChatSessionController, KeptComposer?) {
+            let fake = FakeChatEngine(harness: "vibe", adding: .kept), chat = ChatSessionController(harness: "vibe", folder: folder, model: "m") { _ in fake }
+            try await chat.send("Go")
+            _ = await commandSoon { chat.status == .working }
+            for (at, words) in before.enumerated() { await fake.say(.user(id: "before-\(at)", message(words))) }
+            _ = await commandSoon { chat.turns.last?.items.count == before.count + 1 }
+            if !taken { chat.leaving = true }
+            for (words, when) in waiting {
+                chat.draft = words
+                if when == .step { try await chat.enter() } else { chat.queue() }
+            }
+            if taken { _ = await commandSoon { chat.queued.allSatisfy { $0.when == .end || $0.given?.isEmpty == false } } }
+            chat.leaving = true
+            let kept = KeptComposer(chat).flatMap { try? JSONDecoder().decode(KeptComposer.self, from: JSONEncoder().encode($0)) }
+            await chat.end()
+            let next = ChatSessionController(harness: "vibe", folder: folder, model: "m", session: "s") { _ in FakeChatEngine(harness: "vibe") }
+            if late { next.load(records.map { ChatHistory(turns: $0) }) }
+            kept?.restore(into: next)
+            if !late { next.load(records.map { ChatHistory(turns: $0) }) }
+            return (next, kept)
+        }
+        func waits(_ chat: ChatSessionController) -> [String] { chat.queued.map { $0.text + ($0.doubted ? "?" : "") } }
+        let began = written.addingTimeInterval(-60), told = ChatMidway.told("Also the tax")
+        for late in [false, true] {
+            var (chat, kept) = try await back([("Also the tax", .step), ("And the total", .step)], [turn("1", began, ["Go", told])], late: late)
+            check(kept?.queued.map { $0.left?.given } == [true, true] && waits(chat) == ["And the total"] && chat.resting && ChatQueuedRow.resting(1, doubted: 0) == "Not sent yet",
+                  "One the model had read as the app went is in the records and isn't offered again, and one that it hadn't is: \(waits(chat)) \(late)")
+            (chat, _) = try await back([("Also the tax", .step), ("And the total", .end)], nil, late: late)
+            check(waits(chat) == ["Also the tax?", "And the total"], "With no records to look in, one that the harness had says that it may have been read: \(waits(chat)) \(late)")
+        }
+        check(ChatQueuedRow.resting(1, doubted: 1) == "May have been read already" && ChatQueuedRow.resting(2, doubted: 2) == "May have been read already" && ChatQueuedRow.resting(3, doubted: 1) == "2 not sent yet, 1 may have been read",
+              "and the line over them: \(ChatQueuedRow.resting(3, doubted: 1))")
+        var (chat, kept) = try await back([("Also the tax", .step)], [turn("1", began, ["Go", told])], before: ["Also the tax"])
+        check(kept?.queued.first?.left?.said == 1 && waits(chat) == ["Also the tax"], "The same words read before are not this one: \(waits(chat))")
+        (chat, _) = try await back([("Also the tax", .step)], [turn("0", began.addingTimeInterval(-900), ["Do it", told]), turn("1", began, ["Go"])])
+        check(waits(chat) == ["Also the tax"], "nor those of an earlier turn: \(waits(chat))")
+        (chat, _) = try await back([("Yes", .step), ("Yes", .step)], [turn("1", began, ["Go", ChatMidway.told("Yes")])])
+        check(waits(chat) == ["Yes"], "Of two with the same words the one that was read is gone: \(waits(chat))")
+        (chat, _) = try await back([("Also the tax", .step), ("And the total", .step)], [turn("1", began, ["Go", told + "\n\n" + ChatMidway.told("And the total")])])
+        check(waits(chat).isEmpty, "Two that went in together are both read: \(waits(chat))")
+        (chat, _) = try await back([("Also the tax", .step)], [turn("1", nil, ["Go", told])])
+        check(waits(chat) == ["Also the tax?"], "Records without times leave it in doubt: \(waits(chat))")
+        // For the turn's end: it went as the next message after the list was written last, as before a crash.
+        (chat, _) = try await back([("Continue", .end), ("Then the notes", .end)], [turn("0", began, ["Continue"]), turn("1", written.addingTimeInterval(2), ["Continue\n\nThen the notes"])])
+        check(waits(chat).isEmpty, "What had gone as the next message is in the records too: \(waits(chat))")
+        (chat, _) = try await back([("Continue", .end)], [turn("0", began, ["Continue"])])
+        check(waits(chat) == ["Continue"], "and an earlier turn with the same words is not it: \(waits(chat))")
+        (chat, kept) = try await back([("Also the tax", .step)], [turn("1", began, ["Go"])], taken: false)
+        check(kept?.queued.first?.left?.given == false && waits(chat) == ["Also the tax"], "Once the app has begun to go nothing more is given: \(waits(chat))")
+
+        // On the way out the turn may end: what is written down as waiting isn't sent any more.
+        let fake = FakeChatEngine(harness: "vibe", adding: .kept), going = ChatSessionController(harness: "vibe", folder: folder, model: "m") { _ in fake }
+        try await going.send("Go")
+        _ = await commandSoon { going.status == .working }
+        going.draft = "Then the notes"
+        going.queue()
+        going.jumping = ChatQueuedMessage(text: "Not that one")
+        let list = KeptComposer(going)?.queued.map(\.text)
+        going.jumping = nil
+        going.leaving = true
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { going.status == .idle }
+        try await Task.sleep(for: .milliseconds(80))
+        let asked = await fake.asked.filter { $0.hasPrefix("send") }
+        check(list == ["Not that one", "Then the notes"] && asked == ["send Go"] && going.queued.map(\.text) == ["Then the notes"], "One a turn is being stopped for is kept too, and nothing goes on the way out: \(list ?? []) \(asked)")
+        await going.end()
+        // Nor by the engine, whose prompt is cancelled as it stops.
+        let agent = StepAgent("vibe"), engine = AcpEngine(harness: "vibe", grace: .milliseconds(600)) { _, _ in agent.program.agent }, watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        agent.begin("a")
+        await watch.wait { $0.item("a") != nil }
+        _ = try await engine.add(message("Also the tax"), stopping: false)
+        await engine.stop()
+        check(agent.prompts.count == 1, "The engine gives the agent nothing more as it stops: \(agent.words)")
     }
 
     static func chatMidwayWords() async {

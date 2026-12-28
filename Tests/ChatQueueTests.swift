@@ -38,6 +38,8 @@ extension Tests {
         let idle = await commandSoon { await sent().last == "send Now" }
         let interrupts = await sent().filter { $0 == "interrupt" }.count
         check(idle && interrupts == 1, "Send Now with no turn running sends at once and stops nothing")
+        // One that is on its way would be kept with what waits.
+        _ = await commandSoon { conversation.underway == nil }
 
         // What the composer holds is kept with the chat, and put back.
         let picture = root.appendingPathComponent("queue-picture.png")

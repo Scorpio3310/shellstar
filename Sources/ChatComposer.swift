@@ -100,7 +100,7 @@ struct ChatComposer: View {
                     ChatHeldLine(held: held)
                 } else if conversation.resting {
                     HStack(spacing: 8) {
-                        Text(ChatQueuedRow.resting(queued.count))
+                        Text(ChatQueuedRow.resting(queued.count, doubted: queued.count(where: \.doubted)))
                         Button("Send") { conversation.sendResting() }.buttonStyle(.bordered).controlSize(.small).fixedSize()
                             .foregroundStyle(Color.primary)
                             .help(queued.count == 1 ? "Sends the message below" : "Sends the messages below, in their order")
@@ -780,7 +780,12 @@ struct ChatQueuedRow: View {
     private var height: CGFloat { max(Self.height, type.step + 16) }
 
     /// The line over messages that were kept, which nothing sends by itself: "3 not sent yet".
-    static func resting(_ count: Int) -> String { count == 1 ? "Not sent yet" : "\(count) not sent yet" }
+    /// `doubted`: how many of them the harness had as the app went, where nothing says whether the model read them.
+    static func resting(_ count: Int, doubted: Int = 0) -> String {
+        let left = count - doubted, may = "may have been read"
+        if left == 0 { return may.prefix(1).capitalized + may.dropFirst() + " already" }
+        return (count == 1 ? "Not sent yet" : "\(left) not sent yet") + (doubted == 0 ? "" : ", \(doubted) \(may)")
+    }
     /// The line over messages that wait for the harness to start. While a turn runs each says itself when it is read.
     static func starting(_ count: Int, harness: String) -> String { "\(count) queued · sent when \(harness) has started" }
 
@@ -798,6 +803,7 @@ struct ChatQueuedRow: View {
             Text(words).lineLimit(1).truncationMode(.tail).foregroundStyle(held ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.primary))
             Spacer(minLength: 4)
             if let time { timing(time, now) }
+            if message.doubted, count > 1 { Text("May have been read").font(.system(size: type.meta)).lineLimit(1).fixedSize().padding(.horizontal, 6) }
             if time?.fixed != true { buttons }
         }
         .font(.system(size: type.step)).foregroundStyle(ChatInk.secondary)

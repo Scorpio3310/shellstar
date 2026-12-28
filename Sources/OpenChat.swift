@@ -656,6 +656,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// goes on in its terminal: then it is about to run there.
     func leaveChat(for next: ChatSurface? = nil) -> ChatSessionController? {
         guard let controller = conversation else { return nil }
+        // What waits is written down here and not given to the harness on the way.
+        controller.leaving = true
         // Before the program ends: a turn that is cut short gives its queue back to the composer as one message.
         if next == .terminal { heldComposer = KeptComposer(controller)?.words }
         conversation = nil

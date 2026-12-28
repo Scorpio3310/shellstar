@@ -184,11 +184,25 @@ actor AcpEngine: ChatEngine {
         var given = false
         /// The prompt it was given with.
         var request: Int?
+        /// The same with the line that a step was stopped for it.
+        var stopping: Added {
+            var words = message
+            words.text = ChatMidway.stopping(words.text)
+            return Added(id: id, message: words, prompt: prompt.map { part in
+                guard case .object(var members) = part, let text = members["text"]?.string else { return part }
+                members["text"] = .string(ChatMidway.stopping(text))
+                return .object(members)
+            }, given: given, request: request)
+        }
     }
     /// The prompt under way is being cancelled, and not the turn: what waits goes in its place.
     private var passing = false
     /// The calls that ran as the person stopped the step for a message: they were stopped, whatever the agent says of them.
     private var ceased: Set<String> = []
+    /// Those of them that began as the cancel was on its way: it ended a step it wasn't for. And those that asked first and weren't let begin.
+    private var met: Set<String> = [], heldBack: Set<String> = []
+    /// When the last call ended.
+    private var endedAt: ContinuousClock.Instant?
     /// The look whether a step is over, of the last call that ended.
     private var steps = 0
     /// The agent's id of the message it says, where it gives one.
@@ -547,11 +561,13 @@ actor AcpEngine: ChatEngine {
     }
 
     /// How long nothing more has to come after a call for its step to be over. In a program that the model wrote, as Mistral Vibe's,
-    /// one call begins as the one before ends, and the agent says nothing of the program around them.
-    static let pause = Duration.milliseconds(250)
+    /// one call begins as the one before ends, and the agent says nothing of the program around them. No longer than that: a quick model
+    /// begins its next step soon after, and the cancel would end it (see `met`).
+    static let pause = Duration.milliseconds(100)
 
     /// A call has ended. With none left the model's next request goes, and what waits goes with it.
     private func stepped() {
+        endedAt = .now
         guard !added.isEmpty, !loading else { return }
         steps += 1
         let step = steps
@@ -565,6 +581,16 @@ actor AcpEngine: ChatEngine {
             pass()
         }
     }
+    /// A call asks first, no other is under way, and a message waits: it goes in before that one, which has not begun. The model hears
+    /// that its step was stopped, and takes it again. A quick model may leave no other gap.
+    private func yields(_ id: String) -> Bool {
+        guard let turn, turn != stopped, !loading, adding != .asks, prompts.values.contains(turn), added.contains(where: { !$0.given }), approvals.isEmpty, questions.isEmpty,
+              !tools.contains(where: { $0.key != id && $0.value.turn == turn && !$0.value.done }) else { return false }
+        // In a program of the model's the next call asks as the one before ends: it is of the same step.
+        return harness != "vibe" || endedAt.map { ContinuousClock.now - $0 > Self.pause } ?? true
+    }
+    /// How a call reads that ended for a message.
+    private func ceasing(_ id: String) -> ChatToolUpdate { ChatToolUpdate(status: .cancelled, unanswered: heldBack.contains(id) ? true : nil) }
     /// No call of the turn is under way, and nobody is asked anything.
     private var stands: Bool { turn.map { $0 != stopped && !busy($0) } ?? false }
 
@@ -598,14 +624,17 @@ actor AcpEngine: ChatEngine {
     /// The prompt is over: what waits goes as the next one, in the same turn. False when nothing waits any more.
     private func passed(_ turn: String) -> Bool {
         passing = false
-        let going = added.filter { !$0.given }
-        guard let session, !going.isEmpty, prompt(going.flatMap(\.prompt), in: turn, session) != nil else { return false }
+        // The model is told that a step was stopped for it, and runs that again.
+        let cut = !met.isEmpty, going = added.filter { !$0.given }.map { cut ? $0.stopping : $0 }
+        met = []
+        // As the app goes, what waits stays with the chat, which keeps it.
+        guard !stopping, let session, !going.isEmpty, prompt(going.flatMap(\.prompt), in: turn, session) != nil else { return false }
         added.removeAll { !$0.given }
         endSegment()
         // One that the agent says nothing more of would keep the next step from ever being over.
         for id in ceased where tools[id]?.done == false {
             tools[id]?.done = true
-            emit(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled)))
+            emit(.toolUpdated(id: id, ceasing(id)))
         }
         for one in going { emit(.user(id: one.id, one.message)) }
         return true
@@ -1910,7 +1939,11 @@ actor AcpEngine: ChatEngine {
             emit(.toolStarted(id: id, name: name ?? given, kind: kind ?? .other, title: shown))
         }
         tools[id]?.turn = turn
-        if fresh, !loading { giveByCommand() }
+        if fresh, !loading {
+            giveByCommand()
+            // The cancel for a message is on its way and ends this call too, unless it is over before.
+            if passing { ceased.insert(id); met.insert(id) }
+        }
         // While the person is asked, what the call is to do stays what the request said: the answer is about that.
         let asked = approvals.contains { $0.value.tool == id }
         if let input = Self.input(update, harness), input != .null, input != .object([:]), let known = tools[id], known.input != input,
@@ -1994,7 +2027,8 @@ actor AcpEngine: ChatEngine {
                     emit(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled)))
                 }
             }
-            if status == .failed, ceased.contains(id) { emit(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled))) }
+            if status == .failed, ceased.contains(id) { emit(.toolUpdated(id: id, ceasing(id))) }
+            if status == .done { met.remove(id) }
             stepped()
         }
     }
@@ -2110,6 +2144,13 @@ actor AcpEngine: ChatEngine {
             tools[toolID]?.asked = true
         } else {
             renew(toolID, call)
+        }
+        if asker == nil, passing || yields(toolID) {
+            ceased.insert(toolID)
+            met.insert(toolID)
+            heldBack.insert(toolID)
+            write(Acp.result(request, .object(["outcome": .object(["outcome": .string("cancelled")])])))
+            return pass()
         }
         // Qwen Code reaches a tool it keeps back through another one, "tool_call", and names it only as it asks.
         if let named = AcpHarness.toolName(call), let known = tools[toolID], named != known.name,
@@ -2366,7 +2407,7 @@ actor AcpEngine: ChatEngine {
         failedRequests = 0
         // What the agent had and has answered with the turn was read, though it said no word of it.
         if [.endTurn, .maxTokens].contains(stop), [.joins, .command].contains(adding) { readGiven() }
-        (added, passing, saying, ceased) = ([], false, nil, [])
+        (added, passing, saying, ceased, met, heldBack, endedAt) = ([], false, nil, [], [], [], nil)
         turn = nil
         held = nil
         crewTold = nil

@@ -2828,6 +2828,8 @@ final class PickerState {
         guard !frozen else { return }
         keepDrafts()
         frozen = true
+        // What is written down as waiting stays so.
+        for chat in terminals.chats { chat.conversation?.leaving = true }
         // Before the chats end: their ends are then no ends of tasks.
         later.quit()
         terminals.leaving = true
@@ -2843,6 +2845,7 @@ final class PickerState {
     func thaw() {
         guard frozen else { return }
         frozen = false
+        for chat in terminals.chats { chat.conversation?.leaving = false }
         terminals.leaving = false
         later.stay()
         guard restoresChats, let kept = keptChats, terminals.chats.isEmpty else { return }

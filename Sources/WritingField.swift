@@ -107,6 +107,24 @@ struct WritingSpot: NSViewRepresentable {
         guard let writer = window?.firstResponder as? NSTextView, let draft = chat?.conversation?.draft else { return true }
         return writer.hasMarkedText() || writer.string == draft
     }
+    /// The app put words into the draft, as with Edit on a message that waits: the field that is being written in has them at once. SwiftUI
+    /// doesn't always write a draft into such a field. It looks empty then and holds nothing, and the next letter would take the draft's
+    /// place. What is written there itself is in it already, and a field without the keyboard is SwiftUI's to fill.
+    static func show(_ conversation: ChatSessionController) {
+        guard all.contains(where: { $0.field?.lacks(conversation) == true }) else { return }
+        // Not within a key's own event, which may still be at the field.
+        guard NSApp?.currentEvent?.type == .keyDown else { return fill(conversation) }
+        Task { fill(conversation) }
+    }
+    private static func fill(_ conversation: ChatSessionController) {
+        guard let field = all.last(where: { $0.field?.lacks(conversation) == true })?.field else { return }
+        // SwiftUI first. It puts what is new in the draft into the text as it is by then: words that came before it would stand there twice.
+        field.window?.contentView?.layoutSubtreeIfNeeded()
+        guard field.lacks(conversation), let writer = field.window?.firstResponder as? NSTextView else { return }
+        writer.insertText(conversation.draft, replacementRange: NSRange(location: 0, length: writer.string.utf16.count))
+    }
+    /// It is the conversation's, has the keyboard, and shows something else than its draft.
+    private func lacks(_ conversation: ChatSessionController) -> Bool { chat?.conversation === conversation && has && !ready }
     /// It is to have the keyboard. Not while the arrow keys went to it in the list, and go on from there.
     private var wants: Bool { state.map { $0.screen == .projects && $0.drafts.passing != row } ?? false }
     /// It belongs to what the window shows. After a click the field of the chat that was there stands for a moment longer, with

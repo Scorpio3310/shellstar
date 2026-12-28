@@ -14,6 +14,33 @@ extension ChatSessionController {
                 edit.heldFiles + (changed ? attachments.filter { file in !edit.heldFiles.contains { $0.id == file.id } } : []))
     }
 
+    /// What waited as the app went may have reached the model by then: the harness had it, or the turn ended meanwhile. The conversation's
+    /// records tell, and what stands in them isn't offered again. One that the harness had says so where nothing tells what became of it.
+    /// `read`: the turns are those of the records.
+    func sift(read: Bool) {
+        guard queued.contains(where: { $0.left != nil }) else { return }
+        let turns = turns, began = turns.map { $0.began ?? seen[$0.id] }
+        func times(_ words: String, _ turns: ArraySlice<ChatTurn>) -> Int { ChatMidway.times(words, in: turns) }
+        var found: [String: Int] = [:]
+        queued.removeAll { message in
+            guard let left = message.left else { return false }
+            // One for the turn that ran stands in that, which had begun before it was written, and another in one that began later.
+            let first = left.step ? began.lastIndex { $0.map { $0 <= left.written.addingTimeInterval(1) } ?? false } ?? began.firstIndex { $0 != nil }
+                : began.firstIndex { $0.map { $0 >= left.written.addingTimeInterval(-1) } ?? false }
+            guard let first else { return false }
+            let count = times(message.text, turns[first...]) - (left.step ? left.said : 0) - found[message.text, default: 0]
+            guard count > 0 else { return false }
+            found[message.text, default: 0] += 1
+            return true
+        }
+        for place in queued.indices {
+            guard let left = queued[place].left else { continue }
+            // Records without times can't tell this one from the same words before it.
+            let undated = !began.contains { $0 != nil } && times(queued[place].text, turns.suffix(1)) > 0
+            queued[place].doubted = undated || !read && left.given
+        }
+    }
+
     /// Takes a queued message back into the composer, before what it holds, to be changed and sent again.
     func editQueued(_ id: UUID) {
         guard let index = queued.firstIndex(where: { $0.id == id }) else { return }
@@ -123,6 +150,20 @@ struct KeptComposer: Codable, Equatable, Sendable {
     struct Message: Codable, Equatable, Sendable {
         var text: String
         var files: [File] = []
+        /// Of one that waited. Nil in a chat kept before there was any.
+        var left: Left? = nil
+
+        /// What the next start needs to find it in the conversation's records, should the model have had it by then
+        /// (`ChatSessionController.sift`).
+        struct Left: Codable, Equatable, Sendable {
+            var written: Date
+            /// It was to be read in the turn that ran.
+            var step: Bool
+            /// The harness had it, or was about to.
+            var given: Bool
+            /// How often the turn that ran had the same words already.
+            var said = 0
+        }
     }
     var draft: Message
     var queued: [Message] = []
@@ -147,8 +188,18 @@ struct KeptComposer: Codable, Equatable, Sendable {
         let draft = Message(Self.prefix(text, bytes: Self.budget), held.files)
         var room = Self.budget - draft.text.utf8.count, queued: [Message] = []
         // A failure that the project's check was to send back goes with the check, which a quit ends.
-        for message in conversation.queued.filter({ !$0.returned }).prefix(Self.most) {
-            let kept = Message(message.text, message.attachments)
+        var waiting = conversation.queued.filter { !$0.returned }
+        // One that is on its way as the next message is neither in the queue nor in the records yet.
+        if let next = conversation.jumping { waiting.insert(next, at: 0) }
+        if let sent = conversation.underway {
+            var sent = ChatQueuedMessage(text: sent.text, attachments: sent.attachments)
+            sent.left = Message.Left(written: conversation.underwayAt, step: false, given: true)
+            waiting.insert(sent, at: 0)
+        }
+        for message in waiting.prefix(Self.most) {
+            var kept = Message(message.text, message.attachments)
+            kept.left = message.left ?? Message.Left(written: message.at, step: message.when == .step, given: message.given != nil,
+                                                     said: ChatMidway.times(message.text, in: conversation.transcript.turns.suffix(1)))
             guard kept.text.utf8.count <= room else { continue }
             room -= kept.text.utf8.count
             queued.append(kept)
@@ -199,7 +250,9 @@ struct KeptComposer: Codable, Equatable, Sendable {
         guard conversation.draft.isEmpty, conversation.attachments.isEmpty, conversation.queued.isEmpty else { return }
         conversation.draft = draft.text
         conversation.attachments = draft.attachments
-        conversation.queued = queued.filter { !$0.empty }.map { ChatQueuedMessage(text: $0.text, attachments: $0.attachments, kept: true) }
+        conversation.queued = queued.filter { !$0.empty }.map { ChatQueuedMessage(text: $0.text, attachments: $0.attachments, kept: true, left: $0.left, doubted: $0.left?.given == true) }
+        // The records may have been read before.
+        if conversation.loaded { conversation.sift(read: !conversation.unread) }
     }
 }
 
@@ -222,7 +275,7 @@ extension KeptComposer.Message {
     }
     var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty }
     var sound: Bool {
-        text.count <= KeptComposer.longest && files.count <= 50 && files.allSatisfy(\.sound)
+        text.count <= KeptComposer.longest && files.count <= 50 && files.allSatisfy(\.sound) && (left?.said ?? 0) >= 0
     }
     /// The files that are still there, and the elements pointed at (without their pictures when those are gone).
     var attachments: [ChatAttachment] {

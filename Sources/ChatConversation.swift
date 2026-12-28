@@ -1312,6 +1312,12 @@ struct ChatQueuedMessage: Equatable, Identifiable, Sendable {
     /// The harness begins the next turn with it, should this one end before it is read.
     var stays = false
     var written = ContinuousClock.now
+    /// The same by the clock on the wall, for the records.
+    var at = Date()
+    /// What was known of one that is kept as the composer closed: whether the harness had it then.
+    var left: KeptComposer.Message.Left?
+    /// The harness had it as the app went, and nothing says whether the model read it.
+    var doubted = false
     /// The turn is stopped for it, and it says so to the model.
     var stopped = false
     /// The app's own: a failure of the project's check that goes back (`CheckMessage`).
@@ -1874,6 +1880,8 @@ extension ChatSessionController {
     /// or that the program's end cut short, gives them back to the composer instead, to be sent again or not.
     /// They wait there while another chat goes first (see ChatTurns.swift).
     func turnOver(_ stop: ChatTurn.Stop) {
+        // What waits is kept as it was when the app began to go, and is not sent on the way out.
+        guard !leaving else { return }
         opening = false
         line?.leave()
         givenBack(stop)

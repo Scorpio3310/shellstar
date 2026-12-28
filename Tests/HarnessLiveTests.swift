@@ -526,6 +526,10 @@ extension Tests {
             await liveMidway(run)
             try run.finish(shape: nil, compared: false)
         }
+        if given["SHELLSTAR_LIVE_STEPS"] == "hurry" {
+            await liveHurry(run, turns: given["SHELLSTAR_LIVE_TURNS"].flatMap(Int.init) ?? 20)
+            try run.finish(shape: nil, compared: false)
+        }
         if given["SHELLSTAR_LIVE_STEPS"] == "agents" {
             if run.harness == "opencode" { await liveRefusedAgents(run) } else { await liveAgents(run) }
             try run.finish(shape: nil, compared: false)
@@ -863,6 +867,52 @@ extension Tests {
         let bye = await run.turn(again, "Say hello again")
         run.say("said again", bye.ended && users(own(again).first).filter { !$0.hasPrefix("a command") } == [waits(5, "one > \(way(1))"), "Say hello now"], how(again))
         await run.end(again)
+    }
+
+    /// Messages for the turn with a model that answers at once: its next step may begin as the cancel that makes room for one is on its way.
+    @MainActor private static func liveHurry(_ run: LiveRun, turns: Int) async {
+        let chat = run.chat(permission: .bypass), patience = Duration.seconds(run.harness == "opencode" ? 240 : 90)
+        func calls(_ turn: ChatTurn?) -> [ChatToolCall] { (turn?.items ?? []).compactMap { if case .tool(let call) = $0.content, call.kind == .execute { call } else { nil } } }
+        func until(_ limit: Duration, _ done: () -> Bool) async -> Bool {
+            var allowed: Set<String> = []
+            return await run.until(limit) {
+                if let pending = chat.pendingApproval, allowed.insert(pending.id).inserted { Task { try? await chat.approve(pending.id, .once) } }
+                return done()
+            }
+        }
+        var good = 0, late = 0, next = 0, stopped = 0, failed = 0, missing = 0, lost = 0, doubled = 0, places: [Int: Int] = [:]
+        for turn in 1 ... turns {
+            let names = ["a", "b", "c"].map { "hurry-\(turn)\($0).txt" }, words = "Note number \(turn)", before = chat.turns.count
+            do { try await chat.send("[chain \(names.joined(separator: " "))] Go") } catch { print("LIVE hurry: \(error)") }
+            // Copilot CLI says of a command that runs that it is pending. While one is asked about, what is written answers the card.
+            func runs() -> Bool { chat.pendingApproval == nil && calls(chat.turns.last).count >= 2 && calls(chat.turns.last).last.map { [.pending, .running].contains($0.status) } == true }
+            _ = await until(patience) { chat.turns.count > before && (runs() || calls(chat.turns.last).count >= 2 && !chat.busy) }
+            // The look came too late: what is written now would be a turn of its own.
+            guard runs(), chat.adds else {
+                late += 1
+                _ = await until(patience) { !chat.busy }
+                continue
+            }
+            let under = calls(chat.turns.last).count
+            func isIt(_ item: ChatItem) -> Bool { if case .user(let message) = item.content { ChatUndo.parted(message.text).text == words } else { false } }
+            chat.draft = words
+            await chat.asked { try await chat.enter() }
+            // One that found no gap goes as the turn has ended, and there is a moment between the two.
+            let ended = await until(patience) { !chat.busy && chat.queued.isEmpty && chat.turns.last?.stop != nil && chat.turns.dropFirst(before).contains { $0.items.contains(where: isIt) } }
+            // What Oh My Pi says as it starts, in a turn of its own, is none of them.
+            let own = chat.turns.dropFirst(before).filter { $0.items.contains { if case .user = $0.content { true } else { false } } }, items = own.flatMap(\.items), all = own.flatMap { calls($0) }
+            let times = items.count(where: isIt), place = items.prefix { !isIt($0) }.count { if case .tool(let call) = $0.content { call.kind == .execute } else { false } }
+            let cut = all.count { $0.status == .cancelled }, red = all.count { $0.status == .failed }, gone = names.count { run.file($0) == nil }, after = own.count == 2 && own[1].items.first.map(isIt) == true
+            (stopped, failed, missing, next) = (stopped + cut, failed + red, missing + gone, next + (after ? 1 : 0))
+            if times == 0 { lost += 1 } else if times > 1 { doubled += 1 }
+            if !after { places[place - under, default: 0] += 1 }
+            if ended, own.count == 1 || after, times == 1, red == 0, gone == 0 { good += 1 } else {
+                print("LIVE hurry: turn \(turn) ended \(ended) turns \(own.count) read \(times) calls \(all.map { "\($0.status)" }) missing \(gone) \(run.last(chat))")
+            }
+        }
+        run.say("in a hurry", good + late == turns && good > late, "\(good) of \(turns - late) turns well: \(stopped) steps stopped, \(failed) failed, \(missing) not run, \(lost) messages lost, \(doubled) doubled; read so many steps after the one under way: "
+                + places.sorted { $0.key < $1.key }.map { "\($0.key) in \($0.value)" }.joined(separator: ", ") + ", and as the next message in \(next)")
+        await run.end(chat)
     }
 
     /// Subagents that work on once the reply is over: the chat waits for them, a Stop ends all of them, those they started and

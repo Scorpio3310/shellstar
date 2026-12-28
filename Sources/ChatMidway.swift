@@ -42,7 +42,8 @@ enum ChatTakes: Equatable, Sendable {
 /// conversations that have it still read as they do.
 enum ChatMidway {
     static let line = "(Sent while you were working. Unless it says otherwise, go on with your task afterwards.)"
-    /// The same after a step the person stopped for the message. The same model often lost its task or the message then, whatever the
+    /// The same after a step that was stopped for the message: by the person, or by the cancel that made room for it, where the model had begun
+    /// its next step by then (`AcpEngine.passed`). The same model often lost its task or the message then, whatever the
     /// line said. With this one, three tries each, it went on after "How far are you?" and after "At the end also …", which it then
     /// left out; a question about a file ended its task; and it obeyed "Stop here" and "Not that one" every time. A line that only told it to
     /// run the step again and go on kept the task, and was obeyed over the person's "Stop here".
@@ -52,6 +53,8 @@ enum ChatMidway {
     static func told(_ text: String, stopping: Bool = false) -> String {
         [text, stopping ? stopped : line].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
+    /// A message for the turn, with the line that a step was stopped for it in place of the other.
+    static func stopping(_ text: String) -> String { text.hasSuffix(line) ? text.dropLast(line.count) + stopped : text }
     static func tells(_ line: Substring) -> Bool { known.contains { $0 == line } }
     /// Whether a message was read within a turn: it ends with the line. `orStopped`: one that a step was stopped for is too, where only
     /// the step was.
@@ -65,6 +68,18 @@ enum ChatMidway {
         let end = "\n[/OUT-OF-BAND USER MESSAGE]"
         guard text.hasPrefix("[OUT-OF-BAND USER MESSAGE"), text.hasSuffix(end), let first = text.firstIndex(of: "\n"), text.distance(from: first, to: text.endIndex) > end.count else { return text }
         return String(text[text.index(after: first)...].dropLast(end.count))
+    }
+    /// How often words that waited stand in a message of the person's as the records have it: they are the message, or a part of one that
+    /// several went in as.
+    static func times(_ words: String, in said: String) -> Int {
+        let words = plain(words).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return 0 }
+        var parts = [""]
+        for line in bare(said).split(separator: "\n", omittingEmptySubsequences: false) { if tells(line) { parts.append("") } else { parts[parts.count - 1] += line + "\n" } }
+        return parts.count { ("\n\n" + $0.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n").contains("\n\n" + words + "\n\n") }
+    }
+    static func times(_ words: String, in turns: ArraySlice<ChatTurn>) -> Int {
+        turns.reduce(0) { all, turn in all + turn.items.reduce(0) { if $1.parent == nil, case .user(let message) = $1.content { $0 + times(words, in: message.text) } else { $0 } } }
     }
     /// What the bubble says of it.
     static func caption(_ line: Substring) -> String { line == stopped ? "Its step was stopped for this" : "Read while it worked" }
@@ -156,7 +171,7 @@ extension ChatSessionController {
             self?.giving = nil
         }
     }
-    private var next: ChatQueuedMessage? { adds ? queued.first { $0.when == .step && $0.given == nil } : nil }
+    private var next: ChatQueuedMessage? { adds && !leaving ? queued.first { $0.when == .step && $0.given == nil } : nil }
 
     private func change(_ id: UUID, _ change: (inout ChatQueuedMessage) -> Void) {
         guard let place = queued.firstIndex(where: { $0.id == id }) else { return }

@@ -124,7 +124,8 @@ final class ChatSessionController {
     var draft = "" {
         didSet {
             if draft.isEmpty { inserted = nil }
-            if draft.isEmpty, !oldValue.isEmpty, !handing { ChatComposerKeys.emptied(of: oldValue) }
+            guard !handing else { return }
+            if draft.isEmpty { if !oldValue.isEmpty { ChatComposerKeys.emptied(of: oldValue) } } else { WritingField.show(self) }
         }
     }
     /// The kept prompt that was written into the field, as it was written. The `/` list stays closed over it.
@@ -169,7 +170,8 @@ final class ChatSessionController {
     /// The message that has left the composer or the queue and that the harness's side has not said yet. Undo's picture and
     /// the files' copies come first, and Codex says a message only once its server has named the turn: in between it would
     /// show nowhere. The column has it at its end (`said`).
-    private(set) var underway: ChatUserMessage?
+    private(set) var underway: ChatUserMessage? { didSet { if underway != nil, oldValue == nil { underwayAt = Date() } } }
+    @ObservationIgnored private(set) var underwayAt = Date()
     /// The parts of the chat's changes the person took back, by `ChatRevert.key`: they are left out of its changes.
     /// The ones of files that the pictures have are `ChatTaken`'s.
     var reverted: Set<String> = [] { didSet { taken = ChatTaken(reverted) } }
@@ -192,6 +194,8 @@ final class ChatSessionController {
     @ObservationIgnored let outside: OutsideWatch
     /// A queued message the person chose to send now: it goes as soon as the turn it stopped has ended.
     var jumping: ChatQueuedMessage?
+    /// The app is on its way out and has written down what waits here: nothing of it is given to the harness any more.
+    @ObservationIgnored var leaving = false { didSet { if !leaving, oldValue { give() } } }
     /// A count of the messages the person sent themselves, from the composer or with Send Now: the column goes to its
     /// end for each. A turn that begins by itself, as a queued message's at a turn's end, leaves the column where the
     /// person reads, unless it keeps to its end.
@@ -426,7 +430,7 @@ final class ChatSessionController {
     /// The person said Not Now to the hooks: the card does not come back while the chat is in Chat mode.
     @ObservationIgnored private var hooksPutOff = false
     /// The harness's records were read and had nothing of the conversation, or there were none to read.
-    @ObservationIgnored private var unread = false
+    @ObservationIgnored private(set) var unread = false
     /// Why another program writes the conversation by this id now, here or outside the app (see `OpenChats.writing`),
     /// asked before each message goes. Nil when nobody else does.
     @ObservationIgnored var writers: (@MainActor (_ session: String) -> String?)?
@@ -608,7 +612,7 @@ final class ChatSessionController {
             // Records the app does not read: the turns the chat showed before it went to its terminal, until the harness
             // says them again.
             if !kept.isEmpty { earlier = kept; restored = true }
-            return
+            return sift(read: false)
         }
         earlier = carry(marks, into: carry(kept, into: history.turns))
         restored = !earlier.isEmpty
@@ -622,6 +626,7 @@ final class ChatSessionController {
             effort = chosen
             if engine == nil { effortStanding = ChatEffort.Standing(own: owns.own(harness, model)) }
         }
+        sift(read: true)
     }
     /// Turns that were read only after a run had begun, as from long records on a busy Mac. Not those of a harness that
     /// says them again itself, nor of a conversation that was cleared since. The run goes on in its own mode and effort.
@@ -633,6 +638,7 @@ final class ChatSessionController {
         restored = true
         seam = past.last?.id
         if before == nil { before = history.usage }
+        sift(read: true)
     }
     /// The turns of the records from before a run that began at `run` and has said `own`. The records name the time of a turn
     /// only once it has ended: one without is the run's when its words are.
@@ -796,7 +802,9 @@ final class ChatSessionController {
         let (shown, shownLeft) = matched ?? (shown, shownLeft)
         if matched == nil { (self.shown, self.shownLeft) = ([], []) } else if transcript.openTurn != nil { return }
         matched = (shown, shownLeft)
-        guard !shown.isEmpty || !marks.isEmpty || !shownLeft.isEmpty, !transcript.turns.isEmpty else { return }
+        guard !transcript.turns.isEmpty else { return }
+        defer { sift(read: true) }
+        guard !shown.isEmpty || !marks.isEmpty || !shownLeft.isEmpty else { return }
         // The column's own turns from before the terminal first: the harness says its calls under the ids they had
         // live, which the records may not keep (QA round 6, S1).
         let turns = carry(marks, into: carry(shown, into: carry(shownLeft, into: transcript.turns)))

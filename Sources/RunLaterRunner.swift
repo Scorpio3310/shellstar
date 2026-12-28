@@ -210,13 +210,13 @@ final class RunLater {
         list.night = night?.tasks
         if let first = list.waiting.first, first.id != id { move(id, to: first.id) } else { save() }
     }
-    /// Stop the List, and Don't Start. The task at work ends; the others wait on.
+    /// Stop the List while tasks run: the one at work ends, the others wait on, and a start that is still to come stands, as with Run Now
+    /// before it. Don't Start while none runs.
     func stop() {
-        if armed != nil {
-            change { $0.armed = nil }
-            hold()
-        }
-        night?.halt(.person)
+        guard !running else { night?.halt(.person); return }
+        guard armed != nil else { return }
+        change { $0.armed = nil }
+        hold()
     }
     /// The app quits. Called before its chats are ended, whose ends are then no ends of tasks.
     func quit() {
@@ -469,7 +469,7 @@ final class RunLater {
             for task in list.waiting where stop != .person && night.planned(task.id) {
                 list[task.id]?.state = .over(LaterResult(kind: .unstarted(.halted(stop)), ended: port.moment().date))
             }
-            list.word = .stopped(stop, after: night.count)
+            list.word = stop == .person && armed != nil ? nil : .stopped(stop, after: night.count)
         }
         // The person who stopped it is there.
         let mine = list.tasks.filter { night.planned($0.id) && $0.result != nil }

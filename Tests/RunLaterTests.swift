@@ -651,6 +651,19 @@ extension Tests {
         await night.until { !list.running && list.armed == nil }
         check(night.opened.map(\.task.name) == ["Two", "One"] && night.together == 1 && night.awake.last == false, "A task that runs by itself comes to its end before the list begins")
 
+        // Stop the List ends the task that runs now, and the start at the list's time stands.
+        night = LaterStage()
+        list = await night.list([laterTask("One"), laterTask("Two")])
+        night.scripts["Two"] = .init([(.working, 1e9)], .init(turn: "t"), changed: 1)
+        let hour = night.date + 3_600
+        list.start(at: hour)
+        list.runNow(list.list.tasks[1].id)
+        night.at(600) { list.stop() }
+        await night.until { !list.running }
+        check(list.armed == hour && list.list.word == nil && list.list.tasks.contains { $0.result?.kind == .stopped } && night.awake.last == true, "A task of Run Now is stopped, and the list still starts at its time: \(String(describing: list.armed)), \(list.list.word?.words() ?? "-")")
+        await night.until { !list.running && (list.armed == nil || night.awakeFor > 8_000) }
+        check(night.opened.map(\.task.name) == ["Two", "One"] && (night.opened.last?.at ?? 0) >= 3_600 && list.armed == nil, "and does: \(night.opened.map(\.task.name))")
+
         // The Mac sleeps in the middle of a task, over midnight.
         night = LaterStage()
         list = await night.list([laterTask("One")])

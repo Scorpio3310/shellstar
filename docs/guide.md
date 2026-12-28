@@ -300,7 +300,7 @@ You leave, and the chat you have open goes on. **Go On Without Me…** in the me
 - **Afterwards** a line in the chat says from when to when it was on its own, and why it stopped. The folder and the internet stay closed for this chat until you press **Put Back**.
 - **The lid stays open.** With it closed the Mac sleeps, and the chat goes on when it wakes, if the hour hasn't passed. A locked screen stops nothing, but if the chat has to start again behind it, macOS may ask for your Keychain there.
 - **It works in the project itself,** not in a copy: **Undo** and **Review** are there as for any turn. For new tasks in a worktree of their own there is [Run Later](#run-later).
-- **Not everywhere.** Hermes Agent can't be kept to a folder, and OpenCode and Oh My Pi can't be in a chat begun without it: there the chat stays in its mode. In its terminal a chat can't do this. After a quit or a crash nothing goes on by itself.
+- **Not everywhere.** Hermes Agent can't be kept to a folder, and OpenCode and Oh My Pi can't be in a chat begun without it: there the chat stays in its mode. In its terminal a chat can't do this. After a quit or a crash nothing goes on by itself, and the chat comes back in the stricter of its own mode and the one it was in while you were away: from Never Ask that is Don't Ask in This Folder. **Put Back** brings back its own.
 
 ### Keep to This Folder
 

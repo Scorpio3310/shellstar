@@ -2735,8 +2735,7 @@ final class PickerState {
                      surface: $0.surface == .chat && $0.session != nil ? .chat : nil,
                      composer: $0.surface == .chat ? $0.session != nil ? KeptComposer($0.conversation) : nil : $0.heldComposer,
                      title: SidebarWords.given($0).map { TerminalText.plain($0, limit: 300) },
-                     // Of a chat that is on its own, the mode from before.
-                     mode: $0.surface == .chat ? (AwayRule.mode.holds ? $0.modeBefore : nil)?.rawValue ?? $0.conversation?.permission.rawValue : nil,
+                     mode: keptMode($0)?.rawValue,
                      ultracode: $0.conversation.map(\.ultracodeChosen) ?? $0.leftChatView?.ultracode,
                      turns: Self.lasting($0),
                      blocked: own(of: $0).blocked, quiet: own(of: $0).quiet, kept: own(of: $0).kept, sites: own(of: $0).sites, lan: own(of: $0).lan,

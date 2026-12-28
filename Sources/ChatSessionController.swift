@@ -1350,7 +1350,8 @@ final class ChatSessionController {
                     throw ChatEngineError.refused("\(ChatPermissionMode.named(next, harness: harness).title) starts Claude Code again. Wait for the turn to end, or stop it, then choose it again.")
                 }
                 permission = next
-                await restart()
+                // What was kept in the queue waits there for the person's word, also over this start.
+                await restart(keepsQueue: queued.contains(where: \.kept) && queued.allSatisfy(\.kept))
                 return
             }
             try await engine.setPermission(next.told)
@@ -1437,6 +1438,14 @@ final class ChatSessionController {
         if let engine { try await engine.setMode(id) }
         permission = ChatPermission(rawValue: id)
     }
+    /// A mode of the app's or of the harness's own, by whichever way it is set.
+    func go(to mode: ChatPermission) async throws {
+        if modes.contains(where: { $0.id == mode.rawValue }) { try await setMode(mode.rawValue) } else { try await setPermission(mode) }
+    }
+    /// The mode that the start which is about to come begins in.
+    func begins(in mode: ChatPermission) { permission = mode }
+    /// It is in the mode that asks first, by the app's name for it or the harness's.
+    var asksFirst: Bool { permission.told == .ask || modes.contains { $0.id == permission.rawValue && $0.nearest == .ask } }
     /// The mode of a chat that has not begun: nothing runs, so nothing is asked.
     func take(mode: ChatPermission) {
         guard engine == nil else { return }

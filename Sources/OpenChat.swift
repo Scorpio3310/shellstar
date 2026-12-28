@@ -93,9 +93,14 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// The chat is on its own (Go On Without Me): the Mac stays awake for it, and it calls nobody until that is over. It is the
     /// person's all the same, and isn't put behind their others on the engine, as a task of Run Later is.
     var away: AwayRunner?
-    /// The mode it was in before that, for as long as it isn't back in it. It is what is kept with the chat: no quit and no crash
-    /// leaves one that doesn't ask because nobody was there.
+    /// The mode it was in before that, for as long as it is on its own. The stricter of that and the one it is in is kept with it
+    /// (`PickerState.stricter`): no quit and no crash leaves one that asks less than either. Once that is over the one its composer shows is.
     var modeBefore: ChatPermission?
+    /// The mode that it is on its way back to. Until it is there it asks first, and says so.
+    @ObservationIgnored private(set) var returning: ChatPermission?
+    @ObservationIgnored private var returns: Task<Void, Never>?
+    /// The person chose a mode since its last time away began: Put Back leaves that one.
+    @ObservationIgnored var choseMode = false
     /// A task of Run Later that is at work: nobody waits for it, so it calls nobody. The list says in the morning how it went.
     @ObservationIgnored var unattended = false
     /// Notice Stuck Chats. `OpenChats` sets it.
@@ -696,6 +701,30 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         }
         // The chat may be closed meanwhile, or moved to its terminal: nothing starts then.
         await controller.restart(model: next, keepsQueue: keepsQueue) { [weak self] in self?.conversation !== controller }
+    }
+    /// The mode from before a time away comes back: once that is over, its turn stopped, and once no card waits. What it asked while nobody
+    /// was there is the person's to answer, and not a mode's.
+    func goBack(to mode: ChatPermission) {
+        stopGoingBack()
+        returning = mode
+        returns = Task { [weak self, weak conversation] in
+            while !Task.isCancelled {
+                if !AwayRule.over.holds, self?.away != nil { break }
+                for await waits in Observations({ [weak self, weak conversation] in
+                    self?.away != nil || AwayRule.card.holds && (conversation?.pendingApproval != nil || conversation?.pendingQuestion != nil)
+                }) where !waits { break }
+                guard !Task.isCancelled, let self, let conversation, self.conversation === conversation, conversation.asksFirst, mode != .inFolder || conversation.keeping.on() else { break }
+                // Claude Code takes one that never asks only between two turns.
+                do { try await conversation.go(to: mode); break } catch { try? await Task.sleep(for: .seconds(2)) }
+            }
+            if !Task.isCancelled { self?.returning = nil }
+        }
+    }
+    /// A mode that is chosen by hand stays, and the one from before doesn't come after it. Returns the one that was on its way.
+    @discardableResult func stopGoingBack() -> ChatPermission? {
+        defer { (returns, returning) = (nil, nil) }
+        returns?.cancel()
+        return returning
     }
     /// How the run in Chat mode goes, said as the terminal and the hooks say it for a chat in its terminal.
     private func heard(_ update: ChatSessionController.Update) {

@@ -10,8 +10,8 @@ import Foundation
 //
 // Nobody sees it, so these rules hold:
 //  - Nothing is allowed that the person did not allow in the sheet or before it. Not asking is off unless they switch it on.
-//  - What was allowed for the time away ends with it: the chat goes back to the mode it had, also after a crash, because the
-//    mode from before is what is kept with the chat all the while.
+//  - What was allowed for the time away ends with it: the chat goes back to the mode it had. What is kept with it for a crash is the
+//    stricter of that mode and the one it is in: a looser one comes back only at an end, or by the person's hand.
 //  - What was limited stays until the person takes it off. The app opens no fence and no internet by itself.
 //  - A question is never answered in the person's place, not with yes and not with no.
 //  - No message goes under these limits before macOS has said of that very process that they hold (`LaterProof`).
@@ -20,7 +20,7 @@ import Foundation
 enum AwayRule: String, CaseIterable {
     /// The proofs before a message goes, and while a turn runs.
     case proof
-    /// The mode from before is what is kept with the chat, and what it goes back to.
+    /// The mode from before counts in what is kept with the chat, and is what it goes back to.
     case mode
     /// It ends at the hour, by the Mac's clock and by the time that has passed.
     case hour
@@ -42,6 +42,14 @@ enum AwayRule: String, CaseIterable {
     case draft
     /// What was limited stays.
     case limits
+    /// The mode from before comes back only once it is over, its turn stopped.
+    case over
+    /// Nor while a card waits, which a mode that doesn't ask would answer.
+    case card
+    /// From its end on what is kept with the chat is the mode that its composer shows.
+    case shown
+    /// While it is on its own, the stricter of that one and the one from before is kept.
+    case stricter
 
     #if TESTING
     nonisolated(unsafe) static var off = Set((ProcessInfo.processInfo.environment["SHELLSTAR_AWAY_WITHOUT"] ?? "").split(separator: ",").compactMap { AwayRule(rawValue: String($0)) })

@@ -16,12 +16,27 @@ private actor AwayEngine: ChatEngine {
     private let mute: Bool
     /// It takes a message and says nothing of it any more.
     private let deaf: Bool
-    init(_ log: AwayLog, mute: Bool = false, deaf: Bool = false) {
-        (self.log, self.mute, self.deaf) = (log, mute, deaf)
+    /// Its start comes to no end, as at a question of macOS's behind the lock screen.
+    private let stuck: Bool
+    private var begun: ChatPermission?, over = false, slow = false
+    /// The mode that the harness was told last.
+    private(set) var mode = ChatPermission.ask
+    init(_ log: AwayLog, mute: Bool = false, deaf: Bool = false, stuck: Bool = false) {
+        (self.log, self.mute, self.deaf, self.stuck) = (log, mute, deaf, stuck)
         (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
     }
     private func note(_ words: String) async { await MainActor.run { [log] in log.all.append(words) } }
-    func start(_ start: ChatStart) async throws { if !mute { continuation.yield(.session(id: "away-1", model: start.model, permission: start.permission)) } }
+    /// What it is asked to do takes its time from now on, or no longer.
+    func lags(_ on: Bool) { slow = on }
+    private func lag() async { while slow { try? await Task.sleep(for: .milliseconds(5)) } }
+    /// A mode that never asks it takes only as it starts, as Claude Code does.
+    func startsAgain(for permission: ChatPermission) async -> Bool { permission == .bypass && begun != nil && begun != .bypass }
+    func start(_ start: ChatStart) async throws {
+        while stuck, !over { try? await Task.sleep(for: .milliseconds(5)) }
+        guard !over else { throw ChatEngineError.notRunning }
+        (begun, mode) = (start.permission, start.permission)
+        if !mute { continuation.yield(.session(id: "away-1", model: start.model, permission: start.permission)) }
+    }
     func send(_ message: ChatUserMessage) async throws {
         await note("send " + message.text)
         guard !deaf else { return }
@@ -30,6 +45,7 @@ private actor AwayEngine: ChatEngine {
     }
     func interrupt() async {
         await note("interrupt")
+        await lag()
         if let card { continuation.yield(.approvalResolved(id: card, .cancelled)) }
         continuation.yield(.turnEnded(.cancelled, usage: nil))
     }
@@ -39,8 +55,12 @@ private actor AwayEngine: ChatEngine {
     }
     func answer(_ question: String, with answers: [[String]]) async throws { await note("answer") }
     func setModel(_ model: String) async throws {}
-    func setPermission(_ permission: ChatPermission) async throws { await note("mode \(permission.rawValue)") }
-    func stop() async { say(.ended(error: nil)); continuation.finish() }
+    func setPermission(_ permission: ChatPermission) async throws {
+        await note("mode \(permission.rawValue)")
+        await lag()
+        mode = permission
+    }
+    func stop() async { over = true; say(.ended(error: nil)); continuation.finish() }
     func say(_ event: ChatEvent) {
         if case .approval(let id, _) = event { card = id }
         continuation.yield(event)
@@ -56,7 +76,7 @@ extension Tests {
         var picker: PickerState { bench.picker }
         var terminals: OpenChats { bench.terminals }
         var engine: AwayEngine
-        var holds = true, shut = true, answers = true, mute = false, deaf = false
+        var holds = true, shut = true, answers = true, mute = false, deaf = false, stuck = false
         var notices: [ChatNotice] = [], awake: [Bool] = [], ahead: TimeInterval = 0
 
         init(_ root: URL, _ name: String = "coffee-store") throws {
@@ -86,7 +106,7 @@ extension Tests {
                 chat.fence = ChatFence(run, leader: { 2 }, keeps: { _, _ in self.holds })
                 _ = run?.ask()
                 self.log.all.append("start \(start.permission.rawValue)\(on ? " kept" : "")\(self.picker.network.next(chat.id).blocked ? " blocked" : "")")
-                self.engine = AwayEngine(self.log, mute: self.mute, deaf: self.deaf)
+                self.engine = AwayEngine(self.log, mute: self.mute, deaf: self.deaf, stuck: self.stuck)
                 self.mute = false
                 return self.engine
             }
@@ -130,7 +150,9 @@ extension Tests {
         try await awayChecked(root.appendingPathComponent("checked"))
         try await awayBack(root.appendingPathComponent("back"))
         try await awayCrash(root.appendingPathComponent("crash"))
-        for mode in [ChatPermission.ask, .acceptEdits, .inFolder] { try await awayKilled(root.appendingPathComponent("killed-" + mode.rawValue), mode) }
+        awayStricter()
+        try await awayModes(root.appendingPathComponent("modes"))
+        for mode in [ChatPermission.ask, .acceptEdits, .auto, .bypass, .inFolder] { try await awayKilled(root.appendingPathComponent("killed-" + mode.rawValue), mode) }
         await awayFactsInTheBar()
     }
 
@@ -361,7 +383,7 @@ extension Tests {
         _ = await until { chat.conversation?.busy == false }
         chat.conversation?.draft = "More"
         guard await bench.go(chat) != nil else { return check(false, "It begins again") }
-        check(chat.conversation?.permission == .inFolder && bench.picker.keepable().first?.mode == "auto", "From Auto it goes on without asking in its folder, and Auto is what is kept")
+        check(chat.conversation?.permission == .inFolder && bench.picker.keepable().first?.mode == "in-folder", "From Auto it goes on without asking in its folder, and that, the stricter one, is what is kept")
         chat.away?.back()
         check(await until { chat.conversation?.permission == .auto && chat.modeBefore == nil }, "and Auto it is again: \(String(describing: chat.conversation?.permission))")
         // One that doesn't ask in its folder, and is to ask while nobody is there.
@@ -370,7 +392,7 @@ extension Tests {
         try? await chat.conversation?.setPermission(.inFolder)
         chat.conversation?.draft = "Go on"
         guard await bench.go(chat, unasked: false) != nil else { return check(false, "It begins, asking") }
-        check(chat.conversation?.permission == .ask && bench.picker.keepable().first?.mode == "in-folder", "With the switch off it asks while nobody is there: \(String(describing: chat.conversation?.permission))")
+        check(chat.conversation?.permission == .ask && bench.picker.keepable().first?.mode == "ask", "With the switch off it asks while nobody is there, also after a crash: \(String(describing: chat.conversation?.permission))")
         chat.away?.back()
         check(await until { chat.conversation?.permission == .inFolder && chat.away == nil }, "and doesn't ask again afterwards, as before")
         // Check 2: Plan, by no path.
@@ -383,6 +405,134 @@ extension Tests {
         chat.away?.back()
         _ = await until { chat.away == nil }
         await bench.terminals.closeAll()
+    }
+
+    /// After every end the chat is in the mode the person had, or chose last, and its harness too; and from that end on what is kept with it
+    /// for a crash is never looser than what its composer shows.
+    private static func awayModes(_ root: URL) async throws {
+        let modes: [ChatPermission] = [.ask, .acceptEdits, .auto, .bypass, .inFolder]
+        for mode in modes { for end in ["hour", "circles", "battery", "engine", "proof", "asks", "done", "error", "gone", "back", "stop", "quit"] {
+            let what = "\(mode.rawValue), \(end)"
+            let bench = try Bench(root.appendingPathComponent(mode.rawValue + "-" + end)), chat = await bench.open(), picker = bench.picker
+            guard let conversation = chat.conversation else { return check(false, what) }
+            if mode == .inFolder {
+                picker.switchFence(chat, on: true)
+                _ = await until(.seconds(10)) { chat.fence?.on == true && conversation.running }
+            }
+            await picker.choose(mode, for: conversation)
+            _ = await until { conversation.running }
+            conversation.draft = "Add the export"
+            // From Don't Ask in This Folder it is to ask while nobody is there. From every other mode it is not to.
+            guard let runner = await bench.go(chat, unasked: mode != .inFolder), await until(.seconds(30), { conversation.busy && !picker.keepable().isEmpty }) else { return check(false, "\(what): it begins: \(bench.log.all), \(String(describing: chat.away?.trouble)), \(conversation.status), \(conversation.notice ?? "-"), \(picker.keepable().count)") }
+            let kept = [ChatPermission.auto, .bypass].contains(mode) ? ChatPermission.inFolder : mode == .inFolder ? .ask : mode
+            check(conversation.permission == (mode == .inFolder ? .ask : .inFolder) && picker.keepable().first?.mode == kept.rawValue, "\(what): while it is on its own the stricter mode is kept: \(conversation.permission.rawValue), \(picker.keepable().first?.mode ?? "-")")
+            let waits = ["hour", "circles", "battery"].contains(end)
+            if waits { conversation.draft = "Then the docs"; conversation.queue(.end) }
+            bench.log.all = []
+            switch end {
+            case "hour": bench.ahead += 9 * 3_600
+            case "circles":
+                for index in 0 ..< 5 {
+                    await bench.engine.say(.toolStarted(id: "s\(index)", name: "Bash", kind: .execute, title: "npm test"))
+                    await bench.engine.say(.toolInput(id: "s\(index)", #"{"command":"npm test"}"#))
+                    await bench.engine.say(.toolFinished(id: "s\(index)", output: "1 failing", failed: true))
+                }
+            case "battery": picker.laterMac = { _ in LaterMac(onBattery: true, charge: 40, free: 100_000_000_000) }
+            case "engine":
+                bench.answers = false
+                await bench.engine.say(.notice(id: "r", ChatNote(level: .warning, text: "Connection error", retry: .init(attempt: 1))))
+                try? await Task.sleep(for: .milliseconds(200))
+                bench.ahead += 1_860
+            case "proof":
+                // Its trial could write outside, and says so.
+                guard let ask = chat.fence?.run?.asked else { return check(false, "\(what): it has a fence") }
+                let receipt = Fence.receipt(for: ask)
+                try fm.createDirectory(at: receipt.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data("open \(ask.nonce)".utf8).write(to: receipt)
+                bench.holds = false
+            // One that Don't Ask in This Folder would answer: it was asked of the person all the same.
+            case "asks": await bench.asks(mode == .inFolder ? .execute : .fetch, "npm test")
+            case "done": await bench.engine.say(.turnEnded(.endTurn, usage: nil))
+            case "error": await bench.engine.say(.turnEnded(.error("API Error: 400 prefill_memory_exceeded"), usage: nil))
+            case "gone": await bench.engine.die("it fell")
+            case "back": chat.away?.back()
+            case "stop": chat.interrupt()
+            default: picker.freeze()
+            }
+            var looser = false
+            guard await until(.seconds(20), {
+                if chat.away == nil, end != "quit", picker.keepable().first?.mode != conversation.permission.rawValue { looser = true }
+                return chat.away == nil
+            }) else { return check(false, "\(what): it ends: \(bench.log.all)") }
+            if end == "quit" {
+                check(picker.keepable().first?.mode == kept.rawValue, "\(what): the next start has the stricter mode: \(picker.keepable().first?.mode ?? "-")")
+                picker.thaw()
+                await bench.terminals.closeAll()
+                continue
+            }
+            if end == "asks" {
+                for _ in 0 ..< 25 { try? await Task.sleep(for: .milliseconds(20)) }
+                check(conversation.pendingApproval != nil && !bench.log.all.contains { $0.hasPrefix("respond") } && conversation.permission.told == .ask, "\(what): its card waits for the person, and no mode answers it: \(bench.log.all), \(conversation.permission.rawValue)")
+                check(picker.keepable().first?.mode == conversation.permission.rawValue, "\(what): what is kept meanwhile is what the composer shows: \(picker.keepable().first?.mode ?? "-")")
+                await bench.engine.say(.approvalResolved(id: "a1", .chosen(.once)))
+                await bench.engine.say(.turnEnded(.endTurn, usage: nil))
+            } else if end == "back" { await bench.engine.say(.turnEnded(.endTurn, usage: nil)) }
+            let back = await until(.seconds(10)) {
+                if picker.keepable().first?.mode != conversation.permission.rawValue { looser = true }
+                return conversation.permission == mode && chat.returning == nil && !conversation.busy
+            }
+            check(back, "\(what): afterwards it is in the mode from before: \(conversation.permission.rawValue), \(String(describing: runner.record.end)), \(conversation.status), \(bench.log.all)")
+            check(!looser && chat.modeBefore == nil && picker.keepable().first?.mode == mode.rawValue, "\(what): and so is what is kept, at no moment another than the composer's: \(picker.keepable().first?.mode ?? "-")")
+            if conversation.running { let told = await bench.engine.mode; check(told == mode.told, "\(what): its harness was told: \(told.rawValue)") }
+            if waits { check(conversation.queued.map(\.text) == ["Then the docs"] && conversation.queued.allSatisfy(\.kept) && conversation.draft.isEmpty, "\(what): what waited is in the queue still: \(conversation.queued.map(\.text)), \(conversation.draft)") }
+            let ended = switch runner.record.end { case .hour: "hour"; case .circles: "circles"; case .mac: "battery"; case .engine: "engine"; case .unkept: "proof"; case .asks: "asks"; case .done: "done"; case .error: "error"; case .ended: "gone"; default: end }
+            check(ended == end, "\(what): and it ended for that: \(String(describing: runner.record.end))")
+            await bench.terminals.closeAll()
+        } }
+
+        // A mode chosen by hand while the one from before is still on its way stays, asking first as well.
+        let bench = try Bench(root.appendingPathComponent("chosen")), chat = await bench.open(), picker = bench.picker
+        guard let conversation = chat.conversation else { return }
+        func asked(_ id: String) async -> Bool {
+            await picker.choose(.auto, for: conversation)
+            conversation.draft = "Add the export"
+            guard await bench.go(chat) != nil, await until(.seconds(30), { conversation.busy }) else { return false }
+            await bench.asks(.fetch, "Fetch a page", id)
+            return await until(.seconds(20)) { chat.away == nil && chat.returning == .auto && conversation.permission == .ask }
+        }
+        func answered(_ id: String) async {
+            await bench.engine.say(.approvalResolved(id: id, .chosen(.once)))
+            await bench.engine.say(.turnEnded(.endTurn, usage: nil))
+            _ = await until { !conversation.busy }
+            for _ in 0 ..< 15 { try? await Task.sleep(for: .milliseconds(20)) }
+        }
+        check(await asked("b1"), "Its card waits, and Auto is on its way back")
+        await picker.choose(.ask, for: conversation)
+        await answered("b1")
+        check(conversation.permission == .ask && picker.keepable().first?.mode == "ask", "Ask First, chosen meanwhile, stays: \(conversation.permission.rawValue), \(picker.keepable().first?.mode ?? "-")")
+        check(await asked("b2"), "Once more")
+        await picker.choose(.bypass, for: conversation)
+        await answered("b2")
+        check(await until { conversation.permission == .auto }, "One that is refused in the middle of a turn leaves Auto on its way: \(conversation.permission.rawValue)")
+        await bench.terminals.closeAll()
+
+        // Cancel in the moment in which the harness is being told.
+        let late = try Bench(root.appendingPathComponent("late")), other = await late.open()
+        late.picker.switchFence(other, on: true)
+        _ = await until(.seconds(10)) { other.fence?.on == true && other.conversation?.running == true }
+        guard let talk = other.conversation else { return }
+        await late.picker.choose(.acceptEdits, for: talk)
+        talk.draft = "Add the export"
+        await late.engine.lags(true)
+        late.log.all = []
+        let going = Task { await late.go(other, blocked: false) }
+        check(await until { late.log.all.contains("mode ask") }, "The harness is being told: \(late.log.all)")
+        other.away?.back()
+        _ = await until { other.away == nil }
+        await late.engine.lags(false)
+        _ = await going.value
+        check(await until { talk.permission == .acceptEdits && other.returning == nil } && !late.log.all.contains { $0.hasPrefix("send") }, "Cancelled just then it is in its mode all the same: \(talk.permission.rawValue), \(late.log.all)")
+        await late.terminals.closeAll()
     }
 
     /// The app goes in the middle: what the next one finds.
@@ -456,7 +606,10 @@ extension Tests {
         try? await chat.conversation?.setPermission(mode)
         check(chat.conversation?.permission == mode, "Killed, \(mode.rawValue): it begins in that mode")
         chat.conversation?.draft = "Add the export"
-        guard let runner = await bench.go(chat), await until(.seconds(10), { chat.conversation?.busy == true && chat.conversation?.permission == .inFolder }) else { return check(false, "Killed, \(mode.rawValue): it is on its own, and doesn't ask") }
+        let gone = await bench.go(chat)
+        guard let runner = gone, await until(.seconds(20), { chat.conversation?.busy == true && chat.conversation?.permission == .inFolder }) else {
+            return check(false, "Killed, \(mode.rawValue): it is on its own, and doesn't ask: \(String(describing: gone?.trouble)), \(String(describing: gone?.record.end)), \(String(describing: chat.conversation?.phase)), \(String(describing: chat.conversation?.setup?.words)), \(bench.log.all)")
+        }
         await bench.asks(.execute, "npm test")
         check(await until { bench.log.all.contains("respond once") }, "Killed, \(mode.rawValue): on its own nobody is asked for a command")
         let kept = try JSONDecoder().decode([KeptChat].self, from: JSONEncoder().encode(bench.picker.keepable())), file = try Data(contentsOf: bench.picker.store.file(AwayFile.name))
@@ -471,7 +624,9 @@ extension Tests {
         guard let back = next.terminals.chats.first, let conversation = back.conversation else { return check(false, "Killed, \(mode.rawValue): the chat is there again") }
         for _ in 0 ..< 25 { try? await Task.sleep(for: .milliseconds(20)) }
         check(back.away == nil && !back.wakeful && next.awake.last != true && next.log.all.isEmpty, "Killed, \(mode.rawValue): nothing goes on by itself, and the Mac may sleep: \(next.log.all)")
-        check(conversation.permission == mode && next.picker.keepable().first?.mode == mode.rawValue, "Killed, \(mode.rawValue): the chat has the mode from before: \(conversation.permission.rawValue), \(next.picker.keepable().first?.mode ?? "-")")
+        // One that asked less than Don't Ask in This Folder has that one now, and its own again only by the person's hand.
+        let found: ChatPermission = [.auto, .bypass].contains(mode) ? .inFolder : mode
+        check(conversation.permission == found && next.picker.keepable().first?.mode == found.rawValue, "Killed, \(mode.rawValue): the chat has the stricter mode: \(conversation.permission.rawValue), \(next.picker.keepable().first?.mode ?? "-")")
         check(next.picker.aways.record(of: back)?.end == .closed, "Killed, \(mode.rawValue): its time alone is over")
         guard await until(.seconds(10), { next.line(back) != nil }), let line = next.line(back), let record = line.away else { return check(false, "Killed, \(mode.rawValue): a line says so") }
         check(line.text.hasPrefix("On its own from ") && line.text.contains("Then Shellstar was closed."), "Killed, \(mode.rawValue): a line says so: \(line.text)")
@@ -482,14 +637,28 @@ extension Tests {
         guard await until(.seconds(10), { next.log.all.last == "send Go on" }) else { return check(false, "Killed, \(mode.rawValue): the next message goes: \(next.log.all)") }
         await next.asks(.execute, "rm -rf dist")
         for _ in 0 ..< 25 { try? await Task.sleep(for: .milliseconds(20)) }
-        // One that didn't ask in its folder before doesn't now either, as the person has it. Every other asks.
+        // In Don't Ask in This Folder, as it is found, that runs. In every other it is asked about.
         let answered = next.log.all.contains { $0.hasPrefix("respond") }
-        check(answered == (mode == .inFolder) && (conversation.pendingApproval != nil) == (mode != .inFolder), "Killed, \(mode.rawValue): and the next command \(mode == .inFolder ? "runs as before" : "is asked about"): \(next.log.all)")
+        check(answered == (found == .inFolder) && (conversation.pendingApproval != nil) == (found != .inFolder), "Killed, \(mode.rawValue): and the next command \(found == .inFolder ? "runs in its folder" : "is asked about"): \(next.log.all)")
         // What was added stays until the person puts it back: the careful side.
         check(next.log.all.first?.contains("kept blocked") == true, "Killed, \(mode.rawValue): still kept and off the internet: \(next.log.all)")
+        if conversation.pendingApproval != nil { await next.engine.say(.approvalResolved(id: "a1", .chosen(.once))) }
+        await next.engine.say(.turnEnded(.endTurn, usage: nil))
+        _ = await until { !conversation.busy }
+        next.picker.awayPutBack(back, record)
+        check(await until(.seconds(20)) { conversation.permission == mode && next.picker.awayStill(back, record) == nil && conversation.running }, "Killed, \(mode.rawValue): Put Back brings back its own: \(conversation.permission.rawValue), \(next.log.all)")
         runner.back()
         await bench.terminals.closeAll()
         await next.terminals.closeAll()
+    }
+
+    /// Which of two modes is kept, by each harness's own names for them.
+    private static func awayStricter() {
+        for (tool, before, shown, kept) in [("claude", "ask", "in-folder", "ask"), ("claude", "acceptEdits", "in-folder", "acceptEdits"), ("claude", "auto", "in-folder", "in-folder"), ("claude", "bypass", "in-folder", "in-folder"), ("claude", "in-folder", "ask", "ask"),
+                                            ("claude", "dontAsk", "in-folder", "in-folder"), ("qwen", "yolo", "in-folder", "in-folder"), ("qwen", "default", "in-folder", "default"), ("goose", "auto", "in-folder", "in-folder"), ("vibe", "accept-edits", "in-folder", "accept-edits"), ("pi", "bypass", "in-folder", "in-folder")] {
+            let found = PickerState.stricter(ChatPermission(rawValue: before), ChatPermission(rawValue: shown), in: ChatSessionController.modes(tool), harness: tool)
+            check(found.rawValue == kept, "\(tool): of \(before) and \(shown) the stricter is kept: \(found.rawValue)")
+        }
     }
 
     // Check 17.

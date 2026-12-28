@@ -171,6 +171,8 @@ extension PickerState {
     private func awayHold(_ chat: OpenChat, _ runner: AwayRunner?) -> Bool {
         let conversation = chat.conversation
         if let runner {
+            chat.stopGoingBack()
+            chat.choseMode = false
             chat.modeBefore = ChatPermission(rawValue: runner.record.before)
             conversation?.mayStart = { [weak runner] in await runner?.beforeMessage() }
             conversation?.staysAfterFailure = { AwayRule.queue.holds }
@@ -181,7 +183,8 @@ extension PickerState {
             conversation?.tellsAlone = false
         }
         let awake = terminals.leaveAlone(chat, runner)
-        if runner != nil { Task { await remember() } }
+        // At its end too: from then on the mode that shows is the one to come back in.
+        Task { await remember() }
         return awake
     }
     /// The trials that need no chat, before the sheet closes over a turn that runs: whether this Mac can hold what is switched on at all.
@@ -208,6 +211,36 @@ extension PickerState {
     }
 
     // MARK: The end
+
+    /// A mode chosen by hand ends a time away, and stays: the one from before doesn't come after it, unless this one is refused.
+    func choose(_ mode: ChatPermission, for conversation: ChatSessionController) async {
+        let chat = chat(of: conversation)
+        await chat?.away?.ends()
+        let before = chat?.stopGoingBack()
+        chat?.choseMode = true
+        let chosen = await conversation.asked {
+            // A harness with modes of its own is put in one by its id; the others take the app's permission.
+            // The app's own mode is the app's to set.
+            if conversation.modes.isEmpty || mode == .inFolder { try await conversation.setPermission(mode) } else { try await conversation.setMode(mode.rawValue) }
+        }
+        if !chosen, let before, chat?.away == nil { chat?.goBack(to: before) }
+    }
+
+    /// Of two modes the one that goes less far without asking. Don't Ask in This Folder stands between Accept Edits, which asks before each
+    /// command, and the modes in which the harness decides or nothing asks; one that the app doesn't know goes furthest.
+    static func stricter(_ one: ChatPermission, _ other: ChatPermission, in modes: [ChatModeOption], harness: String) -> ChatPermission {
+        func reach(_ mode: ChatPermission) -> Double {
+            if mode == .inFolder { return AcpHarness.reaches.firstIndex(of: .acceptEdits).map { Double($0) + 0.5 } ?? .infinity }
+            return AcpHarness.reach(mode, in: modes, harness: harness).map(Double.init) ?? .infinity
+        }
+        return reach(one) <= reach(other) ? one : other
+    }
+    /// The mode that is kept with a chat for the next start.
+    func keptMode(_ chat: OpenChat) -> ChatPermission? {
+        guard let conversation = chat.conversation else { return nil }
+        guard AwayRule.mode.holds, let before = chat.modeBefore else { return conversation.permission }
+        return AwayRule.stricter.holds ? Self.stricter(before, conversation.permission, in: conversation.modes, harness: chat.tool) : before
+    }
 
     /// The chat's line, and the one call.
     private func awayOver(_ chat: OpenChat, _ record: AwayRecord, _ sight: AwaySight) {
@@ -247,6 +280,9 @@ extension PickerState {
             }
             var switches = network.wanted(chat.id)
             if blocked { switches.blocked = false }
+            // Its own mode begins with this start: the one that was still on its way, or after a crash, which left the stricter one, by this hand
+            // and no sooner.
+            if let before = chat.stopGoingBack() ?? (record.end == .closed && !chat.choseMode ? ChatPermission(rawValue: record.before) : nil) { conversation.begins(in: before) }
             await putBack(chat, switches)
             // The record has it now. From here on the chat is as its project says again, as before.
             if fenced, !record.apart, chat.fenceChoice == Fence.Setting(on: false) { chat.fenceChoice = nil }
@@ -361,6 +397,8 @@ extension PickerState {
         guard limits.unasked else { return conversation.asksAgain() }
         guard conversation.permission != .inFolder else { return }
         try? await conversation.setPermission(.inFolder)
+        // The person came back while its harness was being told.
+        if runner?.on != true { backToMode() }
     }
 
     func say(_ word: AwayWord) async -> Bool {
@@ -419,24 +457,14 @@ extension PickerState {
     func backToMode() {
         guard let chat, let conversation, let before = runner.map({ ChatPermission(rawValue: $0.record.before) }) else { return }
         if !AwayRule.limits.holds { chat.fenceChoice = nil }
-        if !limits.unasked, before == .inFolder, conversation.permission == .ask {
-            chat.modeBefore = nil
-            Task { [weak conversation] in try? await conversation?.setPermission(.inFolder) }
-            return
-        }
+        // What is written down for a crash is never looser than what its composer says.
+        if AwayRule.shown.holds { chat.modeBefore = nil }
+        // One that didn't ask in its folder, and was to ask while nobody was there.
+        let asked = !limits.unasked && before == .inFolder && conversation.permission == .ask
         // Another mode than its own was chosen meanwhile, by hand or by the harness: that one stays.
-        guard AwayRule.mode.holds, limits.unasked, conversation.permission == .inFolder, before != .inFolder else { return chat.modeBefore = nil }
+        guard AwayRule.mode.holds, asked || limits.unasked && conversation.permission == .inFolder && before != .inFolder else { return }
         // Asking comes first, and at once. It is what the harness was told all the while.
         conversation.asksAgain()
-        guard before != .ask else { return chat.modeBefore = nil }
-        Task { [weak chat, weak conversation] in
-            while let chat, let conversation, chat.conversation === conversation, chat.away == nil, conversation.permission.told == .ask {
-                do {
-                    if !conversation.modes.isEmpty, conversation.modes.contains(where: { $0.id == before.rawValue }) { try await conversation.setMode(before.rawValue) } else { try await conversation.setPermission(before) }
-                    break
-                } catch { try? await Task.sleep(for: .seconds(2)) }
-            }
-            if chat?.away == nil { chat?.modeBefore = nil }
-        }
+        if before != .ask { chat.goBack(to: before) }
     }
 }

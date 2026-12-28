@@ -65,8 +65,33 @@ extension Tests {
         meter.take(.textDelta(id: "m2", "Hi"), turn: "t2", at: start.addingTimeInterval(52))
         meter.take(.turnEnded(.endTurn, usage: nil), turn: nil, at: start.addingTimeInterval(53))
         check(meter.figures["t2"]?.prefill == 1450 && meter.figures["t2"]?.generation == 41 && meter.figures["t2"]?.output == 64
-              && meter.figures["t2"].map { abs(($0.cached ?? 0) - 0.6) < 0.001 } == true && meter.engine == nil,
+              && meter.engine == nil,
               "What the engine said during the turn wins over the guesses, and is forgotten when the turn ends")
+        check(meter.figures["t2"].map { abs(($0.cached ?? 0) - 0.375) < 0.001 } == true,
+              "The cache's share on oMLX: 18,600 it held and 31,000 left to read are 38% of the prompt, not 60%: \(meter.figures["t2"]?.cached ?? -1)")
+        // What oMLX 0.8.6 answered in the VM while it read a prompt of 10,680 tokens of which it held 6,400. The request stands under
+        // `waiting` and `prefilling` at once, and `total` is what is left to read.
+        let real = Data(#"""
+            {"active_models": {"models": [{"id": "Qwen3-4B-Instruct-2507-4bit", "is_loading": false, "loading_elapsed_seconds": null,
+              "loading_remaining_seconds_estimate": null, "active_requests": 1, "waiting_requests": 1,
+              "waiting": [{"request_id": "6d8c80cf", "queue_position": 1, "elapsed_seconds": 10.699691459005408, "prompt_tokens": 10680}],
+              "activities": [], "prefilling": [{"request_id": "6d8c80cf", "processed": 2048, "total": 4280, "speed": 0.0, "eta": null, "elapsed": 1.2,
+              "phase": "prefill", "detail": null, "prompt_tokens": 10680, "cached_tokens": 6400}], "generating": []}]}}
+            """#.utf8)
+        /// A turn in a harness that gives no cached count, whose engine said this while it waited.
+        func share(_ data: Data, _ name: String) -> Double? {
+            let meter = ChatTurnMeter()
+            meter.take(.turnStarted(id: "r"), turn: "r", at: start)
+            meter.heard(EngineTurnActivity.omlx(data, model: [name]), at: start.addingTimeInterval(11))
+            meter.take(.textDelta(id: "m", "Yes."), turn: "r", at: start.addingTimeInterval(12))
+            meter.take(.turnEnded(.endTurn, usage: nil), turn: nil, at: start.addingTimeInterval(12))
+            return meter.figures["r"]?.cached
+        }
+        let held = share(real, "Qwen3-4B-Instruct-2507-4bit")
+        check(held.map { abs($0 - 6400.0 / 10680) < 0.001 } == true, "oMLX's own answer: 6,400 of a prompt of 10,680 from the cache are 60%: \(held ?? -1)")
+        // Splash's row counts the whole prompt and says nothing of its cache.
+        let splash = Data(#"{"active_models": {"models": [{"id": "s", "prefilling": [{"request_id": "a", "processed": 9000, "total": 12000, "speed": 800, "eta": 4, "elapsed": 3, "detail": null}]}]}}"#.utf8)
+        check(share(splash, "s") == nil, "A row without the cache's count gives no share")
         // Three requests, each reading 2,000 new tokens in 1 second and writing 50 in the next one: what each harness says of them.
         func turn(_ id: String, end: ChatUsage?) -> ChatTurnFigures? {
             let meter = ChatTurnMeter()

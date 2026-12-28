@@ -1163,6 +1163,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "stuck" { try await stuck(temp); return }
         // SHELLSTAR_TEST_ONLY=chatmodel runs the checks of the Chat view's model, its reducer and its pipes alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatmodel" { try await chatModel(temp); return }
+        // SHELLSTAR_TEST_ONLY=whyslow runs of these the figures of a turn and why it was slow alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "whyslow" { chatLocal(); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "engines" { try await engines(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "endpointyes" { try await endpointYes(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chathome" { try await chatHome(temp); return }

@@ -18,15 +18,22 @@ struct EngineTurnActivity: Equatable, Sendable {
     var loading: Loading?
     /// Requests ahead of it in the engine's queue, where it waits.
     var queued: Int?
-    /// The prompt being read: tokens read of all of them, those the cache held, the speed, the seconds left.
+    /// The prompt being read: tokens read of those that have to be, the ones the cache held, which are not among them, the speed,
+    /// the seconds left, and how long the whole prompt is, where the engine says.
     struct Reading: Equatable, Sendable {
         var done: Int
         var total: Int
         var cached: Int?
         var speed: Double?
         var left: Double?
+        var prompt: Int?
         /// How far it is read, from 0 to 1.
         var share: Double { min(1, max(0, Double(done) / Double(max(1, total)))) }
+        /// The part of the whole prompt that the cache held, from 0 to 1.
+        var held: Double? {
+            guard let cached, case let whole = prompt ?? cached + total, whole > 0, cached <= whole else { return nil }
+            return Double(cached) / Double(whole)
+        }
     }
     var reading: Reading?
     /// The reply being written: its tokens so far and the speed.
@@ -58,7 +65,7 @@ struct EngineTurnActivity: Equatable, Sendable {
         let rows = (entry["prefilling"] as? [[String: Any]] ?? []).compactMap { row -> Reading? in
             guard let done = count(row["processed"]), let total = count(row["total"]), total > 0 else { return nil }
             return Reading(done: min(done, total), total: total, cached: count(row["cached_tokens"]), speed: number(row["speed"]),
-                           left: number(row["eta"]))
+                           left: number(row["eta"]), prompt: count(row["prompt_tokens"]).flatMap { $0 > 0 ? $0 : nil })
         }
         found.reading = rows.max { Double($0.done) / Double($0.total) < Double($1.done) / Double($1.total) }
         let writing = (entry["generating"] as? [[String: Any]] ?? []).compactMap { row -> Writing? in
@@ -448,7 +455,7 @@ final class ChatTurnMeter {
                                            : output.flatMap { took >= 1 ? Double($0) / took : nil })
         let input = usage.input ?? 0, cached = usage.cachedInput ?? 0
         if input + cached > 0, usage.cachedInput != nil { result.cached = Double(cached) / Double(input + cached) }
-        else if let read, let held = read.cached, read.total > 0 { result.cached = Double(held) / Double(read.total) }
+        else if let held = read?.held { result.cached = held }
         // The engine's own speed, else the new tokens of the turn's prompts over the waits for their first tokens.
         result.prefill = prefill ?? (input > 0 && waited >= 0.5 ? Double(input) / waited : nil)
         if !result.empty { figures[turn] = result }

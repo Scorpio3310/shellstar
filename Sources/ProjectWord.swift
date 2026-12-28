@@ -11,7 +11,7 @@ struct ProjectWord: Equatable {
         case symbol(String)
     }
     enum Act: Equatable {
-        case start, reload, allow, useOllama, source, choose, install, load, overrides, note(HarnessNote)
+        case start, reload, allow, useOllama, source, firstModel, choose, install, load, overrides, note(HarnessNote)
     }
     var text: String
     var sign: Sign
@@ -19,6 +19,10 @@ struct ProjectWord: Equatable {
     var button: String?
     var act: Act?
     var help = ""
+    /// What goes on after `text`, quietly where that warns: a suggestion is no warning.
+    var rest = ""
+    /// What VoiceOver calls the button, where its title doesn't say enough.
+    var spoken: String?
     var inLine: Bool { tone == .quiet || act == .start || act == .reload || act == .allow }
 
     private static func warning(_ text: String, _ button: String? = nil, _ act: Act? = nil, help: String = "") -> ProjectWord {
@@ -30,6 +34,13 @@ struct ProjectWord: Equatable {
         let facts = ChatHeader.Facts(state), engine = state.engine.name, harness = state.harness, catalog = state.catalog
         // Nothing runs without the engine.
         if state.lacksOnlyOMLX { return warning("oMLX is not installed. Ollama is.", "Use Ollama", .useOllama, help: "Runs this project on Ollama") }
+        if let said = state.firstModel {
+            var word = said.model == nil ? warning("\(engine) has no model yet.", "Get a Model…", .source)
+                : warning("\(engine) has no model yet.", "Get It…", .firstModel, help: "Says how \(engine) gets it. Nothing is downloaded before you start it there.")
+            word.rest = said.sentence
+            word.spoken = said.model == nil ? nil : said.spoken
+            return word
+        }
         if !catalog.need.isEmpty, catalog.state != .ready {
             return catalog.lacksModel ? warning(catalog.need, "Get a Model…", .source) : warning(catalog.need)
         }
@@ -110,6 +121,7 @@ extension PickerState {
         case .reload: perform(.reload)
         case .allow: askEndpoint()
         case .useOllama: pickEngine(.ollama)
+        case .firstModel: getFirstModel()
         case .source, nil: break
         case .choose: choose()
         case .install: showInstall(harness)
@@ -134,7 +146,7 @@ struct ProjectWordView: View {
                 if let model = state.chosen, word.text.isEmpty {
                     TimelineView(.periodic(from: .now, by: 1)) { context in Text(state.progress(model, at: context.date)).monospacedDigit() }
                 } else {
-                    Text(word.text).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                    words.lineLimit(word.rest.isEmpty ? 3 : nil).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .foregroundStyle(word.tone == .warning ? ChatInk.warning : ChatInk.secondary)
@@ -144,6 +156,7 @@ struct ProjectWordView: View {
             } else if let button = word.button {
                 Button(button) { state.act(on: word, choose: choose) }
                     .controlSize(.small).fixedSize().padding(.vertical, -3)
+                    .accessibilityLabel(word.spoken ?? button)
                     .disabled(word.act == .load && state.chosen.map(state.canChange) != true)
             }
         }
@@ -151,6 +164,7 @@ struct ProjectWordView: View {
         .accessibilityElement(children: .contain)
     }
 
+    private var words: Text { word.rest.isEmpty ? Text(word.text) : Text("\(Text(word.text)) \(Text(word.rest.keptGB).foregroundStyle(ChatInk.secondary))") }
     @ViewBuilder private var sign: some View { ProjectSignView(sign: word.sign) }
 }
 

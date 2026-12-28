@@ -11,6 +11,7 @@ extension Tests {
         try await firstModelShows(temp)
         try await firstModelAsksNobody(temp)
         try await firstModelPage(temp)
+        try await firstModelProject(temp)
     }
     private static func day(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 12) -> Date {
         Calendar(identifier: .gregorian).date(from: DateComponents(year: year, month: month, day: day, hour: hour))!
@@ -399,6 +400,36 @@ extension Tests {
             answers.set([.omlx: Catalog(state: .ready, models: [listed("mine")]), .ollama: empty])
             await answered(state)
             check(await soon { has("1 available") } && !has("fits this Mac") && !has("Get "), "Once the engine lists one, the row says that and the suggestion has gone")
+        }
+    }
+
+    /// The line under a project's field says the same, for somebody who opened a folder first.
+    @MainActor static func firstModelProject(_ temp: URL) async throws {
+        let empty = Catalog(state: .empty), folder = temp.appendingPathComponent("first-model/project/shop")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let (state, _) = firstWindow(Store(temp.appendingPathComponent("first-model/page-project")), Shared([.omlx: empty, .ollama: empty]))
+        state.projects = [Project(path: folder.path)]
+        state.path = folder.path
+        await answered(state)
+        let said = state.firstModel!, word = ProjectWord.of(state)
+        check(word.text == "oMLX has no model yet." && word.rest == "Middle-27B by Example fits this Mac's 32 GB: 17.5 GB from Hugging Face, suggested in \(FirstModel.dated)." && word.rest == said.sentence,
+              "Under a project's field it stands in one sentence: \(word.text) \(word.rest)")
+        check(word.button == "Get It…" && word.act == .firstModel && word.spoken == "Get Middle-27B" && word.tone == .warning && !word.inLine, "with the same button, in the place for what is wrong")
+        state.act(on: word) {}
+        check(state.firstModels.asked?.model == said.model, "which says how to get it")
+        state.firstModels.asked = nil
+        state.firstModels.memory = 8
+        let little = ProjectWord.of(state)
+        check(little.text == word.text && little.rest == "8 GB of memory is too little for a model that does well in a harness." && little.act == .source, "Too little memory: the way to every other model stays")
+        state.firstModels.table = []
+        state.firstModels.memory = 32
+        let today = ProjectWord.of(state)
+        check(today.text == state.catalog.need && today.rest.isEmpty && today.act == .source && today.button == "Get a Model…", "Without a row for this Mac it says what it says today: \(today.text)")
+        state.firstModels.table = rows
+        let line = window(ProjectWordView(state: state, word: word) {}.frame(width: 420), CGSize(width: 420, height: 200))
+        defer { line.close() }
+        try await listening {
+            check(await soon { spoken(line).contains { $0.words == "Get Middle-27B" } && spoken(line).contains { $0.words == word.text + " " + word.rest } }, "It is read whole, in one element beside its button: \(spoken(line).map(\.words).filter { !$0.isEmpty })")
         }
     }
 

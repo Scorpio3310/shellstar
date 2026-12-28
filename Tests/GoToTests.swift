@@ -286,7 +286,7 @@ extension Tests {
         func walk(_ menu: NSMenu) { for item in menu.items { items.append(item); if let sub = item.submenu { walk(sub) } } }
         walk(menus.bar)
         func key(_ title: String) -> String? { items.first { $0.title == title }.map(GoToCommand.keys) }
-        check(key("Go To…") == "⌘K" && key("Browse Models…") == "⌥⇧⌘K" && items.filter { GoToCommand.keys($0) == "⌘K" }.count == 1, "goto: ⌘K is Go To… and only that, and the model list has ⇧⌥⌘K: \(key("Go To…") ?? "-"), \(key("Browse Models…") ?? "-")")
+        check(key("Go To…") == "⌘K" && key("Manage Models…") == "⌥⇧⌘K" && items.filter { GoToCommand.keys($0) == "⌘K" }.count == 1, "goto: ⌘K is Go To… and only that, and the model list has ⇧⌥⌘K: \(key("Go To…") ?? "-"), \(key("Manage Models…") ?? "-")")
         let keyed = items.map(GoToCommand.keys).filter { !$0.isEmpty }
         check(Set(keyed).count == keyed.count && keyed.contains("⌥⌘B"), "goto: no two items share a key: \(Dictionary(grouping: keyed) { $0 }.filter { $0.value.count > 1 }.keys)")
         check(!BrowserMenus.keys.contains { $0.key == "k" }, "goto: neither goes before a web page that has a use for it")

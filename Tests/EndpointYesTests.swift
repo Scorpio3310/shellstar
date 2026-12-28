@@ -205,6 +205,9 @@ extension Tests {
         }
         let folder = root.appendingPathComponent("yes-move"), url = "http://studio.lan:8080"
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Store(folder.appendingPathComponent("settings")).saveEndpoint(EndpointSettings(url: url))
+        EndpointYes.say(url)
+        await EndpointYes.settled()
         let homes = [model("local")], clouds = [model("near"), model("kimi-k3:cloud", cloud: true)], fars = [model("far")]
         let here = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .ready, models: homes) })
         let cloud = FakeEngine(kind: .ollama, answer: { _ in Catalog(state: .ready, models: clouds) })
@@ -236,8 +239,8 @@ extension Tests {
         talk.begin()
         _ = await yesSoon { talk.running }
         for engine in [studio as any Engine, cloud] { await state.list(engine, for: "claude") }
-        state.choose(engine: .endpoint, one, talk.panels)
-        guard let row = ModelChoices(state, chat: one, conversation: talk, looked: .endpoint).rows.first(where: { $0.id == "far" }) else { return check(false, "The endpoint's model is listed") }
+        state.readEngines()
+        guard let row = ModelChoices(state, chat: one, conversation: talk).rows.first(where: { $0.model == "far" }) else { return check(false, "The endpoint's model is listed") }
         let starts = made.get()
         state.choose(model: row, one, talk, talk.panels)
         let asks = await yesSoon { state.outsideRequest != nil }, question = state.outsideRequest

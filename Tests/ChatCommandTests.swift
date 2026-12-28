@@ -40,6 +40,7 @@ extension Tests {
         try await chatModelItems()
         try await chatChoices(root)
         try await chatLooks(root)
+        try await modelPanel(root)              // ModelPanelTests.swift
         await chatContextNoteChoice(root)
     }
 

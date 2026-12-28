@@ -545,7 +545,8 @@ actor CodexAppServerEngine: ChatEngine {
     /// The efforts Codex is asked for on `turn/start`. Codex sends the word to the provider as `reasoning.effort`
     /// whatever it is, and keeps it for the turns after; `model/list` has only Codex's own models, never the local one
     /// the chat uses. These are the words every Responses server knows, and the provider decides what each does.
-    nonisolated let efforts = ["low", "medium", "high"]
+    static let levels = ["low", "medium", "high"]
+    nonisolated let efforts = CodexAppServerEngine.levels
 
     /// Codex goes back by whole turns (`thread/revert`), and leaves the files.
     nonisolated var rewinding: ChatRewinding { [.conversation, .turns] }

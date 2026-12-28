@@ -56,7 +56,7 @@ extension ChatSessionController {
         }
         let choices = capabilities.effort ? effortChoices : []
         guard !choices.isEmpty else { throw ChatEngineError.refused("This model takes no effort here.") }
-        if ["auto", "default"].contains(word) {
+        if ["auto", "default", "usual"].contains(word) {
             try await setEffort(nil)
             return tell("Effort: the harness’s own again.")
         }

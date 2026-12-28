@@ -168,7 +168,7 @@ extension ChatCommand {
         "security-review": "checkmark.shield", "context": "gauge.with.dots.needle.33percent", "usage": "chart.bar",
         "recap": "text.alignleft", "rewind": "arrow.uturn.backward", "goal": "flag", "loop": "repeat", "model": "cube",
         "permissions": "hand.raised", "approvals": "hand.raised", "mcp": "server.rack", "skills": "wand.and.stars",
-        "status": "info.circle", "effort": "brain", "fast": "hare", "config": "gearshape", "output-style": "textformat",
+        "status": "info.circle", "effort": "gauge.with.dots.needle.50percent", "fast": "hare", "config": "gearshape", "output-style": "textformat",
         "autocompact": "arrow.down.right.and.arrow.up.left", "color": "paintpalette", "focus": "scope",
         "reload-skills": "arrow.clockwise", "reload-plugins": "arrow.clockwise", "list-agents": "person.2",
         "init": "doc.badge.plus", "doctor": "stethoscope", "insights": "lightbulb", "release-notes": "doc.text",

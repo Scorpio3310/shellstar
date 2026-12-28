@@ -34,6 +34,11 @@ extension PickerState {
             return try self.chatEngine(for: chat, session: start.resume)
         }
         host.keeping = { [weak self] chat in self?.keeping(chat) ?? ChatKeeping() }
+        // As the app's recipes register the model with the harness.
+        host.thinks = { [weak self] chat, model in
+            guard let self, self.catalog(of: chat).model(model) != nil else { return nil }
+            return self.profile(of: chat, model: model).reasons
+        }
         host.unasked = { [weak self] chat in self.map { let setting = $0.fence(of: chat); return setting.on && setting.unasked } ?? false }
         // A folder the person has not trusted yet is asked about before the harness runs anything of it.
         host.trust = .standard

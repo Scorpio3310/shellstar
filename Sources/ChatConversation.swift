@@ -1519,10 +1519,12 @@ enum ChatEffort {
         var title: String
         /// The next message goes with it.
         var on: Bool
+        /// It is the one the harness goes by until another is chosen.
+        var usual = false
     }
 
     /// The levels, least first, with a mark on exactly one: what the next message goes with, as the harness says it, else as
-    /// it was chosen. The harness's own is named as the default. While it goes by one that it doesn't say, or where its own
+    /// it was chosen. The harness's own is marked as the usual one. While it goes by one that it doesn't say, or where its own
     /// isn't known, there is a Default instead, marked while nothing was chosen, and there to go back to.
     static func choices(_ efforts: [String], chosen: String?, standing: Standing) -> [Choice] {
         guard !efforts.isEmpty else { return [] }
@@ -1530,18 +1532,24 @@ enum ChatEffort {
         let mark = standing.now ?? chosen ?? (efforts.contains(own) ? own : nil)
         var levels = efforts.filter { $0 == own } + efforts.filter { $0 != own }
         // A level from the harness's settings, or from its terminal, may be none of those it is asked for here.
-        for level in [mark, standing.own].compactMap({ $0 }) where !levels.contains(level) { levels.append(level) }
+        for level in [mark, standing.own].compactMap({ $0 }) where !levels.contains(level) { levels.insert(level, at: level == own ? 0 : levels.count) }
         let unnamed = mark == nil || standing.own == nil && standing.returns && !levels.contains(own)
-        return (unnamed ? [Choice(id: nil, title: title(own), on: mark == nil)] : [])
-            + levels.map { Choice(id: $0, title: title($0) + ($0 == standing.own && !levels.contains(own) && !unnamed ? " · default" : ""), on: $0 == mark) }
+        return (unnamed ? [Choice(id: nil, title: title(own), on: mark == nil, usual: true)] : [])
+            + levels.map { Choice(id: $0, title: title($0), on: $0 == mark, usual: !unnamed && $0 == (levels.contains(own) ? own : standing.own)) }
     }
-    private static let own = "default"
+    static let own = "default"
 
-    /// The effort's name where it is not the harness's own, for the composer's button: "Low". Nil while the harness goes by its
-    /// own, whichever that is.
-    static func named(_ choices: [Choice], standing: Standing) -> String? {
-        guard let id = choices.first(where: \.on)?.id, id != own, id != standing.own else { return nil }
-        return title(id)
+    /// The words the harnesses have for how much a model thinks, least first.
+    private static let scale = ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+    /// What stands at the end of each level's row: that it is the usual one, and at the two ends that they are the quickest and
+    /// the slowest. Those only where the harness's words are steps of one scale, and the model thinks at all (`thinks`).
+    static func notes(_ choices: [Choice], thinks: Bool) -> [String] {
+        let named = choices.indices.filter { ![nil, own].contains(choices[$0].id) }
+        let steps = named.map { choices[$0].id.flatMap { scale.firstIndex(of: $0.lowercased()) } ?? -1 }
+        let ends = thinks && steps.count > 2 && !steps.contains(-1) && zip(steps, steps.dropFirst()).allSatisfy(<)
+        return choices.indices.map { at in
+            choices[at].usual ? "usual" : !ends ? "" : at == named.first ? "quickest" : at == named.last ? "slowest" : ""
+        }
     }
 
     /// What each harness last said its own effort is, for each model. Claude Code's records, Pi's and an agent's have the level
@@ -1559,27 +1567,86 @@ enum ChatEffort {
             }
         }
         private var said: [String: String] = [:]
-        /// Which efforts it offered, so that one can be chosen before a chat begins.
+        /// Which efforts it offered, so that one can be chosen before a chat begins. An empty list: it ran with the model and
+        /// offered none.
         private var offered: [String: [String]] = [:]
         /// Where it has Ultracode.
         private var splitting: Set<String> = []
 
-        func splits(_ harness: String, _ model: String) -> Bool { splitting.contains(harness + " " + model) }
+        /// Stands in the place of a model for all those that a harness treats alike.
+        private static let every = "*"
+        /// A name of Claude Code's own models, an alias of one, or what may be either: those have levels of their own there.
+        static func claudes(_ model: String) -> Bool {
+            let low = model.lowercased()
+            return ["default", "best"].contains(low) || ["claude", "opus", "sonnet", "haiku", "fable", "mythos"].contains(where: low.contains)
+        }
+        /// Whether what the harness says of its levels with one model holds for the others as well, as its program has it (read in
+        /// December 2026). Claude Code 2.1.353 gives every model it doesn't know the levels of its default
+        /// (`ClaudeStreamModel.find`). Codex is asked for the same three with any (`CodexAppServerEngine.levels`). Mistral Vibe
+        /// 3.2.4 has one list for a model whose settings name none, as the app's recipe does, and Hermes Agent 1.0.4 one for
+        /// all. Pi 1.10.0 goes by whether the model was registered as one that thinks (`Recipe.piModel`). Oh My Pi and OpenCode
+        /// go by the model's name, and of the others nothing is known: what they said holds for that model alone.
+        private static func alike(_ harness: String, _ model: String, thinks: Bool?) -> Bool {
+            switch harness {
+            case "codex", "vibe", "hermes": true
+            case "claude": !claudes(model)
+            case "pi": thinks == true
+            default: false
+            }
+        }
+        /// What was said last where that holds for the model too, then what was said of the model itself. What an earlier version
+        /// of the app kept has only the models: there it holds where all of them say the same.
+        private func known<Value: Hashable>(_ kept: [String: Value], _ harness: String, _ model: String, thinks: Bool?) -> Value? {
+            guard Self.alike(harness, model, thinks: thinks) else { return kept[harness + " " + model] }
+            if let last = kept[harness + " " + Self.every] ?? kept[harness + " " + model] { return last }
+            let others = Set(kept.filter { $0.key.hasPrefix(harness + " ") && Self.alike(harness, String($0.key.dropFirst(harness.count + 1)), thinks: true) && $0.value as? [String] != [] }.values)
+            return others.count == 1 ? others.first : nil
+        }
+        /// Where what it says of this model is written: for the model, and for those it treats alike.
+        private static func places(_ harness: String, _ model: String, thinks: Bool?) -> [String] {
+            [harness + " " + model] + (alike(harness, model, thinks: thinks) ? [harness + " " + every] : [])
+        }
+
+        func splits(_ harness: String, _ model: String) -> Bool {
+            guard !model.isEmpty else { return false }
+            return Self.places(harness, model, thinks: nil).contains(where: splitting.contains)
+                || Self.alike(harness, model, thinks: nil) && splitting.contains { $0.hasPrefix(harness + " ") && Self.alike(harness, String($0.dropFirst(harness.count + 1)), thinks: nil) }
+        }
         func keepSplits(_ harness: String, _ model: String) {
-            guard !model.isEmpty, splitting.insert(harness + " " + model).inserted else { return }
+            guard !model.isEmpty else { return }
+            let places = Self.places(harness, model, thinks: nil)
+            guard !places.allSatisfy(splitting.contains) else { return }
+            splitting.formUnion(places)
             defaults?.set(splitting.sorted(), forKey: Self.splitsKey)
         }
-        func levels(_ harness: String, _ model: String) -> [String]? { offered[harness + " " + model] }
-        func keep(levels: [String], _ harness: String, _ model: String) {
-            guard !model.isEmpty, self.levels(harness, model) ?? [] != levels else { return }
-            offered[harness + " " + model] = levels.isEmpty ? nil : levels
+        /// The levels the harness has for a model, as far as that is certain before it runs with it. `thinks`: whether the model
+        /// does, which some go by.
+        func levels(_ harness: String, _ model: String, thinks: Bool? = nil) -> [String]? {
+            if harness == "codex" { return CodexAppServerEngine.levels }
+            guard !model.isEmpty, !lacks(harness, model, thinks: thinks) else { return nil }
+            return known(offered, harness, model, thinks: thinks).flatMap { $0.isEmpty ? nil : $0 }
+        }
+        /// Whether it is known that the harness has none for this model: it ran with it and offered none. Pi says so of every
+        /// model that is registered as one that doesn't think.
+        func lacks(_ harness: String, _ model: String, thinks: Bool? = nil) -> Bool {
+            offered[harness + " " + model] == [] || harness == "pi" && thinks == false
+        }
+        func keep(levels: [String], _ harness: String, _ model: String, thinks: Bool? = nil) {
+            guard !model.isEmpty else { return }
+            // That it offered none is said of this model alone.
+            let places = levels.isEmpty ? [harness + " " + model] : Self.places(harness, model, thinks: thinks)
+            guard places.contains(where: { offered[$0] != levels }) else { return }
+            for place in places { offered[place] = levels }
             defaults?.set(offered, forKey: Self.levelsKey)
         }
 
-        func own(_ harness: String, _ model: String) -> String? { said[harness + " " + model] }
+        /// The harness's own level. Pi keeps one for each model in its settings, the others one for all.
+        func own(_ harness: String, _ model: String) -> String? { known(said, harness, model, thinks: nil) }
         func keep(_ level: String?, _ harness: String, _ model: String) {
-            guard !model.isEmpty, own(harness, model) != level else { return }
-            said[harness + " " + model] = level
+            guard !model.isEmpty else { return }
+            let places = Self.places(harness, model, thinks: nil)
+            guard places.contains(where: { said[$0] != level }) else { return }
+            for place in places { said[place] = level }
             defaults?.set(said, forKey: Self.key)
         }
     }

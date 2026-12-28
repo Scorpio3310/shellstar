@@ -214,6 +214,8 @@ struct UnloadRequest: Equatable {
     var tells = true
     /// The harnesses of the running chats that use the model, once per chat.
     var chats: [String] = []
+    /// The engine it is on, by its identity, where that isn't the window's.
+    var elsewhere: String? = nil
     var message: String {
         let busy = switch active {
         case nil: "\(engine) \(tells ? "did" : "does") not say whether it is answering a request."
@@ -997,18 +999,6 @@ final class PickerState {
         watch.find(state, of: target.identity)
         return state
     }
-    /// Whether the other engines answer, for the model's panel, which asks each once as it opens.
-    private(set) var engineLooks: [EngineKind: Catalog.State] = [:]
-    /// Only those on this Mac, and those that are there: to look at a list sends nothing to another computer.
-    func lookAtEngines() async {
-        for kind in EngineKind.allCases where kind != engine.kind && !(kind == .endpoint && endpoint == nil) {
-            let other = engines(kind, store)
-            guard other.local else { continue }
-            let found = await services.health(other)
-            guard !Task.isCancelled else { return }
-            if engineLooks[kind] != found { engineLooks[kind] = found }
-        }
-    }
     /// What engines other than the window's last answered when they were asked for their models, for the chats that run on
     /// them, by the engine's identity.
     private(set) var lists: [String: Catalog] = [:]
@@ -1023,8 +1013,23 @@ final class PickerState {
         guard let other = otherEngine(of: chat) else { return }
         await list(other, for: chat.tool)
     }
-    /// The same of any engine but the window's, as the model's panel asks one that is only looked at.
+    /// The requests for a list that are on their way, by the engine they went to.
+    @ObservationIgnored private var listings: [String: (tool: String, task: Task<Void, Never>)] = [:]
+    /// The same of any engine but the window's, as the model's panel asks them all. One request at a time to each: who asks
+    /// meanwhile waits for that answer, and asks again only for another harness.
     func list(_ other: any Engine, for tool: String) async {
+        while let under = listings[other.identity] {
+            await under.task.value
+            if under.tool == tool || Task.isCancelled { return }
+        }
+        let task = Task {
+            await takeList(other, for: tool)
+            listings[other.identity] = nil
+        }
+        listings[other.identity] = (tool, task)
+        await task.value
+    }
+    private func takeList(_ other: any Engine, for tool: String) async {
         let id = other.identity, answer = await fetch(other, tool)
         let found = enginesFound[id], says = answer.state == .empty ? .ready : answer.state
         // A server busy with a long prompt answers late: what it listed before still stands, as in the window.
@@ -2136,6 +2141,7 @@ final class PickerState {
         defer { askAboutEndpoint() }
         let next = engines(store.engine(for: path), store)
         guard next.identity != engine.identity else { return }
+        leaveChanges(on: engine)
         engine = next
         catalog = Catalog(state: .checking, engine: next.name)
         // What the window counted against the engine before says nothing of this one.
@@ -3844,11 +3850,28 @@ final class PickerState {
 
     // MARK: Model memory
 
-    func loading(_ model: Model) -> Bool { model.loading || transitions[model.id] == .loading }
-    func unloading(_ model: Model) -> Bool { transitions[model.id] == .unloading }
+    /// The changes asked for on engines that aren't the window's, or weren't when they began, and when each load did: by the engine's
+    /// identity and the model (`place`).
+    private(set) var changesElsewhere: [String: Transition] = [:]
+    @ObservationIgnored private var startsElsewhere: [String: Date] = [:]
+    /// Where the question before an unload elsewhere goes on, once it is answered.
+    @ObservationIgnored private var unloadElsewhere: (engine: any Engine, tool: String)?
+    private static func place(_ id: String, _ target: any Engine) -> String { target.identity + "\n" + id }
+    /// What this window asked of a model and has not seen the end of, on any engine.
+    func change(of id: String, on target: any Engine) -> Transition? {
+        changesElsewhere[Self.place(id, target)] ?? (target.identity == engine.identity ? transitions[id] : nil)
+    }
+    func loading(_ model: Model) -> Bool { loading(model, on: engine) }
+    func unloading(_ model: Model) -> Bool { unloading(model, on: engine) }
+    func loading(_ model: Model, on target: any Engine) -> Bool { model.loading || change(of: model.id, on: target) == .loading }
+    func unloading(_ model: Model, on target: any Engine) -> Bool { change(of: model.id, on: target) == .unloading }
     /// oMLX does one of these at a time. An unload asked for during a load waits behind it, longer than
     /// this app waits for the answer, and would be reported as failed while oMLX still means to do it.
-    private var loadingAny: Bool { transitions.values.contains(.loading) || catalog.models.contains(where: \.loading) }
+    private var loadingAny: Bool { loadingAny(on: engine, catalog) }
+    private func loadingAny(on target: any Engine, _ list: Catalog) -> Bool {
+        list.models.contains(where: \.loading) || target.identity == engine.identity && transitions.values.contains(.loading)
+            || changesElsewhere.contains { $0.value == .loading && $0.key.hasPrefix(target.identity + "\n") }
+    }
     /// Whether Load or Unload can be asked for a model right now. One that is too small for Claude Code
     /// is not worth loading, but it can still be taken out of memory. Unload waits until no model is loading.
     /// Whether the engine loads and unloads models on request. One that does not, as a server of one model, has
@@ -3856,13 +3879,16 @@ final class PickerState {
     var loadable: Bool { engine.capabilities.contains(.loadUnload) }
     /// The same for one model: a model that is served as long as its server runs has neither button.
     func loadable(_ model: Model) -> Bool { loadable && !model.served }
-    func canChange(_ model: Model) -> Bool {
-        loadable(model) && catalog.state == .ready && transitions[model.id] == nil && !model.loading && (model.loaded ? !loadingAny : !model.blocked && !model.cloud)
+    func canChange(_ model: Model) -> Bool { canChange(model, on: engine, in: catalog) }
+    func canChange(_ model: Model, on target: any Engine, in list: Catalog) -> Bool {
+        target.has(.loadUnload) && !model.served && list.state == .ready && change(of: model.id, on: target) == nil && !model.loading
+            && (model.loaded ? !loadingAny(on: target, list) : !model.blocked && !model.cloud)
     }
     /// The tooltip of the Load or Unload button: what it does, or what it is waiting for.
-    func hint(_ model: Model, load: String = "Load the model now") -> String {
+    func hint(_ model: Model, load: String = "Load the model now") -> String { hint(model, load: load, on: engine, in: catalog) }
+    func hint(_ model: Model, load: String = "Load the model now", on target: any Engine, in list: Catalog) -> String {
         guard model.loaded else { return load }
-        return transitions[model.id] == nil && loadingAny ? "\(engine.name) is loading a model. Unload this one when that has finished."
+        return change(of: model.id, on: target) == nil && loadingAny(on: target, list) ? "\(target.name) is loading a model. Unload this one when that has finished."
             : "Free the memory this model uses"
     }
     /// Why an unload that was asked for is not sent after all. The model stays loaded and can be asked again.
@@ -3870,13 +3896,16 @@ final class PickerState {
         transitions[id] = nil
         notice = "\(id) is still loaded: " + reason
     }
-    private var loadFirst: String { "\(engine.name) began to load a model. Unload when that has finished." }
+    private var loadFirst: String { Self.loadFirst(engine) }
+    private static func loadFirst(_ target: any Engine) -> String { "\(target.name) began to load a model. Unload when that has finished." }
     /// The state of a model, then its memory, then its speed. A narrow window shows as many as fit.
     func facts(_ model: Model) -> [String] {
         let state = model.blocked ? "Unavailable" : !model.loaded && !catalog.fits(model) ? "Too large" : model.availability
         return [state, model.cloud && !model.blocked ? model.reason : catalog.memory(model), model.slowness, speed(model)?.text ?? ""].filter { !$0.isEmpty }
     }
-    func explanation(_ model: Model) -> String {
+    func explanation(_ model: Model) -> String { explanation(model, on: engine, in: catalog) }
+    /// Of a model of any engine, by its list. How fast it is only the window's own engine has said.
+    func explanation(_ model: Model, on target: any Engine, in catalog: Catalog) -> String {
         if model.blocked { return model.reason }
         if let remote = model.remote { return "Runs at \(remote), not on this Mac: every prompt, file and reply of a chat goes there" }
         var parts: [String] = []
@@ -3885,14 +3914,14 @@ final class PickerState {
                          : model.loaded ? "Uses \(Catalog.bytes(bytes)) of memory" : "Needs about \(Catalog.bytes(bytes)) of memory")
         }
         if let ceiling = catalog.ceiling {
-            parts.append("\(engine.name) allows its models \(Catalog.bytes(ceiling)) and has \(Catalog.bytes(catalog.used)) in use")
+            parts.append("\(target.name) allows its models \(Catalog.bytes(ceiling)) and has \(Catalog.bytes(catalog.used)) in use")
             if !model.loaded, let size = model.size, size <= ceiling, size > ceiling - catalog.used {
-                parts.append("Loading it makes \(engine.name) unload another model")
+                parts.append("Loading it makes \(target.name) unload another model")
             }
         }
         if let outside = model.outside { parts.append("\(outside)% of it is on the processor, not in graphics memory, which is slower") }
-        if let total = catalog.together { parts.append("All models \(engine.name) has loaded take \(Catalog.bytes(total))") }
-        if let speed = speed(model) {
+        if let total = catalog.together { parts.append("All models \(target.name) has loaded take \(Catalog.bytes(total))") }
+        if target.identity == engine.identity, let speed = speed(model) {
             parts.append("Typically generates \(Speed.rounded(speed.generation)) tokens a second"
                 + (speed.prompt.map { " and reads \(Speed.rounded($0))" } ?? "") + " (last 7 days)")
         }
@@ -3900,15 +3929,23 @@ final class PickerState {
     }
     /// What to say while a model loads. A time is named only when oMLX has measured earlier loads,
     /// and never as a percentage: the estimate is not that good.
-    static func progress(elapsed: TimeInterval, usual: TimeInterval?) -> String {
-        guard let usual, usual >= 1 else { return "Loading…" }
+    nonisolated static func progress(elapsed: TimeInterval, usual: TimeInterval?) -> String {
+        left(elapsed: elapsed, usual: usual).map { "Loading… " + $0 } ?? "Loading…"
+    }
+    /// "about 15 s left". Nil where nothing is known of it.
+    nonisolated static func left(elapsed: TimeInterval, usual: TimeInterval?) -> String? {
+        guard let usual, usual >= 1 else { return nil }
         let left = usual - elapsed
-        guard left >= 1 else { return "Loading… longer than usual" }
-        let time = left < 55 ? "\(max(1, Int((left / 5).rounded(.up))) * 5) s" : "\(Int((left / 60).rounded())) min"
-        return "Loading… about \(time) left"
+        guard left >= 1 else { return "longer than usual" }
+        return "about \(left < 55 ? "\(max(1, Int((left / 5).rounded(.up))) * 5) s" : "\(Int((left / 60).rounded())) min") left"
     }
     func progress(_ model: Model, at date: Date = Date()) -> String {
         PickerState.progress(elapsed: loadStarts[model.id].map { date.timeIntervalSince($0) } ?? 0, usual: catalog.loadTime(model))
+    }
+    /// How long a load has gone on, as far as the window or the engine knows, and how long it usually takes.
+    func loadTimes(_ model: Model, on target: any Engine, in list: Catalog) -> ModelWord.Loads {
+        let own = target.identity == engine.identity ? loadStarts[model.id] : nil
+        return .init(since: model.since ?? startsElsewhere[Self.place(model.id, target)] ?? own, usual: list.loadTime(model))
     }
     /// Loads a model that is on disk and unloads one that is in memory.
     func toggleLoaded(_ id: String) {
@@ -3944,6 +3981,12 @@ final class PickerState {
     func confirmUnload(_ answered: UnloadRequest? = nil) {
         guard let request = answered ?? unloadRequest else { return }
         unloadRequest = nil
+        if let there = request.elsewhere {
+            guard let (target, tool) = unloadElsewhere, target.identity == there else { return }
+            unloadElsewhere = nil
+            if loadingAny(on: target, catalog(of: target, for: tool)) { holdElsewhere(request.id, target) } else { startElsewhere(.unload, request.id, on: target, for: tool) }
+            return
+        }
         // An answer that comes twice, or after the model was given other work, starts nothing. Nor does one that
         // comes after the window went over to another engine: its models are not the ones asked about.
         guard [nil, .checking].contains(transitions[request.id]), unloadAsked == engine.identity else { return }
@@ -3952,6 +3995,11 @@ final class PickerState {
     func cancelUnload() {
         guard let request = unloadRequest else { return }
         unloadRequest = nil
+        guard request.elsewhere == nil else {
+            if let target = unloadElsewhere?.engine { changesElsewhere[Self.place(request.id, target)] = nil }
+            unloadElsewhere = nil
+            return
+        }
         transitions[request.id] = nil
     }
     private func start(_ change: Catalog.Change, _ id: String) {
@@ -3963,12 +4011,14 @@ final class PickerState {
     /// A load can take minutes, so it does not queue with the saves and launches.
     /// Asks `engine`, the one the change was chosen on: the window may go over to another while it waits.
     private func carryOut(_ change: Catalog.Change, _ id: String, on engine: any Engine) async {
-        guard engine.identity == self.engine.identity else { return }
+        guard engine.identity == self.engine.identity else { changesElsewhere[Self.place(id, engine)] = nil; return }
         transitions[id] = change == .load ? .loading : .unloading
         if change == .load { loadStarts[id] = Date() }
         let outcome = await (change == .load ? services.load : services.unload)(engine, id)
         // The window shows another engine now: its list, its notice and its buttons are not this change's.
-        guard engine.identity == self.engine.identity else { return }
+        guard engine.identity == self.engine.identity else { return await overElsewhere(change, id, outcome, on: engine, for: tool) }
+        // It went to another and came back meanwhile.
+        changesElsewhere[Self.place(id, engine)] = nil
         switch outcome {
         case .done: catalog.mark(id, loaded: change == .load)
         case .failed(let message): notice = message
@@ -3981,6 +4031,79 @@ final class PickerState {
             await renew()
         }
         transitions[id] = nil
+    }
+
+    // MARK: Model memory on another engine
+
+    /// Loads or unloads a model of any engine, as far as that one does it, for the model's panel. On the window's own it is
+    /// `toggleLoaded`; elsewhere it asks the same before a reply would stop.
+    func toggleLoaded(_ id: String, on target: any Engine, for tool: String) {
+        guard target.identity != engine.identity else { return toggleLoaded(id) }
+        let list = catalog(of: target, for: tool), place = Self.place(id, target)
+        guard let model = list.models.first(where: { $0.id == id }), canChange(model, on: target, in: list) else { return }
+        notice = ""
+        guard model.loaded else { return startElsewhere(.load, id, on: target, for: tool) }
+        changesElsewhere[place] = .checking
+        let activity = services.activity, asked = touched
+        let using = terminals.chats.filter { $0.running && $0.mode != .update && $0.engine?.identity == target.identity && ($0.conversation?.model ?? $0.model) == id }.map(\.harness.name)
+        changes[place] = Task {
+            let active = await activity(target), now = catalog(of: target, for: tool)
+            if loadingAny(on: target, now) { holdElsewhere(id, target) }
+            else if active == 0 { await carryOutElsewhere(.unload, id, on: target, for: tool) }
+            else if unloadRequest != nil { changesElsewhere[place] = nil }
+            else if touched == asked {
+                unloadElsewhere = (target, tool)
+                unloadRequest = UnloadRequest(id: id, active: active, shared: now.models.filter(\.loaded).count + now.unlisted > 1, engine: target.name,
+                                              tells: target.has(.busy), chats: using, elsewhere: target.identity)
+            } else {
+                changesElsewhere[place] = nil
+                notice = "\(id) is still loaded: \(target.name) may be answering a request. Choose Unload again to decide."
+            }
+        }
+    }
+    private func holdElsewhere(_ id: String, _ target: any Engine) {
+        changesElsewhere[Self.place(id, target)] = nil
+        notice = "\(id) is still loaded: " + Self.loadFirst(target)
+    }
+    private func startElsewhere(_ change: Catalog.Change, _ id: String, on target: any Engine, for tool: String) {
+        // Set now, so that a second click before the task runs finds the model taken.
+        changesElsewhere[Self.place(id, target)] = change == .load ? .loading : .unloading
+        changes[Self.place(id, target)] = Task { await carryOutElsewhere(change, id, on: target, for: tool) }
+    }
+    private func carryOutElsewhere(_ change: Catalog.Change, _ id: String, on target: any Engine, for tool: String) async {
+        changesElsewhere[Self.place(id, target)] = change == .load ? .loading : .unloading
+        if change == .load { startsElsewhere[Self.place(id, target)] = Date() }
+        let outcome = await (change == .load ? services.load : services.unload)(target, id)
+        if case .failed(let message) = outcome { notice = message }
+        await overElsewhere(change, id, outcome, on: target, for: tool)
+    }
+    /// The end of a change on an engine that isn't the window's, or wasn't when it began.
+    private func overElsewhere(_ change: Catalog.Change, _ id: String, _ outcome: Outcome, on target: any Engine, for tool: String) async {
+        let place = Self.place(id, target)
+        if outcome == .done {
+            lists[target.identity]?.mark(id, loaded: change == .load)
+            if target.identity == engine.identity { catalog.mark(id, loaded: change == .load) }
+        }
+        func again() async {
+            if target.identity == engine.identity { return await renew() }
+            // An answer that is on its way may be from before the change.
+            await listings[target.identity]?.task.value
+            if lists[target.identity] != nil { await list(target, for: tool) }
+        }
+        await again()
+        // It said that it is still stopping replies. Wait for the model to go, but not for ever.
+        for _ in 0 ..< 30 where outcome == .pending && catalog(of: target, for: tool).model(id)?.loaded == true {
+            try? await Task.sleep(for: .milliseconds(700))
+            await again()
+        }
+        (changesElsewhere[place], startsElsewhere[place]) = (nil, nil)
+    }
+    /// The window goes over to another engine. What it asked of this one goes on there, and the panel still says so.
+    private func leaveChanges(on last: any Engine) {
+        for (id, change) in transitions where change != .checking {
+            changesElsewhere[Self.place(id, last)] = change
+            startsElsewhere[Self.place(id, last)] = loadStarts[id]
+        }
     }
 
     // MARK: Open chats

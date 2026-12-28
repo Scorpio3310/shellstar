@@ -570,7 +570,7 @@ struct ChatStatusPanel: View {
         let session = conversation.transcript.session
         var lines: [(String, String)] = [("Harness", chat.harness.name), ("Engine", (chat.engine ?? state.engine).name)]
         lines.append(("Model", session.model.isEmpty ? conversation.model : session.model))
-        if let effort = conversation.effortChoices.first(where: \.on) { lines.append(("Effort", effort.title)) }
+        if let effort = conversation.effortChoices.first(where: \.on) { lines.append(("Effort", effort.title + (effort.usual ? ", as usual" : ""))) }
         if conversation.ultracode == true { lines.append(("Ultracode", "On")) }
         if conversation.capabilities.modes { lines.append(("Mode", conversation.permissionMode.title)) }
         lines.append(("Folder", shortened(conversation.folder)))
@@ -642,7 +642,7 @@ struct ChatModelPanel: View {
     }
 }
 
-/// /effort: the efforts of the model's menu, as a list.
+/// /effort: what the effort's button has, as a list.
 struct ChatEffortPanel: View {
     let state: PickerState
     let chat: OpenChat
@@ -650,26 +650,26 @@ struct ChatEffortPanel: View {
     let close: () -> Void
 
     var body: some View {
-        let efforts = conversation.capabilities.effort ? conversation.effortChoices : [], name = state.harness(conversation.harness).name
-        ChatPanelCard(symbol: "brain", title: "Effort") {
+        let choices = EffortChoices(state, conversation, chat: chat)
+        ChatPanelCard(symbol: EffortButton.symbol, title: "Effort") {
             Text(conversation.model)
         } content: {
-            ForEach(efforts) { effort in
-                row(effort.title, on: effort.on) { try await conversation.setEffort(effort.id) }
+            ForEach(choices.rows) { effort in
+                row(effort.title, end: effort.note, on: effort.on) { try await conversation.setEffort(effort.id.isEmpty ? nil : effort.id) }
             }
-            if efforts.isEmpty { ChatPanelNote(text: conversation.runningEngine == nil ? "The efforts are here once \(name) runs." : "This model takes no effort here.") }
-            if let on = conversation.ultracode {
-                if !efforts.isEmpty { Divider().padding(.vertical, 4) }
-                row(ChatEffort.ultracode, note: "Splits big tasks among agents", on: on) { try await conversation.setUltracode(!on) }
+            if let none = choices.none { ChatPanelNote(text: none + ".") }
+            if choices.ultracode != nil || choices.needs != nil {
+                if !choices.rows.isEmpty { Divider().padding(.vertical, 4) }
+                row(ChatEffort.ultracode, note: choices.needs ?? choices.splits, on: choices.ultracode == true) { try await conversation.setUltracode(choices.ultracode != true) }.disabled(choices.needs != nil)
             }
         } foot: {
-            if efforts.count == 1 { Text("The others are here once \(name) runs").font(.caption).foregroundStyle(ChatInk.secondary) }
+            if let cost = choices.cost { Text(cost).font(.caption).foregroundStyle(ChatInk.secondary) }
             Spacer()
             Button("Done", action: close).keyboardShortcut(.defaultAction)
         }
     }
 
-    private func row(_ title: String, note: String? = nil, on: Bool, _ choose: @escaping @MainActor () async throws -> Void) -> some View {
+    private func row(_ title: String, note: String? = nil, end: String = "", on: Bool, _ choose: @escaping @MainActor () async throws -> Void) -> some View {
         Button {
             close()
             Task { await conversation.asked(choose) }
@@ -681,6 +681,7 @@ struct ChatEffortPanel: View {
                     if let note { Text(note).font(.caption).foregroundStyle(ChatInk.secondary) }
                 }
                 Spacer(minLength: 0)
+                if !end.isEmpty { Text(end).font(.caption).foregroundStyle(ChatInk.secondary) }
             }
             .padding(.vertical, 4).contentShape(Rectangle())
         }

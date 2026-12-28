@@ -1242,6 +1242,10 @@ struct BrowserDoing: Sendable, Equatable {
         if size.width > 0, size.height > 0, x > size.width || y > size.height {
             throw Stop(.badRequest, "\(Self.number(x)), \(Self.number(y)) is outside the visible part of the page, which is \(Self.number(size.width))×\(Self.number(size.height)). Scroll first, or click by ref.")
         }
+        // As by its ref: its list is the system's menu, which opens over all windows and holds the app until somebody closes it.
+        if let there = await probe(page, at: CGPoint(x: x, y: y)), ["select", "option"].contains(there.tag.lowercased()), !there.listed {
+            throw Stop(.failed, "At \(Self.number(x)), \(Self.number(y)) is a select, so it was not clicked. Choose in it with \(say.tool(.fill)): give its name, and the option you want as text.")
+        }
         page.mark(nil)
         let awaiting = await expectable(arguments.waitFor, page)
         await page.click(at: CGPoint(x: x, y: y))
@@ -1584,6 +1588,9 @@ struct BrowserDoing: Sendable, Equatable {
         let page = tab.page
         guard let key = Self.word(arguments.key), key.count <= 40, printable(key) else {
             throw Stop(.badRequest, "\(say.tool(.press)) needs a key such as Enter, Tab, Escape or ArrowDown, or a combination such as Meta+a or Shift+Tab.")
+        }
+        if Self.unfolds(key), (try? await page.evaluate(Self.onSelect, arguments: [:], in: PageScripts.world)) as? Bool == true {
+            throw Stop(.failed, "The focus is on a select, where \(key) opens a menu of the system's, so it was not pressed. Choose in it with \(say.tool(.fill)): give its name, and the option you want as text.")
         }
         let mark = mark(tab)
         let awaiting = await expectable(arguments.waitFor, page)
@@ -2048,6 +2055,21 @@ struct BrowserDoing: Sendable, Equatable {
         default: return nil
         }
     }
+    /// The keys that open a select's list, with Option too.
+    nonisolated static func unfolds(_ key: String) -> Bool {
+        ["space", "arrowup", "arrowdown", "up", "down"].contains(key == " " ? "space" : key.split(separator: "+").last.map { $0.lowercased() } ?? "")
+    }
+    /// Whether the focus is on a select whose list is a menu.
+    nonisolated static let onSelect = """
+        let at = document.activeElement;
+        while (at) {
+          let inner = at.shadowRoot && at.shadowRoot.activeElement;
+          try { inner = inner || at.contentDocument && at.contentDocument.activeElement } catch (_) {}
+          if (!inner) break;
+          at = inner;
+        }
+        return !!at && at.localName === 'select' && !at.multiple && at.size < 2;
+        """
     /// Keys that move the focus or the page, after which nothing on the page has to change.
     nonisolated static func moves(_ key: String) -> Bool {
         let last = key.split(separator: "+").last.map { $0.lowercased() } ?? ""
@@ -2467,7 +2489,7 @@ struct BrowserDoing: Sendable, Equatable {
         guard let found = try? await page.evaluate(Self.probing, arguments: ["x": Double(point.x), "y": Double(point.y)],
                                                    in: PageScripts.world) as? [String: Any] else { return nil }
         func text(_ key: String) -> String { (found[key] as? String).map { Self.clip(Self.line($0), 80) } ?? "" }
-        return Probe(tag: text("tag"), type: text("type"), role: text("role"), name: text("name"), mark: text("mark"))
+        return Probe(tag: text("tag"), type: text("type"), role: text("role"), name: text("name"), mark: text("mark"), listed: (found["listed"] as? NSNumber)?.boolValue == true)
     }
     private func position(_ page: any Page) async -> Position? {
         guard let numbers = try? await page.evaluate(Self.positioning, arguments: [:], in: PageScripts.world) as? [Any] else { return nil }
@@ -2890,6 +2912,8 @@ extension BrowserHub {
         let name: String
         /// `div#overlay` or `div.modal.open`.
         let mark: String
+        /// A select that shows its options in the page, several at once.
+        var listed = false
         var description: String {
             let kind = role.isEmpty ? (mark.isEmpty ? tag : mark) : "\(role) (\(mark.isEmpty ? tag : mark))"
             return name.isEmpty ? kind : "\(kind) \(BrowserHub.quoted(name, 60))"
@@ -3246,7 +3270,8 @@ extension BrowserHub {
       type: tag === "input" ? String(el.type || "text").toLowerCase() : "",
       role: words(el.getAttribute("role")),
       name: words(el.getAttribute("aria-label") || el.getAttribute("title") || el.getAttribute("placeholder") || el.getAttribute("alt") || el.innerText || el.textContent),
-      mark: mark.slice(0, 80)
+      mark: mark.slice(0, 80),
+      listed: (tag === "select" ? el : tag === "option" ? el.closest("select") : null)?.matches("[multiple], [size]:not([size='1']):not([size='0'])") || false
     };
     """#
     /// Where the page is scrolled, and how big it is.

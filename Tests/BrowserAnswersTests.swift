@@ -46,8 +46,48 @@ extension Tests {
         try await answersProject(temp)
         try await answersNames(temp)
         try await answersForm(temp)
+        try await answersSelect(temp)
         try await answersLong(temp)
         try await chatBrowserStepNamed(temp)
+    }
+
+    /// A select's list is a menu of the system's: no click at a point and no key opens it, and the reply says what does it.
+    static func answersSelect(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/pick", title: "Pick", """
+            <style>body{margin:0} select, div, #combo{position:absolute;left:20px;width:160px;height:30px}</style>
+            <select id="town" aria-label="Town" style="top:20px"><option>Ljubljana</option><option>Kranj</option></select>
+            <select id="many" aria-label="Many" size="3" style="top:80px;height:70px"><option>One</option><option>Two</option><option>Three</option></select>
+            <input id="combo" role="combobox" aria-label="Combo" style="top:180px"><div style="top:240px" onclick="window.hits = (window.hits || 0) + 1">Plain</div>
+            <script>window.keys = []; addEventListener('keydown', (event) => window.keys.push(event.key))</script>
+            """)
+        await bench.open("/pick")
+        guard let tab = bench.hub.tabs[bench.chat.id] else { return check(false, "The page is open") }
+        func number(_ words: String) async -> Int? { (try? await tab.evaluate("return " + words, in: .page)) as? Int }
+        var reply = await bench.send(.click, BrowserArguments(x: 60, y: 35))
+        check(!reply.ok && reply.text.contains("At 60, 35 is a select, so it was not clicked. Choose in it with browser_fill"), "A click at a point on a select opens no menu, and the reply says how to choose: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(x: 60, y: 255))
+        let hits = await number("window.hits || 0")
+        check(reply.ok && hits == 1, "A click at another point is made")
+        reply = await bench.send(.click, BrowserArguments(x: 60, y: 95))
+        check(reply.ok, "A select that shows its options in the page can be clicked: \(reply.text)")
+        for key in ["Space", "ArrowDown", "ArrowUp", "Alt+ArrowDown"] {
+            _ = try? await tab.evaluate("document.getElementById('town').focus(); window.keys = []", in: .page)
+            reply = await bench.send(.press, BrowserArguments(key: key))
+            let heard = await number("window.keys.length")
+            check(!reply.ok && reply.text.contains("The focus is on a select") && reply.text.contains("browser_fill") && heard == 0,
+                  "\(key) on a select is not pressed, and the reply says how to choose: \(reply.text)")
+        }
+        for (id, key) in [("combo", "ArrowDown"), ("many", "ArrowDown"), ("town", "Tab")] {
+            _ = try? await tab.evaluate("document.getElementById(id).focus(); window.keys = []", arguments: ["id": id], in: .page)
+            reply = await bench.send(.press, BrowserArguments(key: key))
+            let heard = await number("window.keys.length")
+            check(reply.ok && heard == 1, "\(key) in \(id) is pressed as ever: \(reply.text)")
+        }
+        reply = await bench.send(.fill, BrowserArguments(ref: "Town", text: "Kranj"))
+        let town = (try? await tab.evaluate("return document.getElementById('town').value", in: .page)) as? String
+        check(reply.ok && town == "Kranj", "The way the reply names works: \(reply.text)")
     }
 
     /// A ref names one element for as long as its tab lives.

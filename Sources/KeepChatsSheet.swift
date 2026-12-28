@@ -74,7 +74,7 @@ struct KeepChatsSheet: View {
         if case .set? = keeper.state, written == nil, !writing { keeper.own } else { [] }
     }
     private func counted(_ first: String?) -> String {
-        ((first.map { [$0] } ?? []) + (keeper.going.map { [ClaudeKeeping.count($0, now: keeper.now, calendar: keeper.source.calendar, it: first == nil ? "Claude Code" : "it")] } ?? [])).joined(separator: " ")
+        ((first.map { [$0] } ?? []) + (keeper.going.map { [ClaudeKeeping.count(state.named($0), now: keeper.now, calendar: keeper.source.calendar, it: first == nil ? "Claude Code" : "it")] } ?? [])).joined(separator: " ")
     }
 
     @ViewBuilder private var others: some View {

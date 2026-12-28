@@ -92,7 +92,9 @@ struct ChatBrowser: View {
                         .help(state.blocker(chat) ?? "\(chat.name) · \(state.harness(chat.harness).name)")
                 }
                 .listStyle(.inset)
-                .contextMenu(forSelectionType: String.self) { _ in } primaryAction: { keys in
+                .contextMenu(forSelectionType: String.self) { keys in
+                    if let chat = state.chatOptions.first(where: { keys.contains($0.key) }) { ChatRowMenu(state: state, chat: NotedChat(chat, folder: state.path), folder: state.path) }
+                } primaryAction: { keys in
                     if let chat = state.chatOptions.first(where: { keys.contains($0.key) }), state.blocker(chat) == nil { state.resume(chat) }
                 }
                 .task(id: state.highlightedChat) {
@@ -139,5 +141,6 @@ struct ChatBrowser: View {
             }.padding(16)
         }
         .frame(width: 560, height: 420)
+        .chatNaming(state, over: .chats)
     }
 }

@@ -101,6 +101,7 @@ struct PickerView: View {
         .sheet(isPresented: presented(.models)) { ModelBrowser(state: state) }
         .modifier(UnloadConfirmation(state: state, screen: .projects))
         .sheet(isPresented: presented(.chats)) { ChatBrowser(state: state) }
+        .chatNaming(state, over: .projects)
         .sheet(isPresented: presented(.options)) { LaunchOptionsSheet(state: state) }
         .sheet(isPresented: presented(.worktree)) { WorktreeSheet(state: state) }
         .sheet(isPresented: presented(.instructions)) { InstructionsSheet(state: state) }

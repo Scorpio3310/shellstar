@@ -200,7 +200,7 @@ struct ProjectPage: View {
             }
             if state.screen == .projects { Feedback(state: state) }
             if let going = state.keeper.line {
-                KeepChatsLine(going: going, folder: project.path, now: state.keeper.now, calendar: state.keeper.source.calendar) { saving = true }
+                KeepChatsLine(going: state.named(going), folder: project.path, now: state.keeper.now, calendar: state.keeper.source.calendar) { saving = true }
             }
             if let note = state.harnessNote(state.upgrade), !note.warns {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {

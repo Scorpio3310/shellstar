@@ -79,6 +79,7 @@ struct ProjectChats: View {
                                                      : "Resume “\(chat.name)” in \(harness.name)"),
                               words: nil) { state.resume(chat) }
             .disabled(state.catalog.state != .ready || !state.available(state.path) || blocker != nil)
+            .chatRowMenu(state, NotedChat(chat, folder: state.path), folder: state.path)
     }
 
     /// The way to the list. It says how many are in it, but not where the page shows as many besides: chats that were just
@@ -137,6 +138,7 @@ private struct ProjectOpenChatRow: View {
                        time: ProjectChats.used(chat, record).map { ProjectAge.words($0) } ?? "", pinned: state.pinned(chat), note: ProjectChats.note(chat, record), since: mood.calls ? state.terminals.waits.since[chat.id] : nil,
                        wakeful: chat.wakeful, mark: { SidebarMark(chat: chat) }, help: mood.calls || mood == .held ? SidebarWords.words(chat) : nil,
                        words: SidebarWords.words(chat)) { state.show(chat, focus: true) }
+            .chatRowMenu(state, NotedChat(chat, state), folder: chat.folder)
     }
 }
 

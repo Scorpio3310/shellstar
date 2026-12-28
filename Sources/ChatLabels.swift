@@ -200,6 +200,14 @@ extension PickerState {
         inside.relabelled()
     }
 
+    /// The chat that Claude Code deletes first (`ClaudeKeeping`), by the person's name for it. Also one that is hidden: hiding is no
+    /// wish to lose it.
+    func named(_ going: ClaudeKeeping.Going) -> ClaudeKeeping.Going {
+        var going = going
+        if let name = labels.label("claude/" + going.file.deletingPathExtension().lastPathComponent)?.name { going.title = name }
+        return going
+    }
+
     // MARK: An open chat
 
     /// The person's own name for the conversation that an open chat is on.

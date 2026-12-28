@@ -461,6 +461,9 @@ final class PickerState {
     var chats: [Chat] = []
     @ObservationIgnored var chatsListed: [Chat] = [] { didSet { relabel() } }
     @ObservationIgnored private(set) lazy var labels = ChatLabels(store: store)
+    /// The chat whose name the sheet asks for, and the one that was hidden last, which Undo shows again (see ChatRowMenu.swift).
+    var naming: NotedChat?
+    var hid: HiddenChat?
     /// The chat the sheet has highlighted, by its `Chat.key`.
     var highlightedChat = ""
     /// Run Later. Read from its file the first time it is asked for, and nothing in it starts by itself.
@@ -771,8 +774,8 @@ final class PickerState {
     private var staged: [Project] = []
     private var removed: (Project, Int)?
     private static let removedNotice = "Removed from history."
-    /// Whether the notice shown is about a removal that can still be taken back.
-    var offersUndo: Bool { removed != nil && notice == Self.removedNotice }
+    /// Whether the notice shown is about a removal, or a chat that was hidden, that can still be taken back.
+    var offersUndo: Bool { removed != nil && notice == Self.removedNotice || hid.map { $0.notice == notice } == true }
     private(set) var transitions: [String: Transition] = [:]
     private(set) var unloadRequest: UnloadRequest?
     /// Unload Other Models, until the person has said yes or no.
@@ -924,7 +927,10 @@ final class PickerState {
     /// id. That one is known once the list is read for the selected project; before that, Continue looks for it.
     func continues(in folder: String) -> Bool {
         let harness = harness(in: folder)
-        if harness.continuesItself { return true }
+        // Not where the person hid every chat it could go on with.
+        if harness.continuesItself {
+            return folder != path || chatsRead != path || !labels.hides(harness.id, in: folder) || chats.contains { $0.harness == harness.id } || knownLast(in: folder, harness: harness) != nil
+        }
         guard harness.continuesByID else { return false }
         return folder != path || chatsRead != path || lastChat != nil
     }
@@ -2042,7 +2048,7 @@ final class PickerState {
                 if remove {
                     staged.removeAll { $0.path == project.path }
                     if trashed { notice = "The folder of \(project.name) is in the Trash." } else {
-                        removed = (project,index)
+                        (removed, hid) = ((project,index), nil)
                         notice = Self.removedNotice
                         offerUndo()
                     }
@@ -2056,8 +2062,15 @@ final class PickerState {
         undoManager.registerUndo(withTarget: self) { $0.undo() }
         undoManager.setActionName("Remove from History")
     }
+    /// A chat was hidden: that is what Undo takes back now.
+    func noteHidden(_ chat: HiddenChat) {
+        (removed, hid) = (nil, chat)
+        offerUndo()
+        undoManager.setActionName("Hide Chat")
+    }
     /// U, the Undo link and Edit > Undo all end here.
     func undo() {
+        if let hid { return showAgain(hid.chat) }
         let asked = touched
         enqueue { [self] in
             // Read in its turn, not when it was asked for: the removal to undo may only just have landed.
@@ -3142,7 +3155,8 @@ final class PickerState {
             return
         }
         let records = viewChatRecord().filter { $0.folder == folder && $0.harness == harness.id }
-        guard !folder.isEmpty, !records.isEmpty || harness.id == Harness.standard && harness.continuesItself else {
+        // The harness's own way to go on knows nothing of a chat that was hidden here: the newest that isn't is looked for.
+        guard !folder.isEmpty, !records.isEmpty || labels.hides(harness.id, in: folder) || harness.id == Harness.standard && harness.continuesItself else {
             launch("continue", topic: harness.continuesItself ? newestOwnChat?.title ?? "" : "")
             return
         }
@@ -3157,14 +3171,14 @@ final class PickerState {
             let kept = self.settle(looked.map { record, presence in
                 (record, presence == .gone && listed?.contains { $0.harness == record.harness && $0.id == record.session } == true ? .there : presence)
             })
-            let newest = PickerState.newestFirst(PickerState.merged(listed ?? [], kept)).first { $0.harness == harness.id }
-            guard let newest else {
+            let all = PickerState.newestFirst(PickerState.merged(listed ?? [], kept)).filter { $0.harness == harness.id }, hidden = self.labels.hidden
+            guard let newest = all.first(where: { !hidden.contains($0.key) }) else {
                 self.notice = "There is no earlier \(harness.name) chat in this folder to continue."
                 return
             }
             if newest.inView {
                 self.reopen(newest)
-            } else if harness.continuesByID, harness.arguments(.resume, session: newest.id) != nil {
+            } else if harness.continuesByID || newest.key != all.first?.key, harness.arguments(.resume, session: newest.id) != nil {
                 self.launch("resume", chat: newest.id, tool: harness.id, topic: newest.title)
             } else {
                 self.launch("continue", topic: newest.title)
@@ -3588,7 +3602,8 @@ final class PickerState {
             self.seeking = nil
             // Another project or sheet was chosen meanwhile: what was asked for is no longer what is shown.
             guard self.touched == asked, self.path == folder, let found else { self.unswitch(replacing); return }
-            guard let newest = PickerState.newestFirst(found).first(where: { harness.arguments(.resume, session: $0.id) != nil }) else {
+            let hidden = replacing == nil ? self.labels.hidden : []
+            guard let newest = PickerState.newestFirst(found).first(where: { harness.arguments(.resume, session: $0.id) != nil && !hidden.contains($0.key) }) else {
                 self.notice = "There is no earlier \(harness.name) chat in this folder to continue."
                 self.unswitch(replacing)
                 return
@@ -4365,7 +4380,7 @@ final class PickerState {
     /// The menu bar's answer. A sheet takes over the window, so only what works with one stays enabled.
     func enabled(_ command: Command) -> Bool {
         // A question about ending a chat is answered before anything else is started.
-        closeRequest == nil && moveRequest == nil && blockRequest == nil && outsideRequest == nil && olderRequest == nil && gatewayRequest == nil && (screen == .projects && !git.open && keeping == nil || [.find, .reload, .settings].contains(command)) && can(command)
+        closeRequest == nil && moveRequest == nil && blockRequest == nil && outsideRequest == nil && olderRequest == nil && gatewayRequest == nil && (screen == .projects && !git.open && keeping == nil && naming == nil || [.find, .reload, .settings].contains(command)) && can(command)
     }
     func title(_ command: Command) -> String {
         if let title = browserTitle(command) { return title }

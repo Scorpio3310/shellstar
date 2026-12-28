@@ -2127,7 +2127,7 @@ struct BrowserDoing: Sendable, Equatable {
             case .end: return BrowserHub.ends(goal) ? start : start + " The text \(named) did not show on the way."
             case .loading: return start + " It is still loading more: \(on)."
             case .found: return screens == 0 ? "The text \(named) is in view already." : "Scrolled \(direction) \(amount), and the text \(named) is in view."
-            case .full: return start + " This is as much as one reply takes: \(on)."
+            case .full: return (screens == 0 ? "There is more in view than one reply takes, so it did not scroll yet" : start + " This is as much as one reply takes") + ": \(on)."
             case .late: return start + " \(on.prefix(1).uppercased() + on.dropFirst())."
             case .stuck: return start
             }
@@ -2163,7 +2163,7 @@ struct BrowserDoing: Sendable, Equatable {
         var went = Went(halt: .end, place: before, screens: 0, lines: wanted == nil ? first.lines : []), at = first.at
         func over(_ halt: Went.Halt) async throws -> Went {
             went.halt = halt
-            if wanted != nil { went.lines = try await page.viewed(PageLook(across: across, known: known)).lines }
+            if wanted != nil { went.lines = try await page.viewed(PageLook(across: across, known: known, glimpse: true)).lines }
             return went
         }
         func room() -> Int { Self.readBudget - went.lines.reduce(0) { $0 + $1.count + 1 } }

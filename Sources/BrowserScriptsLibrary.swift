@@ -10,7 +10,7 @@ extension PageScripts {
       'use strict';
       if (globalThis.__shellstar) return;
 
-      const NAME = 80, VALUE = 100, LINE = 100, CONTEXT = 150, CONTEXT_CHARS = 8000;
+      const NAME = 80, VALUE = 100, LINE = 100, CONTEXT = 150, CONTEXT_CHARS = 8000, WHOLE = 6000;
       const WIDGETS = new Set(['button', 'checkbox', 'combobox', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio',
         'option', 'radio', 'scrollbar', 'searchbox', 'slider', 'spinbutton', 'switch', 'tab', 'textbox', 'treeitem']);
       // Listed themselves, and what they hold is listed too.
@@ -1256,6 +1256,8 @@ extension PageScripts {
         return picked.map(label).join(', ');
       }
 
+      // Whether the line breaks of its text are lines on the page.
+      const keeps = style => /^(pre|break-spaces)/.test(style.whiteSpace || '') || /^(preserve$|preserve-breaks|break-spaces)/.test(style.whiteSpaceCollapse || '');
       // The page's text in lines, as drawn: shadow roots, readable frames, no hidden parts, no form values.
       function lines(root, heads) {
         const out = [];
@@ -1291,8 +1293,7 @@ extension PageScripts {
           }
           // Where each heading's line is, for a part of the text.
           if (heads && heading(el)) heads.add(out.length);
-          const keep = /^(pre|break-spaces)/.test(style.whiteSpace || '') ||
-            /^(preserve$|preserve-breaks|break-spaces)/.test(style.whiteSpaceCollapse || '');
+          const keep = keeps(style);
           if (box) run += ' ';
           if (style.contentVisibility !== 'hidden') for (const k of kids(el)) visit(k, style.visibility !== 'visible', keep);
           if (box) run += ' ';
@@ -1309,9 +1310,12 @@ extension PageScripts {
       // scroll was when it was read last. On a busy Mac a wheel can arrive after the app has given it up and moved the page itself:
       // then the page is further than one screen, and it goes back to where the next one begins (`far`), so that nothing between is
       // passed by unread.
-      let given = new WeakMap();
+      // A paragraph longer than a whole reply, as a text file or a log in one <pre>, is given in pieces, by lines where it has some:
+      // `begun` has what of it was given so far, by its first piece of text. What is added to such a text later is given alone.
+      let given = new WeakMap(), begun = new WeakMap();
+      const BREAK = '\ufdd2';
       function viewed(a) {
-        if (a.forget) { given = new WeakMap(); return { lines: [], more: false }; }
+        if (a.forget) { given = new WeakMap(); begun = new WeakMap(); return { lines: [], more: false }; }
         const had = new Set(a.known || []);
         const mover = scrolling && scrolling.isConnected ? scrolling : document.scrollingElement || document.documentElement, now = held(false);
         const at = a.across ? now.left : now.top, screen = a.across ? now.width : now.height;
@@ -1321,30 +1325,78 @@ extension PageScripts {
         }
         const limit = Math.max(1, (a.limit | 0) || 6000), out = [];
         let size = 0, more = false, run = '', nodes = [];
-        const seen = part => {
+        const across = (part, from, to) => {
           const range = part.node.ownerDocument.createRange();
-          range.selectNodeContents(part.node);
-          const r = range.getBoundingClientRect(), top = r.top + part.clip.dy, bottom = r.bottom + part.clip.dy;
-          return r.width > 0 && r.height > 0 && bottom > part.clip.top + 2 && top < part.clip.bottom - 2;
+          if (to === undefined) range.selectNodeContents(part.node); else { range.setStart(part.node, from); range.setEnd(part.node, to); }
+          const r = range.getBoundingClientRect();
+          return { top: r.top + part.clip.dy, bottom: r.bottom + part.clip.dy, drawn: r.width > 0 && r.height > 0 };
+        };
+        const seen = part => {
+          const r = across(part);
+          return r.drawn && r.bottom > part.clip.top + 2 && r.top < part.clip.bottom - 2;
+        };
+        // Of a paragraph longer than a reply, the lines that are in view.
+        const inView = mine => mine.map(part => {
+          const text = part.node.data;
+          if (part.blank) return text;
+          if (!seen(part)) return '';
+          // The least number from `low` on for which it is so. It is so for all after it.
+          const least = (low, high, so) => { while (low < high) { const mid = (low + high) >> 1; if (so(mid)) high = mid; else low = mid + 1; } return low; };
+          const first = least(1, text.length, n => across(part, 0, n).bottom > part.clip.top + 2) - 1;
+          const last = least(first + 1, text.length, n => n >= text.length || across(part, n, text.length).top >= part.clip.bottom - 2);
+          return text.slice(part.pre ? text.lastIndexOf('\n', first - 1) + 1 : first, last);
+        }).join('');
+        const tidy = (text, pre) => clean(pre ? text.replace(/\r\n?|\n/g, BREAK) : text).split(BREAK).map(l => l.trim()).filter(Boolean).join('\n');
+        // As much of a text as there is room for: whole lines, else whole words.
+        const piece = (text, room) => {
+          const line = text.lastIndexOf('\n', room);
+          if (line > room / 2) return line;
+          const word = text.lastIndexOf(' ', room - 2);
+          if (word > room / 2) return word;
+          const code = text.charCodeAt(room - 3);
+          return Math.max(1, code >= 0xd800 && code < 0xdc00 ? room - 3 : room - 2);
         };
         const flush = () => {
-          if (!nodes.length) { run = ''; return; }
-          const mine = nodes, text = clean(run);
+          const mine = nodes, text = tidy(run, false), first = mine.find(p => !p.blank);
           run = ''; nodes = [];
-          if (more || !text || !a.peek && mine.every(p => given.get(p.node) === p.node.data) || !mine.some(seen)) return;
-          if (a.peek || !had.has(text)) {
-            // What does not fit is for the next reply, whole. Only a paragraph longer than a whole reply (`empty`: nothing is in this
-            // one yet) is cut.
-            if ((size || !a.empty) && size + text.length > limit) { more = true; return; }
-            out.push(cut(text, limit)); size += text.length + 1;
+          if (more || !text || !first || !a.peek && mine.every(p => p.blank || given.get(p.node) === p.node.data) || !mine.some(p => !p.blank && seen(p))) return;
+          const flat = text.replace(/\n/g, ' '), long = text.length > WHOLE;
+          if (a.peek) { out.push(long ? clean(inView(mine)) : flat); return; }
+          // A scroll to some words in it: what is in view of it, which does not count as given.
+          if (long && a.glimpse) {
+            const now = tidy(inView(mine), first.pre);
+            if (size && size + now.length > limit) { more = true; return; }
+            out.push(...cut(now, limit).split('\n')); size += now.length + 1;
+            return;
           }
-          if (!a.peek) for (const p of mine) given.set(p.node, p.node.data);
+          const sofar = begun.get(first.node), from = sofar && text.startsWith(sofar) ? sofar.length : 0;
+          if (from || !had.has(flat)) {
+            const on = from > 0 && from < text.length && text[from] !== '\n' ? '… ' : '', left = on + text.slice(from).trim();
+            // What does not fit is for the next reply, whole. Only a paragraph longer than a whole reply (`empty`: nothing is in this
+            // one yet) is given in pieces.
+            if (size + left.length > limit) {
+              more = true;
+              if (size || !a.empty) return;
+              const end = piece(left, limit), cutUp = left[end] !== '\n';
+              out.push(...(left.slice(0, end) + (cutUp ? ' …' : '')).split('\n')); size += end;
+              begun.set(first.node, text.slice(0, text.length - (left.length - end)));
+              return;
+            }
+            if (left) { out.push(...left.split('\n')); size += left.length + 1; }
+          }
+          if (from || first.pre) begun.set(first.node, text);
+          for (const p of mine) if (!p.blank) given.set(p.node, p.node.data);
         };
         // `clip`: the part of the viewport that is left inside the boxes that cut off what they hold. `dy`: where a frame starts.
-        const visit = (node, invisible, clip) => {
+        const visit = (node, invisible, clip, pre) => {
           const type = node.nodeType;
-          if (type === 3) { if (!invisible && node.data.trim()) { run += node.data; nodes.push({ node, clip }); } else if (!invisible) run += ' '; return; }
-          if (type === 9 || type === 11) { for (const k of node.childNodes) visit(k, invisible, clip); return; }
+          if (type === 3) {
+            if (invisible) return;
+            run += pre ? node.data.replace(/\r\n?|\n/g, BREAK) : node.data;
+            nodes.push({ node, clip, pre, blank: !node.data.trim() });
+            return;
+          }
+          if (type === 9 || type === 11) { for (const k of node.childNodes) visit(k, invisible, clip, pre); return; }
           if (type !== 1) return;
           const el = node, tag = el.localName;
           if (SKIP.has(tag) || tag === 'svg' || tag === 'select' || tag === 'textarea') return;
@@ -1365,19 +1417,19 @@ extension PageScripts {
             flush();
             if (doc) {
               const r = el.getBoundingClientRect(), dy = clip.dy + frameInset(el)[1];
-              visit(doc.body || doc.documentElement, false, { dy, top: Math.max(clip.top, r.top + clip.dy), bottom: Math.min(clip.bottom, r.bottom + clip.dy) });
+              visit(doc.body || doc.documentElement, false, { dy, top: Math.max(clip.top, r.top + clip.dy), bottom: Math.min(clip.bottom, r.bottom + clip.dy) }, false);
             }
             flush();
             return;
           }
           if (box) run += ' ';
-          if (style.contentVisibility !== 'hidden') for (const k of kids(el)) visit(k, style.visibility !== 'visible', clip);
+          if (style.contentVisibility !== 'hidden') for (const k of kids(el)) visit(k, style.visibility !== 'visible', clip, keeps(style));
           if (box) run += ' ';
           if (block) flush();
         };
         // A part that scrolls by itself is read in all its height, also where the window's edge cuts it: it moves by that height.
         const box = now.own ? mover.getBoundingClientRect() : { top: 0, bottom: innerHeight };
-        visit(now.own ? mover : topModal() || document.body || document.documentElement, false, { dy: 0, top: box.top, bottom: box.bottom });
+        visit(now.own ? mover : topModal() || document.body || document.documentElement, false, { dy: 0, top: box.top, bottom: box.bottom }, false);
         flush();
         return { lines: out, more, at, far: false };
       }

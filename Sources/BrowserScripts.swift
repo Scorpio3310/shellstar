@@ -225,7 +225,7 @@ struct PageMatch: Codable, Sendable, Equatable {
 struct PageLook: Sendable, Equatable {
     /// The most characters. A paragraph that does not fit waits for the next look, whole.
     var limit = BrowserHub.readBudget
-    /// Nothing is in the reply yet: a paragraph longer than any reply is cut then, not kept back for ever.
+    /// Nothing is in the reply yet: a paragraph longer than any reply begins then, or goes on, not kept back for ever.
     var empty = true
     /// Where the scroll was when it was read last. Further than a screen from it the page goes back first.
     var from: Double?
@@ -234,6 +234,8 @@ struct PageLook: Sendable, Equatable {
     var known: [String] = []
     /// All that is in view, whether given or not, and none of it counts as given.
     var peek = false
+    /// Of a paragraph longer than a reply what is in view of it, which does not count as given: a scroll came for words in it.
+    var glimpse = false
     /// The reply with what was given never went out: all of it is new again.
     var forget = false
 }
@@ -435,7 +437,7 @@ struct PageTarget: Codable, Sendable, Equatable {
     /// The text that came into view and was in no reply yet.
     static func viewed(_ tab: BrowserTab, _ look: PageLook) async throws -> PageViewed {
         try await call(evaluator(tab), "viewed", Arguments(limit: look.limit, from: look.from, across: look.across, empty: look.empty, known: look.known,
-                                                           peek: look.peek, forget: look.forget), as: PageViewed.self)
+                                                           peek: look.peek, glimpse: look.glimpse, forget: look.forget), as: PageViewed.self)
     }
     /// Whether the page is wider than its screen, and what makes it so.
     static func wide(_ tab: BrowserTab) async throws -> PageWidth { try await wide(evaluator(tab)) }
@@ -547,6 +549,7 @@ struct PageTarget: Codable, Sendable, Equatable {
         var empty: Bool? = nil
         var known: [String]? = nil
         var peek: Bool? = nil
+        var glimpse: Bool? = nil
         var forget: Bool? = nil
     }
     private struct Request: Encodable {

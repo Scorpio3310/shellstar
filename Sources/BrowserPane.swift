@@ -234,11 +234,13 @@ struct SidebarRoom: NSViewRepresentable {
     /// The least width of the detail area: the chat and the pane side by side while the pane is open, else the chat's toolbar.
     static func detail(_ open: Bool) -> CGFloat { open ? BrowserSplit.least : toolbar }
 
+    /// What macOS 26 leaves beside the sidebar.
+    static let margin: CGFloat = HeaderRoom.wide ? 8 : 0
+
     /// The window's frame for a sidebar that comes in: wider by the sidebar where the window is too narrow for both, and on its screen.
     /// AppKit would grow it too, but only once the sidebar is halfway in, to the right and past the screen's edge. By then the bar has
     /// no room, macOS has put the sidebar's own button into its menu, and with it the sidebar goes again.
-    static func grown(_ frame: CGRect, open: Bool, within visible: CGRect) -> CGRect {
-        let margin: CGFloat = HeaderRoom.wide ? 8 : 0
+    static func grown(_ frame: CGRect, open: Bool, within visible: CGRect, margin: CGFloat = SidebarRoom.margin) -> CGRect {
         guard frame.width < sidebar.least + margin + detail(open) else { return frame }
         return LauncherLayout.widened(frame, to: frame.width + sidebar.ideal + margin, within: visible)
     }
@@ -246,9 +248,10 @@ struct SidebarRoom: NSViewRepresentable {
     /// What a window `width` points wide, its content, does with its sidebar. One that gave way comes back once the window
     /// has room for it at its widest beside the chat and a pane, so that it does not give way again at once; not when the
     /// pane closes in a narrow window, where AppKit would widen the window to bring it back.
-    static func step(width: CGFloat, open: Bool, shown: Bool, gaveWay: Bool) -> Step? {
-        if open && shown && width < sidebar.least + detail(true) { return .collapse }
-        if gaveWay && !shown && width >= sidebar.most + detail(true) { return .restore }
+    static func step(width: CGFloat, open: Bool, shown: Bool, gaveWay: Bool, margin: CGFloat = SidebarRoom.margin) -> Step? {
+        let beside = margin + detail(true)
+        if open && shown && width < sidebar.least + beside { return .collapse }
+        if gaveWay && !shown && width >= sidebar.most + beside { return .restore }
         return nil
     }
 

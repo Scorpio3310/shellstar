@@ -232,6 +232,17 @@ extension Tests {
               "A window too narrow for the sidebar beside an open pane grows by the sidebar as it comes in, and stays on its screen: \(grown), \(edge)")
         check(SidebarRoom.grown(narrow, open: false, within: screen) == narrow && SidebarRoom.grown(CGRect(x: 0, y: 0, width: 1000, height: 600), open: true, within: screen).width == 1000
               && SidebarRoom.grown(narrow, open: true, within: CGRect(x: 0, y: 0, width: 800, height: 600)).width == 800, "It stays as it is where both have room, and is never wider than the screen")
+        // What lets the sidebar stay and what makes room for it go by the same width, with macOS 26's margin beside it and without.
+        var apart: [String] = []
+        for margin in [CGFloat(0), 8] {
+            for width in stride(from: CGFloat(860), through: 1010, by: 1) {
+                let fits = SidebarRoom.grown(CGRect(x: 0, y: 0, width: width, height: 600), open: true, within: CGRect(x: 0, y: 0, width: 2000, height: 900), margin: margin).width == width
+                if (SidebarRoom.step(width: width, open: true, shown: true, gaveWay: false, margin: margin) == nil) != fits { apart.append("\(Int(width)) stays with \(Int(margin))") }
+                let widest = width >= SidebarRoom.sidebar.most + margin + BrowserSplit.least
+                if (SidebarRoom.step(width: width, open: true, shown: false, gaveWay: true, margin: margin) == .restore) != widest { apart.append("\(Int(width)) comes back with \(Int(margin))") }
+            }
+        }
+        check(apart.isEmpty, "A sidebar beside an open pane stays only where both have their room, and comes back where it has it at its widest: \(apart.count) widths \(apart.prefix(3))")
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 700, height: 300), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.contentView = nil; window.close() }

@@ -195,6 +195,18 @@ extension Tests {
         check(names(model.rows) == ["inside voucher"] && model.nothing == "Nothing is called “voucher”.", "goto: with Search Inside Chats on it offers to look there: \(names(model.rows))")
         model.go()
         check(state.search == "voucher" && state.searching, "goto: and puts the words into the sidebar's search")
+
+        // The sidebar's own line.
+        state.search = "coupon"
+        await state.roll.settled()
+        check(state.earlierFound?.count == 214, "goto: the sidebar says how many earlier chats have the words: \(String(describing: state.earlierFound))")
+        state.roll.look(again: true)
+        check(state.earlierFound.map { $0.count == nil } == true, "goto: without a number while they are read")
+        await state.roll.settled()
+        state.search = "voucher"
+        check(state.earlierFound == nil, "goto: and nothing where there are none")
+        state.search = ""
+        check(state.earlierFound == nil, "goto: nor without a search")
         await desk.end()
     }
 

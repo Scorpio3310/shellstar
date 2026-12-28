@@ -255,6 +255,19 @@ extension PickerState {
         return pinned + rest
     }
 
+    /// How many earlier chats have the words in the sidebar's search. Nil: none, as far as is known. Its number is nil until all have
+    /// been read.
+    struct EarlierFound: Equatable { var count: Int? }
+    var earlierFound: EarlierFound? {
+        guard let asked = GoToQuestion(filter) else { return nil }
+        let basis = GoToModel.Basis(self)
+        if earlierLast?.basis != basis || earlierLast?.asked != asked {
+            earlierLast = (basis, asked, GoTo.find(asked, in: earlierEntries(), most: 0).of)
+        }
+        guard let found = earlierLast?.count, found > 0 else { return nil }
+        return EarlierFound(count: roll.whole && !roll.busy ? found : nil)
+    }
+
     // MARK: Going there
 
     /// A project's page, with the cursor in its field.

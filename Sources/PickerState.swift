@@ -469,6 +469,7 @@ final class PickerState {
     @ObservationIgnored var roll = ChatRoll.standard()
     @ObservationIgnored let shelf = ChatShelf()
     @ObservationIgnored var trail: [GoToPlace] = []
+    @ObservationIgnored var earlierLast: (basis: GoToModel.Basis, asked: GoToQuestion, count: Int)?
     /// Opens ⌘K's panel, with these words in it. The app sets it.
     @ObservationIgnored var openGoTo: (String) -> Void = { _ in }
     /// The chat the sheet has highlighted, by its `Chat.key`.
@@ -626,6 +627,7 @@ final class PickerState {
     var search = "" {
         didSet {
             guard search != oldValue else { return }
+            if oldValue.isEmpty { roll.look() }
             inside.type(search)
             if screen == .projects { filterChanged() }
         }

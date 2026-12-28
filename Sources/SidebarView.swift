@@ -48,12 +48,18 @@ struct SidebarList: View {
                             .tag(row.id)
                     }
                 }
+                let earlier = state.earlierFound
                 if groups.isEmpty, state.inside.below != .chats {
                     if state.filter.isEmpty {
                         SidebarStart { state.perform(.openFolder) }.selectionDisabled()
-                    } else {
+                    } else if earlier == nil {
                         Text("No results").foregroundStyle(.secondary).selectionDisabled()
                     }
+                }
+                // The sidebar has the projects and what is open. A chat that isn't is found with the same words in Go To….
+                if let earlier {
+                    Button(earlier.count.map { $0 == 1 ? "1 Earlier Chat…" : "\(ChatCounts.words($0)) Earlier Chats…" } ?? "Earlier Chats…") { state.openGoTo(state.filter) }
+                        .buttonStyle(.link).font(.callout).selectionDisabled()
                 }
                 ChatSearchRows(search: state.inside, project: projectName, available: state.available, lit: lit, open: state.open(found:)) {
                     Task { await state.inside.showAll() }

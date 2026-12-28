@@ -13,7 +13,7 @@ extension Tests {
         undoEdits()
         let parts: [(String, @MainActor (URL) async throws -> Void)] = [
             ("whole", undoWhole), ("stays", undoStays), ("letters", undoLetters), ("links", undoLinks), ("company", undoCompany),
-            ("repositories", undoRepositories), ("inner", undoInner), ("lends", undoInnerLends), ("secrets", undoSecrets), ("folders", undoFolders), ("limits", undoLimits), ("waits", undoWaits),
+            ("repositories", undoRepositories), ("inner", undoInner), ("lends", undoInnerLends), ("secrets", undoSecrets), ("folders", undoFolders), ("limits", undoLimits), ("room", undoRoom), ("waits", undoWaits),
             ("late", undoLate), ("gone", undoGone), ("twice", undoTwice), ("many", undoMany), ("upkeep", undoUpkeep), ("quits", undoQuits),
             ("others", undoOthers), ("chat", undoChat), ("box", undoBox), ("review", undoReview),
         ]
@@ -25,6 +25,55 @@ extension Tests {
         let bad = await UndoFuzz.run(root.appendingPathComponent("fuzz"), first: first, count: count)
         if let bad { print("SHELLSTAR_TEST_ONLY=undo SHELLSTAR_FUZZ_SEED=… plays it again: " + bad) }
         check(bad == nil, "\(count) random turns from seed \(first) on, undone and redone: every byte, permission and link is as before, and what somebody changed since stays")
+    }
+
+    // MARK: Room on the disk
+
+    /// A large file that is written anew at each of fifty steps: each look copies it, and the copies nothing needs go while the turn
+    /// still runs. SHELLSTAR_UNDO_LARGE makes it as large as asked, to see what that takes with the limits of the app.
+    @MainActor static func undoRoom(_ root: URL) async throws {
+        let asked = ProcessInfo.processInfo.environment["SHELLSTAR_UNDO_LARGE"].flatMap(Int.init), size = asked ?? 300_000
+        var limits = UndoLimits()
+        if asked == nil { limits.spare = 2_000_000 }
+        let bench = try UndoBench(root, "room", limits: limits)
+        func fill(_ name: String) throws {
+            var data = Data(count: size)
+            data.withUnsafeMutableBytes { arc4random_buf($0.baseAddress, size) }
+            try data.write(to: URL(fileURLWithPath: bench.path(name)))
+        }
+        func read(_ name: String) throws -> Data { try Data(contentsOf: URL(fileURLWithPath: bench.path(name))) }
+        for name in ["a.txt", "inside/b.txt"] { try bench.write(name, "1\n") }
+        try bench.git(["init", "-q", "inside"])
+        try fill("large.bin")
+        try fill("inside/large.bin")
+        let first = try read("large.bin"), inside = try read("inside/large.bin")
+        await bench.store.warm()
+        // A turn before it, whose copies are needed.
+        let before = try await bench.turn { try fill("large.bin") }!, ticket = bench.store.ask("chat")
+        await bench.store.wait(for: ticket)
+        let start = TurnUndo.size(bench.place)
+        var most = start, looks = 0, slowest = Duration.zero
+        for step in 1 ... 50 {
+            try fill(step % 2 == 0 ? "large.bin" : "inside/large.bin")
+            var look = UndoGlance.busy
+            let clock = ContinuousClock.now
+            for _ in 0 ..< 400 {
+                look = await bench.store.glance(ticket)
+                if case .busy = look { try await Task.sleep(for: .milliseconds(10)) } else { break }
+            }
+            slowest = max(slowest, .now - clock)
+            if case .seen = look { looks += 1 }
+            most = max(most, TurnUndo.size(bench.place))
+        }
+        let turn = try await bench.end(ticket, chat: "chat")!
+        await bench.store.warm()
+        let last = TurnUndo.size(bench.place)
+        if asked != nil { print("MEASURED room: \(size) bytes, \(looks) looks: \(start / 1_000_000) MB before the turn, at most \(most / 1_000_000) MB, \(last / 1_000_000) MB after it, slowest look \(slowest)") }
+        check(looks == 50 && most < start + limits.spare + Int64(size * 6) && last < start + limits.spare + Int64(size * 6), "room: of a large file that every step writes anew only what is needed stays: \(start) → \(most) → \(last), \(looks) looks")
+        check(turn.files.map(\.shown) == ["large.bin"] && turn.inner?.flatMap(\.files).map(\.shown) == ["inside/large.bin"], "room: and the turn has both files: \(turn.files.map(\.shown))")
+        for turn in [turn, before] { _ = try await bench.undo(turn) }
+        let back = await bench.store.takeBack([UndoBack(path: UndoPath("inside/large.bin"), turns: [turn.id])])
+        check(try read("large.bin") == first && read("inside/large.bin") == inside, "room: and each turn's copy is still there to go back to: \(back)")
     }
 
     // MARK: Names

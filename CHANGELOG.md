@@ -44,6 +44,7 @@
 - **In a large folder your own changes no longer count as the chat's** when a message went before the folder was looked through.
 - A repository inside the project with more than 20,000 files isn't said to have changed when nothing in it did.
 - Review says how many files that git ignores changed, and in which folders.
+- A large file that an agent rewrites at every step no longer fills the disk with copies for Undo while the turn runs.
 
 ## 1.0.3
 

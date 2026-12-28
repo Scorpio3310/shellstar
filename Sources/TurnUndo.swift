@@ -142,6 +142,8 @@ struct UndoLimits: Sendable {
     var free: Int64 = 5_000_000_000
     /// A store larger than this is packed together.
     var pack: Int64 = 500_000_000
+    /// So much may be copied before what nothing needs any more goes, without waiting for the daily clean-up.
+    var spare: Int64 = 100_000_000
     /// A turn keeps the names and the counts of this many files, for its card.
     var shown = 200
 }
@@ -581,6 +583,9 @@ actor TurnUndo {
     /// The stores of the repositories inside, and of which of them the newest picture was taken anew.
     private var inner: [UndoPath: TurnUndo] = [:]
     private var portrayed = Set<UndoPath>()
+    /// What was copied since the store was last cleaned up, before git makes it smaller, and whether that is asked for already.
+    private var copied: Int64 = 0
+    private var lightens = false
     /// The person's own repository, where there is one here, and whether its list of files was taken over.
     private var lender: UndoLender?
     private var lent = false
@@ -2074,6 +2079,8 @@ actor TurnUndo {
                 look.notes.apart += look.files.subtracting(kept)
                 look.files.formIntersection(kept)
             }
+            // All of a first picture is needed.
+            if book?.whole == true { copied += look.bytes }
         }
         try portray(&look, purpose, deadline)
         look.finish()
@@ -2090,8 +2097,13 @@ actor TurnUndo {
         // A name for it, without which git would take it away as something nobody needs.
         guard write(Array((picture + "\n").utf8), to: store.appendingPathComponent("refs/pictures/" + picture)) else { throw .failed }
         lastNotes = look.notes
+        if outer == nil, !lightens, spent > limits.spare {
+            lightens = true
+            schedule { $0.lighten() }
+        }
         return picture
     }
+    private var spent: Int64 { inner.values.reduce(copied) { sum, store in sum + store.assumeIsolated { $0.spent } } }
     /// What the person's own repository has is not in the store, and no reason not to take a picture.
     private var borrows: [String] { lender == nil ? [] : ["--missing-ok"] }
 
@@ -2867,6 +2879,7 @@ actor TurnUndo {
         inner = [:]
         portrayed = []
         lent = false
+        copied = 0
     }
 
     /// Lets go of what is too old or too much, oldest first, and has git take away what nothing names any more. A message
@@ -2887,15 +2900,8 @@ actor TurnUndo {
                 if turns.count != book.turns.count || still?.count != book.still?.count || bare?.count != book.bare?.count {
                     update { ($0.turns, $0.still, $0.bare) = (turns, still, bare) }
                 }
-                let needed = Set(turns.flatMap { [$0.before, $0.after] + ($0.undone.map { [$0.picture] } ?? []) } + starts.values.flatMap { [$0.picture, $0.last].compactMap(\.self) } + ends.values.map(\.picture) + under.map(\.turn.before) + (book.last.map { [$0] } ?? []))
-                let names = store.appendingPathComponent("refs/pictures")
-                var dropped = false
-                for name in (try? fm.contentsOfDirectory(atPath: names.path)) ?? [] where !needed.contains(name) {
-                    unlink(names.appendingPathComponent(name).path)
-                    dropped = true
-                }
-                let deadline = ContinuousClock.now + .seconds(300), hurry = { self.asked.withLock { $0 > 0 } }
-                if dropped { _ = run(["prune", "--expire=now"], until: deadline, quiet: true, stop: hurry) }
+                let needed = needed(turns, under), deadline = ContinuousClock.now + .seconds(300), hurry = { self.asked.withLock { $0 > 0 } }
+                sweep(needed, deadline, hurry)
                 tidyInner(needed, Set(turns.map(\.id)), deadline)
                 var size = Self.size(place)
                 if size > limits.pack, !hurry() {
@@ -2905,6 +2911,33 @@ actor TurnUndo {
                 return size
             }
         } catch { return Self.size(place) }
+    }
+    /// The pictures that these turns, the ones under way and the next picture stand on.
+    private func needed(_ turns: [UndoTurn], _ under: [Running]) -> Set<String> {
+        var needed = Set(turns.flatMap { [$0.before, $0.after] + ($0.undone.map { [$0.picture] } ?? []) })
+        needed.formUnion(starts.values.flatMap { [$0.picture, $0.last].compactMap(\.self) })
+        needed.formUnion(ends.values.map(\.picture) + under.map(\.turn.before) + [book?.last].compactMap(\.self))
+        return needed
+    }
+    /// Takes the names from all other pictures, and has git take away what only these had.
+    private func sweep(_ needed: Set<String>, _ deadline: ContinuousClock.Instant, _ hurry: () -> Bool = { false }) {
+        let names = store.appendingPathComponent("refs/pictures"), over = ((try? fm.contentsOfDirectory(atPath: names.path)) ?? []).filter { !needed.contains($0) }
+        for name in over { unlink(names.appendingPathComponent(name).path) }
+        // One that was cut short is made up for.
+        if !over.isEmpty || copied > limits.spare, run(["prune", "--expire=now"], until: deadline, quiet: true, stop: hurry).done { copied = 0 }
+    }
+    /// Every look at a turn under way copies whole what has changed. Of a large file that is written at each step only the first and
+    /// the newest are needed, and fifty steps would be a gigabyte until the daily clean-up.
+    private func lighten() {
+        lightens = false
+        let hurry = { self.asked.withLock { $0 > 0 } }
+        // A message waits: the next picture asks again.
+        guard spent > limits.spare, !hurry() else { return }
+        _ = try? held { () throws(UndoReason) in
+            let turns = try opened().turns, needed = needed(turns, noted()), deadline = ContinuousClock.now + .seconds(60)
+            sweep(needed, deadline, hurry)
+            if !inner.isEmpty, !hurry() { tidyInner(needed, Set(turns.map(\.id)), deadline) }
+        }
     }
     /// Of the repositories inside, what these pictures and turns need stays.
     private func tidyInner(_ pictures: Set<String>, _ turns: Set<UUID>, _ deadline: ContinuousClock.Instant) {
@@ -2927,9 +2960,7 @@ actor TurnUndo {
             let left = try opened().turns.filter { turns.contains($0.id) }
             if left.count != book?.turns.count { update { $0.turns = left } }
             let needed = pictures.union(left.flatMap { [$0.before, $0.after] + ($0.undone.map { [$0.picture] } ?? []) }).union(book?.last.map { [$0] } ?? [])
-            let names = store.appendingPathComponent("refs/pictures"), over = ((try? fm.contentsOfDirectory(atPath: names.path)) ?? []).filter { !needed.contains($0) }
-            for name in over { unlink(names.appendingPathComponent(name).path) }
-            if !over.isEmpty { _ = run(["prune", "--expire=now"], until: deadline, quiet: true) }
+            sweep(needed, deadline)
             tidyInner(needed, turns, deadline)
         }
     }

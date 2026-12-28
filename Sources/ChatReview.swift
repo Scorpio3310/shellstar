@@ -757,6 +757,14 @@ struct ChatReviewSheet: View {
         return ChatRevert.list(names.prefix(3) + (names.count > 3 ? ["\(names.count - 3) more"] : [])) + " worked here at the same time. Some of these changes may be " + (names.count == 1 ? "its own." : "theirs.")
     }
 
+    /// Before a file that is new in the project goes to the Trash. One of its name that went outside meanwhile (`gone`) may be this one, moved here:
+    /// then there is no other.
+    static func made(_ file: DiffModel, gone: [String]) -> String {
+        let name = (file.path as NSString).lastPathComponent
+        guard let from = gone.filter({ ($0 as NSString).lastPathComponent == name }).min() else { return "The chat made this file. It goes to the Trash." }
+        return "The chat may have moved this file here from \(((from as NSString).deletingLastPathComponent as NSString).abbreviatingWithTildeInPath). It goes to the Trash, not back there."
+    }
+
     private func title(_ asked: Asking) -> String {
         switch asked {
         case .all: "Revert all the chat’s changes?"
@@ -793,7 +801,7 @@ struct ChatReviewSheet: View {
                 if owner.kind == .both { return who + " Only the chat’s own edits go back, and the rest stays." }
                 return who + (file.created ? " It goes to the Trash." : file.deleted ? " It comes back as it was." : " All of it goes back as it was before.")
             }
-            if file.created { return "The chat made this file. It goes to the Trash." }
+            if file.created { return Self.made(file, gone: conversation.undo.outsides.values.joined().filter { $0.kind == .deleted }.map(\.path)) }
             let moved = file.oldPath.map { "The chat moved this file. It goes back to \(ChatRevert.relative($0, folder: conversation.folder))." }
             if let moved, file.hunks.isEmpty { return moved }
             if file.deleted { return "The chat deleted this file. It comes back as it was." }

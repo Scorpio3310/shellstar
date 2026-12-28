@@ -705,6 +705,9 @@ extension Tests {
         let right = "+notes/x.txt -lib/f1.txt | +site/src/abs.json"
         check(during == [place + "/notes/x.txt"] && lists(one) == right, "A chat's lists have what its commands changed outside, while the turn runs and after it, and apart what may be its: \(lists(one))")
         check(one.standing.count == 2 && !one.standing.contains { $0.path.hasSuffix("abs.json") }, "What may be the chat's is in no number: \(one.standing.count)")
+        let new = DiffModel(path: "photo.png", created: true), gone = one.undo.outsides.values.joined().filter { $0.kind == .deleted }.map(\.path)
+        check(ChatReviewSheet.made(new, gone: gone) == "The chat made this file. It goes to the Trash." && ChatReviewSheet.made(DiffModel(path: "in/f1.txt", created: true), gone: gone) == "The chat may have moved this file here from \((place + "/lib" as NSString).abbreviatingWithTildeInPath). It goes to the Trash, not back there.",
+              "Before a file goes to the Trash that may have come from outside, Review says so: \(gone.count)")
         await one.undo.store.outside(UUID(), [])
         let two = chat("made-up-session")
         two.load(ChatHistory(turns: one.turns))

@@ -549,10 +549,14 @@ extension Tests {
             return await bench.open("/" + name)
         }
         let nothing = "\nNo change seen on the page.\n", itself = "The page changes by itself: ", told = "This same click changed nothing"
-        for (name, clock) in [("clock", "<p id=t></p><script>setInterval(() => t.textContent = new Date().toLocaleTimeString(), 300)</script>"),
+        // What changes once a second does so a while after each click: at the very moment of one it would pass for the click's.
+        func ticks(_ says: String) -> String {
+            "<script>let n = 0; const tick = () => t.textContent = \(says); let i = setInterval(tick, 1000); addEventListener('click', () => { clearInterval(i); setTimeout(() => { tick(); i = setInterval(tick, 1000) }, 300) }, true)</script>"
+        }
+        for (name, clock) in [("clock", "<p id=t></p>" + ticks("new Date(2026, 0, 5, 12, 0, ++n).toLocaleTimeString()")),
                               ("line", "<p>In the shop it is <b id=t>-</b> now, and open.</p><script>setInterval(() => t.textContent = new Date().toISOString(), 250)</script>"),
                               ("countdown", "<button id=t>Send again in 90 s</button><script>let n = 90; setInterval(() => t.firstChild.data = 'Send again in ' + (--n) + ' s', 400)</script>"),
-                              ("second", "<p id=t>12:00:00</p><script>let n = 0; setInterval(() => t.textContent = '12:00:' + String(++n % 60).padStart(2, '0'), 1000)</script>")] {
+                              ("second", "<p id=t>12:00:00</p>" + ticks("'12:00:' + String(++n % 60).padStart(2, '0')"))] {
             let page = await put(name, clock + "<p><button>Dead</button> <button onclick=\"m.textContent = 'Sent 1 of 3'\">Send</button></p><p id=m></p>")
             var texts: [String] = []
             for _ in 1 ... 3 { texts.append(await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(page, "button \"Dead\""))).text) }
@@ -561,6 +565,15 @@ extension Tests {
             let text = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(page, "button \"Send\""))).text
             check(text.contains("New text: Sent 1 of 3") && !text.contains(itself) && !text.contains("No change"), "\(name): what a click brings is told all the same: \(text)")
         }
+
+        // One that jumps with each click hides the first at most, where the clicks are as far apart as a model's: its next jumps tell.
+        let beat = await put("beat", "<p id=t>12:00:00</p><button>Dead</button><script>let n = 0; const tick = () => t.textContent = '12:00:' + String(++n % 60).padStart(2, '0'); let i = setInterval(tick, 1000); addEventListener('pointerdown', () => { clearInterval(i); tick(); i = setInterval(tick, 1000) }, true)</script>")
+        var beats: [String] = []
+        for _ in 1 ... 4 {
+            beats.append(await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(beat, "button \"Dead\""))).text)
+            try? await Task.sleep(for: .milliseconds(1300))
+        }
+        check(beats.dropFirst().allSatisfy { $0.contains(nothing) } && beats[3].contains(told), "A second that jumps right at each click: the count goes on: \(beats)")
 
         // Late from the click before.
         let late = await put("late", "<button onclick=\"setTimeout(() => o.textContent = (o.textContent + ' at last').trim(), 1500)\">Go</button><p id=o></p>"), go = AnswersBench.ref(late, "button \"Go\"")

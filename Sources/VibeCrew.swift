@@ -44,11 +44,15 @@ struct VibeCrew: Sendable {
         var asked: Asked?
         /// The last it said: its report, once it is done.
         var says: String?
+        /// Its newest commands that failed or were refused, with none between them that ran.
+        var fails = 0
         var ended: Date?
         /// The journal as it was last read: its files, and how long they were.
         fileprivate var read = ""
         /// Nothing more is expected of it.
         fileprivate(set) var forgone = false
+        /// The person stopped it alone: however it ends, that was why.
+        fileprivate(set) var dismissed = false
     }
 
     /// A request to the model, by Vibe's id of it, and since when.
@@ -84,6 +88,12 @@ struct VibeCrew: Sendable {
     mutating func began(_ session: String, call: String, task: String, name: String? = nil, since: Date? = nil, at now: Date = Date()) {
         guard Self.named(session), !agents.contains(where: { $0.id == session }) else { return }
         agents.append(Agent(id: session, call: call, task: task, name: name, began: now, since: since))
+    }
+    /// The person stopped it. It ends before its next step (`VibeStop`).
+    mutating func dismiss(_ session: String) -> Agent? {
+        guard let place = agents.firstIndex(where: { $0.id == session && !$0.state.ended }) else { return nil }
+        agents[place].dismissed = true
+        return agents[place]
     }
     /// Their program has gone, and they with it.
     mutating func leave(at now: Date = Date()) {
@@ -122,6 +132,7 @@ struct VibeCrew: Sendable {
             let before = agents[place]
             agents[place].read = reading.stamp
             agents[place].take(reading.said, at: now)
+            if agents[place].dismissed, agents[place].state.ended { agents[place].state = .stopped }
             var same = agents[place]
             same.read = before.read
             if same != before { news.append(agents[place]) }
@@ -208,6 +219,7 @@ struct VibeCrew: Sendable {
         var step: Step?
         var says: String?
         var ended: Date?
+        var fails = 0
 
         var asked: Asked?
 
@@ -224,7 +236,7 @@ struct VibeCrew: Sendable {
     /// The records of a journal's end, one a line: the first and the last may be cut off, and are no records then. `after`: how the
     /// session is only those with a higher number say. What it did and said is in all of them.
     static func read(_ data: Data, after last: Int = -1) -> Said {
-        var said = Said(), seen: Date?
+        var said = Said(), seen: Date?, commands: [(id: String, failed: Bool?)] = []
         let mark = Data("projection_delta".utf8)
         for line in data.split(separator: UInt8(ascii: "\n")) {
             guard line.range(of: mark) != nil else {
@@ -244,7 +256,14 @@ struct VibeCrew: Sendable {
                 seen = time(entry["updatedAt"]) ?? time(entry["createdAt"]) ?? seen
                 switch entry["type"] as? String {
                 case "effect":
-                    guard let detail = entry["detail"] as? [String: Any], let name = detail["toolName"] as? String, (entry["state"] as? [String: Any])?["status"] as? String == "running" else { continue }
+                    guard let detail = entry["detail"] as? [String: Any], let name = detail["toolName"] as? String, let state = entry["state"] as? [String: Any] else { continue }
+                    let running = state["status"] as? String == "running"
+                    // A command, and how it ended: each is written down as it begins and again as it is over.
+                    if let id = entry["id"] as? String, name.hasSuffix("bash") || name.hasPrefix("process.") {
+                        let failed: Bool? = running ? nil : state["status"] as? String == "failed" || state["decision"] as? String == "skip" || (state["display"] as? [String: Any])?["success"] as? Bool == false
+                        if let place = commands.firstIndex(where: { $0.id == id }) { commands[place].failed = failed } else { commands.append((id, failed)) }
+                    }
+                    guard running else { continue }
                     said.step = Step(name: name, input: detail["input"].flatMap { try? JSONSerialization.data(withJSONObject: $0) }.flatMap { try? JSONDecoder().decode(AcpJSON.self, from: $0) } ?? .null)
                 case "message" where entry["role"] as? String == "assistant":
                     let text = (entry["content"] as? [[String: Any]] ?? []).compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined()
@@ -253,6 +272,7 @@ struct VibeCrew: Sendable {
                 }
             }
         }
+        said.fails = commands.filter { $0.failed != nil }.reversed().prefix { $0.failed == true }.count
         return said
     }
     private static func time(_ value: Any?) -> Date? { (value as? Double).map { Date(timeIntervalSince1970: $0 / 1_000) } }
@@ -440,6 +460,7 @@ private extension VibeCrew.Agent {
         asks = said.asks
         step = said.step ?? step
         says = said.says ?? says
+        fails = said.fails
         // The same request as before keeps its time.
         asked = said.asked.map { request in asked?.id == request.id ? asked! : VibeCrew.Asked(id: request.id, since: request.since ?? now) }
         if state.ended { (ended, asked) = (said.ended ?? now, nil) }

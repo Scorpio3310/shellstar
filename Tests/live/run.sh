@@ -55,6 +55,9 @@
 # "hurry", for vibe, copilot, omp and opencode (2), writes one in each of SHELLSTAR_LIVE_TURNS turns (20) of three commands, with a model that
 # answers after SHELLSTAR_LIVE_THINKS milliseconds (120): nothing reads as failed, every command has run, and each message is read once.
 #
+# "one", for vibe, qwen and opencode, sets two agents to work and stops one of them by its own Stop: it ends, and the other goes on; for hermes,
+# which can stop none alone, Stop ends both.
+#
 # "outside", for each, has commands change files in a folder beside the project, which the chat has to list, and the person others.
 #
 # "notes", for each, sends notes on lines in Review: on lines that name files with an @ in every way, with backquotes, characters that don't
@@ -84,10 +87,12 @@ fail() { echo "LIVE ${harness:-?} not run: $*" >&2; exit 2; }
 
 [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ] || fail "real harnesses run only in a virtual machine"
 [[ $version =~ ^(newest|installed|[0-9]+(\.[0-9]+){1,3})$ ]] || fail "$version is no version"
-case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" away"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" left"|*" words"|"claude plan"|*" door"|*" outside"|*" speed"|*" shell"|*" midway"|*" notes"|"vibe hurry"|"copilot hurry"|"omp hurry"|"opencode hurry"|*" context"|"codex agents"|"vibe agents"|"opencode agents") ;; *) fail "the third word is more, for claude and codex, plan, for claude, shared, search, history, words, files, stops, quit, left, speed, shell, midway or notes, agents for codex, vibe and opencode, or hurry for vibe, copilot, omp and opencode" ;; esac
+case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" away"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" left"|*" words"|"claude plan"|*" door"|*" outside"|*" speed"|*" shell"|*" midway"|*" notes"|"vibe one"|"qwen one"|"opencode one"|"hermes one"|"vibe hurry"|"copilot hurry"|"omp hurry"|"opencode hurry"|*" context"|"codex agents"|"vibe agents"|"opencode agents") ;; *) fail "the third word is more, for claude and codex, plan, for claude, shared, search, history, words, files, stops, quit, left, speed, shell, midway or notes, agents for codex, vibe and opencode, or hurry for vibe, copilot, omp and opencode" ;; esac
 [ "$steps" != speed ] || [ -n "${SHELLSTAR_LIVE_SERVER:-}" ] || fail "SHELLSTAR_LIVE_SERVER is no address of a model server"
 # What is written while a turn runs is read before the next answer, which has to take a moment, as with a real model.
 [ "$steps" != midway ] && [ "$steps" != notes ] || export SHELLSTAR_LIVE_THINKS=1200
+# The same command again and again is a circle to Qwen Code, so each is another one.
+[ "$steps" != one ] || export SHELLSTAR_LIVE_THINKS=${SHELLSTAR_LIVE_THINKS:-300} FAKE_VARIES=1
 [ "$steps" != hurry ] || export SHELLSTAR_LIVE_THINKS=${SHELLSTAR_LIVE_THINKS:-120} SHELLSTAR_LIVE_TURNS=${SHELLSTAR_LIVE_TURNS:-20}
 # A chat that is alone is looked at every two seconds: a model that answers at once would be through a circle in between.
 [ "$steps" != away ] || export SHELLSTAR_LIVE_THINKS=600
@@ -171,6 +176,7 @@ git -C "$project" init -q
 printf 'canned line\nsecond line\n' > "$project/edit-me.txt"
 # What the person lets OpenCode's agents run without asking.
 [ "$harness $steps" != "opencode agents" ] || echo '{"permission":{"bash":{"touch allowed*":"allow"}}}' > "$project/opencode.json"
+[ "$harness $steps" != "opencode one" ] || echo '{"permission":{"bash":{"echo x*":"allow","sleep*":"allow"},"shell":{"echo x*":"allow","sleep*":"allow"}}}' > "$project/opencode.json"
 git -C "$project" -c user.name=check -c user.email=check@example.invalid add -A
 git -C "$project" -c user.name=check -c user.email=check@example.invalid commit -qm start
 port=$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')

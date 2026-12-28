@@ -37,6 +37,10 @@ struct ChatAgent: Equatable, Sendable, Identifiable {
     var says: String?
     /// The harness can stop it and leave the rest at work.
     var stops = false
+    /// The person has stopped it, and it hasn't ended yet.
+    var halts = false
+    /// How many of its commands have failed or were refused in a row, up to the newest: it may look for ways round for long.
+    var fails = 0
     /// A workflow's own agents, of which only the numbers are known.
     var many: ChatCrew?
     /// The harness's name for it in its own records, where that is another than `id`.
@@ -92,8 +96,9 @@ struct ChatAgents: Equatable, Sendable {
             let known = told.of(step.id)
             guard known.isEmpty else {
                 return known.map { agent in
-                    guard agent.step == nil, agent.waits == nil, agent.live, agent.by == nil else { return agent }
                     var agent = agent
+                    if agent.by == nil { agent.fails = max(agent.fails, fails(step.inner)) }
+                    guard agent.step == nil, agent.waits == nil, agent.live, agent.by == nil else { return agent }
                     agent.step = step.inner.last.map { ChatAgentWords.step($0, folder: folder) }
                     return agent
                 }
@@ -128,6 +133,11 @@ struct ChatAgents: Equatable, Sendable {
                          step: state == .working ? step.inner.last.map { ChatAgentWords.step($0, folder: folder) } : nil,
                          began: times.began, ended: times.took.flatMap { took in times.began?.addingTimeInterval(took) },
                          says: ChatAgentWords.report(call.output), stops: call.status == .runsOn)
+    }
+
+    /// The commands at the end of an agent's steps that failed or were refused, with none between them that ran. One that runs is not counted yet.
+    static func fails(_ calls: [ChatToolCall]) -> Int {
+        calls.lazy.filter { $0.kind == .execute && ![.pending, .running].contains($0.status) }.reversed().prefix { $0.status == .failed }.count
     }
 
     // MARK: What the frame shows
@@ -238,7 +248,10 @@ enum ChatAgentWords {
     /// The second line of an agent's row: what it does, or how it ended and with what. `now`: for a line that is drawn again as time
     /// goes by.
     static func under(_ agent: ChatAgent) -> String { under(agent, at: nil) }
+    /// "its last 4 commands failed", of one that is still at it: from the third on. One that fails or is refused alone is every agent's.
+    static func trouble(_ agent: ChatAgent) -> String? { agent.live && !agent.halts && agent.fails >= 3 ? "its last \(agent.fails) commands failed" : nil }
     static func under(_ agent: ChatAgent, at now: Date?) -> String {
+        if agent.live, agent.halts { return agent.step.flatMap { $0.hasPrefix("Stopping") ? $0 : nil } ?? "Stopping" }
         if agent.asks { return "Waiting for you" }
         switch agent.state {
         case .waiting: return "Not begun yet"
@@ -269,7 +282,7 @@ enum ChatAgentWords {
         if let began = agent.began {
             if agent.live { time = "since " + began.formatted(date: .omitted, time: .shortened) } else if let ended = agent.ended { time = ChatTimes.length(ended.timeIntervalSince(began)) }
         }
-        return [title(agent), agent.live && !agent.asks ? "at work" : nil, under(agent), time].compactMap { $0 }.joined(separator: ", ")
+        return [title(agent), agent.live && !agent.asks ? "at work" : nil, under(agent), trouble(agent), time].compactMap { $0 }.joined(separator: ", ")
     }
 
     /// The first line of an agent's row: what it was set to do, after the name the model gave it, by which several with the same

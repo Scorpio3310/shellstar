@@ -250,6 +250,12 @@ actor AcpEngine: ChatEngine {
     }
     private var looksAtOthers = false
     private let databases: @Sendable () -> [URL]
+    /// How one of Mistral Vibe's subagents is stopped, and the calls of those that the person stopped alone, until they have ended.
+    private let vibeStop: VibeStop?
+    /// Subagents that go on once their call is over, and whether they are looked at.
+    private var behind = BackCrew()
+    private var watchesBehind = false
+    private var dismissed: Set<String> = []
     /// The call whose subagent asks.
     private var nesting: String?
     private var usage = ChatUsage()
@@ -274,7 +280,7 @@ actor AcpEngine: ChatEngine {
     init(harness: String, messages: String? = nil, patience: Duration = .seconds(120), grace: Duration = .seconds(5), lull: Duration = .seconds(30),
          aliases: @escaping @Sendable () async -> [String: String] = { [:] }, cut: @escaping @Sendable (String, String) -> Bool = { _, _ in false },
          first: @escaping @Sendable (ChatStart) -> Duration? = { _ in nil }, vibe: URL? = nil, records: TimeInterval? = nil, sessions: URL = CopilotStore.root,
-         databases: (@Sendable () -> [URL])? = nil, connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
+         databases: (@Sendable () -> [URL])? = nil, stops: URL? = nil, connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
         self.harness = harness
         names = aliases
         self.cut = cut
@@ -287,6 +293,7 @@ actor AcpEngine: ChatEngine {
         if let records { crew.patience = records }
         self.sessions = sessions
         self.databases = databases ?? { harness == "hermes" ? [HermesStore.database] : [OpenCodeStore.database] + Fence.chats("opencode") }
+        vibeStop = harness == "vibe" ? stops.flatMap(VibeStop.init(in:)) : nil
         tag = messages ?? "acp-" + UUID().uuidString.prefix(8).lowercased()
         offered = Mutex(Offered(modes: AcpHarness.modes(harness), capabilities: .standard(harness)))
         (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
@@ -351,7 +358,7 @@ actor AcpEngine: ChatEngine {
                 loading = true
                 defer { (loading, before, pastCopilots) = (false, [:], [:]) }
                 do {
-                    result = try await request("session/load", .object(["sessionId": .string(id), "cwd": cwd, "mcpServers": servers]))
+                    result = try await request("session/load", .object(opened(["sessionId": .string(id), "cwd": cwd, "mcpServers": servers])))
                     session = id
                     // Vibe is at it already. The main turn can still be stopped, before a message of the person's goes.
                     if left != nil { write(Acp.notification("session/cancel", .object(["sessionId": .string(id)]))) }
@@ -389,11 +396,17 @@ actor AcpEngine: ChatEngine {
         if let left { goesOn(left) }
     }
 
+    /// The words that open a session, with the app's folder for Mistral Vibe beside the project (`VibeStop`).
+    private func opened(_ words: [String: AcpJSON]) -> [String: AcpJSON] {
+        guard let vibeStop else { return words }
+        return words.merging(["additionalDirectories": .array([.string(vibeStop.folder.path)])]) { $1 }
+    }
+
     /// Opens a session of its own, and answers with what the agent says of it.
     private func anew(_ cwd: AcpJSON, _ servers: AcpJSON) async throws -> AcpJSON {
         let result: AcpJSON
         do {
-            result = try await request("session/new", .object(["cwd": cwd, "mcpServers": servers]))
+            result = try await request("session/new", .object(opened(["cwd": cwd, "mcpServers": servers])))
         } catch ChatEngineError.refused(let words) {
             throw AcpHarness.serverLost(harness, version: agent.version, words).map(ChatEngineError.setup) ?? .refused(words)
         }
@@ -748,7 +761,8 @@ actor AcpEngine: ChatEngine {
         cancelApprovals()
         cancelQuestions()
         write(Acp.notification("session/cancel", .object(["sessionId": .string(session)])))
-        if !crew.left.isEmpty || opens { return endCrew(turn) }
+        if harness == "hermes", !behind.working.isEmpty, prompts.isEmpty { return close(.cancelled) }
+        if !crew.left.isEmpty || opens || endsBehind { return endCrew(turn) }
         let grace = grace, again = AcpHarness.cancelsAgain(harness) ? grace / 3 : nil
         Task {
             if let again {
@@ -1327,7 +1341,10 @@ actor AcpEngine: ChatEngine {
             case "_qwencode/end_turn":
                 // Qwen Code's word that a turn it began by itself is over, as after a task in the background: no prompt's
                 // answer ends it. A turn a prompt is in ends with that prompt's answer.
-                if let turn, !prompts.values.contains(turn) { close(turn == stopped ? .cancelled : Acp.stop(params["reason"]?.string)) }
+                if let turn, !prompts.values.contains(turn) {
+                    let stop = turn == stopped ? .cancelled : Acp.stop(params["reason"]?.string)
+                    if !holds(stop) { close(stop) }
+                }
             // Qwen Code's own notes of a session, for its own editor: none is about a turn.
             case let own where own.hasPrefix("qwen/notify/"): break
             default: emit(.unread(.init(.message, method)))
@@ -1339,6 +1356,9 @@ actor AcpEngine: ChatEngine {
                 // Qwen Code goes on by itself, and says when it is done (`_qwencode/end_turn`): the chat works from here on,
                 // however long the model takes to read. It goes on with any answer.
                 if turn == nil, !loading { open(ends: true) }
+                // It goes on from what an agent in the background came back with, and says itself when that is over.
+                held = nil
+                tellCrew()
                 refuse(id, method)
             case "craft/drainMidTurnQueue" where adding == .asks: drained(id, params)
             default:
@@ -1429,7 +1449,8 @@ actor AcpEngine: ChatEngine {
             case nil: break
             }
         }
-        emit(.agent(ChatAgent(id: call, call: call, task: other.task, state: state, step: step, waits: waits, began: other.began, ended: state == .working ? nil : Date(), says: says, record: other.session)))
+        emit(.agent(ChatAgent(id: call, call: call, task: other.task, state: state, step: step, waits: waits, began: other.began, ended: state == .working ? nil : Date(), says: says,
+                              stops: state == .working && other.session != nil, halts: state == .working && dismissed.contains(call), record: other.session)))
     }
 
     /// A subagent of OpenCode's that may ask (`OpenCodeRules.asks`): its question reaches nobody, and it waits for ever. Once
@@ -1452,11 +1473,147 @@ actor AcpEngine: ChatEngine {
         }
     }
 
-    /// Stop on the note about an agent that may wait. OpenCode ends it only with the turn.
+    /// Stop beside a subagent, or on the note about one that may wait: it ends, and the turn goes on without it.
     func end(command id: String) async -> Bool {
+        if let agent = crew.agents.first(where: { $0.call == id }) { return dismiss(agent) }
+        if let session = others[id]?.session { return await dismiss(session, of: id) }
+        if let agent = behind.agent(id) { return await dismiss(agent) }
         guard watched.contains(id) else { return true }
         await interrupt()
         return true
+    }
+
+    /// OpenCode ends the session of an agent as it ends any: by `session/cancel`, once this side has it open too.
+    private func dismiss(_ session: String, of call: String) async -> Bool {
+        guard connection != nil, !ended, dismissed.insert(call).inserted else { return true }
+        if let other = others[call] { show(other, call, .working) }
+        let opened = try? await request("session/resume", .object(["sessionId": .string(session), "cwd": .string(begun?.folder ?? "/"), "mcpServers": .array([])]))
+        guard others[call] != nil, !ended else { return true }
+        if opened != nil { write(Acp.notification("session/cancel", .object(["sessionId": .string(session)]))) }
+        let clock = ContinuousClock(), limit = clock.now + grace
+        while !ended, others[call] != nil, clock.now < limit { try? await Task.sleep(for: .milliseconds(30)) }
+        guard !ended, let other = others[call] else { return true }
+        dismissed.remove(call)
+        emit(.notice(id: nil, ChatNote(level: .warning, text: "OpenCode did not stop this agent, and it still works: \(ChatAgentWords.brief(other.task)). Stop ends all of them.")))
+        return false
+    }
+
+    // MARK: Subagents in the background
+
+    /// Whether a Stop ends those at work, with their program. Hermes Agent's are not in it.
+    private var endsBehind: Bool { harness != "hermes" && !behind.working.isEmpty }
+
+    /// The call that started one is over, and the agent works on. Said again as a session loads, that means only that it had begun.
+    private func goesOn(_ call: String, as name: String) {
+        tools[call]?.done = true
+        guard !loading else { return emit(.toolFinished(id: call, output: nil, failed: false)) }
+        let input = tools[call]?.input, asked = input?["description"]?.string ?? input?["prompt"]?.string ?? input?["tasks"]?.array?.first?["goal"]?.string
+        if let agent = behind.began(call, as: name, task: asked ?? tools[call]?.title ?? "") { show(agent) }
+        watchBehind()
+    }
+    /// A step of one, which OpenCode 2 says as it happens, with the agent's title before its own. It goes under the call that started the agent.
+    private func behind(_ call: String, _ update: AcpJSON, _ title: String?) {
+        guard loading || turn != nil else { return }
+        var update = update
+        if case .object(var members) = update, let said = members["title"]?.string, let title, said.hasPrefix(title + ": ") {
+            members["title"] = .string(String(said.dropFirst(title.count + 2)))
+            update = .object(members)
+        }
+        let own = segment
+        (segment, nesting) = (nil, call)
+        tool(update)
+        (segment, nesting) = (own, nil)
+        guard let id = update["toolCallId"]?.string, let known = tools[id] else { return }
+        tools[id]?.owner = call
+        let step = known.done ? nil : ChatAgentWords.step(ChatToolCall(name: known.name, kind: known.kind, title: known.title), folder: begun?.folder ?? "")
+        if let agent = behind.does(call, step) { show(agent) }
+    }
+
+    /// Looks once a second how they get on, until the turn that waits for them is over.
+    private func watchBehind() {
+        guard !watchesBehind else { return }
+        watchesBehind = true
+        Task {
+            while !ended, !endsCrew, turn != nil, !behind.working.isEmpty || held != nil {
+                let rests = await lookBehind()
+                // The reply goes on by itself with what they came back with: the turn is over once that is.
+                if let held, behind.working.isEmpty, rests, prompts.isEmpty, approvals.isEmpty, questions.isEmpty, ContinuousClock.now - heardAt >= Self.look * 2, !ended, !endsCrew {
+                    self.held = nil
+                    close(held)
+                }
+                try? await Task.sleep(for: Self.look)
+            }
+            watchesBehind = false
+        }
+    }
+    /// Takes what is new of them. Returns whether the main conversation is over, as far as is known.
+    private func lookBehind() async -> Bool {
+        guard let session else { return true }
+        let working = behind.working, databases = databases, run = generation
+        switch harness {
+        case "qwen":
+            guard !working.isEmpty, let list = try? await request("qwen/status/session/tasks", .object(["sessionId": .string(session)])), run == generation else { return true }
+            for (call, word) in BackCrew.tasks(list) where working.contains(where: { $0.call == call }) { heard(word, of: call) }
+            return true
+        case "opencode":
+            guard let found = await VibeCrew.away({ databases().lazy.compactMap { AcpHistory.opencodeBack(session, at: $0) }.first }), run == generation else { return true }
+            for word in found.words { if let call = behind.call(of: word.id) { heard(word, of: call) } }
+            return found.rests
+        case "hermes":
+            var rests = true
+            for agent in working.isEmpty ? Array(behind.agents.suffix(1)) : working {
+                guard let found = await VibeCrew.away({ databases().lazy.compactMap { AcpHistory.hermesBack(agent.id, in: session, at: $0) }.first }), run == generation else { continue }
+                if found.there { heard(BackCrew.Word(id: agent.id, state: .done), of: agent.call) }
+                rests = found.rests
+            }
+            return rests
+        default: return true
+        }
+    }
+    private func heard(_ word: BackCrew.Word, of call: String) {
+        guard word.state == .working else {
+            if let agent = behind.ended(call, word.state) { over(agent) }
+            return
+        }
+        guard let step = word.step else { return }
+        if let agent = behind.does(call, ChatAgentWords.step(ChatToolCall(name: step.name, kind: Acp.kind(named: step.name), title: step.title), folder: begun?.folder ?? "")) { show(agent) }
+    }
+    private func show(_ agent: BackCrew.Agent) {
+        let asks = approvals.values.contains { tools[$0.tool]?.owner == agent.call }, own = nesting
+        nesting = nil
+        emit(.agent(ChatAgent(id: agent.call, call: agent.call, task: agent.task, state: agent.state, step: agent.step, began: agent.began, ended: agent.ended, asks: asks && agent.state == .working,
+                              stops: harness != "hermes" && agent.state == .working, halts: agent.halts && agent.state == .working, record: harness == "opencode" ? agent.id : nil)))
+        nesting = own
+        tellCrew()
+    }
+    /// One is through: so is its call.
+    private func over(_ agent: BackCrew.Agent) {
+        show(agent)
+        let own = nesting
+        nesting = nil
+        emit(.toolFinished(id: agent.call, output: nil, failed: agent.state == .failed))
+        if [.stopped, .left].contains(agent.state) { emit(.toolUpdated(id: agent.call, ChatToolUpdate(status: agent.state == .left ? .ranOn : .cancelled))) }
+        nesting = own
+    }
+    /// Stop beside one of them.
+    private func dismiss(_ agent: BackCrew.Agent) async -> Bool {
+        guard agent.state == .working, !agent.halts, let session, !ended, let news = behind.halt(agent.call) else { return true }
+        show(news)
+        switch harness {
+        case "qwen":
+            let ask: [String: AcpJSON] = ["sessionId": .string(session), "taskId": .string(agent.id), "taskKind": .string("agent")]
+            if (try? await request("qwen/control/session/task/cancel", .object(ask))) != nil { _ = await lookBehind() }
+        case "opencode":
+            // Version 2 cancels only what a prompt of this side is in. Closing the agent's session ends what it does, and keeps the session.
+            if (try? await request("session/close", .object(["sessionId": .string(agent.id)]))) != nil { _ = await lookBehind() }
+        default: break
+        }
+        let clock = ContinuousClock(), limit = clock.now + grace
+        while !ended, behind.agent(agent.call)?.state == .working, clock.now < limit { try? await Task.sleep(for: .milliseconds(50)) }
+        guard !ended, let still = behind.halt(agent.call, false) else { return true }
+        show(still)
+        emit(.notice(id: nil, ChatNote(level: .warning, text: "\(Harness.named(harness).name) did not stop this agent, and it still works: \(ChatAgentWords.brief(agent.task)). Stop ends all of them.")))
+        return false
     }
 
     // MARK: Copilot CLI's subagents
@@ -1664,7 +1821,18 @@ actor AcpEngine: ChatEngine {
     /// How often the records are looked at. They are read only where they grew.
     static let look = Duration.seconds(1)
 
-    /// A subagent as the chat's list has it. Vibe has no way to stop one alone.
+    /// Stop beside a subagent of Vibe's: it ends before its next step (`VibeStop`).
+    private func dismiss(_ agent: VibeCrew.Agent) -> Bool {
+        guard !agent.state.ended, let vibeStop else { return true }
+        guard vibeStop.stop(agent.id) else {
+            emit(.notice(id: nil, ChatNote(level: .warning, text: "Mistral Vibe could not be told to stop this agent: \(ChatAgentWords.brief(agent.task)). Stop ends all of them.")))
+            return false
+        }
+        if let told = crew.dismiss(agent.id) { show(told) }
+        return true
+    }
+
+    /// A subagent as the chat's list has it.
     private func show(_ agent: VibeCrew.Agent) {
         var words: String?
         let state: ChatAgent.State
@@ -1676,15 +1844,18 @@ actor AcpEngine: ChatEngine {
         case .stopped: state = .stopped
         }
         // Its last step is over once it asks the model again.
-        let waits = agent.asked != nil && !agent.asks && !agent.state.ended, step = waits ? nil : agent.step.map { step -> String in
+        let waits = agent.asked != nil && !agent.asks && !agent.state.ended
+        // Stopped alone it still ends the step it is at (`VibeStop`).
+        let step = agent.dismissed && !agent.state.ended ? waits ? "Stopping once the model has answered" : "Stopping after this step" : waits ? nil : agent.step.map { step -> String in
             // Vibe's own tools with the group they are in left off: "file_system.bash".
             let name = step.name.split(separator: ".").last.map(String.init) ?? step.name, command = step.input["command"]?.string
             let title = command ?? AcpHarness.path(step.input) ?? step.input["pattern"]?.string ?? step.input["query"]?.string ?? ""
             return ChatAgentWords.step(ChatToolCall(name: name, kind: Acp.kind(named: name), title: title), folder: begun?.folder ?? "")
         }
         // By its call, which is known before the subagent is.
-        emit(.agent(ChatAgent(id: agent.call, call: agent.call, task: agent.task, name: agent.name, state: state, step: step, waits: waits ? agent.asked?.since : nil, began: agent.since ?? agent.began,
-                              ended: agent.ended, asks: agent.asks, says: words, record: agent.id)))
+        emit(.agent(ChatAgent(id: agent.call, call: agent.call, task: agent.task, name: agent.name, state: state, step: step, waits: waits && !agent.dismissed ? agent.asked?.since : nil, began: agent.since ?? agent.began,
+                              ended: agent.ended, asks: agent.asks, says: words, stops: vibeStop != nil && !agent.state.ended && !agent.forgone, halts: agent.dismissed && !agent.state.ended, fails: agent.fails, record: agent.id)))
+        if agent.state.ended { vibeStop?.forget(agent.id) }
     }
 
     /// Reads the records away from here: the disk may take its time, and a Stop doesn't wait for it. `over`: the reply has just
@@ -1722,8 +1893,15 @@ actor AcpEngine: ChatEngine {
     private func holds(_ stop: ChatTurn.Stop) -> Bool {
         if endsCrew { return true }
         // One that began after the person's Stop goes with the program, as those before it do.
-        if let turn, turn == stopped, !crew.left.isEmpty || opens {
+        if let turn, turn == stopped, !crew.left.isEmpty || opens || endsBehind {
             endCrew(turn)
+            return true
+        }
+        if !behind.working.isEmpty, turn != stopped {
+            held = stop
+            endSegment()
+            watchBehind()
+            tellCrew()
             return true
         }
         guard harness == "vibe", !crew.left.isEmpty else { return false }
@@ -1735,7 +1913,7 @@ actor AcpEngine: ChatEngine {
         return true
     }
     private func tellCrew() {
-        let news = endsCrew ? ChatCrew(stopping: true) : held != nil && !crew.working.isEmpty ? crew.roll : nil
+        let news = endsCrew ? ChatCrew(stopping: true) : held == nil ? nil : !crew.working.isEmpty ? crew.roll : !behind.working.isEmpty ? behind.roll : nil
         guard news != crewTold else { return }
         crewTold = news
         emit(.crew(news))
@@ -1764,6 +1942,7 @@ actor AcpEngine: ChatEngine {
             for agent in crew.agents where agent.state == .stopped { show(agent) }
             for (call, one) in unnamed { emit(.agent(ChatAgent(id: call, call: call, task: one.task, state: .stopped, began: one.since, ended: Date()))) }
             unnamed = [:]
+            for agent in behind.leave() { over(agent) }
             endsCrew = false
             crewTold = nil
             emit(.turnEnded(.cancelled, usage: usage == ChatUsage() ? nil : usage))
@@ -1807,6 +1986,7 @@ actor AcpEngine: ChatEngine {
 
     private func update(_ update: AcpJSON) {
         if harness == "copilot", let agent = CopilotCrew.id(of: update) { return of(agent, update) }
+        if harness == "opencode", let child = update["_meta"]?["opencode/child-session"], let call = child["id"]?.string.flatMap(behind.call) { return behind(call, update, child["title"]?.string) }
         if finished(update) || shortens(update) { return }
         switch update["sessionUpdate"]?.string {
         case "agent_message_chunk": chunk(update, thought: false)
@@ -1887,6 +2067,11 @@ actor AcpEngine: ChatEngine {
               let text = Acp.text(update["content"]), !text.isEmpty else { return false }
         let task = update["_meta"]?["backgroundTask"], id = task?["taskId"]?.string ?? text
         endSegment()
+        // An agent that the chat's list has: its row says it.
+        if !loading, let call = task?["toolUseId"]?.string, behind.agent(call) != nil {
+            if let agent = behind.ended(call, task?["status"]?.string.flatMap(BackCrew.state) ?? .done) { over(agent) }
+            return true
+        }
         if source == told { tasksTold[id] = text }
         if source == told || tasksTold.removeValue(forKey: id) != text {
             let level: ChatNote.Level = task?["status"]?.string == "failed" ? .warning : .info
@@ -2016,7 +2201,8 @@ actor AcpEngine: ChatEngine {
         endSegment()
         replayed = nil
         // OpenCode names the call of an agent only at first, and then by its task alone ("Find where …", which is no search).
-        let name = AcpHarness.toolName(update) ?? (AcpHarness.starts(update["rawInput"]) ? AcpHarness.starting : tools[id]?.name == AcpHarness.starting ? AcpHarness.starting : nil)
+        let delegates = AcpHarness.delegated(update, harness)
+        let name = AcpHarness.toolName(update) ?? delegates.map { _ in "delegate_task" } ?? (AcpHarness.starts(update["rawInput"]) ? AcpHarness.starting : tools[id]?.name == AcpHarness.starting ? AcpHarness.starting : nil)
         var title = update["title"]?.string.flatMap {
             AcpHarness.title($0, harness: harness, tool: name ?? tools[id]?.name, input: update["rawInput"] ?? tools[id]?.input)
         }
@@ -2025,6 +2211,7 @@ actor AcpEngine: ChatEngine {
             title = TerminalText.plain(task, limit: 200)
         }
         var kind = Acp.kind(update["kind"]?.string)
+        if let delegates { (title, kind) = (delegates, .other) }
         // A program that the model wrote runs commands and calls tools: OpenCode 2's "execute", which it calls `other`.
         if Self.program(update["rawInput"]) != nil, kind == nil || kind == .other {
             kind = .execute
@@ -2041,9 +2228,12 @@ actor AcpEngine: ChatEngine {
             var change = ChatToolUpdate()
             if let title, !bare, title != known.title { known.title = title; change.title = title }
             if let kind, kind != known.kind, kind != .other { known.kind = kind; change.kind = kind }
-            if let name, known.name != name { known.name = name }
+            if let name, known.name != name {
+                if known.name == "tool_call" { change.name = name }
+                known.name = name
+            }
             tools[id] = known
-            if change.title != nil || change.kind != nil { emit(.toolUpdated(id: id, change)) }
+            if change.title != nil || change.kind != nil || change.name != nil { emit(.toolUpdated(id: id, change)) }
         } else {
             let given = title ?? name ?? "Tool"
             let shown = bare ? (update["rawInput"].flatMap(AcpHarness.path) ?? "") : given
@@ -2113,11 +2303,23 @@ actor AcpEngine: ChatEngine {
             emit(.toolOutputDelta(id: id, String(text.dropFirst(said.count))))
         }
         if status == .done, began(id, update) { return stepped() }
+        if status == .done, let name = BackCrew.id(harness, update, call: id, text: text) {
+            goesOn(id, as: name)
+            return stepped()
+        }
         if status == .done || status == .failed {
             tools[id]?.done = true
             let output = Self.whole(text, update["rawOutput"]) ?? Acp.output(update["rawOutput"])
             // One of Copilot CLI's in the background goes on; one that its call waited for is through with it.
             if harness == "copilot", copilotAnswered(id, output, failed: status == .failed) { return }
+            // The person stopped this one alone: its call comes back as one that failed.
+            if let other = others[id], dismissed.remove(id) != nil {
+                others[id] = nil
+                show(other, id, .stopped)
+                emit(.toolFinished(id: id, output: nil, failed: false))
+                emit(.toolUpdated(id: id, ChatToolUpdate(status: .cancelled)))
+                return stepped()
+            }
             if let other = others.removeValue(forKey: id) { show(other, id, status == .failed ? .failed : output.map(AcpHistory.aborted) == true ? .stopped : .done, says: output.flatMap(ChatAgentWords.report)) }
             // A program of the model's (OpenCode 2) goes on after the person refused what it asked to do, and ends as done.
             // Its card asked whether it may run, so its row says that it was denied.
@@ -2504,6 +2706,7 @@ actor AcpEngine: ChatEngine {
         crew.begin()
         askedAs = [:]
         copilots.begin()
+        behind.begin()
         emit(.turnStarted(id: id))
         if !loading, !ends { attend(id) }
         return id
@@ -2520,7 +2723,7 @@ actor AcpEngine: ChatEngine {
     }
     private func goesOn(_ id: String) -> Bool {
         guard turn == id, !ended, !prompts.values.contains(id) else { return false }
-        if busy(id) || held != nil || endsCrew || !crew.working.isEmpty || ContinuousClock.now - heardAt < lull { return true }
+        if busy(id) || held != nil || endsCrew || !crew.working.isEmpty || !behind.working.isEmpty || ContinuousClock.now - heardAt < lull { return true }
         close(id == stopped ? .cancelled : .endTurn)
         return false
     }
@@ -2536,6 +2739,10 @@ actor AcpEngine: ChatEngine {
         copilotsEnd(stop)
         for (id, other) in others { show(other, id, .stopped) }
         others = [:]
+        // After an error nobody says how they end, and Hermes Agent's work on in its gateway after a Stop too.
+        let left = behind.leave(stop == .cancelled && harness != "hermes" ? .stopped : .left)
+        for agent in left { over(agent) }
+        if stop == .cancelled, harness == "hermes", !left.isEmpty { emit(.notice(id: nil, ChatNote(level: .warning, text: BackCrew.hermesStays))) }
         replayed = nil
         // Once the turn is over, the word of the tries again says how many there were.
         if failedRequests > 0 {

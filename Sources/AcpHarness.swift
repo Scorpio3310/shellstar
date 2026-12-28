@@ -396,6 +396,13 @@ enum AcpHarness {
         (input?["subagent_type"]?.string ?? input?["agent_type"]?.string) != nil && (input?["prompt"]?.string != nil || input?["description"]?.string != nil)
     }
 
+    /// What Hermes Agent sets subagents to do: it says the tool in the title of the call alone, "delegate_task: 2 tasks: Look at … | Test …", and calls it a command.
+    static func delegated(_ update: AcpJSON, _ harness: String) -> String? {
+        guard harness == "hermes", let title = update["title"]?.string, title.hasPrefix("delegate_task: ") else { return nil }
+        let tasks = title.dropFirst("delegate_task: ".count).trimmingCharacters(in: .whitespacesAndNewlines)
+        return tasks.isEmpty ? nil : TerminalText.plain(tasks, limit: 200)
+    }
+
     /// The questions of a permission request that is Qwen Code's way to ask them (`ask_user_question`), as parts.
     static func question(_ call: AcpJSON) -> [ChatQuestion.Part]? {
         let meta = call["_meta"]

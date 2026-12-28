@@ -75,7 +75,7 @@ struct ChatCrewFrame: View {
     private func frame(_ agents: [ChatAgent]) -> some View {
         let fold = Self.id(steps[0].id), all = conversation.folds.shows(fold, standard: false)
         let shown = hold.shown(agents, all: all), here = over || key != nil || voice != nil, rest = agents.filter { agent in !shown.contains { $0.id == agent.id } }
-        let halted = conversation.halted != nil, ends = halted ? [] : agents.filter { $0.live && $0.stops }
+        let halted = conversation.halted != nil, ends = halted ? [] : agents.filter { $0.live && $0.stops && !$0.halts }
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: ChatStep.gap) {
                 Image(systemName: "person.2").foregroundStyle(.tint).breathing().frame(width: ChatStep.mark).accessibilityHidden(true)
@@ -268,9 +268,10 @@ struct ChatAgentRow: View {
     @ViewBuilder private var ending: some View {
         if emptied || agent.live && agent.stops && halted == nil {
             let task = ChatAgentWords.title(agent)
-            Button("Stop") { if !emptied { stop() } }
-                .buttonStyle(.plain).foregroundStyle(Color(nsColor: .linkColor)).fixedSize().opacity(emptied ? 0 : 1).frame(height: line).padding(.top, Self.edge)
-                .help(emptied ? "" : "Ends this agent. The chat goes on.").accessibilityLabel(emptied ? task + " has ended" : "Stop " + task)
+            let gone = emptied || agent.halts
+            Button("Stop") { if !gone { stop() } }
+                .buttonStyle(.plain).foregroundStyle(Color(nsColor: .linkColor)).fixedSize().opacity(gone ? 0 : 1).frame(height: line).padding(.top, Self.edge)
+                .help(gone ? "" : "Ends this agent. The chat goes on.").accessibilityLabel(emptied ? task + " has ended" : agent.halts ? "Stopping " + task : "Stop " + task)
                 .modifier(ChatCrewHereAt(here: here, id: "stop:" + agent.id))
         }
     }
@@ -314,8 +315,9 @@ struct ChatAgentRow: View {
         } else { under(at: nil) }
     }
     private func under(at now: Date?) -> some View {
-        Text(([halted != nil && agent.live ? "Stopping" : ChatAgentWords.under(agent, at: now)] + marks).joined(separator: " · ")).font(type.metaFont).lineLimit(1).truncationMode(.tail)
-            .foregroundStyle(agent.asks ? ChatInk.warning : agent.state == .failed ? ChatColumn.removed : ChatInk.secondary)
+        let trouble = halted == nil ? ChatAgentWords.trouble(agent) : nil
+        return Text(([halted != nil && agent.live ? "Stopping" : ChatAgentWords.under(agent, at: now)] + [trouble].compactMap { $0 } + marks).joined(separator: " · ")).font(type.metaFont).lineLimit(1).truncationMode(.tail)
+            .foregroundStyle(agent.asks || trouble != nil ? ChatInk.warning : agent.state == .failed ? ChatColumn.removed : ChatInk.secondary)
             .contentTransition(.opacity).animation(ChatMotion.quick, value: agent.step)
     }
 

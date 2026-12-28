@@ -172,7 +172,7 @@ function plan(body) {
       if (!t) return [{ kind: 'text', text: 'There is no tool for subagents among: ' + list.map((t) => t.name).join(', ') }];
       // Hermes Agent takes all of them in one call.
       if (t.name === 'delegate_task') return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify({ tasks: each.map((goal) => ({ goal, context: 'Canned' })) }) }];
-      return each.map((words, i) => ({ kind: 'call', name: t.name, call: call + 'abcdefgh'[i], arguments: JSON.stringify(args(t, { over: { prompt: words, goal: words, description: 'Part ' + (i + 1), subagent_type: process.env.FAKE_AGENT || 'general', run_in_background: true, background: true }, enumPick: ['general-purpose', 'background'], fill: process.env.FAKE_BEHIND ? ['run_in_background', 'background', 'mode'] : [] })) }));
+      return each.map((words, i) => ({ kind: 'call', name: t.name, call: call + 'abcdefgh'[i], arguments: JSON.stringify(args(t, { over: { prompt: words, goal: words, description: 'Part ' + (i + 1), subagent_type: process.env.FAKE_AGENT || 'general', agent: process.env.FAKE_AGENT || 'general', run_in_background: true, background: true }, enumPick: ['general-purpose', 'background'], fill: process.env.FAKE_BEHIND ? ['run_in_background', 'background', 'mode'] : [] })) }));
     }
     case 'write': {
       if (results) return done('The write said');

@@ -501,6 +501,7 @@ extension ChatItem.Content {
 
 extension ChatToolCall {
     mutating func change(_ update: ChatToolUpdate) {
+        if let name = update.name { self.name = name }
         if let title = update.title { self.title = title }
         if let kind = update.kind { self.kind = kind }
         if let status = update.status {

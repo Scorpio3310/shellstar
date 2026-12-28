@@ -277,6 +277,8 @@ struct ChatToolCall: Equatable, Sendable {
 
 /// What changes of a tool call an engine passes on once the call has started. A nil field leaves that part as it is.
 struct ChatToolUpdate: Equatable, Sendable {
+    /// The tool that a call through another one is for, once that is known (Qwen Code's "tool_call").
+    var name: String?
     var title: String?
     var kind: ChatToolCall.Kind?
     var status: ChatToolCall.Status?

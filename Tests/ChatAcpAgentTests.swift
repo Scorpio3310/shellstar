@@ -63,7 +63,8 @@ final class MadeProgram: Sendable {
     }
 
     func say(_ line: String) { continuation.yield(.line(Data(line.utf8))) }
-    func update(_ body: String) { say(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":\#(body)}}"#) }
+    func update(_ body: String) { update(body, in: "ses_1") }
+    func update(_ body: String, in session: String) { say(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"\#(session)","update":\#(body)}}"#) }
     func words(_ text: String) { update(#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\#(text)"}}"#) }
     func reply(_ request: AcpJSON, _ result: String) { say(#"{"jsonrpc":"2.0","id":\#(request["id"]?.text ?? "0"),"result":\#(result)}"#) }
     func refuse(_ request: AcpJSON, _ message: String) {

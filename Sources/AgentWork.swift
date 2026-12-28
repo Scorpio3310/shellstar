@@ -126,15 +126,18 @@ enum AgentPageWords {
         let timed = agent.live || agent.ended != nil ? time : nil
         let state = switch agent.state {
         case .waiting: "Not begun yet"
-        case .working: agent.asks ? "Waiting for you" : timed.map { "At work for " + $0 } ?? "At work"
+        case .working: agent.halts ? "Stopping" : agent.asks ? "Waiting for you" : timed.map { "At work for " + $0 } ?? "At work"
         case .done: timed.map { "Done in " + $0 } ?? "Done"
         case .failed: timed.map { "Failed after " + $0 } ?? "Failed"
         case .stopped: timed.map { "Stopped after " + $0 } ?? "Stopped"
         case .begun: "Started"
         case .left: "Was still at work when the turn ended"
         }
-        return state + (count > 1 ? " · agent \(place) of \(count)" : "")
+        return state + (ChatAgentWords.trouble(agent).map { " · " + $0 } ?? "") + (count > 1 ? " · agent \(place) of \(count)" : "")
     }
+
+    /// Said where a Stop beside an agent would be, of a harness that has a page for its agents and no way to end one.
+    static func noStop(_ harness: String) -> String? { harness == "copilot" ? "Copilot CLI can’t stop one agent. Stop ends all of them with the turn." : nil }
 
     /// Which harnesses hand over what a command prints while it runs.
     static let prints: Set<String> = ["codex", "copilot", "opencode"]

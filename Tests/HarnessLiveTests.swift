@@ -302,7 +302,7 @@ private final class LiveLaunch: Sendable {
                 // The checks' program leads the app's own places away from the person's: the harness writes in the run's home.
                 let records = harness == "vibe" ? ProcessInfo.processInfo.environment["HOME"].map { URL(fileURLWithPath: $0 + "/.vibe/logs/session/unified", isDirectory: true) } : nil
                 let database = URL(fileURLWithPath: (ProcessInfo.processInfo.environment["HOME"] ?? "/") + (harness == "hermes" ? "/.hermes/state.db" : "/.local/share/opencode/opencode.db"))
-                return AcpEngine(harness: harness, vibe: records, databases: { [database] }) { begun, words in
+                return AcpEngine(harness: harness, vibe: records, databases: { [database] }, stops: records?.deletingLastPathComponent().appendingPathComponent("shellstar's stop", isDirectory: true)) { begun, words in
                 let pipe = try start(words, begun.folder)
                 return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() }, browser: .init(servers: launched == nil ? servers : []))
             }
@@ -551,6 +551,10 @@ extension Tests {
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "agents" {
             if run.harness == "opencode" { await liveRefusedAgents(run) } else { await liveAgents(run) }
+            try run.finish(shape: nil, compared: false)
+        }
+        if given["SHELLSTAR_LIVE_STEPS"] == "one" {
+            await liveOneAgent(run)
             try run.finish(shape: nil, compared: false)
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "left" {
@@ -1198,6 +1202,46 @@ extension Tests {
 
     /// Closed, or cut off, with something at work, and gone on with: nothing of it asks the model or the person again, and the next
     /// message has its answer at once. A harness may take what was left for its own to go on with, as Mistral Vibe does.
+    /// Two agents take step after step, and the person stops one of them: it ends, the other goes on, and the chat has its turn's end once
+    /// that one is stopped too. Nothing of a stopped one runs afterwards, and the chat takes the next message.
+    @MainActor private static func liveOneAgent(_ run: LiveRun) async {
+        func lines(_ name: String) -> Int { run.file(name)?.split(separator: "\n").count ?? 0 }
+        func how(_ chat: ChatSessionController) -> String {
+            let agents = ChatAgents.all(of: chat).map { "\($0.state)\($0.halts ? " halting" : "")\($0.stops ? "" : " no Stop") \($0.step ?? "-")" }
+            return "a \(lines("a.txt")) b \(lines("b.txt")), busy \(chat.busy), \(chat.transcript.crew?.words ?? "-"), \(agents) \(run.last(chat))"
+        }
+        let chat = run.chat(permission: .bypass), slow = run.harness == "opencode" ? 2 : 1
+        do { try await chat.send("[agents loop echo x >> a.txt; sleep \(slow) | loop echo x >> b.txt; sleep \(slow)] Use subagents") } catch { print("LIVE one: \(error)") }
+        if run.harness == "hermes" {
+            // None can be stopped alone, and `session/cancel` leaves them at work: Stop ends them all the same.
+            let began = await run.until(.seconds(60)) { lines("a.txt") >= 2 && lines("b.txt") >= 2 && ChatAgents.all(of: chat).contains(where: \.live) }
+            run.say("they work on", began && chat.busy, how(chat))
+            await chat.stop()
+            let over = await run.until(.seconds(40)) { !chat.busy }, (a, b) = (lines("a.txt"), lines("b.txt"))
+            try? await Task.sleep(for: .seconds(5))
+            run.say("Stop ends them", over && lines("a.txt") == a && lines("b.txt") == b && chat.turns.last?.stop == .cancelled && ChatAgents.all(of: chat).allSatisfy { !$0.live }, "a \(a) b \(b) then \(how(chat))")
+            let next = await run.turn(chat, "Say hello", within: .seconds(30))
+            run.say("the chat goes on", next.ended && chat.turns.last?.stop == .endTurn && !chat.busy, run.last(chat))
+            return await run.end(chat)
+        }
+        let began = await run.until(.seconds(60)) { lines("a.txt") >= 2 && lines("b.txt") >= 2 && ChatAgents.all(of: chat).count(where: { $0.live && $0.stops }) == 2 }
+        run.say("each has its Stop", began && chat.busy, how(chat))
+        guard began, let first = ChatAgents.all(of: chat).first(where: { $0.task.contains("a.txt") || $0.task.hasSuffix("1") }) else { return await run.end(chat) }
+        let start = ContinuousClock.now
+        await chat.end(command: first.id)
+        let ended = await run.until(.seconds(20)) { ChatAgents.all(of: chat).first { $0.id == first.id }?.state == .stopped }, took = ContinuousClock.now - start
+        let (a, b) = (lines("a.txt"), lines("b.txt"))
+        try? await Task.sleep(for: .seconds(6))
+        run.say("one ends, the other goes on", ended && lines("a.txt") == a && lines("b.txt") > b && chat.busy, "after \(took), a \(a) b \(b) then \(how(chat))")
+        if let other = ChatAgents.all(of: chat).first(where: { $0.live }) { await chat.end(command: other.id) }
+        let over = await run.until(.seconds(60)) { !chat.busy }, last = lines("b.txt")
+        try? await Task.sleep(for: .seconds(3))
+        run.say("the turn ends without them", over && lines("b.txt") == last && chat.turns.last?.stop == .endTurn && ChatAgents.all(of: chat).allSatisfy { $0.state == .stopped }, how(chat))
+        let next = await run.turn(chat, "Say hello", within: .seconds(30))
+        run.say("the chat goes on", next.ended && chat.turns.last?.stop == .endTurn && !chat.busy, run.last(chat))
+        await run.end(chat)
+    }
+
     @MainActor private static func liveLeft(_ run: LiveRun, _ given: [String: String]) async {
         // With an app, by its own launcher: in an open chat, in one that keeps to its folder and in one without internet.
         let app = given["SHELLSTAR_LIVE_APP"], values = given["SHELLSTAR_LIVE_ENV"].flatMap(fm.contents).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]

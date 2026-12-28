@@ -426,6 +426,7 @@ extension Tests {
         try await acpKindStays()
         try await vibeCrew()
         try await copilotCrew()
+        try await oneAgentStops()
         try await openCodeAgentWaits()
     }
 

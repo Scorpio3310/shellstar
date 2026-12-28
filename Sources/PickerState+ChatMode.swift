@@ -306,7 +306,8 @@ extension PickerState {
             // It starts its program again on a model its agent does not list (see `AcpEngine.setModel`), in the same run.
             return AcpEngine(harness: tool, aliases: { [weak self] in await self?.aliases(on: runs, for: tool) ?? [:] },
                              cut: { tool == "opencode" && OpenCodeStore.cut($0, in: $1) },
-                             first: { AcpHarness.fetching(tool, folder: $0.folder) == nil ? nil : AcpHarness.fetchPatience }, connect: { start, words in
+                             first: { AcpHarness.fetching(tool, folder: $0.folder) == nil ? nil : AcpHarness.fetchPatience },
+                             stops: HookWiring.active.map { URL(fileURLWithPath: $0.files, isDirectory: true).appendingPathComponent("vibe-stop", isDirectory: true) }, connect: { start, words in
                 let launch = try ChatLaunch.make(mode: .new, path: start.folder, model: start.model, tool: tool, engine: runs,
                                                  switches: switches, fence: fence(), setup: setup)
                 let browser = BrowserWiring.session(tool, launch: launch, setup: setup.browser())

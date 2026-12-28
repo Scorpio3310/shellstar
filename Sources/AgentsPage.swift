@@ -104,6 +104,7 @@ private struct AgentPage: View {
                     .help(ChatAgentWords.title(agent))
                     .accessibilityAddTraits(.isHeader)
                 if agent.live, agent.began != nil { TimelineView(.periodic(from: agent.began ?? .now, by: 1)) { line(at: $0.date) } } else { line(at: .now) }
+                if agent.live, !agent.stops, let words = AgentPageWords.noStop(chatted.harness) { Text(words).font(.callout).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 6) {
@@ -111,7 +112,7 @@ private struct AgentPage: View {
                 if agent.stops {
                     Button("Stop") { Task { await chatted.end(command: agent.id) } }
                         .help("Ends this agent. The chat goes on.").accessibilityLabel("Stop " + ChatAgentWords.title(agent))
-                        .opacity(agent.live ? 1 : 0).disabled(!agent.live).accessibilityHidden(!agent.live)
+                        .opacity(agent.live && !agent.halts ? 1 : 0).disabled(!agent.live || agent.halts).accessibilityHidden(!agent.live || agent.halts)
                 }
                 if count > 1 {
                     step("chevron.left", "Previous Agent", by: -1, place > 0)

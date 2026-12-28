@@ -8,6 +8,9 @@ final class MCPServer: @unchecked Sendable {
     /// and decides itself whether it can go on.
     static let versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
     static let defaultVersion = "2025-06-18"
+    /// What the instructions say of several calls in one turn: where the client keeps their order, and where it may not.
+    static let together = "Calls you send together run in order; one that fails can stop the rest."
+    static let apart = "Send steps that depend on each other one at a time: this client may mix calls sent together."
     /// When to take the browser and when not, then the loop in three steps, and what replies hold: said once here, not in
     /// every tool's description. Copilot CLI and Mistral Vibe do not pass it on: there `browser_open`'s own summary must do.
     static let instructions = "This chat has its own browser, which the person sees beside it. Use it whenever a task needs a web page: "
@@ -189,11 +192,13 @@ final class MCPServer: @unchecked Sendable {
         if let name = params?["clientInfo"]?["name"]?.string, !name.isEmpty {
             lock.withLock { client = name }
         }
+        let sure = CallOrder.keeps(params?["clientInfo"]?["name"]?.string)
+        order.trust(sure)
         return .object([
             "protocolVersion": .string(version),
             "capabilities": .object(["tools": .object(["listChanged": false])]),
             "serverInfo": .object(["name": .string(HelperInfo.name), "title": "Shellstar Browser", "version": .string(HelperInfo.version)]),
-            "instructions": .string(Self.instructions),
+            "instructions": .string(sure ? Self.instructions : Self.instructions.replacingOccurrences(of: Self.together, with: Self.apart)),
         ])
     }
 
@@ -334,6 +339,10 @@ final class MCPServer: @unchecked Sendable {
 /// Goose writes the lines of one turn in no certain order, but numbers them as its model wrote them. So a client's numbers go
 /// before the order of its lines, and a step with one missing below it waits a moment for that one.
 ///
+/// Copilot CLI mixes the calls of a turn before it numbers them: in 5 of 25 turns the second one, or the third, had a lower number
+/// than the first, and its questions to the person come mixed as well. Nothing here can tell that. So a failed step stops others only
+/// with the clients whose numbers were seen to follow what the model wrote (`keeps`). With any other the step is done.
+///
 /// Claude Code, Codex and Mistral Vibe hand the calls of a turn over one at a time: the next one comes once the last is answered.
 /// What tells it from a new turn is the time. In the same turn it came 2 to 37 ms after the answer, with the app's own hook run in
 /// between, and seldom 105. Before a new turn the client asks the model, which has at least 25 tokens to write: more than 1,000 a
@@ -371,6 +380,8 @@ final class CallOrder: @unchecked Sendable {
     private var open: [Step] = []
     /// Open steps that are not to be done, by number, with the tool of the one that failed.
     private var stopped: [Int: String] = [:]
+    /// Whether the client's numbers follow what its model wrote.
+    private var sure = false
     /// The steps of this turn that failed.
     private var broken: [Step] = []
     /// How many calls of any kind are not answered yet, and when the last answer went out.
@@ -399,6 +410,13 @@ final class CallOrder: @unchecked Sendable {
     private func advance() {
         while let first = next, ahead.remove(first) != nil { next = first + 1 }
     }
+    /// The clients seen to number a turn's calls as they were written, by how their names begin. Pi and Oh My Pi reach this server
+    /// through the app's own extension.
+    static func keeps(_ client: String?) -> Bool {
+        guard let client = client?.lowercased() else { return false }
+        return client == "pi" || ["claude-code", "codex", "mistral-vibe", "qwen", "opencode", "goose"].contains { client.hasPrefix($0) }
+    }
+    func trust(_ sure: Bool) { condition.withLock { self.sure = sure } }
     /// A call came, a question about the browser itself too.
     func arrive() {
         condition.withLock {
@@ -439,7 +457,7 @@ final class CallOrder: @unchecked Sendable {
             guard let step else { return }
             open.removeAll { $0.number == step.number }
             let first = stopped.removeValue(forKey: step.number)
-            if failed, step.acts {
+            if failed, step.acts, sure {
                 if first == nil { broken.append(step) }
                 for later in open where step.comes(before: later) && later.tab == step.tab && stopped[later.number] == nil { stopped[later.number] = first ?? step.tool }
             }

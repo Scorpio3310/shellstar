@@ -1192,6 +1192,39 @@ extension Tests {
               "A call still running and a last message without a line end are answered before the server exits with 0")
         app.respond { .reply(.success($0.id, "did \($0.command.rawValue)")) }
 
+        // Three calls of one turn, the second of which fails, with their lines in every order. Where the numbers follow what the model
+        // wrote, the first is done and the third is not, also when the second has failed before the first one's line is there.
+        // Copilot CLI numbers them as it likes, so there each one is done.
+        app.respond { request in
+            note(request)
+            return .reply(request.arguments.ref == "Nope" ? .failure(request.id, .noElement, "Nothing on the page is called Nope.") : .success(request.id, "did \(request.arguments.ref ?? "")"))
+        }
+        let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]], refs = ["Ada", "Nope", "Cy"]
+        for (client, keeps) in [("qwen-cli-mcp-client-shellstar-browser", true), ("copilot-cli", false), ("somebody-else", false)] {
+            let other = try HelperSession(helper, ["--mcp", "--socket", socket], environment: base)
+            defer { other.stop() }
+            other.send(#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"\#(client)","version":"1"}}}"#)
+            check(await until { other.answer("0") != nil }, "\(client) is greeted")
+            let told = (other.answer("0")?["result"] as? [String: Any])?["instructions"] as? String ?? ""
+            check(told.contains("run in order") == keeps && told.contains("one at a time") == !keeps, "\(client) is told what holds for its calls: \(told.suffix(420).prefix(180))")
+            var wrong: [String] = [], number = 1
+            for (round, order) in (orders + orders).enumerated() {
+                // The second time with a pause after each line, longer than a missing number is waited for.
+                let slow = round >= orders.count
+                took.set([])
+                let first = number
+                func line(_ index: Int) -> String { #"{"jsonrpc":"2.0","id":\#(first + index),"method":"tools/call","params":{"name":"browser_click","arguments":{"ref":"\#(refs[index])"}}}"# }
+                if slow { for index in order { other.send(line(index)); try await Task.sleep(for: .milliseconds(40)) } }
+                else { other.send(bytes: order.flatMap { Array(line($0).utf8) + [0x0A] }) }
+                let all = await until { (first ..< first + 3).allSatisfy { other.answer("\($0)") != nil } }
+                func undone(_ index: Int) -> Bool { "\(other.answer("\(first + index)") ?? [:])".contains("Not done") }
+                // Slow lines may come more than a turn apart on a busy Mac: there the third may be done, the first never not.
+                if !all || undone(0) || undone(1) || (keeps ? !slow && !undone(2) : undone(2)) { wrong.append("\(order)\(slow ? " slowly" : ""): \(took.get()), undone \([0, 1, 2].filter(undone))") }
+                number += 3
+                try await Task.sleep(for: .milliseconds(120))
+            }
+            check(wrong.isEmpty, keeps ? "\(client): the first is done and the third not, in whatever order their lines come: \(wrong)" : "\(client): no step is held back: \(wrong)")
+        }
         // Without the app: the server still starts and lists its tools, and every call says where the browser works.
         let alone = try HelperSession(helper, ["--mcp"], environment: base.merging([BrowserWire.socketVariable: nowhere]) { $1 })
         defer { alone.stop() }

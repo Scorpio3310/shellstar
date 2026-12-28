@@ -11,6 +11,8 @@
 - **An agent can point, double-click and right-click in a page.** What shows only under the pointer, as a menu or a row's buttons, was out of its reach. A right click opens the page's own menu and none of macOS's.
 - **An agent fills in more of a form in one step:** lists the page draws itself, radio buttons, lists where several may be chosen, and a field that waits for another, as a region does for its country. A date goes in as people write it, or the agent is told which form the field wants.
 - **One button for the pane beside the chat.** The globe and the arrows are gone from the bar. A button at its end, as the sidebar has one, opens the pane where you left it (⌃⌘I), and **Browser | Network** stand over the pane itself.
+- **An agent hears what its step really did in a page.** A button that turns the page dark or sends an order changes no text, so the agent was told that nothing had changed. Now it hears what looks different, what was sent and why a form wasn't, and after the third click that changes nothing it is told to stop and look for the reason.
+- **A chat that goes in circles says so once,** over the composer: what repeats, how often, and **Stop and Ask Why**. The note goes by itself once the model has moved on.
 
 ### Mended
 
@@ -25,6 +27,8 @@
 - A bar in a table's cell, as in `a \| b`, no longer cuts the cell in two.
 - **In Copilot CLI you see what a command prints while it runs.** Until now it came once the command had ended.
 - **A Mistral Vibe chat that you open again has the model's thoughts,** as it had them live.
+- **Run Later no longer ends a task that runs its tests after each edit.** It took them for a circle.
+- **A to-do list a harness doesn't take is one quiet line in plain words,** and the plan shows it all the same.
 
 ## 1.0.3
 

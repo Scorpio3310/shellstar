@@ -151,8 +151,9 @@ struct ChatTurnLosses: Sendable {
         var from: Date?
         /// How long it was, once the model answered.
         var took: TimeInterval?
-        /// What the conversation took before this request.
+        /// What the conversation took before this request, and with it and its answer, by the harness's next count.
         var before: Int?
+        var after: Int?
         /// The model and the effort that it was sent with, where another was chosen in this chat.
         var with: [ChatTurnLoss.Change: String?] = [:]
         var changes: [ChatTurnLoss.Change] = []
@@ -301,7 +302,7 @@ struct ChatTurnLosses: Sendable {
     }
     /// The newest count of the conversation.
     mutating func counted(_ context: Int?) {
-        if let context, context > 0 { conversation = context }
+        if let context, context > 0 { conversation = context; answered?.after = context }
     }
     /// What the harness told of the request that was answered last, before the next one is, or the turn is over. `unseen`: how long the
     /// tokens took that it told and nobody saw come, as where it keeps the thinking to itself. Nil where it tells none.
@@ -387,6 +388,10 @@ struct ChatTurnLosses: Sendable {
             guard whole > 0 else { return }
             let held = told?.cachedInput.flatMap { $0 > 0 || words.vouches(key) ? $0 : nil }
             if wait.absent, wait.came {
+                // All of the prompt was read, and what is new in it for the first time. Where that is much beside the chat, or nobody says how
+                // much it is, the wait has no one name.
+                let prompt = told?.input.flatMap { $0 > 0 ? $0 + (told?.cachedInput ?? 0) : nil } ?? wait.after.map { $0 - (told?.output ?? 0) }
+                guard let prompt, (prompt - before) * 4 <= before else { return }
                 // A model that has just come has nothing of the chat. One that held half of it was there all along.
                 if (held ?? 0) * 2 < before { add(.both, whole, of: took, about: true) }
             } else if let held, let new = told?.input, new > 0, case let again = min(before, held + new) - held, again * 2 >= before {

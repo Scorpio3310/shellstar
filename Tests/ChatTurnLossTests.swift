@@ -38,11 +38,11 @@ import SwiftUI
     func told(input: Int?, cached: Int?, context: Int? = nil, output: Int = 9) { take(.usage(ChatUsage(input: input, cachedInput: cached, output: output, context: context))) }
     func say(_ event: ChatEvent) { take(event) }
     func pass(_ seconds: TimeInterval) { now += seconds }
-    @discardableResult func end(after seconds: TimeInterval = 0, _ stop: ChatTurn.Stop = .endTurn) -> ChatTurnLoss? {
+    @discardableResult func end(after seconds: TimeInterval = 0, _ stop: ChatTurn.Stop = .endTurn, usage: ChatUsage? = nil) -> ChatTurnLoss? {
         now += seconds
         let id = open!
         open = nil
-        meter.take(.turnEnded(stop, usage: nil), turn: nil, at: Self.start + now)
+        meter.take(.turnEnded(stop, usage: usage), turn: nil, at: Self.start + now)
         return meter.figures[id]?.loss
     }
     var loss: ChatTurnLoss? { meter.figures["t\(turn)"]?.loss }
@@ -396,7 +396,7 @@ extension Tests {
         check(up?.long == "about 1 min 20 s went to reading the chat again, after Claude Code started again", "What it needed until it said so is left out: \(up?.long ?? "nothing")")
 
         // The model was not there, and is.
-        func load(_ words: ChatCacheWord = ChatCacheWord(), context: Int? = 42_900, cached: Int? = nil, absent: Bool, came: Bool, late: Bool = false, _ set: (SlowChat) -> Void = { _ in }) -> SlowChat {
+        func load(_ words: ChatCacheWord = ChatCacheWord(), context: Int? = 42_900, input: Int = 43_000, cached: Int? = nil, absent: Bool, came: Bool, late: Bool = false, _ set: (SlowChat) -> Void = { _ in }) -> SlowChat {
             let chat = SlowChat(.counted, engine: "Ollama", words: words, context: context)
             set(chat)
             chat.meter.goes()
@@ -404,7 +404,7 @@ extension Tests {
             chat.begin(); chat.word(after: 131)
             let number = chat.meter.losses.answered?.number ?? 0
             if came, !late { chat.meter.came(in: number) }
-            chat.told(input: 43_000, cached: cached, context: 43_000)
+            chat.told(input: input, cached: cached, context: input)
             chat.end(after: 50)
             if came, late { chat.meter.came(in: number) }
             return chat
@@ -417,18 +417,25 @@ extension Tests {
         check(load(context: nil, absent: true, came: true).loss == nil, "On a chat's first turn the harness's own long start can't be told from the load")
         check(load(absent: true, came: true) { $0.crowded = true }.loss == nil && load(cached: 40_000, absent: true, came: true).loss == nil,
               "Nor is it said beside another chat, or where the engine still had the chat after all")
+        // A short chat, and a long message that is read for the first time.
+        check(load(context: 5_000, input: 65_000, absent: true, came: true).loss == nil && load(context: 5_000, input: 65_000, absent: true, came: true, late: true).loss == nil
+              && load(context: 5_000, input: 6_000, absent: true, came: true).loss?.cause == .loadedAndRead,
+              "Most of the wait went to what was new: that is not the chat read again")
         // OpenCode and the like tell no tokens of a reply: then only what came first says whether the model was at it before.
-        func untold(_ first: ChatEvent, thinks: Bool?) -> ChatTurnLoss? {
+        func untold(_ first: ChatEvent, thinks: Bool?, after: Int? = 43_100, atEnd: Bool = false) -> ChatTurnLoss? {
             let chat = SlowChat(.counted, engine: "Ollama", thinks: thinks)
             chat.meter.absent()
             chat.begin(); chat.pass(131); chat.say(first)
             chat.meter.came(in: chat.meter.losses.answered?.number ?? 0)
-            return chat.end(after: 50)
+            if let after, !atEnd { chat.say(.usage(ChatUsage(context: after))) }
+            return chat.end(after: 50, usage: atEnd ? ChatUsage(context: after) : nil)
         }
         let plain = ChatEvent.textDelta(id: "x", "Yes"), thought = ChatEvent.thinkingDelta(id: "x", "Let me see"), call = ChatEvent.toolStarted(id: "x", name: "write", kind: .edit, title: "a")
         check(untold(plain, thinks: false)?.cause == .loadedAndRead && untold(thought, thinks: true)?.cause == .loadedAndRead && untold(plain, thinks: true) == nil && untold(plain, thinks: nil) == nil
               && untold(call, thinks: false) == nil && untold(.text(id: "x", "Yes"), thinks: false) == nil,
               "A model that may have thought or written before anything showed: its wait is not called loading")
+        check(untold(plain, thinks: false, atEnd: true)?.cause == .loadedAndRead && untold(plain, thinks: false, after: 90_000) == nil && untold(plain, thinks: false, after: 90_000, atEnd: true) == nil
+              && untold(plain, thinks: false, after: nil) == nil, "They say how long the chat is then: not where much came to it, nor where that isn't said")
         let later = SlowChat(.counted, engine: "Ollama")
         later.meter.absent(); later.meter.goes()
         later.begin(); later.word(after: 128); later.meter.came(in: later.meter.losses.answered?.number ?? 0)

@@ -365,8 +365,8 @@ final class ChatTurnMeter {
             let request = ChatUsage(input: usage.input, cachedInput: usage.cachedInput, output: usage.output)
             if turn != nil, request != ChatUsage(), request != earlier { told = request }
         case .turnEnded(let stop, let usage):
-            finish(usage, at: now, stopped: stop == .cancelled)
             losses.counted(usage?.context)
+            finish(usage, at: now, stopped: stop == .cancelled)
         case .ended:
             if turn != nil { finish(nil, at: now) }
         default:

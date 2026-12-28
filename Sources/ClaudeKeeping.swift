@@ -6,7 +6,8 @@ import Synchronization
 ///
 /// Claude Code deletes a transcript whose file hasn't changed for `cleanupPeriodDays`, 30 when nothing is set: in a sweep after
 /// a session of it has started, in the Chat view within seconds, and in every project at once, whichever the session is in
-/// (tried with 2.1.353). Of all its settings files only this one number is taken. Nothing is written.
+/// (tried with 2.1.353). Of all its settings files only this one number is taken. Nothing here writes but `write`, and that is
+/// called by Keep Chats alone.
 enum ClaudeKeeping {
     static let key = "cleanupPeriodDays"
     /// Claude Code's own number of days when nothing is set.
@@ -222,6 +223,157 @@ enum ClaudeKeeping {
     }
 }
 
+// MARK: The one line
+
+extension ClaudeKeeping {
+    /// The line as the sheet shows it, and as it is written.
+    static func words(_ days: Int = long) -> String { "\"\(key)\": \(days)" }
+
+    /// A settings file with the line in it, directly after its first brace, laid out as the line that was the first one. Every
+    /// other byte stays as it was. Nil for what is no JSON or no object, and for a file that has the key.
+    static func adding(_ days: Int = long, to data: Data) -> Data? {
+        let start = start(data), body = data[start...]
+        let line = words(days)
+        // To Claude Code an empty file is a broken one, and it deletes nothing (tried with 2.1.353). This mends it.
+        guard let open = body.firstIndex(where: { !white($0) }) else { return data[..<start] + Data("{\n  \(line)\n}\n".utf8) + body }
+        guard let members = members(data), members[member: key] == nil else { return nil }
+        let rest = data[data.index(after: open)...], gap = rest.prefix { white($0) }
+        // The line break before what is the first line now, and how far that stands in.
+        let last = gap.lastIndex { $0 == 0x0A || $0 == 0x0D }
+        let indent = last.map { gap[gap.index(after: $0)...] } ?? (members.isEmpty ? Data() : gap)
+        let crlf = data.range(of: Data("\r\n".utf8)) != nil
+        let end = last.map { at in gap[at] == 0x0A && at > gap.startIndex && gap[at - 1] == 0x0D ? gap[(at - 1) ... at] : gap[at ... at] } ?? Data((crlf ? "\r\n" : "\n").utf8)
+        let piece = if members.isEmpty { end + indent + Data("  \(line)".utf8) + (last == nil ? end : Data()) }
+            else { (last == nil ? Data() : end) + indent + Data("\(line),".utf8) }
+        let made = data[...open] + piece + rest
+        // What it says now is what it said before and the line, by the same reader.
+        guard self.members(Data(made)) == [OrderedJSON.Member(key, .literal(String(days)))] + members else { return nil }
+        return Data(made)
+    }
+
+    /// What came of writing.
+    enum Written: Equatable, Sendable {
+        case kept
+        /// A number stands there already. Nil for one that Claude Code refuses.
+        case there(Int?)
+        case readOnly, broken, changed
+        /// Not a file that could be changed and stay what it is.
+        case unfit
+    }
+    /// Where the checks come between: the file has been read, and the new one lies ready beside it.
+    enum Step { case read, made }
+
+    /// Puts the line into the person's settings file. The new file is made beside the old one, with its rights and attributes, and
+    /// takes its place in one step, so that there is the whole old one or the whole new one at any moment. A link stays one: the
+    /// file it leads to is changed. A file that has changed since it was read is read once more, and then left alone.
+    static func write(_ days: Int = long, to url: URL, between: (Step) -> Void = { _ in }) -> Written {
+        attempt(days, url, again: false, between) ?? attempt(days, url, again: true, between) ?? .changed
+    }
+
+    /// Nil when the file has changed meanwhile.
+    private static func attempt(_ days: Int, _ url: URL, again: Bool, _ between: (Step) -> Void) -> Written? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return errno == ENOENT ? begin(days, url, between) : .unfit }
+        // A link that leads nowhere is nobody's file to make.
+        guard let path = real(url.path), stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return .unfit }
+        let folder = (path as NSString).deletingLastPathComponent
+        guard access(path, W_OK) == 0, access(folder, W_OK) == 0, info.st_flags & UInt32(UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND) == 0 else { return .readOnly }
+        // Under a second name, or as somebody else's, it would not stay what it is.
+        guard info.st_nlink == 1, info.st_uid == geteuid(), info.st_size <= largest else { return .unfit }
+        let old = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        guard old >= 0 else { return .unfit }
+        defer { close(old) }
+        guard fstat(old, &info) == 0 else { return .unfit }
+        let stamp = ClaudeSettings.Stamp(info)
+        guard let data = contents(old), stands(path, stamp, data) else { return nil }
+        if data[start(data)...].contains(where: { !white($0) }) {
+            guard let members = members(data) else { return .broken }
+            if let value = members[member: key] {
+                let said = self.days(value)
+                return again && said == days ? .kept : .there(said)
+            }
+        }
+        guard let made = adding(days, to: data) else { return .broken }
+        between(.read)
+        return place(made, days, at: path, in: folder, like: (old, info), between) { real(url.path) == path && stands(path, stamp, data) }
+    }
+
+    /// Claude Code has no settings file yet: one with this line alone. Never over one that has come since.
+    private static func begin(_ days: Int, _ url: URL, _ between: (Step) -> Void) -> Written? {
+        let folder = url.deletingLastPathComponent()
+        var info = stat()
+        if lstat(folder.path, &info) != 0, errno == ENOENT {
+            guard (try? fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])) != nil else { return .readOnly }
+        }
+        guard let place = real(folder.path), stat(place, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return .unfit }
+        guard access(place, W_OK) == 0 else { return .readOnly }
+        guard let made = adding(days, to: Data()) else { return .unfit }
+        between(.read)
+        let path = (place as NSString).appendingPathComponent(url.lastPathComponent)
+        return self.place(made, days, at: path, in: place, like: nil, between) { true }
+    }
+
+    /// Makes the new file beside `path` and puts it there, if what is there `stands`. Nothing stays beside it, whatever happens.
+    private static func place(_ data: Data, _ days: Int, at path: String, in folder: String, like old: (file: Int32, info: stat)?,
+                              _ between: (Step) -> Void, stands: () -> Bool) -> Written? {
+        let beside = (folder as NSString).appendingPathComponent(".settings.json.\(UUID().uuidString).shellstar")
+        let file = open(beside, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard file >= 0 else { return [EACCES, EPERM, EROFS].contains(errno) ? .readOnly : .unfit }
+        var placed = false
+        defer {
+            close(file)
+            if !placed { unlink(beside) }
+        }
+        let whole = data.withUnsafeBytes { bytes in
+            var from = 0
+            while from < bytes.count {
+                let count = Darwin.write(file, bytes.baseAddress! + from, bytes.count - from)
+                if count < 0, errno == EINTR { continue }
+                guard count > 0 else { return false }
+                from += count
+            }
+            return true
+        }
+        guard whole else { return .unfit }
+        if let old {
+            var mine = stat()
+            // Hidden, and left out of dumps: what else is there is macOS's own.
+            let flags = UInt32(UF_HIDDEN | UF_NODUMP)
+            guard fcopyfile(old.file, file, nil, copyfile_flags_t(COPYFILE_ACL | COPYFILE_XATTR)) == 0, fstat(file, &mine) == 0,
+                  mine.st_gid == old.info.st_gid || fchown(file, uid_t.max, old.info.st_gid) == 0,
+                  fchmod(file, old.info.st_mode & 0o7777) == 0,
+                  old.info.st_flags & flags == mine.st_flags & flags || fchflags(file, mine.st_flags & ~flags | old.info.st_flags & flags) == 0
+            else { return .unfit }
+        }
+        guard fsync(file) == 0, lseek(file, 0, SEEK_SET) == 0, contents(file) == data else { return .unfit }
+        between(.made)
+        guard stands() else { return nil }
+        // Where there was none, one that has come since stays.
+        guard renamex_np(beside, path, old == nil ? UInt32(RENAME_EXCL) : 0) == 0 else { return errno == EEXIST ? nil : .unfit }
+        placed = true
+        guard case .data(let now) = read(URL(fileURLWithPath: path)), let said = members(now)?[member: key], self.days(said) == days else { return nil }
+        return .kept
+    }
+
+    static func real(_ path: String) -> String? {
+        guard let found = realpath(path, nil) else { return nil }
+        defer { free(found) }
+        return String(cString: found)
+    }
+    /// All of an open file. Nil when it can't be read, or is longer than settings are.
+    private static func contents(_ file: Int32) -> Data? {
+        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: false)
+        guard let data = try? handle.read(upToCount: largest * 2) ?? Data(), data.count <= largest * 2 else { return nil }
+        return data
+    }
+    /// Whether the file is still the one that was read, in every byte.
+    private static func stands(_ path: String, _ stamp: ClaudeSettings.Stamp, _ data: Data) -> Bool {
+        var info = stat()
+        guard lstat(path, &info) == 0, ClaudeSettings.Stamp(info) == stamp, case .data(let now) = read(URL(fileURLWithPath: path)) else { return false }
+        return now == data
+    }
+}
+
 // MARK: What is said of it
 
 extension ClaudeKeeping {
@@ -268,6 +420,19 @@ extension ClaudeKeeping {
         case .managed(let days?): "Your organization has Claude Code delete a chat \(number(days, "day")) after its last use."
         case .managed: "Your organization decides how long Claude Code keeps chats."
         case .paused: "Claude Code can't use its settings file, and deletes nothing until it can."
+        }
+    }
+
+    /// Why nothing was written. Nil when it was.
+    static func fault(_ written: Written) -> String? {
+        switch written {
+        case .kept: nil
+        case .readOnly: "This file is read-only, so nothing was written. Add the line yourself, where the file is made."
+        case .broken: "Claude Code's settings aren't valid JSON, so nothing was written. Claude Code deletes nothing until that is mended."
+        case .changed: "The file was changed at the same moment, so nothing was written."
+        case .there(let days?): "It says \(number(days, "day")) already. Nothing was written."
+        case .there: "It has a number of days already. Nothing was written."
+        case .unfit: "\(appName) can't change this file and leave it as it is, so nothing was written. Add the line yourself, where the file is made."
         }
     }
 

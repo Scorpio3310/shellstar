@@ -11,6 +11,8 @@ extension Tests {
         keepingWords()
         try keepingChats(base.appendingPathComponent("chats"))
         try keepingStates(base.appendingPathComponent("states"))
+        keepingText()
+        try keepingFile(base.appendingPathComponent("file"))
     }
 
     // MARK: A Mac of its own
@@ -110,6 +112,8 @@ extension Tests {
         check(ClaudeKeeping.own([]) == nil && ClaudeKeeping.own([("studio-site", 14)]) == "studio-site has a value of its own, 14 days: a chat begun there still deletes older ones, in every project."
               && ClaudeKeeping.own([("a", 14), ("b", 1)]) == "2 projects have values of their own, the lowest 1 day: a chat begun there still deletes older ones, in every project.",
               "A project with a lower number of its own is named")
+        check(ClaudeKeeping.fault(.kept) == nil && [ClaudeKeeping.Written.there(90), .there(nil), .readOnly, .broken, .changed, .unfit].allSatisfy { ClaudeKeeping.fault($0)?.contains("othing was written") == true },
+              "Whatever keeps the line from being written, the sheet says that nothing was")
     }
 
     // MARK: Which chats
@@ -205,5 +209,251 @@ extension Tests {
         check(lower.count == 1 && lower.first?.folder == own.folder("shop") && lower.first?.days == 5, "Of the projects those with a lower number are told, the local file's before the shared one's")
         check(ClaudeKeeping.lower(names.map(own.folder), than: 5).isEmpty && ClaudeKeeping.lower(names.map(own.folder), than: 6).count == 1, "Lower than what holds now, where nothing is kept yet")
         check(ClaudeKeeping.Places.here.user == ClaudeSettings.user && ClaudeKeeping.Places.here.managed == ClaudeSettings.managed, "The app looks where Claude Code does")
+    }
+
+    // MARK: The one line
+
+    private static func keepingText() {
+        let line = #""cleanupPeriodDays": 3650"#
+        /// The old text, what is to come of it, and whether exactly one line is new.
+        let cases: [(name: String, old: String, new: String, one: Bool)] = [
+            ("two spaces", "{\n  \"model\": \"x\",\n  \"env\": {}\n}\n", "{\n  \(line),\n  \"model\": \"x\",\n  \"env\": {}\n}\n", true),
+            ("tabs", "{\n\t\"a\": 1\n}\n", "{\n\t\(line),\n\t\"a\": 1\n}\n", true),
+            ("no newline at the end", "{\n    \"a\": 1\n}", "{\n    \(line),\n    \"a\": 1\n}", true),
+            ("an empty line first", "{\n\n  \"a\": 1\n}\n", "{\n  \(line),\n\n  \"a\": 1\n}\n", true),
+            ("blanks after the brace", "{  \n  \"a\": 1\n}\n", "{\n  \(line),  \n  \"a\": 1\n}\n", true),
+            ("CRLF", "{\r\n  \"a\": 1\r\n}\r\n", "{\r\n  \(line),\r\n  \"a\": 1\r\n}\r\n", true),
+            ("a byte order mark", "\u{FEFF}{\n  \"a\": 1\n}\n", "\u{FEFF}{\n  \(line),\n  \"a\": 1\n}\n", true),
+            ("the key inside env", "{\n  \"env\": {\"cleanupPeriodDays\": \"5\"}\n}\n", "{\n  \(line),\n  \"env\": {\"cleanupPeriodDays\": \"5\"}\n}\n", true),
+            ("braces, slashes and an emoji in strings", "{\n  \"a\": \"{ } // /* \\\" 😀\\u00e9\",\n  \"b\": [ {} ]\n}\n", "{\n  \(line),\n  \"a\": \"{ } // /* \\\" 😀\\u00e9\",\n  \"b\": [ {} ]\n}\n", true),
+            ("numbers as they were written", "{\n  \"a\": 1.0e3, \"b\": 12345678901234567890\n}\n", "{\n  \(line),\n  \"a\": 1.0e3, \"b\": 12345678901234567890\n}\n", true),
+            ("one line", "{\"a\":1}", "{\(line),\"a\":1}", false), ("nothing in it but a blank", "{ }\n", "{\n  \(line)\n }\n", false), ("one line with blanks", "{ \"a\": 1 }\n", "{ \(line), \"a\": 1 }\n", false),
+            ("nothing in it", "{}\n", "{\n  \(line)\n}\n", false), ("nothing in it, CRLF", "{}\r\n", "{\r\n  \(line)\r\n}\r\n", false),
+            ("an empty object over two lines", "{\n}\n", "{\n  \(line)\n}\n", true),
+            ("blanks before the brace", "\n  {\n    \"a\": 1\n  }\n", "\n  {\n    \(line),\n    \"a\": 1\n  }\n", true),
+            ("an empty file", "", "{\n  \(line)\n}\n", false), ("a mark alone", "\u{FEFF}", "\u{FEFF}{\n  \(line)\n}\n", false)]
+        for item in cases {
+            let old = Data(item.old.utf8), made = ClaudeKeeping.adding(to: old)
+            check(made == Data(item.new.utf8), "\(item.name): the line stands first, laid out as the next one: \(flat(made.map { String(decoding: $0, as: UTF8.self) } ?? "nothing"))")
+            guard let made else { continue }
+            // Nothing else is new: with our piece cut out it is the old file, byte for byte.
+            let same = zip(old, made).prefix { $0 == $1 }.count, tail = zip(old.reversed(), made.reversed()).prefix { $0 == $1 }.count
+            check(same + tail >= old.count && made.count > old.count, "\(item.name): with the piece cut out the old file is there again")
+            func lines(_ data: Data) -> [Data] { data.split(separator: 0x0A, omittingEmptySubsequences: false).map { Data($0) } }
+            if item.one {
+                var rest = lines(made)
+                let new = rest.firstIndex { String(decoding: $0, as: UTF8.self).contains(line) && !lines(old).contains($0) }
+                if let new { rest.remove(at: new) }
+                check(rest.count == lines(old).count, "\(item.name): exactly one line is new")
+            }
+            let before = item.old.isEmpty || item.old == "\u{FEFF}" ? [:] : (try? JSONSerialization.jsonObject(with: Data(item.old.replacingOccurrences(of: "\u{FEFF}", with: "").utf8))) as? NSDictionary
+            let after = ((try? JSONSerialization.jsonObject(with: Data(item.new.replacingOccurrences(of: "\u{FEFF}", with: "").utf8))) as? NSDictionary)?.mutableCopy() as? NSMutableDictionary
+            check(after?["cleanupPeriodDays"] as? Int == 3650, "\(item.name): another reader finds the number too")
+            after?.removeObject(forKey: "cleanupPeriodDays")
+            check(after == before, "\(item.name): and everything else as it was")
+        }
+        // Bytes that are no text stay the bytes they were.
+        let odd = Data("{\n  \"a\": \"".utf8) + Data([0xFF, 0xC3]) + Data("\"\n}\n".utf8)
+        check(ClaudeKeeping.adding(to: odd) == Data("{\n  \(line),\n  \"a\": \"".utf8) + Data([0xFF, 0xC3]) + Data("\"\n}\n".utf8), "Bytes that are no letters stay as they are")
+        for text in ["{\"cleanupPeriodDays\": 30}", "{\"cleanup\\u0050eriodDays\": 30}", "[]", "{\"a\":1,}", "{\"a\":1} x", "{// c\n\"a\":1}", "x", "7", "\"{\"", "{\"a\":1"] {
+            check(ClaudeKeeping.adding(to: Data(text.utf8)) == nil, "Nothing is made of a file that has the key, or is no object: \(flat(text))")
+        }
+    }
+
+    /// Everything there is to know of a file: that nothing was written is that all of it is as before.
+    struct KeepingFile: Equatable {
+        var data: Data?, inode: UInt64 = 0, mode: mode_t = 0, time: [Int] = [], links: UInt16 = 0, flags: UInt32 = 0, target: String?, beside: [String]
+        init(_ url: URL) {
+            var info = stat()
+            if lstat(url.path, &info) == 0 {
+                (inode, mode, links, flags) = (info.st_ino, info.st_mode, info.st_nlink, info.st_flags)
+                time = [info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec, info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]
+            }
+            data = try? Data(contentsOf: url)
+            target = try? fm.destinationOfSymbolicLink(atPath: url.path)
+            beside = ((try? fm.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)) ?? []).sorted()
+        }
+    }
+
+    private static func keepingFile(_ root: URL) throws {
+        let old = "{\n  \"model\": \"x\"\n}\n", new = "{\n  \"cleanupPeriodDays\": 3650,\n  \"model\": \"x\"\n}\n"
+        var made = 0
+        func fresh(_ text: String? = old) throws -> KeepingMac {
+            made += 1
+            let mac = try KeepingMac(root.appendingPathComponent("\(made)"))
+            if let text { try mac.put(text, mac.settings) }
+            return mac
+        }
+        func text(_ url: URL) -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "nothing" }
+        func beside(_ url: URL) -> [String] { KeepingFile(url).beside }
+
+        for mode in [0o600, 0o644, 0o640] as [mode_t] {
+            let mac = try fresh(), file = mac.settings
+            chmod(file.path, mode)
+            setxattr(file.path, "si.shellstar.check", "kept", 4, 0, 0)
+            let before = KeepingFile(file)
+            check(ClaudeKeeping.write(to: file) == .kept && text(file) == new, "The line is in the file: \(flat(text(file)))")
+            let after = KeepingFile(file)
+            check(after.mode == before.mode && after.beside == before.beside && getxattr(file.path, "si.shellstar.check", nil, 0, 0, 0) == 4, "with its rights (\(String(mode, radix: 8))) and attributes, and nothing beside it: \(after.beside)")
+            check(ClaudeKeeping.state(mac.places) == .set(days: 3650), "and it is what Claude Code goes by")
+            let again = KeepingFile(file)
+            check(ClaudeKeeping.write(to: file) == .there(3650) && KeepingFile(file) == again, "A second time nothing is written")
+        }
+        // Who may read it besides its rights.
+        let shared = try fresh(), acl = Process()
+        acl.executableURL = URL(fileURLWithPath: "/bin/chmod")
+        acl.arguments = ["+a", "everyone allow readattr", shared.settings.path]
+        try acl.run()
+        acl.waitUntilExit()
+        chflags(shared.settings.path, UInt32(UF_HIDDEN))
+        func rules(_ url: URL) -> String? { acl_get_file(url.path, ACL_TYPE_EXTENDED).flatMap { list in defer { acl_free(UnsafeMutableRawPointer(list)) }; return acl_to_text(list, nil).map { String(cString: $0) } } }
+        let list = rules(shared.settings)
+        check(list != nil && ClaudeKeeping.write(to: shared.settings) == .kept && rules(shared.settings) == list && KeepingFile(shared.settings).flags & UInt32(UF_HIDDEN) != 0, "An access list goes with it, and so does that it is hidden")
+
+        // Links.
+        let linked = try fresh(nil), dots = linked.root.appendingPathComponent("dotfiles/claude.json")
+        try linked.put(old, dots)
+        try fm.createSymbolicLink(atPath: linked.settings.path, withDestinationPath: "../dotfiles/claude.json")
+        let link = KeepingFile(linked.settings)
+        check(ClaudeKeeping.write(to: linked.settings) == .kept && text(dots) == new && KeepingFile(linked.settings).target == link.target && KeepingFile(linked.settings).inode == link.inode && beside(dots) == ["claude.json"], "A link stays the link it was, and the file it leads to has the line")
+        let whole = try fresh(nil), elsewhere = whole.root.appendingPathComponent("elsewhere")
+        try fm.moveItem(at: whole.claude, to: elsewhere)
+        try whole.put(old, elsewhere.appendingPathComponent("settings.json"))
+        try fm.createSymbolicLink(at: whole.claude, withDestinationURL: elsewhere)
+        check(ClaudeKeeping.write(to: whole.settings) == .kept && text(elsewhere.appendingPathComponent("settings.json")) == new && KeepingFile(whole.claude).target == elsewhere.path, "Nor does a link of the folder change")
+
+        // No file yet.
+        let none = try fresh(nil)
+        check(ClaudeKeeping.write(to: none.settings) == .kept && text(none.settings) == "{\n  \"cleanupPeriodDays\": 3650\n}\n" && KeepingFile(none.settings).mode & 0o777 == 0o600, "Where there is no file, one is made with the line alone, for this account")
+        let nothing = none.root.appendingPathComponent("new/.claude/settings.json")
+        check(ClaudeKeeping.write(to: nothing) == .kept && beside(nothing) == ["settings.json"], "also where Claude Code has no folder yet")
+
+        // What is left alone, in every byte and with its time.
+        func untouched(_ mac: KeepingMac, at url: URL? = nil, _ outcome: ClaudeKeeping.Written, _ why: String) {
+            let url = url ?? mac.settings, before = KeepingFile(url), said = ClaudeKeeping.write(to: mac.settings)
+            check(said == outcome && KeepingFile(url) == before, "\(why): nothing is written, and nothing lies beside it (\(said))")
+        }
+        for (text, outcome) in [("{\"cleanupPeriodDays\": 90}", .there(90)), ("{\"cleanupPeriodDays\": 30}", .there(30)), ("{\"cleanupPeriodDays\": 0}", .there(nil)), ("{\"cleanupPeriodDays\": \"90\"}", .there(nil)),
+                                ("{\"a\":", .broken), ("{\"a\":1,}", .broken), ("// mine\n{}", .broken), ("[]", .broken), ("no", .broken)] as [(String, ClaudeKeeping.Written)] {
+            untouched(try fresh(text), outcome, "A file that says \(flat(text))")
+        }
+        let locked = try fresh()
+        chmod(locked.settings.path, 0o444)
+        untouched(locked, .readOnly, "A read-only file")
+        let closed = try fresh()
+        chmod(closed.claude.path, 0o555)
+        untouched(closed, .readOnly, "A file in a read-only folder")
+        chmod(closed.claude.path, 0o755)
+        let shut = try fresh(nil)
+        chmod(shut.claude.path, 0o555)
+        untouched(shut, .readOnly, "No file, in a read-only folder")
+        chmod(shut.claude.path, 0o755)
+        let flagged = try fresh()
+        chflags(flagged.settings.path, UInt32(UF_IMMUTABLE))
+        untouched(flagged, .readOnly, "A file locked in the Finder")
+        chflags(flagged.settings.path, 0)
+        // As home-manager and the like have it: a link into a place that is only read.
+        let store = try fresh(nil), managed = store.root.appendingPathComponent("store/settings.json")
+        try store.put(old, managed)
+        chmod(managed.path, 0o444)
+        chmod(managed.deletingLastPathComponent().path, 0o555)
+        try fm.createSymbolicLink(at: store.settings, withDestinationURL: managed)
+        untouched(store, at: managed, .readOnly, "A link into a read-only place")
+        check(KeepingFile(store.settings).target == managed.path, "whose link stays")
+        chmod(managed.deletingLastPathComponent().path, 0o755)
+        let dangling = try fresh(nil)
+        try fm.createSymbolicLink(atPath: dangling.settings.path, withDestinationPath: "gone.json")
+        untouched(dangling, .unfit, "A link that leads nowhere")
+        let folder = try fresh(nil)
+        try fm.createDirectory(at: folder.settings, withIntermediateDirectories: true)
+        untouched(folder, .unfit, "A folder in its place")
+        let pipe = try fresh(nil)
+        mkfifo(pipe.settings.path, 0o600)
+        let kind = KeepingFile(pipe.root.appendingPathComponent("none")), said = ClaudeKeeping.write(to: pipe.settings)
+        check(said == .unfit && beside(pipe.settings) == ["projects", "settings.json"] && kind.data == nil, "A pipe in its place is left alone, and nobody waits for it")
+        untouched(try fresh("{\"a\":\"" + String(repeating: "x", count: ClaudeKeeping.largest) + "\"}"), .unfit, "A file over 1 MB")
+        let twice = try fresh(), second = twice.root.appendingPathComponent("second.json")
+        check(Darwin.link(twice.settings.path, second.path) == 0, "A file can have a second name")
+        untouched(twice, .unfit, "A file with a second name, which a new file would part from it")
+        let secret = try fresh()
+        chmod(secret.settings.path, 0o200)
+        untouched(secret, .unfit, "A file that may not be read")
+        chmod(secret.settings.path, 0o600)
+
+        // Somebody else writes at the same moment.
+        for step in [ClaudeKeeping.Step.read, .made] {
+            let other = try fresh()
+            var times = 0
+            let once = ClaudeKeeping.write(to: other.settings) { if $0 == step { times += 1; if times == 1 { try! Data("{\n  \"model\": \"y\"\n}\n".utf8).write(to: other.settings) } } }
+            check(once == .kept && text(other.settings) == new.replacingOccurrences(of: "x", with: "y") && beside(other.settings) == ["projects", "settings.json"], "What another program wrote meanwhile (\(step)) is there afterwards, with the line: \(flat(text(other.settings)))")
+            let always = try fresh()
+            var turn = 0
+            let given = ClaudeKeeping.write(to: always.settings) { if $0 == step { turn += 1; try! Data("{\n  \"turn\": \(turn)\n}\n".utf8).write(to: always.settings) } }
+            check(given == .changed && turn == 2 && text(always.settings) == "{\n  \"turn\": 2\n}\n" && beside(always.settings) == ["projects", "settings.json"], "and one that goes on writing keeps its file: after two tries nothing is written")
+            // In place, as long as before and with the same time.
+            let quiet = try fresh()
+            KeepingMac.date(quiet.settings, KeepingMac.now)
+            var done = false
+            let hidden = ClaudeKeeping.write(to: quiet.settings) { now in
+                guard now == step, !done else { return }
+                done = true
+                let file = open(quiet.settings.path, O_WRONLY)
+                pwrite(file, "y", 1, 14)
+                close(file)
+                KeepingMac.date(quiet.settings, KeepingMac.now)
+            }
+            check(hidden == .kept && text(quiet.settings).contains("\"y\""), "A change that left the size and the time is seen as well: \(flat(text(quiet.settings)))")
+        }
+        let came = try fresh(nil)
+        var first = true
+        let theirs = ClaudeKeeping.write(to: came.settings) { if $0 == .made, first { first = false; try! Data(old.utf8).write(to: came.settings) } }
+        check(theirs == .kept && text(came.settings) == new, "A file that came while one was made is not written over: it has the line")
+        let gone = try fresh()
+        var left = true
+        let went = ClaudeKeeping.write(to: gone.settings) { if $0 == .made, left { left = false; try! fm.removeItem(at: gone.settings) } }
+        check(went == .kept && text(gone.settings) == "{\n  \"cleanupPeriodDays\": 3650\n}\n", "One that went meanwhile is not brought back")
+
+        // The same words in another file, with other rights: it is that one that stays.
+        let same = try fresh()
+        chmod(same.settings.path, 0o644)
+        var swapped = false
+        let other = ClaudeKeeping.write(to: same.settings) {
+            guard $0 == .made, !swapped else { return }
+            swapped = true
+            try! fm.removeItem(at: same.settings)
+            try! Data(old.utf8).write(to: same.settings)
+            chmod(same.settings.path, 0o600)
+        }
+        check(other == .kept && text(same.settings) == new && KeepingFile(same.settings).mode & 0o777 == 0o600, "A file put there anew with the same words keeps the rights it has now")
+
+        // A write that fails on the way: a disk that is full, here a limit on how long a file may be.
+        let full = try fresh("{\n  \"a\": \"" + String(repeating: "x", count: 20_000) + "\"\n}\n"), before = KeepingFile(full.settings)
+        var limit = rlimit()
+        getrlimit(RLIMIT_FSIZE, &limit)
+        let signal = Darwin.signal(SIGXFSZ, SIG_IGN)
+        var small = rlimit(rlim_cur: 8_192, rlim_max: limit.rlim_max)
+        setrlimit(RLIMIT_FSIZE, &small)
+        let short = ClaudeKeeping.write(to: full.settings)
+        setrlimit(RLIMIT_FSIZE, &limit)
+        Darwin.signal(SIGXFSZ, signal)
+        check(short == .unfit && KeepingFile(full.settings) == before, "A write that ends halfway leaves the old file whole, and no half of the new one: \(short)")
+        // At every moment there is a whole file: another program that reads all the time never finds less.
+        let read = try fresh(), path = read.settings.path, stop = Shared(false), wrong = Shared(0), looks = Shared(0)
+        let reader = Thread {
+            while !stop.get() {
+                let now = fm.contents(atPath: path).map { String(decoding: $0, as: UTF8.self) }
+                if now != old, now != new { wrong.update { $0 += 1 } }
+                looks.update { $0 += 1 }
+            }
+        }
+        reader.start()
+        for _ in 0 ..< 60 {
+            guard ClaudeKeeping.write(to: read.settings) == .kept else { wrong.update { $0 += 1000 }; break }
+            let back = read.claude.appendingPathComponent("back")
+            try old.write(to: back, atomically: false, encoding: .utf8)
+            rename(back.path, path)
+        }
+        stop.set(true)
+        check(wrong.get() == 0 && looks.get() > 60, "Whoever reads it while it is written finds the old file or the new one, never less: \(looks.get()) looks")
     }
 }

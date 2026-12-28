@@ -388,7 +388,7 @@ extension Tests {
             let ran = await turn(chat, steps, answers: [.always], limit: .seconds(60))
             await watcher.value
             let question = StuckWords.question(StuckFinding(kind: .clicking, count: 7, name: "Place Order", subject: "")) ?? ""
-            let asked = await Tests.until(.seconds(20)) { talk.transcript.turns.flatMap(\.items).contains { if case .user(let said) = $0.content { said.text == question } else { false } } }
+            let asked = await Tests.until(.seconds(20)) { talk.transcript.turns.flatMap(\.items).contains { if case .user(let said) = $0.content { said.text.hasPrefix(question) } else { false } } }
             let told = ran.facts.map(\.last).filter { $0.contains("This same click changed nothing") }.count
             say(view, "circle", told >= 4 && strip?.kind == .clicking && strip?.count == 7 && asked && !notes.contains { $0.contains("same tool call") },
                 "the model was told \(told) times; “\(strip.map { StuckWords.title($0, harness: chat.harness.name) } ?? "no strip")”; asked \(asked); \(Self.short(ran.facts.map(\.last).last { $0.contains("This same click") } ?? ran.said + " " + ran.stop, 330))")

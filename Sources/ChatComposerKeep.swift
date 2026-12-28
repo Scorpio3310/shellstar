@@ -67,10 +67,18 @@ extension ChatSessionController {
         await stop()
     }
 
-    /// Sends a message of the app's own that the person asked for with a button, as Send Now does. The composer keeps what it holds.
-    /// One that could not be sent waits over the composer, where the person sees it.
+    /// Sends a message of the app's own that the person asked for with a button, before what waits: into the turn that runs, to be read
+    /// after its step, or as Send Now does. The composer keeps what it holds. One that could not be sent waits over the composer, where
+    /// the person sees it.
     func sendAtOnce(_ text: String) async {
-        let message = ChatQueuedMessage(text: text)
+        var message = ChatQueuedMessage(text: text)
+        if adds {
+            // Nobody is about to change it.
+            (message.when, message.written) = (.step, .now - Self.graceful)
+            queued.insert(message, at: 0)
+            give()
+            return
+        }
         queued.insert(message, at: 0)
         do { try await sendNow(message.id) } catch { note("The question could not be sent now, and waits for the end of the turn.") }
     }

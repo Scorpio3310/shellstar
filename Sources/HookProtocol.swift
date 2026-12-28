@@ -59,6 +59,10 @@ struct HookStep: Codable, Equatable, Sendable {
     var changes: Bool?
     /// It clicks or presses a key in the browser beside the chat, which counts that itself.
     var clicks: Bool?
+    /// It waits, or asks how something that runs gets on.
+    var waits: Bool?
+    /// The agent that did it, as a fingerprint. Nil for the chat's own.
+    var agent: String?
     /// For a tool that changes a file: which file, and its name without its folder.
     var file: String?
     var fileName: String?
@@ -130,7 +134,7 @@ enum HookPrint {
         }
         return result
     }
-    /// What a call gave back, as the same call gives it again when nothing is new. How long it took, the time of day and the number
+    /// What a call gave back, as the same call gives it again when nothing is new. How long it took, the date and the time and the number
     /// of a shell do not count. Every other number does: "42 %" after "40 %" is news. `exact`: they count too, as in what a page in
     /// the browser says. Of a very long text its beginning and its end.
     static func answer(_ text: String, exact: Bool = false) -> String {
@@ -139,7 +143,9 @@ enum HookPrint {
         guard !exact else { return part }
         return timed.reduce(part) { $0.replacingOccurrences(of: $1, with: "0", options: .regularExpression) }
     }
-    private static let timed = [#"\b\d{4}-\d{2}-\d{2}\b"#, #"\b\d{1,2}:\d{2}(:\d{2})?([.,]\d+)?\b"#,
+    private static let timed = [#"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}([.,]\d+)?)?(\s?(Z|UTC|[+-]\d{2}:?\d{2}))?"#, #"\b\d{8}T\d{6}([.,]\d+)?Z?\b"#,
+                                // A time of this century in seconds, in milliseconds, or with a fraction.
+                                #"\b(1\d{9}|20\d{8})(\d{3}|\.\d+)?\b"#, #"\b\d{4}-\d{2}-\d{2}\b"#, #"\b\d{1,2}:\d{2}(:\d{2})?([.,]\d+)?\b"#,
                                 #"\b\d+([.,]\d+)?\s?(ns|µs|us|ms|s|secs?|seconds?|m|mins?|minutes?|h|hours?)\b"#,
                                 #""[A-Za-z_]*([Dd]uration|[Ee]lapsed|[Tt]ime)[A-Za-z_]*"\s*:\s*[0-9.]+"#, #"<shellId: \d+"#]
 }
@@ -214,7 +220,9 @@ enum HookEvents {
         case "claude": ["PreToolUse", "PostToolUse", "PostToolUseFailure"].contains(event) ? claudeTool(event, object) : claude(object)
         default: nil
         }
-        if let key, let step = step(harness: harness, event: event, payload: object, key: key) {
+        if let key, var step = step(harness: harness, event: event, payload: object, key: key) {
+            // Claude Code names the subagent that a hook ran in.
+            step.agent = (object["agent_id"] as? String).flatMap { $0.isEmpty ? nil : HookPrint.of($0, key: key) }
             var told = report ?? HookReport()
             told.step = step
             report = told
@@ -426,8 +434,35 @@ enum HookEvents {
     }
     /// The programs that only look, by a command's first words. Any other may change something.
     static let looking: Set<String> = ["ls", "cat", "head", "tail", "wc", "grep", "egrep", "rg", "fd", "tree", "pwd", "which", "file", "stat", "du", "df", "ps",
-                                       "echo", "date", "sleep", "diff", "git status", "git diff", "git log", "git show", "git blame"]
-    /// Whether a command may change something: its program is not one that only looks, or it is several commands or writes to a file.
+                                       "echo", "date", "sleep", "wait", "diff", "git status", "git diff", "git log", "git show", "git blame"]
+    /// A command as it was written: Codex says each inside the shell that runs it, `/bin/zsh -lc 'npm test'`, or as a list of those
+    /// words. Anything that is more than that stays as it is.
+    static func inside(_ value: Any?) -> Any? {
+        let shells: Set<String> = ["sh", "bash", "zsh", "dash", "fish"]
+        if let list = value as? [String], list.count >= 3, shells.contains(URL(fileURLWithPath: list[0]).lastPathComponent),
+           list[list.count - 2].hasPrefix("-"), list[list.count - 2].hasSuffix("c") { return list[list.count - 1] }
+        guard let text = value as? String,
+              let way = text.range(of: #"^\s*(\S*/)?(sh|bash|zsh|dash|fish)\s+-[a-z]*c\s+"#, options: .regularExpression) else { return value }
+        let rest = text[way.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let quote = rest.first, quote == "'" || quote == "\"" else { return rest.contains(where: \.isWhitespace) || rest.isEmpty ? value : rest }
+        guard rest.count > 1, rest.last == quote else { return value }
+        // What stands for a quote inside is put aside: a bare one ends the shell's words early.
+        let aside = "\u{0}", inner = String(rest.dropFirst().dropLast())
+        let bare = quote == "'" ? inner.replacingOccurrences(of: #"'\''"#, with: aside).replacingOccurrences(of: #"'"'"'"#, with: aside) : inner.replacingOccurrences(of: #"\""#, with: aside)
+        guard !bare.contains(quote) else { return value }
+        let whole = bare.replacingOccurrences(of: aside, with: String(quote))
+        return quote == "'" ? whole : whole.replacingOccurrences(of: #"\\([\\$`])"#, with: "$1", options: .regularExpression)
+    }
+    /// Whether a step only waits, or asks how something that runs gets on: `sleep 60 && gh run list`, the browser's own wait, and the
+    /// tools that harnesses have for it.
+    static func waits(_ name: String, _ command: Any?) -> Bool {
+        let tool = name.lowercased().split { ".:/".contains($0) }.last.map(String.init) ?? ""
+        if ["bashoutput", "taskoutput", "read_bash", "wait", "sleep"].contains(tool) || tool.hasPrefix("wait_") || tool.hasSuffix("_wait") { return true }
+        guard let text = command as? String else { return false }
+        return text.range(of: #"(^|[;&|(\n]\s*|\b(do|then|time)\s+)\s*(sleep\s+[\d$."]|wait(\s|;|$))"#, options: .regularExpression) != nil
+            || text.range(of: #"(SHELLSTAR_BROWSER_HELPER\}?"?|shellstar-browser"?)\s+wait\b"#, options: .regularExpression) != nil
+    }
+    /// Whether a command may change something: one of its programs is not one that only looks, or it writes to a file.
     static func alters(_ value: Any?) -> Bool {
         let text: String
         switch value {
@@ -437,7 +472,10 @@ enum HookEvents {
         }
         // Its way into a folder is none of its commands.
         let command = text.replacingOccurrences(of: #"^\s*cd\s+[^;|&<>]+&&\s*"#, with: "", options: .regularExpression)
-        return command.contains { ";|&<>\n`$".contains($0) } || !(words(command).map(looking.contains) ?? false)
+            .replacingOccurrences(of: #"\s*(2>&1|[12&]?>\s*/dev/null)"#, with: "", options: .regularExpression)
+        let parts = command.components(separatedBy: CharacterSet(charactersIn: ";|&\n"))
+            .filter { part in !["", "cd", "pushd", "popd", ":", "true"].contains(part.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? "") }
+        return parts.isEmpty || command.contains { "<>`$".contains($0) } || !parts.allSatisfy { words($0).map(looking.contains) ?? false }
     }
     /// The tools that change a file, in any harness's words, by their names in small letters.
     static let editing: Set<String> = ["edit", "multiedit", "write", "notebookedit", "replace", "write_file", "create",
@@ -457,16 +495,18 @@ enum HookEvents {
         if failed != true, let answer, !(answer is NSNull) {
             step.answer = HookPrint.of(HookPrint.answer(answer as? String ?? HookPrint.canonical(answer), exact: exact), key: key)
         }
+        let run = inside(fields["command"] ?? fields["cmd"])
         // A file's name is the user's own, and is shown; its path is only compared. An editor's `view` changes nothing.
         if editing.contains(name.lowercased()), fields["command"] as? String != "view", let path = editedPath(fields) {
             step.file = HookPrint.of(path, key: key)
             step.fileName = line(URL(fileURLWithPath: path).lastPathComponent).flatMap { $0.isEmpty || $0.count > 80 ? nil : $0 }
             step.changes = true
         } else {
-            step.command = stepWords(fields["command"] ?? fields["cmd"])
+            step.command = stepWords(run)
             // An editor's own `command`, such as `view`, is no command for the shell.
-            if !editing.contains(name.lowercased()), alters(fields["command"] ?? fields["cmd"]) { step.changes = true }
+            if !editing.contains(name.lowercased()), alters(run) { step.changes = true }
         }
+        if waits(name, run) { step.waits = true }
         let command = fields["command"] as? String ?? fields["cmd"] as? String ?? ""
         if name.hasSuffix("browser_click") || name.hasSuffix("browser_press")
             || command.range(of: #"(SHELLSTAR_BROWSER_HELPER\}?"?|shellstar-browser"?)\s+(click|press)\b"#, options: .regularExpression) != nil { step.clicks = true }

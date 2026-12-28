@@ -227,7 +227,7 @@ extension Tests {
         let modes = [ChatModeOption(id: "folder", name: "Don't Ask in This Folder")]
         let chat = OpenChat.still(folder: folder, model: name, tool: "opencode", mode: .new, phase: .running, title: "New chat", engine: state.engine)
         state.terminals.add(chat)
-        let fake = FakeChatEngine(harness: "opencode", modes: modes)
+        let fake = FakeChatEngine(harness: "opencode", modes: modes, adding: .kept)
         let conversation = ChatSessionController(harness: "opencode", folder: folder, model: name, permission: ChatPermission(rawValue: "folder")) { _ in fake }
         chat.enterChat(conversation, resting: false)
         conversation.load(nil)
@@ -264,16 +264,21 @@ extension Tests {
         check(ChatDock.notice(state, chat, conversation) == .stuck, "and comes back with the turn")
         chat.dismissStuck()
         check(chat.stuck == nil && ChatDock.notice(state, chat, conversation) == nil, "Put away, it is gone for the turn")
-        // The question goes into the turn where the harness takes it, and else after a stop, before what waits. What is written stays.
+        // The question goes into the turn that runs, before what waits, and nothing is stopped for it. What is written stays.
         chat.stands(BrowserHub.Still(step: .init(at: "e5", name: "Place Order", role: "button"), tab: "t1", times: 7))
         check(chat.stuck?.kind == .clicking && ChatDock.notice(state, chat, conversation) == .stuck, "A click again and again is told by the browser itself")
         conversation.draft = "Later: the colours"
+        conversation.queued = [ChatQueuedMessage(text: "And the prices")]
         chat.askWhy()
         let asked = "You clicked “Place Order” 7 times and nothing changed. Stop, tell me what blocks you, and propose another approach before you go on."
-        check(await soon { conversation.transcript.turns.flatMap(\.items).contains { if case .user(let said) = $0.content { said.text == asked } else { false } } },
-              "Ask Why sends the question about it")
-        check(chat.stuck == nil && conversation.draft == "Later: the colours" && conversation.queued.isEmpty, "The strip goes, and the composer keeps what was being written")
-        conversation.draft = ""
+        check(await soon { conversation.queued.first?.given?.isEmpty == false }, "Ask Why gives the question to the turn at once: \(conversation.queued)")
+        let given = await fake.toBeRead, all = await fake.asked
+        check(given == [ChatMidway.told(asked)] && !all.contains("interrupt") && conversation.queued.map(\.text) == [asked, "And the prices"], "Only the question goes, before what waits, and nothing is stopped: \(all)")
+        await fake.read()
+        check(await soon { conversation.transcript.turns.flatMap(\.items).contains { if case .user(let said) = $0.content { said.text.hasPrefix(asked) } else { false } } },
+              "Once it is read it stands in the chat")
+        check(chat.stuck == nil && conversation.draft == "Later: the colours" && conversation.queued.map(\.text) == ["And the prices"], "The strip goes, and the composer keeps what was being written")
+        (conversation.draft, conversation.queued) = ("", [])
         _ = await soon { chat.activity == .working }
         let terminal = OpenChat.still(folder: folder, model: name, tool: "codex", phase: .running, activity: .working)
         state.terminals.add(terminal)

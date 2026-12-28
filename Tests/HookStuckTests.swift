@@ -71,13 +71,30 @@ extension Tests {
               && same(#"{"stdout":"ok","durationMs":412}"#, #"{"stdout":"ok","durationMs":9}"#) && same("written\n<shellId: 3 completed with exit code 0>", "written\n<shellId: 4 completed with exit code 0>")
               && !same("12 passed in 1.24 s", "13 passed in 1.24 s") && !same("40 % done", "42 % done") && !same("Quantity: 3", "Quantity: 4"),
               "What a call gives back is the same with another time in it, and not with another figure: a job that comes along is news")
+        for (a, b) in [("at 2026-12-28T05:12:33Z ok", "at 2026-12-28T05:12:41Z ok"), ("2026-12-28 05:12:33.123", "2026-12-29 06:00:01.9"), ("2026-12-28T05:12:33+01:00", "2026-12-28T06:12:34+01:00"),
+                       ("2026-12-28T05:12Z", "2026-12-28T05:13Z"), ("20261228T051233Z", "20261228T051240Z"), ("at 1798424105", "at 1798424999"), ("ts=1798424105123", "ts=1798424999456"), ("1798424105.52", "1798424106.01")] {
+            check(same(a, b), "A moment is no news, however it is written: \(a)")
+        }
+        check(!same("order 31424105", "order 31424106") && !same("0123456789", "0123456780") && !same("v2.1.353", "v2.1.354"), "Other figures are")
         check(!same("Ships in 2 days, 14:02", "Ships in 2 days, 14:03", exact: true) && same("a", "a", exact: true), "Of a page in the browser every sign counts")
         let long = String(repeating: "x", count: 200_000)
         check(HookPrint.answer(long).utf8.count == 65_536 && !same(long + "a", long + "b") && !same("a" + long, "b" + long), "Of a very long text its beginning and its end count")
         check(["npm test", "sed -i '' s/a/b/ x", "cat a > b", "ls && rm a", "cd app && npm test", "\"$HELPER\" click e5", "git commit -m x", "cat <<EOF"].allSatisfy { HookEvents.alters($0) }
               && ["ls -la", "cat a.ts", "cd /Users/person/app && git status", "git diff --stat", "grep -rn foo src", "rg foo"].allSatisfy { !HookEvents.alters($0) }
               && !HookEvents.alters(["bash", "-lc", "git log -3"]) && HookEvents.alters(["bash", "-lc", "make"]) && !HookEvents.alters(nil) && !HookEvents.alters(5),
-              "A command may change something unless its program only looks and it is one command")
+              "A command may change something unless its programs only look")
+        check(["ls -la | head -5", "sleep 1 && echo waiting", "cd app; git status", "git diff 2>/dev/null | wc -l", "ls 2>&1"].allSatisfy { !HookEvents.alters($0) }
+              && ["ls; make", "git log > x", "echo `date`", "cat a | sh"].allSatisfy { HookEvents.alters($0) }, "Several that only look change nothing either")
+        // Codex says each command inside the shell that runs it.
+        func inner(_ value: Any) -> String { HookEvents.inside(value) as? String ?? "" }
+        check(inner("/bin/zsh -lc 'git status'") == "git status" && inner(#"/bin/zsh -lc "grep 'x' a \"b\" \$c""#) == #"grep 'x' a "b" $c"# && inner("bash -c ls") == "ls" && inner(["bash", "-lc", "ls -la"]) == "ls -la"
+              && inner(#"zsh -lc 'echo '\''a'\'' b'"#) == "echo 'a' b", "It is the command inside: \(inner(#"/bin/zsh -lc "grep 'x' a \"b\" \$c""#))")
+        check(["zsh -lc 'a' && zsh -lc 'b'", "git status", "zsh script.sh", "bash -c"].allSatisfy { inner($0) == $0 }, "Anything more stays as it is")
+        let codex = [HookEvents.step(name: "shell", input: ["command": "/bin/zsh -lc 'git status --short'"], failed: false, error: nil, key: key), HookEvents.step(name: "shell", input: ["command": "/bin/zsh -lc 'npm run test:unit'"], failed: false, error: nil, key: key)]
+        check(codex[0]?.command == "git status" && codex[0]?.changes == nil && codex[1]?.command == "npm run test:unit" && codex[1]?.changes == true, "and what is said and counted goes by it")
+        check([("Bash", "sleep 5"), ("Bash", "sleep 60 && gh run list"), ("Bash", "while ! test -f a; do sleep 1; done"), ("BashOutput", nil), ("browser_wait", nil), ("mcp__shellstar_browser__browser_wait", nil), ("bash", "\"$SHELLSTAR_BROWSER_HELPER\" wait Saved"), ("Bash", "npm start & wait")]
+                .allSatisfy { HookEvents.waits($0.0, $0.1) }
+              && [("Bash", "ls"), ("Bash", "echo sleep 5"), ("Edit", nil), ("Bash", "cat waiting.txt"), ("Bash", "npm run wait-less")].allSatisfy { !HookEvents.waits($0.0, $0.1) }, "What waits is known by its words")
     }
 
     // MARK: Each harness's end of a tool call
@@ -211,6 +228,73 @@ extension Tests {
         check(watch.shown?.kind == .failing && watch.shown?.count == 5, "A call that fails five times is one finding, the failure")
         watch.dismiss()
         check(watch.shown == nil, "Put away, it does not come back as a repeat")
+
+        // Each agent by itself.
+        func acts(_ agent: String?, _ call: String, failed: Bool = false, changes: Bool = false) -> HookStep {
+            HookStep(name: "Bash", command: call, call: call, failed: failed, error: failed ? "e" : nil, answer: failed ? nil : "same", changes: changes ? true : nil, agent: agent)
+        }
+        func after(_ steps: [HookStep]) -> StuckWatch {
+            var watch = StuckWatch(at: start)
+            for (index, step) in steps.enumerated() { watch.record(step, at: at(Double(index))) }
+            return watch
+        }
+        let agents = ["a", "b", "c", "d", "e"]
+        check(after(agents.map { acts($0, "ls") } + [acts(nil, "ls")]).shown == nil && after(agents.map { acts($0, "test", failed: true) }).shown == nil, "Five agents that each look once, or fail once, are no circle")
+        var circle = after((1 ... 5).flatMap { round in [acts("a", "ls"), acts("b", "read \(round)", changes: false)] })
+        check(circle.shown?.kind == .repeating && circle.shown?.count == 5 && circle.ending != nil, "One of them that goes round is one")
+        for step in 1 ... 6 { circle.record(acts(nil, "own \(step)"), at: at(20)) }
+        for step in 1 ... 6 { circle.record(acts("b", "on \(step)"), at: at(21)) }
+        check(circle.shown == nil, "It goes once the others have gone on")
+        check(after((1 ... 4).flatMap { _ in [acts("a", "test")] } + [acts(nil, "new edit", changes: true)] + (1 ... 4).map { _ in acts("a", "test") }).shown == nil, "What another agent changed is news for all")
+
+        // A circle of several steps is one.
+        for length in 1 ... 8 {
+            var watch = StuckWatch(at: start), subjects: [String] = [], told = 0
+            for index in 0 ..< length * 9 {
+                watch.record(acts(nil, "step \(index % length)"), at: at(Double(index)))
+                if let shown = watch.shown {
+                    if subjects.last != shown.subject { subjects.append(shown.subject) }
+                    if watch.tell(shown) { told += 1 }
+                } else if !subjects.isEmpty { subjects.append("-") }
+            }
+            check(subjects.count == 1 && told == 1 && watch.shown?.count == 9, "\(length) steps round and round are told once, and as long as it goes on: \(subjects), \(told)")
+        }
+
+        // Waiting is none.
+        func waits(_ call: String = "sleep") -> HookStep { HookStep(name: "Bash", command: call, call: call, failed: false, answer: "same", waits: true) }
+        let polls = after((1 ... 9).map { _ in waits("sleep 60 && gh run list") }), long = after((1 ... 10).map { _ in waits("sleep 60 && gh run list") })
+        check(polls.shown == nil && long.shown?.kind == .looking && long.shown?.count == 10 && long.ending == nil, "A look with a wait before it is told at the tenth, and ends no task: \(String(describing: long.shown))")
+        let apart = after((1 ... 10).flatMap { _ in [waits(), acts(nil, "gh run list")] }), down = after((1 ... 10).flatMap { _ in [waits(), acts(nil, "curl", failed: true)] })
+        check(apart.shown?.kind == .looking && apart.shown?.command == "gh run list" && apart.ending == nil && down.shown?.kind == .looking && down.ending == nil, "Also where it waits in a step of its own, and where the look fails: \(String(describing: apart.shown)), \(String(describing: down.shown))")
+        check(after((1 ... 5).map { _ in acts(nil, "gh run list") }).ending?.kind == .repeating, "Without a wait it is a circle")
+
+        // What a task of Run Later ends for: three of the same failure with nothing new between them, or five in all.
+        func night(_ words: String) -> (shown: Int?, ends: Int?) {
+            var watch = StuckWatch(at: start), edits = 0
+            for word in words {
+                let next: HookStep
+                switch word {
+                case "x", "o": next = step("t", failed: word == "x")
+                case "l": next = HookStep(name: "Read", call: "look", failed: false)
+                case "e":
+                    edits += 1
+                    next = HookStep(name: "Edit", call: "edit \(edits)", failed: false, changes: true, file: "f", fileName: "f.swift")
+                default: next = HookStep(name: "Edit", call: "the same edit", failed: false, changes: true, file: "f", fileName: "f.swift")
+                }
+                watch.record(next, at: at(1))
+            }
+            return (watch.shown?.count, watch.ending?.count)
+        }
+        for (words, shown, ends) in [("xx", nil, nil), ("xxx", 3, 3), ("xlxlx", 3, 3), ("xexex", 3, nil), ("xexexex", 4, nil), ("xexexexex", 5, 5), ("xexxx", 4, 4), ("xxexx", 4, nil), ("xexexoxexex", 3, nil),
+                                     ("xsxsx", 3, nil), ("xssxsxx", 4, 4)] as [(String, Int?, Int?)] {
+            let got = night(words)
+            check(got.shown == shown && got.ends == ends, "\(words): the chat says \(got.shown.map(String.init) ?? "nothing"), and a task of Run Later \(got.ends == nil ? "goes on" : "ends")")
+        }
+        var behind = StuckWatch(at: start)
+        for (index, call) in ["t", "e1", "t", "e2", "t"].enumerated() { behind.record(call == "t" ? step("t", failed: true) : HookStep(name: "Edit", call: call, failed: false, changes: true, file: call, fileName: call), at: at(Double(index))) }
+        behind.stand((name: "Save", times: 5, key: false))
+        check(behind.shown?.kind == .failing && behind.ending?.kind == .clicking, "A circle that stands behind a failure that is being worked at ends the task all the same")
+        check(!StuckFinding(kind: .writing, count: 25, name: "m", subject: "writing").ends && StuckFinding(kind: .editing, count: 3, name: "Edit", subject: "e").ends, "One long reply ends nothing, and edits that fail do")
 
         // Nothing new in between, and the same answer: only that is a circle.
         func ran(_ call: String, _ answer: String?, _ command: String? = nil, changes: Bool = false, file: String? = nil) -> HookStep {

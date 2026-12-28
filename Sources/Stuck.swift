@@ -19,6 +19,8 @@ struct StuckFinding: Equatable, Sendable {
         case clicking
         /// The same call, with the same input, that comes to the same again and again.
         case repeating
+        /// The same with a wait before each time: it looks whether something is done.
+        case looking
         /// One reply of the model has run for minutes without a tool call.
         case writing
 
@@ -27,6 +29,8 @@ struct StuckFinding: Equatable, Sendable {
     var kind: Kind
     /// How many times, or for a reply, for how many minutes.
     var count: Int
+    /// Of failures: how many of them came since something new was done, as a file changed. Nil: all of them.
+    var since: Int? = nil
     /// The tool's name, for a reply the model's, and for a click what was clicked, or the key.
     var name: String
     /// A command's first words (see `HookStep`).
@@ -41,6 +45,19 @@ struct StuckFinding: Equatable, Sendable {
     var subject: String
 }
 
+extension StuckFinding {
+    /// Whether a task of Run Later ends for it, where nobody is there to go on. A failing test that is tried again after each change
+    /// is ordinary work of a small model, up to the fifth time. One long reply is no circle, as a slow model may write for long, nor is
+    /// waiting for a build: the task's time ends those.
+    var ends: Bool {
+        switch kind {
+        case .writing, .looking: false
+        case .failing: (since ?? count) >= StuckWatch.failures || count >= StuckWatch.tries
+        case .editing, .clicking, .repeating: true
+        }
+    }
+}
+
 /// Tells a chat that goes in circles within one turn. A turn starts when the person sends a prompt or types in the chat,
 /// and ends when the program has finished, stopped or been interrupted. The watch is fed the fingerprints of the chat's
 /// tool calls (see `HookStep`) and what the engine says of the replies the chat's model writes. It is a plain value:
@@ -49,20 +66,27 @@ struct StuckFinding: Equatable, Sendable {
 /// - The same call ends in the same failure 3 times.
 /// - Edits to one file fail 3 times.
 /// - The same call, with the same input, comes to the same 5 times, and nothing new was done in between.
+/// - The same with a wait before each, as one looks whether a build is done, 10 times.
 /// - One reply of the chat's model runs for 8 minutes or more, with no tool call of the chat's in that time.
+///
+/// Each agent is counted by itself, and the chat's own steps too: five that look at the same folder once are no circle.
 ///
 /// A later run of the call that works takes back its failures, and its runs count afresh; an edit of the file that
 /// works takes back the failed edits. A call that failed since it last worked does not count as a repeat. Nor does one that
-/// runs again after something new that may have changed what it comes to: an edit or a command that the turn did not have
-/// before, and that worked. So the tests may run after each edit, and the state of the repository be asked for as often as one
-/// likes, while an edit and its opposite by turns, or the same two commands, are a circle. Without the call's answer, as in a
-/// harness's terminal that does not say it, the same input alone counts.
-/// What was found stays while it lasts, and goes once the chat has done three other steps since, or the turn ends. When it
-/// comes back the person is not called again. Put away, a finding stays
+/// runs again after something new that may have changed what it comes to: an edit or a command that its agent had not done
+/// before in the turn, and that worked. So the tests may run after each edit, and the state of the repository be asked for as often
+/// as one likes, while an edit and its opposite by turns, or the same eight commands, are a circle, and one. Without the call's
+/// answer, as in a harness's terminal that does not say it, the same input alone counts.
+/// What was found stays while it lasts, and goes once its agent has done three steps since that are not of the circle, or the turn
+/// ends. When it comes back the person is not called again. Put away, a finding stays
 /// away for the rest of the turn; another one can still show.
 struct StuckWatch: Sendable {
     static let failures = 3, repeats = 5, edits = 3
-    /// So many other steps, and the chat has moved on. Those that go round together are fewer.
+    /// So many of the same failure end a task of Run Later though something new was done between them (`StuckFinding.ends`).
+    static let tries = 5
+    /// So many looks with a wait before each.
+    static let looks = 10
+    /// So many other steps, and the chat has moved on.
     static let past = 3
     static let longReply: TimeInterval = 8 * 60
     /// The engine and the app have clocks of their own, and a report takes a moment to arrive: a reply that seems to have
@@ -73,20 +97,55 @@ struct StuckWatch: Sendable {
         var name: String
         var command: String?
         var file: String?
+        var waits: Bool
+        /// The how manieth call of its agent it was.
+        var place: Int
     }
-    private var calls: [String: Call] = [:]
-    /// How many times each call came to the same since something new was done, and what it came to.
-    private var runs: [String: Int] = [:]
-    private var answers: [String: String] = [:]
-    /// How many other steps have ended since each call last did, and since each file's last edit.
-    private var since: [String: Int] = [:]
-    /// How many times each call ended in each failure since it last worked, by the call and the error.
-    private var failures: [String: Int] = [:]
-    /// The calls that failed since they last worked. Their failures say what they repeat.
-    private var failing: Set<String> = []
-    /// How many edits of each file failed since one last worked, and the files' names.
-    private var edits: [String: Int] = [:]
-    private var names: [String: String] = [:]
+    /// What one agent did in the turn.
+    private struct Track: Sendable {
+        var calls: [String: Call] = [:]
+        /// How many times each call came to the same since something new was done, how many of those without a wait before it, and what
+        /// it came to.
+        var runs: [String: Int] = [:]
+        var hasty: [String: Int] = [:]
+        var answers: [String: String] = [:]
+        /// The calls after whose last run it waited.
+        var rested: Set<String> = []
+        /// How many times each call ended in each failure since it last worked, by the call and the error. Not one it waited for.
+        var failures: [String: Int] = [:]
+        /// The same since something new was done.
+        var fresh: [String: Int] = [:]
+        /// The calls that failed since they last worked. Their failures say what they repeat.
+        var failing: Set<String> = []
+        /// How many edits of each file failed since one last worked, and the files' names.
+        var edits: [String: Int] = [:]
+        var names: [String: String] = [:]
+        /// The call that a circle was told by, for each of its steps.
+        var led: [String: String] = [:]
+        /// How many steps it has done since the last that is of a circle, and how many the others have since its own last.
+        var strange = 0, idle = 0
+
+        /// Something new was done: what a call comes to may be another thing now.
+        mutating func renew() { (runs, hasty, fresh) = ([:], [:], [:]) }
+        /// Whether a step is of a circle, or comes near to it.
+        func circles(_ call: String, _ file: String?) -> Bool {
+            let count = runs[call] ?? 0
+            return count >= StuckWatch.repeats - 1 && !failing.contains(call) || count >= StuckWatch.looks - 1
+                || failures.contains { $0.key.hasPrefix(call + "|") && $0.value >= StuckWatch.failures - 1 }
+                || file.map { edits[$0] ?? 0 >= StuckWatch.edits - 1 } ?? false
+        }
+        /// One of the calls of a circle, for all of them: the same as long as it goes on.
+        mutating func leader(_ circle: [String]) -> String? {
+            guard let first = circle.min(by: { (calls[$0]?.waits == true ? 1 : 0, -(runs[$0] ?? 0), calls[$0]?.place ?? 0) < (calls[$1]?.waits == true ? 1 : 0, -(runs[$1] ?? 0), calls[$1]?.place ?? 0) })
+            else { return nil }
+            let lead = circle.lazy.compactMap { [led] in led[$0] }.first { circle.contains($0) } ?? first
+            let mark = led[lead] ?? lead
+            for call in runs.keys where circles(call, nil) { led[call] = led[call] ?? mark }
+            return lead
+        }
+    }
+    /// By the agent: the chat's own steps have none.
+    private var tracks: [String: Track] = [:]
     private var reply: StuckFinding?
     private var click: StuckFinding?
     /// The findings of the turn, in the order they came.
@@ -98,6 +157,8 @@ struct StuckWatch: Sendable {
     /// What the bar shows: the first finding of the turn that is still there and was not put away. The same one stays
     /// while it lasts, with its count brought up to date.
     private(set) var shown: StuckFinding?
+    /// What a task of Run Later ends for. It may stand behind what is shown.
+    private(set) var ending: StuckFinding?
 
     init(at time: Date = Date()) { quiet = time }
 
@@ -108,31 +169,50 @@ struct StuckWatch: Sendable {
     mutating func record(_ step: HookStep, at time: Date) {
         quiet = time
         reply = nil
-        if calls[step.call] == nil, step.changes == true, step.failed != true { runs = [:] }
-        calls[step.call] = Call(name: step.name, command: step.command, file: step.file)
-        for key in since.keys where key != step.call && key != step.file { since[key, default: 0] += 1 }
-        since[step.call] = 0
-        if let file = step.file { since[file] = 0 }
+        let who = step.agent ?? ""
+        var track = tracks[who] ?? Track()
+        for other in tracks.keys where other != who { tracks[other]?.idle += 1 }
+        let known = track.calls[step.call]
+        if known == nil, step.changes == true, step.failed != true {
+            for other in tracks.keys { tracks[other]?.renew() }
+            track.renew()
+        }
+        track.calls[step.call] = Call(name: step.name, command: step.command, file: step.file, waits: step.waits == true, place: known?.place ?? track.calls.count)
         // Another answer than the last time: it got somewhere, as a page further on or a job that comes along.
         if let answer = step.answer {
-            if let last = answers[step.call], last != answer { runs[step.call] = 0 }
-            answers[step.call] = answer
+            if let last = track.answers[step.call], last != answer { (track.runs[step.call], track.hasty[step.call]) = (0, 0) }
+            track.answers[step.call] = answer
         }
+        let rested = track.rested.remove(step.call) != nil, waited = step.waits == true || rested
         // The browser counts its clicks itself, by what was seen of them (`stand`).
-        if step.clicks != true { runs[step.call, default: 0] += 1 }
-        if let file = step.file, let name = step.fileName { names[file] = name }
+        if step.clicks != true {
+            track.runs[step.call, default: 0] += 1
+            if !waited { track.hasty[step.call, default: 0] += 1 }
+        }
+        if step.waits == true { track.rested.formUnion(track.calls.keys) }
+        if let file = step.file, let name = step.fileName { track.names[file] = name }
         switch step.failed {
         case true?:
-            failing.insert(step.call)
-            if let file = step.file { edits[file, default: 0] += 1 } else { failures[step.call + "|" + (step.error ?? ""), default: 0] += 1 }
+            track.failing.insert(step.call)
+            if let file = step.file {
+                track.edits[file, default: 0] += 1
+            } else if !waited {
+                let failure = step.call + "|" + (step.error ?? "")
+                track.failures[failure, default: 0] += 1
+                track.fresh[failure, default: 0] += 1
+            }
         case false?:
             // A call that works after it failed has got somewhere: its runs count afresh.
-            if failing.remove(step.call) != nil { runs[step.call] = 1 }
-            failures = failures.filter { !$0.key.hasPrefix(step.call + "|") }
-            if let file = step.file { edits[file] = nil }
+            if track.failing.remove(step.call) != nil { (track.runs[step.call], track.hasty[step.call]) = (1, waited ? 0 : 1) }
+            track.failures = track.failures.filter { !$0.key.hasPrefix(step.call + "|") }
+            track.fresh = track.fresh.filter { !$0.key.hasPrefix(step.call + "|") }
+            if let file = step.file { track.edits[file] = nil }
         case nil:
             break
         }
+        track.idle = 0
+        track.strange = track.circles(step.call, step.file) ? 0 : track.strange + 1
+        tracks[who] = track
         update()
     }
 
@@ -165,31 +245,43 @@ struct StuckWatch: Sendable {
     /// Whether the person is yet to be told of this finding in this turn. Asking counts as telling.
     mutating func tell(_ finding: StuckFinding) -> Bool { told.insert(finding.subject).inserted }
 
-    private mutating func update() {
+    /// What one agent goes in circles with.
+    private mutating func found(_ who: String) -> [StuckFinding] {
+        guard var track = tracks[who], track.strange < Self.past, track.idle < Self.past * tracks.count else { return [] }
+        defer { tracks[who] = track }
         var found: [StuckFinding] = []
-        func lasts(_ key: String) -> Bool { since[key] ?? 0 < Self.past }
-        for (key, count) in failures where count >= Self.failures {
-            let call = String(key.prefix { $0 != "|" }), about = calls[call]
-            guard lasts(call) else { continue }
-            found.append(StuckFinding(kind: .failing, count: count, name: about?.name ?? "", command: about?.command, subject: "failing " + key))
+        for (key, count) in track.failures where count >= Self.failures {
+            let about = track.calls[String(key.prefix { $0 != "|" })]
+            found.append(StuckFinding(kind: .failing, count: count, since: track.fresh[key] == count ? nil : track.fresh[key] ?? 0, name: about?.name ?? "", command: about?.command,
+                                      subject: "failing " + who + key))
         }
         var edited: Set<String> = []
-        for (file, count) in edits where count >= Self.edits && lasts(file) {
+        for (file, count) in track.edits where count >= Self.edits {
             edited.insert(file)
-            let name = calls.values.first { $0.file == file }?.name ?? ""
-            found.append(StuckFinding(kind: .editing, count: count, name: name, file: names[file], subject: "editing " + file))
+            let name = track.calls.values.first { $0.file == file }?.name ?? ""
+            found.append(StuckFinding(kind: .editing, count: count, name: name, file: track.names[file], subject: "editing " + who + file))
         }
         // A call that fails is told by its failures, and an edit of a file whose edits fail by those.
-        for (call, count) in runs where count >= Self.repeats && !failing.contains(call) && lasts(call) {
-            let about = calls[call]
-            if let file = about?.file, edited.contains(file) { continue }
-            found.append(StuckFinding(kind: .repeating, count: count, name: about?.name ?? "", command: about?.command, subject: "repeating " + call))
+        func open(_ call: String) -> Bool { track.calls[call]?.file.map { !edited.contains($0) } ?? true }
+        let circle = track.hasty.keys.filter { track.hasty[$0] ?? 0 >= Self.repeats && !track.failing.contains($0) && open($0) }
+        // Of a wait and a look by turns it is told by the look.
+        let looked = track.runs.contains { $0.value >= Self.looks - 1 && track.calls[$0.key]?.waits == false }
+        let waits = track.runs.keys.filter { track.runs[$0] ?? 0 >= Self.looks && track.hasty[$0] ?? 0 < Self.repeats && open($0) && (!looked || track.calls[$0]?.waits == false) }
+        for (kind, calls) in [(StuckFinding.Kind.repeating, circle), (.looking, waits)] {
+            guard let call = track.leader(calls), let about = track.calls[call] else { continue }
+            found.append(StuckFinding(kind: kind, count: track.runs[call] ?? 0, name: about.name, command: about.command, subject: "\(kind) " + who + (track.led[call] ?? call)))
         }
+        return found
+    }
+
+    private mutating func update() {
+        var found = tracks.keys.sorted().flatMap { self.found($0) }
         if let click { found.append(click) }
         if let reply { found.append(reply) }
         found.sort { ($0.kind, $0.subject) < ($1.kind, $1.subject) }
         for finding in found where !order.contains(finding.subject) { order.append(finding.subject) }
         let open = found.filter { !dismissed.contains($0.subject) }
+        ending = open.first(where: \.ends)
         if let shown, let same = open.first(where: { $0.subject == shown.subject }) {
             self.shown = same
             return
@@ -224,6 +316,7 @@ enum StuckWords {
         case .editing: return "\(harness)'s edits to \(finding.file ?? "one file") failed \(times)"
         case .clicking: return "\(pressed(finding)) \(times), and nothing changes"
         case .repeating: return "\(harness) repeated the same step \(times)"
+        case .looking: return "\(harness) looked \(times), and nothing changed"
         case .writing: return "\(model(finding.name)) has written one reply for \(minutes(finding.count))"
         }
     }
@@ -239,6 +332,10 @@ enum StuckWords {
         case .repeating:
             if let command = finding.command { return (command, " ran with the same input each time." + circles) }
             return (nil, "The same \(finding.name) call, with the same input each time." + circles)
+        case .looking:
+            let waits = " It may wait for something that doesn't come."
+            if let command = finding.command { return (command, " said the same each time, after a wait." + waits) }
+            return (nil, "The same \(finding.name) call said the same each time, after a wait." + waits)
         case .writing:
             let tokens = finding.tokens.map { tokenCount($0) + " without a tool call." } ?? "No tool call in all that time."
             return (nil, tokens + " It may be reasoning in circles.")
@@ -251,6 +348,7 @@ enum StuckWords {
         case .editing: "Edits failed \(finding.count)×"
         case .clicking: "Same \(finding.key ? "key" : "click") \(finding.count)×"
         case .repeating: "Same step \(finding.count)×"
+        case .looking: "Looked \(finding.count)×"
         case .writing: "One reply for \(finding.count) min"
         }
     }
@@ -263,11 +361,10 @@ enum StuckWords {
         case .editing: return "Edits to \(finding.file ?? "one file") failed \(times)"
         case .clicking: return "\(pressed(finding)) \(times), and nothing changes"
         case .repeating: return finding.command.map { "The same step \(times): \($0)" } ?? "The same \(finding.name) step \(times)"
+        case .looking: return "Looked \(times), and nothing changed" + (finding.command.map { ": " + $0 } ?? "")
         case .writing: return "\(model(finding.name)) has written one reply for \(minutes(finding.count))"
         }
     }
-    /// The harnesses whose turn takes a message as it runs (`ChatEngine.steer`), so that nothing has to be stopped to ask.
-    static let joins: Set<String> = ["claude", "codex"]
     /// What Interrupt and Ask Why, and in the Chat view Ask Why, sends the model. Nil for a long reply: there is no step to ask about.
     static func question(_ finding: StuckFinding) -> String? {
         let ask = " Stop, tell me what blocks you, and propose another approach before you go on."
@@ -283,6 +380,9 @@ enum StuckWords {
         case .repeating:
             let what = finding.command.map { "`\($0)`" } ?? "the same \(finding.name) step"
             return "You ran \(what) \(times) with the same input." + ask
+        case .looking:
+            let what = finding.command.map { "`\($0)`" } ?? "the same \(finding.name) step"
+            return "You looked with \(what) \(times) and nothing changed." + ask
         case .writing:
             return nil
         }

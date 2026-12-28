@@ -1881,11 +1881,12 @@ final class ChatSessionController {
 
     /// The end of a tool call, in fingerprints, for Notice Stuck Chats: as a harness's hook says it after the tool ran.
     /// A call that the person stopped did not fail, and is left out.
-    private func step(_ event: ChatEvent) {
+    /// `agent`: the call of the subagent that did it, whose steps are counted by themselves.
+    private func step(_ event: ChatEvent, by agent: String? = nil) {
         guard !replaying else { return }
         switch event {
-        case .child(_, let inner):
-            step(inner)
+        case .child(let parent, let inner):
+            step(inner, by: parent)
         case .toolFinished(let id, let output, let failed):
             if failed, output?.hasPrefix("[Request interrupted by user") == true { return }
             guard case .tool(let call)? = transcript.item(id)?.content else { return }
@@ -1895,6 +1896,7 @@ final class ChatSessionController {
                                              answer: output ?? call.output, exact: !ChatMCPTool.steps(call).isEmpty, key: key)
             else { return }
             if call.kind == .edit { step.changes = true }
+            step.agent = agent.map { HookPrint.of($0, key: key) }
             heard(.report(HookReport(step: step), window: nil))
         default:
             break

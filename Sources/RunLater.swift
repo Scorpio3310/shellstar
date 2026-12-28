@@ -797,8 +797,7 @@ struct LaterWatch: Equatable, Sendable {
         }
         idle = 0
         if absent >= Self.gap { return .fault(.ended(harness)) }
-        // One long reply is no circle: a slow model may write for long. Its time ends that.
-        if let stuck = sight.stuck, stuck.kind != .writing { return .circles(Self.words(stuck)) }
+        if let stuck = sight.stuck, stuck.ends { return .circles(Self.words(stuck)) }
         if asked >= Self.patience { return .asks }
         if worked >= limit { return .late(minutes: Int(limit / 60)) }
         if waited >= Self.longestWait { return .fault(.busy(Int(Self.longestWait / 3_600))) }
@@ -815,6 +814,7 @@ struct LaterWatch: Equatable, Sendable {
         case .editing: "edits to one file failed \(finding.count) times"
         case .clicking: "the same \(finding.key ? "key" : "click") in the browser \(finding.count) times"
         case .repeating: "the same step \(finding.count) times"
+        case .looking: "looked \(finding.count) times"
         case .writing: "one reply for \(finding.count) min"
         }
     }

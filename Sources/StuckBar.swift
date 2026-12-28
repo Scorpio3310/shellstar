@@ -93,7 +93,7 @@ struct StuckStrip: View {
 
     var body: some View {
         let detail = StuckWords.detail(finding)
-        let name = chat.harness.name, joins = StuckWords.joins.contains(chat.tool)
+        let name = chat.harness.name, joins = chat.conversation?.adds == true
         ChatBanner(symbol: StuckWords.symbol, title: StuckWords.title(finding, harness: name),
                    styled: detail.code.map { Text("\(Text(verbatim: $0).monospaced())\(Text(verbatim: detail.rest))") } ?? Text(verbatim: detail.rest),
                    tone: .warning, close: { chat.dismissStuck() }, closeHelp: "Hide this until the turn ends") {
@@ -104,7 +104,7 @@ struct StuckStrip: View {
             // Stop itself stands in the composer.
             if let question = StuckWords.question(finding) {
                 Button(joins ? "Ask Why" : "Stop and Ask Why") { chat.askWhy() }
-                    .help((joins ? "Sends the model a message into its turn, which goes on: " : "Stops the turn, then sends the model a message: ") + "“\(question)”")
+                    .help((joins ? "Sends the model a message that it reads after this step: " : "Stops the turn, then sends the model a message: ") + "“\(question)”")
             }
         }
     }

@@ -88,9 +88,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// Chats off.
     private(set) var stuck: StuckFinding?
     @ObservationIgnored private var watch = StuckWatch()
-    /// What it may be going in circles with, whether or not the person has Notice Stuck Chats on: a task of Run Later ends
-    /// by it.
-    var circles: StuckFinding? { watch.shown }
+    /// What a task of Run Later ends by, whether or not the person has Notice Stuck Chats on (`StuckFinding.ends`).
+    var circles: StuckFinding? { watch.ending }
     /// A task of Run Later that is at work: nobody waits for it, so it calls nobody. The list says in the morning how it went.
     @ObservationIgnored var unattended = false
     /// Notice Stuck Chats. `OpenChats` sets it.
@@ -894,8 +893,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     var interrupts: Bool { running && (conversation != nil || StuckKeys.escapes(tool) != nil) }
     /// Whether Interrupt and Ask Why can be offered: the harness says when its turn is over, and there is a step to ask about.
     var asksWhy: Bool { interrupts && conversation == nil && StuckKeys.answers(tool) && stuck.flatMap(StuckWords.question) != nil }
-    /// In the Chat view: the question about what it repeats, sent as Send Now sends a message. Claude Code and Codex take it into the
-    /// turn that runs; elsewhere the turn is stopped, and it goes as the next message.
+    /// In the Chat view: the question about what it repeats. It is read after the step under way, and where the turn takes none now,
+    /// it is stopped for it, as Send Now does.
     func askWhy() {
         guard let conversation, let finding = stuck, let question = StuckWords.question(finding) else { return }
         _ = watch.tell(finding)

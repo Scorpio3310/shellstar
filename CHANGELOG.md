@@ -43,7 +43,7 @@
 - **A click that opens a new tab tells the agent what is there,** and an address with a port no browser opens, such as 6000, says so and no longer shows an empty page.
 - **In Copilot CLI you see what a command prints while it runs.** Until now it came once the command had ended.
 - **A Mistral Vibe chat that you open again has the model's thoughts,** as it had them live.
-- **What Copilot CLI's agents say is no longer mixed into the chat.** Their words, thoughts and commands stood among the main reply's as if it had said them. Now each agent has its row in the frame, with what it does and its report.
+- **What Copilot CLI's agents say is no longer mixed into the chat.** Their words, thoughts and commands stood among the main reply's as if it had said them. Now each agent has its row in the frame, with what it does and its report, and a question says which agent asks.
 - **Agents are named by what they do.** An agent whose prompt began with "You are a careful reviewer" was named by that. Now its row has the sentence that says what to do, and with Mistral Vibe also the name the model gave the agent.
 - **Run Later no longer ends a task that runs its tests after each edit.** It took them for a circle.
 - **A to-do list a harness doesn't take is one quiet line in plain words,** and the plan shows it all the same.

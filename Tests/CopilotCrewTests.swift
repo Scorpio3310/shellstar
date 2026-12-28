@@ -62,6 +62,7 @@ extension Tests {
         try await copilotRecorded()
         try await copilotCrewWorks()
         try await copilotCrewWaited()
+        try await copilotCrewAsksAtOnce()
         try await copilotCrewStops()
         try copilotCrewBefore()
     }
@@ -170,6 +171,60 @@ extension Tests {
         chat = await watch.wait { $0.openTurn == nil }
         check(texts(chat, of: nil).joined() == "I look at it from two sides.They are on it. All are back." && chat.turns.count == 1, "acp: the chat's own words are its own to the end: \(texts(chat, of: nil))")
         await engine.stop()
+    }
+
+    /// Three ask at the same moment, before the record says whose any of them is: each question comes once that is known, under its own
+    /// agent's call. Stopped before that, none comes, and none is allowed.
+    static func copilotCrewAsksAtOnce() async throws {
+        let agents = [("call-1", CopilotRecords.one, "sleep 9"), ("call-2", CopilotRecords.two, "sleep 6"), ("call-3", "11111111-2222-3333-4444-555555555555", "ls")]
+        @Sendable nonisolated func asks(_ program: MadeProgram) {
+            for (call, _, _) in agents { program.starts(call, "Part " + call.suffix(1)) }
+            for (index, agent) in agents.enumerated() {
+                program.runs(agent.1, "run-\(index)", agent.2)
+                program.say(#"{"jsonrpc":"2.0","id":\#(80 + index),"method":"session/request_permission","params":{"sessionId":"\#(CopilotRecords.session)","toolCall":{"toolCallId":"run-\#(index)","title":"\#(agent.2)","kind":"execute","status":"pending","rawInput":{"command":"\#(agent.2)"}},"options":[{"optionId":"allow_once","kind":"allow_once","name":"Allow once"},{"optionId":"reject_once","kind":"reject_once","name":"Deny"}]}}"#)
+            }
+        }
+        @Sendable nonisolated func pending(_ chat: ChatTranscript) -> [ChatItem] {
+            chat.turns.flatMap(\.items).filter { if case .approval(let approval) = $0.content { approval.pending } else { false } }
+        }
+        @Sendable nonisolated func own(_ chat: ChatTranscript) -> [String] {
+            chat.turns.flatMap(\.items).compactMap { if case .tool = $0.content, $0.parent == nil { $0.id } else { nil } }
+        }
+        for stops in [false, true] {
+            let records = CopilotRecords(), prompts = CopilotLog(), answers = CopilotLog()
+            defer { records.gone() }
+            let program = MadeProgram.copilot { program, method, said in
+                switch method {
+                case "session/prompt": prompts.add(said); asks(program)
+                case "session/cancel": if let asked = prompts.all.first { program.reply(asked, #"{"stopReason":"cancelled"}"#) }
+                case "": answers.add(said)
+                default: return false
+                }
+                return true
+            }
+            let engine = AcpEngine(harness: "copilot", sessions: records.root) { _, _ in program.agent }, watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+            try await engine.send(ChatUserMessage(text: "Go"))
+            await watch.wait { $0.agents.all.count == 3 }
+            try await Task.sleep(for: .milliseconds(300))
+            check(pending(watch.chat).isEmpty && own(watch.chat) == agents.map(\.0), "acp: a question of Copilot's waits until it is known which agent asks: \(own(watch.chat))")
+            guard !stops else {
+                await engine.interrupt()
+                await watch.wait { $0.openTurn == nil }
+                try await Task.sleep(for: .milliseconds(200))
+                let outcomes = answers.all.compactMap { $0["result"]?["outcome"]?["outcome"]?.string }
+                check(outcomes == ["cancelled", "cancelled", "cancelled"] && pending(watch.chat).isEmpty && watch.chat.turns.count == 1, "acp: stopped before that, none is asked and none allowed: \(outcomes) \(watch.chat.turns.count)")
+                await engine.stop()
+                continue
+            }
+            records.add(CopilotRecords.started(agents[0].1, "call-1"), CopilotRecords.started(agents[1].1, "call-2"), CopilotRecords.started(agents[2].1, "call-3"))
+            let chat = await watch.wait { pending($0).count == 3 }
+            var whose: [String: String] = [:]
+            for item in pending(chat) { if case .approval(let approval) = item.content { whose[approval.detail ?? approval.summary] = item.parent ?? "nobody" } }
+            check(whose == ["sleep 9": "call-1", "sleep 6": "call-2", "ls": "call-3"], "acp: each of three questions at once is its own agent's: \(whose)")
+            check(own(chat) == agents.map(\.0) && chat.agents.all.allSatisfy(\.asks), "acp: and none of their steps is the chat's: \(own(chat))")
+            await engine.stop()
+        }
     }
 
     /// One that its call waits for, without a record: the only one there is.

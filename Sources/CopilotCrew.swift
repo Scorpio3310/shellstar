@@ -68,6 +68,8 @@ struct CopilotCrew: Sendable {
         agents[place].id = id
         return unplaced.removeValue(forKey: id) ?? []
     }
+    /// Whether a call is one of an agent's of whom it isn't known yet who started it.
+    func keeps(_ call: String) -> Bool { unplaced.values.contains { $0.contains { $0["toolCallId"]?.string == call } } }
     mutating func keep(_ update: AcpJSON, of id: String) { if unplaced[id, default: []].count < Self.most { unplaced[id, default: []].append(update) } }
     /// The one agent that an unknown id can be, where the record says nothing: the only call that has no agent yet.
     var only: String? {

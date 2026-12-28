@@ -2036,6 +2036,25 @@ actor AcpEngine: ChatEngine {
         }
     }
 
+    /// Copilot CLI names in a question only the call. While it isn't known yet whose an agent is, its call is kept back
+    /// (`CopilotCrew.unplaced`), and so is its question, which would be the main conversation's otherwise. Once the turn it came in is
+    /// over nobody is asked, and the call is not allowed.
+    private func waitsForPlace(_ request: AcpJSON, _ params: AcpJSON, looked: Int) {
+        let run = generation, asked = turn
+        asksWhose += 1
+        readCopilots()
+        Task {
+            try? await Task.sleep(for: .milliseconds(50))
+            asksWhose -= 1
+            guard !ended, run == generation else { return }
+            guard turn == asked else {
+                write(Acp.result(request, .object(["outcome": .object(["outcome": .string("cancelled")])])))
+                return
+            }
+            permission(request, params, looked: looked + 1)
+        }
+    }
+
     /// A permission request: an approval, with the agent's own options, or a question that Qwen Code asks this way.
     private func permission(_ request: AcpJSON, _ params: AcpJSON, looked: Int = 0, by found: Whose = .unread) {
         // One that was on its way as the person stopped the turn, or comes once it is over about a call of it: nobody is
@@ -2055,6 +2074,8 @@ actor AcpEngine: ChatEngine {
         // Copilot CLI asks about it is known whose it is.
         var asker = harness == "copilot" ? tools[toolID]?.owner : nil
         defer { copilotsAsk() }
+        // Five seconds at most: a question that nobody sees would keep its agent waiting.
+        if harness == "copilot", tools[toolID] == nil, looked < 100, copilots.keeps(toolID) { return waitsForPlace(request, params, looked: looked) }
         if harness == "vibe", tools[toolID] == nil {
             switch found {
             case .unread where !crew.left.isEmpty: return whose(step ?? toolID, request, params, looked: looked)

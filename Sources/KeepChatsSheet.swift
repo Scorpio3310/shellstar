@@ -13,7 +13,7 @@ struct KeepChatsLine: View {
     var body: some View {
         ProjectLine {
             Text(verbatim: ClaudeKeeping.line(going, shown: folder, now: now, calendar: calendar))
-                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).help(ClaudeKeeping.lineHelp)
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).help(ClaudeKeeping.help(going))
             Button("Keep Chats…", action: keep).buttonStyle(.plain).foregroundStyle(Color.primary).fixedSize()
                 .help("Shows the line it would add to Claude Code's settings")
         }
@@ -22,6 +22,8 @@ struct KeepChatsLine: View {
 
 /// Keep Claude Code's Chats: what Claude Code deletes and when, the one line that Keep Chats adds to its settings and in which
 /// file, and what comes with it. Nothing is written before Keep Chats is pressed. When it can't be, the sheet stays and says why.
+/// Once Claude Code's own settings have a number, what is left to say is where a project's own lower one stands. The app writes
+/// into no project's settings.
 struct KeepChatsSheet: View {
     let state: PickerState
     /// Kept: the sheet has closed, and these are the words for it. From Settings the row says it, and nothing else has to.
@@ -49,22 +51,7 @@ struct KeepChatsSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Keep Claude Code's Chats").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                Text(verbatim: ([ClaudeKeeping.sentence(.standard)] + (keeper.going.map { [ClaudeKeeping.count($0, now: keeper.now, calendar: keeper.source.calendar)] } ?? [])).joined(separator: " "))
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(file.there ? "Keep Chats adds one line to Claude Code's own settings and changes nothing else there:"
-                     : "Keep Chats makes Claude Code's settings file, with one line in it:")
-                    .fixedSize(horizontal: false, vertical: true)
-                line
-                if let fault = written.flatMap(ClaudeKeeping.fault) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(ChatInk.warning).accessibilityHidden(true)
-                        Text(fault).fixedSize(horizontal: false, vertical: true)
-                    }
-                } else {
-                    Text(verbatim: (["This holds for every project, and outside \(appName) too. What Claude Code keeps beside its chats, such as plans and copies of files from before its edits, stays as long. All of it is plain text on this Mac."]
-                         + (size.map { [ClaudeKeeping.size($0)] } ?? []) + (own.map { [$0] } ?? [])).joined(separator: " "))
-                        .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+                if theirs.isEmpty { mine } else { others }
             }
             .padding(18)
             Divider()
@@ -82,30 +69,70 @@ struct KeepChatsSheet: View {
         }
     }
 
-    private var line: some View {
+    /// The projects with a lower number, while that is all there is left to do. Not while Keep Chats writes, nor over what came of it.
+    private var theirs: [ClaudeKeeping.Own] {
+        if case .set? = keeper.state, written == nil, !writing { keeper.own } else { [] }
+    }
+    private func counted(_ first: String?) -> String {
+        ((first.map { [$0] } ?? []) + (keeper.going.map { [ClaudeKeeping.count($0, now: keeper.now, calendar: keeper.source.calendar, it: first == nil ? "Claude Code" : "it")] } ?? [])).joined(separator: " ")
+    }
+
+    @ViewBuilder private var others: some View {
+        if keeper.going != nil { Text(verbatim: counted(nil)).fixedSize(horizontal: false, vertical: true) }
+        Text(verbatim: (ClaudeKeeping.own(theirs.map { ($0.place.name, $0.days) }, still: false) ?? "")
+             + " \(appName) writes into no project's settings: raise the number there, or take the line out.").fixedSize(horizontal: false, vertical: true)
+        // The lowest first. More than a few would be a list to scroll, and Show File shows the first.
+        ForEach(theirs.prefix(3), id: \.file) { line($0.days, in: shortened($0.file.path), "\(ClaudeKeeping.span($0.days))") }
+        if case .set(let days)? = keeper.state {
+            Text("Claude Code's own settings say \(ClaudeKeeping.span(days)). A project's go before them.")
+                .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private var mine: some View {
+        Text(verbatim: counted(ClaudeKeeping.sentence(.standard)))
+            .fixedSize(horizontal: false, vertical: true)
+        Text(file.there ? "Keep Chats adds one line to Claude Code's own settings and changes nothing else there:"
+             : "Keep Chats makes Claude Code's settings file, with one line in it:")
+            .fixedSize(horizontal: false, vertical: true)
+        line(ClaudeKeeping.long, in: file.words, "10 years")
+        if let fault = written.flatMap(ClaudeKeeping.fault) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(ChatInk.warning).accessibilityHidden(true)
+                Text(fault).fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            Text(verbatim: (["This holds for every project, and outside \(appName) too. What Claude Code keeps beside its chats, such as plans and copies of files from before its edits, stays as long. All of it is plain text on this Mac."]
+                 + (size.map { [ClaudeKeeping.size($0)] } ?? []) + (own.map { [$0] } ?? [])).joined(separator: " "))
+                .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func line(_ days: Int, in path: String, _ span: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(verbatim: file.words).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: path).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(alignment: .firstTextBaseline) {
-                Text(verbatim: ClaudeKeeping.words())
+                Text(verbatim: ClaudeKeeping.words(days))
                 Spacer(minLength: 12)
-                Text("10 years").font(.subheadline).foregroundStyle(.secondary)
+                Text(verbatim: span).font(.subheadline).foregroundStyle(.secondary)
             }
         }
         .font(.system(.callout, design: .monospaced))
         .padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .quaternarySystemFill)))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: "\(ClaudeKeeping.key) \(ClaudeKeeping.long), 10 years, in \(file.words)"))
+        .accessibilityLabel(Text(verbatim: "\(ClaudeKeeping.key) \(days), \(span), in \(path)"))
     }
 
     @ViewBuilder private var buttons: some View {
         switch written {
+        case nil where !theirs.isEmpty:
+            refuse
+            Spacer()
+            Button("Show File") { state.showClaudeSettings(theirs.first?.file) }
+            close
         case nil, .kept?:
-            Button("Don't Keep") {
-                state.letClaudeChatsGo()
-                dismiss()
-            }
-            .help("Claude Code goes on deleting old chats. You can still keep them later, in Settings › Chats.")
+            refuse
             Spacer()
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             Button("Keep Chats") { keep() }.keyboardShortcut(.defaultAction).disabled(writing)
@@ -124,6 +151,13 @@ struct KeepChatsSheet: View {
             close
         }
     }
+    private var refuse: some View {
+        Button("Don't Keep") {
+            state.letClaudeChatsGo()
+            dismiss()
+        }
+        .help("Claude Code goes on deleting old chats. You can still keep them later, in Settings › Chats.")
+    }
     private var close: some View { Button("Close") { dismiss() }.closesSheet { dismiss() } }
 
     private func keep() {
@@ -131,16 +165,15 @@ struct KeepChatsSheet: View {
         writing = true
         Task {
             let result = await state.keepClaudeChats()
-            writing = false
             file = ClaudeKeeping.File(keeper.source.places().user)
             if let fault = ClaudeKeeping.fault(result) {
-                written = result
+                (written, writing) = (result, false)
                 AccessibilityNotification.Announcement(fault).post()
             } else {
-                // Ten years are not the whole truth where a project deletes sooner. Looked at anew: the sheet may not have it yet.
-                let own = await state.ownKeeping()
+                // Ten years are not the whole truth where a project deletes sooner. The line says it, if a chat is in danger now.
+                let own = ClaudeKeeping.own(keeper.own.map { ($0.place.name, $0.days) })
                 dismiss()
-                kept(([ClaudeKeeping.kept] + (own.map { [$0] } ?? [])).joined(separator: " "))
+                kept(keeper.line != nil ? ClaudeKeeping.keptButTheirs : ([ClaudeKeeping.kept] + (own.map { [$0] } ?? [])).joined(separator: " "))
             }
         }
     }
@@ -172,36 +205,22 @@ struct KeepChatsRow: View {
     let state: PickerState
     let text: SettingText
     @State private var asking = false
-    /// A project that deletes sooner than the number says, which would else be no more than half the truth.
-    @State private var own: String?
-
-    /// `own` is for the pictures.
-    init(state: PickerState, text: SettingText, own: String? = nil) {
-        (self.state, self.text) = (state, text)
-        _own = State(initialValue: own)
-    }
+    /// The projects that delete sooner than the number says, which would else be no more than half the truth.
+    private var own: String? { ClaudeKeeping.own(state.keeper.own.map { ($0.place.name, $0.days) }, still: false) }
 
     var body: some View {
         SettingLine(text: Self.said(text, state.keeper.state, own)) {
             switch state.keeper.state {
             case nil, .standard?: Button("Keep Chats…") { asking = true }.disabled(state.keeper.state == nil)
+            // The number is there. The sheet shows what a project's own still takes.
+            case .set? where own != nil: Button("Keep Chats…") { asking = true }
             case .set?, .paused?: Button("Show File") { state.showClaudeSettings() }
             case .managed?: EmptyView()
             }
         }
         .sheet(isPresented: $asking) { KeepChatsSheet(state: state) }
-        .task(id: state.keeper.state) { await look() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await look() } }
-    }
-    private func look() async {
-        await state.lookAtKeeping()
-        guard state.keeper.source.looks else { return }
-        // An organization's number goes before a project's, and with a broken file nothing is deleted.
-        own = switch state.keeper.state {
-        case .standard?: await state.ownKeeping(than: ClaudeKeeping.standard, still: false)
-        case .set(let days)?: await state.ownKeeping(than: days, still: false)
-        default: nil
-        }
+        .task { await state.lookAtKeeping() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await state.lookAtKeeping() } }
     }
     static func said(_ text: SettingText, _ state: ClaudeKeeping.State?, _ own: String? = nil) -> SettingText {
         var text = text

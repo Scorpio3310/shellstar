@@ -8,6 +8,8 @@ final class ClaudeKeeper {
     /// Nil until the app has looked.
     private(set) var state: ClaudeKeeping.State?
     private(set) var going: ClaudeKeeping.Going?
+    /// The projects whose own settings have a lower number than the one that holds elsewhere, the lowest first.
+    private(set) var own: [ClaudeKeeping.Own] = []
     /// The time of the last look, by which the days are counted.
     private(set) var now = Date()
     /// The person has said Don't Keep.
@@ -17,36 +19,45 @@ final class ClaudeKeeper {
     /// The checks and the pictures give it one of their own.
     @ObservationIgnored var source: ClaudeKeeping.Source
     @ObservationIgnored private var read: Date?
+    /// What the chats were last looked through by.
+    @ObservationIgnored private var limits: [ClaudeKeeping.Limit] = []
+    /// What a look brings. `read`: whether the chats' files were looked through, and nil where nobody asked for them.
+    private struct Found: Sendable { var state: ClaudeKeeping.State, own: [ClaudeKeeping.Own], limits: [ClaudeKeeping.Limit], going: ClaudeKeeping.Going?, read: Bool? }
     @ObservationIgnored private var work: Task<Void, Never>?
 
     init(_ source: ClaudeKeeping.Source, letGo: Bool) { (self.source, self.letGo) = (source, letGo) }
 
     #if TESTING
     /// For the pictures, which can't wait for a look.
-    func say(_ state: ClaudeKeeping.State, _ going: ClaudeKeeping.Going?, now: Date) { (self.state, self.going, self.now) = (state, going, now) }
+    func say(_ state: ClaudeKeeping.State, _ going: ClaudeKeeping.Going?, own: [ClaudeKeeping.Own] = [], now: Date) { (self.state, self.going, self.own, self.now) = (state, going, own, now) }
     #endif
 
-    /// What the line on a page is about. Nil where there is nothing to say, or somebody has decided.
-    var line: ClaudeKeeping.Going? { state == .standard && !letGo ? going : nil }
+    /// What the line on a page is about. Nil where there is nothing to say, or the person has said Don't Keep.
+    var line: ClaudeKeeping.Going? { letGo ? nil : going }
 
     /// Looks again. `anyway` reads the chats' files also when that was a moment ago, or nobody asks for a line.
     func look(_ places: [ClaudeKeeping.Place], records: [ViewChat], anyway: Bool = false) async {
         guard source.looks else { return }
         // One after the other: the sheet may ask while the page's look is under way.
         while let work { await work.value }
-        let source = source, now = source.now(), known = going, asks = !letGo
+        let source = source, now = source.now(), known = going, had = limits, asks = !letGo
         let due = read.map { now.timeIntervalSince($0) >= Self.pause || now < $0 } ?? true
         let task = Task { [weak self] in
-            let found = await Task.detached(priority: .utility) { () -> (ClaudeKeeping.State, ClaudeKeeping.Going?, Bool) in
+            let found = await Task.detached(priority: .utility) { () -> Found in
                 let state = ClaudeKeeping.state(source.places())
-                guard anyway || asks && state == .standard else { return (state, nil, false) }
-                guard anyway || due || known.map({ !$0.stands }) ?? false else { return (state, known, false) }
-                return (state, ClaudeKeeping.going(places, records: records, root: source.root(), now: now, calendar: source.calendar), true)
+                let own = ClaudeKeeping.general(state).map { ClaudeKeeping.lower(places, than: $0) } ?? [], limits = ClaudeKeeping.limits(state, own)
+                guard anyway || asks, !limits.isEmpty else { return Found(state: state, own: own, limits: limits, going: nil, read: nil) }
+                // Another number, a first chat that was gone on with, or one that any run takes from now on.
+                let stale = limits != had || known.map { !$0.stands || $0.turn.map { $0 <= now } ?? false } ?? false
+                guard anyway || due || stale else { return Found(state: state, own: own, limits: limits, going: known, read: false) }
+                return Found(state: state, own: own, limits: limits, going: ClaudeKeeping.going(places, records: records, root: source.root(), now: now, calendar: source.calendar, limits: limits), read: true)
             }.value
             guard let self else { return }
-            if found.2 { read = now } else if found.1 == nil { read = nil }
-            if state != found.0 { state = found.0 }
-            if going != found.1 { going = found.1 }
+            if found.read == true { read = now } else if found.read == nil { read = nil }
+            limits = found.limits
+            if state != found.state { state = found.state }
+            if own != found.own { own = found.own }
+            if going != found.going { going = found.going }
             if self.now != now { self.now = now }
             work = nil
         }
@@ -88,8 +99,9 @@ extension PickerState {
     func keepClaudeChats() async -> ClaudeKeeping.Written {
         let file = keeper.source.places().user
         let written = await Task.detached(priority: .userInitiated) { ClaudeKeeping.write(to: file) }.value
-        await lookAtKeeping()
+        // Before the look: what a project's own number still takes is said again.
         if written == .kept { letClaudeChatsGo(false) }
+        await lookAtKeeping()
         return written
     }
     /// Don't Keep in the sheet, which writes nothing at Claude Code's: the line on the pages doesn't come back. Keep Chats and
@@ -106,18 +118,15 @@ extension PickerState {
             }
         }
     }
-    /// The projects that delete by a lower number of their own than `than`, in a sentence.
-    func ownKeeping(than: Int = ClaudeKeeping.long, still: Bool = true) async -> String? {
+    /// The projects that will still delete by a lower number of their own than Keep Chats writes, in a sentence.
+    func ownKeeping() async -> String? {
         guard keeper.source.looks else { return nil }
         let places = keepingPlaces
-        return await Task.detached(priority: .utility) {
-            let names = Dictionary(places.map { ($0.folder, $0.name) }) { first, _ in first }
-            return ClaudeKeeping.own(ClaudeKeeping.lower(places.map(\.folder), than: than).map { (names[$0.folder] ?? "", $0.days) }, still: still)
-        }.value
+        return await Task.detached(priority: .utility) { ClaudeKeeping.own(ClaudeKeeping.lower(places).map { ($0.place.name, $0.days) }) }.value
     }
-    /// Shows Claude Code's settings file in the Finder, or the folder it would be in.
-    func showClaudeSettings() {
-        let file = keeper.source.places().user
+    /// Shows Claude Code's settings file in the Finder, or a project's, or the folder it would be in.
+    func showClaudeSettings(_ theirs: URL? = nil) {
+        let file = theirs ?? keeper.source.places().user
         NSWorkspace.shared.activateFileViewerSelecting([fm.fileExists(atPath: file.path) ? file : file.deletingLastPathComponent()])
     }
 }

@@ -85,17 +85,46 @@ enum ClaudeKeeping {
         return nil
     }
 
-    /// The projects whose own settings have a lower number than `than`, by their folders. A chat begun in one of them deletes by
+    /// A project whose own settings have a number, and in which file.
+    struct Own: Equatable, Sendable {
+        var place: Place
+        var days: Int
+        var file: URL
+    }
+    /// The projects whose own settings have a lower number than `than`, the lowest first. A chat begun in one of them deletes by
     /// that number, and in every project (tried with 2.1.353).
-    static func lower(_ folders: [String], than: Int = long) -> [(folder: String, days: Int)] {
-        folders.compactMap { folder in
+    static func lower(_ places: [Place], than: Int = long) -> [Own] {
+        places.compactMap { place in
             for name in ["settings.local.json", "settings.json"] {
-                let file = URL(fileURLWithPath: folder, isDirectory: true).appendingPathComponent(".claude", isDirectory: true).appendingPathComponent(name)
+                let file = URL(fileURLWithPath: place.folder, isDirectory: true).appendingPathComponent(".claude", isDirectory: true).appendingPathComponent(name)
                 guard case .data(let data) = read(file), let value = members(data)?[member: key] else { continue }
-                return days(value).flatMap { $0 < than ? (folder, $0) : nil }
+                return days(value).flatMap { $0 < than ? Own(place: place, days: $0, file: file) : nil }
             }
             return nil
+        }.sorted { ($0.days, $0.place.folder) < ($1.days, $1.place.folder) }
+    }
+    /// The number that holds in a chat begun in a project without one of its own. Nil where no project's counts: an
+    /// organization's goes before them all, and with settings that can't be read nothing is deleted.
+    static func general(_ state: State) -> Int? {
+        switch state {
+        case .standard: standard
+        case .set(let days): days
+        case .managed, .paused: nil
         }
+    }
+
+    /// By what chats go: a number of days, and the projects whose own settings have it. None: Claude Code's own 30 days, for a
+    /// chat begun anywhere else.
+    struct Limit: Equatable, Sendable {
+        var days = standard
+        var by: [Place] = []
+    }
+    /// What there is to warn of, with the settings as they are. A number that somebody has set for all is their word, and no
+    /// reason for a line. A project's lower one is, as it takes the others' chats too. `own` has only those (`lower`).
+    static func limits(_ state: State, _ own: [Own]) -> [Limit] {
+        guard general(state) != nil else { return [] }
+        let theirs = own.first.map { least in [Limit(days: least.days, by: own.filter { $0.days == least.days }.map(\.place))] } ?? []
+        return (state == .standard ? [Limit()] : []) + theirs
     }
 
     private enum Contents { case none, unreadable, data(Data) }
@@ -138,7 +167,6 @@ enum ClaudeKeeping {
             /// When its file last changed.
             var time: Date
             var folder: String
-            var goes: Date { time.addingTimeInterval(TimeInterval(standard) * day) }
         }
         /// The first one's.
         var title: String
@@ -146,10 +174,15 @@ enum ClaudeKeeping {
         var file: URL
         /// The one that goes first is the first.
         var all: [One]
+        /// The number they go by.
+        var limit = Limit()
+        /// When the first is past Claude Code's own days as well, and any run of it takes it. Nil where it goes by those already.
+        var turn: Date? = nil
 
-        var goes: Date { all[0].goes }
-        /// Those that the next sweep takes.
-        func past(_ now: Date) -> [One] { all.filter { $0.goes <= now } }
+        var goes: Date { goes(all[0]) }
+        private func goes(_ one: One) -> Date { ClaudeKeeping.goes(one.time, limit) }
+        /// Those that the next sweep takes, where that number holds.
+        func past(_ now: Date) -> [One] { all.filter { goes($0) <= now } }
         /// Whether its first one is still as it was read. One that was gone on with goes later, and one that is gone doesn't.
         var stands: Bool {
             var info = stat()
@@ -160,7 +193,11 @@ enum ClaudeKeeping {
     /// The chats of these folders that go within a week. Only those that the app lists: begun in a terminal, or in its own
     /// record (`ViewChat`), and not those of Claude Desktop, which Claude Code keeps. `Sessions.list` can't say it, as it reads
     /// only the newest. A file is opened only once it is old enough.
-    static func going(_ places: [Place], records: [ViewChat], root: URL, now: Date, calendar: Calendar = .current) -> Going? {
+    ///
+    /// They go by the lowest of the limits. But what is past Claude Code's own days comes first: any run of it takes that, and
+    /// not only one in the project with the lower number.
+    static func going(_ places: [Place], records: [ViewChat], root: URL, now: Date, calendar: Calendar = .current, limits: [Limit] = [Limit()]) -> Going? {
+        guard var limit = limits.min(by: { $0.days < $1.days }) else { return nil }
         let mine = Dictionary(records.filter { $0.harness == Harness.standard }.map { ($0.session.lowercased(), $0.title) }) { first, _ in first }
         var seen = Set<String>(), found: [(title: String, place: Place, file: URL, one: Going.One)] = []
         for place in places {
@@ -170,7 +207,7 @@ enum ClaudeKeeping {
                     var info = stat()
                     guard UUID(uuidString: id) != nil, lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size > 0 else { continue }
                     let one = Going.One(time: Date(info), folder: place.folder)
-                    guard soon(one.goes, now, calendar), let title = title(file, id: id, time: one.time, size: Int(info.st_size), recorded: mine[id.lowercased()]) else { continue }
+                    guard soon(goes(one.time, limit), now, calendar), let title = title(file, id: id, time: one.time, size: Int(info.st_size), recorded: mine[id.lowercased()]) else { continue }
                     found.append((title, place, file, one))
                 }
             }
@@ -178,8 +215,17 @@ enum ClaudeKeeping {
         // The same one each time among those of the same moment.
         found.sort { ($0.one.time, $0.file.path) < ($1.one.time, $1.file.path) }
         guard let first = found.first else { return nil }
-        return Going(title: first.title, place: first.place, file: first.file, all: found.map(\.one))
+        var turn: Date?
+        if !limit.by.isEmpty, let all = limits.first(where: \.by.isEmpty) {
+            let past = goes(first.one.time, all)
+            if past <= now {
+                limit = all
+                found.removeAll { !soon(goes($0.one.time, all), now, calendar) }
+            } else { turn = past }
+        }
+        return Going(title: first.title, place: first.place, file: first.file, all: found.map(\.one), limit: limit, turn: turn)
     }
+    private static func goes(_ time: Date, _ limit: Limit) -> Date { time.addingTimeInterval(TimeInterval(limit.days) * day) }
     private static func soon(_ goes: Date, _ now: Date, _ calendar: Calendar) -> Bool {
         goes.timeIntervalSince(now) <= TimeInterval(notice) * day && days(until: goes, from: now, calendar) <= notice
     }
@@ -390,26 +436,43 @@ extension ClaudeKeeping {
     }
     private static func number(_ count: Int, _ word: String) -> String { "\(count) \(word)\(count == 1 ? "" : "s")" }
 
+    /// Where Claude Code has to run for it: nothing where it is anywhere. `said`: the project that the words have just named.
+    private static func place(_ limit: Limit, shown: String = "", said: String = "") -> String {
+        guard let first = limit.by.first else { return "" }
+        if limit.by.count > 1 { return " in one of \(limit.by.count) projects" }
+        return first.folder == shown ? " in this project" : first.folder == said ? " there" : " in \(first.name)"
+    }
+    /// Whose settings have the number, where they take a chat of another project's.
+    private static func source(_ limit: Limit, of chats: [Going.One], shown: String = "") -> String {
+        guard let first = limit.by.first else { return "" }
+        if limit.by.count > 1 { return ", by the settings of \(limit.by.count) projects" }
+        if chats.allSatisfy({ $0.folder == first.folder }) { return "" }
+        return first.folder == shown ? ", by this project's settings" : ", by \(first.name)\(first.name.hasSuffix("s") ? "'" : "'s") settings"
+    }
+
     /// The line on a project's page: the chat that goes first, of all projects, and when. `shown` is the page's folder.
     static func line(_ going: Going, shown: String, now: Date, calendar: Calendar = .current) -> String {
         let past = going.past(now).count
-        if past > 1 { return "Claude Code deletes \(past) chats the next time it runs." }
+        if past > 1 { return "Claude Code deletes \(past) chats the next time it runs\(place(going.limit, shown: shown))." }
         let what = "Claude Code deletes \(quoted(going.title))" + (going.place.folder == shown ? "" : " in \(going.place.name)")
-        if past == 1 { return what + " the next time it runs." }
+        if past == 1 { return what + " the next time it runs\(place(going.limit, shown: shown, said: going.place.folder))." }
         let days = days(until: going.goes, from: now, calendar)
-        return what + (days < 1 ? " today." : days == 1 ? " tomorrow." : " in \(days) days.")
+        return what + (days < 1 ? " today" : days == 1 ? " tomorrow" : " in \(days) days") + source(going.limit, of: [going.all[0]], shown: shown) + "."
     }
-    static let lineHelp = "Claude Code deletes a chat \(standard) days after its last use, the next time it runs."
+    /// What the line goes by.
+    static func help(_ going: Going) -> String {
+        own(going.limit.by.map { ($0.name, going.limit.days) }, still: false) ?? "Claude Code deletes a chat \(standard) days after its last use, the next time it runs."
+    }
 
-    /// The sheet's sentence of how many go, and when.
-    static func count(_ going: Going, now: Date, calendar: Calendar = .current) -> String {
+    /// The sheet's sentence of how many go, and when. `it`: Claude Code by its name, where no sentence before has it.
+    static func count(_ going: Going, now: Date, calendar: Calendar = .current, it: String = "it") -> String {
         let past = going.past(now), all = past.isEmpty ? going.all : past
         let projects = Set(all.map(\.folder)).count
         let who = all.count == 1 ? quoted(going.title) : "\(all.count) chats" + (projects > 1 ? " in \(projects) projects" : "")
         let verb = all.count == 1 ? " goes" : " go"
-        guard past.isEmpty else { return who + verb + " the next time it runs." }
+        guard past.isEmpty else { return who + verb + " the next time \(it) runs\(place(going.limit))." }
         let date = going.goes.formatted(Date.FormatStyle(locale: english, calendar: calendar, timeZone: calendar.timeZone).day().month(.wide))
-        return who + verb + (all.count == 1 ? " on \(date)." : " in the next \(notice) days, the first on \(date).")
+        return who + verb + (all.count == 1 ? " on \(date)" : " in the next \(notice) days, the first on \(date)") + source(going.limit, of: all) + "."
     }
 
     /// What Claude Code does with its chats, as its settings are now: the row in Settings, and the empty list of Show All.
@@ -449,6 +512,9 @@ extension ClaudeKeeping {
                                  help: "Claude Code deletes a chat once it hasn't been used for a number of days, the next time it runs, in every project. Keep Chats… shows the one line it adds to Claude Code's own settings to keep them for ten years, and in which file. Nothing is written before you press Keep Chats there.",
                                  keywords: ["30 days", "delete", "transcript", "cleanupPeriodDays", "history", "remove", "clean up", "retention", "old chats"])
     static let kept = "Claude Code keeps its chats for 10 years now."
+    /// The same while the line stays, for what a project's own number still takes.
+    static let keptButTheirs = "Claude Code's own settings keep chats for 10 years now."
+    static func span(_ days: Int) -> String { number(days, "day") }
 }
 
 private extension Date {

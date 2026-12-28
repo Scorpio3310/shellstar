@@ -60,8 +60,13 @@ extension Tests {
             let whole = timeval(tv_sec: Int(time.timeIntervalSince1970), tv_usec: 0)
             _ = [whole, whole].withUnsafeBufferPointer { utimes(file.path, $0.baseAddress) }
         }
-        func going(_ projects: [String], records: [ViewChat] = [], now: Date = now) -> ClaudeKeeping.Going? {
-            ClaudeKeeping.going(projects.map(place), records: records, root: self.projects, now: now, calendar: Self.calendar)
+        func going(_ projects: [String], records: [ViewChat] = [], now: Date = now, limits: [ClaudeKeeping.Limit] = [.init()]) -> ClaudeKeeping.Going? {
+            ClaudeKeeping.going(projects.map(place), records: records, root: self.projects, now: now, calendar: Self.calendar, limits: limits)
+        }
+        /// A project's own number, in its shared settings.
+        func own(_ project: String, _ days: Int?) throws {
+            let file = URL(fileURLWithPath: folder(project) + "/.claude/settings.json")
+            if let days { try put("{\"cleanupPeriodDays\":\(days)}", file) } else { try fm.removeItem(at: file) }
         }
         func put(_ text: String, _ file: URL) throws {
             try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -110,6 +115,27 @@ extension Tests {
         check(count(Mac.at(2027, 1, 3), soon) == "12 chats in 4 projects go in the next 7 days, the first on 3 January.", "and in how many projects: \(count(Mac.at(2027, 1, 3), soon))")
         check(count(Mac.at(2026, 12, 1)) == "“Fix the login loop” goes the next time it runs." && count(Mac.at(2026, 12, 1), past) == "12 chats in 2 projects go the next time it runs.", "Past the day it says the same as the line")
         check(count(Mac.at(2026, 12, 1), [(Mac.at(2026, 12, 2), "/s/shop"), (Mac.at(2027, 1, 2), "/s/site")]) == "2 chats go the next time it runs.", "with the same number")
+
+        // By a project's own lower number, 14 days here: whose settings have it, or where Claude Code has to run for it.
+        let shop = ClaudeKeeping.Place(folder: "/s/shop", name: "shop"), site = ClaudeKeeping.Place(folder: "/s/studio-site", name: "studio-site"), docs = ClaudeKeeping.Place(folder: "/s/docs", name: "docs")
+        func theirs(_ by: [ClaudeKeeping.Place], _ goes: Date, of place: ClaudeKeeping.Place = shop, more: [(Date, String)] = []) -> ClaudeKeeping.Going {
+            .init(title: "Fix the login loop", place: place, file: URL(fileURLWithPath: "/none"), all: ([(goes, place.folder)] + more).map { .init(time: $0.0.addingTimeInterval(-14 * 86400), folder: $0.1) }, limit: .init(days: 14, by: by))
+        }
+        let lines: [([ClaudeKeeping.Place], Date, ClaudeKeeping.Place, String, String)] = [
+            ([site], Mac.at(2026, 12, 30), shop, "/s/shop", "\(begin) in 2 days, by studio-site's settings."), ([site], Mac.at(2026, 12, 29), shop, "/s/docs", "\(begin) in shop tomorrow, by studio-site's settings."),
+            ([site], Mac.at(2026, 12, 28, 20), shop, "/s/studio-site", "\(begin) in shop today, by this project's settings."), ([docs], Mac.at(2026, 12, 30), shop, "/s/shop", "\(begin) in 2 days, by docs' settings."),
+            ([shop], Mac.at(2026, 12, 30), shop, "/s/shop", "\(begin) in 2 days."), ([shop], Mac.at(2026, 12, 30), shop, "/s/docs", "\(begin) in shop in 2 days."), ([site, docs], Mac.at(2026, 12, 30), shop, "/s/shop", "\(begin) in 2 days, by the settings of 2 projects."),
+            ([site], Mac.at(2026, 12, 1), shop, "/s/shop", "\(begin) the next time it runs in studio-site."), ([site], Mac.at(2026, 12, 1), shop, "/s/studio-site", "\(begin) in shop the next time it runs in this project."),
+            ([shop], Mac.at(2026, 12, 1), shop, "/s/shop", "\(begin) the next time it runs in this project."), ([shop], Mac.at(2026, 12, 1), shop, "/s/docs", "\(begin) in shop the next time it runs there."), ([site, docs], Mac.at(2026, 12, 1), shop, "/s/shop", "\(begin) the next time it runs in one of 2 projects.")]
+        for (by, goes, place, shown, words) in lines {
+            let made = ClaudeKeeping.line(theirs(by, goes, of: place), shown: shown, now: Mac.now, calendar: Mac.calendar)
+            check(made == words, "By a project's own number, the line says whose: \(made)")
+        }
+        let both = theirs([site], Mac.at(2026, 12, 1), more: [(Mac.at(2026, 12, 2), "/s/studio-site"), (Mac.at(2026, 12, 30), "/s/docs")]), coming = theirs([site], Mac.at(2027, 1, 3), more: [(Mac.at(2027, 1, 4), "/s/studio-site")])
+        check(ClaudeKeeping.line(both, shown: "/s/shop", now: Mac.now, calendar: Mac.calendar) == "Claude Code deletes 2 chats the next time it runs in studio-site." && ClaudeKeeping.count(both, now: Mac.now, calendar: Mac.calendar) == "2 chats in 2 projects go the next time it runs in studio-site.", "Line and sheet say the same of several, with the same number")
+        check(ClaudeKeeping.count(coming, now: Mac.now, calendar: Mac.calendar) == "2 chats in 2 projects go in the next 7 days, the first on 3 January, by studio-site's settings."
+              && ClaudeKeeping.count(theirs([shop], Mac.at(2027, 1, 3)), now: Mac.now, calendar: Mac.calendar) == "“Fix the login loop” goes on 3 January.", "and the sheet names the project where it takes another one's chats")
+        check(ClaudeKeeping.help(both) == "studio-site has a value of its own, 14 days: a chat begun there deletes older ones, in every project." && ClaudeKeeping.help(going("Fix", Mac.now)) == "Claude Code deletes a chat 30 days after its last use, the next time it runs.", "The line's help says what it goes by")
 
         let said: [(ClaudeKeeping.State, String)] = [
             (.standard, "Claude Code deletes a chat 30 days after its last use."), (.set(days: 3650), "Claude Code deletes a chat 3650 days after its last use."),
@@ -160,6 +186,25 @@ extension Tests {
         try mac.chat("shop", "Moved on", days: 29, id: desktop, first: "sdk-cli", last: "claude-desktop")
         check(mac.going(["shop"], records: [record, ViewChat(folder: mac.folder("shop"), harness: "claude", session: desktop, title: "Moved on", time: KeepingMac.now)])?.title == "From the Chat view",
               "but not once it was gone on with in Claude Desktop")
+
+        // A lower number of one project's takes every project's chats sooner.
+        mac = try KeepingMac(root.appendingPathComponent("own"))
+        try mac.chat("shop", "Six days", days: 6)
+        try mac.chat("shop", "Twelve days", days: 12)
+        try mac.chat("site", "Eight days", days: 8)
+        let low = [ClaudeKeeping.Limit(), .init(days: 14, by: [mac.place("site")])]
+        check(mac.going(["shop", "site"]) == nil, "By Claude Code's own 30 days none of these goes within a week")
+        let sooner = mac.going(["shop", "site"], limits: low)
+        check(sooner?.title == "Twelve days" && sooner?.all.count == 2 && sooner?.limit.days == 14 && sooner?.limit.by == [mac.place("site")] && sooner?.turn == KeepingMac.now.addingTimeInterval(18 * 86400),
+              "by the 14 days of one project two do, also in the other one, and any run takes the first in 18 days")
+        try mac.chat("shop", "Twenty days", days: 20)
+        check(mac.going(["shop", "site"], limits: low).map { ClaudeKeeping.line($0, shown: mac.folder("shop"), now: KeepingMac.now, calendar: KeepingMac.calendar) } == "Claude Code deletes “Twenty days” the next time it runs in site.", "One that is past it goes the next time Claude Code runs there: the line never says that there is time")
+        try mac.chat("shop", "Thirty-one days", days: 31)
+        try mac.chat("site", "Twenty-five days", days: 25)
+        let any = mac.going(["shop", "site"], limits: low)
+        check(any?.title == "Thirty-one days" && any?.limit == .init() && any?.all.count == 2 && any?.turn == nil && any.map { ClaudeKeeping.line($0, shown: mac.folder("shop"), now: KeepingMac.now, calendar: KeepingMac.calendar) } == "Claude Code deletes “Thirty-one days” the next time it runs.",
+              "What is past the 30 days comes first, as any run takes it")
+        check(mac.going(["shop", "site"], limits: [low[1]])?.all.count == 5 && mac.going(["shop"], limits: []) == nil, "Once Claude Code's own settings have a number, only the project's own is a danger")
 
         mac = try KeepingMac(root.appendingPathComponent("c"))
         for index in 0 ..< 60 { try mac.chat("shop", "Chat \(index)", days: Double(index) / 10) }
@@ -212,9 +257,12 @@ extension Tests {
         try own.put(#"{"cleanupPeriodDays":5}"#, URL(fileURLWithPath: own.folder("shop") + "/.claude/settings.local.json"))
         try own.put(#"{"cleanupPeriodDays":3650}"#, URL(fileURLWithPath: own.folder("site") + "/.claude/settings.json"))
         try own.put(#"{"model":"x"}"#, URL(fileURLWithPath: own.folder("notes") + "/.claude/settings.json"))
-        let lower = ClaudeKeeping.lower(names.map(own.folder))
-        check(lower.count == 1 && lower.first?.folder == own.folder("shop") && lower.first?.days == 5, "Of the projects those with a lower number are told, the local file's before the shared one's")
-        check(ClaudeKeeping.lower(names.map(own.folder), than: 5).isEmpty && ClaudeKeeping.lower(names.map(own.folder), than: 6).count == 1, "Lower than what holds now, where nothing is kept yet")
+        let lower = ClaudeKeeping.lower(names.map(own.place))
+        check(lower.count == 1 && lower.first?.place == own.place("shop") && lower.first?.days == 5 && lower.first?.file.path == own.folder("shop") + "/.claude/settings.local.json", "Of the projects those with a lower number are told, the local file's before the shared one's")
+        check(ClaudeKeeping.lower(names.map(own.place), than: 5).isEmpty && ClaudeKeeping.lower(names.map(own.place), than: 6).count == 1, "Lower than what holds now, where nothing is kept yet")
+        let few = [("a", 5), ("b", 5), ("c", 9)].map { ClaudeKeeping.Own(place: own.place($0.0), days: $0.1, file: own.settings) }, least = ClaudeKeeping.Limit(days: 5, by: [own.place("a"), own.place("b")])
+        check(ClaudeKeeping.limits(.standard, []) == [.init()] && ClaudeKeeping.limits(.standard, few) == [.init(), least] && ClaudeKeeping.limits(.set(days: 3650), few) == [least], "There is a warning by Claude Code's own days until somebody sets a number, and by the lowest of the projects' as long as one stands")
+        check(ClaudeKeeping.limits(.set(days: 30), []).isEmpty && ClaudeKeeping.limits(.managed(days: 14), few).isEmpty && ClaudeKeeping.limits(.managed(days: nil), few).isEmpty && ClaudeKeeping.limits(.paused, few).isEmpty, "None by a number that holds for all, an organization's, which goes before a project's, or while nothing is deleted")
         check(ClaudeKeeping.Places.here.user == ClaudeSettings.user && ClaudeKeeping.Places.here.managed == ClaudeSettings.managed && !ClaudeKeeping.Source().looks, "The app looks where Claude Code does, and the checks nowhere by themselves")
     }
 
@@ -529,6 +577,42 @@ extension Tests {
         check(refused.state == .standard && refused.line == nil && scans.get() == before, "After Don't Keep there is none, and no chat is read for it")
         await refused.look(places, records: [], anyway: true)
         check(refused.line == nil && refused.going?.title == "Fix the login loop", "The sheet, asked for in Settings, says the facts all the same")
+        // Nothing near: that is looked for once an hour as well.
+        let calm = try KeepingMac(root.appendingPathComponent("calm")), counts = Shared(0)
+        try calm.chat("shop", "Twelve days", days: 12)
+        var quiet = calm.source
+        quiet.root = { [projects = calm.projects] in counts.update { $0 += 1 }; return projects }
+        quiet.now = { clock.get() }
+        clock.set(KeepingMac.now)
+        let theirs = ClaudeKeeper(quiet, letGo: false), two = [calm.place("shop"), calm.place("site")]
+        for _ in 0 ..< 4 { await theirs.look(two, records: []) }
+        check(theirs.line == nil && counts.get() == 1, "With nothing near the chats are read once an hour too: \(counts.get())")
+        func words() -> String? { theirs.line.map { ClaudeKeeping.line($0, shown: calm.folder("shop"), now: theirs.now, calendar: KeepingMac.calendar) } }
+        try calm.own("site", 14)
+        await theirs.look(two, records: [])
+        check(words() == "Claude Code deletes “Twelve days” in 2 days, by site's settings." && theirs.own.map(\.days) == [14] && counts.get() == 2, "A project's lower number counts at the next look: \(words() ?? "no line")")
+        try calm.put(#"{"cleanupPeriodDays":3650}"#, calm.settings)
+        await theirs.look(two, records: [])
+        check(theirs.state == .set(days: 3650) && words() == "Claude Code deletes “Twelve days” in 2 days, by site's settings.", "With ten years in Claude Code's own settings the line stays for what the project's number still takes")
+        clock.set(KeepingMac.now.addingTimeInterval(3 * 86400))
+        await theirs.look(two, records: [])
+        check(words() == "Claude Code deletes “Twelve days” the next time it runs in site.", "and says so once it is past: \(words() ?? "no line")")
+        try calm.put(#"{"cleanupPeriodDays":365}"#, calm.managed)
+        await theirs.look(two, records: [])
+        check(theirs.line == nil && theirs.own.isEmpty, "An organization's number goes before the project's")
+        try fm.removeItem(at: calm.managed)
+        try calm.own("site", nil)
+        await theirs.look(two, records: [])
+        check(theirs.line == nil && theirs.own.isEmpty, "Once the project's number is gone, so is the line")
+        // From the moment on when any run takes the first chat, the line says that, and not an hour later.
+        try calm.own("site", 14)
+        try fm.removeItem(at: calm.settings)
+        clock.set(KeepingMac.now.addingTimeInterval(18 * 86400 - 60))
+        await theirs.look(two, records: [])
+        let before30 = words(), read = counts.get()
+        clock.set(KeepingMac.now.addingTimeInterval(18 * 86400 + 60))
+        await theirs.look(two, records: [])
+        check(before30 == "Claude Code deletes “Twelve days” the next time it runs in site." && words() == "Claude Code deletes “Twelve days” the next time it runs." && counts.get() == read + 1, "A chat that gets past the 30 days as well goes at any run from then on: \(before30 ?? "no line") \(words() ?? "no line")")
         let still = ClaudeKeeper(ClaudeKeeping.Source(), letGo: false)
         await still.look(places, records: [])
         check(still.state == nil && still.line == nil, "Until the app has looked it says nothing")
@@ -577,6 +661,17 @@ extension Tests {
         await state.lookAtKeeping()
         page.open("site")
         check(await soon { shown.has("Claude Code deletes “Fix the login loop” in shop tomorrow.") }, "Another project's page has the same line, with where the chat is")
+
+        // Another project's lower number, and then ten years in Claude Code's own settings: the line stays with what is still in danger.
+        try mac.own(page.path("site"), 14)
+        page.open("shop")
+        await state.lookAtKeeping()
+        check(await soon { shown.has("Claude Code deletes “Fix the login loop” the next time it runs in site.") }, "The page's line goes by the lowest number that reaches the chat: \(shown.elements.map(\.text).filter { $0.contains("deletes") })")
+        check(await state.keepClaudeChats() == .kept && state.keeper.state == .set(days: 3650), "Keep Chats writes its line")
+        check(await soon { shown.has("Claude Code deletes “Fix the login loop” the next time it runs in site.") && shown.button("Keep Chats…") != nil }, "and the page's line stays while the project's number stands")
+        try mac.own(page.path("site"), nil)
+        await state.lookAtKeeping()
+        check(await soon { !shown.elements.contains { $0.text.hasPrefix("Claude Code deletes") } }, "Once that is gone too, the line goes")
 
         // Narrow: nothing is cut, and the button goes under the words.
         let long = String(repeating: "Move the cart to signals ", count: 4)
@@ -648,7 +743,25 @@ extension Tests {
         sheet = await open()
         check(await soon { sheet.elements.contains { $0.text.hasSuffix("site has a value of its own, 14 days: a chat begun there still deletes older ones, in every project.") } }, "It says which project deletes sooner all the same")
         _ = sheet.button("Keep Chats")?.press()
-        check(await soon { kept.last == "Claude Code keeps its chats for 10 years now. site has a value of its own, 14 days: a chat begun there still deletes older ones, in every project." }, "and says it again once the line is written: ten years are not the whole truth then")
+        check(await soon { kept.last == "Claude Code's own settings keep chats for 10 years now." } && state.keeper.line?.limit.by.map(\.name) == ["site"], "Once the line is written it says for whose settings that holds, as the page's line stays: \(kept.last ?? "nothing")")
+        sheet.end()
+        // What is left to do then is the project's own file, which the app doesn't write into.
+        let theirs = URL(fileURLWithPath: page.path("site") + "/.claude/settings.json"), left = [KeepingFile(theirs), KeepingFile(mac.settings)]
+        sheet = await open()
+        check(await soon { sheet.has("2 chats in 2 projects go the next time Claude Code runs in site.") && sheet.has("site has a value of its own, 14 days: a chat begun there deletes older ones, in every project. Shellstar writes into no project's settings: raise the number there, or take the line out.") }, "The sheet says then what a project's own number still takes: \(sheet.elements.map(\.text).filter { !$0.isEmpty })")
+        check(sheet.has("cleanupPeriodDays 14, 14 days, in \(shortened(theirs.path))") && sheet.has("Claude Code's own settings say 3650 days. A project's go before them.") && sheet.buttons == ["Don't Keep", "Show File", "Close"], "in which file it stands, and no button that would write: \(sheet.buttons)")
+        check(sheet.button("Don't Keep")?.press() == true && state.keeper.letGo && state.keeper.line == nil && [KeepingFile(theirs), KeepingFile(mac.settings)] == left, "Don't Keep puts the line away here too, and neither file is touched")
+        await state.settled()
+        sheet.end()
+        // Nothing in danger yet: then the words after keeping say it, as no line will.
+        mac = try KeepingMac(root.appendingPathComponent("sheet-young"))
+        try mac.put(old, mac.settings)
+        try mac.chat(page.path("shop"), "Of yesterday", days: 1)
+        state.letClaudeChatsGo(false)
+        state.keeper.source = mac.source
+        sheet = KeepingWindow(KeepChatsSheet(state: state) { kept.append($0) }, CGSize(width: 480, height: 420))
+        check(await soon { sheet.elements.contains { $0.text.hasSuffix("still deletes older ones, in every project.") } && state.keeper.going == nil } && sheet.button("Keep Chats")?.press() == true, "With no chat near, the sheet says it all the same")
+        check(await soon { kept.last == "Claude Code keeps its chats for 10 years now. site has a value of its own, 14 days: a chat begun there still deletes older ones, in every project." }, "and so do the words after keeping: ten years are not the whole truth then")
         sheet.end()
         await page.end()
     }
@@ -687,7 +800,7 @@ extension Tests {
             await state.lookAtKeeping()
             let words = ClaudeKeeping.sentence(ClaudeKeeping.state(mac.places)) + (more ? " shop has a value of its own, \(own) days: a chat begun there deletes older ones, in every project." : "")
             let row = KeepingWindow(Form { SettingsRow(state: state, text: SettingsCatalog.row("claude-chats")) }.formStyle(.grouped), CGSize(width: 620, height: 160))
-            check(await soon { row.has(words) }, "Settings, with \(own) days in a project, \(name): \(words)")
+            check(await soon { row.has(words) } && row.buttons == (name == "managed" ? [] : name == "standard" || more ? ["Keep Chats…"] : ["Show File"]), "Settings, with \(own) days in a project, \(name): \(words) \(row.buttons)")
             try? await Task.sleep(for: .milliseconds(150))
             check(row.has(words), "and it stays so")
             row.end()
@@ -732,10 +845,26 @@ extension Tests {
         try draw("sheet", sheet())
         try draw("sheet-own", sheet(own: ClaudeKeeping.own([("studio-site", 14)])))
         for (name, written) in [("read-only", .readOnly), ("broken", .broken), ("changed", .changed), ("there", .there(90)), ("unfit", .unfit)] as [(String, ClaudeKeeping.Written)] { try draw("sheet-" + name, sheet(written)) }
+        // By a project's own number, and the sheet when nothing but that is left.
+        let site = ClaudeKeeping.Place(folder: "/s/studio-site", name: "studio-site")
+        func theirs(_ days: Double, more: Int = 0) -> ClaudeKeeping.Going {
+            let time = KeepingMac.now.addingTimeInterval((days - 14) * 86400)
+            return .init(title: "Fix the login loop", place: .init(folder: "/s/coffee-store", name: "coffee-store"), file: URL(fileURLWithPath: "/none"),
+                         all: (0 ... more).map { .init(time: time, folder: $0 % 3 == 0 ? "/s/coffee-store" : "/s/\($0 % 3)") }, limit: .init(days: 14, by: [site]))
+        }
+        let own = [ClaudeKeeping.Own(place: site, days: 14, file: URL(fileURLWithPath: home + "/Sites/studio-site/.claude/settings.json"))]
+        try draw("lines-own", width: 620, VStack(spacing: 16) {
+            line(theirs(2), shown: "/s/coffee-store"); line(theirs(1), shown: ""); line(theirs(-2), shown: "/s/coffee-store"); line(theirs(-2, more: 4), shown: ""); line(theirs(-2), shown: "/s/studio-site")
+        }.padding(18).background(ChatColumn.page, in: RoundedRectangle(cornerRadius: 16, style: .continuous)))
+        state.keeper.say(.set(days: 3650), theirs(-2, more: 4), own: own, now: KeepingMac.now)
+        try draw("sheet-theirs", sheet())
         let text = SettingsCatalog.row("claude-chats")
+        for (name, now) in [("own", ClaudeKeeping.State.standard), ("set-own", .set(days: 3650))] {
+            state.keeper.say(now, nil, own: own, now: KeepingMac.now)
+            try draw("row-" + name, width: 560, KeepChatsRow(state: state, text: text).padding(14).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous)))
+        }
         for (name, now) in [("standard", .standard), ("set", .set(days: 3650)), ("managed", .managed(days: 14)), ("paused", .paused)] as [(String, ClaudeKeeping.State)] {
             state.keeper.say(now, nil, now: KeepingMac.now)
-            if name == "standard" { try draw("row-own", width: 560, KeepChatsRow(state: state, text: text, own: ClaudeKeeping.own([("studio-site", 14)], still: false)).padding(14).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))) }
             try draw("row-" + name, width: 560, KeepChatsRow(state: state, text: text).padding(14).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous)))
         }
     }

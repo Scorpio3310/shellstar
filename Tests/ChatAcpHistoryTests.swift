@@ -209,10 +209,12 @@ extension Tests {
                   "acp history: OpenCode 2's chats are listed and known by their conversation, \(what): \(chats)")
             var kept = ViewChatPresence.Places()
             kept.acp.opencode = url
-            func presence(_ session: String) -> ViewChatPresence {
-                .of(ViewChat(folder: historyFolder, harness: "opencode", session: session, title: "x", time: Date()), places: kept)
+            func presence(_ session: String, in folder: String? = nil) -> ViewChatPresence {
+                .of(ViewChat(folder: folder ?? historyFolder, harness: "opencode", session: session, title: "x", time: Date()), places: kept)
             }
-            check(presence(recorded) == .there && presence("ses_gone1") == .gone, "acp history: and one that is not there any more is told, \(what)")
+            // The recorded project's folder isn't on this Mac: a chat kept to it would be in a database that is found by it.
+            check(presence(recorded) == .there && presence("ses_gone1", in: FileManager.default.temporaryDirectory.path) == .gone && presence("ses_gone1") == .unknown,
+                  "acp history: and one that is not there any more is told, where the project is, \(what)")
         }
         looks(second, "alone")
         check(OpenCodeStore.cut(recorded, at: second) == false, "acp history: and OpenCode 2's last reply was not cut")

@@ -669,6 +669,33 @@ extension Tests {
         check(reply.ok && from == "London" && plain == "London" && free == "Anywhere" && reply.text.hasPrefix("Filled 4 fields.") && !reply.text.contains("\n\"Free\"") && !reply.text.contains("of \"Free\""),
               "So it is with one that goes back to its old value, and with a list that says nothing of itself. One that takes any text is left alone: \(from), \(plain), \(free) \(reply.text)")
 
+        // The last field is left for a moment, to see what it keeps. The focus goes back to it, but not from where it is by then, and not while
+        // the person is asked whether to take over.
+        func focused() async -> String { await engineValue(tab, "document.activeElement.id || document.activeElement.localName") }
+        reply = await fill([("Free", "Anywhere")])
+        var place = await focused()
+        check(reply.ok && place == "free", "The last field has the focus again: \(place) \(reply.text)")
+        _ = await engineValue(tab, "($('note').focus(), $('free').addEventListener('blur', () => setTimeout(() => { left = 1; if (moves) $('note').focus() }, 60)), window.left = 0, window.moves = true)")
+        reply = await fill([("Free", "Somewhere")])
+        place = await focused()
+        check(reply.ok && place == "note", "It isn't taken from a field that has it meanwhile: \(place) \(reply.text)")
+        _ = await engineValue(tab, "(left = 0, moves = false)")
+        if let record = bench.hub.groups[bench.chat.id]?.agentRecord {
+            let asks = bench.hub.policy.askBeforeTakeOver
+            bench.hub.policy.askBeforeTakeOver = true
+            let going = Task { await fill([("Free", "Nowhere")]) }
+            for _ in 0 ..< 600 {
+                if await engineValue(tab, "String(left)") == "1" { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let held = bench.hub.holds(record, .button)
+            reply = await going.value
+            place = await focused()
+            check(held && !reply.ok && place == "body", "Nor is it moved while the person is asked: \(held) \(place) \(reply.text)")
+            bench.hub.answer(bench.chat.id, takingOver: false)
+            bench.hub.policy.askBeforeTakeOver = asks
+        }
+
         reply = await fill([("Plain", "Lon"), ("Note", "e")])
         check(!reply.ok && reply.text.contains("suggestions: \"London\", \"Londonderry\", \"New London\"\n"), "What else comes with the text, as a button that empties the field, is no suggestion: \(reply.text)")
 

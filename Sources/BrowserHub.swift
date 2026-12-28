@@ -1566,6 +1566,8 @@ struct BrowserDoing: Sendable, Equatable {
         }
         // A field with the focus seems to hold its text: what it keeps shows when it is left.
         func leave() async throws {
+            // Whatever has the focus by now may be the person's.
+            try await Turn.gate()
             _ = try? await page.evaluate(Self.leave, arguments: [:], in: PageScripts.world)
             try await Task.sleep(for: Self.leaving)
         }
@@ -1634,7 +1636,10 @@ struct BrowserDoing: Sendable, Equatable {
                     // left opens again only for typing.
                     if showing.contains(where: { one in !seen.elements.contains { $0.ref == one.ref } }), let text = field.typed {
                         _ = try? await put(text, into: field.ref, tab, say)
-                    } else { _ = try? await page.evaluate(Self.comeBack, arguments: [:], in: PageScripts.world) }
+                    } else {
+                        try await Turn.gate()
+                        _ = try? await page.evaluate(Self.comeBack, arguments: [:], in: PageScripts.world)
+                    }
                     if showing.contains(where: { $0.role == "option" }) { kept.facts.append("\(field.called) shows suggestions, and the page may want one of them.") }
                 case .empty: kept.facts.append("\(field.called) is empty again.")
                 case .back(let value): kept.facts.append("\(field.called) is back at \(Self.quoted(value, 200)).")
@@ -1647,7 +1652,7 @@ struct BrowserDoing: Sendable, Equatable {
         return kept
     }
     /// Takes the focus out of the field that has it, and gives it back.
-    private static let leave = """
+    private static let deepest = """
         let at = document.activeElement;
         while (at) {
           let inner = at.shadowRoot && at.shadowRoot.activeElement;
@@ -1655,10 +1660,18 @@ struct BrowserDoing: Sendable, Equatable {
           if (!inner) break;
           at = inner;
         }
+
+        """
+    private static let leave = deepest + """
         globalThis.leftField = at;
         if (at && at.blur) at.blur();
         """
-    private static let comeBack = "const at = globalThis.leftField; globalThis.leftField = null; if (at && at.isConnected) at.focus({ preventScroll: true });"
+    /// Not from another field that has it by now.
+    private static let comeBack = deepest + """
+        const left = globalThis.leftField, free = !at || at === at.ownerDocument.body || at === at.ownerDocument.documentElement;
+        globalThis.leftField = null;
+        if (free && left && left.isConnected) left.focus({ preventScroll: true });
+        """
     /// How long a page may take to look at a field that is left: one with suggestions, and any other.
     static let leaving: Duration = .milliseconds(250), glance: Duration = .milliseconds(120)
     /// What became of a field after it was filled.

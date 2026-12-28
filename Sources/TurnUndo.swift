@@ -242,6 +242,20 @@ struct UndoAside: Codable, Equatable, Hashable, Sendable {
     }
     var shown: String
     var why: Why
+    /// What became of a file. Nil for a repository, and in a turn from before this was written down.
+    var kind: UndoFile.Kind?
+    /// It is one file, of the project's own.
+    var file: Bool { [.secret, .large, .closed].contains(why) }
+    /// Why its lines are nowhere to be read.
+    var words: String {
+        switch why {
+        case .secret: "Its name says that it holds a secret, so nothing of it is copied or shown."
+        case .large: "It is too large to be copied, so its lines aren’t shown."
+        case .closed: "It can’t be read, so its lines aren’t shown."
+        case .ignored, .repository: "It is never copied."
+        }
+    }
+    static let stays = "There is no copy of it as it was."
 }
 
 /// One file a turn changed, as the card and the sheet show it.
@@ -2057,7 +2071,12 @@ actor TurnUndo {
             let far = old[path]?.most, near = new[path]?.most
             if old[path] != nil, new[path] != nil, far != near || old[path] == new[path] {
                 if far != nil || near != nil { unread.append(named.shown(path)) }
-            } else { aside.append(UndoAside(shown: named.shown(path), why: mark.why)) }
+            } else {
+                var one = UndoAside(shown: named.shown(path), why: mark.why)
+                // It may have been copied until it was too large for that.
+                if one.file { one.kind = new[path] == nil && after.files[path] == nil ? .deleted : old[path] == nil && before.files[path] == nil ? .new : .changed }
+                aside.append(one)
+            }
         }
         (turn.aside, turn.unread) = (aside, unread.isEmpty ? nil : unread)
         let ignored = Set(after.notes.apart).subtracting(before.notes.apart).filter { new[$0] == nil }.sorted().prefix(20).map(named.shown)

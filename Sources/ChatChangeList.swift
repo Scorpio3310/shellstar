@@ -188,13 +188,13 @@ extension ChatUndo {
         let kept = turns[turn.id] ?? without[turn.id]
         var all: [(key: UndoPath, file: DiffModel, marks: [String], step: ChatChangedFile.Step?)] = [], had = Set<UndoPath>()
         /// The files that the harness said, by name.
-        let own = Dictionary(said.map { (Self.key($0.path, folder: folder), $0) }) { first, _ in first }
+        let edits = Dictionary(said.map { (Self.key($0.path, folder: folder), $0) }) { first, _ in first }
         // Everything the harness said is counted, whatever is shown for it: its parts have the same names then in each case.
         let keys = Dictionary(said.map { file in (file.path, file.hunks.isEmpty ? [ChatRevert.whole(file.path)] : ChatRevert.keyed(file, seen: &seen).map(\.key)) }) { $0 + $1 }
         if let kept {
             let there = Set(left(kept, taken).map(\.path)), read = lines[kept.id]
             for file in names[kept.id] ?? kept.files {
-                let name = UndoPath(file.shown).folded, mine = own[name]
+                let name = UndoPath(file.shown).folded, mine = edits[name]
                 // What was begun by what the harness said goes on by that. And where a turn can't be undone, its picture from
                 // before may be an old one: the harness knows its own edits better.
                 if let mine, taken.said.contains(mine.path) || kept.missing != nil { continue }
@@ -214,16 +214,24 @@ extension ChatUndo {
         }
         // In the turn that runs the harness's own edits stand as it said them, and what its commands did beside them.
         if kept == nil, let glanced, glanced.turn == turn.id {
-            let own = Set(said.map { Self.key($0.path, folder: folder) })
             for file in glanced.files {
                 let name = UndoPath(file.shown).folded
-                guard !own.contains(name) else { continue }
+                guard edits[name] == nil else { continue }
                 had.insert(name)
                 var model = DiffModel(path: folder + "/" + (file.renamed ?? file.shown), oldPath: file.renamed == nil ? nil : folder + "/" + file.shown, created: file.kind == .new, deleted: file.kind == .deleted)
                 (model.words, model.stays, model.parts) = (DiffModel.later, DiffModel.waits, false)
                 model.counted = .init(added: file.added ?? 0, removed: file.removed ?? 0)
                 all.append((name, model, [], nil))
             }
+        }
+        // A file that is never copied has changed all the same, whatever an undo has put back: by its name, and without its lines.
+        let own = Set(said.map { Self.key($0.path, folder: folder) })
+        for aside in kept?.aside ?? (glanced?.turn == turn.id ? glanced?.aside : nil) ?? [] where aside.file {
+            let name = UndoPath(aside.shown).folded
+            guard !own.contains(name), had.insert(name).inserted else { continue }
+            var model = DiffModel(path: folder + "/" + aside.shown, created: aside.kind == .new, deleted: aside.kind == .deleted)
+            (model.words, model.stays, model.parts) = (aside.words, UndoAside.stays, false)
+            all.append((name, model, [], nil))
         }
         // A file that an undo put back is not changed any more, whoever said that it was.
         let undone = Set((kept?.undoneFiles ?? []).map { UndoPath($0).folded }), gone = gone(in: turn.id)
@@ -405,7 +413,8 @@ extension ChatSessionController {
         var seen: [String: Int] = [:]
         return turns.filter { turn in
             let said = ChatChanges.of(turn, in: folder), left = ChatRevert.remaining(said, reverted: reverted, seen: &seen)
-            guard left.isEmpty, !said.isEmpty, let kept = undo.turns[turn.id] ?? undo.without[turn.id], kept.undone == nil, kept.count == kept.files.count else { return false }
+            guard left.isEmpty, !said.isEmpty, let kept = undo.turns[turn.id] ?? undo.without[turn.id], kept.undone == nil, kept.count == kept.files.count,
+                  !kept.aside.contains(where: \.file) else { return false }
             let back = Set(said.map { ChatUndo.key($0.path, folder: folder) })
             return undo.left(kept, taken).allSatisfy { back.contains(UndoPath($0.shown).folded) }
         }.map(\.id)

@@ -163,6 +163,7 @@ extension Tests {
         try await undoReviewTerminal(root)
         try await undoReviewAgents(root)
         try await undoReviewAfter(root)
+        try await undoReviewUncopied(root)
         try await undoReviewGlance(root)
         try await undoReviewGlanceGives(root)
         if env["SHELLSTAR_TEST_LARGE"] != nil { try await undoReviewGlanceCost(root) }
@@ -312,7 +313,7 @@ extension Tests {
         check(it.card(five).rows.map(\.path) == ["b.txt", "later.txt"], "strip: the card has what its own turn did, without the one that came and went: \(it.card(five).rows.map(\.path))")
         // What git ignores and the harness wrote is there by its word. What a command did to a secret is named, without a copy.
         try await it.turn([made("debug.log", "x\n")]) { try bench.write("debug.log", "x\n"); try bench.write(".env", "KEY=another one\n") }
-        check(it.names.contains("debug.log") && !it.names.contains(".env") && chat.asides.map(\.shown) == [".env"] && same(chat), "strip: an ignored file the harness wrote counts, and what is never copied is named apart: \(it.names) \(chat.asides.map(\.shown))")
+        check(it.names.contains("debug.log") && it.names.contains(".env") && it.file(".env")?.words?.contains("secret") == true && chat.asides.map(\.shown) == [".env"] && same(chat), "strip: an ignored file the harness wrote counts, and so does what is never copied: \(it.names) \(chat.asides.map(\.shown))")
 
         // One that the harness says it moved is the old name gone and the new one there, on the card and in both lists.
         try bench.write("mine.txt", "the person's\n")
@@ -440,11 +441,11 @@ extension Tests {
             try fm.removeItem(atPath: bench.path("b.txt"))
             try bench.write(".env", "KEY=another\n")
         }
-        try await it.until { it.strip.count == 3 }
-        check(it.strip == ["a.txt", "b.txt", "made/by command.txt"] && it.sum() == (3, 3, 2), "glance: a command's files are in the strip while the turn runs, changed, deleted and new: \(it.strip) \(it.sum())")
+        try await it.until { it.strip.count == 4 }
+        check(it.strip == ["a.txt", "b.txt", "made/by command.txt", ".env"] && it.sum() == (4, 3, 2), "glance: a command's files are in the strip while the turn runs, changed, deleted and new, and what is never copied: \(it.strip) \(it.sum())")
         check(chat.standing == ChatChangesStrip.files(of: chat) && it.file("b.txt")?.deleted == true && it.file("made/by command.txt")?.created == true && chat.asides.map(\.shown) == [".env"],
               "glance: and in Review, with what is never copied by its name")
-        check(chat.standing.allSatisfy { $0.words == DiffModel.later && $0.stays == DiffModel.waits && !$0.parts }, "glance: which says that their lines, and putting them back, come with the turn's end")
+        check(chat.standing.dropLast().allSatisfy { $0.words == DiffModel.later && $0.stays == DiffModel.waits && !$0.parts } && it.file(".env")?.stays == UndoAside.stays, "glance: which says that their lines, and putting them back, come with the turn's end")
         let problems = await chat.takeBack([it.file("a.txt")!])
         check(problems == ["a.txt stays as it is. It can be put back once the turn is over."] && bench.read("a.txt") == "2\n", "glance: none is put back under a turn at work: \(problems)")
 
@@ -456,29 +457,29 @@ extension Tests {
         check(chat.undo.looks == looks, "glance: a step that reads sets off no look: \(chat.undo.looks - looks)")
         try await step(in: "agent-1") { try bench.write("agent.txt", "x\n") }
         try await it.until { it.strip.contains("agent.txt") }
-        check(it.strip.count == 4, "glance: what a subagent's command wrote counts at once")
+        check(it.strip.count == 5, "glance: what a subagent's command wrote counts at once")
         // The harness's own edit stands as it said it, and what comes and goes within the turn is gone again.
         try bench.write("scratch.py", "print(1)\n")
         let made = DiffModel.writing("print(1)\n", path: bench.path("scratch.py")), edit = DiffModel.replacing("1\n", with: "2\n", path: bench.path("c.txt"), line: 1)
         try bench.write("c.txt", "2\n")
         for (id, diff) in [("w-1", made), ("w-2", edit)] { await engine.say(.toolStarted(id: id, name: "Edit", kind: .edit, title: diff.path), .toolUpdated(id: id, ChatToolUpdate(diffs: [diff])), .toolFinished(id: id, output: "", failed: false)) }
         try await it.until { it.strip.contains("scratch.py") }
-        check(it.file("c.txt")?.hunks == edit.hunks && it.file("c.txt")?.stays == nil && it.strip.count == 6, "glance: an edit of the harness's has its lines meanwhile: \(it.strip)")
+        check(it.file("c.txt")?.hunks == edit.hunks && it.file("c.txt")?.stays == nil && it.strip.count == 7, "glance: an edit of the harness's has its lines meanwhile: \(it.strip)")
         try await step { try fm.removeItem(atPath: bench.path("scratch.py")) }
         try await it.until { !it.strip.contains("scratch.py") }
-        check(it.strip.count == 5, "glance: a file made and deleted again leaves the strip")
+        check(it.strip.count == 6, "glance: a file made and deleted again leaves the strip")
         let sum = it.sum(), names = it.names.sorted()
 
         await engine.say(.turnEnded(.endTurn, usage: nil))
         try await it.until { !chat.busy }
         var lowest = Int.max
         while !chat.undo.ending.isEmpty { lowest = min(lowest, it.strip.count); try? await Task.sleep(for: .milliseconds(2)) }
-        check(lowest == .max || lowest == 5, "glance: until the turn's own picture is there the number stands: \(lowest)")
+        check(lowest == .max || lowest == 6, "glance: until the turn's own picture is there the number stands: \(lowest)")
         let turn = chat.turns.last?.id ?? ""
         _ = await chat.undo.result(of: turn)
         check(it.names.sorted() == names && it.sum() == sum && it.same(turn) && chat.undo.glanced == nil, "glance: and the turn's end has the same: \(it.sum()) and \(sum), \(it.names)")
         await chat.undo.read()
-        check(chat.standing.allSatisfy { $0.words == nil && $0.stays == nil }, "glance: with the lines, and all of it can be put back")
+        check(chat.standing.allSatisfy { $0.path.hasSuffix("/.env") || $0.words == nil && $0.stays == nil }, "glance: with the lines, and all of it can be put back that is copied")
         check(ChatUndo.rest(after: .milliseconds(50), saving: false) == .seconds(2) && ChatUndo.rest(after: .milliseconds(600), saving: false) == .seconds(6)
               && ChatUndo.rest(after: .milliseconds(50), saving: true) == .seconds(15) && ChatUndo.rest(after: .seconds(2), saving: true) == .seconds(20), "glance: a look is followed by ten times its own rest, two seconds or 15 at the least")
     }
@@ -700,6 +701,37 @@ extension Tests {
               "agents: in a folder too large for copies too: \(large.names) \(total(later)) \(String(describing: later.blind))")
         large.chat.undo.arrange(large.chat.turns)
         check(large.chat.undo.unmoved.isEmpty && large.chat.blind == .files(3), "agents: where a turn without copies is never taken for one that changed nothing: \(large.chat.undo.unmoved)")
+    }
+
+    /// What is never copied counts as any file: one whose name says it holds a secret, and one that is too large. Nothing of what they
+    /// hold is said, and no undo touches them.
+    @MainActor private static func undoReviewUncopied(_ root: URL) async throws {
+        var limits = UndoLimits()
+        limits.file = 1_000
+        let it = try ReviewBench(root, "review uncopied", limits: limits), bench = it.bench, chat = it.chat
+        for name in ["a.txt", ".env", "old.pem"] { try bench.write(name, "1\n") }
+        try bench.write("grows.csv", "1,2\n")
+        await it.keeper.store(bench.project).warm()
+        let one = try await it.turn { try bench.write(".env", "KEY=made up\n") }
+        check(it.names == [".env"] && it.shows(one) && it.card(one).count == 1 && it.card(one).undo == .none && it.sum() == (1, 0, 0), "uncopied: a turn that changed a secret alone changed a file, and there is nothing to undo: \(it.names) \(it.card(one).rows)")
+        let two = try await it.turn {
+            try bench.write("a.txt", "2\n")
+            try bench.write("film.bin", String(repeating: "x", count: 2_000))
+            try bench.write("grows.csv", String(repeating: "1,2\n", count: 500))
+            try fm.removeItem(atPath: bench.path("old.pem"))
+            try bench.write(".env", "KEY=another\n")
+        }
+        check(it.names == [".env", "a.txt", "film.bin", "grows.csv", "old.pem"] && it.strip == it.names && it.card(two).count == 5, "uncopied: with others it counts among them, once for both turns: \(it.names) and \(it.card(two).count)")
+        check(it.file("film.bin")?.created == true && it.file("grows.csv")?.created == false && it.file("old.pem")?.deleted == true && it.file(".env")?.created == false, "uncopied: as what it is: new, changed or gone, also one that has grown too large")
+        check(it.file(".env")?.words == UndoAside(shown: "", why: .secret).words && it.file("film.bin")?.words == UndoAside(shown: "", why: .large).words && chat.standing.allSatisfy { $0.path.hasSuffix("a.txt") || $0.hunks.isEmpty && $0.added == 0 },
+              "uncopied: Review says why it has no lines: \(it.file(".env")?.words ?? "nothing")")
+        check(await chat.takeBack([it.file(".env")!]) == [".env stays as it is. " + UndoAside.stays] && bench.read(".env") == "KEY=another\n", "uncopied: and doesn't take it back")
+        let again = try await it.again()
+        check(again.standing.map(\.path) == chat.standing.map(\.path), "uncopied: after a new start it is the same")
+        await chat.undo.undo(two, edits: [])
+        if chat.undo.asking != nil { await chat.undo.confirm(Set(chat.undo.asking!.plan.ticked)) }
+        check(bench.read("a.txt") == "1\n" && bench.read(".env") == "KEY=another\n" && it.names == [".env", "film.bin", "grows.csv", "old.pem"], "uncopied: an undo puts back the rest, and these stay in the lists: \(it.names)")
+        check(it.card(two).undo == .partly && it.card(two).rows.map(\.path) == [".env", "film.bin", "grows.csv", "old.pem"], "uncopied: as the turn's card says: \(it.card(two).rows)")
     }
 
     /// What a turn left at work may change files once it is over. Those are in no turn: they are named apart, for they may be the

@@ -958,7 +958,9 @@ struct ChatTurnChanges: Equatable {
         rows += unsaid.map { Row(path: $0.renamed ?? $0.shown, added: count($0).added, removed: count($0).removed, badge: $0.renamed.map { _ in "Renamed" }, kept: $0.path) }
         // More files than a turn keeps the names of are counted all the same.
         var hidden = taken.turns[turn.id]?.all == true ? 0 : max(0, turn.count - turn.files.count)
-        // A turn that changed nothing but what is never copied has a card too, without Undo.
+        // What is never copied is a file of the turn's as well, without numbers.
+        rows += turn.aside.filter { $0.file && !said.contains(key($0.shown)) }.map { Row(path: $0.shown) }
+        // A turn that changed nothing but what is in repositories of their own has a card too, without Undo.
         if rows.isEmpty { rows = turn.aside.map { Row(path: $0.shown) } }
         let whose = turn.cut == true ? "By a command it ran, or by you until \(appName) was opened again."
             : turn.others.isEmpty ? "By a command it ran, or by you meanwhile." : "By a command it ran, or by others meanwhile."

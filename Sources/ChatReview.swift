@@ -304,7 +304,7 @@ struct ChatChangesStrip: View {
         let list = conversation.steadyChanges ?? conversation.allChanges
         ChatChangesLine(count: files.count, added: list.added, removed: list.removed, names: Self.names(files, folder: conversation.folder),
                         outside: list.outside.isEmpty ? nil : ChatFileBadge.outside(files.count { list.outside.contains($0.path) }, of: files.count),
-                        asides: list.asides, blind: conversation.blind) { reviewing = true }
+                        asides: list.asides.filter { !$0.file }, blind: conversation.blind) { reviewing = true }
             .sheet(isPresented: $reviewing, onDismiss: { state.git.dismissed() }) {
                 ChatReviewSheet(state: state, conversation: conversation)
             }
@@ -501,7 +501,7 @@ struct ChatReviewSheet: View {
                             cards(outside, outside: true)
                         }
                         // What changed and has no copy is no file of the list. It is named all the same.
-                        ForEach([ChatTurnChanges.aside(conversation.asides), conversation.blind.map(ChatChangesStrip.blind),
+                        ForEach([ChatTurnChanges.aside(conversation.asides.filter { !$0.file }), conversation.blind.map(ChatChangesStrip.blind),
                                  conversation.allChanges.ignored ? Self.ignored : nil].compactMap(\.self), id: \.self) { aside in
                             Text(aside).font(.callout).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
                                 .padding(.horizontal, 12).padding(.bottom, 12)

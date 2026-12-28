@@ -1768,9 +1768,17 @@ private struct Unchecked: @unchecked Sendable {
             return
         }
         traffic.sent(load.id, method: load.method, url: load.url, kind: load.kind, at: .now)
+        // One that goes on, as a stream does, or that waits long for its answer, is said to have gone out before it is done.
+        Task { [weak self] in
+            try? await Task.sleep(for: Self.outAfter)
+            guard let self, !self.closed, let entry = self.traffic.entries.last(where: { $0.id == load.id }), !entry.done else { return }
+            URL(string: entry.moved ?? entry.url).map { self.went?($0) }
+        }
         // The page's own hooks see its fetches; what it loads by an element, only WebKit does.
         if Self.parts.contains(load.kind) { begins("load:\(load.id)", String(load.url.prefix { $0 != "?" && $0 != "#" }.prefix(300)), limit: Self.longRequest) }
     }
+    /// So long a request is under way before it counts as one that reached its site, whatever comes of it.
+    private static let outAfter = Duration.seconds(1)
     /// What a page loads to show or do something with, once it is there.
     private static let parts: Set<String> = ["script", "stylesheet", "frame"]
     func requestMoved(_ load: BrowserLoadWatch.Load, to url: String) {

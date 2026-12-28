@@ -55,6 +55,8 @@ extension Tests {
         server.put("/import", title: "Import", #"<link rel="stylesheet" href="/own.css"><p>Import</p>"#)
         server.put("/own.css", .init(type: "text/css", body: #"@import url("https://fonts.invalid/css"); p { color: #234 }"#))
         server.put("/face", title: "Face", #"<style>@font-face { font-family: M; src: url(https://files.invalid/m.woff2) } p { font-family: M }</style><p>Face</p>"#)
+        server.put("/streams", title: "Streams", "<p>Streams</p><script>fetch('/late')</script>")
+        server.put("/late", .init(type: "text/plain", body: "done", delay: 8))
         server.put("/whole", title: "Whole", "<p>Whole</p>")
         server.put("/two", title: "Two", #"<img src="http://plain.invalid/a.png"><script src="https://cdn.invalid:8443/a.js"></script><img src="https://pictures.invalid/a.png"><p>Two</p>"#)
         let hub = BrowserHub(persistent: false), chat = OpenChat.still(folder: project.path, model: "m", tool: "codex", phase: .running), id = chat.id
@@ -75,6 +77,12 @@ extension Tests {
         let home = Set([server.url("/import"), server.url("/own.css")].map(\.absoluteString))
         check(await until { lacks() == ["fonts.invalid"] && home.isSubset(of: visits.map(\.url.absoluteString)) } && visits.filter { $0.url.host() == "fonts.invalid" }.allSatisfy { $0.stopped == .internet } && visits.contains { $0.stopped == .internet }
               && visits.allSatisfy { ($0.stopped == nil) == ($0.url.host() != "fonts.invalid") } && Set(visits.map(\.page)).count == 1, "The hub hears where the page went, and of what was kept from it as that: \(visits)")
+        // One that goes on is heard of while it does. This one is answered after eight seconds, long after it is looked for.
+        visits = []
+        let asked = ContinuousClock.now
+        await go("/streams")
+        let late = await until { visits.contains { $0.url.path == "/late" } }, waited = ContinuousClock.now - asked
+        check(late && waited < .seconds(7) && visits.contains { $0.url.path == "/late" && $0.stopped == nil }, "A request that is still open is told of: \(waited), \(visits.map(\.url.path))")
         visits = []
         _ = await hub.enter("https://outside.invalid/", in: chat)
         check(await until { visits.contains { $0.url.host() == "outside.invalid" && $0.stopped == .internet } } && !visits.contains { $0.url.host() == "outside.invalid" && $0.stopped == nil }, "A page that is not opened was kept out as well: \(visits)")

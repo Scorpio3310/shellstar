@@ -505,6 +505,8 @@ struct ChatBlockView: View {
                     guard let step = line.step, let chat = state.terminals.chats.first(where: { $0.conversation === conversation }) else { return }
                     state.git.go(step, state.gitChat(chat))
                 })
+            } else if note.away != nil {
+                AwayLineView(state: state, chat: state.chat(of: conversation), note: note)
             } else { ChatNoteView(note: note, stop: note.running.map { id in { Task { await conversation.end(command: id) } } }) }
         case .compaction(_, let compaction):
             ChatCompactionView(compaction: compaction)

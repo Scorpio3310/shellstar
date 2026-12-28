@@ -376,6 +376,10 @@ struct ChatProblemCard: View {
     /// What can be done, in a sentence.
     private var advice: String? {
         let name = chat.harness.name, newest = turn == Self.program || conversation.newest(turn)
+        // While nobody is there it waits for its engine.
+        if case .failed = problem, let until = chat.away?.engineUntil, conversation.turns.last?.id == turn {
+            return "It goes on by itself once \((chat.engine ?? state.engine).name) answers, until \(LaterClock().time(until))."
+        }
         switch problem {
         case .failed:
             guard newest else { return nil }

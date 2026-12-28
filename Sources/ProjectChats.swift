@@ -54,11 +54,12 @@ struct ProjectChats: View {
                 case .earlier(let chat): earlier(chat)
                 }
             }
-            if list.more {
-                Button(Self.all(state.chats.count, shown: list.shown.count)) { state.show(.chats) }
+            // A chat that is hidden is only shown again from there.
+            if list.more || state.labels.of.values.contains(where: { $0.hidden && $0.folder == state.path }) {
+                Button("Show All") { state.show(.chats) }
                     .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(ChatInk.secondary)
                     .padding(.leading, ProjectPage.inset + 25).padding(.top, 9)
-                    .help("Browse and search this folder’s \(state.chats.count) chats (⇧⌘O)")
+                    .help("Browse and search the project’s chats, or those of every project (⇧⌘O)")
             }
             // OpenClaw keeps its chats per agent, and nothing says which folder one ran in.
             if !state.harness.keepsTranscripts {
@@ -81,10 +82,6 @@ struct ProjectChats: View {
             .disabled(state.catalog.state != .ready || !state.available(state.path) || blocker != nil)
             .chatRowMenu(state, NotedChat(chat, folder: state.path), folder: state.path)
     }
-
-    /// The way to the list. It says how many are in it, but not where the page shows as many besides: chats that were just
-    /// begun, or that work in a worktree, are in no record of this folder, and "Show All 4" under five would be wrong.
-    static func all(_ count: Int, shown: Int) -> String { count > shown ? "Show All \(count)" : "Show Earlier Chats" }
 
     /// When an open chat was last used: by its record, or by its own last turn, where that is later or the record is another
     /// folder's, as a worktree's is.

@@ -317,7 +317,7 @@ struct SidebarWorktree: Equatable {
     /// The origin is the repository's real path. git writes real paths, /private/var where the folder was opened as
     /// /var, and Foundation's standard form of a path takes the /private off again: neither is how the list may have it.
     /// `PickerState.sidebarPlace` compares it with the real path of each project.
-    private static func read(_ folder: String) -> SidebarWorktree? {
+    static func read(_ folder: String) -> SidebarWorktree? {
         guard let (top, data) = Git.place(for: folder) else { return nil }
         var isFolder: ObjCBool = false
         guard fm.fileExists(atPath: top.appendingPathComponent(".git").path, isDirectory: &isFolder), !isFolder.boolValue,
@@ -341,7 +341,7 @@ struct SidebarWorktree: Equatable {
         if fm.fileExists(atPath: path) { reals[path] = found }
         return found
     }
-    private static func real(_ path: String) -> String {
+    static func real(_ path: String) -> String {
         guard let pointer = realpath(path, nil) else { return path }
         defer { free(pointer) }
         return String(cString: pointer)
@@ -356,7 +356,8 @@ extension PickerState {
     /// Where a folder's chats are listed: under the repository a linked worktree was made from, when that is listed,
     /// else under the folder itself. A worktree that was pinned is a project of its own.
     func sidebarPlace(of folder: String) -> String {
-        guard !projects.contains(where: { $0.path == folder && $0.pinned }), let origin = SidebarWorktree.of(folder)?.origin else { return folder }
+        // Asked for every project whenever the list is drawn: what is no worktree is known without going through them.
+        guard let origin = SidebarWorktree.of(folder)?.origin, !projects.contains(where: { $0.path == folder && $0.pinned }) else { return folder }
         if projects.contains(where: { $0.path == origin }) { return origin }
         // The repository may be listed by a path with a link in it, as /var is one to /private/var.
         return projects.first { SidebarWorktree.realPath($0.path) == origin }?.path ?? folder

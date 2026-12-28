@@ -100,7 +100,7 @@ struct PickerView: View {
                                placement: .sidebar, prompt: "Search"))
         .sheet(isPresented: presented(.models)) { ModelBrowser(state: state) }
         .modifier(UnloadConfirmation(state: state, screen: .projects))
-        .sheet(isPresented: presented(.chats)) { ChatBrowser(state: state) }
+        .sheet(isPresented: presented(.chats)) { ChatBrowser(state: state, room: sheetRoom) }
         .chatNaming(state, over: .projects)
         .sheet(isPresented: presented(.options)) { LaunchOptionsSheet(state: state) }
         .sheet(isPresented: presented(.worktree)) { WorktreeSheet(state: state) }

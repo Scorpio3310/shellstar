@@ -1289,6 +1289,7 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=labels runs the checks of names, pins and hiding of chats alone, and =goto those of Go To… and of the
         // list of all chats. goto-speed says how long that list and a letter take with five thousand chats.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "labels" { try await chatLabels(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "goto" { try await goTo(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "search-speed" { try await chatIndexSpeed(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "search-pictures" { try await chatIndexPictures(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
@@ -2175,6 +2176,7 @@ struct Tests {
         try await gitCrashes(temp)
         try await chatIndex(temp)
         try await chatLabels(temp)
+        try await goTo(temp)
         try await runLater(temp)
     }
 

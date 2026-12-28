@@ -1045,6 +1045,11 @@ struct Store {
     private func save(_ items: [Project]) throws {
         try write(items.map { "\($0.time)\t\($0.path)\n" }.joined(), "recent-folders")
     }
+    /// How many folders are remembered besides the pinned ones. The Terminal menu shows fewer (`MAX_RECENTS`): it is a list to look
+    /// through, and the window's Go To… and Show All have every project's chats.
+    static let mostFolders = 200
+    /// A launch, as the launcher script says it, with how many folders its own menu shows.
+    func record(launch path: String, time: Int, shown: Int) throws { try record(path, time: time, limit: max(shown, Store.mostFolders)) }
     func record(_ path: String, time: Int, limit: Int) throws {
         guard printable(path), path.hasPrefix("/") else { throw LauncherError.invalid }
         try locked {

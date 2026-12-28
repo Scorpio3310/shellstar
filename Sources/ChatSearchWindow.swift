@@ -13,6 +13,7 @@ extension PickerState {
                                           called: { [weak self] in self?.labels.label($0)?.name }, hidden: { [weak self] in self?.labels.hidden ?? [] })
         inside.begin()
         holdSearch()
+        roll.source = ChatRoll.Source(projects: { [weak self] in self?.projects.map { ($0.path, $0.pinned) } ?? [] }, views: { [weak self] in self?.viewChatRecord() ?? [] })
     }
     /// The index is not made while a chat works: the disk and the memory are the model's then.
     private func holdSearch() {

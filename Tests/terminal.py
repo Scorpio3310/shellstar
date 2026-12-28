@@ -1563,6 +1563,13 @@ else:
         assert len(frames) > 8 and all(frame.count(b"\n") < size[0] for frame in frames), size
     print("PASS  Menus, pickers and help fit windows down to 2 rows of 6 columns")
     recents.write_text("".join(f"{900 - n}\t/nowhere/dir-{n:03d}\n" for n in range(300)))
+    # The app remembers more folders than this menu shows: fifteen, or as many as the config says.
+    start()
+    wait_for("settings")
+    press("\x1b[F","dir-014")
+    press("q")
+    stop()
+    (config/"config").write_text(settings + "MAX_RECENTS=300\n")
     start()
     wait_for("settings")
     press("\x1b[F","dir-299")

@@ -687,8 +687,6 @@ extension Tests {
               "A chat that is open is not listed a second time among the earlier ones")
         check(names(mixed.shown).first == sample[0].id, "and stands by when it was last used: \(names(mixed.shown))")
         check(ProjectChats.entries(open: [], earlier: sample).shown.count == min(5, sample.count), "At most five are on the page")
-        check(ProjectChats.all(24, shown: 5) == "Show All 24" && ProjectChats.all(4, shown: 5) == "Show Earlier Chats" && ProjectChats.all(5, shown: 5) == "Show Earlier Chats",
-              "The way to the list says how many are in it, unless the page shows as many besides")
         var kept = sample
         kept[3].pinned = true
         check(names(ProjectChats.entries(open: [works, idle], earlier: kept, most: 6, pinned: { $0 === idle }).shown).prefix(4) == ["Works", "Idle", kept[3].id, sample[0].id],

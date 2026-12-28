@@ -226,24 +226,70 @@ enum ChatRecords {
     /// that another program began, one without a prompt, one of a folder the app does not list.
     /// But one that began in the Chat view belongs here whatever its harness's list says of it.
     static func about(_ record: ChatRecord, _ folders: Folders) -> About? {
-        guard var said = said(record, folders) else { return record.view }
+        guard var said = said(record, folders).map({ About(folder: $0.folder, title: $0.chat.title) }) else { return record.view }
         if said.title.isEmpty { said.title = record.view?.title ?? "" }
         return said
     }
-    private static func said(_ record: ChatRecord, _ folders: Folders) -> About? {
+    /// The same with all that a list says of it, as its harness's own list has it: for the list of all chats (`ChatRoll`). What a
+    /// look at a database didn't ask, as it would have for every row, is asked here for the one.
+    static func chat(_ record: ChatRecord, _ folders: Folders, places: Places) -> (folder: String, chat: Chat)? {
+        guard var (folder, chat) = said(record, folders) ?? record.view.map({ ($0.folder, Chat(id: record.session, title: $0.title, time: record.time)) }) else { return nil }
+        more(&chat, record, folder, places)
+        if chat.title.isEmpty { chat.title = record.view.map(\.title).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled chat" }
+        (chat.harness, chat.inView, chat.said) = (record.harness, record.view != nil, nil)
+        return (folder, chat)
+    }
+    /// The model, the branch and the size of a conversation whose harness keeps a database, and the first prompt of one that has no
+    /// title, by the rules of those harnesses' lists.
+    private static func more(_ chat: inout Chat, _ record: ChatRecord, _ folder: String, _ places: Places) {
+        let session = record.session
+        switch record.harness {
+        case "codex":
+            guard let facts = record.file.flatMap(CodexStore.facts(in:)) else { return }
+            (chat.model, chat.tokens) = (facts.model, facts.tokens)
+        case "opencode":
+            guard let facts = ([places.acp.opencode] + kept(record.harness, in: folder, places)).lazy.compactMap({ OpenCodeStore.facts(of: session, at: $0) }).first else { return }
+            (chat.model, chat.tokens) = (facts.model, facts.tokens)
+        case "hermes":
+            let found: (model: String, branch: String, first: String?)? = Usage.consult(places.acp.hermes) { database in
+                let has = Histories.columns(of: "sessions", in: database)
+                func column(_ name: String) -> String { has.contains(name) ? name : "NULL" }
+                let own = Histories.rows(database, "SELECT \(column("model")), \(column("git_branch")) FROM sessions WHERE id = ?1", [session]) {
+                    (Histories.word(Histories.text($0, 0), limit: 120), Sessions.tidy(Histories.text($0, 1)) ?? "")
+                }?.first
+                let asks = chat.title.isEmpty && Histories.columns(of: "messages", in: database).isSuperset(of: ["session_id", "role", "content"])
+                let first = !asks ? nil : Histories.rows(database, "SELECT content FROM messages WHERE session_id = ?1 AND role = 'user' ORDER BY rowid LIMIT 1", [session]) { Histories.text($0, 0) }?.first
+                return (own?.0 ?? "", own?.1 ?? "", first)
+            }
+            guard let found else { return }
+            (chat.model, chat.branch) = (found.model, found.branch)
+            if let text = found.first { chat.title = (text.hasPrefix("[") ? written(text) : nil) ?? Sessions.tidy(text) ?? "" }
+        case "goose" where chat.title.isEmpty:
+            let first: String? = Usage.consult(places.acp.goose) { database in
+                guard Histories.columns(of: "messages", in: database).contains("content_json") else { return nil }
+                return Histories.rows(database, "SELECT content_json FROM messages WHERE session_id = ?1 AND role = 'user' ORDER BY rowid LIMIT 1", [session]) { Histories.text($0, 0) }?.first
+            }
+            chat.title = first.flatMap(written) ?? "CLI Session"
+        default: break
+        }
+    }
+    /// The words of a prompt that is kept as JSON.
+    private static func written(_ text: String) -> String? { (try? JSONSerialization.jsonObject(with: Data(text.utf8))).flatMap(Histories.text(of:)) }
+
+    private static func said(_ record: ChatRecord, _ folders: Folders) -> (folder: String, chat: Chat)? {
         // A row of a database said it all already.
-        if let folder = record.folder, let title = record.title { return About(folder: folder, title: title) }
-        func found(_ found: FoundChat?) -> About? {
+        if let folder = record.folder, let title = record.title { return (folder, Chat(id: record.session, title: title, time: record.time)) }
+        func found(_ found: FoundChat?) -> (folder: String, chat: Chat)? {
             guard let found else { return nil }
             // A session of Mistral Vibe's can name two folders.
             let named = found.folder.split(separator: "\n").lazy.compactMap { folders.named(String($0)) }.first
             // One that lies under a folder but names another is in no list, and nothing would open it.
             guard let named, record.folder == nil || record.folder == named else { return nil }
-            return About(folder: named, title: found.chat.title)
+            return (named, found.chat)
         }
         guard let file = record.file else { return nil }
         return switch record.harness {
-        case "claude": Sessions.summary(file, id: record.session, time: record.time).flatMap { chat in record.folder.map { About(folder: $0, title: chat.title) } }
+        case "claude": Sessions.summary(file, id: record.session, time: record.time).flatMap { chat in record.folder.map { ($0, chat) } }
         case "pi": found(PiStore.pi.summary(file, time: record.time))
         case "omp": found(PiStore.omp.summary(file, time: record.time))
         case "qwen": found(QwenStore.summary(file, time: record.time))

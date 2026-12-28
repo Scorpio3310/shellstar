@@ -464,6 +464,10 @@ final class PickerState {
     /// The chat whose name the sheet asks for, and the one that was hidden last, which Undo shows again (see ChatRowMenu.swift).
     var naming: NotedChat?
     var hid: HiddenChat?
+    /// Every project's earlier chats, for Go To… and Show All (ChatRoll.swift), what Show All shows of them (ChatBrowser.swift), and
+    /// where the person was in this run (GoTo.swift). The checks give a list with folders of their own.
+    @ObservationIgnored var roll = ChatRoll.standard()
+    @ObservationIgnored let shelf = ChatShelf()
     /// The chat the sheet has highlighted, by its `Chat.key`.
     var highlightedChat = ""
     /// Run Later. Read from its file the first time it is asked for, and nothing in it starts by itself.
@@ -901,12 +905,8 @@ final class PickerState {
         return catalog.models.filter { query.isEmpty || $0.id.localizedCaseInsensitiveContains(query)
             || $0.alias.localizedCaseInsensitiveContains(query) }
     }
-    var chatOptions: [Chat] {
-        let query = chatSearch.trimmingCharacters(in: .whitespaces)
-        return chats.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
-            || $0.model.localizedCaseInsensitiveContains(query) || $0.branch.localizedCaseInsensitiveContains(query)
-            || harness($0.harness).name.localizedCaseInsensitiveContains(query) }
-    }
+    /// What Show All lists, top to bottom (see `ChatShelf`).
+    var chatOptions: [Chat] { shelf.made(self).rows.map(\.chat) }
     /// Why an earlier chat cannot go on from here. Nil when it can: its harness can run on this project's engine, and
     /// can open one chat by its id. One that is not installed can be chosen, and the window says how it is installed.
     func blocker(_ chat: Chat) -> String? {
@@ -1769,7 +1769,7 @@ final class PickerState {
             worktreeDraft = branchToCome ?? Git.suggestion()
             planWorktree()
         }
-        if next == .chats { highlightedChat = offered }
+        if next == .chats { shelf.open(self); highlightedChat = offered }
         if next == .later { laterOpened() }
         if next == .models {
             if let chosen, !chosen.blocked { highlightedModel = chosen.id }
@@ -3125,8 +3125,13 @@ final class PickerState {
     }
     /// Goes on with an earlier chat, in the harness it ran in, whichever one the project uses now.
     func resume(_ chat: Chat) {
+        // Show All has chats of other folders too, and hidden ones.
+        if screen == .chats, let row = shelf.row(chat.key), row.folder != path || !chats.contains(chat) { return resume(row) }
         // The list may still belong to the project that was selected a moment ago.
         guard chatsPath == path, chats.contains(chat) else { return }
+        goOn(with: chat)
+    }
+    func goOn(with chat: Chat) {
         // The ended chat whose Resume opened the list (see `pick`) gives it its place.
         let row = terminals.chats.first { $0.id == requestedReplacing && $0.over }
         if screen != .projects { show(.projects) }

@@ -50,6 +50,7 @@ import SwiftUI
         state.catalog = result
         state.quit = {}
         state.stillThere = { ViewChatPresence.of($0, places: ViewChatPresence.Places(claude: places.claude, codex: places.codex, pi: places.pi, acp: acp)) }
+        state.roll = ChatRoll(places: places)
         let terminals = state.terminals
         terminals.effects = ChatEffects(active: { false }, bounce: {}, badge: { _ in }, bell: { _ in })
         terminals.chatMode.engine = { [weak self, started] chat, _ in
@@ -94,6 +95,7 @@ import SwiftUI
     }
     /// A list that is read again says nothing of it: each harness's is read in its turn, on one queue.
     func read() async { for _ in 0 ..< 60 { _ = await Histories.reading {}; await Task.yield() } }
+    func roll() async { state.beginSearch(); state.roll.look(again: true); await state.roll.settled() }
     func note(_ chat: Chat, in folder: String) -> NotedChat { NotedChat(chat, folder: folder) }
     /// Every file below the harnesses' folders, by its path, with its bytes.
     func bytes() -> [String: Data] {

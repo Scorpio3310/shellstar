@@ -216,7 +216,7 @@ struct Launcher {
                 try store.assign(args[1], harness: args[2].isEmpty ? nil : args[2])
             case "--record" where args.count == 4:
                 guard let time = Int(args[2]), let limit = Int(args[3]) else { throw LauncherError.invalid }
-                try store.record(args[1], time: time, limit: limit)
+                try store.record(launch: args[1], time: time, shown: limit)
             case "--edit" where args.count == 3 && ["toggle","remove"].contains(args[1]):
                 try store.edit(args[2], operation: args[1])
             case "--restore" where args.count == 4:

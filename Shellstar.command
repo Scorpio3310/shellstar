@@ -173,7 +173,7 @@ MODEL=""
 # Where "browse" (b) looks and "new project" (+) creates folders. Separate several with ':'.
 PROJECT_ROOTS="$roots"
 
-# How many recent folders to remember (pinned ones don't count)
+# How many recent folders to show in this menu (pinned ones don't count). The app remembers more
 MAX_RECENTS=15
 
 # A folder joins the recent list when its session ends normally, or once it has run this many
@@ -340,7 +340,7 @@ build_items() {
     IT_P+=("${PIN_P[i]}"); IT_T+=("$t"); IT_PIN+=(1)
   done
   NPINS=${#PIN_P[@]}
-  for ((i=0; i<${#REC_P[@]}; i++)); do
+  for ((i=0; i<${#REC_P[@]} && ${#IT_P[@]}<NPINS+MAX_RECENTS; i++)); do
     is_pinned "${REC_P[i]}" && continue
     IT_P+=("${REC_P[i]}"); IT_T+=("${REC_T[i]}"); IT_PIN+=(0)
   done

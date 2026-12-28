@@ -296,6 +296,55 @@ private final class BrowserHomeWindow: NSWindow {
     }
 }
 
+/// Text goes into the page as the agent gave it. macOS makes typographic quotes, dashes and dots of what is typed, and puts
+/// the person's text replacements in: right for a letter of theirs, and wrong for the JSON, the code or the exact words an
+/// agent types. So these rest while the agent types, and only then: the person's own typing keeps them.
+@MainActor enum PlainTyping {
+    static let substitutions = ["QuoteSubstitution", "DashSubstitution", "TextReplacement"]
+    /// How the person has them, taken as the first page begins: WebKit keeps one setting for all pages of the app.
+    private static var were: [String: Bool] = [:]
+    private static var kept: [String: Bool] = [:]
+    private static var holders = 0
+
+    static func begin(_ view: WKWebView) {
+        if holders == 0 {
+            for name in substitutions {
+                were[name] = isOn(name, view)
+                kept[name] = own(name)
+            }
+        }
+        holders += 1
+        for name in substitutions where were[name] == true { set(name, false, view) }
+    }
+    static func end(_ view: WKWebView) {
+        holders -= 1
+        for name in substitutions where were[name] == true {
+            set(name, true, view)
+            // WebKit writes each change down as if the person had chosen it: one they never chose goes on following macOS.
+            if holders == 0, kept[name] == nil { UserDefaults.standard.removeObject(forKey: key(name)) }
+        }
+    }
+    private static func key(_ name: String) -> String { "WebAutomatic\(name)Enabled" }
+    /// What the app's own settings say of it, macOS's aside.
+    private static func own(_ name: String) -> Bool? {
+        Bundle.main.bundleIdentifier.flatMap { UserDefaults.standard.persistentDomain(forName: $0) }?[key(name)] as? Bool
+    }
+    static func isOn(_ name: String, _ view: WKWebView) -> Bool? {
+        let selector = NSSelectorFromString("isAutomatic\(name)Enabled")
+        guard view.responds(to: selector), view.responds(to: NSSelectorFromString("setAutomatic\(name)Enabled:")) else { return nil }
+        typealias Getter = @convention(c) (AnyObject, Selector) -> Bool
+        return unsafeBitCast(view.method(for: selector), to: Getter.self)(view, selector)
+    }
+    /// The page's own process is told only of a change, and another page may have made this one already.
+    private static func set(_ name: String, _ on: Bool, _ view: WKWebView) {
+        let selector = NSSelectorFromString("setAutomatic\(name)Enabled:")
+        typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
+        let setter = unsafeBitCast(view.method(for: selector), to: Setter.self)
+        if isOn(name, view) == on { setter(view, selector, !on) }
+        setter(view, selector, on)
+    }
+}
+
 /// Keys by the names the DOM gives them, as the agent writes them, and characters by where they are on a US keyboard.
 private enum Keys {
     struct Stroke {
@@ -1251,6 +1300,8 @@ private struct Unchecked: @unchecked Sendable {
         ensureWindow()
         pointer?.typing()
         stepped()
+        PlainTyping.begin(webView)
+        defer { PlainTyping.end(webView) }
         let seen = keyups
         var sent = 0
         parts: for part in Self.typed(text) {

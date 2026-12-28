@@ -11,6 +11,7 @@ extension Tests {
         try await partsNames(temp)
         try await partsChoose(temp)
         try await partsDepends(temp)
+        try await partsPlain(temp)
     }
 
     /// A shell with a list at the left and a main part, each of which scrolls by itself.
@@ -155,5 +156,30 @@ extension Tests {
         check(reply.ok && reply.text.hasPrefix("Filled 4 fields."), "A field that is ready only once another was filled is waited for: \(reply.text)")
         reply = await bench.send(.fill, BrowserArguments(fields: [.init(name: "Country", value: "Italy"), .init(name: "Code", value: "1")]))
         check(!reply.ok && reply.text.hasPrefix("Filled: Country.") && reply.text.contains("is disabled"), "One that stays shut ends the form as before: \(reply.text)")
+    }
+
+    /// What the agent types is what stands in the page: no typographic quotes, dashes or dots. The person's setting is as it was.
+    static func partsPlain(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/editor", title: "Editor", "<label>Slug <input id=s></label><div id=e contenteditable role=textbox aria-label=Body style='min-height:40px'></div>")
+        await bench.open("/editor")
+        let tab = bench.hub.tabs[bench.chat.id]!, names = PlainTyping.substitutions, before = names.map { PlainTyping.isOn($0, tab.webView) }
+        check(!before.contains(nil), "WebKit has the three settings: \(before)")
+        let words = "He said \"hi\" -- it's teh 1/2 ... \"end\"", json = "{\"name\": \"shop\", \"note\": \"it's -- fine\", \"list\": [\"a\", \"b\"], \"more\": \"beyond sixty characters\"}"
+        for text in [words, json] {
+            let reply = await bench.send(.fill, BrowserArguments(ref: "Body", text: text)).text
+            let there = await engineValue(tab, "document.getElementById('e').textContent")
+            check(there == text, "An editor gets the agent's text as it is: \(there) \(reply)")
+        }
+        _ = await bench.send(.type, BrowserArguments(ref: "Slug", text: "\"x\" -- y's ... "))
+        let slug = await engineValue(tab, "document.getElementById('s').value")
+        check(slug == "\"x\" -- y's ... ", "And so does a field that is typed into: \(slug)")
+        check(names.map { PlainTyping.isOn($0, tab.webView) } == before, "Afterwards the person has them as before")
+        // Two pages at once, one of which is done first.
+        let other = BrowserTab(chat: UUID(), project: temp.path, store: .nonPersistent())
+        PlainTyping.begin(tab.webView); PlainTyping.begin(other.webView); PlainTyping.end(tab.webView); PlainTyping.end(other.webView)
+        check(names.map { PlainTyping.isOn($0, tab.webView) } == before, "Two agents that type at once leave them as they were too")
+        other.close()
     }
 }

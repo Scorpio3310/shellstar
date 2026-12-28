@@ -612,6 +612,7 @@ extension Tests {
         let one = history.lines(NetworkHistoryQuery(since: now.addingTimeInterval(-365 * 86_400), chat: second), now: now)
         check(one.count == 1 && one.first?.host == "api.anthropic.com", "One chat's lines are that chat's alone")
         try networkHistoryWent(base)
+        try networkHistoryCleared(base)
         let choices = try await history.choices()
         check(choices.harnesses == ["claude", "codex"] && choices.projects == ["/p/one", "/p/two"], "The pickers offer the harnesses and projects the history has")
 
@@ -645,6 +646,40 @@ extension Tests {
         history.settle()
         check(during == right && open == ["broke.example 1", "went.example 1"] && sites() == right && days() == right, "What was stopped didn't go online: \(during), \(open), \(sites()), \(days())")
         check(history.flows(chat: id).flows.count == 4 && history.everBlocked(), "It is still known that it was stopped")
+    }
+
+    /// Cleared while a chat runs: what it reaches after that is in the window, and goes after 30 days like any other.
+    private static func networkHistoryCleared(_ base: URL) throws {
+        let file = base.appendingPathComponent("cleared/network.sqlite"), now = Date(), id = UUID()
+        guard let history = NetworkHistory(file: file) else { return check(false, "The history opens") }
+        func keep(_ n: Int64, _ host: String) {
+            history.keep(NetFlow(id: n, chat: id, started: now, ended: now, host: host, address: host + ":443", port: 443, seenBy: .proxy, chain: ["claude"], cause: .unknown, sent: 1, received: 1, outcome: .closed))
+        }
+        func sites() -> [String] { history.lines(NetworkHistoryQuery(since: now.addingTimeInterval(-3_600)), now: now).map(\.host).sorted() }
+        history.began(NetworkHistory.Chat(id: id, project: "/p/one", harness: "claude", model: "m", engine: "oMLX", started: now, blocked: false))
+        keep(1, "before.example")
+        history.settle()
+        history.clear()
+        let empty = sites()
+        keep(2, "after.example")
+        history.settle()
+        let during = sites()
+        history.ended(id, at: now)
+        history.settle()
+        check(empty.isEmpty && during == ["after.example"] && sites() == ["after.example"], "Cleared, a chat that runs goes on being kept: \(empty), \(during), \(sites())")
+        // As an earlier version left them: connections of a chat with no record, which no window shows and nothing took away.
+        _ = try? Process.run(URL(fileURLWithPath: "/usr/bin/sqlite3"), arguments: [file.path, "INSERT INTO flows SELECT 'gone', id, started, ended, host, address, port, seen, chain, cause, sent, received, outcome FROM flows"]).waitUntilExit()
+        func stored() -> String {
+            let ask = Process(), out = Pipe()
+            (ask.executableURL, ask.arguments, ask.standardOutput) = (URL(fileURLWithPath: "/usr/bin/sqlite3"), [file.path, "SELECT group_concat(chat = 'gone') FROM flows"], out)
+            guard (try? ask.run()) != nil else { return "" }
+            ask.waitUntilExit()
+            return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let had = stored()
+        history.tidy(now: now)
+        history.settle()
+        check(had == "0,1" && stored() == "0", "and what one before 1.0.4 left without a record goes: \(had), \(stored())")
     }
 
     private static func networkHistory(_ base: URL) throws {

@@ -296,6 +296,8 @@ final class NetworkHistory: @unchecked Sendable {
         // Raw connections of chats that ended long enough ago, with what is counted past the cap.
         _ = execute("DELETE FROM flows WHERE chat IN (SELECT id FROM chats WHERE rolled = 1 AND COALESCE(ended, started) < ?1)", [.real(raw)])
         _ = execute("DELETE FROM more WHERE chat IN (SELECT id FROM chats WHERE rolled = 1 AND COALESCE(ended, started) < ?1)", [.real(raw)])
+        // Of chats that the history was cleared of while they ran, as versions before 1.0.4 did.
+        _ = run("DELETE FROM flows WHERE chat NOT IN (SELECT id FROM chats); DELETE FROM more WHERE chat NOT IN (SELECT id FROM chats)")
         _ = execute("DELETE FROM daily WHERE day < ?1", [.text(Self.day(daily))])
         _ = execute("DELETE FROM chats WHERE rolled = 1 AND COALESCE(ended, started) < ?1", [.real(daily.timeIntervalSince1970)])
         _ = run("COMMIT")
@@ -323,14 +325,15 @@ final class NetworkHistory: @unchecked Sendable {
     }
     var size: Int64 { queue.sync { used() } }
 
-    /// Clear Network History: everything goes, and the file is made small again.
+    /// Clear Network History: everything goes, and the file is made small again. A chat that runs is still known by its record: what it reaches
+    /// from now on is found by that, and goes with it when its time is up.
     func clear() {
         queue.sync {
             pending = [:]
             written = [:]
             overflow = [:]
             counts = [:]
-            _ = run("DELETE FROM flows; DELETE FROM more; DELETE FROM daily; DELETE FROM chats")
+            _ = run("DELETE FROM flows; DELETE FROM more; DELETE FROM daily; DELETE FROM chats WHERE ended IS NOT NULL")
             _ = run("VACUUM")
         }
     }

@@ -204,7 +204,8 @@ struct StuckWatch: Sendable {
         if step.waits == true { track.rested.formUnion(track.calls.keys) }
         if let file = step.file, let name = step.fileName { track.names[file] = name }
         switch step.failed {
-        case true? where beside:
+        // Several edits of one file in one message, that are all refused, are one try.
+        case true? where step.beside == true:
             track.failing.insert(step.call)
         case true?:
             track.failing.insert(step.call)

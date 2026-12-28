@@ -129,14 +129,40 @@ extension Tests {
             for t in 1 ... 5 { count += 1; _ = await look(crew.own(t), count) }
             check(await until(.seconds(2)) { chat.circles != nil } && chat.circles?.kind == .repeating && chat.circles?.count == 5 && chat.circles?.command == "ls",
                   "\(crew.harness): the chat's own five looks are one all the same: \(ran()) looks, \(String(describing: chat.circles))")
+            /// Four other steps, and what was found before is gone.
+            var others = 20
+            func clear() async {
+                for t in others + 1 ... others + 4 { for line in acpOther(t, crew.harness) { program.say(line) } }
+                others += 4
+                _ = await until { calls().contains { $0.title.hasSuffix("cat other-\(others).js") && $0.status == .done } }
+            }
             if crew.harness == "copilot" {
                 // A command that ends with an error is done, as Copilot CLI says it, with the code in its text.
                 for t in 1 ... 3 { for line in [acpLook("test-\(t)", as: "npm test")[0], acpEnd("test-\(t)", #"1 failed\n<shellId: 3 completed with exit code 1>"#)] { program.say(line) } }
                 check(await until(.seconds(2)) { chat.circles?.kind == .failing } && chat.circles?.count == 3, "copilot: three tests that fail the same are told as failures: \(String(describing: chat.circles))")
             }
+            if crew.harness == "qwen" {
+                // Three edits of one file in one message, that are all refused, are one try. Three such messages are a circle.
+                await clear()
+                func failed() -> Int { calls().count { $0.kind == .edit && $0.status == .failed } }
+                func refused(_ t: Int) async -> Bool {
+                    for line in (1 ... 3).flatMap({ acpEdit("edit-\(t)-\($0)", "\(t) \($0)") }) + (1 ... 3).map({ acpFailed("edit-\(t)-\($0)", "cart.js has been modified since it was read.") }) { program.say(line) }
+                    return await until { failed() == t * 3 }
+                }
+                check(await refused(1) && chat.circles == nil && chat.stuck == nil, "qwen: three edits of one file at once that are refused are one try: \(failed()), \(String(describing: chat.circles))")
+                let second = await refused(2), third = await refused(3)
+                check(second && third && chat.circles?.kind == .editing && chat.circles?.count == 3 && chat.circles?.file == "cart.js",
+                      "qwen: three times such a message is a circle: \(failed()), \(String(describing: chat.circles))")
+            }
             chats.close(chat)
             _ = await until { !chats.busy }
         }
+    }
+    private nonisolated static func acpEdit(_ id: String, _ words: String) -> [String] {
+        [acpUpdate(#"{"sessionUpdate":"tool_call","toolCallId":"\#(id)","status":"pending","title":"Edit: cart.js","content":[],"locations":[],"kind":"edit","rawInput":{"file_path":"/p/cart.js","old_string":"old \#(words)","new_string":"new \#(words)"},"_meta":{"toolName":"edit"}}"#)]
+    }
+    private nonisolated static func acpFailed(_ id: String, _ text: String) -> String {
+        acpUpdate(#"{"sessionUpdate":"tool_call_update","toolCallId":"\#(id)","kind":"edit","status":"failed","content":[{"type":"content","content":{"type":"text","text":"\#(text)"}}]}"#)
     }
     /// A step that is another each time, though it comes to the same: also where only its line says what it was.
     private nonisolated static func acpOther(_ t: Int, _ harness: String) -> [String] {

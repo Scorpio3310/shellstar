@@ -2036,7 +2036,7 @@ final class ChatSessionController {
         else { return }
         if call.kind == .edit || line?.range(of: #" \+ \d+ commands?$"#, options: .regularExpression) != nil { step.changes = true }
         step.agent = (agent ?? item.parent).map { HookPrint.of($0, key: key) }
-        if !known { step.loose = true } else if order.ends(id, as: (step.agent ?? "") + step.call) { step.beside = true }
+        if !known { step.loose = true } else if order.ends(id, as: (step.agent ?? "") + (step.file ?? step.call)) { step.beside = true }
         heard(.report(HookReport(step: step), window: nil))
     }
 

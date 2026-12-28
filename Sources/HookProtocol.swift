@@ -63,7 +63,7 @@ struct HookStep: Codable, Equatable, Sendable {
     var waits: Bool?
     /// The agent that did it, as a fingerprint. Nil for the chat's own.
     var agent: String?
-    /// It began before the same call had ended: the two ran side by side, and neither is done again.
+    /// It began before the same call, or another edit of the same file, had ended: the two ran side by side, and neither is done again.
     var beside: Bool?
     /// Nobody says whose it is, nor what came of it. It counts for no one, but what it changed is news for all.
     var loose: Bool?

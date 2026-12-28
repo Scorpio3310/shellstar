@@ -4,7 +4,7 @@
 
 ### New
 
-- **Stop one agent.** When one of several gets nowhere, **Stop** beside it ends that one, and the others and the chat go on. That was there in Claude Code and Codex, and is now in Mistral Vibe, OpenCode and Qwen Code too. In Mistral Vibe it ends before its next step. One that waits for your permission ends too, and what it asked is declined. Hermes Agent stops one when you ask it to. Copilot CLI, Goose and Oh My Pi have no way to stop one alone.
+- **Stop one agent.** When one of several gets nowhere, **Stop** beside it ends that one, and the others and the chat go on. That was there in Claude Code and Codex, and is now in Mistral Vibe, OpenCode and Qwen Code too. In Mistral Vibe it ends before its next step. One that waits for your permission ends too, and what it asked is declined. When several ask at once and Mistral Vibe does not say whose question it is, it ends once that question is answered. Hermes Agent stops one when you ask it to. Copilot CLI, Goose and Oh My Pi have no way to stop one alone.
 - **An agent in trouble says so.** From the third command in a row that failed or was refused, its row says "Its last 3 commands failed", so you see which one has lost its way.
 
 ### Mended

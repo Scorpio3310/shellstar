@@ -2,6 +2,24 @@ import Foundation
 import SQLite3
 
 extension AcpHistory {
+    /// Whether the session, or the one that a compaction went on in, has a message of the person's with those words since then. Nil where it
+    /// can't be told, as with `opencodeHas`.
+    static func hermesHas(_ text: String, in session: String, since: Date, at url: URL) -> Bool? {
+        Usage.consult(url) { database -> Bool? in
+            guard Histories.columns(of: "messages", in: database).isSuperset(of: ["session_id", "role", "content", "timestamp"]) else { return nil }
+            let next = Histories.columns(of: "sessions", in: database).isSuperset(of: ["id", "parent_session_id"]) ? " OR session_id IN (SELECT id FROM sessions WHERE parent_session_id = ?1)" : ""
+            let query = """
+                SELECT CAST(COUNT(*) AS TEXT), CAST(COALESCE(SUM(role = 'user' AND timestamp >= CAST(?2 AS REAL) AND instr(content, ?3) > 0), 0) AS TEXT)
+                FROM messages WHERE session_id = ?1\(next)
+                """
+            guard let found = Histories.rows(database, query, [session, String(since.timeIntervalSince1970 - 1), text], { row -> (all: String, same: String)? in
+                guard let all = Histories.text(row, 0), let same = Histories.text(row, 1) else { return nil }
+                return (all, same)
+            })?.first, found.all != "0" else { return nil }
+            return found.same != "0"
+        }
+    }
+
     /// Hermes Agent's conversation: the rows of its `messages` table (`HermesStore.database`, schema 35), with those of
     /// the sessions it went on in after it compacted this one (`end_reason` "compression"), oldest first, as Hermes
     /// itself shows it (`_dedupe_display_generations` in its `_store/messages.py`). A compaction keeps the turns it takes

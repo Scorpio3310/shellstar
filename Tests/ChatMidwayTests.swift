@@ -67,6 +67,7 @@ extension Tests {
         try await chatMidwayOwnWays()
         try await chatMidwayFell()
         try await chatMidwayDied()
+        try await chatMidwayHermesStopped()
         try await chatMidwayAgain()
         try await chatMidwayPi()
         try await chatMidwayCodex()
@@ -631,6 +632,40 @@ extension Tests {
             }
             how += " \(agent.words.count) prompts, \(agent.cancels) cancels, \(users()), waits \(chat.queued.map { "\($0.text) \($0.kept)" }), \(String(describing: chat.turns.last?.stop))"
             check(well && (when == .stopped || ones.allSatisfy { $0 }), "opencode: an error for the message's own request, \(when): \(ones) \(how)")
+            await chat.end()
+        }
+    }
+
+    /// Hermes Agent takes one that a Stop met into its conversation as the command it ended is over, and says nothing of it. Its database does.
+    static func chatMidwayHermesStopped() async throws {
+        let folder = fm.temporaryDirectory.appendingPathComponent("midway-hermes-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        let was = ChatSessionController.graceful
+        defer { ChatSessionController.graceful = was }
+        ChatSessionController.graceful = .milliseconds(30)
+        let told = ChatMidway.told("Also the tax")
+        for has in ["there", "in the next session", "before", "not"] {
+            let agent = StepAgent("hermes", takes: { agent, said in agent.over(said) }), database = folder.appendingPathComponent(has + ".db")
+            let engine = AcpEngine(harness: "hermes", grace: .milliseconds(600), databases: { [database] }) { _, _ in agent.program.agent }
+            let chat = ChatSessionController(harness: "hermes", folder: "/p", model: "demo-model") { _ in engine }
+            func row(_ session: String, _ text: String, _ at: Double) -> String {
+                "INSERT INTO messages VALUES ('\(session)', 'user', '[OUT-OF-BAND USER MESSAGE]\n\(text)\n[/OUT-OF-BAND USER MESSAGE]', \(Date().timeIntervalSince1970 + at))"
+            }
+            _ = Self.database(database, ["CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, timestamp REAL)", "CREATE TABLE sessions (id TEXT, parent_session_id TEXT)",
+                                         "INSERT INTO sessions VALUES ('ses_1', NULL), ('ses_2', 'ses_1'), ('ses_3', NULL)", row("ses_1", "Go", 0), row("ses_3", told, 1)]
+                              + (has == "there" ? [row("ses_1", told, 1)] : has == "before" ? [row("ses_1", told, -600)] : has == "not" ? [] : [row("ses_2", told, 1)]))
+            try await chat.send("Go")
+            agent.begin("a")
+            _ = await commandSoon { chat.transcript.item("a") != nil }
+            chat.draft = "Also the tax"
+            try await chat.enter()
+            _ = await commandSoon { agent.prompts.count == 2 && chat.queued.first?.given?.isEmpty == false }
+            await chat.stop()
+            _ = await commandSoon { chat.status == .idle }
+            try await Task.sleep(for: .milliseconds(80))
+            let shown = users(chat.transcript), took = has == "there" || has == "in the next session"
+            check(shown == ["Go", "a"] + (took ? ["Also the tax"] : []) && chat.queued.isEmpty && chat.draft == (took ? "" : "Also the tax"), "hermes: after Stop a message is in the chat where Hermes has it, and else in the field again (\(has)): \(shown) \(chat.draft)")
             await chat.end()
         }
     }

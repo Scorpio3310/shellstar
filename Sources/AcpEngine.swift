@@ -274,7 +274,7 @@ actor AcpEngine: ChatEngine {
     init(harness: String, messages: String? = nil, patience: Duration = .seconds(120), grace: Duration = .seconds(5), lull: Duration = .seconds(30),
          aliases: @escaping @Sendable () async -> [String: String] = { [:] }, cut: @escaping @Sendable (String, String) -> Bool = { _, _ in false },
          first: @escaping @Sendable (ChatStart) -> Duration? = { _ in nil }, vibe: URL? = nil, records: TimeInterval? = nil, sessions: URL = CopilotStore.root,
-         databases: @escaping @Sendable () -> [URL] = { [OpenCodeStore.database] + Fence.chats("opencode") }, connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
+         databases: (@Sendable () -> [URL])? = nil, connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
         self.harness = harness
         names = aliases
         self.cut = cut
@@ -286,7 +286,7 @@ actor AcpEngine: ChatEngine {
         if let vibe { crew.root = vibe }
         if let records { crew.patience = records }
         self.sessions = sessions
-        self.databases = databases
+        self.databases = databases ?? { harness == "hermes" ? [HermesStore.database] : [OpenCodeStore.database] + Fence.chats("opencode") }
         tag = messages ?? "acp-" + UUID().uuidString.prefix(8).lowercased()
         offered = Mutex(Offered(modes: AcpHarness.modes(harness), capabilities: .standard(harness)))
         (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
@@ -613,16 +613,18 @@ actor AcpEngine: ChatEngine {
         endSegment()
         emit(.user(id: one.id, one.message))
     }
-    /// Whether the agent has the message, though it answered with an error: an answer that only refuses it tells, and OpenCode's database.
+    /// Whether the agent has the message, though it answered with an error: an answer that only refuses it tells, and its database.
     /// Nil where neither does.
     private func arrived(_ one: Added, _ result: Result<AcpJSON, Acp.Failure>) async -> Bool? {
         if case .failure(let failure) = result, failure.refuses { return false }
-        if harness == "opencode", let session, let text = one.prompt.first?["text"]?.string {
+        if ["opencode", "hermes"].contains(harness), let session, let text = one.prompt.first?["text"]?.string {
             let databases = databases
             // It may be in the middle of something for a moment.
             for look in 0 ..< 3 {
                 if look > 0 { try? await Task.sleep(for: .milliseconds(200)) }
-                let told = await VibeCrew.away { databases().compactMap { AcpHistory.opencodeHas(text, in: session, since: one.at, at: $0) } }
+                let told = await VibeCrew.away { [harness] in
+                    databases().compactMap { harness == "hermes" ? AcpHistory.hermesHas(text, in: session, since: one.at, at: $0) : AcpHistory.opencodeHas(text, in: session, since: one.at, at: $0) }
+                }
                 if !told.isEmpty { return told.contains(true) }
             }
         }
@@ -1354,9 +1356,9 @@ actor AcpEngine: ChatEngine {
             return
         }
         if passing, turn != stopped, case .success = result, passed(turn) { return }
-        // OpenCode 1 writes a message down as it is given, and reads it with the next one: whether it has this one is asked before the
-        // stopped turn ends.
-        if turn == stopped, adding == .joins, case let given = added.filter(\.given), !given.isEmpty { return fell(given, shown: false, in: turn, result) }
+        // OpenCode 1 writes a message down as it is given, and Hermes Agent as the command that the Stop ended is over; both read it with the
+        // next one then. Whether they have this one is asked before the stopped turn ends.
+        if turn == stopped, [.joins, .command].contains(adding), case let given = added.filter(\.given), !given.isEmpty { return fell(given, shown: false, in: turn, result) }
         let stop: ChatTurn.Stop
         switch result {
         case .success(let value):

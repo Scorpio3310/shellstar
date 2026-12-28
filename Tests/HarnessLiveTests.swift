@@ -301,7 +301,7 @@ private final class LiveLaunch: Sendable {
             default:
                 // The checks' program leads the app's own places away from the person's: the harness writes in the run's home.
                 let records = harness == "vibe" ? ProcessInfo.processInfo.environment["HOME"].map { URL(fileURLWithPath: $0 + "/.vibe/logs/session/unified", isDirectory: true) } : nil
-                let database = URL(fileURLWithPath: (ProcessInfo.processInfo.environment["HOME"] ?? "/") + "/.local/share/opencode/opencode.db")
+                let database = URL(fileURLWithPath: (ProcessInfo.processInfo.environment["HOME"] ?? "/") + (harness == "hermes" ? "/.hermes/state.db" : "/.local/share/opencode/opencode.db"))
                 return AcpEngine(harness: harness, vibe: records, databases: { [database] }) { begun, words in
                 let pipe = try start(words, begun.folder)
                 return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() }, browser: .init(servers: launched == nil ? servers : []))

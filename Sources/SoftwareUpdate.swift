@@ -722,6 +722,8 @@ final class SoftwareUpdate {
         switch progress {
         case .downloading(let received, let total):
             let got = ByteCountFormatter.string(fromByteCount: received, countStyle: .file)
+            // Before anything has come, the size alone.
+            if received == 0 { return total.map { "Downloading… \(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file))" } ?? "Downloading…" }
             return total.map { "Downloading… \(got) of \(ByteCountFormatter.string(fromByteCount: $0, countStyle: .file))" } ?? "Downloading… \(got)"
         case .verifying: return "Checking the new version and its signature…"
         case .ready, .relaunching: return "Quitting to install the new version…"

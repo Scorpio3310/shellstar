@@ -703,7 +703,7 @@ extension Tests {
     /// The folders the updater makes for its downloads in the temporary folder.
     static func downloads() -> Set<String> {
         Set(((try? fm.contentsOfDirectory(atPath: fm.temporaryDirectory.path)) ?? [])
-            .filter { $0.hasPrefix("Shellstar-Update-") })
+            .filter { $0.hasPrefix(UpdateInstaller.mark) })
     }
 
     private static func updateInstall(_ root: URL, _ server: ReleaseServer, _ images: UpdateImages) async throws {
@@ -802,7 +802,7 @@ extension Tests {
         check(progress.get().last == images.size && checking.get() && version(of: installed) == "1.0.0",
               "The download says how far it is, the checks come after it, and the installed app is not touched yet")
         let attached = UpdateInstaller.run("/usr/bin/hdiutil", ["info"], within: .seconds(30))?.output ?? ""
-        check(downloads().isSubset(of: leftovers) && !attached.contains("Shellstar-Update-"),
+        check(downloads().isSubset(of: leftovers) && !attached.contains(UpdateInstaller.mark),
               "The disk image is detached and the download is gone")
         check(server.asked.withLock { $0.last?.headers["user-agent"] } == "Shellstar/1.0.0", "The download names Shellstar and its version as well")
 

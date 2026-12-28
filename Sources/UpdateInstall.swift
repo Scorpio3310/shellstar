@@ -329,7 +329,7 @@ enum UpdateInstaller {
         guard let requirement = setup.requirement, let wrapping = setup.imageRequirement, let identity = setup.identity else {
             throw UpdateFailure.unsigned
         }
-        let work = fm.temporaryDirectory.appendingPathComponent("Shellstar-Update-" + UUID().uuidString)
+        let work = fm.temporaryDirectory.appendingPathComponent(mark + UUID().uuidString)
         do { try fm.createDirectory(at: work, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
         catch { throw UpdateFailure.of(error, or: .download) }
         let root = work.appendingPathComponent("mount")
@@ -534,11 +534,14 @@ enum UpdateInstaller {
         rmdir(handOff.staged.deletingLastPathComponent().path)
     }
 
+    /// How the names of what an update puts into the temporary folder begin: whose they are is seen by the process's number.
+    static let mark = "Shellstar-Update-\(ProcessInfo.processInfo.processIdentifier)-"
+
     /// Runs a tool of the system with nothing to read, and stops it if it takes longer than it should: what it
     /// printed, and apart from that what it complained about. Nil when it could not start or was stopped.
     static func run(_ tool: String, _ arguments: [String], within limit: Duration) -> (status: Int32, output: String, errors: String)? {
         // What it says goes to files of its own, which never fill up and hold the tool up as a pipe could.
-        let name = "Shellstar-Update-\(UUID().uuidString)"
+        let name = mark + UUID().uuidString
         let said = fm.temporaryDirectory.appendingPathComponent(name + ".txt"), complained = fm.temporaryDirectory.appendingPathComponent(name + "-errors.txt")
         guard fm.createFile(atPath: said.path, contents: nil, attributes: [.posixPermissions: 0o600]),
               fm.createFile(atPath: complained.path, contents: nil, attributes: [.posixPermissions: 0o600]),

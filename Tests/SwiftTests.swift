@@ -1133,6 +1133,8 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=browserspeed times the browser's steps, and checks nothing: Tests/browser-speed.sh.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browserspeed" { try await browserSpeed(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "updater" { try await updater(temp); return }
+        // SHELLSTAR_TEST_ONLY=updatewindow runs the checks of the Software Update window alone, which "updater" has too.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "updatewindow" { try await updateWindow(temp); return }
         // Tests/hooks.sh runs the hooks' checks alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "hooks" { try await hooks(temp); return }
         // SHELLSTAR_TEST_ONLY=stuck runs the checks of Notice Stuck Chats alone.

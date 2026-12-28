@@ -364,8 +364,7 @@ enum UpdateWindow {
         if headed { window.styleMask.insert(.fullSizeContentView) } else { window.styleMask.remove(.fullSizeContentView) }
         window.titlebarAppearsTransparent = headed
         window.titleVisibility = headed ? .hidden : .visible
-        // Its content is as high as before, and the title bar beside it or not.
-        if let content = window.contentViewController?.view { window.setContentSize(content.fittingSize) }
+        // The content sets the window's height, and it grows and shrinks at its foot.
         window.setFrameTopLeftPoint(top)
     }
 }

@@ -58,7 +58,7 @@ extension Tests {
 
         // Notes of other shapes are text.
         for (notes, what) in [("", "none"), ("Fixes", "words alone"), ("- One\n- Two", "no heading"), ("## New\n- One\n## Good to know\n- Two", "another heading"), ("## New\nWords first.\n- One", "words before the items"),
-                              ("## New\n- One\n\nWords.\n\n## Mended\n- Two", "words between"), ("## New\n1. One", "numbers"), ("## New\n## Mended", "no item"), ("## New\n- One\n## New\n- Two", "a heading twice")] {
+                              ("## New\n- One\n\nWords.\n\n## Mended\n- Two", "words between"), ("## New\n1. One", "numbers"), ("## New\n- One\n1. Two", "numbers after the items"), ("## Mended\n- Two\n## New\nWords alone.", "words in the place of items"), ("## New\n## Mended", "no item"), ("## New\n- One\n## New\n- Two", "a heading twice")] {
             check(ReleaseRows(notes) == nil, "Notes with \(what) are shown as text")
         }
         let turned = ReleaseRows("# mended\n- One\n- Two\n# NEW\n- Three")
@@ -168,7 +168,7 @@ extension Tests {
         defer { window.contentViewController = nil; window.close() }
         try await settle(window)
         check(window.title == "Software Update" && window.titleVisibility == .visible && !window.styleMask.contains(.fullSizeContentView) && !window.titlebarAppearsTransparent, "As it asks GitHub it has a title bar as before")
-        let low = window.frame.height
+        let low = window.frame.height, top = window.frame.maxY
 
         let notes = try releaseNotes("1.0.3").replacingOccurrences(of: "1.0.3.png", with: "1.0.3.png#list.bullet,clock,terminal,person.2,asterisk")
         updates.phase = .available(updateRelease("1.0.4", notes))
@@ -184,7 +184,9 @@ extension Tests {
         check(!shown.contains { $0.text.contains("The way into the project's folder") }, "Nothing opens by itself")
         check(["Skip This Version", "Later", "Install and Relaunch"].allSatisfy { button($0) != nil }, "With the buttons under them")
         let closed = window.frame
-        check(closed.height == closed.height.rounded(), "It is a whole number of points high")
+        check(abs(closed.maxY - top) < 0.5, "Its top edge stays where it was as the title bar goes: \(top) and \(closed.maxY)")
+        let places = titles.compactMap { button($0)?.frame.minY }
+        check(places.count == titles.count && zip(places, places.dropFirst()).allSatisfy { $0 - $1 == 32 }, "The rows stand a whole number of points under each other, the lines between them taking no room: \(places)")
         check(closed.width == 560 && closed.height > 400 && closed.height < 570 && abs(window.contentView!.frame.height - closed.height) < 1, "The window is as high as that needs, and its content goes to its top edge: \(closed.size), \(window.contentView!.frame.size)")
 
         check(button(titles[2])?.press() == true, "A row can be pressed")
@@ -196,6 +198,10 @@ extension Tests {
         try await settle(window)
         shown = elements(window)
         check(shown.contains { $0.text.hasPrefix("A chat goes on on its own engine.") } && window.frame.height <= 575 && button("Install and Relaunch") != nil, "Then the rows scroll, the window is no higher than about 560, and the buttons stay: \(window.frame.height)")
+        let line = shown.first { $0.text == "A new version is out. You have 1.0.3." }, head = button(titles[5])
+        check(line.flatMap { line in head.map { (0 ... 14).contains(line.frame.minY - $0.frame.maxY) } } == true, "All of it has no room, so it begins at the top with its own words: \(line?.frame ?? .zero), \(head?.frame ?? .zero)")
+        check(ReleaseRowsView.goal(CGRect(x: 0, y: 40, width: 500, height: 100), most: 308) == nil && ReleaseRowsView.goal(CGRect(x: 0, y: 260, width: 500, height: 100), most: 308) == .bottom
+              && ReleaseRowsView.goal(CGRect(x: 0, y: 160, width: 500, height: 900), most: 308) == .top, "A row that is opened and all in view stays where it is, and one at the foot comes up as far as it needs")
         for row in [2, 5] { _ = button(titles[row])?.press() }
         try await settle(window)
         shown = elements(window)
@@ -209,6 +215,9 @@ extension Tests {
         try await settle(window)
         shown = elements(window)
         check(greeting()?.moves == false && button("Cancel") != nil && button("Later") == nil && button(titles[0]) != nil, "Downloading, the bar takes the buttons' place, and the rows stay")
+        check(shown.contains { $0.text.hasPrefix("Downloading… 1 KB of ") }, "It says how much has come: \(shown.filter { $0.text.hasPrefix("Downloading") }.map(\.text))")
+        updates.progress = .downloading(received: 0, total: 31_457_280)
+        check(updates.progressLine == "Downloading… 31.5 MB", "And before anything has, only how much it is: \(updates.progressLine)")
         aster = (false, false)
         updates.progress = .failed("The download is damaged.")
         try await settle(window)
@@ -239,6 +248,7 @@ extension Tests {
         try await settle(window)
         try await settle(window)
         check(!window.styleMask.contains(.fullSizeContentView) && window.titleVisibility == .visible && !window.titlebarAppearsTransparent && window.frame.height < 260 && low < 260, "Up to date, the window has its title bar again: \(window.frame.height)")
+        check(abs(window.frame.maxY - top) < 0.5 && abs(window.contentLayoutRect.height - (window.contentView?.fittingSize.height ?? 0)) < 1, "Its top edge is where it was then too, and it is as high as what it says: \(top) and \(window.frame.maxY), \(window.contentLayoutRect.height)")
     }
 
     /// Return is the blue button's, but not while a row has the keyboard's ring. Nothing answers at the disk image's address.

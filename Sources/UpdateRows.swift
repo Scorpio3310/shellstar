@@ -137,6 +137,9 @@ struct ReleaseRowsView: View {
     /// Room at both sides for the ring, which goes around what is in line with the text over the rows.
     static let room: CGFloat = 10
     @State private var more = [false, false]
+    /// The row that was just opened, until its new height is known.
+    @State private var opened: Int?
+    private static let space = "releaseRows"
     private static var line: some View { Rectangle().fill(ChatColumn.line).frame(height: 0.5).allowsHitTesting(false).accessibilityHidden(true) }
 
     /// For a picture of the window with some rows open.
@@ -147,11 +150,30 @@ struct ReleaseRowsView: View {
     }
 
     var body: some View {
+        ScrollViewReader { reader in
+            rows(reader)
+        }
+    }
+
+    /// Where a row that was opened goes when it reaches under the edge: up until all of it is in view, or, with more than there
+    /// is room for, to the top, so that it begins with its own words.
+    static func goal(_ row: CGRect, most: CGFloat) -> UnitPoint? { row.maxY <= most ? nil : row.height > most ? .top : .bottom }
+
+    private func rows(_ reader: ScrollViewProxy) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(notes.rows) { row in
                     // The lines take no room, so that the window is a whole number of points high and nothing moves by half a one.
-                    ReleaseRowView(row: row, open: open.contains(row.id), ringed: ring == row.id) { if open.remove(row.id) == nil { open.insert(row.id) } }
+                    ReleaseRowView(row: row, open: open.contains(row.id), ringed: ring == row.id) {
+                        if open.remove(row.id) == nil { open.insert(row.id); opened = row.id }
+                    }
+                        .id(row.id)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { place in
+                            guard opened == row.id else { return }
+                            opened = nil
+                            // Once the rows have the room that they grow to.
+                            if let goal = Self.goal(place, most: most) { Task { reader.scrollTo(row.id, anchor: goal) } }
+                        }
                         .focused($ring, equals: row.id)
                         .overlay(alignment: .top) { if row.id > 0 { Self.line } }
                 }
@@ -162,6 +184,7 @@ struct ReleaseRowsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Self.room)
         }
+        .coordinateSpace(.named(Self.space))
         .scrollBounceBehavior(.basedOnSize)
         // Where there is more above or below, a line says so.
         .onScrollGeometryChange(for: [Bool].self) { room in

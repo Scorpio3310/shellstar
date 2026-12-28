@@ -13,6 +13,7 @@
 - **One button for the pane beside the chat.** The globe and the arrows are gone from the bar. A button at its end, as the sidebar has one, opens the pane where you left it (⌃⌘I), and **Browser | Network** stand over the pane itself.
 - **An agent hears what its step really did in a page.** A button that turns the page dark or sends an order changes no text, so the agent was told that nothing had changed. Now it hears what looks different, what was sent and why a form wasn't, and after the third click that changes nothing it is told to stop and look for the reason.
 - **A chat that goes in circles says so once,** over the composer: what repeats, how often, and **Stop and Ask Why**. The note goes by itself once the model has moved on.
+- **Claude Code's chats no longer go unnoticed.** Claude Code deletes a chat 30 days after its last use. A week before the first one goes, the project's page says which and when, and **Keep Chats…** shows the one line it adds to Claude Code's own settings to keep them for ten years. Nothing is written before you press it. **Settings › Chats** has it too.
 
 ### Mended
 

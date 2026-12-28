@@ -115,14 +115,15 @@ function plan(body) {
 function sse(res, data) { res.write('event: ' + data.type + '\ndata: ' + JSON.stringify(data) + '\n\n'); }
 const chunks = (s, n) => { const o = []; for (let i = 0; i < s.length; i += n) o.push(s.slice(i, i + n)); return o; };
 
-// With SHELLSTAR_LIVE_COUNT, the address of a counter with a real tokenizer (Tests/live/count.py), a request takes what that says.
-const tally = async (body, quiet) => process.env.SHELLSTAR_LIVE_COUNT ? (await (await fetch(process.env.SHELLSTAR_LIVE_COUNT + (quiet ? '/quiet' : '/'), { method: 'POST', body: JSON.stringify(body) })).json()).total : 0;
+const { thinking, tally, output, thought } = require('./think.js');
 
 async function responses(body, res, k) {
-  const parts = plan(body), rid = 'resp_fake' + String(k).padStart(4, '0'), created = Math.floor(Date.now() / 1000);
-  const input = await tally(body) || Math.max(1, Math.round(JSON.stringify(body.input || []).length / 4) + Math.round((body.instructions || '').length / 4));
-  const output = Math.max(1, Math.round(JSON.stringify(parts).length / 4));
-  const usage = { input_tokens: input, input_tokens_details: { cached_tokens: 0 }, output_tokens: output, output_tokens_details: { reasoning_tokens: parts.some((p) => p.kind === 'reasoning') ? 12 : 0 }, total_tokens: input + output };
+  const thinks = allTools(body).length ? thinking(DIR) : null, planned = plan(body);
+  const parts = thinks ? [{ kind: 'reasoning', text: thinks.text, fast: true }, ...planned.filter((p) => p.kind !== 'reasoning')] : planned, rid = 'resp_fake' + String(k).padStart(4, '0'), created = Math.floor(Date.now() / 1000);
+  const input = await tally(body, false, thinks && thinks.stays) || Math.max(1, Math.round(JSON.stringify(body.input || []).length / 4) + Math.round((body.instructions || '').length / 4));
+  await thought(DIR, thinks);
+  const replied = await output(parts.map((p) => p.text || (p.name + (p.arguments || p.input)))) || Math.max(1, Math.round(JSON.stringify(parts).length / 4));
+  const usage = { input_tokens: input, input_tokens_details: { cached_tokens: 0 }, output_tokens: replied, output_tokens_details: { reasoning_tokens: !thinks && parts.some((p) => p.kind === 'reasoning') ? 12 : 0 }, total_tokens: input + replied };
   const base = { id: rid, object: 'response', created_at: created, model: body.model, output: [], parallel_tool_calls: false, tool_choice: 'auto', tools: [] };
   const done = [];
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
@@ -144,7 +145,7 @@ async function responses(body, res, k) {
     } else if (p.kind === 'reasoning') {
       ev('response.output_item.added', { output_index: i, item: { id, type: 'reasoning', summary: [] } });
       ev('response.reasoning_summary_part.added', { item_id: id, output_index: i, summary_index: 0, part: { type: 'summary_text', text: '' } });
-      for (const c of chunks(p.text, 16)) { ev('response.reasoning_summary_text.delta', { item_id: id, output_index: i, summary_index: 0, delta: c }); await sleep(10); }
+      for (const c of chunks(p.text, p.fast ? 400 : 16)) { ev('response.reasoning_summary_text.delta', { item_id: id, output_index: i, summary_index: 0, delta: c }); await sleep(p.fast ? 1 : 10); }
       ev('response.reasoning_summary_text.done', { item_id: id, output_index: i, summary_index: 0, text: p.text });
       const item = { id, type: 'reasoning', summary: [{ type: 'summary_text', text: p.text }] };
       ev('response.output_item.done', { output_index: i, item }); done.push(item);

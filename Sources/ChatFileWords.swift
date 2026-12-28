@@ -50,11 +50,13 @@ enum ChatFileWords {
 
     /// Takes the files off the end of a message's lines as a harness kept them, and gives their paths. The first line from
     /// which one file follows the other to the very end begins them: what is in a file may look like one itself.
-    static func taken(from lines: inout [String]) -> [String] {
+    static func taken(from lines: inout [String]) -> [String] { handed(from: &lines).map(\.path) }
+    /// The same with how long what is in each was, nil for one that is only named.
+    static func handed(from lines: inout [String]) -> [(path: String, length: ContextLength)] {
         for start in lines.indices where lines[start].hasPrefix("[File: /") {
-            var paths: [String] = [], at = start
+            var paths: [(path: String, length: ContextLength)] = [], at = start
             while at < lines.count, let (path, count) = head(lines[at]), at + 1 + count <= lines.count {
-                paths.append(path)
+                paths.append((path, ContextLength(characters: count > 0 ? ContextMeasure.length(lines[at + 1 ..< at + 1 + count].joined(separator: "\n")) : nil)))
                 at += 1 + count
             }
             guard at == lines.count else { continue }
@@ -79,6 +81,7 @@ extension ChatSessionController {
         let kept = keptTo()
         for index in filled.indices {
             filled[index].words = filled[index].kind == .file && AcpHarness.harnesses.contains(harness) ? await ChatFileWords.read(filled[index].path, for: kept) : nil
+            filled[index].length = ContextLength(characters: filled[index].words.map(ContextMeasure.length))
         }
         return filled
     }

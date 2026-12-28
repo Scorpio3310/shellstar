@@ -68,7 +68,7 @@ enum PiRpc {
         // A provider that says nothing until the reply has ended says zeros meanwhile.
         guard input + output + read + written > 0 else { return nil }
         let cost = value["cost"]?["total"]?.double ?? 0
-        return ChatUsage(input: input + written, cachedInput: read, output: output, context: input + read + written + output,
+        return ChatUsage(input: input + written, cachedInput: read, output: output, context: input + read + written + output, prompt: input + read + written,
                          window: window, cost: cost > 0 ? cost : nil)
     }
 

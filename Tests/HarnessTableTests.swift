@@ -124,6 +124,7 @@ extension Tests {
     }
 
     private static func tablesOfTheChatView(_ walk: inout HarnessWalk, _ root: URL) throws {
+        walk.table("What its system prompt and tools usually take", "Sources/ContextWeight.swift", of: Set(ChatSurface.harnesses), names: ContextBase.usual.keys) { (ContextBase.usual[$0] ?? 0) > 0 }
         let chat = ChatSurface.harnesses, acp = AcpHarness.harnesses
         // What each harness needs beside the project when a chat is kept to its folder, and why two can't be.
         let gateways = ["openclaw": "its tools run in a gateway outside the chat", "hermes": "its tools run in a gateway outside the chat"]

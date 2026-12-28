@@ -22,6 +22,11 @@ extension Tests {
         contextPanels()
         contextWeights()
         contextFilled()
+        contextThinking()
+        contextMeasured()
+        contextFirst()
+        contextFell()
+        contextCountedTwice()
         try await contextPressed(root)
         try await contextOthers(root)
         contextCompaction(root)
@@ -270,16 +275,17 @@ extension Tests {
         check(first?.total == 6_714 && first?.window == 32_768 && first?.source == .claudeTranscript
               && first?.measuredAt == contextMoment("2026-12-20T09:01:30.500Z")
               && first?.categories == [
-                ContextReport.Part(kind: .other, tokens: 5_804, exact: false, includes: [.systemPrompt, .systemTools, .mcpTools, .skills]),
+                ContextReport.Part(kind: .other, tokens: 5_805, exact: false, includes: [.systemPrompt, .systemTools, .mcpTools, .skills]),
                 ContextReport.Part(kind: .memoryFiles, tokens: 100, exact: false, items: [.init(name: "/p/CLAUDE.md", tokens: 100)]),
-                // Of the messages' 430 characters the call to Read took 30, the prompt 400, and the reply only thought.
-                ContextReport.Part(kind: .messages, tokens: 143, exact: false, items: [.init(name: "Tool calls", tokens: 10, count: 1),
-                                                                                       .init(name: "User", tokens: 133)]),
-                ContextReport.Part(kind: .toolResults, tokens: 667, exact: false),
+                // Of the messages' 430 characters the call to Read took 30, the prompt 400, and the reply only thought. Its 900 characters of
+                // thinking may still be there, in the same turn: a row of their own.
+                ContextReport.Part(kind: .messages, tokens: 309, exact: false, items: [.init(name: "Tool calls", tokens: 11, count: 1),
+                                                                                       .init(name: "Thinking", tokens: 199), .init(name: "User", tokens: 99)]),
+                ContextReport.Part(kind: .toolResults, tokens: 500, exact: false),
                 ContextReport.Part(kind: .freeSpace, tokens: 26_054, exact: true)],
               "Claude Code's total is what its newest request read, the input and the cache. The system prompt and the tools are what the first "
               + "request took beyond its prompt; the memory files their size; the rest is shared between messages and tool results, and the "
-              + "messages between the tool calls, the replies and the prompts")
+              + "messages between the tool calls, the replies and the prompts: \(contextSaid(first))")
 
         // The next read goes on where the last one stopped: a change in what was read before is not seen.
         let size = try fm.attributesOfItem(atPath: url.path)[.size] as! Int
@@ -293,8 +299,8 @@ extension Tests {
         try patch.close()
         try contextAppend(url, contextLines([said("Next"), reply("msg_3", [["type": "text", "text": "Ok"]], input: 20, created: 100, read: 6_714)]))
         let next = report()
-        check(next?.total == 6_834 && next?.tokens(.other) == 5_804 && next?.tokens(.messages) == 167 && next?.tokens(.toolResults) == 763,
-              "Only what was written since is read: the first request still counts as it was read")
+        check(next?.total == 6_834 && next?.tokens(.other) == 5_805 && next?.tokens(.messages) == 354 && next?.tokens(.toolResults) == 575,
+              "Only what was written since is read: the first request still counts as it was read: \(contextSaid(next))")
         let grown = try fm.attributesOfItem(atPath: url.path)[.size] as! Int
         check(tally.read(url) && tally.offset == UInt64(grown), "The tally reads on from where it stopped")
 
@@ -303,7 +309,7 @@ extension Tests {
         try contextAppend(url, String(half.dropLast(6)))
         check(report() == next && !tally.read(url) && tally.offset == UInt64(grown), "Half a record is not read")
         try contextAppend(url, String(half.suffix(6)) + contextLines([reply("msg_4", [], input: 6, read: 6_900)]))
-        check(report()?.total == 6_906 && report()?.tokens(.messages) == 182 && tally.read(url), "Its end is")
+        check(report()?.total == 6_906 && report()?.tokens(.messages) == 369 && tally.read(url), "Its end is: \(contextSaid(report()))")
 
         // A compacted conversation has no count until its next request, and then starts over from the summary.
         try contextAppend(url, contextLines([["type": "system", "subtype": "compact_boundary", "content": "Conversation compacted",
@@ -311,12 +317,12 @@ extension Tests {
         check(report() == nil, "After a compact the context is not known until the next request")
         try contextAppend(url, contextLines([
             ["type": "user", "isCompactSummary": true, "message": ["role": "user", "content": String(repeating: "s", count: 800)]],
-            reply("msg_5", [["type": "text", "text": "Back"]], input: 5_000),
+            reply("msg_5", [["type": "text", "text": "Back"]], input: 6_150),
         ]))
         let compacted = report()
-        check(compacted?.total == 5_000 && compacted?.tokens(.other) == 4_700 && compacted?.tokens(.memoryFiles) == 100
-              && compacted?.tokens(.messages) == 200 && compacted?.tokens(.toolResults) == 0,
-              "The first request after it measures the fixed part again")
+        check(compacted?.total == 6_150 && compacted?.tokens(.other) == 5_805 && compacted?.tokens(.memoryFiles) == 100
+              && compacted?.tokens(.messages) == 245 && compacted?.tokens(.toolResults) == 0,
+              "The system prompt and the tools are still what the first request took beyond its prompt, and the summary is the rest: \(contextSaid(compacted))")
 
         // Another file in the same place, and the same file cut short, are read from their start.
         try contextLines([said(String(repeating: "n", count: 40_000)), reply("msg_9", [], input: 12_000)])
@@ -327,7 +333,7 @@ extension Tests {
         try cut.truncate(atOffset: 0)
         try cut.write(contentsOf: Data(contextLines([said("Short"), reply("msg_10", [], input: 800)]).utf8))
         try cut.close()
-        check(report()?.total == 800 && report()?.tokens(.messages) == 2, "And so is one that was cut short")
+        check(report()?.total == 800 && report()?.tokens(.messages) == 1, "And so is one that was cut short: \(contextSaid(report()))")
         let empty = root.appendingPathComponent("claude-no-reply.jsonl")
         try contextLines([said("Just asked")]).write(to: empty, atomically: true, encoding: .utf8)
         check(ContextReading.claude(transcript: empty, folder: "/p", window: nil, memory: { _ in [] }) == nil
@@ -370,30 +376,57 @@ extension Tests {
             count(9_600, reasoning: 200),
             ["type": "turn_context", "payload": ["model": "Qwen4-35B-A3B-oQ6e-mtp", "effort": "high"]],
         ]).write(to: url, atomically: true, encoding: .utf8)
-        // The first count took 9,600 tokens, 200 of them the reply's reasoning, and the file held 3,227 characters: 807 tokens.
+        // The first request's prompt took 9,000 tokens, and the file held 3,223 characters without the reply: 806 tokens. The reply took 600
+        // more, 200 of them its reasoning.
         let first = ContextReading.codex(rollout: url, window: 131_072)
         check(first?.total == 9_600 && first?.window == 258_400 && first?.source == .codexRollout
               && first?.measuredAt == contextMoment("2026-12-20T09:02:00.000Z") && first?.harnessWindow == true
               && first?.categories == [
-                ContextReport.Part(kind: .other, tokens: 8_793, exact: false, includes: [.systemPrompt, .systemTools, .mcpTools]),
-                ContextReport.Part(kind: .memoryFiles, tokens: 300, exact: false, items: [.init(name: "/Users/a/shop/AGENTS.md", tokens: 300)]),
-                ContextReport.Part(kind: .messages, tokens: 107, exact: false, items: [.init(name: "Tool calls", tokens: 6, count: 1),
-                                                                                       .init(name: "Assistant", tokens: 1), .init(name: "User", tokens: 100)]),
-                ContextReport.Part(kind: .toolResults, tokens: 400, exact: false),
+                ContextReport.Part(kind: .other, tokens: 8_190, exact: false, includes: [.systemPrompt, .systemTools, .mcpTools]),
+                ContextReport.Part(kind: .memoryFiles, tokens: 301, exact: false, items: [.init(name: "/Users/a/shop/AGENTS.md", tokens: 301)]),
+                ContextReport.Part(kind: .messages, tokens: 395, exact: false, items: [.init(name: "Tool calls", tokens: 16, count: 1), .init(name: "Thinking", tokens: 200),
+                                                                                       .init(name: "Assistant", tokens: 1), .init(name: "User", tokens: 178)]),
+                ContextReport.Part(kind: .toolResults, tokens: 714, exact: false),
                 ContextReport.Part(kind: .freeSpace, tokens: 248_800, exact: true)],
               "Codex's total and window are its newest request's own, not the sum over the conversation. AGENTS.md and the messages are "
-              + "estimated, and the rest, the system prompt, the tools and the reasoning, is other")
+              + "estimated, the reasoning is a row of its own, and the rest, the system prompt and the tools, is other: \(contextSaid(first))")
         try contextAppend(url, contextLines([message("user", String(repeating: "q", count: 800)), count(10_000)]))
         let next = ContextReading.codex(rollout: url, window: nil)
-        check(next?.total == 10_000 && next?.tokens(.other) == 8_593 && next?.tokens(.messages) == 480 && next?.tokens(.toolResults) == 627,
-              "The next count is read from where the last read stopped")
+        // Nothing is seen of the 600 tokens of the newest reply: it was thinking.
+        check(next?.total == 10_000 && next?.tokens(.other) == 8_190 && next?.tokens(.messages) == 1_109 && next?.tokens(.toolResults) == 400,
+              "The next count is read from where the last read stopped: \(contextSaid(next))")
+        // Codex notes a request's tokens before what the reply's calls gave back, and counts them after: a large file read by the first call
+        // was no part of the first prompt.
+        let noted = root.appendingPathComponent("rollout-noted.jsonl")
+        let usage: [String: Any] = ["input_tokens": 9_100, "output_tokens": 4_020, "reasoning_output_tokens": 0, "total_tokens": 13_120]
+        try contextLines([message("user", String(repeating: "p", count: 400)), item(["type": "reasoning", "summary": [["type": "summary_text", "text": String(repeating: "t", count: 20_000)]]]),
+                          item(["type": "function_call", "name": "shell", "arguments": String(repeating: "c", count: 75), "call_id": "call_1"]),
+                          ["type": "token_usage_record", "payload": ["usage": usage]],
+                          item(["type": "function_call_output", "call_id": "call_1", "output": String(repeating: "o", count: 24_000)]),
+                          ["type": "event_msg", "timestamp": "2026-12-20T09:02:00.000Z", "payload": ["type": "token_count", "info": ["last_token_usage": usage]]]])
+            .write(to: noted, atomically: true, encoding: .utf8)
+        let read = ContextReading.codex(rollout: noted, window: 131_072)
+        check(read?.total == 13_120 && read?.tokens(.other) == 9_000 && read?.tokens(.toolResults) == 0
+              && read?.categories.first { $0.kind == .messages }?.items.first { $0.name == "Thinking" }?.tokens == 4_000,
+              "Neither that nor what the model thought is taken for the system prompt: \(read?.categories.map { "\($0.kind) \($0.tokens)" } ?? [])")
+        // Ten kilobytes of numbers in the first message: not sure, and what the app knows better takes its place.
+        let table = root.appendingPathComponent("rollout-table.jsonl")
+        try contextLines([message("user", contextNumbers(220)), message("assistant", "Nothing is odd."),
+                          ["type": "event_msg", "payload": ["type": "token_count", "info": ["last_token_usage": ["input_tokens": 18_891, "output_tokens": 6, "total_tokens": 18_897]]]]])
+            .write(to: table, atomically: true, encoding: .utf8)
+        let pasted = ContextReading.codex(rollout: table, window: 131_072), settled = pasted?.settled(ContextBase(fixed: 8_600, beside: 0, model: "m", doubt: .opening))
+        check(pasted?.unsure?.range.contains(8_600) == true && pasted?.doubt == .opening && settled?.tokens(.other) == 8_600 && (settled?.tokens(.messages) ?? 0) == 18_897 - 8_600
+              && (settled?.categories.first { $0.kind == .messages }?.items.first { $0.name == "User" }?.tokens ?? 0) > 10_250 && settled?.total == 18_897,
+              "What came with the first message is the person's: \(contextSaid(pasted)) and \(contextSaid(settled))")
         // After a compact Codex keeps the summary, and AGENTS.md as it was given at the start.
         try contextAppend(url, contextLines([["type": "compacted", "payload": ["message": String(repeating: "s", count: 600)]]]))
         check(ContextReading.codex(rollout: url, window: nil) == nil, "After a compact the context is not known until the next count")
         try contextAppend(url, contextLines([count(3_000)]))
+        check(ContextReading.codex(rollout: url, window: nil) == nil, "What Codex counts before it asks the model again is an estimate without its tools")
+        try contextAppend(url, contextLines([message("assistant", "On I go"), count(9_600)]))
         let compacted = ContextReading.codex(rollout: url, window: nil)
-        check(compacted?.total == 3_000 && compacted?.tokens(.memoryFiles) == 200 && compacted?.tokens(.other) == 2_650
-              && compacted?.tokens(.messages) == 150, "Then the fixed part is measured again")
+        check(compacted?.total == 9_600 && compacted?.tokens(.other) == 8_190 && compacted?.categories.filter(\.kind.used).reduce(0, { $0 + $1.tokens }) == 9_600,
+              "Then the system prompt and the tools are what they were, and the rest is what was kept: \(contextSaid(compacted))")
         let bare = root.appendingPathComponent("rollout-bare.jsonl")
         try contextLines([message("user", "Hi"), count(2_000, window: nil)]).write(to: bare, atomically: true, encoding: .utf8)
         check(ContextReading.codex(rollout: bare, window: 131_072)?.window == 131_072
@@ -692,13 +725,16 @@ extension Tests {
         ]
         var same = true
         for event in events { transcript.apply(event); same = same && transcript.weight == whole() }
-        check(same && transcript.weight == ContextWeight(user: 13, assistant: 15, calls: 4 + 18 + 4 + 11, results: 16 + 13, count: 2),
-              "The prompts, the replies, the calls with their input and what they gave back, piece by piece, without thinking or a subagent's own words: \(transcript.weight)")
+        // What still comes counts by its bytes: here the reply and the thinking, which nothing has ended yet.
+        let size = ContextMeasure.length
+        check(same && transcript.weight == ContextWeight(user: size("Read the cart"), assistant: 15, calls: 4 + size(#"{"path":"cart.ts"}"#) + 4 + size("Look around"),
+                                                         results: size("const cart = []\n") + size("Nothing there"), count: 2, thinking: 24),
+              "The prompts, the replies, the calls with their input and what they gave back, piece by piece, the thinking apart and without a subagent's own words: \(transcript.weight)")
         transcript.apply(.turnEnded(.endTurn, usage: nil))
         transcript.apply(.turnStarted(id: "2"))
         transcript.apply(.user(id: "u2", ChatUserMessage(text: "And now?")))
         transcript.forget(from: "u2")
-        check(transcript.weight == whole() && transcript.weight.user == 13, "A message taken back is not in it")
+        check(transcript.weight == whole() && transcript.weight.user == size("Read the cart"), "A message taken back is not in it")
         transcript.carry(transcript.turns)
         check(transcript.weight == whole() && transcript.weight.count == 2, "and turns put in the place of others are")
         transcript.apply(.compaction(id: "c", ChatCompaction(automatic: true, before: 100, done: true)))
@@ -740,7 +776,7 @@ extension Tests {
               && known?.categories.first { $0.kind == .messages }?.items == [.init(name: "Tool calls", tokens: 500, count: 12), .init(name: "Assistant", tokens: 400), .init(name: "User", tokens: 100)]
               && known?.categories.filter(\.kind.used).allSatisfy { !$0.exact } == true && known?.tokens(.freeSpace) == 109_072 && known?.harnessWindow == true,
               "With the first request's count known, the rest of the total is the conversation, shared by the length of its text: \(known?.categories.map { "\($0.kind) \($0.tokens)" } ?? [])")
-        let guessed = total?.filled(weight, base: ContextBase(fixed: 10_400, beside: 0, model: "m", guess: true))
+        let guessed = total?.filled(weight, base: ContextBase(fixed: 10_400, beside: 0, model: "m", doubt: .late))
         check(parts(guessed) == 22_000 && guessed?.guessed == true && known?.guessed == false
               && ContextPanel.make(guessed, contextFacts("vibe", chatMode: true)).footer.last == "System prompt is a guess: this chat began before the app counted.",
               "A guess of the system prompt is said to be one")
@@ -759,9 +795,8 @@ extension Tests {
         check(!none.compact.offered && !none.mcp.offered && none.memory.offered && none.note == "OpenCode cannot compact in the Chat view.",
               "One that can't compact has no button for it, and the popover says so")
 
-        check(!ContextBase(fixed: 5_000, beside: 21_000, model: "m").sure && ContextBase(fixed: 10_000, beside: 12, model: "m").sure
-              && ChatSurface.harnesses.allSatisfy { (ContextBase.usual[$0] ?? 0) > 1_000 },
-              "A count long after the chat began tells nothing of the system prompt, and each harness has a usual figure")
+        check(ChatSurface.harnesses.allSatisfy { (ContextBase.usual[$0] ?? 0) > 1_000 },
+              "Each harness has a usual figure, for a chat that nobody counted from its beginning")
         // What Hermes Agent says only the start of counts as long as it says it was.
         func tool(_ output: String) -> ContextWeight {
             var call = ChatToolCall(name: "terminal", kind: .execute, title: "head cart.ts")
@@ -781,6 +816,192 @@ extension Tests {
         let less = own.grown(to: newer(42_500), since: ContextWeight(user: 100))
         check(less?.tokens(.toolResults) == 7_100 && less?.tokens(.messages) == 4_400 && parts(less) == 42_500, "One that grew smaller takes from each its share")
         check(own.grown(to: newer(30_000), since: ContextWeight()) == nil, "A total smaller than what was counted beside the messages makes it untrue")
+    }
+
+    /// A model that thinks for 4,000 tokens before each reply, with each way a harness counts and each way a chat template keeps what
+    /// was thought: the system prompt and the tools stay what they are, and the thinking is told apart from the messages.
+    static func contextThinking() {
+        enum Way: CaseIterable { case apart, whole, prompt }
+        let system = 10_000, thinks = 4_000
+        for (inTurn, after) in [(false, false), (true, false), (true, true)] {
+            for way in Way.allCases {
+                for shows in [1.0, 1.3] {
+                    let name = "\(way), \(inTurn ? after ? "all of it stays" : "it stays in the turn" : "it goes"), shown as \(Int(Double(thinks) * shows))"
+                    var ledger = ContextLedger(), text = 0, turn = 0, past = 0, worst = 0, off = 0, missed = 0
+                    let shown = Int(Double(thinks) * shows)
+                    // The person's message, then a small and a large result, in each of six turns. `replies`: the model's requests in a turn.
+                    for round in 0 ..< 6 {
+                        past += turn
+                        turn = 0
+                        var fresh = round > 0
+                        text += 20
+                        for result in round == 0 ? [] : [30, 6_000] {
+                            step(reply: 25, fresh)
+                            fresh = false
+                            text += 25 + result
+                            turn += 1
+                        }
+                        step(reply: 40, fresh)
+                        text += 40
+                        turn += 1
+                    }
+                    func step(reply: Int, _ fresh: Bool) {
+                        let kept = ((inTurn ? turn : 0) + (after ? past : 0)) * thinks, prompt = system + text + kept
+                        let context = way == .prompt ? prompt : prompt + reply + thinks
+                        let count = ContextLedger.Count(context: context, prompt: way == .whole ? nil : prompt, text: text, reply: reply, thought: way == .prompt ? 0 : shown,
+                                                        turn: turn * shown, past: past * shown, fresh: fresh)
+                        ledger.take(count)
+                        // What it says from the second turn on, once it could tell.
+                        guard let base = ledger.base else { return check(false, name) }
+                        off = max(off, abs(base.fixed - system))
+                        guard text > 100 else { return }
+                        missed = max(missed, abs(ledger.thinking(beside: base.fixed) - kept - (way == .prompt ? 0 : thinks)))
+                        worst = max(worst, kept)
+                    }
+                    // Only shown and never counted, its size is the estimate's: a third more is the most it is off by until the counts tell it.
+                    let slack = way == .whole && shows > 1 ? shown - thinks + 50 : 50
+                    check(off <= slack, "\(name): the system prompt and the tools are 10,000, off by \(off)")
+                    check(missed <= max(slack, way == .apart ? 50 : (worst + thinks) * 35 / 100), "\(name): what is thinking of up to \(worst + thinks), off by \(missed)")
+                }
+            }
+        }
+        // Said to be as large as it is, a harness that neither shows the thinking nor counts it has it in the system prompt: nothing tells it.
+        var counted = ContextLedger()
+        counted.take(.init(context: 14_020, prompt: 10_010, text: 10, reply: 10))
+        check(counted.base?.fixed == 10_000 && counted.thinking(beside: 10_000) == 4_000, "Thinking that is only counted, and never shown, is told by the reply's count")
+        var long = ContextLedger()
+        long.take(.init(context: 40_000, prompt: 40_000, text: 29_000, turn: 4_000))
+        check(long.base?.sure == false, "A first count long after the beginning is not sure")
+        var picture = ContextLedger()
+        picture.take(.init(context: 12_000, prompt: 12_000, text: 10, blind: true))
+        check(picture.base?.sure == false, "nor is one with a picture beside the words, whose size nobody says")
+        check(counted.repeats(.init(context: 14_020, text: 900)) && !counted.repeats(.init(context: 14_050, text: 900)), "A count said again tells nothing")
+
+        // In the parts it is a row of the messages, and everything still adds up.
+        let at = contextMoment("2026-12-28T00:00:00.000Z"), weight = ContextWeight(user: 400, assistant: 1_600, calls: 2_000, results: 36_000, count: 12, thinking: 16_000)
+        let report = ContextReport.total(26_000, window: 131_072, at: at)?.filled(weight, base: ContextBase(fixed: 12_000, beside: 100, model: "m"), thinking: 4_000)
+        check(report?.total == 26_000 && report?.tokens(.other) == 12_000 && report?.tokens(.toolResults) == 9_000 && report?.tokens(.messages) == 5_000 && report?.tokens(.freeSpace) == 105_072
+              && report?.categories.first { $0.kind == .messages }?.items.map(\.name) == ["Tool calls", "Thinking", "Assistant", "User"]
+              && report?.categories.reduce(0, { $0 + $1.tokens }) == 131_072, "Thinking is a row under Messages, and swells no other: \(report?.categories.map { "\($0.kind) \($0.tokens)" } ?? [])")
+        let newer = ContextReport.total(68_000, window: 131_072, harnessWindow: true, at: at)!
+        let grown = contextOwnReport(at).grown(to: newer, since: ContextWeight(user: 100, assistant: 900, results: 9_000, thinking: 16_000), thinking: 4_000)
+        check(grown?.categories.first { $0.kind == .messages }?.items.first { $0.name == "Thinking" }?.tokens == 4_000 && grown?.tokens(.toolResults) == 14_200 + 9_000
+              && grown?.tokens(.systemTools) == 14_600, "nor under Claude Code's own count while it works")
+    }
+
+    /// The kinds of text, against Qwen3's own tokenizer: four characters to a token are four times too few for a table of numbers.
+    static func contextMeasured() {
+        let numbers = contextNumbers(150)
+        func hex(_ start: Int) -> String {
+            var value = UInt32(start), all = ""
+            for _ in 0 ..< 5 { value = value &* 1_103_515_245 &+ 12_345; all += String(format: "%08x", value) }
+            return all
+        }
+        let hashes = (0 ..< 120).map { hex($0 + 1) + "  Sources/File\($0).swift" }.joined(separator: "\n")
+        let log = (0 ..< 120).map { String(format: "192.168.%d.%d - - [28/Dec/2026:%02d:%02d:07 +0100] \"GET /cart/%d HTTP/1.1\" 200 %d", $0 % 7, $0 * 3 % 250, $0 % 24, $0 % 60, $0 * 37, $0 * 7_919 % 99_991) }
+            .joined(separator: "\n")
+        let prose = String(repeating: "The cart keeps what the person put into it until they pay. When a price changes in between, the page says so before the order goes, and asks once more. ", count: 40)
+        let code = String(repeating: "    func total(_ cart: Cart, with coupon: Coupon?) -> Decimal {\n        let sum = cart.items.reduce(0) { $0 + $1.price * Decimal($1.count) }\n"
+            + "        guard let coupon, coupon.isValid else { return sum }\n        return sum * (1 - coupon.share)\n    }\n\n", count: 30)
+        let slovene = String(repeating: "Košarica hrani izdelke, dokler jih kupec ne plača. Če se cena vmes spremeni, ga stran na to opozori, še preden naročilo odda. ", count: 40)
+        for (name, text, real) in [("numbers", numbers, 7_001), ("hashes", hashes, 5_099), ("a log", log, 7_796), ("prose", prose, 1_361), ("code", code, 1_920), ("Slovene", slovene, 2_082)] {
+            let said = ContextReport.tokens(characters: ContextMeasure.length(text))
+            check(abs(said - real) * 100 <= real * 22, "\(name) of \(text.count) characters takes \(real) tokens, and is thought to take \(said)")
+        }
+        check(ContextMeasure.length("") == 0 && ContextMeasure.length("a") > 0, "Nothing takes nothing")
+    }
+    /// A report's parts as a failed check shows them.
+    static func contextSaid(_ report: ContextReport?) -> String {
+        report.map { "\($0.total): " + $0.categories.map { "\($0.kind) \($0.tokens)" + ($0.items.isEmpty ? "" : "(" + $0.items.map { "\($0.name) \($0.tokens)" }.joined(separator: ", ") + ")") }.joined(separator: ", ") } ?? "none"
+    }
+    static func contextNumbers(_ rows: Int) -> String {
+        (0 ..< rows).map { row in
+            let a = row * 7_919 % 9_973, b = row * 104_729 % 997
+            return String(format: "2026-12-%02dT%02d:%02d:00,%d.%03d,%d.%03d,%d.%03d", row % 28 + 1, row % 24, row * 7 % 60, a, b, a * 31 % 9_973, b * 17 % 997, a * 57 % 9_973, b * 41 % 997)
+        }.joined(separator: "\n")
+    }
+
+    /// What the person's first message brings along is theirs, not the system prompt's: ten kilobytes of numbers, or a file.
+    static func contextFirst() {
+        func first(_ system: Int, _ real: Int, thought to: Int, blind: Bool = false) -> ContextLedger {
+            var ledger = ContextLedger()
+            ledger.take(.init(context: system + real + 6, prompt: system + real, text: to, reply: 6, blind: blind, begins: true, alone: true))
+            return ledger
+        }
+        let small = first(1_316, 40, thought: 30).base
+        check(small?.sure == true && small?.fixed == 1_326, "Beside a short first message it is sure: \(String(describing: small))")
+        // 10 KB of numbers in Pi, as the estimate has them, and as one that thought four characters to a token had them.
+        for estimate in [9_300, 2_646] {
+            let pasted = first(1_316, 10_422, thought: estimate)
+            check(pasted.base?.sure == false && pasted.base?.doubt == .opening, "Beside ten kilobytes of numbers it is not: \(String(describing: pasted.base))")
+            check(estimate < 5_000 || pasted.base?.range.contains(1_300) == true, "What the harness usually takes is possible then: \(String(describing: pasted.base?.range))")
+            check(pasted.owed(beside: 1_316) == 10_422 - estimate, "and what is left over is the message's")
+        }
+        // A project with much of its own: the usual figure can't be it, so the app's own estimate stands, as a guess.
+        let own = first(7_100, 800, thought: 760).base
+        check(own?.sure == false && own?.range.contains(4_400) == false && own?.fixed == 7_140, "More than usual is seen to be: \(String(describing: own))")
+        let picture = first(10_400, 1_500, thought: 8, blind: true)
+        check(picture.base?.sure == false && picture.base?.range.contains(10_400) == true && picture.owed(beside: 10_400) == 1_492, "A picture is the message's too")
+
+        // A file's text goes in the message's words, and stays counted though the chat doesn't show it.
+        var message = ChatUserMessage(text: "What is odd in this file?", attachments: [ChatAttachment(path: "/p/numbers.csv", kind: .file, words: contextNumbers(150))])
+        message.attachments[0].length = ContextLength(characters: message.attachments[0].words.map(ContextMeasure.length))
+        guard case .text(let sent)? = message.parts.first else { return check(false, "It is sent as words") }
+        message.attachments[0].words = nil
+        let shown = ContextWeight(ChatItem(id: "u", content: .user(message))).user, read = ContextWeight(ChatItem(id: "u", content: .user(.restored(sent)))).user
+        check(shown > 24_000 && abs(shown - read) < 100, "A file of 7,001 tokens counts with the message, now and read back: \(shown) and \(read)")
+        check(ChatUserMessage.restored(sent) == message, "and the message is the same as ever")
+    }
+
+    /// A model thinks for 5,000 tokens over one reply, and its chat template drops that with the next message: nobody compacted. A
+    /// harness that did, without a word, is still seen, also with a model that thinks.
+    static func contextFell() {
+        for system in [1_316, 4_322, 10_352] {
+            for says in [true, false] {
+                func count(_ text: Int, _ reply: Int, thought: Int = 0, past: Int = 0, kept: Int? = nil) -> ContextLedger.Count {
+                    let prompt = system + (kept ?? text)
+                    return .init(context: prompt + reply + thought, prompt: says ? prompt : nil, text: text, reply: reply, thought: thought, past: past, fresh: true, begins: text < 50, alone: text < 50)
+                }
+                var ledger = ContextLedger()
+                ledger.take(count(3, 6))
+                ledger.take(count(5_800, 40))
+                ledger.take(count(5_860, 10, thought: 5_000))
+                check(ledger.thinking(beside: system) == 5_000, "While the reply that thought is the newest, its thinking is told apart: \(ledger.thinking(beside: system))")
+                let next = count(5_890, 6, past: 5_000)
+                check(!ledger.fell(next), "\(system), \(says): thinking that is dropped is no compaction")
+                ledger.take(next)
+                check(ledger.thinking(beside: system) == 0 && ledger.staysAfter == false && ledger.kept(beside: system) == 0, "and is gone from the count: \(ledger.thinking(beside: system))")
+                ledger.take(count(5_920, 10, thought: 5_000, past: 5_000))
+                let compacted = count(5_950, 6, past: 10_000, kept: 700)
+                check(ledger.fell(compacted), "\(system), \(says): a conversation of 700 tokens where 5,950 are known was compacted")
+                ledger.restart()
+                ledger.take(count(30, 6, kept: 700))
+                check(ledger.kept(beside: system) == 670 && ledger.base?.sure == says, "and what is beyond the new texts was kept: \(ledger.kept(beside: system))")
+            }
+        }
+    }
+
+    /// Claude Code counts a request as it begins and as its reply is there, sometimes only once the reply's call is over. A Goose turn may leave a
+    /// reply's thinking out. Neither makes up thinking.
+    static func contextCountedTwice() {
+        var ledger = ContextLedger()
+        ledger.take(.init(context: 12_001, prompt: 12_000, text: 5, begins: true, alone: true))
+        ledger.take(.init(context: 16_030, prompt: 12_000, text: 5_745, turn: 4_000, begins: true))
+        check(ledger.thinking(beside: 11_995) == 4_030 && ledger.base?.fixed == 11_995, "The reply took 4,030, also where its call is over: \(ledger.thinking(beside: 11_995))")
+        ledger.take(.init(context: 21_776, prompt: 21_775, text: 5_775, turn: 4_000))
+        ledger.take(.init(context: 25_816, prompt: 21_775, text: 5_775, reply: 40, thought: 4_000, turn: 4_000))
+        check(ledger.staysInTurn == true && abs(ledger.thinking(beside: 11_995) - 8_005) < 60, "Thinking that stays in the turn is there once: \(ledger.thinking(beside: 11_995))")
+        // The count as it begins may be missed: the next one is of the same reply all the same, and its thinking is there once.
+        ledger.take(.init(context: 21_870, prompt: 17_840, text: 12_875, turn: 4_000, past: 8_000, fresh: true))
+        ledger.take(.init(context: 28_871, prompt: 28_870, text: 12_875, turn: 4_000, past: 8_000))
+        check(abs(ledger.thinking(beside: 11_995) - 4_000) < 60, "In a turn whose first count came late too: \(ledger.thinking(beside: 11_995))")
+        // Three requests of a turn: the third one's prompt has the thinking of the first alone.
+        var goose = ContextLedger()
+        goose.take(.init(context: 4_330, prompt: 4_325, text: 3, reply: 5, begins: true, alone: true))
+        for turn in 0 ..< 2 { goose.take(.init(context: 4_322 + 40 + turn * 4_040, prompt: 4_322 + 40 + turn * 4_040, text: 40 + turn * 40, turn: turn * 4_000, fresh: turn == 0)) }
+        check(goose.staysInTurn == true, "It stays in the turn")
+        goose.take(.init(context: 8_500, prompt: 8_500, text: 178, turn: 8_000))
+        check(goose.thinking(beside: 4_322) == 4_000, "and one that the harness leaves out is not counted: \(goose.thinking(beside: 4_322))")
     }
 
     /// Every chat's figure opens the popover once something has counted, and only then does it light up under the pointer.
@@ -820,6 +1041,7 @@ extension Tests {
             reads.update { $0 += 1 }
             return tool == "goose" ? ContextWeight(user: 400, results: 3_600) : nil
         }
+        services.activity = { _ in nil }
         services.rollout = { _, window in
             ContextReport.estimate(total: 30_000, window: window, fixed: 11_000, memory: [.init(name: "/p/AGENTS.md", tokens: 1_000)], messages: 1_000, results: 3_000,
                                    rest: [.systemPrompt, .systemTools, .mcpTools], source: .codexRollout, at: Date(), talk: .init(user: 1_000))
@@ -849,7 +1071,7 @@ extension Tests {
         }
         let (vibe, engine) = await opened("vibe", "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e80")
         try await vibe.conversation?.send("Read the cart")
-        await engine.say(.usage(ChatUsage(context: 5_000, window: 1_048_576)))
+        await engine.say(.usage(ChatUsage(context: 5_000, prompt: 5_000, window: 1_048_576)))
         check(await until { vibe.conversation?.usage?.context == 5_000 } && ContextPanel.busy(vibe.activity), "A Mistral Vibe chat at work")
         let base = vibe.conversation?.contextBase
         check(base?.fixed == 5_000 - (base?.beside ?? 0) && (base?.beside ?? 99) < 10, "Its first request tells the system prompt and the tools: \(String(describing: base))")
@@ -862,6 +1084,11 @@ extension Tests {
               && panel.row("other")?.tokens == base?.fixed && (panel.row("messages.results")?.tokens ?? 0) > 50_000 && panel.rows.allSatisfy { $0.exact == false },
               "While it works, the popover says what fills the context: \(panel.rows.map { "\($0.title) \($0.tokens)" })")
         await engine.say(.compaction(id: "c1", ChatCompaction(automatic: true, done: true)))
+        check(await until { vibe.conversation?.awaitsCount == true } && state.contextPanel(vibe).total == 0 && state.contextPanel(vibe).footer.last == "Compacted, counted again with the next message.",
+              "Once it has compacted, the count from before is no more, and the popover says when the next one comes: \(state.contextPanel(vibe).footer)")
+        await engine.say(.usage(ChatUsage(context: 700, window: 1_048_576)))
+        check(await until { vibe.conversation?.usage?.context == 700 } && state.contextPanel(vibe).rows.isEmpty && state.contextPanel(vibe).footer.last == "Compacted, counted again with the next message",
+              "What a harness thinks is left, without its system prompt, is no count: \(state.contextPanel(vibe).footer)")
         await engine.say(.usage(ChatUsage(context: 7_000, window: 1_048_576)))
         check(await until { vibe.conversation?.usage?.context == 7_000 } && state.contextPanel(vibe).row("other")?.tokens == base?.fixed
               && state.contextPanel(vibe).row("messages.Kept from earlier")?.tokens == 7_000 - (base?.fixed ?? 0),
@@ -892,6 +1119,44 @@ extension Tests {
               && state.contextPanel(again).row("other")?.tokens == base?.fixed && !state.contextPanel(again).footer.contains { $0.contains("guess") },
               "Gone on with, the chat has it from there, and not what the first count now would say: \(state.contextPanel(again).rows.map(\.tokens))")
         state.terminals.close(again)
+        // Another chat of the project, which began before the app counted: the figure is borrowed, and said to be.
+        let (old, longer) = await opened("vibe", "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e82")
+        try await old.conversation?.send(String(repeating: "A long story. ", count: 4_000))
+        await longer.say(.usage(ChatUsage(context: 30_000, window: 1_048_576)))
+        check(await until { old.conversation?.usage?.context == 30_000 } && state.contextPanel(old).row("other")?.tokens == base?.fixed
+              && state.contextPanel(old).footer.last == "System prompt is an estimate, taken from another chat.", "One that is lent says so: \(state.contextPanel(old).footer)")
+        state.noteViewChats()
+        check(state.viewChatRecord().first { $0.session == "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e82" }?.system == nil, "and is not kept as the chat's own")
+        state.terminals.close(old)
+        // A first message with ten kilobytes of numbers in it, and one with a reply that thought where nobody says how long: neither figure is
+        // kept, nor lent to the chats after it.
+        let (qwen, table) = await opened("qwen", "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e83")
+        try await qwen.conversation?.send("What is odd in these numbers? " + contextNumbers(220))
+        await table.say(.textDelta(id: "a1", "Nothing is."))
+        await table.say(.usage(ChatUsage(context: 10_352 + 10_300 + 6, prompt: 10_352 + 10_300, window: 1_048_576)))
+        check(await until { (qwen.conversation?.usage?.context ?? 0) > 20_000 } && state.contextPanel(qwen).row("other")?.tokens == 10_300
+              && (state.contextPanel(qwen).row("messages.User")?.tokens ?? 0) > 10_250 && state.contextPanel(qwen).footer.last?.contains("too much came with the first message") == true,
+              "The numbers are the person's: \(state.contextPanel(qwen).allRows.map { "\($0.title) \($0.tokens)" }) \(state.contextPanel(qwen).footer)")
+        let (thinks, slow) = await opened("goose", "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e84")
+        try await thinks.conversation?.send("Say hello")
+        await slow.say(.thinkingDelta(id: "t1", String(repeating: "maybe the person wants this ", count: 600)))
+        await slow.say(.textDelta(id: "a1", "Hello."))
+        await slow.say(.usage(ChatUsage(context: 4_322 + 3 + 3_000 + 2, window: 1_048_576)))
+        check(await until { thinks.conversation?.usage?.context == 7_327 } && thinks.conversation?.contextBase?.sure == false
+              && state.contextPanel(thinks).row("other")?.tokens == 4_400 && (state.contextPanel(thinks).row("messages.Thinking")?.tokens ?? 0) > 2_700,
+              "Nor is thinking the system prompt's: \(state.contextPanel(thinks).allRows.map { "\($0.title) \($0.tokens)" })")
+        state.noteViewChats()
+        check(state.viewChatRecord().filter { ["qwen", "goose"].contains($0.harness) }.allSatisfy { $0.system == nil }, "Neither is kept")
+        // At the turn's end Goose says the prompt apart: then it is.
+        await slow.say(.usage(ChatUsage(output: 3_002, context: 7_327, prompt: 4_325, window: 1_048_576)))
+        check(await until { thinks.conversation?.contextBase?.sure == true } && state.contextPanel(thinks).row("other")?.tokens == thinks.conversation?.contextBase?.fixed
+              && abs((thinks.conversation?.contextBase?.fixed ?? 0) - 4_322) < 5, "until the harness says the prompt apart: \(String(describing: thinks.conversation?.contextBase))")
+        let thought = state.contextPanel(thinks).row("messages.Thinking")?.tokens ?? 0
+        await slow.say(.turnEnded(.endTurn, usage: ChatUsage(output: 9_000, context: 7_327, window: 1_048_576)))
+        check(await until { thinks.conversation?.busy == false } && state.contextPanel(thinks).row("messages.Thinking")?.tokens == thought && abs(thought - 3_000) < 20,
+              "What all of a turn's replies took says nothing of one: \(thought) and \(state.contextPanel(thinks).row("messages.Thinking")?.tokens ?? 0)")
+        state.terminals.close(qwen)
+        state.terminals.close(thinks)
         let (omp, first) = await opened("omp", "5c0d8e2a-1b3f-4c6d-8e9f-0a1b2c3d4e81")
         try await omp.conversation?.send(String(repeating: "A long story. ", count: 4_000))
         await first.say(.usage(ChatUsage(context: 30_000, window: 1_048_576)))

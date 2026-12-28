@@ -162,9 +162,11 @@ struct ChatTranscript: Equatable, Sendable {
             guard openTurn != nil else { return }
             let last = turns.count - 1
             for index in turns[last].items.indices where turns[last].items[index].parent == parent {
-                turns[last].items[index].content.changeText { $0.streaming = false }
-                turns[last].items[index].content.changeThinking { $0.streaming = false }
-                turns[last].items[index].content.changeTool { if $0.inputState == .streaming { $0.inputState = .incomplete } }
+                weigh(last, index) {
+                    $0.changeText { $0.streaming = false }
+                    $0.changeThinking { $0.streaming = false }
+                    $0.changeTool { if $0.inputState == .streaming { $0.inputState = .incomplete } }
+                }
             }
 
         case .toolStarted(let id, let name, let kind, let title):
@@ -274,7 +276,7 @@ struct ChatTranscript: Equatable, Sendable {
             }
             // What the conversation took before it was compacted is no more: the count is the one the program says next
             // (as the engines say it after the compaction where they know it), and unknown until then.
-            if parent == nil, compaction.done, !finished {
+            if parent == nil, compaction.came, !finished {
                 var counted = usage ?? ChatUsage()
                 counted.context = nil
                 usage = counted
@@ -312,6 +314,13 @@ struct ChatTranscript: Equatable, Sendable {
         let before = ContextWeight(turns[place.turn].items[place.item])
         change(&turns[place.turn].items[place.item].content)
         weight += ContextWeight(turns[place.turn].items[place.item]) - before
+    }
+    /// The same for an item that may be whole with it. One that was whole weighs what it did.
+    private mutating func weigh(_ turn: Int, _ item: Int, _ change: (inout ChatItem.Content) -> Void) {
+        guard ContextWeight.comes(turns[turn].items[item]) else { return change(&turns[turn].items[item].content) }
+        let before = ContextWeight(turns[turn].items[item])
+        change(&turns[turn].items[item].content)
+        weight += ContextWeight(turns[turn].items[item]) - before
     }
 
     /// The person stops the turn: what fails in it from now on is what that ended.
@@ -351,7 +360,7 @@ struct ChatTranscript: Equatable, Sendable {
         let last = turns.count - 1
         for item in turns[last].items { if case .approval(let approval) = item.content, let tool = approval.tool { left(tool) } }
         for index in turns[last].items.indices {
-            Self.close(&turns[last].items[index].content)
+            weigh(last, index) { Self.close(&$0) }
         }
         for item in turns[last].items { if case .approval(let approval) = item.content, let tool = approval.tool { refused(tool) } }
         turns[last].stop = stop

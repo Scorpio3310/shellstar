@@ -103,7 +103,12 @@ struct Services: Sendable {
     /// What a conversation in the terminal of another harness is made of, from its records.
     var weight: @Sendable (_ tool: String, _ folder: String, _ session: String) -> ContextWeight? = { weigh($0, $1, $2) }
     static func weigh(_ tool: String, _ folder: String, _ session: String) -> ContextWeight? {
-        ChatHistory.read(harness: tool, folder: folder, session: session, pictures: nil).map { .of($0.turns) }
+        guard let turns = ChatHistory.read(harness: tool, folder: folder, session: session, pictures: nil)?.turns else { return nil }
+        var weight = ContextWeight.of(turns)
+        // Of the thinking only the newest turn's may still be in the context.
+        let newest = ContextWeight.newest(turns)
+        weight.thinking = newest.reply.thinking + newest.turn
+        return weight
     }
     /// Whether the engine's own program is where it is looked for.
     var present: @Sendable (any Engine) -> Bool = { $0.present() }

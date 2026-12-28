@@ -172,6 +172,9 @@ base=http://127.0.0.1:$port
 for _ in $(seq 50); do curl -fs "$base/v1/models" > /dev/null && break; sleep 0.1; done
 curl -fs "$base/v1/models" > /dev/null || fail "the canned server does not answer: $work/out/server/errors.log"
 
+# The window that the harness is told: long enough that it does not compact, where what fills it is held against the requests.
+window=${SHELLSTAR_LIVE_WINDOW:-$([ "$steps" = context ] && echo 262144 || echo 32768)}
+
 # MARK: Its command and its provider, as the app's recipes give them, {words} for what the engine adds
 # The files the app gives a harness are where it keeps them, which Keep to This Folder lets it read.
 given=$HOME/.config/shellstar
@@ -180,7 +183,7 @@ mkdir -p "$given/hooks"
 cp "$root/Tests/live/mcp.js" "$given/hooks/canned.js"
 SHELLSTAR_LIVE_MCP=$(node -e 'console.log(JSON.stringify([process.execPath, process.argv[1]]))' "$given/hooks/canned.js")
 canned="{\"mcpServers\":{\"canned\":{\"command\":\"$(command -v node)\",\"args\":[\"$given/hooks/canned.js\"]}}}"
-model='"id":"demo-model","name":"demo-model","reasoning":false,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":32768,"maxTokens":4096'
+model='"id":"demo-model","name":"demo-model","reasoning":false,"input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"contextWindow":'$window',"maxTokens":4096'
 case "$harness" in
   claude)
     export ANTHROPIC_BASE_URL=$base ANTHROPIC_AUTH_TOKEN=shellstar ANTHROPIC_MODEL=demo-model ANTHROPIC_SMALL_FAST_MODEL=demo-model
@@ -200,7 +203,7 @@ case "$harness" in
       printf '[mcp_servers.canned]\ncommand = "%s"\nargs = ["%s"]\n' "$(command -v node)" "$given/hooks/canned.js"; } > "$CODEX_HOME/config.toml"
     provider=model_providers.shellstar
     set -- "$program" -c 'model_provider="shellstar"' -c "$provider.name=\"Canned\"" -c "$provider.base_url=\"$base/v1\"" \
-      -c "$provider.wire_api=\"responses\"" -c "$provider.env_key=\"SHELLSTAR_ENGINE_KEY\"" -c model_context_window=32768 '{words}' ;;
+      -c "$provider.wire_api=\"responses\"" -c "$provider.env_key=\"SHELLSTAR_ENGINE_KEY\"" -c model_context_window=$window '{words}' ;;
   pi)
     export PI_OFFLINE=1 SHELLSTAR_PI_PROVIDER="{\"name\":\"Canned\",\"baseUrl\":\"$base/v1\",\"api\":\"openai-completions\",\"apiKey\":\"\$SHELLSTAR_ENGINE_KEY\",\"models\":[{$model}]}"
     echo 'module.exports = (pi) => pi.registerProvider("shellstar", JSON.parse(process.env.SHELLSTAR_PI_PROVIDER));' > "$given/pi-provider.js"
@@ -213,14 +216,14 @@ JS
   copilot)
     export COPILOT_HOME=$HOME/.copilot COPILOT_PROVIDERS_CONFIG=$given/copilot-providers.json
     mkdir -p "$COPILOT_HOME"
-    echo "{\"providers\":[{\"name\":\"shellstar\",\"type\":\"openai\",\"baseUrl\":\"$base/v1\",\"wireApi\":\"completions\",\"bearerToken\":\"shellstar\"}],\"models\":[{\"id\":\"demo-model\",\"provider\":\"shellstar\",\"capabilities\":{\"supports\":{\"vision\":false}},\"maxPromptTokens\":32768,\"maxContextWindowTokens\":32768,\"maxOutputTokens\":4096}]}" > "$COPILOT_PROVIDERS_CONFIG"
+    echo "{\"providers\":[{\"name\":\"shellstar\",\"type\":\"openai\",\"baseUrl\":\"$base/v1\",\"wireApi\":\"completions\",\"bearerToken\":\"shellstar\"}],\"models\":[{\"id\":\"demo-model\",\"provider\":\"shellstar\",\"capabilities\":{\"supports\":{\"vision\":false}},\"maxPromptTokens\":$window,\"maxContextWindowTokens\":$window,\"maxOutputTokens\":4096}]}" > "$COPILOT_PROVIDERS_CONFIG"
     set -- "$program" '{words}' --model shellstar/demo-model ;;
   qwen)
     export OPENAI_BASE_URL=$base/v1 OPENAI_API_KEY=shellstar OPENAI_MODEL=demo-model QWEN_USAGE_STATISTICS_ENABLED=false QWEN_TELEMETRY_ENABLED=false
     set -- "$program" '{words}' --auth-type openai --model demo-model ;;
   vibe)
     export VIBE_PROVIDERS="[{\"name\":\"shellstar-demo\",\"api_base\":\"$base/v1\",\"api_key_env_var\":\"SHELLSTAR_ENGINE_KEY\",\"api_style\":\"openai\",\"backend\":\"generic\"}]"
-    export VIBE_MODELS='[{"name":"demo-model","provider":"shellstar-demo","alias":"shellstar-demo","display_name":"demo-model","input_price":0,"output_price":0,"thinking":"off","max_context_length":32768}]'
+    export VIBE_MODELS='[{"name":"demo-model","provider":"shellstar-demo","alias":"shellstar-demo","display_name":"demo-model","input_price":0,"output_price":0,"thinking":"off","max_context_length":'$window'}]'
     export VIBE_ACTIVE_MODEL=shellstar-demo VIBE_ENABLE_TELEMETRY=false
     # Its agent is a program of its own, which takes no words.
     set -- "$program" ;;
@@ -231,11 +234,11 @@ JS
     set -- "$program" '{words}' -e "$given/omp-provider.js" --config "$given/omp-config.yml" --model shellstar/demo-model ;;
   goose)
     export GOOSE_PROVIDER=openai GOOSE_MODEL=demo-model OPENAI_HOST=$base OPENAI_BASE_PATH=v1/chat/completions OPENAI_API_KEY=shellstar
-    export GOOSE_TELEMETRY_ENABLED=false GOOSE_TELEMETRY_OFF=1 GOOSE_CONTEXT_LIMIT=32768 GOOSE_MODE=approve GOOSE_DISABLE_KEYRING=1
+    export GOOSE_TELEMETRY_ENABLED=false GOOSE_TELEMETRY_OFF=1 GOOSE_CONTEXT_LIMIT=$window GOOSE_MODE=approve GOOSE_DISABLE_KEYRING=1
     set -- "$program" '{words}' --with-builtin developer ;;
   opencode)
     export OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1
-    export OPENCODE_CONFIG_CONTENT="{\"\$schema\":\"https://opencode.ai/config.json\",\"autoupdate\":false,\"share\":\"disabled\",\"model\":\"shellstar/demo-model\",\"provider\":{\"shellstar\":{\"npm\":\"@ai-sdk/openai-compatible\",\"name\":\"Canned\",\"options\":{\"baseURL\":\"$base/v1\",\"apiKey\":\"shellstar\"},\"models\":{\"demo-model\":{\"name\":\"demo-model\",\"tool_call\":true,\"reasoning\":true,\"limit\":{\"context\":32768,\"output\":4096}}}}}}"
+    export OPENCODE_CONFIG_CONTENT="{\"\$schema\":\"https://opencode.ai/config.json\",\"autoupdate\":false,\"share\":\"disabled\",\"model\":\"shellstar/demo-model\",\"provider\":{\"shellstar\":{\"npm\":\"@ai-sdk/openai-compatible\",\"name\":\"Canned\",\"options\":{\"baseURL\":\"$base/v1\",\"apiKey\":\"shellstar\"},\"models\":{\"demo-model\":{\"name\":\"demo-model\",\"tool_call\":true,\"reasoning\":true,\"limit\":{\"context\":$window,\"output\":4096}}}}}}"
     set -- "$program" '{words}'
     # Version 1's own port is shut for a chat that is kept to its folder, so the app gives each of its servers another.
     [[ $said = 1.* ]] && set -- "$@" --port "$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')" ;;

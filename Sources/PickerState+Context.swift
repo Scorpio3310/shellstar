@@ -48,7 +48,7 @@ extension PickerState {
             engineWindow: listedWindow(chat), tokens: tokens,
             folder: chat.folder, running: chat.running, chatMode: chat.conversation != nil,
             compacts: chat.conversation?.compacts ?? false,
-            busy: ContextPanel.busy(chat.activity) || chat.conversation?.busy == true,
+            busy: ContextPanel.busy(chat.activity) || chat.conversation?.busy == true, compacted: chat.conversation?.awaitsCount ?? false,
             memoryFile: ContextFiles.memory(chat.tool, folder: chat.folder), mcpFile: ContextFiles.mcp(chat.tool, folder: chat.folder)))
     }
 

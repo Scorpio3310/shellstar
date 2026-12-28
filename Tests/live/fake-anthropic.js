@@ -140,17 +140,19 @@ function members(json) { const out = []; let depth = 0, str = false, esc = false
 function sse(res, event, data) { res.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'); }
 function chunks(s, n) { const out = []; for (let i = 0; i < s.length; i += n) out.push(s.slice(i, i + n)); return out; }
 
-// With SHELLSTAR_LIVE_COUNT, the address of a counter with a real tokenizer (Tests/live/count.py), a request takes what that says.
-const tally = async (body, quiet) => process.env.SHELLSTAR_LIVE_COUNT ? (await (await fetch(process.env.SHELLSTAR_LIVE_COUNT + (quiet ? '/quiet' : '/'), { method: 'POST', body: JSON.stringify(body) })).json()).total : 0;
+const { thinking, tally, output, thought } = require('./think.js');
 
 async function messages(body, res, k) {
   let blocks = plan(body), slow = false;
   if (blocks[blocks.length - 1] === 'slow') { slow = true; blocks = blocks.slice(0, -1); }
   if (blocks[blocks.length - 1] === 'late') { blocks = blocks.slice(0, -1); await sleep(10000); }
+  const thinks = (body.tools || []).length ? thinking(DIR) : null;
+  if (thinks) blocks = [{ type: 'thinking', thinking: thinks.text, signature: 'fake-signature-' + k, fast: true }, ...blocks.filter((b) => b.type !== 'thinking')];
   const model = body.model || 'demo-model', id = 'msg_fake' + String(k).padStart(4, '0');
-  const input = await tally(body) || Math.max(1, Math.round(JSON.stringify(body.messages || []).length / 4) + Math.round(JSON.stringify(body.system || '').length / 4));
-  const output = Math.max(1, Math.round(JSON.stringify(blocks).length / 4));
-  const usage = { input_tokens: input, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: output };
+  const input = await tally(body, false, thinks && thinks.stays) || Math.max(1, Math.round(JSON.stringify(body.messages || []).length / 4) + Math.round(JSON.stringify(body.system || '').length / 4));
+  await thought(DIR, thinks);
+  const replied = await output(blocks.map((b) => b.text || b.thinking || (b.name + JSON.stringify(b.input)))) || Math.max(1, Math.round(JSON.stringify(blocks).length / 4));
+  const usage = { input_tokens: input, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: replied };
   const stop = blocks.some((b) => b.type === 'tool_use') ? 'tool_use' : 'end_turn';
   if (!body.stream) {
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -172,7 +174,7 @@ async function messages(body, res, k) {
       }
     } else if (b.type === 'thinking') {
       sse(res, 'content_block_start', { type: 'content_block_start', index: i, content_block: { type: 'thinking', thinking: '', signature: '' } });
-      for (const c of chunks(b.thinking, 16)) { sse(res, 'content_block_delta', { type: 'content_block_delta', index: i, delta: { type: 'thinking_delta', thinking: c } }); await sleep(15); }
+      for (const c of chunks(b.thinking, b.fast ? 400 : 16)) { sse(res, 'content_block_delta', { type: 'content_block_delta', index: i, delta: { type: 'thinking_delta', thinking: c } }); await sleep(b.fast ? 1 : 15); }
       sse(res, 'content_block_delta', { type: 'content_block_delta', index: i, delta: { type: 'signature_delta', signature: b.signature } });
     } else if (b.type === 'tool_use') {
       sse(res, 'content_block_start', { type: 'content_block_start', index: i, content_block: { type: 'tool_use', id: b.id, name: b.name, input: {} } });
@@ -180,7 +182,7 @@ async function messages(body, res, k) {
     }
     sse(res, 'content_block_stop', { type: 'content_block_stop', index: i });
   }
-  sse(res, 'message_delta', { type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: output } });
+  sse(res, 'message_delta', { type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: replied } });
   sse(res, 'message_stop', { type: 'message_stop' });
   res.end();
 }

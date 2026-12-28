@@ -208,6 +208,8 @@ actor AcpEngine: ChatEngine {
     /// The call whose subagent asks.
     private var nesting: String?
     private var usage = ChatUsage()
+    /// What Mistral Vibe's requests took until now, and its newest request's count with the prompt's part of it.
+    private var summed: (prompts: Int, replies: Int)?, counted: (context: Int, prompt: Int)?
     private var errors: [String] = []
     private var stopping = false, ended = false
     private var reason: String?
@@ -1024,7 +1026,97 @@ actor AcpEngine: ChatEngine {
         guard let command = Self.compactCommand(commands) else {
             throw ChatEngineError.unsupported("compact the conversation in the Chat view")
         }
-        try await run(command, arguments: "")
+        guard let connection, !ended, let session else { throw ChatEngineError.notRunning }
+        let turn = self.turn ?? open()
+        held = nil
+        tellCrew()
+        stopped = nil
+        shorten(automatic: false, in: turn)
+        let id = nextID
+        nextID += 1
+        prompts[id] = turn
+        guard connection.send(Acp.request(id, "session/prompt", .object(["sessionId": .string(session), "prompt": .array([.object(["type": .string("text"), "text": .string(command.line(""))])])]))) else {
+            prompts[id] = nil
+            throw ChatEngineError.notRunning
+        }
+    }
+    /// Its own compact command is no message of the person's: the chat has one line for it.
+    func run(_ command: ChatCommand, arguments: String) async throws {
+        if arguments.isEmpty, command.name == Self.compactCommand(commands)?.name { return try await compact() }
+        try await send(ChatUserMessage(text: command.line(arguments)))
+    }
+
+    /// The conversation is being compacted: the line in the chat, and for one that the person asked for its turn and what the agent says
+    /// of it meanwhile ("Compressing context...", a tool call), which shows only if it came to nothing.
+    private var shortening: (id: String, automatic: Bool, turn: String?, said: String)?
+    private var shortenings = 0
+    /// The count from before the last compaction. Mistral Vibe says it once more as the next message goes.
+    private var stale: Int?
+
+    private func shorten(automatic: Bool, in turn: String? = nil) {
+        guard shortening == nil else { return }
+        endSegment()
+        shortenings += 1
+        shortening = ("\(tag)-compaction-\(shortenings)", automatic, turn, "")
+        emit(.compaction(id: shortening!.id, ChatCompaction(automatic: automatic, done: false)))
+    }
+    private func shortened(before: Int? = nil, failed: Bool = false) {
+        guard let done = shortening else { return }
+        shortening = nil
+        if !failed, !loading {
+            stale = usage.context
+            (usage.context, usage.prompt, counted) = (nil, nil, nil)
+        }
+        emit(.compaction(id: done.id, ChatCompaction(automatic: done.automatic, before: before, done: true, failed: failed)))
+    }
+    /// What an agent says of a compaction, by itself or because the person asked. Qwen Code marks its words for it, and Mistral Vibe its tool call.
+    private func shortens(_ update: AcpJSON) -> Bool {
+        let kind = update["sessionUpdate"]?.string, asked = shortening?.automatic == false
+        if let phase = update["_meta"]?["contextCompression"]?["phase"]?.string {
+            if turn == nil { open() }
+            shorten(automatic: true)
+            if phase == "done" { shortened(before: update["_meta"]?["contextCompression"]?["originalTokenCount"]?.int) }
+            else if phase != "progress" { shortening?.said += Acp.text(update["content"]) ?? "" }
+            return true
+        }
+        if kind == "tool_call" || kind == "tool_call_update", update["_meta"]?["checkpoint_kind"]?.string == "compaction" {
+            if turn == nil { open() }
+            shorten(automatic: update["rawInput"]?["trigger"]?.string != "manual")
+            // One that was asked for is over with its turn: Vibe leaves this call open then.
+            switch update["status"]?.string {
+            case "completed": shortened()
+            case "failed", "cancelled": if !asked { shortened(failed: true) }
+            default: break
+            }
+            return true
+        }
+        guard asked else { return false }
+        switch kind {
+        case "agent_message_chunk":
+            guard let text = Acp.text(update["content"]), !text.isEmpty else { return false }
+            shortening?.said += text
+            return true
+        case "tool_call", "tool_call_update": return true
+        default: return false
+        }
+    }
+    /// The turn of a compaction is over. Whether it came to anything the agent says in words, if at all.
+    private func endShortening(_ stop: ChatTurn.Stop) {
+        guard let one = shortening else { return }
+        let said = one.said.trimmingCharacters(in: .whitespacesAndNewlines)
+        let came = stop == .endTurn && !one.automatic && Self.compacted(said)
+        shortened(failed: !came)
+        if !came, !said.isEmpty { emit(.notice(id: nil, ChatNote(level: .info, text: said))) }
+    }
+    /// Oh My Pi shows the first 4,000 characters of an output, and says all of it beside: what the model read.
+    static func whole(_ shown: String?, _ raw: AcpJSON?) -> String? {
+        guard let shown, shown.hasSuffix("…"), let all = Acp.text(raw?["content"]), all.utf8.count > shown.utf8.count else { return shown }
+        return all.hasPrefix(shown.suffix(400).dropLast()) || all.contains(shown.suffix(400).dropLast()) ? all : shown
+    }
+    /// "Soft compacted. Tokens: 20837 -> 9474", and nothing at all, but not "Nothing to compact" or "Compaction failed".
+    static func compacted(_ said: String) -> Bool {
+        let said = said.lowercased()
+        return said.isEmpty || said.contains(/(compact|compress|summari[sz])ed|compaction (complete|done)/) && !said.contains(/nothing|\bnot\b|n[’']t\b|fail|error|too (small|short)|already/)
     }
 
     // MARK: What the program says
@@ -1114,6 +1206,13 @@ actor AcpEngine: ChatEngine {
         switch result {
         case .success(let value):
             let said = Acp.stop(value["stopReason"]?.string)
+            // The answer has the newest request's prompt and reply apart where they make up the count: Goose's always, others' after a turn of one
+            // request.
+            if let input = value["usage"]?["inputTokens"]?.int, let output = value["usage"]?["outputTokens"]?.int, output > 0 {
+                if input + output == usage.context { usage.prompt = input }
+                // The reply's tokens, also where the count leaves them out.
+                if input + output == usage.context || input == usage.context { usage.output = output }
+            }
             stop = said == .endTurn && session.map { cut($0, begun?.folder ?? "") } == true ? .maxTokens : said
         case .failure(let failure): stop = .error(failure.code == Acp.authRequired ? failure.said : failure.words)
         }
@@ -1339,7 +1438,7 @@ actor AcpEngine: ChatEngine {
     }
 
     private func update(_ update: AcpJSON) {
-        if finished(update) { return }
+        if finished(update) || shortens(update) { return }
         switch update["sessionUpdate"]?.string {
         case "agent_message_chunk": chunk(update, thought: false)
         case "agent_thought_chunk": chunk(update, thought: true)
@@ -1374,7 +1473,19 @@ actor AcpEngine: ChatEngine {
                 }
             }
         case "usage_update":
-            if let used = update["used"]?.int { usage.context = used }
+            // Until something is counted after a compaction, the count from before it is said again.
+            if let used = update["used"]?.int, used != stale || used == 0 {
+                stale = nil
+                usage.context = used
+                usage.prompt = AcpHarness.countsPrompt(harness) ? used : nil
+                // Mistral Vibe sums up what its requests took: what came to it since is the newest one's, where it makes up the count.
+                if let prompts = update["_meta"]?["promptTokens"]?.int, let replies = update["_meta"]?["completionTokens"]?.int {
+                    let prompt = prompts - (summed?.prompts ?? 0), reply = replies - (summed?.replies ?? 0)
+                    if prompt > 0, prompt + reply == used { counted = (used, prompt) }
+                    summed = (prompts, replies)
+                    if let counted, counted.context == used { usage.prompt = counted.prompt }
+                }
+            }
             if let size = update["size"]?.int, size > 0, AcpHarness.sizeIsWindow(harness) { usage.window = size }
             if let cost = update["cost"]?["amount"]?.double { usage.cost = cost }
             if !loading { emit(.usage(usage)) }
@@ -1426,7 +1537,7 @@ actor AcpEngine: ChatEngine {
             usage.input = input.map { max(0, $0 - (cached ?? 0)) }
             usage.output = output
             usage.cachedInput = cached
-            if let input { usage.context = input + (output ?? 0) }
+            if let input { (usage.context, usage.prompt) = (input + (output ?? 0), input) }
             emit(.usage(usage))
         }
         guard let text = Acp.text(update["content"]), !text.isEmpty else { return }
@@ -1481,6 +1592,12 @@ actor AcpEngine: ChatEngine {
         }
         endSegment()
         let content = update["content"]
+        // The compact command said again: a line of its own, as it was when it ran.
+        if let text = Acp.text(content), text == "/compact" || text == "/compress" {
+            if turn != nil { close(.endTurn) }
+            shorten(automatic: false, in: open())
+            return
+        }
         var piece = ChatUserMessage(text: ChatMidway.bare(Acp.text(content) ?? ""))
         if content?["type"]?.string == "resource_link" || content?["type"]?.string == "resource",
            let uri = content?["uri"]?.string ?? content?["resource"]?["uri"]?.string, let url = URL(string: uri), url.isFileURL {
@@ -1614,7 +1731,7 @@ actor AcpEngine: ChatEngine {
         if status == .done, began(id, update) { return stepped() }
         if status == .done || status == .failed {
             tools[id]?.done = true
-            let output = text ?? Acp.output(update["rawOutput"])
+            let output = Self.whole(text, update["rawOutput"]) ?? Acp.output(update["rawOutput"])
             // A program of the model's (OpenCode 2) goes on after the person refused what it asked to do, and ends as done.
             // Its card asked whether it may run, so its row says that it was denied.
             let refused = tools[id]?.refused == true && Self.program(tools[id]?.input) != nil
@@ -1970,6 +2087,7 @@ actor AcpEngine: ChatEngine {
     private func close(_ stop: ChatTurn.Stop) {
         guard let ending = turn else { return }
         endSegment()
+        endShortening(stop)
         replayed = nil
         // Once the turn is over, the word of the tries again says how many there were.
         if failedRequests > 0 {

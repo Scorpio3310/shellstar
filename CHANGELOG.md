@@ -4,7 +4,6 @@
 
 ### New
 
-- **What fills the context, in every harness, also while it works.** Click **Context** in the status bar: the system prompt and tools, your messages, the replies, the tool calls and what they brought back. It was there for Claude Code and Codex alone, and in the Chat view it was gone during a turn. Claude Code's own count now stays while the turn works, and the messages grow by what comes. Codex has the parts its records say. For the other harnesses they are the app's estimate, marked **≈ Estimate**, and always add up to the harness's own total.
 - **The agent waits less for its own pointer.** Where nobody can see the page, as behind another window or on another desktop, the pointer is there at once, and from field to field in a form it takes half the time. While you watch, it glides to each click as before.
 - **The Software Update window shows at a glance what is new.** Each change is a row that opens with a click, all that was mended is one, and Aster greets every version in its own way. Versions that came out between yours and the new one are named too.
 - **Tables in the Chat view are easier to read.** Each has a frame, its header small and grey, and a line between rows; columns are as wide as their words need, a cell of several lines has more room round it, and code looks as in the text. Select across cells and copy them into a spreadsheet or a letter as a table, or take the whole one with **Copy Table** at its corner. ⌘F finds words in tables too, and a table that is too wide goes sideways.
@@ -15,6 +14,7 @@
 - **A chat that goes in circles says so once,** over the composer: what repeats, how often, and **Stop and Ask Why**. The note goes by itself once the model has moved on.
 - **Claude Code's chats no longer go unnoticed.** Claude Code deletes a chat 30 days after its last use. A week before the first one goes, the project's page says which and when, and **Keep Chats…** shows the one line it adds to Claude Code's own settings to keep them for ten years. Nothing is written before you press it. **Settings › Chats** has it too.
 - **Say something while it works, and it is read on the way.** While a turn runs, **Return** adds your message to it: the model reads it after the step under way and goes on with its task. Until now it waited until everything was finished, on a local model for half an hour. The message says when it is read, "Read after this step", and a click there has the other time, **When It Finishes**, and **Stop This Step and Send**, which says what it ends. In every harness, and the engine doesn't read the conversation again for it. For the model a line goes along, so that a small one doesn't take a question for the end of its task: it is under your message, at "Read while it worked".
+- **What fills the context, in every harness, also while it works.** Click **Context** in the status bar: the system prompt and tools, your messages, the replies, the model's thinking, the tool calls and what they brought back. It was there for Claude Code and Codex alone, and in the Chat view it was gone during a turn. Claude Code's own count now stays while the turn works, and the messages grow by what comes. Codex has the parts its records say. For the other harnesses they are the app's estimate, marked **≈ Estimate**, and always add up to the harness's own total.
 
 ### Mended
 
@@ -34,6 +34,7 @@
 - **A message sent now no longer ends Mistral Vibe's subagents.** With **Send Now** while they worked they were all stopped, and Vibe was started again. Now Vibe reads the message beside them.
 - **A message sent now no longer costs the step that runs,** without a word. In all harnesses but Claude Code and Codex the turn was stopped for it, and a small model then often forgot what it was doing.
 - **A Copilot chat that is opened again has no empty messages.** In Autopilot Copilot tells itself to go on, and each time stood there as an empty message of yours after a new start.
+- **Compact is one line in the chat, in every harness of the Chat view that has it.** Mistral Vibe, Qwen Code, Oh My Pi, Goose, Copilot CLI and Pi showed the command as if you had written it, and some a tool that seemed to have stopped. The figure from before goes with it, and the popover says that it is counted again with your next message.
 
 ## 1.0.3
 

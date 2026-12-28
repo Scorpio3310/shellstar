@@ -1047,7 +1047,7 @@ struct ChatCompactionView: View {
     var body: some View {
         HStack(spacing: 10) {
             Rectangle().fill(ChatColumn.line).frame(height: 1)
-            Text(compaction.done ? "Conversation compacted" : "Compacting the conversation…")
+            Text(compaction.failed ? "Conversation not compacted" : compaction.done ? "Conversation compacted" : "Compacting the conversation…")
                 .font(type.metaFont).foregroundStyle(ChatInk.secondary).fixedSize()
             Rectangle().fill(ChatColumn.line).frame(height: 1)
         }

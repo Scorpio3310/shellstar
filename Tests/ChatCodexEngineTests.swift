@@ -541,7 +541,7 @@ extension Tests {
                                                              summary: "Looking at the contrast tokens.", streaming: false))
               && items[2].content == .assistant(ChatText(text: "The secondary button is 3.9:1 on dark, and AA asks for 4.5:1.", streaming: false)),
               "Codex: a turn has the person's message once, the reasoning with its summary, and the answer whole")
-        check(first?.usage == ChatUsage(input: 1850, cachedInput: 16384, output: 412, context: 18646, window: 262144) && chat.usage == first?.usage,
+        check(first?.usage == ChatUsage(input: 1850, cachedInput: 16384, output: 412, context: 18646, prompt: 18234, window: 262144) && chat.usage == first?.usage,
               "Codex: token usage has the prompt read anew and from the cache, the reply, the context and the model's window")
         check(chat.turns[1].id == second && chat.turns[1].items.map(\.id) == ["message-2"]
               && chat.turns[1].stop == .error("Context window exceeded") && chat.item("other") == nil,

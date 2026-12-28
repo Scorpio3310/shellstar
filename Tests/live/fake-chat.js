@@ -224,8 +224,7 @@ function plan(body) {
 const short = (t) => String(t).replace(/\/(?:Users|private|var|tmp)\/[^\s"'`)]*\/([^\s"'`)/]+)/g, '$1').replace(/\s+/g, ' ');
 const chunks = (s, n) => { const o = []; for (let i = 0; i < s.length; i += n) o.push(s.slice(i, i + n)); return o; };
 
-// With SHELLSTAR_LIVE_COUNT, the address of a counter with a real tokenizer (Tests/live/count.py), a request takes what that says.
-const tally = async (body, quiet) => process.env.SHELLSTAR_LIVE_COUNT ? (await (await fetch(process.env.SHELLSTAR_LIVE_COUNT + (quiet ? '/quiet' : '/'), { method: 'POST', body: JSON.stringify(body) })).json()).total : 0;
+const { thinking, tally, output, thought } = require('./think.js');
 
 // FAKE_WAIT: how many seconds an agent waits for the model's first answer, as on a slow model of one's own that answers one request after
 // another. The main reply takes seven then, longer than the app waits for an agent's records.
@@ -236,9 +235,11 @@ async function completions(body, res, k) {
     if (/\] Do this$/.test(who.prompt.trim()) && !who.results) await sleep(WAIT * 1000);
     else if (/^\[agents/.test(who.prompt) && who.results) await sleep(7000);
   }
-  const parts = plan(body), id = 'chatcmpl-fake' + String(k).padStart(4, '0'), created = Math.floor(Date.now() / 1000);
-  const prompt_tokens = await tally(body) || Math.max(1, Math.round(JSON.stringify(body.messages || []).length / 4));
-  const completion_tokens = Math.max(1, Math.round(JSON.stringify(parts).length / 4));
+  const thinks = tools(body).length ? thinking(DIR) : null, planned = plan(body);
+  const parts = thinks ? [{ kind: 'reasoning', text: thinks.text, fast: true }, ...planned.filter((p) => p.kind !== 'reasoning')] : planned, id = 'chatcmpl-fake' + String(k).padStart(4, '0'), created = Math.floor(Date.now() / 1000);
+  const prompt_tokens = await tally(body, false, thinks && thinks.stays) || Math.max(1, Math.round(JSON.stringify(body.messages || []).length / 4));
+  await thought(DIR, thinks);
+  const completion_tokens = await output(parts.map((p) => p.text || (p.name + p.arguments))) || Math.max(1, Math.round(JSON.stringify(parts).length / 4));
   const usage = { prompt_tokens, completion_tokens, total_tokens: prompt_tokens + completion_tokens };
   const calls = parts.filter((p) => p.kind === 'call');
   const finish = calls.length ? 'tool_calls' : 'stop';
@@ -257,7 +258,7 @@ async function completions(body, res, k) {
   chunk({ role: 'assistant', content: '' });
   let index = 0;
   for (const p of parts) {
-    if (p.kind === 'reasoning') for (const c of chunks(p.text, 12)) { chunk({ reasoning_content: c }); await sleep(10); }
+    if (p.kind === 'reasoning') for (const c of chunks(p.text, p.fast ? 400 : 12)) { chunk({ reasoning_content: c }); await sleep(p.fast ? 1 : 10); }
     if (p.kind === 'text') {
       for (const c of chunks(p.text, p.slow ? 6 : 24)) {
         if (gone) { log('#' + k + ' client went away'); return; }

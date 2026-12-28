@@ -101,7 +101,9 @@ extension PickerState {
     /// where those have nothing, the app's estimate from the chat's text. The total alone where the app has none of it.
     func filledContext(_ chat: OpenChat) -> ContextReport? {
         guard let count = uncapped(chat) ?? hookedTotal(chat) else { return nil }
-        return (parts(of: count, in: chat) ?? count).capped(at: engineCap(chat))
+        var report = parts(of: count, in: chat) ?? count
+        if let unsure = report.unsure, let base = contextBase(of: chat, unsure) { report = report.settled(base) }
+        return report.capped(at: engineCap(chat))
     }
     /// What the hooks or the records of a harness other than Claude Code and Codex say in its terminal: the total alone.
     private func hookedTotal(_ chat: OpenChat) -> ContextReport? {
@@ -111,29 +113,37 @@ extension PickerState {
     private func parts(of count: ContextReport, in chat: OpenChat) -> ContextReport? {
         guard count.source == .total else { return nil }
         guard let conversation = chat.conversation else {
-            return measures(chat) ? nil : contextWeights[chat.id].flatMap { count.filled($0, base: contextBase(of: chat)) }
+            guard !measures(chat), let weight = contextWeights[chat.id], let base = contextBase(of: chat) else { return nil }
+            // One count says nothing of what stays of the thinking (`ContextLedger`): no more of the newest turn's than the texts leave.
+            let left = max(0, count.total - base.fixed - weight.tokens * 3 / 4)
+            return count.filled(weight, base: base, thinking: min(left, ContextReport.tokens(characters: weight.thinking)))
         }
+        if conversation.awaitsCount { return nil }
         if chat.tool == "claude", let grown = grown(count, in: chat, conversation) { return grown }
         if chat.tool == "codex", let read = rolloutContext[chat.id] {
             if read.total == count.total { return read }
             if let grown = read.grown(to: count, since: ContextWeight()) { return grown }
         }
-        return count.filled(conversation.weight, base: contextBase(of: chat))
+        let base = contextBase(of: chat)
+        return count.filled(conversation.weight(beside: base?.fixed ?? 0), base: base, thinking: base.map { conversation.thinking(beside: $0.fixed) } ?? 0)
     }
     /// What the system prompt and the tools take in a chat: as a request near its beginning said it, in this run or in one
     /// the app's record is of; else as in the newest chat of the harness with the same model, in this project first; else what
-    /// the harness usually takes. The first request counted long after a chat began says nothing of it: what the
-    /// estimate misses of a long conversation was up to three quarters of the total (`ContextBase.sure`).
-    func contextBase(of chat: OpenChat) -> ContextBase? {
-        let conversation = chat.conversation, here = conversation?.contextBase
+    /// the harness usually takes. Only what was sure is in the record (`ContextLedger.base`), and what is another chat's is said to be. The
+    /// first count alone is not sure of it where much stands beside it: a long chat that is gone on with, a first message with a
+    /// table in it, or thinking nobody has told apart. But it says what it can be at all: with a project's own tools and
+    /// instructions it is more than usual, and then its own estimate is the better guess.
+    func contextBase(of chat: OpenChat, _ told: ContextBase? = nil) -> ContextBase? {
+        let conversation = chat.conversation, here = told ?? conversation?.contextBase
         if let here, here.sure { return here }
-        let session = conversation?.session ?? chat.session, model = chat.model
+        let session = conversation?.session ?? chat.session, model = chat.model, most = here?.range.upperBound ?? .max
         let known = viewChatRecord().filter { $0.harness == chat.tool && $0.model == model && ($0.system ?? 0) > 0 }
-        func base(_ found: ViewChat?, guess: Bool = false) -> ContextBase? {
-            found?.system.map { ContextBase(fixed: $0, beside: 0, model: model, guess: guess) }
+        if let own = known.first(where: { $0.session == session })?.system, own <= most { return ContextBase(fixed: own, beside: 0, model: model) }
+        if let near = known.first(where: { $0.folder == chat.folder })?.system, near <= most { return ContextBase(fixed: near, beside: 0, model: model, doubt: .borrowed) }
+        for (fixed, doubt) in [(known.first?.system, .borrowed), (ContextBase.usual[chat.tool], here?.doubt ?? .late)] as [(Int?, ContextBase.Doubt)] {
+            if let fixed, here?.range.contains(fixed) != false { return ContextBase(fixed: fixed, beside: 0, model: model, doubt: doubt) }
         }
-        return base(known.first { $0.session == session }) ?? base(known.first { $0.folder == chat.folder })
-            ?? base(known.first, guess: true) ?? ContextBase.usual[chat.tool].map { ContextBase(fixed: $0, beside: 0, model: model, guess: true) }
+        return here
     }
     /// Claude Code's last count under a newer total: what it said of the system prompt, the tools, the skills and the memory files
     /// stands while the turn works, without asking it again. Not after a compaction, nor with another model, other
@@ -142,7 +152,8 @@ extension PickerState {
         guard let counter = contextCounters[chat.id], let last = counter.last, last.epoch == conversation.contextEpoch,
               last.model == conversation.model else { return nil }
         if let had = last.setup, let has = counter.engine.flatMap(contextSetup), had != has { return nil }
-        return last.report.grown(to: count, since: conversation.weight - last.weight)
+        let fixed = last.report.categories.reduce(0) { $0 + ($1.kind.used && ![.messages, .toolResults].contains($1.kind) ? $1.tokens : 0) }
+        return last.report.grown(to: count, since: conversation.weight - last.weight, thinking: conversation.thinking(beside: fixed))
     }
 
     /// The window the engine holds the chat's model to, by its list: oMLX's `max_context_window`, which its settings lower

@@ -63,6 +63,9 @@ struct ChatUsage: Equatable, Sendable {
     var output: Int?
     /// What the conversation takes of the model's context window now, and the window itself.
     var context: Int?
+    /// Of `context`, the newest request's whole prompt, where the harness says it apart from the reply. The same as `context` for one that
+    /// leaves the reply out (`AcpHarness.countsPrompt`).
+    var prompt: Int?
     var window: Int?
     /// What the program says the turn cost, in US dollars.
     var cost: Double?
@@ -71,7 +74,7 @@ struct ChatUsage: Equatable, Sendable {
     func and(_ later: ChatUsage) -> ChatUsage {
         func sum<Number: AdditiveArithmetic>(_ one: Number?, _ other: Number?) -> Number? { one.map { $0 + (other ?? .zero) } ?? other }
         return ChatUsage(input: sum(input, later.input), cachedInput: sum(cachedInput, later.cachedInput), output: sum(output, later.output),
-                         context: later.context ?? context, window: later.window ?? window, cost: sum(cost, later.cost))
+                         context: later.context ?? context, prompt: later.context == nil ? prompt : later.prompt, window: later.window ?? window, cost: sum(cost, later.cost))
     }
 }
 
@@ -92,6 +95,8 @@ struct ChatAttachment: Equatable, Sendable, Identifiable {
     var blind = false
     /// What is in the file, where the harness is handed that in the message's words (`ChatFileWords`). Only on its way there.
     var words: String? = nil
+    /// How long that was, which stays.
+    var length = ContextLength()
 
     var id: String { element.map { "element:\($0.line):" + path } ?? path }
     /// "shot.png", "Pasted Image", `button "Sign In"`.
@@ -379,6 +384,9 @@ struct ChatCompaction: Equatable, Sendable {
     /// What the conversation took before, in tokens, when the program says it.
     var before: Int?
     var done: Bool
+    /// It came to nothing: the conversation is as it was.
+    var failed = false
+    var came: Bool { done && !failed }
 }
 
 /// One entry of a turn.

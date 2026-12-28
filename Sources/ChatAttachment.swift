@@ -95,7 +95,7 @@ extension ChatUserMessage {
     /// there is one for each of them.
     static func restored(_ text: String, pictures: [String] = [], files: [String] = []) -> ChatUserMessage {
         var lines = text.components(separatedBy: "\n"), mentioned: [String] = [], unseen: [String] = []
-        let handed = ChatFileWords.taken(from: &lines)
+        let handed = ChatFileWords.handed(from: &lines)
         if let last = lines.last, let paths = mentions(last) {
             mentioned = paths
             lines.removeLast()
@@ -125,7 +125,9 @@ extension ChatUserMessage {
         attachments += unseen.map { ChatAttachment(path: $0, kind: .image, name: title($0), blind: true) }
         // An agent may say a file again as a link as well.
         var named: Set<String> = []
-        attachments += (mentioned + handed + files).filter { named.insert($0).inserted }.map { ChatAttachment(path: $0, kind: .file) }
+        attachments += (mentioned + handed.map(\.path) + files).filter { named.insert($0).inserted }.map { path in
+            ChatAttachment(path: path, kind: .file, length: handed.first { $0.path == path }?.length ?? ContextLength())
+        }
         return ChatUserMessage(text: lines.joined(separator: "\n"), attachments: attachments)
     }
 

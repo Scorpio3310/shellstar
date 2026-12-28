@@ -968,7 +968,7 @@ actor ClaudeStreamEngine: ChatEngine {
     private func measured(_ usage: ClaudeStreamUsage) {
         guard let prompt = usage.prompt else { return }
         context = prompt + (usage.output ?? 0)
-        say(.usage(ChatUsage(input: Self.fresh(usage), cachedInput: usage.cacheRead, output: usage.output, context: context, window: window)))
+        say(.usage(ChatUsage(input: Self.fresh(usage), cachedInput: usage.cacheRead, output: usage.output, context: context, prompt: prompt, window: window)))
     }
 
     /// The prompt's tokens that were read anew: those not in the cache, and those written to it.

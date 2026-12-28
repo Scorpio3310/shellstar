@@ -2194,6 +2194,7 @@ extension CodexAppServerEngine {
         let last = usage.last
         return ChatUsage(input: max(0, last.inputTokens - last.cachedInputTokens), cachedInput: last.cachedInputTokens,
                          output: last.outputTokens, context: last.totalTokens > 0 ? last.totalTokens : last.inputTokens + last.outputTokens,
+                         prompt: last.inputTokens > 0 ? last.inputTokens : nil,
                          window: usage.modelContextWindow)
     }
 

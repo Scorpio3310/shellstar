@@ -111,6 +111,8 @@ extension ContextPanel {
         var compacts = false
         /// The program is at work or waits for the person.
         var busy = false
+        /// In the Chat view, the harness has compacted, and nothing has counted since.
+        var compacted = false
         /// The project's memory file and the file of MCP servers, where they are there (see `ContextFiles`).
         var memoryFile: String?
         var mcpFile: String?
@@ -196,13 +198,14 @@ extension ContextPanel {
             why = "\(harness.name) counted all but the messages" + (report?.countedAt.map { " at \($0.formatted(clock))" } ?? "")
         case .total?:
             // The app has none of the chat's text: not yet, or its harness's records in the terminal have none.
-            why = chat.chatMode || ["claude", "codex"].contains(chat.tool) ? "What fills it is read after the next reply"
+            why = chat.compacted ? "Compacted, counted again with the next message"
+                : chat.chatMode || ["claude", "codex"].contains(chat.tool) ? "What fills it is read after the next reply"
                 : "\(harness.name)’s records of this chat say only the total"
         case .claudeCode?, nil: break
         }
         // What is exact shares the line with the time, unless the auto-compact point is there: then it has a line of its own.
         if let reason = why, second.isEmpty { second.append(reason); why = nil }
-        let time = report.flatMap { $0.measuredAt > .distantPast ? $0.measuredAt.formatted(clock) : nil }
+        let time = report.flatMap { $0.measuredAt > .distantPast && !($0.source == .total && chat.compacted) ? $0.measuredAt.formatted(clock) : nil }
         if report?.source == .claudeCode {
             second.append("counted by \(harness.name)" + (time.map { " at \($0)" } ?? ""))
         } else if let time {
@@ -210,7 +213,8 @@ extension ContextPanel {
         }
         if !second.isEmpty { footer.append(second.joined(separator: " · ")) }
         if let why { footer.append(why) }
-        if report?.guessed == true { footer.append("System prompt is a guess: this chat began before the app counted.") }
+        if let doubt = report?.doubt { footer.append(doubt.rawValue) }
+        if total == 0, chat.compacted { footer.append("Compacted, counted again with the next message.") }
 
         // The buttons, and why Compact cannot be used now. In the Chat view the harness compacts at once, its program
         // started first if it rests; in the terminal its command waits there for Return.

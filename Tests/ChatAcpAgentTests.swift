@@ -707,6 +707,71 @@ extension Tests {
         await engine.stop()
     }
 
+    /// Compact over ACP: the agent's command is no message of the person's, and what it says of it is one line in the chat. The count
+    /// from before is gone with it, also where the agent says it once more.
+    static func acpCompacts() async throws {
+        func words(_ text: String, _ meta: String = "") -> String { #"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\#(text)"}\#(meta)}"# }
+        let used = #"{"sessionUpdate":"usage_update","used":24365,"size":32768,"_meta":{"promptTokens":24359,"completionTokens":6}}"#
+        // As each was recorded, 28 December 2026.
+        let vibe = [#"{"sessionUpdate":"tool_call","toolCallId":"c1","title":"Compacting conversation history...","kind":"other","status":"in_progress","content":[]}"#,
+                    #"{"sessionUpdate":"tool_call","toolCallId":"checkpoint-compaction-1","title":"Compacting context","kind":"think","status":"in_progress","rawInput":{"trigger":"manual","attempt":1},"_meta":{"checkpoint_kind":"compaction"}}"#,
+                    #"{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","title":"Compacted conversation history","content":[]}"#]
+        let qwen = [words("Compressing context...", #","_meta":{"contextCompression":{"phase":"progress"},"source":"slash_command"}"#),
+                    words("Context compressed (21270 -> ~8767).", #","_meta":{"contextCompression":{"phase":"done","originalTokenCount":21270,"newTokenCount":8767},"source":"slash_command"}"#)]
+        for (harness, command, says, before, came, note) in [("vibe", "compact", vibe, nil, true, nil), ("qwen", "compress", qwen, 21_270, true, nil),
+                                                             ("omp", "compact", [words("Soft compacted. Tokens: 20837 -> 9474 (saved 11363).")], nil, true, nil),
+                                                             ("goose", "compact", [words("Nothing to compact.")], nil, false, "Nothing to compact.")] as [(String, String, [String], Int?, Bool, String?)] {
+            let program = MadeProgram.acp(AcpScript.asking(harness)) { program, method, said in
+                guard method == "session/prompt" else { return false }
+                let text = said["params"]?["prompt"]?.array?.first?["text"]?.string ?? ""
+                if text == "/" + command { says.forEach(program.update) } else {
+                    // Mistral Vibe says the count from before once more as the next message goes.
+                    program.update(used)
+                    program.words("Hello.")
+                }
+                program.reply(said, #"{"stopReason":"end_turn"}"#)
+                return true
+            }
+            let engine = AcpEngine(harness: harness, grace: .milliseconds(200)) { _, _ in program.agent }, watch = AcpWatch(engine, folder: "/p")
+            try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+            program.update(#"{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"\#(command)","description":"Compact"}]}"#)
+            try await engine.send(ChatUserMessage(text: "Hello"))
+            let first = await watch.wait { $0.turns.count == 1 && $0.openTurn == nil && $0.usage?.context == 24_365 }
+            check(first.usage?.context == 24_365, "acp: \(harness) has counted: \(String(describing: first.usage))")
+            try await engine.run(ChatCommand(name: command, description: "", kind: .engine), arguments: "")
+            let chat = await watch.wait { $0.turns.count == 2 && $0.openTurn == nil }
+            let lines = chat.turns.last?.items.map(\.content) ?? []
+            let expected: [ChatItem.Content] = [.compaction(ChatCompaction(automatic: false, before: before, done: true, failed: !came))] + (note.map { [.notice(ChatNote(level: .info, text: $0))] } ?? [])
+            check(lines == expected, "acp: Compact in \(harness) is one line, and nothing the person wrote: \(lines)")
+            check((chat.usage?.context == nil) == came && chat.compactions == (came ? 1 : 0), "acp: after it the old count is no more, unless it came to nothing: \(String(describing: chat.usage?.context))")
+            try await engine.send(ChatUserMessage(text: "Go on"))
+            let next = await watch.wait { $0.turns.count == 3 && $0.openTurn == nil }
+            check(came == (next.usage?.context == nil), "acp: said again, it is still not the count: \(String(describing: next.usage?.context))")
+            await engine.stop()
+        }
+        // Oh My Pi shows the first 4,000 characters of an output, and says all of it beside.
+        let all = (0 ..< 900).map { "line \($0)" }.joined(separator: "\n"), cut = String(all.prefix(3_999)) + "…"
+        check(AcpEngine.whole(cut, .object(["content": .array([.object(["type": .string("text"), "text": .string(all)])])])) == all
+              && AcpEngine.whole("Wait…", nil) == "Wait…" && AcpEngine.whole("Wait…", .object(["content": .array([.object(["type": .string("text"), "text": .string("Something else")])])])) == "Wait…",
+              "acp: an output that is cut where it is shown is whole for the chat")
+        // Mistral Vibe compacts by itself, in the middle of a turn.
+        let program = MadeProgram.acp(AcpScript.asking("vibe")) { program, method, said in
+            guard method == "session/prompt" else { return false }
+            program.update(#"{"sessionUpdate":"tool_call","toolCallId":"checkpoint-compaction-2","title":"Compacting context","kind":"think","status":"in_progress","rawInput":{"trigger":"automatic","attempt":1},"_meta":{"checkpoint_kind":"compaction"}}"#)
+            program.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"checkpoint-compaction-2","title":"Context compacted","kind":"think","status":"completed","_meta":{"checkpoint_kind":"compaction"}}"#)
+            program.words("Here it is.")
+            program.reply(said, #"{"stopReason":"end_turn"}"#)
+            return true
+        }
+        let engine = AcpEngine(harness: "vibe", grace: .milliseconds(200)) { _, _ in program.agent }, watch = AcpWatch(engine, folder: "/p")
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Read all of it"))
+        let chat = await watch.wait { $0.turns.count == 1 && $0.openTurn == nil }
+        check(chat.acpCalls.isEmpty && chat.acpTexts == ["Here it is."] && chat.acpItems.contains { $0.content == .compaction(ChatCompaction(automatic: true, before: nil, done: true)) },
+              "acp: one that Vibe makes by itself is that line too, not a tool: \(chat.acpItems.map(\.content))")
+        await engine.stop()
+    }
+
     // MARK: Pi
 
     /// The same of Pi: the model it says, a program that ends as it starts again, a question after Stop, and a Pi that

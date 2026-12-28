@@ -377,18 +377,29 @@ final class ChatSessionController {
     }
     /// When the engine last said anything.
     @ObservationIgnored private(set) var heardAt = ContinuousClock.now
+    /// What the counts since this chat is open here told of it, for the model `counting`.
+    @ObservationIgnored private var ledger = ContextLedger()
+    @ObservationIgnored private var counting = ""
     /// What of the context is not the conversation, since a request was first counted here (see `ContextBase`).
-    @ObservationIgnored private(set) var contextBase: ContextBase?
+    var contextBase: ContextBase? {
+        var base = ledger.base
+        base?.model = counting
+        return base
+    }
+    /// The harness has compacted the conversation, and nothing has counted it since.
+    var awaitsCount: Bool { compacted && ledger.base != nil }
+    /// Whether the model's thinking stays in a turn's next prompts, and in the next turns', as far as the counts told it.
+    var thinkingStays: String { "\(ledger.staysInTurn.map { $0 ? "in the turn" : "not in the turn" } ?? "?"), \(ledger.staysAfter.map { $0 ? "after it" : "not after it" } ?? "?")" }
+    /// What the model's thinking takes of the newest count, beside a system prompt and tools of `fixed`.
+    func thinking(beside fixed: Int) -> Int { ledger.thinking(beside: fixed) }
     /// When the newest count came.
     @ObservationIgnored private(set) var countedAt: Date?
-    /// What was kept of the conversation from before it was last compacted, in bytes as the rest of `weight`, once a request after
-    /// that was counted; until then `compacted`.
-    @ObservationIgnored private var summary = 0
-    /// The newest count with the conversation as it was then, and of that what is not in the context any more, where the
-    /// harness compacted and didn't say so.
-    @ObservationIgnored private var newest: (context: Int, weight: ContextWeight)?
+    /// The conversation as it was at the newest count, and of that what is not in the context any more, where the harness compacted and
+    /// didn't say so.
+    @ObservationIgnored private var newest: (weight: ContextWeight, message: String?)?
     @ObservationIgnored private var gone = ContextWeight()
-    @ObservationIgnored private var compacted = false
+    /// It was compacted, and no request has been counted since.
+    private var compacted = false
     /// The conversation begins anew for a count: a compaction, or a cleared conversation. What was counted before says
     /// nothing of the messages after.
     @ObservationIgnored private(set) var contextEpoch = 0
@@ -466,28 +477,53 @@ final class ChatSessionController {
         return usage
     }
     /// What the conversation is made of since it began or was last compacted, for what fills the context.
-    var weight: ContextWeight {
+    var weight: ContextWeight { weight(beside: ledger.base?.fixed ?? 0) }
+    /// The same beside a system prompt and tools of `fixed`: with what a compaction kept from before, and the first message as long as it
+    /// was counted, whatever the estimate of its text says.
+    func weight(beside fixed: Int) -> ContextWeight {
         var all = (whole - gone).floored
-        all.summary += summary
+        all.summary += ledger.kept(beside: fixed) * ContextReport.charactersPerToken
+        all.user = max(all.user / 3, all.user + ledger.owed(beside: fixed) * ContextReport.charactersPerToken)
         return all
     }
     private var whole: ContextWeight { transcript.compactions > 0 ? transcript.weight : earlierWeight + transcript.weight }
-    /// A request was counted: the first one tells the system prompt and the tools from the conversation, and the first
-    /// after a compaction what that left of it.
-    private func counted(_ context: Int, at date: Date) {
+    /// A request was counted: the first one tells the system prompt and the tools from the conversation, and the first after a
+    /// compaction what that left of it (`ContextLedger`).
+    private func counted(_ usage: ChatUsage, at date: Date) {
+        guard let context = usage.context, context > 0 else { return }
+        // What a harness says right after a compaction is what it thinks is left: Claude Code's and Goose's is without the system prompt, and Pi's is of no
+        // request. The next request counts.
+        if compacted, let base = ledger.base, context < base.fixed || harness == "pi" && usage.prompt == nil { return }
         countedAt = date
+        if counting != model { (ledger, counting) = (ContextLedger(), model) }
+        let last = ContextWeight.newest(transcript.turns, late: harness == "codex")
+        // What came along with the messages matters only for telling the system prompt apart. Codex, OpenCode and Pi get a file's path alone.
+        let known = ledger.base?.sure == true, pathsAlone = ["codex", "opencode", "pi"].contains(harness)
+        let sent: [ChatUserMessage] = known ? [] : turns.flatMap(\.items).compactMap { if $0.parent == nil, case .user(let message) = $0.content { message } else { nil } }
+        let blind = sent.contains { $0.attachments.contains { $0.kind != .element && !$0.blind && $0.length.characters == nil && !(pathsAlone && $0.kind == .file) } }
+        // Its records say that it was compacted before this run.
+        let before = !known && transcript.compactions == 0 && earlier.contains { $0.items.contains { if case .compaction(let compaction) = $0.content { compaction.came } else { false } } }
+        func count() -> ContextLedger.Count {
+            let all = (whole - gone).floored, tokens = ContextReport.tokens, texts = max(0, all.bytes - last.reply.bytes)
+            return .init(context: context, prompt: usage.prompt, text: tokens(texts), reply: tokens(last.reply.bytes - last.reply.results), thought: tokens(last.reply.thinking),
+                         turn: tokens(last.turn), past: tokens(max(0, all.thinking - last.turn - last.reply.thinking)), fresh: newest.map { $0.message != last.message } ?? false,
+                         blind: blind, begins: sent.count == 1, alone: texts <= all.user, compacted: compacted || before)
+        }
+        var said = count()
+        // Said beside a count without the reply it is the reply's own; a turn's sum, as Claude Code's at its end, says nothing of one.
+        if usage.prompt == context, let output = usage.output { ledger.hear(output: output, of: said.reply, thought: said.thought) }
+        guard compacted || !ledger.repeats(said) else { return }
         // Copilot CLI and Goose compact by themselves and don't say so: the conversation is then much smaller from one count to
         // the next, and what is in it is what came between the two, and what was kept of the rest.
-        if !compacted, let contextBase, let newest, newest.context > contextBase.fixed,
-           (context - contextBase.fixed) * 10 < (newest.context - contextBase.fixed) * 6 { (gone, summary, compacted) = (newest.weight, 0, true) }
-        newest = (context, whole)
-        if compacted, let contextBase, context > contextBase.fixed {
-            summary = max(0, context - contextBase.fixed - weight.tokens) * ContextReport.charactersPerToken
-            compacted = false
+        // Codex does say so, and sends less of long outputs than it shows.
+        if !compacted, harness != "codex", let newest, ledger.fell(said) {
+            (gone, compacted) = (newest.weight, true)
+            said = count()
         }
-        guard contextBase == nil || contextBase?.model != model else { return }
-        let beside = weight.tokens
-        contextBase = ContextBase(fixed: max(0, context - beside), beside: beside, model: model)
+        if compacted { ledger.restart() }
+        ledger.take(said)
+        newest = (whole, last.message)
+        compacted = false
     }
     /// The `/` menu's commands: the harness's, as its engine said them last, with the app's own panels and what only
     /// the terminal has (see `ChatCommand.menu`). Before a program has run, the ones a chat of the same harness in the
@@ -1502,7 +1538,7 @@ final class ChatSessionController {
         if case .user(let id, _) = event, !queued.isEmpty { read(id) }
         if !replaying {
             switch event {
-            case .usage, .turnEnded(_, .some): if let context = transcript.usage?.context, context > 0 { counted(context, at: came) }
+            case .usage, .turnEnded(_, .some): if let usage = transcript.usage { counted(usage, at: came) }
             default: break
             }
         }
@@ -1578,17 +1614,17 @@ final class ChatSessionController {
         case .compaction(_, let compaction):
             // The transcript has dropped the count from before it (see `ChatTranscript`); a size that came with it is
             // reported as any other.
-            if compaction.done, !replaying {
-                (summary, compacted, newest, gone) = (0, true, nil, ContextWeight())
+            if compaction.came, !replaying {
+                (compacted, newest, gone) = (true, nil, ContextWeight())
                 contextEpoch += 1
             }
-            if compaction.done, !replaying, transcript.usage?.context == nil { heard(.compacted) }
+            if compaction.came, !replaying, transcript.usage?.context == nil { heard(.compacted) }
         case .cleared(let id):
             // A new conversation in the same program: the turns from before go, and the chat follows its id.
             cleared = true
             earlier = []
             before = nil
-            (contextBase, countedAt, summary, compacted, newest, gone) = (nil, nil, 0, false, nil, ContextWeight())
+            (ledger, countedAt, compacted, newest, gone) = (ContextLedger(), nil, false, nil, ContextWeight())
             contextEpoch += 1
             folds = ChatFolds()
             thought = [:]

@@ -630,7 +630,7 @@ extension Tests {
               && PiRpc.diffs(result: .object(["diff": .string("1 -a")]), folder: folder) == nil,
               "pi: what an edit changed is read from its result's patch, within the project")
         check(PiRpc.usage(input(#"{"input":100,"output":20,"cacheRead":300,"cacheWrite":5,"totalTokens":425,"cost":{"total":0.01}}"#), window: 32768)
-                == ChatUsage(input: 105, cachedInput: 300, output: 20, context: 425, window: 32768, cost: 0.01)
+                == ChatUsage(input: 105, cachedInput: 300, output: 20, context: 425, prompt: 405, window: 32768, cost: 0.01)
               && PiRpc.usage(input(#"{"input":0,"output":0,"cacheRead":0,"cacheWrite":0}"#), window: nil) == nil
               && PiRpc.usage(input(#"{"input":7,"output":1,"cost":{"total":0}}"#), window: nil)?.cost == nil,
               "pi: a reply's tokens, and none while a provider has said nothing yet")
@@ -789,7 +789,7 @@ private extension ChatTurn {
 /// The person's messages of the new program's recording, in order.
 private let piAsked = ["Say hello", "[think] Think about it first", "[cmd echo approved-run] Run it", "[write written.txt] Write the file",
                        "[edit edit-me.txt] Edit the file", "[edit edit-me.txt] Edit the file again", "[write blocked.txt] Write another file",
-                       "[cmd echo never-run] Run this one", "[slow] Write a long answer", "Say hello after the stop", "/ask-colour", "/compact"]
+                       "[cmd echo never-run] Run this one", "[slow] Write a long answer", "Say hello after the stop", "/ask-colour"]
 
 extension Tests {
     /// A new chat, from Pi 1.10.0's own program: its turns, the extension's approvals in each mode, stops, an
@@ -800,7 +800,7 @@ extension Tests {
         check(replay.script.faithful, "pi: the engine writes what it wrote to Pi in the VM, line for line (\(replay.problems))")
         check(chat.session.id == "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b" && chat.session.permission == .ask && turns.count == 12
               && turns.allSatisfy { $0.stop != nil } && turns.flatMap(\.piUsers) == piAsked,
-              "pi: a new chat begins under the chat's id, in Ask First, and each message is a turn of its own")
+              "pi: a new chat begins under the chat's id, in Ask First, and each message is a turn of its own, as is Compact without one")
         let engine = replay.engine
         check(engine.modes.map(\.id) == ["ask", "acceptEdits", "plan", "bypass"] && engine.models.map(\.id) == ["shellstar/demo-model"]
               && engine.efforts.isEmpty && engine.capabilities.approvals && engine.capabilities.modes && !engine.capabilities.images

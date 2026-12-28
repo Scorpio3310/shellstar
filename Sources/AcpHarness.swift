@@ -316,6 +316,9 @@ enum AcpHarness {
     /// window in the composer ("6K of 69K" by "128K"). For them the line says the model's window, as for Claude Code,
     /// which compacts before its window is full too.
     static func sizeIsWindow(_ harness: String) -> Bool { !["vibe", "copilot"].contains(harness) }
+    /// Whether `usage_update` counts the newest request's prompt alone. OpenCode's and Oh My Pi's is that request's input, and Copilot CLI
+    /// counts before it asks. The others' has the reply in it (all tried with a model that thinks, 28 December 2026).
+    static func countsPrompt(_ harness: String) -> Bool { ["opencode", "omp", "copilot"].contains(harness) }
 
     /// An option of a permission request in the app's words, as the card's buttons are in Title Case. Nil where the
     /// app's own words for its kind say it: an option named by its id alone, as Goose's are ("allow_once"), and "Allow

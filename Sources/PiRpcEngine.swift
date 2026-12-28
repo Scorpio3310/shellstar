@@ -310,7 +310,7 @@ actor PiRpcEngine: ChatEngine {
         for message in said["messages"]?.array ?? [] { replay.take(message) }
         for event in replay.end() { emit(event) }
         if let stats = try? await request("get_session_stats"), let used = stats["contextUsage"]?["tokens"]?.int {
-            usage.context = used
+            (usage.context, usage.prompt) = (used, nil)
             usage.window = stats["contextUsage"]?["contextWindow"]?.int ?? window
             emit(.usage(usage))
         }
@@ -534,8 +534,11 @@ actor PiRpcEngine: ChatEngine {
         guard turn == nil else { throw ChatEngineError.refused("Pi compacts the conversation once the turn has ended.") }
         open()
         compactionTurn = true
-        messages += 1
-        emit(.user(id: "\(tag)-\(messages)", ChatUserMessage(text: "/compact" + (instructions.isEmpty ? "" : " " + instructions))))
+        // The line for the compaction says it, but for what the person wrote with it.
+        if !instructions.isEmpty {
+            messages += 1
+            emit(.user(id: "\(tag)-\(messages)", ChatUserMessage(text: "/compact " + instructions)))
+        }
         do {
             // Compacting has the model write a summary of the whole conversation, which can take a while.
             _ = try await request("compact", instructions.isEmpty ? [:] : ["customInstructions": .string(instructions)], patience: .seconds(1800))
@@ -985,10 +988,10 @@ actor PiRpcEngine: ChatEngine {
         if compaction == nil { compactionStarted(automatic: event["reason"]?.string != "manual") }
         guard let id = compaction else { return }
         compaction = nil
-        let before = event["result"]?["tokensBefore"]?.int
-        emit(.compaction(id: id, ChatCompaction(automatic: event["reason"]?.string != "manual", before: before, done: true)))
+        let before = event["result"]?["tokensBefore"]?.int, failed = event["aborted"]?.bool == true || event["errorMessage"]?.string?.isEmpty == false
+        emit(.compaction(id: id, ChatCompaction(automatic: event["reason"]?.string != "manual", before: before, done: true, failed: failed)))
         if let after = event["result"]?["estimatedTokensAfter"]?.int {
-            usage.context = after
+            (usage.context, usage.prompt) = (after, nil)
             if usage.window == nil { usage.window = window }
             emit(.usage(usage))
         }

@@ -57,7 +57,7 @@ struct ContextReport: Equatable, Sendable {
         var count: Int? = nil
     }
     /// The names of the messages' items, in their order.
-    static let toolCalls = "Tool calls", assistant = "Assistant", user = "User", summary = "Kept from earlier"
+    static let toolCalls = "Tool calls", assistant = "Assistant", user = "User", summary = "Kept from earlier", thinking = "Thinking"
     /// Where the figures come from.
     enum Source: Sendable {
         /// Claude Code's own count, as `/context` gives it: in the Chat view its answer to `get_context_usage`. Every
@@ -102,7 +102,11 @@ struct ContextReport: Equatable, Sendable {
     /// When the parts beside the messages were counted, where the total is newer than they are (`grown`).
     var countedAt: Date? = nil
     /// Nobody counted what the system prompt and the tools take in this chat (`ContextBase.guess`).
-    var guessed = false
+    var doubt: ContextBase.Doubt?
+    var guessed: Bool { doubt != nil }
+    /// What the harness's records tell of the system prompt, the tools and the memory files, where so much came with the first message that
+    /// it is not sure (see `settled`).
+    var unsure: ContextBase?
 
     /// Every part is counted, none estimated.
     var exact: Bool { categories.allSatisfy(\.exact) }
@@ -372,17 +376,27 @@ struct ContextTally: Sendable {
     private var memoryName = "AGENTS.md"
     /// The newest request to the model, and what the file held before its reply.
     private var newest: Request?
-    /// What the first request since the conversation began or was last compacted took beyond what the file held:
-    /// the system prompt and the tools, and for Claude Code the memory files.
-    private var fixed: Int?
+    /// What the counts tell apart: what a request took beyond what the file held, the system prompt and the tools, and for Claude Code the
+    /// memory files, and what of the model's thinking is in it.
+    private var ledger = ContextLedger()
+    /// Characters of the newest reply: its words and calls, its thinking, and what its calls gave back, which is not sent yet. And of
+    /// the thinking of the replies before it, in this turn and in the turns before.
+    private var said = 0, thought = 0, unsent = 0, turnThought = 0, pastThought = 0
+    /// The newest reply has been answered, by its calls or the person: what the model writes next is another. The person wrote since the
+    /// newest count.
+    private var answered = true, wrote = false
+    /// How often the person wrote since the conversation began.
+    private var asks = 0
+    /// Codex: nothing has been asked of the model since the conversation was compacted. What it counts until then is its own estimate, without the tools.
+    private var uncounted = false
+    /// Codex: the newest reply as it was when its tokens were noted, before what its calls gave back (`token_usage_record`).
+    private var noted: (total: Int, request: Request, count: ContextLedger.Count)?
     /// The reply that Claude Code's newest records are of. It writes a record for each part of a reply.
     private var reply: String?
     private var replying = false
 
     struct Request: Sendable {
         var total: Int
-        /// Codex: what the reply's reasoning took. It is in the total, and in no record that can be counted.
-        var reasoning = 0
         /// Codex: the window it holds the conversation against.
         var window: Int?
         var at: Date?
@@ -439,7 +453,7 @@ struct ContextTally: Sendable {
     // MARK: The records
 
     private static let claudeKinds = [#""type":"user""#, #""type":"assistant""#, "compact_boundary"].map { Data($0.utf8) }
-    private static let codexKinds = [#""type":"response_item""#, #""type":"token_count""#, #""type":"compacted""#,
+    private static let codexKinds = [#""type":"response_item""#, #""type":"token_count""#, #""type":"token_usage_record""#, #""type":"compacted""#,
                                      #""type":"session_meta""#].map { Data($0.utf8) }
 
     private mutating func take(_ line: Data) {
@@ -458,9 +472,33 @@ struct ContextTally: Sendable {
         results = 0
         memory = 0
         newest = nil
-        fixed = nil
+        // The system prompt and the tools stay what the first request told.
+        ledger.restart()
+        uncounted = true
+        (said, thought, unsent, turnThought, pastThought) = (0, 0, 0, 0, 0)
+        (answered, wrote) = (true, false)
+        noted = nil
         reply = nil
         replying = false
+    }
+    /// The model writes: after an answer it is another reply.
+    private mutating func writes() {
+        uncounted = false
+        guard answered else { return }
+        turnThought += thought
+        (said, thought, unsent, answered) = (0, 0, 0, false)
+    }
+    /// The person writes: another turn.
+    private mutating func asked() {
+        asks += 1
+        pastThought += turnThought + thought
+        (said, thought, unsent, turnThought) = (0, 0, 0, 0)
+        (answered, wrote) = (true, true)
+    }
+    private func count(_ context: Int, prompt: Int, memory: Int = 0, reasoning: Int? = nil) -> ContextLedger.Count {
+        let tokens = ContextReport.tokens
+        return .init(context: context, prompt: prompt, text: tokens(messages + results + memory - said - unsent), reply: tokens(said), thought: tokens(thought),
+                     turn: tokens(turnThought), past: tokens(pastThought), said: reasoning, fresh: wrote, begins: asks == 1)
     }
 
     /// One record of Claude Code's transcript. A helper's records (`isSidechain`) are not the conversation's, nor are
@@ -474,11 +512,11 @@ struct ContextTally: Sendable {
         case "user":
             replying = false
             let content = (record["message"] as? [String: Any])?["content"]
-            if let text = content as? String { said(user: text.utf16.count) }
+            if let text = content as? String { asked(); said(user: ContextMeasure.length(text)) }
             for block in content as? [[String: Any]] ?? [] {
                 switch block["type"] as? String {
-                case "text": said(user: Self.characters(block["text"]))
-                case "tool_result": results += Self.characters(block["content"])
+                case "text": asked(); said(user: Self.characters(block["text"]))
+                case "tool_result": answered = true; results += Self.characters(block["content"])
                 default: break
                 }
             }
@@ -492,8 +530,12 @@ struct ContextTally: Sendable {
                 let total = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
                     .reduce(0) { $0 + (HookEvents.count(usage[$1]) ?? 0) }
                 if total > 0 {
+                    answered = true
+                    writes()
                     newest = Request(total: total, at: Self.moment(record["timestamp"]), messages: messages, results: results, memory: 0, talk: talk)
-                    if fixed == nil { fixed = max(0, total - ContextReport.tokens(characters: messages + results)) }
+                    // Its count is the prompt's alone, before anything of the reply.
+                    ledger.take(count(total, prompt: total))
+                    wrote = false
                     reply = id
                 }
             }
@@ -502,6 +544,7 @@ struct ContextTally: Sendable {
                 switch block["type"] as? String {
                 case "text": said(assistant: Self.characters(block["text"]))
                 case "tool_use": called(Self.characters(block["name"]) + Self.encoded(block["input"]))
+                case "thinking": thought += Self.characters(block["thinking"])
                 default: break
                 }
             }
@@ -531,13 +574,30 @@ struct ContextTally: Sendable {
             // The newest request's own count, not the conversation's sum over all its requests.
             let total = HookEvents.count(last["total_tokens"])
                 ?? (HookEvents.count(last["input_tokens"]) ?? 0) + (HookEvents.count(last["output_tokens"]) ?? 0)
+            guard total > 0, !uncounted else { return }
+            // It may come after what the reply's calls gave back: what the file held as the tokens were noted is what was counted.
+            var (request, counted) = noted.flatMap { $0.total == total ? ($0.request, $0.count) : nil } ?? taken(last, total: total)
+            request.window = HookEvents.count(info["model_context_window"]).flatMap { $0 > 0 ? $0 : nil }
+            request.at = Self.moment(record["timestamp"])
+            newest = request
+            noted = nil
+            counted.fresh = counted.fresh || wrote
+            if !ledger.repeats(counted) { ledger.take(counted) }
+            wrote = false
+        case "token_usage_record":
+            guard let last = payload["usage"] as? [String: Any] else { return }
+            let total = HookEvents.count(last["total_tokens"]) ?? 0
             guard total > 0 else { return }
-            let reasoning = min(HookEvents.count(last["reasoning_output_tokens"]) ?? 0, total), known = memoryCharacters
-            newest = Request(total: total, reasoning: reasoning, window: HookEvents.count(info["model_context_window"]).flatMap { $0 > 0 ? $0 : nil },
-                             at: Self.moment(record["timestamp"]), messages: messages, results: results, memory: known, talk: talk)
-            if fixed == nil { fixed = max(0, total - reasoning - ContextReport.tokens(characters: messages + results + known)) }
+            let (request, counted) = taken(last, total: total)
+            noted = (total, request, counted)
         default: break
         }
+    }
+    /// What the file held of the conversation as Codex counted a request.
+    private func taken(_ usage: [String: Any], total: Int) -> (Request, ContextLedger.Count) {
+        let known = memoryCharacters, prompt = HookEvents.count(usage["input_tokens"]) ?? 0
+        return (Request(total: total, at: nil, messages: messages, results: results, memory: known, talk: talk),
+                count(total, prompt: prompt > 0 ? min(prompt, total) : total, memory: known, reasoning: HookEvents.count(usage["reasoning_output_tokens"])))
     }
     private mutating func item(_ item: [String: Any]) {
         switch item["type"] as? String {
@@ -547,7 +607,7 @@ struct ContextTally: Sendable {
             let parts = (item["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }
             let text = parts?.joined() ?? (item["content"] as? String) ?? ""
             if role == "user", text.hasPrefix("# AGENTS.md instructions") || text.hasPrefix("<user_instructions>") {
-                memory += text.utf16.count
+                memory += ContextMeasure.length(text)
                 // "# AGENTS.md instructions for /path/to/project", where Codex says whose.
                 let head = text.prefix { $0 != "\n" }
                 if let range = head.range(of: " for /") {
@@ -556,34 +616,44 @@ struct ContextTally: Sendable {
                 return
             }
             if role == "user", text.hasPrefix("<environment_context>") { return }
-            if role == "user" { said(user: text.utf16.count) } else { said(assistant: text.utf16.count) }
-        case "function_call": called(Self.characters(item["name"]) + Self.characters(item["arguments"]))
-        case "custom_tool_call": called(Self.characters(item["name"]) + Self.characters(item["input"]))
-        case "local_shell_call": called(Self.encoded(item["action"]))
-        case "function_call_output", "custom_tool_call_output": results += Self.characters(item["output"])
+            if role == "user" { asked(); said(user: ContextMeasure.length(text)) } else { writes(); said(assistant: ContextMeasure.length(text)) }
+        case "reasoning":
+            writes()
+            let shown = Self.characters(item["content"])
+            thought += shown > 0 ? shown : Self.characters(item["summary"])
+        case "function_call": writes(); called(Self.characters(item["name"]) + Self.characters(item["arguments"]))
+        case "custom_tool_call": writes(); called(Self.characters(item["name"]) + Self.characters(item["input"]))
+        case "local_shell_call": writes(); called(Self.encoded(item["action"]))
+        case "function_call_output", "custom_tool_call_output":
+            let length = Self.characters(item["output"])
+            results += length
+            unsent += length
+            answered = true
         default: break
         }
     }
     /// A message's characters, the person's or the model's.
     private mutating func said(user: Int = 0, assistant: Int = 0) {
         messages += user + assistant
+        said += assistant
         talk.user += user
         talk.assistant += assistant
     }
     /// A tool call's characters.
     private mutating func called(_ characters: Int) {
         messages += characters
+        said += characters
         talk.calls += characters
         talk.count += 1
     }
     /// Codex's AGENTS.md: the message that carries it, else what the rollout keeps of it.
     private var memoryCharacters: Int { memory > 0 ? memory : instructions }
 
-    /// The characters of the text in a value as a harness stores it: a string, or the text of its parts. An image or an
+    /// The length of the text in a value as a harness stores it, in characters of ordinary text (`ContextMeasure`): a string, or the text of its parts. An image or an
     /// id is not text the model reads.
     static func characters(_ value: Any?) -> Int {
         switch value {
-        case let text as String: text.utf16.count
+        case let text as String: ContextMeasure.length(text)
         case let list as [Any]: list.reduce(0) { $0 + characters($1) }
         case let object as [String: Any]: ["text", "content", "output"].reduce(0) { $0 + characters(object[$1]) }
         default: 0
@@ -595,7 +665,7 @@ struct ContextTally: Sendable {
               let data = try? JSONSerialization.data(withJSONObject: value, options: .withoutEscapingSlashes) else {
             return characters(value)
         }
-        return data.count
+        return ContextMeasure.length(String(decoding: data, as: UTF8.self))
     }
     private static func moment(_ value: Any?) -> Date? {
         guard let text = value as? String else { return nil }
@@ -608,9 +678,10 @@ struct ContextTally: Sendable {
     /// conversation has a reply, and again after it was compacted until the next one.
     func claudeReport(window: Int?, memory: [ContextReport.Item]) -> ContextReport? {
         guard let newest else { return nil }
-        return ContextReport.estimate(total: newest.total, window: window, fixed: fixed ?? 0, memory: memory, messages: newest.messages,
+        let fixed = ledger.base?.fixed ?? 0, thinking = min(ledger.thinking(beside: fixed), max(0, newest.total - fixed))
+        return ContextReport.estimate(total: newest.total - thinking, window: window, fixed: fixed, memory: memory, messages: newest.messages,
                                       results: newest.results, rest: [.systemPrompt, .systemTools, .mcpTools, .skills],
-                                      source: .claudeTranscript, at: newest.at ?? stamp ?? .distantPast, talk: newest.talk)
+                                      source: .claudeTranscript, at: newest.at ?? stamp ?? .distantPast, talk: newest.talk).with(thinking: thinking).doubting(ledger.base)
     }
     /// Codex's report. Its window is the model's, `window`, with Codex's own part of it said apart, else Codex's own (see
     /// `ContextReport.codexWindow`). Nil until the conversation has a count.
@@ -618,12 +689,12 @@ struct ContextTally: Sendable {
         guard let newest else { return nil }
         let memory = ContextReport.tokens(characters: newest.memory)
         let counted = ContextReport.codexWindow(own: newest.window, listed: window)
-        // The reply's reasoning is with the rest: the system prompt and the tools.
-        var report = ContextReport.estimate(total: newest.total, window: counted.window, fixed: (fixed ?? 0) + newest.reasoning + memory,
+        let own = ledger.base?.fixed ?? 0, fixed = own + memory, thinking = min(ledger.thinking(beside: own), max(0, newest.total - fixed))
+        var report = ContextReport.estimate(total: newest.total - thinking, window: counted.window, fixed: fixed,
                                             memory: memory > 0 ? [ContextReport.Item(name: memoryName, tokens: memory)] : [],
                                             messages: newest.messages, results: newest.results, rest: [.systemPrompt, .systemTools, .mcpTools],
                                             source: .codexRollout, at: newest.at ?? stamp ?? .distantPast, talk: newest.talk,
-                                            harnessWindow: counted.harness)
+                                            harnessWindow: counted.harness).with(thinking: thinking).doubting(ledger.base, memory: memory)
         report.usable = counted.usable
         return report
     }

@@ -1446,6 +1446,8 @@ actor AcpEngine: ChatEngine {
 
     /// Whose question it is, by the subagents' records.
     private enum Whose { case unread, nobody, call(String) }
+    /// The calls of the subagents that have asked in this turn, by the name of the step they asked about.
+    private var askedAs: [String: [String]] = [:]
     /// Questions whose asker is being looked for.
     private var asksWhose = 0
     /// Looks in the records whose question it is, away from here, and then asks it. A program that has been started again since
@@ -1455,8 +1457,8 @@ actor AcpEngine: ChatEngine {
         asksWhose += 1
         Task {
             if pause > .zero { try? await Task.sleep(for: pause) }
-            let crew = crew
-            let call = await VibeCrew.away { crew.owner(of: step)?.call }
+            let crew = crew, input = params["toolCall"]?["rawInput"], asked = Set(askedAs[step] ?? [])
+            let call = await VibeCrew.away { crew.owner(of: step, doing: input, but: asked, sure: looked < 10)?.call }
             asksWhose -= 1
             guard !ended, run == generation else { return }
             permission(request, params, looked: looked, by: call.map(Whose.call) ?? .nobody)
@@ -1474,12 +1476,15 @@ actor AcpEngine: ChatEngine {
         }
         heardAt = .now
         let call = params["toolCall"] ?? .object([:])
-        let toolID = call["toolCallId"]?.string ?? "permission-\(asking + 1)"
+        let step = call["toolCallId"]?.string
+        var toolID = step ?? "permission-\(asking + 1)"
+        // Two subagents of Vibe's may ask about a step of the same name (`VibeCrew.owner`). Each question has a row of its own.
+        if harness == "vibe", let step, let before = askedAs[step]?.count { toolID = "\(step)#\(before + 1)" }
         // Mistral Vibe asks for a subagent as if the main conversation asked: the card goes under the call that started it.
         var asker: String?
         if harness == "vibe", tools[toolID] == nil {
             switch found {
-            case .unread where !crew.left.isEmpty: return whose(toolID, request, params, looked: looked)
+            case .unread where !crew.left.isEmpty: return whose(step ?? toolID, request, params, looked: looked)
             case .call(let call):
                 asker = call
                 // Its record says by now that it waits.
@@ -1488,11 +1493,13 @@ actor AcpEngine: ChatEngine {
                 if let opening {
                     asker = opening
                     asksAsItBegins(opening)
-                } else if !crew.working.isEmpty, looked < 8 {
-                    // It may be writing the step down just now. The card comes once it is known whose it is, and doesn't move then.
-                    return whose(toolID, request, params, looked: looked + 1, after: .milliseconds(50))
+                } else if !crew.working.isEmpty, looked < 40 {
+                    // It may be writing the step down just now, which on a busy Mac takes a while: two seconds at most. The card comes
+                    // once it is known whose it is, and doesn't move then.
+                    return whose(step ?? toolID, request, params, looked: looked + 1, after: .milliseconds(50))
                 }
             }
+            if let step, let asker { askedAs[step, default: []].append(asker) }
         }
         if turn == nil { open() }
         nesting = asker
@@ -1722,6 +1729,7 @@ actor AcpEngine: ChatEngine {
         failedRequests = 0
         crewTold = nil
         crew.begin()
+        askedAs = [:]
         emit(.turnStarted(id: id))
         if !loading, !ends { attend(id) }
         return id

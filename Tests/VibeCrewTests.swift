@@ -96,6 +96,7 @@ extension Tests {
         try await vibeCrewStops()
         try vibeCrewBefore()
         try await vibeCrewAsksFirst()
+        try await vibeCrewAsksAlike()
         try await vibeCrewTraps()
         try await vibeCrewLeft()
         try await vibeCrewLeftByStop()
@@ -208,6 +209,47 @@ extension Tests {
         await engine.interrupt()
         chat = await watch.wait(.seconds(8)) { $0.openTurn == nil }
         check(chat.turns.map(\.stop) == [.cancelled] && made.all.count == 3 && chat.agents.all.map(\.state) == [.stopped] && chat.pendingApproval == nil, "acp: Stop ends that one with Vibe's program too: \(chat.turns.map(\.stop)) \(made.all.count) \(chat.agents.all.map(\.state))")
+        await engine.stop()
+    }
+
+    /// A server that counts the ids of its calls gives two subagents the same one, and Vibe then names their steps alike. Each question is
+    /// its own subagent's all the same, in a row of its own, also where the record of one comes late.
+    static func vibeCrewAsksAlike() async throws {
+        let records = VibeRecords()
+        defer { records.gone() }
+        func asks(_ program: MadeProgram, _ number: Int, _ command: String) {
+            program.say(#"{"jsonrpc":"2.0","id":\#(number),"method":"session/request_permission","params":{"sessionId":"ses_1","toolCall":{"toolCallId":"effect-7c9c","title":"bash: \#(command)","kind":"execute","rawInput":{"command":"\#(command)"},"_meta":{"tool_name":"bash","effect_kind":"shell"}},"options":[{"optionId":"allow_once","kind":"allow_once","name":"Allow once"},{"optionId":"reject_once","kind":"reject_once","name":"Deny"}]}}"#)
+        }
+        let program = MadeProgram.acp(AcpScript.asking("vibe")) { program, method, _ in
+            guard method == "session/prompt" else { return false }
+            for (call, child) in [("spawn-1", "child-1"), ("spawn-2", "child-2")] {
+                program.update(#"{"sessionUpdate":"tool_call","toolCallId":"\#(call)","title":"Starting one","kind":"think","status":"in_progress","rawInput":{"agent":"generic","task":"Task of \#(call)"},"_meta":{"tool_name":"agents.spawn","effect_kind":"subagent","task":"Task of \#(call)"}}"#)
+                program.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"\#(call)","status":"completed","title":"Starting one","_meta":{"tool_name":"agents.spawn","effect_kind":"subagent","task":"Task of \#(call)","child_session_id":"\#(child)"}}"#)
+            }
+            return true
+        }
+        records.write("child-1", VibeRecords.call("7c9c", "touch one"), VibeRecords.running)
+        records.write("child-2", VibeRecords.running)
+        let engine = AcpEngine(harness: "vibe", vibe: records.root) { _, _ in program.agent }, watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        await watch.wait { $0.agents.all.count == 2 }
+        // The second asks first, and its record comes a moment later.
+        asks(program, 92, "touch two")
+        asks(program, 93, "touch one")
+        Task { try? await Task.sleep(for: .milliseconds(300)); records.write("child-2", VibeRecords.call("7c9c", "touch two")) }
+        var whose: [String: String] = [:], rows: Set<String> = []
+        for _ in 0 ..< 2 {
+            let chat = await watch.wait { $0.pendingApproval != nil }
+            guard let pending = chat.pendingApproval else { break }
+            whose[pending.approval.detail ?? pending.approval.summary] = chat.item(pending.id)?.parent ?? "nobody"
+            rows.insert(pending.approval.tool ?? pending.id)
+            try await engine.respond(to: pending.id, with: .once)
+            await watch.wait { $0.pendingApproval?.id != pending.id }
+        }
+        check(whose == ["touch one": "spawn-1", "touch two": "spawn-2"], "acp: two of Vibe's subagents that ask about steps of the same name are told apart: \(whose)")
+        let calls = watch.chat.turns.flatMap(\.items).filter { if case .tool = $0.content { $0.parent != nil } else { false } }.map { "\($0.parent ?? "-")" }.sorted()
+        check(calls == ["spawn-1", "spawn-2"], "acp: and each has a row of its own: \(calls)")
         await engine.stop()
     }
 

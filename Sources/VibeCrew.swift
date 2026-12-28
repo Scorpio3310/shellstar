@@ -153,12 +153,36 @@ struct VibeCrew: Sendable {
         }
         return gone
     }
-    /// The agent that a request is about. Vibe names in it only the step ("effect-…"), which is in that agent's journal. It waits
-    /// for the disk, as `readings` does.
-    func owner(of step: String) -> Agent? {
+    /// The agent that a request is about. Vibe names in it only the step ("effect-…"), which is in that agent's journal. It makes that
+    /// name from the id that the model's server gave the call, and some servers count those from one: then several agents have a step
+    /// of the same name, and the one is meant whose step is to do what the request says. `asked`: the calls of those that have asked
+    /// under this name before. `sure`: the right one's record may still be on its way, so the name alone doesn't do yet. It waits for
+    /// the disk, as `readings` does.
+    func owner(of step: String, doing input: AcpJSON? = nil, but asked: Set<String> = [], sure exact: Bool = false) -> Agent? {
         guard step.hasPrefix("effect-") else { return nil }
         let id = Data(step.dropFirst("effect-".count).utf8)
-        return left.first { agent in Journal(agent.id, in: root)?.ends().contains { $0.range(of: id) != nil } == true }
+        let named = left.compactMap { agent -> (agent: Agent, does: Bool?)? in
+            guard let ends = Journal(agent.id, in: root)?.ends(), ends.contains(where: { $0.range(of: id) != nil }) else { return nil }
+            return (agent, Self.does(step, id, input, in: ends))
+        }
+        let sure = named.filter { $0.does == true }
+        if let one = sure.first(where: { !asked.contains($0.agent.call) }) ?? sure.first { return one.agent }
+        return named.first { ($0.does == nil || !exact) && !asked.contains($0.agent.call) }?.agent
+    }
+    /// Whether a step in a journal is to do what a request says: all of that is in the step's input, which may have more. Nil where one
+    /// of them doesn't say.
+    private static func does(_ step: String, _ id: Data, _ input: AcpJSON?, in ends: [Data]) -> Bool? {
+        guard case .object(let wanted)? = input, !wanted.isEmpty else { return nil }
+        let mark = Data("projection_delta".utf8)
+        var found: Bool?
+        for line in ends.flatMap({ $0.split(separator: UInt8(ascii: "\n")) }) where line.range(of: id) != nil && line.range(of: mark) != nil {
+            guard let record = (try? JSONDecoder().decode(AcpJSON.self, from: line)), let steps = record["payload"]?["delta"]?.array else { continue }
+            for entry in steps.compactMap({ $0["entry"] }) where entry["id"]?.string == step {
+                guard case .object(let does)? = entry["detail"]?["input"] else { continue }
+                found = wanted.allSatisfy { $0.value == .null || does[$0.key] == $0.value }
+            }
+        }
+        return found
     }
 
     // MARK: The journal

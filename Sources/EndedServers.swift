@@ -1,21 +1,38 @@
 import Foundation
 
 /// What a turn of a chat leaves at work: a build behind `nohup`, a loop in the background. It may change files once the turn is
-/// over. A server, which waits for calls at a port, is none of it, and neither is a shell that waits for the next command.
+/// over. A server, which waits for calls at a port, is none of it, with what started it and what it has beside it for its work, and
+/// neither is a shell that waits for the next command.
 enum LeftAtWork {
+    /// Each of them once. Once the chat's program has gone what left its tree and what is in it are the same programs, and one that is
+    /// just becoming another would get two names.
+    static func once(_ entries: [ProcessEntry]) -> [ProcessEntry] {
+        var had = Set<pid_t>()
+        return entries.filter { had.insert($0.pid).inserted }
+    }
     /// The names of what the chat's commands started since `since` and that runs still.
     static func names(chat: UUID, leader: ProcessEntry?, tool: String, since: Date, kin: ProcessKin = .shared) -> [String] {
         let table = ProcessTree.table(), began = Int64(since.timeIntervalSince1970 * 1_000_000)
         let strays = kin.strays(of: chat, in: table).filter { $0.kind == .own }.map(\.entry)
-        let members = leader.map { ProcessTree.members(of: $0.pid, in: table) } ?? []
+        let members = leader.map { ProcessTree.left(by: $0, in: table) } ?? []
         var had = Set<String>()
-        return (strays + members).filter { $0.started >= began && !$0.zombie && $0.pid != leader?.pid }.compactMap { entry -> String? in
+        let all = once((strays + members).filter { !$0.zombie && $0.pid != leader?.pid }), pids = Set(all.map(\.pid))
+        let parents = Dictionary(table.map { ($0.pid, $0.parent) }) { first, _ in first }
+        /// The chat's own programs above one, the nearest first.
+        func above(_ pid: pid_t) -> [pid_t] {
+            var line: [pid_t] = [], next = parents[pid]
+            while let up = next, pids.contains(up), !line.contains(up) { line.append(up); next = parents[up] }
+            return line
+        }
+        let servers = Set(all.filter { NetSockets.listening($0.pid)?.isEmpty == false }.map(\.pid)), starters = Set(servers.flatMap(above))
+        return all.filter { $0.started >= began && !servers.contains($0.pid) && !starters.contains($0.pid) && servers.isDisjoint(with: above($0.pid)) }.compactMap { entry -> String? in
             let stray = strays.contains(entry), origin = NetChain.origin(entry.pid, leader: leader?.pid ?? 0, table: table, tool: tool)
             let program = origin.chain.last ?? ""
-            guard let name = origin.command ?? (stray ? program : nil), !name.isEmpty else { return nil }
+            // One that ended while it was looked at has no name any more.
+            guard let name = origin.command ?? (stray ? program : nil), !name.isEmpty, name != "?", ProcessTree.alive(entry) else { return nil }
             // A shell with something below it is as busy as that is, which has a name of its own.
             if NetChain.shells.contains(program), ProcessTree.arguments(of: entry.pid).count < 2 || table.contains(where: { $0.parent == entry.pid }) { return nil }
-            return NetSockets.listening(entry.pid)?.isEmpty == false ? nil : name
+            return name
         }.filter { had.insert($0).inserted }
     }
 }

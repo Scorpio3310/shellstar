@@ -256,7 +256,9 @@ extension Tests {
         let named = await NetStray.outside([id], kin: late, fenced: { _ in false })[id] ?? []
         check(named.contains { $0.id == NetStray.id(daemon) && $0.unclear } && named.contains { $0.id == NetStray.id(group) && !$0.unclear && $0.sharedBy == nil },
               "Both are named to the window: \(named.map(\.name))")
-        check(named.count == 2 && late.strays(of: id).count > 2, "and not the commands below them")
+        // Between two of its commands a loop has none below it for a moment, on a busy Mac a longer one.
+        let below = await wait { late.strays(of: id).count > 2 }
+        check(named.count == 2 && below, "and not the commands below them: \(named.count)")
         check(await NetStray.outside([id], kin: late, fenced: { _ in true })[id] == [], "What a sandbox keeps off the network is not")
         await OpenChats.sweep(id, kin: late)
         check(ProcessTree.alive(daemon) && !ProcessTree.alive(group), "The switch ends the chat's own, and never what is not clear")
@@ -520,19 +522,31 @@ extension Tests {
         let folder = root.appendingPathComponent("leaves"), kin = ProcessKin(responsible: { ours.get().contains($0) ? app : $0 }), id = UUID()
         kin.start()
         defer { kin.stop() }
-        let serve = "/usr/bin/perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => \"127.0.0.1\"); open F, \">$ENV{KIN}/serves\"; print F \"$$\\n\"; close F; sleep 100'"
+        // The server as a dev server is one: started by another program that waits for it, and with a helper beside it.
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let note = { (name: String) in "open F, \">$ENV{KIN}/\(name)\"; print F \"$$\\n\"; close F;" }
+        try "use IO::Socket::INET; my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => \"127.0.0.1\"); if (!fork) { \(note("helps")) exec \"/usr/bin/tail\", \"-f\", \"/dev/null\" } \(note("serves")) sleep 100;\n"
+            .write(to: folder.appendingPathComponent("serve.pl"), atomically: false, encoding: .utf8)
+        try "\(note("launches")) system \"/usr/bin/perl\", \"$ENV{KIN}/serve.pl\";\n".write(to: folder.appendingPathComponent("launch.pl"), atomically: false, encoding: .utf8)
         let began = Date()
-        let pipe = try chat("sleep 0.3; NAME=writes nohup /bin/sh -c '\("echo $$ > \"$KIN/$NAME\"; " + loop)' >/dev/null 2>&1 &\nnohup \(serve) >/dev/null 2>&1 &\nsleep 2", folder)
+        let pipe = try chat("sleep 0.3; NAME=writes nohup /bin/sh -c '\("echo $$ > \"$KIN/$NAME\"; " + loop)' >/dev/null 2>&1 &\nnohup /usr/bin/perl \"$KIN/launch.pl\" >/dev/null 2>&1 &\nsleep 2", folder)
         guard let leader = pipe.leader else { return check(false, "The program is listed") }
         kin.follow(leader, chat: id, folder: folder.path, mark: "KIN=leaves")
         var started: [ProcessEntry] = []
-        for name in ["writes", "serves"] { if let pid = await number(name, in: folder), let entry = ProcessTree.entry(pid) { started.append(entry) } }
+        for name in ["writes", "launches", "serves", "helps"] { if let pid = await number(name, in: folder), let entry = ProcessTree.entry(pid) { started.append(entry) } }
         await over(pipe)
         defer { started.forEach(end) }
-        check(started.count == 2, "Both run")
+        check(started.count == 4, "All of them run: \(started.count)")
         ours.update { $0.formUnion(started.map(\.pid)) }
-        let names = LeftAtWork.names(chat: id, leader: leader, tool: "claude", since: began.addingTimeInterval(-1), kin: kin)
-        check(names.count == 1 && !names[0].contains("perl"), "What a turn left at work is named, and a server that waits for calls isn't: \(names)")
+        // The loop goes by the command it is at, or by its shell's name between two of them. Never by both.
+        var all = Set<String>(), most = 0
+        for _ in 0 ..< 200 {
+            let names = LeftAtWork.names(chat: id, leader: leader, tool: "claude", since: began.addingTimeInterval(-1), kin: kin)
+            (all, most) = (all.union(names), max(most, names.count))
+        }
+        check(most == 1 && all.contains("sleep") && all.isSubset(of: ["sleep", "sh", "bash"]), "What a turn left at work is named, and a server that waits for calls isn't, nor what started it or helps it: \(all.sorted()), \(most) at once")
+        let twice = started + started.reversed()
+        check(LeftAtWork.once(twice) == started, "Each is looked at once, though it is in two lists: \(LeftAtWork.once(twice).count)")
         check(LeftAtWork.names(chat: id, leader: leader, tool: "claude", since: Date(), kin: kin).isEmpty, "Nor is what runs since before the turn")
         started.forEach(end)
         check(await wait { LeftAtWork.names(chat: id, leader: leader, tool: "claude", since: began.addingTimeInterval(-1), kin: kin).isEmpty }, "Nor one that has ended")

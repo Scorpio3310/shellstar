@@ -218,4 +218,6 @@ struct ProjectChatRow<Mark: View>: View {
         default: "\(days / 365) y"
         }
     }
+    /// The same said aloud: "4 min ago", "just now".
+    static func spoken(_ time: Date, now: Date = Date()) -> String { let age = words(time, now: now); return age == "now" ? "just now" : age + " ago" }
 }

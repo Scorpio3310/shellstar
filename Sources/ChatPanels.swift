@@ -708,7 +708,7 @@ struct ChatResumePanel: View {
                         HStack(spacing: 8) {
                             Text(earlier.name.isEmpty ? "Untitled" : earlier.name).font(.callout).lineLimit(1)
                             Spacer(minLength: 8)
-                            Text(earlier.time, format: .relative(presentation: .named)).font(.caption).foregroundStyle(ChatInk.secondary)
+                            Text(ProjectAge.words(earlier.time)).monospacedDigit().font(.caption).foregroundStyle(ChatInk.secondary)
                             if earlier.tokens > 0 { Text(earlier.size).font(.caption).monospacedDigit().foregroundStyle(ChatInk.secondary) }
                         }
                         .padding(.vertical, 4).contentShape(Rectangle())

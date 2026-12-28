@@ -1861,6 +1861,24 @@ extension Tests {
         desk.terminals.makeRoom = {}
         desk.terminals.effects = terminals.effects
         guard let main = windows.first else { fatalError("FAILED: The app delegate makes a window") }
+        // ⌘K in another window of the app's, as Settings: that one has the keyboard again after Esc, and after ⌘K once more.
+        do {
+            let before = windows, other = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled, .closable], backing: .buffered, defer: true)
+            other.isReleasedWhenClosed = false
+            var back: [NSWindow] = []
+            (delegate.goTo.put, delegate.goTo.take, delegate.goTo.again) = ({ _, _ in }, { _, _ in }, { back.append($0) })
+            delegate.keyWindow = { other }
+            desk.openGoTo("")
+            check(delegate.goTo.shown && windows.last === main && back.isEmpty, "⌘K in Settings brings the app's window forward, with Go To… over it")
+            desk.openGoTo("")
+            check(!delegate.goTo.shown && back.count == 1 && back.first === other, "and gone again without going anywhere, Settings is in front as before")
+            delegate.keyWindow = { main }
+            desk.openGoTo("")
+            desk.openGoTo("")
+            check(!delegate.goTo.shown && back.count == 1, "From the app's own window nothing else comes forward")
+            delegate.keyWindow = { NSApp.keyWindow }
+            windows = before
+        }
         func start(_ folder: URL) throws -> OpenChat {
             let chat = desk.terminals.open(try ChatLaunch.make(mode: .new, path: folder.path, model: large, setup: setup), mode: .new, model: large)
             chat.begin()

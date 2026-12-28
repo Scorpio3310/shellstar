@@ -6,12 +6,15 @@ struct ChatRow: View {
     var compact = false
     /// The harness it ran in. A list of several harnesses' chats names it beside each one.
     var harness: Harness?
-    /// A chat in the sidebar runs this conversation now.
-    var running = false
+    /// It, where it is open in the sidebar: its row says what Go To… says of it.
+    var open: OpenChat?
+    /// When it was last used, as the project's page has it: of an open one by its own last turn too.
+    var time: Date { open.flatMap { ProjectChats.used($0, chat) } ?? chat.time }
     /// The project it is in, in a list of every project's chats, and the branch of the worktree it works in.
     var project: String?
     var tree: String?
 
+    @Environment(\.backgroundProminence) private var prominence
     private var details: String {
         var parts: [String] = []
         if let project { parts.append(project) }
@@ -36,10 +39,11 @@ struct ChatRow: View {
                     .help("About \(chat.size) tokens, more than the selected model's context window. The chat has to be compacted before the model can go on with it.")
                     .accessibilityLabel("Larger than the context window")
             }
-            if running { Text("Running").font(.callout).foregroundStyle(.secondary).help("A chat in the sidebar runs this conversation now") }
+            if let open { OpenChatWord(chat: open, lit: prominence == .increased).font(.callout).foregroundStyle(.secondary).help("This chat is open in the sidebar") }
             if let harness { HarnessTag(harness: harness) }
             if chat.pinned { ChatPin().foregroundStyle(.secondary) }
-            Text(chat.time, format: .relative(presentation: .numeric, unitsStyle: .narrow))
+            // In the words of the project's page and of Go To…, and it goes on while the list is up.
+            TimelineView(.periodic(from: .now, by: 20)) { Text(ProjectAge.words(time, now: $0.date)).accessibilityLabel(ProjectAge.spoken(time, now: $0.date)) }
                 .font(compact ? .body : .callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                 // The times line up in a column, so that the tags beside them do too.
                 .frame(minWidth: compact ? 64 : 58, alignment: .trailing)
@@ -266,7 +270,7 @@ struct ChatBrowser: View {
 
     private func rows(_ rows: [RolledChat]) -> some View {
         ForEach(rows) { row in
-            ChatRow(chat: row.chat, oversized: state.oversized(row.chat), harness: state.harness(row.chat.harness), running: state.runs(row.chat) != nil,
+            ChatRow(chat: row.chat, oversized: state.oversized(row.chat), harness: state.harness(row.chat.harness), open: state.opened(row.chat),
                     project: state.shelf.everywhere ? Project(path: row.place).name : nil, tree: row.branch)
                 .padding(.vertical, 4)
                 .tag(row.id)

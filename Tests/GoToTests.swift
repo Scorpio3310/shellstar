@@ -319,6 +319,20 @@ extension Tests {
             panel.open(over: window)
             check(press(code, letters, .command) && !panel.shown, "goto: ⌘\(letters) closes it")
         }
+        // Opened from another window of the app's: that one comes back, but only where the person went nowhere.
+        let settings = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: .titled, backing: .buffered, defer: true)
+        settings.isReleasedWhenClosed = false
+        var back: [NSWindow] = []
+        panel.again = { back.append($0) }
+        panel.open(over: window, from: settings)
+        check(press(53, "\u{1B}") && back.count == 1 && back.first === settings, "goto: opened from Settings, Esc gives the keyboard back to Settings")
+        panel.open(over: window, from: settings)
+        check(press(40, "k", .command) && back.count == 2, "goto: and ⌘K once more too")
+        panel.open(over: window, from: settings)
+        panel.model.close()
+        panel.open(over: window)
+        _ = press(53, "\u{1B}")
+        check(!panel.shown && back.count == 2, "goto: not after going somewhere, nor the next time it is opened in the app's own window")
         panel.open(over: window)
         panel.model.typed = "round"
         check(panel.model.rows.count == 2 && press(125) && panel.model.chosen == panel.model.rows[1].id && press(126) && panel.model.chosen == panel.model.rows[0].id && !press(0, "a") && !press(18, "1"),
@@ -518,6 +532,26 @@ extension Tests {
         state.chatSearch = "week plan"
         check(shown() == ["Plan the week"] && state.shelf.made(state).groups.map(\.title) == [nil], "goto: its search finds as Go To… does, without headings: \(shown())")
         guard let week = state.chatOptions.first else { return check(false, "goto: another project's chat") }
+        // A row's word and its time are those of Go To… and of the project's page.
+        let moment = Date(), used = Chat(id: SearchWorld.id(777), title: "The one at rest", time: moment.addingTimeInterval(-16.6 * 60), harness: "claude")
+        func row(_ open: OpenChat?) -> [String] {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 60), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: ChatRow(chat: used, oversized: false, open: open))
+            window.contentView?.layoutSubtreeIfNeeded()
+            defer { window.contentView = nil; window.close() }
+            return elements(window).map(\.text)
+        }
+        enhancedAccessibility(true)
+        let rest = OpenChat.still(folder: world.shop, model: large, phase: .running, title: "The one at rest"), dormant = OpenChat.still(folder: world.shop, model: large, phase: .ended(0), title: "The one at rest")
+        let works = OpenChat.still(folder: world.shop, model: large, phase: .running, title: "The one at rest", activity: .working)
+        let asks = OpenChat.still(folder: world.shop, model: large, phase: .running, title: "The one at rest", attention: true, call: ChatCall(headline: "Claude Code asks for permission", text: "approve Bash: npm test"))
+        let said = [nil, rest, dormant, works, asks].map(row)
+        enhancedAccessibility(false)
+        check(said.allSatisfy { texts in !texts.contains { $0.contains("Running") } } && !said[0].contains("Open") && said[1].contains("Open") && said[2].contains("Open") && said[3].contains("Working"),
+              "goto: Show All says of an open chat what Go To… says, and never that one at rest is running: \(said)")
+        check(said[4].contains { $0.contains("npm test") } && GoToRowView.doing(rest) == "Open", "goto: and of one that waits what it asks: \(said[4])")
+        check(said.allSatisfy { $0.contains("16 min ago") } && ProjectAge.words(used.time, now: moment) == "16 min" && ProjectAge.spoken(moment, now: moment) == "just now", "goto: its time is the page's, \"16 min\", said aloud with \"ago\": \(said[0])")
         state.setChatPlace(.terminal)
         await state.settled()
         state.resume(week)

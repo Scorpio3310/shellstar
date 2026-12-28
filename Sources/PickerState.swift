@@ -1386,6 +1386,10 @@ final class PickerState {
     }
     /// The open chat that runs an earlier conversation at this moment, which can't be opened a second time.
     func runs(_ chat: Chat) -> OpenChat? { terminals.runs(chat.id, tool: chat.harness) }
+    /// The chat in the sidebar that is on this conversation, whether anything of it runs or not.
+    func opened(_ chat: Chat) -> OpenChat? {
+        runs(chat) ?? terminals.chats.first { $0.mode != .update && $0.tool == chat.harness && $0.conversationID?.lowercased() == chat.id.lowercased() }
+    }
     /// The chat the list has chosen as it opens: the newest one that does not run already.
     private var offered: String { (chatOptions.first { runs($0) == nil } ?? chatOptions.first)?.key ?? "" }
     /// A list's times as a row can say them: none later than a second before now. Copilot CLI and Oh My Pi write their

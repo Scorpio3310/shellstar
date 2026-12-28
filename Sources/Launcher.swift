@@ -716,8 +716,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Window › Go To…, from whichever of the app's windows, also while this one is closed.
     private func showGoTo(_ words: String) {
         guard let window else { return }
-        if keyWindow() !== window, !goTo.shown { showWindow(forward: true) }
-        if goTo.shown { goTo.close() } else { goTo.open(words, over: window) }
+        if goTo.shown { return goTo.close(back: true) }
+        // From Settings or another window of the app's: that one has the keyboard again after Esc.
+        let from = keyWindow()
+        if from !== window { showWindow(forward: true) }
+        goTo.open(words, over: window, from: from === window ? nil : from)
     }
     /// The panel of ⌘K.
     private(set) lazy var goTo = GoToPanel(state: state)

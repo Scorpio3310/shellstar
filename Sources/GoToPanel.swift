@@ -45,6 +45,8 @@ final class GoToWindow: NSPanel {
     /// It is up. Its own word, as the checks' windows never show.
     private(set) var shown = false
     private weak var over: NSWindow?
+    /// The app's other window that ⌘K was pressed in, as Settings.
+    private weak var from: NSWindow?
     private var watches: [any NSObjectProtocol] = []
     /// Puts it over the window, with the keyboard, and takes it away. The checks replace both, because they must never show one.
     var put: (_ panel: NSWindow, _ window: NSWindow) -> Void = { panel, window in
@@ -61,6 +63,12 @@ final class GoToWindow: NSPanel {
         window?.removeChildWindow(panel)
         panel.orderOut(nil)
         if had { window?.makeKey() }
+    }
+    /// The other window in front again, with the keyboard: a sheet's with the window it hangs on. Not one that has gone meanwhile.
+    var again: (_ window: NSWindow) -> Void = { window in
+        guard window.isVisible else { return }
+        (window.sheetParent ?? window).orderFront(nil)
+        window.makeKey()
     }
     /// The menu whose items are the commands.
     var menu: () -> NSMenu? = { NSApp.mainMenu }
@@ -83,7 +91,7 @@ final class GoToWindow: NSPanel {
         made.contentView?.layoutSubtreeIfNeeded()
         window = made
     }
-    func open(_ words: String = "", over main: NSWindow) {
+    func open(_ words: String = "", over main: NSWindow, from other: NSWindow? = nil) {
         guard !shown, main.attachedSheet == nil else { return }
         // The menus as they are while the window has the keyboard.
         model.open(words, commands: GoToCommand.all(in: menu()))
@@ -91,7 +99,7 @@ final class GoToWindow: NSPanel {
         state.openPanels?.open = nil
         let window = window ?? make()
         self.window = window
-        (over, shown) = (main, true)
+        (over, from, shown) = (main, other, true)
         window.contentView?.layoutSubtreeIfNeeded()
         window.setFrame(Self.frame(window.contentView?.fittingSize.height ?? 300, over: main.frame), display: false)
         put(window, main)
@@ -104,13 +112,16 @@ final class GoToWindow: NSPanel {
             center.addObserver(forName: NSWindow.willBeginSheetNotification, object: main, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.close() } },
         ]
     }
-    func close() {
+    /// `back`: the person went nowhere, by Esc or ⌘K once more. Whoever had the keyboard has it again, in another window too.
+    func close(back: Bool = false) {
         guard shown else { return }
         shown = false
+        let other = back ? from : nil
         watches.forEach(NotificationCenter.default.removeObserver)
         watches = []
         if let window { take(window, over) }
-        over = nil
+        (over, from) = (nil, nil)
+        if let other { again(other) }
     }
 
     private func make() -> GoToWindow {
@@ -149,10 +160,10 @@ final class GoToWindow: NSPanel {
         // A held Return acts once.
         case 36 where held.isEmpty, 76 where held.isEmpty: if !event.isARepeat { model.go() }
         case 36 where held == .command, 76 where held == .command: if !event.isARepeat { model.go(project: true) }
-        case 53 where held.isEmpty: if !event.isARepeat { close() }
+        case 53 where held.isEmpty: if !event.isARepeat { close(back: true) }
         default:
             guard held.contains(.command) else { return false }
-            if held == .command, letter == "k" || letter == "w" || letter == "." { if !event.isARepeat { close() }; return true }
+            if held == .command, letter == "k" || letter == "w" || letter == "." { if !event.isARepeat { close(back: true) }; return true }
             // Another command's key: the panel goes, and the menu does what it always does. The field's are the Edit menu's.
             guard let item = QuickShortcut(code: event.keyCode, modifiers: event.modifierFlags).item(in: menu()) else { return false }
             if let action = item.action, Self.edits.contains(NSStringFromSelector(action)) { return false }
@@ -265,7 +276,7 @@ struct GoToView: View {
             let doing = mood.calls ? SidebarWords.ask(chat) : GoToRowView.doing(chat).lowercased()
             return "\(SidebarWords.title(chat)), chat in \(Project(path: state.sidebarPlace(of: chat.folder)).name), \(doing)"
         case .command(let command): return "\(command.title), command in the \(command.menu) menu" + (command.key.isEmpty ? "" : ", \(command.key)")
-        case .earlier(let chat, let name, let pinned): return "\(name), earlier chat in \(Project(path: chat.place).name), \(ProjectAge.words(chat.chat.time)) ago" + (pinned ? ", pinned" : "")
+        case .earlier(let chat, let name, let pinned): return "\(name), earlier chat in \(Project(path: chat.place).name), \(ProjectAge.spoken(chat.chat.time))" + (pinned ? ", pinned" : "")
         case .inside(let words): return "Look for “\(words)” inside chats"
         case .openFolder: return Command.openFolder.title
         }
@@ -336,11 +347,7 @@ struct GoToRowView: View {
 
     @ViewBuilder private var right: some View {
         switch row.what {
-        case .open(let chat):
-            let mood = SidebarMood.of(chat)
-            if mood.calls { Text(verbatim: SidebarWords.ask(chat))
-                .foregroundStyle(chosen ? .white : SidebarTone.text(mood)).truncationMode(.tail).modifier(GoToAtMost(width: 180)) }
-            else { Text(Self.doing(chat)).fixedSize() }
+        case .open(let chat): OpenChatWord(chat: chat, lit: chosen)
         case .earlier(let chat, _, let pinned):
             HStack(spacing: 6) { if pinned { ChatPin() }; Text(ProjectAge.words(chat.chat.time)).monospacedDigit() }.fixedSize()
         case .command(let command): Text(verbatim: command.key).fixedSize()
@@ -356,6 +363,20 @@ struct GoToRowView: View {
         case .starting: "Starting"
         default: "Open"
         }
+    }
+}
+
+/// What an open chat does, in the lists that have the earlier ones too: the same word in Go To… and in Show All. One that needs the
+/// person says what it asks, in its colour.
+struct OpenChatWord: View {
+    let chat: OpenChat
+    /// It stands on the colour of a chosen row.
+    var lit = false
+    var body: some View {
+        let mood = SidebarMood.of(chat)
+        if mood.calls {
+            Text(verbatim: SidebarWords.ask(chat)).foregroundStyle(lit ? .white : SidebarTone.text(mood)).lineLimit(1).truncationMode(.tail).modifier(GoToAtMost(width: 180))
+        } else { Text(GoToRowView.doing(chat)).lineLimit(1).fixedSize() }
     }
 }
 

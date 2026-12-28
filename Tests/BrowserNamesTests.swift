@@ -132,7 +132,14 @@ extension Tests {
         wall.refresh()
         check(wall.edition == 1 && wall.list != nil, "Without a change they stay")
         LocalNames.standIn()
-        check(BrowserWall(folder: folder).identifier == "this-mac", "Without such names the rules are what they were")
+        // WebKit keeps rules by their name, so whatever they shut is in it: the engines' ports too, two of which are always known.
+        let shut = BrowserWall(folder: folder).identifier, ports = EngineDoor.ports.withLock { $0 }
+        EngineDoor.ports.withLock { $0 = [] }
+        let bare = BrowserWall(folder: folder).identifier
+        EngineDoor.ports.withLock { $0 = [8123] }
+        let other = BrowserWall(folder: folder).identifier
+        EngineDoor.ports.withLock { $0 = ports }
+        check(bare == "this-mac" && [shut, other].allSatisfy { $0.hasPrefix("this-mac-") } && shut != other, "Without such names the rules are what they were, but for the engines' ports: \(bare), \(shut), \(other)")
         LocalNames.standIn(hosts: ((0 ..< 600).map { "127.0.0.1 ad\($0).example" } + ["127.0.0.1 zoo.test"]).joined(separator: "\n"), resolvers: ["shop": "nameserver 127.0.0.1"])
         let crowded = BrowserWall(folder: folder), last = "http://ad99.example/"
         check(!crowded.allows(url(last)) && crowded.crowded(url(last)) && crowded.allows(url("http://ad1.example/")) && crowded.allows(url("http://localhost:3000/")) && !crowded.crowded(url("http://example.org/")),

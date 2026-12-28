@@ -420,6 +420,7 @@ final class ChatTableTextView: ChatProseTextView {
         ChatFinding.mark(text, new.mark, first: new.first)
         stale = min(stale, same)
         shown.show(text, from: from, in: self)
+        if old?.mark != new.mark { ChatFinding.clear(self, new.mark, first: new.first) }
         spoken = nil
     }
 

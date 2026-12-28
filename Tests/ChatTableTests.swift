@@ -17,6 +17,7 @@ extension Tests {
         chatTableSpoken()
         chatTableOdd()
         chatTableHeld()
+        chatTableChosen()
         try await chatTableInColumn()
     }
 
@@ -412,6 +413,39 @@ extension Tests {
         _ = held.fit(needs, room: 608, live: false, rows: 4, held: true)
         _ = free.fit(needs, room: 608, live: false, rows: 4, held: false)
         check(held.widths == columns.widths && free.widths == [30, 200, 370], "At the chat's end it is set right: \(columns.widths), held \(held.widths), free \(free.widths)")
+    }
+
+    /// The chosen match can be seen, also where something was selected: in a table and in running text.
+    @MainActor private static func chatTableChosen() {
+        let (view, _, _) = table(findings), string = view.string as NSString, words = string.range(of: "prices.csv")
+        func show(_ current: Int?) {
+            var content = findings
+            content.mark = ChatFindMark(query: "prices", current: current)
+            view.show(content)
+        }
+        show(nil)
+        let all = NSRange(location: 0, length: string.length)
+        view.setSelectedRange(all)
+        show(nil)
+        check(view.selectedRange() == all, "Marks alone take no selection away")
+        show(1)
+        check(view.selectedRange().length == 0, "The chosen match is not under a selection: \(view.selectedRange())")
+        let far = NSRange(location: string.length - 40, length: 20)
+        view.setSelectedRange(far)
+        show(0)
+        check(view.selectedRange() == far && words.location < far.location, "A selection beside it stays")
+        let host = NSHostingView(rootView: AnyView(EmptyView()))
+        host.frame = NSRect(x: 0, y: 0, width: 600, height: 200)
+        func prose(_ mark: ChatFindMark?) -> ChatProseTextView? {
+            host.rootView = AnyView(ChatMarkdownView(text: "The prices are in one file, and the other prices too.").environment(\.chatFindMark, mark).frame(width: 600))
+            host.layoutSubtreeIfNeeded()
+            func find(_ view: NSView) -> ChatProseTextView? { view as? ChatProseTextView ?? view.subviews.lazy.compactMap(find).first }
+            return find(host)
+        }
+        let running = prose(nil)
+        running?.setSelectedRange(NSRange(location: 0, length: 20))
+        _ = prose(ChatFindMark(query: "prices", current: 0))
+        check(running != nil && running?.selectedRange().length == 0, "Nor in running text: \(running?.selectedRange().length ?? -1)")
     }
 
     // MARK: In the column

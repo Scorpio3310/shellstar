@@ -131,6 +131,15 @@ enum ChatFinding {
         }
     }
 
+    /// A selection is drawn in the place of the grounds under it: it goes, as with Find in any text of macOS's, where the chosen match is
+    /// one of the view's and touches it.
+    @MainActor static func clear(_ view: NSTextView, _ mark: ChatFindMark?, first: Int) {
+        guard let mark, let current = mark.current, view.selectedRange().length > 0 else { return }
+        let found = ranges(of: mark.query, in: view.string), at = current - first
+        guard found.indices.contains(at), let both = NSRange(found[at], in: view.string).intersection(view.selectedRange()), both.length > 0 else { return }
+        view.setSelectedRange(NSRange(found[at].lowerBound ..< found[at].lowerBound, in: view.string))
+    }
+
     /// The ground of a match, and of the chosen one: the system's find colour.
     static var ground: NSColor { NSColor.findHighlightColor.withAlphaComponent(0.38) }
     static var chosenGround: NSColor { NSColor.findHighlightColor }

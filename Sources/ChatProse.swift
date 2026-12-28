@@ -344,9 +344,11 @@ struct ChatProseText: NSViewRepresentable {
         view.links = links
         context.coordinator.links = links
         guard view.content != content else { return }
+        let marked = view.content?.mark != content.mark
         view.content = content
         view.shown.show(ChatProse.attributed(content.blocks, style: content.style, caret: content.caret, mark: content.mark,
                                              first: content.first, folder: content.folder), in: view)
+        if marked { ChatFinding.clear(view, content.mark, first: content.first) }
         view.measured = nil
     }
 

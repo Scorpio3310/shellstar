@@ -121,13 +121,18 @@ extension Tests {
         let prompts = [
             ("Check the discount codes and report in one line. Then stop.", "Check the discount codes and report in one line"),
             ("Find where totals are rounded", "Find where totals are rounded"),
-            ("# Task\n\nList the tests that fail:\n- unit\n- end to end", "Task"),
-            ("Hi. You are a careful reviewer. Read src/cart.ts, e.g. the totals. Say what is off.", "Hi. You are a careful reviewer"),
+            ("# Task\n\nList the tests that fail:\n- unit\n- end to end", "List the tests that fail"),
+            ("Hi. You are a careful reviewer. Read src/cart.ts, e.g. the totals. Say what is off.", "Read src/cart.ts, e.g. the totals"),
+            ("You are reviewing a newly built checkout page. Look at how the cart adds up its prices, line by line, and say what you find.\n\nReport in a few words.",
+             "Look at how the cart adds up its prices, line by line, and say what you find"),
+            ("You are a reviewer.\n## Context\nThe shop rounds prices twice. Find out where.", "The shop rounds prices twice"),
+            ("You are a careful reviewer of carts", "You are a careful reviewer of carts"), ("Hello!\n\nYour task is to find every place that rounds. Be brief.", "Find every place that rounds"),
+            ("Please read v2.1 of the notes. Then stop.", "Read v2.1 of the notes"),
             ("Read cart.ts and lines.ts and say which of the two rounds. ", "Read cart.ts and lines.ts and say which of the two rounds"),
             ("\n\n  - Is the total right? Look at it.", "Is the total right?"), ("", "An agent"),
         ]
         let wrong = prompts.filter { ChatAgentWords.brief($0.0) != $0.1 }
-        check(wrong.isEmpty, "Agents: a long prompt is its first sentence or line: \(wrong.map { ChatAgentWords.brief($0.0) })")
+        check(wrong.isEmpty, "Agents: a long prompt is the first sentence or line that says what to do: \(wrong.map { ChatAgentWords.brief($0.0) })")
         check(ChatAgentWords.brief(String(repeating: "word ", count: 90)).count <= 121, "Agents: and no longer than a line")
 
         let some = [agent("a", step: "Reading cart.ts"), agent("b", .done, says: "# Report\n**Two** codes are expired"), agent("c", .failed, says: "No model"), agent("d", asks: true), agent("e", .stopped), agent("f", .waiting)]

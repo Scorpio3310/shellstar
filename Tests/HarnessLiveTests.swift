@@ -895,8 +895,8 @@ extension Tests {
                 return seen.count > 0 && !asks.busy
             }
             // On a slow model both are there before the first of them asks, and either may.
-            let right = LiveRun.waits > 0 ? Set(named.map { String($0.dropLast(5)) }) == ["Agent: [cmd touch asked-a.txt] Do this", "Agent: [cmd touch asked-b.txt] Do this"] && named.count == 2
-                : named == ["Agent: [cmd touch asked-a.txt] Do this of 1", "Agent: [cmd touch asked-b.txt] Do this of 2"]
+            let right = LiveRun.waits > 0 ? Set(named.map { String($0.dropLast(5)) }) == ["Agent one0: [cmd touch asked-a.txt] Do this", "Agent one1: [cmd touch asked-b.txt] Do this"] && named.count == 2
+                : named == ["Agent one0: [cmd touch asked-a.txt] Do this of 1", "Agent one1: [cmd touch asked-b.txt] Do this of 2"]
             run.say("who asks", right && run.file("asked-a.txt") != nil && run.file("asked-b.txt") != nil, "\(named) \(how(asks))")
             await run.end(asks)
         }

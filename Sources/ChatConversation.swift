@@ -1964,7 +1964,9 @@ extension ChatSessionController {
     func asker(of id: String) -> String? {
         guard let parent = transcript.item(id)?.parent, case .tool(let call)? = transcript.item(parent)?.content else { return nil }
         // One that this agent started may be the one that asks: the list knows.
-        let title = ChatAgentWords.brief(agents.of(parent).first(where: \.asks)?.task ?? ChatAgentWords.task(call))
+        let one = agents.of(parent).first(where: \.asks), title = ChatAgentWords.brief(one?.task ?? ChatAgentWords.task(call))
+        // With the name the model gave it, as its row has it: several may have the same task.
+        if let name = one?.name ?? ChatAgentWords.name(call) { return "Agent \(name): \(title)" }
         let kind = (call.arguments?["subagent_type"] as? String).flatMap { $0.isEmpty || $0 == "general-purpose" ? nil : $0 }
         return kind.map { "\($0) agent: \(title)" } ?? "Agent: \(title)"
     }

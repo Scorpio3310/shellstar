@@ -263,19 +263,50 @@ enum ChatAgentWords {
         guard let name = agent.name, !brief.lowercased().contains(name.lowercased()) else { return brief }
         return ChatMarks.shown(TerminalText.plain(name, limit: 60)) + ": " + brief
     }
-    /// What an agent was set to do, short: the first sentence or line of a prompt.
+    /// What an agent was set to do, short: the first sentence or line of a prompt that says it. Many begin with who the agent is ("You
+    /// are a careful reviewer."), a greeting or a heading ("# Task"): these are passed over where something comes after them.
     static func brief(_ task: String) -> String {
-        let marks = CharacterSet(charactersIn: " \t#*->")
-        guard let line = task.prefix(4_000).split(whereSeparator: \.isNewline).lazy.map({ $0.trimmingCharacters(in: marks) }).first(where: { $0.contains(where: \.isLetter) }) else { return "An agent" }
-        var end = line.endIndex, place = line.startIndex
-        // A sentence ends with a space after it, and one as short as "Hi." or "e.g." is none.
-        while let stop = line[place...].firstIndex(where: { ".?!".contains($0) }) {
-            let next = line.index(after: stop)
-            if next < line.endIndex, line[next].isWhitespace, line.distance(from: line.startIndex, to: stop) >= 12 { end = next; break }
-            place = next
-            if place >= line.endIndex { break }
+        var first: String?
+        for (place, sentence) in sentences(task.prefix(4_000)).prefix(12).enumerated() {
+            first = first ?? sentence
+            if place > 0, sentence.hasSuffix(":"), sentence.count < 24 { continue }
+            if !aside(sentence) { return short(sentence) }
         }
-        var words = TerminalText.plain(String(line[..<end]), limit: 120)
+        return first.map(short) ?? "An agent"
+    }
+    /// The sentences of a text, line by line, without the marks of its headings and lists. One ends with a space and no small letter after
+    /// it: "e.g. the totals" goes on.
+    private static func sentences(_ text: Substring) -> some Sequence<String> {
+        text.split(whereSeparator: \.isNewline).lazy.flatMap { line -> [String] in
+            var rest = line.trimmingCharacters(in: CharacterSet(charactersIn: " \t#*->"))[...], found: [String] = []
+            var place = rest.startIndex
+            while let stop = rest[place...].firstIndex(where: { ".?!".contains($0) }) {
+                let next = rest.index(after: stop)
+                guard next < rest.endIndex else { break }
+                if rest[next].isWhitespace, let more = rest[next...].first(where: { !$0.isWhitespace }), !more.isLowercase {
+                    found.append(String(rest[..<next]))
+                    rest = rest[next...].drop(while: \.isWhitespace)
+                    place = rest.startIndex
+                } else { place = next }
+            }
+            return (found + [String(rest)]).filter { $0.contains(where: \.isLetter) }
+        }
+    }
+    /// A sentence that says who the agent is, greets it or heads a part, and not what it is to do.
+    private static func aside(_ sentence: String) -> Bool {
+        let words = sentence.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: " .:!*_`"))
+        if ["you are ", "you're ", "you’re ", "act as ", "your role ", "i am ", "i'm ", "i’m "].contains(where: words.hasPrefix) { return true }
+        return ["hi", "hello", "hey", "hi there", "hello there", "task", "your task", "the task", "goal", "your goal", "objective", "instructions", "context", "background", "role", "prompt", "overview", "assignment"].contains(words)
+    }
+    /// One sentence as a row has it: without the words that only lead to it, and its last mark but a question's.
+    private static func short(_ sentence: String) -> String {
+        var said = sentence
+        for lead in ["Your task is to ", "Your job is to ", "Your goal is to ", "I want you to ", "I need you to ", "I would like you to ", "I'd like you to ", "Please "] where said.hasPrefix(lead) {
+            said = String(said.dropFirst(lead.count))
+            said = said.prefix(1).uppercased() + said.dropFirst()
+            break
+        }
+        var words = TerminalText.plain(said, limit: 120)
         while words.last == "." || words.last == ":" { words.removeLast() }
         return ChatMarks.shown(words)
     }

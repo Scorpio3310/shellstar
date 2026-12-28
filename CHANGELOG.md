@@ -31,7 +31,6 @@
 - **What an agent types stands in the page as it wrote it.** macOS made curly quotes and long dashes of it, which breaks code. And text added to a field goes to its end, no longer into the middle. Your own typing is as before.
 - **A page's Copy button leaves your clipboard alone when the agent presses it.** The agent reads the text in place of that. Only in a frame of another site does the page still copy as ever.
 - **A click that opens a new tab tells the agent what is there,** and an address with a port no browser opens, such as 6000, says so and no longer shows an empty page.
-- A bar in a table's cell, as in `a \| b`, no longer cuts the cell in two.
 - **In Copilot CLI you see what a command prints while it runs.** Until now it came once the command had ended.
 - **A Mistral Vibe chat that you open again has the model's thoughts,** as it had them live.
 - **Run Later no longer ends a task that runs its tests after each edit.** It took them for a circle.
@@ -47,6 +46,13 @@
 - A repository inside the project with more than 20,000 files isn't said to have changed when nothing in it did.
 - Review says how many files that git ignores changed, and in which folders.
 - A large file that an agent rewrites at every step no longer fills the disk with copies for Undo while the turn runs.
+- **The time beside a running command is its own.** It was the turn's, and counted how long you took to allow the command.
+- **A command you never allowed no longer reads as one that ran.** After a quit with its question open the chat said "Ran … Stopped". Now it says "Not run".
+- **A step that Stop ended reads "Stopped",** not "Failed" in red, also where its harness says so only after the turn is over, and after a new start.
+- **Out of full screen the window is as wide as before.** One that had grown for the browser beside a chat came back narrow, with the sidebar hidden.
+- **The folded line of a turn counts the steps that failed as the rows under it do.** Five of six failed in the browser, and it said one.
+- **The match chosen with ⌘F can be seen where text was selected.** The selection hid it.
+- A bar in a table's cell, as in `a \| b`, no longer cuts the cell in two, `<br>` breaks its line, and `:-:` sets a column to the middle.
 
 ## 1.0.3
 

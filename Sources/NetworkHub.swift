@@ -69,6 +69,13 @@ struct NetFlow: Sendable, Equatable, Identifiable, Codable {
     }
     /// It ends at the engine on this Mac, which passes it on (see `NetworkHub.modelPlace`).
     var passedOn: Bool { modelElsewhere && NetFlow.local(address) }
+    /// An attempt that nobody answered: nothing went there, nor came from there.
+    var silent: Bool {
+        switch outcome {
+        case .refused, .failed: sent + received == 0
+        case .open, .closed, .blocked: false
+        }
+    }
     /// It went around the chat's proxy. One to the engine on this Mac was never to go through it.
     var direct: Bool { seenBy == .socket && !passedOn }
     /// Its cause as the chip says it.
@@ -160,6 +167,8 @@ struct NetSummary: Sendable, Equatable {
     var near = 0
     var sent: Int64 = 0
     var received: Int64 = 0
+    /// Asked for, with no answer: nobody was there, or no such name. They are none of the hosts reached.
+    var unanswered = 0
     /// What the pages of the browser beside the chat loaded something from: sites, and devices on this Mac's own network. They are in none
     /// of the numbers above.
     var pane = 0
@@ -377,7 +386,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
 
     func summary(_ chat: UUID) -> NetSummary {
         var result = NetSummary()
-        var hosts = Set<String>(), near = Set<String>(), there: [String: Int64] = [:]
+        var hosts = Set<String>(), silent = Set<String>(), near = Set<String>(), there: [String: Int64] = [:]
         lazy var still = modelPlace.map { $0(chat) != nil } ?? true
         let now = modelNow?(chat)
         for flow in flows[chat] ?? [] {
@@ -403,6 +412,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
                 }
             }
             guard flow.online else { continue }
+            if flow.silent { silent.insert(flow.name); continue }
             if hosts.insert(flow.name).inserted, flow.near { near.insert(flow.name) }
             result.sent += flow.sent
             result.received += flow.received
@@ -410,6 +420,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         }
         (result.pane, result.paneNear) = (pane[chat]?.sites.count ?? 0, pane[chat]?.devices.count ?? 0)
         result.hosts = hosts.count
+        result.unanswered = silent.subtracting(hosts).count
         result.near = near.count
         result.modelHostSent = result.modelHost.flatMap { there[NetEngine.bare($0)] } ?? 0
         return result

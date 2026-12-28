@@ -70,10 +70,7 @@ struct NetPlace: Identifiable, Equatable {
             places[index].count += 1
             places[index].sent += flow.sent
             places[index].received += flow.received
-            switch flow.outcome {
-            case .refused, .failed: if flow.sent + flow.received == 0 { places[index].unanswered += 1 }
-            case .open, .closed, .blocked: break
-            }
+            if flow.silent { places[index].unanswered += 1 }
             places[index].latest.append(flow)
             // Not at each one: a chat has thousands to one site.
             if places[index].latest.count >= kept * 4 { places[index].latest.removeFirst(places[index].latest.count - kept) }
@@ -148,9 +145,10 @@ struct NetPlace: Identifiable, Equatable {
 }
 
 extension [NetPlace] {
-    /// "4 sites", "3 sites, 1 device": how many far ends the rows of a part are to. Nil where they are none, as Docker is.
+    /// "4 sites", "3 sites, 1 device": how many far ends the rows of a part are to, and of what went out, how many were reached. Nil where
+    /// they are none, as Docker is.
     var ends: String? {
-        let flows = compactMap(\.latest.first).filter { $0.service == nil }
+        let flows = filter { $0.part == .stopped || $0.unanswered < $0.count }.compactMap(\.latest.first).filter { $0.service == nil }
         let near = Set(flows.filter(\.near).map(\.name)).count, sites = Set(flows.filter { !$0.near }.map(\.name)).count
         let words = [sites == 0 ? nil : sites == 1 ? "1 site" : "\(sites) sites", near == 0 ? nil : near == 1 ? "1 device" : "\(near) devices"].compactMap { $0 }
         return words.isEmpty ? nil : words.joined(separator: ", ")

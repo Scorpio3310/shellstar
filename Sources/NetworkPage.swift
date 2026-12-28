@@ -99,6 +99,11 @@ struct NetworkAnswer: Equatable {
             title = "Only your network was reached"
             help = doubt
             line = said(summary.near == 1 ? "1 device," : "\(summary.near) devices,", bytes + ".", held)
+        } else if summary.unanswered > 0 {
+            // It was tried, so that nothing left is not said.
+            title = "Nothing was reached"
+            help = doubt
+            line = said(summary.unanswered == 1 ? "1 address didn’t answer." : "\(summary.unanswered) addresses didn’t answer.", left, held)
         } else {
             title = left == nil && certain && !untraced ? "Nothing has left this Mac" : "Nothing is known to have left this Mac"
             help = doubt

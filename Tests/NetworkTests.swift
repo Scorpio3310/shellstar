@@ -38,6 +38,18 @@ extension Tests {
               "What a chat's connections come to: hosts off the Mac, bytes, the blocked, the local model apart, and the direct")
         check(NetFlow.local("127.0.0.1:8000") && NetFlow.local("localhost") && NetFlow.local("[::1]:8000") && !NetFlow.local("example.com"),
               "Loopback is local")
+        // Tried, and nobody there: not reached, until something answers.
+        let lost = UUID()
+        func tried(_ id: Int64, _ host: String, _ outcome: NetOutcome, received: Int64 = 0) { var made = flow(id, host, .command("curl"), sent: 0, received: received, outcome: outcome); made.chat = lost; hub.record(made) }
+        tried(10, "gone.example", .refused)
+        tried(11, "gone.example", .failed("timed out"))
+        let none = hub.summary(lost), row = NetPlace.list(hub.flows[lost] ?? [], harness: "Claude Code")
+        check(none == NetSummary(unanswered: 1) && NetworkAnswer(none, blocked: false).title == "Nothing was reached" && NetworkAnswer(none, blocked: false).line == "1 address didn’t answer." && row.first?.amount == "No answer" && row.ends == nil
+              && NetworkStatus(summary: none, blocked: false, watched: true).help == "Nothing that this chat tried online has answered so far.", "A site that nobody answered at was not reached: \(NetworkAnswer(none, blocked: false))")
+        tried(12, "gone.example", .closed, received: 20)
+        tried(13, "off.example", .refused)
+        let one = hub.summary(lost)
+        check(one.hosts == 1 && one.unanswered == 1 && NetworkAnswer(one, blocked: false).title == "1 site was reached" && NetPlace.list(hub.flows[lost] ?? [], harness: "Claude Code").ends == "1 site", "One that answered in the end was: \(one)")
         var asked: (Bool, Bool)?
         hub.restart = { asked = ($1.blocked, $1.quiet) }
         hub.change(chat, blocked: true, quiet: false)

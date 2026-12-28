@@ -1223,8 +1223,8 @@ struct BrowserDoing: Sendable, Equatable {
             // The pointer goes to a control that is disabled too: what it shows there may say why it is.
             if how != .hover || !target.visible || target.covered { try await obstacle(target, ref, tab, say, acting: "clicked") }
             // Its list is the system's menu, which no reply shows: a click said that nothing changed, and the form went on
-            // with the option it had.
-            if target.tag.lowercased() == "select", how != .hover {
+            // with the option it had. One that shows its options in the page opens none, and is clicked like the rest.
+            if target.tag.lowercased() == "select", !target.listed, how != .hover {
                 throw Stop(.failed, "\(ref) is a select, so it was not clicked. Choose in it with \(say.tool(.fill)): give the option you want as text.")
             }
             // The name as the page has it at the click, not as an older view said it: `Cart (3)`, not `Cart (0)`.

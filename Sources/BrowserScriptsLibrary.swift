@@ -1081,7 +1081,7 @@ extension PageScripts {
         return {
           x: round(x), y: round(y), visible, enabled: !disabled(control), editable: editable(control), covered,
           tag: control.localName, type: control.localName === 'input' ? control.type : '', secret: hidesText(control), role,
-          name: cut(group ? group.name : calledOf(control, role)[0], NAME), opens: opensList(control) ? (control.getAttribute('aria-expanded') === 'true' ? 'open' : 'closed') : null, cover, width: round(w), height: round(h), radius, row
+          name: cut(group ? group.name : calledOf(control, role)[0], NAME), opens: opensList(control) ? (control.getAttribute('aria-expanded') === 'true' ? 'open' : 'closed') : null, listed: control.localName === 'select' && (control.multiple || control.size > 1), cover, width: round(w), height: round(h), radius, row
         };
       }
 

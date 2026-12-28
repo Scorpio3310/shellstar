@@ -221,6 +221,8 @@ struct PageTarget: Codable, Sendable, Equatable {
     var name = ""
     /// A control that opens a list of options the page draws itself: `closed`, or `open`. Nil for any other.
     var opens: String? = nil
+    /// A select that shows its options in the page. The list of any other is a menu of the system's.
+    var listed = false
     /// What would get the click instead, when `covered`: `dialog "Sign in" [e31]`, `div#cookies "We use cookies…"`.
     var cover: String? = nil
     /// The size of its box around the middle, in the viewport, for the outline the agent's pointer draws round it.
@@ -231,7 +233,7 @@ struct PageTarget: Codable, Sendable, Equatable {
     /// The row of a long table it stands in, when no list has shown that row yet.
     var row: PageRow? = nil
 
-    enum CodingKeys: String, CodingKey { case x, y, visible, enabled, editable, covered, tag, type, secret, role, name, opens, cover, width, height, radius, row }
+    enum CodingKeys: String, CodingKey { case x, y, visible, enabled, editable, covered, tag, type, secret, role, name, opens, listed, cover, width, height, radius, row }
 }
 
 /// The page library: JavaScript installed in every frame of every page, in a world of its own that the
@@ -530,6 +532,7 @@ extension PageTarget {
         role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         opens = try c.decodeIfPresent(String.self, forKey: .opens)
+        listed = try c.decodeIfPresent(Bool.self, forKey: .listed) ?? false
         cover = try c.decodeIfPresent(String.self, forKey: .cover)
         width = try c.decodeIfPresent(Double.self, forKey: .width) ?? 0
         height = try c.decodeIfPresent(Double.self, forKey: .height) ?? 0

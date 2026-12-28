@@ -326,7 +326,8 @@ extension Tests {
     static func partsSeveral(_ temp: URL) async throws {
         let bench = try AnswersBench(temp)
         defer { bench.end() }
-        bench.server.put("/several", title: "Several", "<label>Tags <select multiple size=4><option>Red<option>Green<option>Blue<option>Black, white</select></label><label>One <select><option>A<option>B</select></label>")
+        bench.server.put("/several", title: "Several", "<label>Tags <select multiple size=4><option>Red<option>Green<option>Blue<option>Black, white</select></label><label>One <select><option>A<option>B</select></label>"
+            + "<label>Days <select id=days size=3><option>Monday<option>Tuesday<option>Wednesday</select></label><label>Odd <select role=listbox><option>A<option>B</select></label>")
         await bench.open("/several")
         let tab = bench.hub.tabs[bench.chat.id]!
         func chosen() async -> String { await engineValue(tab, "Array.from(document.querySelector('select').selectedOptions).map(o => o.text).join('|')") }
@@ -340,5 +341,17 @@ extension Tests {
         check(!reply.ok && reply.text.contains("Its options: \"Red\"") && now == "Blue", "One that is not there changes nothing: \(reply.text)")
         reply = await bench.send(.fill, BrowserArguments(ref: "One", text: "A\nB"))
         check(!reply.ok && reply.text.contains("takes one option"), "A list that takes one says so: \(reply.text)")
+        // One with its options in the page has no menu that could open.
+        func day() async -> String { await engineValue(tab, "document.getElementById('days').value") }
+        reply = await bench.send(.fill, BrowserArguments(ref: "Days", text: "Monday"))
+        var set = await day()
+        check(reply.ok && set == "Monday", "A list that shows its options is filled by its name: \(set) \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Days"))
+        set = await day()
+        check(reply.ok && reply.text.contains("Clicked: listbox \"Days\"") && set != "Monday", "And clicked, which takes the option under the pointer: \(set) \(reply.text)")
+        for name in ["One", "Odd"] {
+            reply = await bench.send(.click, BrowserArguments(ref: name))
+            check(!reply.ok && reply.text.contains("is a select, so it was not clicked"), "One whose list is a menu is not, whatever the page calls it: \(reply.text)")
+        }
     }
 }

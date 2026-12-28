@@ -15,6 +15,14 @@ enum ChatMarks {
         replaced(json) { scalar in String(scalar).utf16.map { "\\u" + padded(String($0, radix: 16)) }.joined() }
     }
 
+    /// Without what hides words in a text or turns their order: letters of a flag that stand in none, which show nothing and
+    /// which a model reads, and the marks that make a line read backwards. What people write with stays: joined emoji, and the
+    /// marks of Arabic and Hebrew.
+    static func bared(_ text: String) -> String {
+        let hiding: [ClosedRange<UInt32>] = [0xE0000 ... 0xE007F, 0x202A ... 0x202E, 0x2066 ... 0x2069]
+        return replaced(text) { scalar in hiding.contains { $0.contains(scalar.value) } ? "" : String(scalar) }
+    }
+
     /// Whether the text has any.
     static func hidden(_ text: String) -> Bool {
         var eye = Eye()

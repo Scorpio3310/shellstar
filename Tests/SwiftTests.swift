@@ -1225,6 +1225,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "kin" { try await processKin(temp); return }
         // SHELLSTAR_TEST_ONLY=keeping runs the checks of when Claude Code deletes a chat, and of the line that keeps them.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "keeping" { try await claudeKeeping(temp); return }
+        // SHELLSTAR_TEST_ONLY=prompts runs the checks of the prompts the person keeps alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "prompts" { try await keptPrompts(temp); return }
         // SHELLSTAR_TEST_ONLY=filemask runs the checks of who may read what the app and its programs make.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "filemask" { try await fileMask(temp); return }
         // SHELLSTAR_TEST_ONLY=loosechats runs the checks of the chats without a project, and of the shortcut's small window, alone.
@@ -2184,6 +2186,7 @@ struct Tests {
         try await projectPage(temp)
         try await escapeCloses(temp)
         try await claudeKeeping(temp)
+        try await keptPrompts(temp)
         try await windowKeyboard(temp)
         try await aster(temp)
         try await turnUndo(temp)

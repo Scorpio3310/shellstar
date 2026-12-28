@@ -1475,12 +1475,28 @@ actor AcpEngine: ChatEngine {
 
     /// Stop beside a subagent, or on the note about one that may wait: it ends, and the turn goes on without it.
     func end(command id: String) async -> Bool {
+        await decline(of: id)
         if let agent = crew.agents.first(where: { $0.call == id }) { return dismiss(agent) }
         if let session = others[id]?.session { return await dismiss(session, of: id) }
         if let agent = behind.agent(id) { return await dismiss(agent) }
         guard watched.contains(id) else { return true }
         await interrupt()
         return true
+    }
+
+    /// One that waits for the person's answer ends only once it has one: what it asked is not allowed. Of a question of Vibe's that no agent is
+    /// known for, it is this one's where no other waits.
+    private func decline(of call: String) async {
+        var theirs = approvals.filter { tools[$0.value.tool]?.owner == call }
+        if theirs.isEmpty, crew.agents.contains(where: { $0.call == call && $0.asks }) {
+            let owners = Set(approvals.values.compactMap { tools[$0.tool]?.owner })
+            let loose = approvals.filter { $0.value.tool.contains("#") && tools[$0.value.tool]?.owner == nil }
+            if loose.count == 1, crew.agents.count(where: { $0.asks && !owners.contains($0.call) }) == 1 { theirs = loose }
+        }
+        for (id, asked) in theirs {
+            guard let deny = asked.approval?.choices.first(where: { !$0.kind.allows }) else { continue }
+            try? await respond(to: id, choosing: deny.id)
+        }
     }
 
     /// OpenCode ends the session of an agent as it ends any: by `session/cancel`, once this side has it open too.
@@ -1589,6 +1605,8 @@ actor AcpEngine: ChatEngine {
     /// One is through: so is its call.
     private func over(_ agent: BackCrew.Agent) {
         show(agent)
+        // What it asked is nobody's any more.
+        withdraw(ended: true) { tools[$0.tool]?.owner == agent.call }
         let own = nesting
         nesting = nil
         emit(.toolFinished(id: agent.call, output: nil, failed: agent.state == .failed))
@@ -1846,7 +1864,7 @@ actor AcpEngine: ChatEngine {
         // Its last step is over once it asks the model again.
         let waits = agent.asked != nil && !agent.asks && !agent.state.ended
         // Stopped alone it still ends the step it is at (`VibeStop`).
-        let step = agent.dismissed && !agent.state.ended ? waits ? "Stopping once the model has answered" : "Stopping after this step" : waits ? nil : agent.step.map { step -> String in
+        let step = agent.dismissed && !agent.state.ended ? agent.asks ? "Stopping once its question is answered" : waits ? "Stopping once the model has answered" : "Stopping after this step" : waits ? nil : agent.step.map { step -> String in
             // Vibe's own tools with the group they are in left off: "file_system.bash".
             let name = step.name.split(separator: ".").last.map(String.init) ?? step.name, command = step.input["command"]?.string
             let title = command ?? AcpHarness.path(step.input) ?? step.input["pattern"]?.string ?? step.input["query"]?.string ?? ""
@@ -2463,6 +2481,12 @@ actor AcpEngine: ChatEngine {
             default: unsure = true
             }
             if let step { askedAs[step, default: []].append(asker ?? "") }
+            // The person has stopped it meanwhile: nobody is asked.
+            if let asker, crew.agents.contains(where: { $0.call == asker && $0.dismissed && !$0.state.ended }) {
+                let deny = params["options"]?.array?.first { $0["kind"]?.string == "reject_once" }?["optionId"]?.string
+                write(Acp.result(request, .object(["outcome": .object(deny.map { ["outcome": .string("selected"), "optionId": .string($0)] } ?? ["outcome": .string("cancelled")])])))
+                return
+            }
         }
         if turn == nil { open() }
         nesting = asker

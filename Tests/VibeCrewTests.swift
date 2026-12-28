@@ -101,6 +101,7 @@ extension Tests {
         try await vibeCrewAsksAsMain()
         try await vibeCrewAsksLate()
         try await vibeCrewStopsTogether()
+        try await vibeCrewStopsAsking()
         try await vibeCrewTraps()
         try await vibeCrewLeft()
         try await vibeCrewLeftByStop()
@@ -303,6 +304,38 @@ extension Tests {
         chat = await watch.wait { waiting($0).first?.row == "effect-own" }
         let own = waiting(chat).first
         check(own?.row == "effect-own" && own?.parent == nil && own?.asker == nil, "acp: and what the main conversation asks beside it is its own: \(own.map { "\($0)" } ?? "none")")
+        await engine.stop()
+    }
+
+    /// Stop beside a subagent that waits for the person: what it asked is not allowed, as else it would never end, and what it still asks
+    /// afterwards nobody sees. The question of another stays.
+    static func vibeCrewStopsAsking() async throws {
+        let records = VibeRecords(), stops = fm.temporaryDirectory.appendingPathComponent("stops-\(UUID().uuidString)")
+        defer { records.gone(); try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stops.path + "/.vibe"); try? fm.removeItem(at: stops) }
+        records.write("child-1", VibeRecords.call("a1", "npm test"), VibeRecords.running)
+        records.write("child-2", VibeRecords.call("b1", "npm run lint"), VibeRecords.running)
+        let program = MadeProgram.acp(AcpScript.asking("vibe")) { program, method, _ in
+            guard method == "session/prompt" else { return false }
+            for (call, child) in [("spawn-1", "child-1"), ("spawn-2", "child-2")] { begins(program, call); begins(program, call, child) }
+            return true
+        }
+        let engine = AcpEngine(harness: "vibe", vibe: records.root, stops: stops) { _, _ in program.agent }, watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        await watch.wait { $0.agents.all.count(where: \.stops) == 2 }
+        asks(program, 92, "a1", "npm test")
+        asks(program, 93, "b1", "npm run lint")
+        await watch.wait { waiting($0).count == 2 }
+        let told = await engine.end(command: "spawn-1")
+        let left = await watch.wait { waiting($0).count == 1 }
+        func answer(_ id: Int) -> String? { program.log.lazy.compactMap(AcpJSON.parse).first { $0["id"]?.int == id && $0["result"] != nil }?["result"]?["outcome"]?["optionId"]?.string }
+        check(told && waiting(left).map(\.what) == ["npm run lint"] && answer(92) == "reject_once" && answer(93) == nil && fm.fileExists(atPath: stops.path + "/stopped/child-1"),
+              "acp: Stop beside a subagent of Vibe's that asks doesn't allow what it asked, and leaves the other's question: \(waiting(left).map(\.what)) \(answer(92) ?? "-")")
+        records.write("child-1", VibeRecords.call("a2", "npm run build"))
+        asks(program, 94, "a2", "npm run build")
+        let until = ContinuousClock.now + .seconds(5)
+        while answer(94) == nil, ContinuousClock.now < until { try? await Task.sleep(for: .milliseconds(20)) }
+        check(answer(94) == "reject_once" && waiting(watch.chat).map(\.what) == ["npm run lint"], "acp: and what it asks after that nobody is asked: \(answer(94) ?? "-") \(waiting(watch.chat).map(\.what))")
         await engine.stop()
     }
 

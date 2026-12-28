@@ -1,8 +1,8 @@
 import Foundation
 import Synchronization
 
-// What Shellstar looks at outside a chat's project. After a command, it asks macOS whether the files and folders named in it, or in
-// the script it runs, have changed; it looks nowhere else and keeps only their names with the chat.
+// What Shellstar looks at outside a chat's project. After a command, it asks macOS whether the files and folders named in it or in the
+// script it runs, and the folder it runs in, have changed; it looks nowhere else and keeps only their names with the chat.
 //
 // Every rule of that stands in this file, and the checks have them as one list of commands with what is asked after each
 // (OutsideTests, "What is asked").

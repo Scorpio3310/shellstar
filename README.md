@@ -208,7 +208,7 @@ The [full guide](docs/guide.md) has the rest, from every key to every pane of Se
 
 - **Your code and your conversations** go to the model you chose, and the app itself sends them nowhere else. Ollama's cloud models are marked **Cloud** and never chosen for you. A server of yours on another computer gets nothing until you agree.
 - **The app's state** is in `~/.config/shellstar`, readable by you alone. For **Undo** it keeps copies of a project's files, for 7 days, until you switch that off. **Search Inside Chats** keeps an index only once you turn it on.
-- **Outside a project.** After a command, Shellstar asks macOS whether the files and folders named in it, or in the script it runs, have changed; it looks nowhere else and keeps only their names with the chat.
+- **Outside a project.** After a command, Shellstar asks macOS whether the files and folders named in it or in the script it runs, and the folder it runs in, have changed; it looks nowhere else and keeps only their names with the chat.
 - **What it asks the internet by itself** is two things a day, each with its switch in Settings: npm for the newest version of the harness you are looking at, and GitHub for Shellstar's releases. The requests name the package, or Shellstar's version, and nothing else.
 - **Your repositories.** The app commits and merges only when you choose **Commit…** or **Merge Back…**, and it never pushes.
 - **What a harness, its tools and your scripts connect to is up to them.** The Network page shows you, and **Block Internet** keeps them to this Mac, within the limits above.

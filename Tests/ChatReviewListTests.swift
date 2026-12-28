@@ -361,13 +361,21 @@ extension Tests {
         try await long.until { long.chat.openTurn != nil }
         await long.engine.say(.toolStarted(id: "on-1", name: "Edit", kind: .edit, title: "x"), .toolUpdated(id: "on-1", ChatToolUpdate(diffs: [.replacing("0\n", with: "9\n", path: long.bench.path("f0.txt"), line: 1)])), .toolFinished(id: "on-1", output: "", failed: false))
         try await long.until { long.chat.standing.first?.added == 2 }
-        let made = long.chat.changeList?.turns.last?.items.count
-        for number in 0 ..< 50 { await long.engine.say(.textDelta(id: "words", "word \(number) ")) }
-        try await long.until { long.chat.items.contains(where: { if case .assistant(let said) = $0.content { said.text.contains("word 49") } else { false } }) }
+        // The look that the edit asked for may come in between, on a busy Mac seconds later, and makes the list again, rightly: then
+        // it is tried once more, with a text of its own, which would be one thing more in a list made again.
+        var made: Int?, calm = false
+        for round in 1 ... 20 where !calm {
+            let stamp = long.chat.undo.stamp
+            made = long.strip.isEmpty ? nil : long.chat.changeList?.turns.last?.items.count
+            for number in 0 ..< 50 { await long.engine.say(.textDelta(id: "words \(round)", "word \(round).\(number) ")) }
+            try await long.until { long.chat.items.contains(where: { if case .assistant(let said) = $0.content { said.text.contains("word \(round).49 ") } else { false } }) }
+            _ = long.strip
+            calm = long.chat.undo.stamp == stamp
+        }
         let began = ContinuousClock.now
         for _ in 0 ..< 100 { _ = ChatChangesStrip.files(of: long.chat) }
         print("MEASURED the strip of 41 turns with 340 files at a word: \((ContinuousClock.now - began) / 100)")
-        check(long.strip.count == 340 && long.chat.changeList?.turns.last?.items.count == made, "strip: a word of the turn that runs doesn't make the list again")
+        check(calm && long.strip.count == 340 && long.chat.changeList?.turns.last?.items.count == made, "strip: a word of the turn that runs doesn't make the list again")
         await long.engine.say(.turnEnded(.endTurn, usage: nil))
         try await long.until { !long.chat.busy }
     }

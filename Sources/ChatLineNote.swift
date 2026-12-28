@@ -565,6 +565,8 @@ struct ChatNoting: Equatable {
     var words = ""
     /// It is over the note's chip, and not in Review.
     var chip = false
+    /// How often the field that is open was asked for again: it takes the keyboard anew.
+    var asks = 0
 }
 
 extension ChatLineNote {
@@ -679,10 +681,11 @@ extension ChatSessionController {
         noting = ChatNoting(note: mine, again: true, words: mine.words, chip: chip)
     }
     /// The field goes if nothing was written in it since it opened: a second click wanted a word.
-    func leaveNoting() { if let open = noting, open.words == (open.again ? open.note.words : "") { noting = nil } }
+    func leaveNoting() { ChatNoteEarly.settle(); if let open = noting, open.words == (open.again ? open.note.words : "") { noting = nil } }
     /// Return in the field, and all that closes it but Escape: its words are a note, and without any it is none. False where the
     /// message takes no more: the field keeps them.
     @discardableResult func keepNoting() -> Bool {
+        ChatNoteEarly.settle()
         guard let open = noting else { return true }
         let words = ChatLineNote.tidy(open.words)
         if open.again {

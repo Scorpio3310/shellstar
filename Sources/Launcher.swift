@@ -572,6 +572,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if SyntheticInput.made(event) { return event }
             if let self, self.state.cancelsOutside(event) { return nil }
             guard let self, let main = self.window, let source = event.window else { return event }
+            // What is typed right after a click on a line in Review is for the field that comes there.
+            if ChatNoteEarly.takes(event, in: source) { return nil }
             // Escape is the innermost popover's before it is a terminal's, a field's or the window's.
             if PopoverEscape.takes(event, in: source) { return nil }
             // And Return is a question's that stands over the window, unless one went on writing.

@@ -17,7 +17,7 @@ struct ScrollKeys: NSViewRepresentable {
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 MainActor.assumeIsolated {
-                    guard let self, let window = self.window, event.window === window, window.attachedSheet == nil else { return false }
+                    guard let self, let window = self.window, event.window === window, window.attachedSheet == nil, !ChatNoteEarly.waits(window) else { return false }
                     return self.take(event.keyCode, event.modifierFlags, held: event.isARepeat)
                 } ? nil : event
             }

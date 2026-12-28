@@ -66,6 +66,8 @@ struct ChatDiffAnswers {
     /// Return and Escape while the keyboard is in the lines: the field that is open takes them, in this part or another one. False
     /// where none is.
     var close: @MainActor (_ keeping: Bool) -> Bool = { _ in false }
+    /// Whose notes they are.
+    var conversation: ChatSessionController?
 
     func same(_ other: ChatDiffAnswers?) -> Bool { other.map { rooms == $0.rooms && said == $0.said && name == $0.name && open == $0.open } ?? false }
     func help(_ rows: Int) -> String { "Write \(name) a note on " + (rows == 1 ? "this line" : "these \(rows) lines") }
@@ -177,9 +179,11 @@ final class ChatDiffBox: NSView {
     }
     /// The rows that a note at this one is on: all that are selected, where it is among them.
     func rows(_ row: Int) -> ClosedRange<Int> { text.chosen.flatMap { $0.contains(row) ? $0 : nil } ?? row ... row }
-    func write(_ rows: ClosedRange<Int>, keys: Bool = false) {
+    /// `clicked`: what the box had at the click that this comes of. A turn may have changed the list since, and another line stand in the row.
+    func write(_ rows: ClosedRange<Int>, keys: Bool = false, clicked: ChatDiffAnswers? = nil) {
         keyed = keys
-        answers?.write(rows)
+        let answers = clicked ?? answers
+        ChatNoteEarly.begin(for: answers?.conversation, in: window) { answers?.write(rows) }
     }
     /// The bubble on the line that the keys chose.
     fileprivate func point(_ row: Int) { numbers.pointed = row }
@@ -494,7 +498,8 @@ final class ChatDiffTextView: NSTextView, @preconcurrency NSLayoutManagerDelegat
     func clicked(_ event: NSEvent, had: Bool) {
         waiting?.cancel()
         waiting = nil
-        guard let box, box.answers != nil else { return }
+        ChatNoteEarly.release()
+        guard let box, let answers = box.answers else { return }
         guard event.clickCount == 1 else {
             // Slower than that, and still a second click by the system's time.
             if opened { box.answers?.leave() }
@@ -503,11 +508,15 @@ final class ChatDiffTextView: NSTextView, @preconcurrency NSLayoutManagerDelegat
         }
         opened = false
         guard !had, selectedRange().length == 0, event.modifierFlags.isDisjoint(with: [.shift, .command, .option, .control]), let row = box.row(at: event) else { return }
-        waiting = Task { [weak self] in
+        let open = ChatNoteEarly.hold(for: answers.conversation, in: window) { [weak self] in
+            self?.waiting?.cancel()
+            self?.waiting = nil
+            self?.opened = true
+            self?.box?.write(row ... row, clicked: ChatLineNote.lacks("clicked") ? nil : answers)
+        }
+        waiting = Task {
             try? await Task.sleep(for: Self.patience)
-            guard !Task.isCancelled, let self else { return }
-            self.opened = true
-            self.box?.write(row ... row)
+            if !Task.isCancelled { open() }
         }
     }
     override func menu(for event: NSEvent) -> NSMenu? {

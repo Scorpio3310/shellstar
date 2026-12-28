@@ -29,9 +29,10 @@ struct ChatNoteField: View {
             if open?.again == false, conversation.attachmentNote == ChatLineNote.full { Text(ChatLineNote.full).font(.system(size: type.meta)).foregroundStyle(ChatInk.secondary) }
         }
         .defaultFocus($focused, true)
+        .onChange(of: focused, initial: true) { _, now in ChatNoteEarly.says(open?.note.id, now) }
         // As in the conversation's search: a field that has just come in, in a panel or while the click that opened it isn't over, may not
         // take the keyboard at once. One that is changed goes on at its end.
-        .task {
+        .task(id: open?.asks) {
             for wait in [0, 50, 100, 200] {
                 try? await Task.sleep(for: .milliseconds(wait))
                 guard !Task.isCancelled else { return }
@@ -96,6 +97,121 @@ extension ChatLineNote {
         if case .lines(let first, let last) = place { return (first == last ? "line \(first)" : "lines \(first) to \(last)") + " of " + name }
         if !removed, let number = now.number { return (count == 1 ? "line \(number)" : "lines \(number) to \(number + lines.count { !$0.removed } - 1)") + " of " + name }
         return (removed ? (count == 1 ? "a removed line" : "\(count) removed lines") : count == 1 ? "a line" : "\(count) lines") + " of " + name
+    }
+}
+
+// MARK: Before the field is there
+
+/// From the click on a line on, what is typed is for its field, which takes a moment to come and to get the keyboard: it waits here, and is
+/// typed there in its order. It went nowhere before, and a Return in that moment pressed Done, so that the rest was written to the composer.
+/// Every key comes by here before a view has it (`Launcher`).
+@MainActor enum ChatNoteEarly {
+    private struct Wait {
+        let conversation: ChatSessionController
+        weak var window: NSWindow?
+        let number: Int
+        /// Opens the field, as long as a second click may still want a word instead. The first key doesn't wait for that.
+        var open: (() -> Void)?
+        /// The note of the field that is on its way.
+        var note: UUID?
+    }
+    private static var wait: Wait?, keys: [NSEvent] = [], count = 0
+    private static var watch: Task<Void, Never>?
+    /// The note whose field says that it has the keyboard.
+    private static var there: UUID?
+    /// How long a field may take. What was typed is its words then all the same.
+    static let patience = Duration.seconds(3)
+
+    static func waits(_ window: NSWindow?) -> Bool { window != nil && wait?.window === window }
+    static func says(_ note: UUID?, _ focused: Bool) { if focused { there = note } else if there == note { there = nil } }
+
+    /// A line was clicked. What it gives back opens the field, unless a key did, or another line was clicked since.
+    static func hold(for conversation: ChatSessionController?, in window: NSWindow?, _ open: @escaping () -> Void) -> () -> Void {
+        settle()
+        guard let conversation, let window, !ChatLineNote.lacks("early") else { return open }
+        count += 1
+        let own = count
+        wait = Wait(conversation: conversation, window: window, number: own, open: open)
+        return { if wait?.number == own { first() } }
+    }
+    private static func first() {
+        guard let open = wait?.open else { return }
+        wait?.open = nil
+        open()
+    }
+    /// The second click came: no field opens.
+    static func release() { if wait?.open != nil { drop() } }
+
+    /// Opens a field, and keeps what is typed until it has the keyboard.
+    static func begin(for conversation: ChatSessionController?, in window: NSWindow?, _ open: () -> Void) {
+        settle()
+        guard let conversation, let window, !ChatLineNote.lacks("early") else { return open() }
+        // The field of another line may have the keyboard still, as after a click on a number.
+        if (window.firstResponder as? NSTextView)?.isEditable == true { window.makeFirstResponder(nil) }
+        let before = conversation.noting?.note.id
+        open()
+        guard let noting = conversation.noting, !noting.chip else { return }
+        // It was there already, and the click took the keyboard from it.
+        if noting.note.id == before { conversation.noting?.asks += 1 }
+        count += 1
+        wait = Wait(conversation: conversation, window: window, number: count, note: noting.note.id)
+        watch = Task {
+            let clock = ContinuousClock(), end = clock.now + patience
+            while clock.now < end {
+                guard !Task.isCancelled, !hand() else { return }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            if !Task.isCancelled { settle() }
+        }
+    }
+
+    /// Before a key that came to a window is dealt with. True: it waits for the field.
+    static func takes(_ event: NSEvent, in window: NSWindow) -> Bool {
+        guard waits(window) else { return false }
+        guard event.modifierFlags.isDisjoint(with: [.command, .control]) || ChatAttachments.pastes(event) else {
+            // Quit, say: what was typed before it is the note's first.
+            if wait?.open == nil { settle() }
+            return false
+        }
+        first()
+        guard let now = wait, now.window === window, let note = now.note, now.conversation.noting?.note.id == note else {
+            drop()
+            return false
+        }
+        keys.append(event)
+        return true
+    }
+    /// Gives the field what was typed, once it has the keyboard. True when there is nothing more to wait for.
+    private static func hand() -> Bool {
+        guard let now = wait, let window = now.window, now.conversation.noting?.note.id == now.note else { drop(); return true }
+        guard there == now.note, let text = window.firstResponder as? NSTextView, text.isEditable else { return false }
+        let typed = keys, all = NSRange(location: 0, length: text.string.utf16.count)
+        drop()
+        // AppKit chooses all of what a field holds as it gets the keyboard, and the first letter would take its place.
+        if all.length > 0, text.selectedRange() == all { text.setSelectedRange(NSRange(location: all.length, length: 0)) }
+        for key in typed { if ChatAttachments.pastes(key) { text.paste(nil) } else { window.sendEvent(key) } }
+        return true
+    }
+    /// The person has gone on before the field was there, or it doesn't come: what was typed is written as it would have been in it.
+    static func settle() {
+        guard let now = wait else { return }
+        let typed = keys, conversation = now.conversation
+        drop()
+        for key in typed {
+            guard conversation.noting?.note.id == now.note else { return }
+            switch key.keyCode {
+            case 36, 76: if key.modifierFlags.isDisjoint(with: [.shift, .option]) { conversation.keepNoting() } else { conversation.noting?.words += "\n" }
+            case 53: conversation.noting = nil
+            case 51: conversation.noting?.words = String(conversation.noting?.words.dropLast() ?? "")
+            default:
+                if ChatAttachments.pastes(key) { conversation.noting?.words += NSPasteboard.general.string(forType: .string) ?? "" }
+                else if let words = key.characters, words.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7F && !(0xF700 ... 0xF8FF).contains($0.value) }) { conversation.noting?.words += words }
+            }
+        }
+    }
+    private static func drop() {
+        watch?.cancel()
+        (watch, wait, keys) = (nil, nil, [])
     }
 }
 
@@ -285,14 +401,14 @@ struct ChatNotedLines: View {
             guard conversation.noting?.chip == false else { return false }
             if keeping { conversation.keepNoting() } else { conversation.noting = nil }
             return true
-        })
+        }, conversation: conversation)
         ZStack(alignment: .topLeading) {
             ChatDiffText(content: content, answers: answers)
             ForEach(Array(spots.enumerated()), id: \.element.id) { index, spot in
                 let over = spots[..<index].filter { $0.row == spot.row }.reduce(0) { $0 + tall($1) }
                 Group {
                     if let note = spot.note {
-                        ChatNoteRow(note: note, change: { conversation.write(note.id) }, remove: { conversation.detach(ChatAttachment(note).id) })
+                        ChatNoteRow(note: note, change: { ChatNoteEarly.begin(for: conversation, in: NSApp.keyWindow) { conversation.write(note.id) } }, remove: { conversation.detach(ChatAttachment(note).id) })
                     } else {
                         ChatNoteField(conversation: conversation, harness: answered.harness)
                     }

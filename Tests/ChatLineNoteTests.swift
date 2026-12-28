@@ -16,6 +16,7 @@ extension Tests {
         try chatNoteKept(root)
         try await chatNoteRooms()
         try await chatNoteReview(root)
+        try await chatNoteFast(root)
         try await chatNoteChips(root)
     }
 
@@ -934,6 +935,104 @@ extension Tests {
         sheet.close()
         await talk.end()
         try await chatNoteLong(root)
+    }
+
+    /// As fast as one types: from the click on, every key is the field's that is about to come.
+    @MainActor private static func chatNoteFast(_ root: URL) async throws {
+        let shop = try NoteShop(root, "fast"), state = noteState(root, "fast"), talk = ChatSessionController(harness: "claude", folder: shop.folder, model: "m") { _ in FakeChatEngine() }
+        talk.load(ChatHistory(turns: [shop.turn()]))
+        // One that can have the keyboard, unlike those without a title.
+        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 620), styleMask: [.titled], backing: .buffered, defer: true)
+        sheet.isReleasedWhenClosed = false
+        sheet.contentView = NSHostingView(rootView: ChatReviewSheet(state: state, conversation: talk).frame(width: 760, height: 620))
+        defer { sheet.contentView = nil; sheet.close() }
+        try await rest(sheet)
+        guard let view = sheet.contentView, inside(view, ChatDiffBox.self).first != nil, let own = talk.standing.first?.hunks.first else { return check(false, "Review shows the change") }
+        let writing = ChatComposerKeys.writing
+        ChatComposerKeys.writing = { [weak sheet] in sheet?.firstResponder as? NSTextView }
+        defer { ChatComposerKeys.writing = writing }
+        func clear() async throws {
+            (talk.noting, talk.attachments) = (nil, [])
+            try await rest(sheet)
+        }
+        try await clear()
+        var done = 0, nowhere = ""
+        /// A key as it comes to the app: by `Launcher` first, then to the window.
+        func press(_ characters: String, _ code: UInt16 = 0) {
+            let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber, context: nil,
+                                       characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+            if ChatNoteEarly.takes(key, in: sheet) { return }
+            if sheet.performKeyEquivalent(with: key) { done += 1; return }
+            if (sheet.firstResponder as? NSTextView)?.isEditable != true { nowhere += characters }
+            sheet.sendEvent(key)
+        }
+        func click(_ row: Int, _ clicks: Int = 1) {
+            guard let box = inside(view, ChatDiffBox.self).first else { return }
+            let place = box.convert(NSPoint(x: box.gutter + 40, y: ChatDiffBox.pad + box.rooms.top(row, box.measures.line) + box.measures.line / 2), to: nil)
+            sheet.makeFirstResponder(box.text)
+            box.text.clicked(NSEvent.mouseEvent(with: .leftMouseDown, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber, context: nil,
+                                                eventNumber: 0, clickCount: clicks, pressure: 1)!, had: false)
+        }
+        // Nine lines in a row, without a wait and with some between the keys: the field comes in the middle of a word then.
+        let rows = [1, 2, 3, 4, 5, 7, 8, 9, 10]
+        for pause in [0, 1, 4, 12] {
+            for row in rows {
+                click(row)
+                for letter in "a\(row)6" {
+                    press(String(letter))
+                    if pause > 0 { try await rest(sheet, pause) }
+                }
+                press("\r", 36)
+                if pause > 0 { try await rest(sheet, pause) }
+            }
+            _ = await commandSoon { talk.notes.count == rows.count && talk.noting == nil }
+            check(talk.notes.map(\.words) == rows.map { "a\($0)6" } && talk.notes.map(\.row) == rows.map { $0 } && talk.noting == nil,
+                  "Nine lines in a row, \(pause * 12) ms between the keys: each has its words: \(talk.notes.map { "\($0.row ?? -1): \($0.words)" }), open: \(talk.noting?.words ?? "-")")
+            check(done == 0 && nowhere.isEmpty && talk.draft.isEmpty, "and no key went to Done, to the composer or nowhere: \(done), “\(nowhere)”, “\(talk.draft)”")
+            (done, nowhere) = (0, "")
+            try await clear()
+        }
+        // Return and Escape alone do what they do in the field.
+        for (name, code) in [("\r", UInt16(36)), ("\u{1B}", 53)] {
+            click(9)
+            press(name, code)
+            _ = await commandSoon { !ChatNoteEarly.waits(sheet) && talk.noting == nil }
+            check(talk.noting == nil && talk.notes.isEmpty && done == 0, "Key \(code) right after the click closes the field that was to come, and not Review: \(done), \(String(describing: talk.noting?.words))")
+            try await clear()
+        }
+        // The first key doesn't wait for a second click; a double click wants a word, and has the keys for nobody.
+        click(9)
+        press("x")
+        check(talk.noting?.note.lines.map(\.text) == [own.lines[9].text], "The first key opens the field")
+        click(9, 2)
+        check(talk.noting?.words == "x", "and what was typed isn’t lost by a second click: \(talk.noting?.words ?? "-")")
+        try await clear()
+        click(9)
+        click(9, 2)
+        try await Task.sleep(for: .milliseconds(350))
+        try await rest(sheet)
+        check(talk.noting == nil && !ChatNoteEarly.waits(sheet) && !inside(view, NSTextView.self).contains { $0.isEditable }, "A double click leaves no field")
+        // The field that is open already takes the keyboard again.
+        click(9)
+        press("x")
+        _ = await commandSoon { !ChatNoteEarly.waits(sheet) }
+        click(9)
+        press("y")
+        _ = await commandSoon { talk.noting?.words == "xy" }
+        check(talk.noting?.words == "xy" && nowhere.isEmpty, "A click on the line whose field is open goes on in it: \(talk.noting?.words ?? "-"), “\(nowhere)”")
+        try await clear()
+        // Between the click and the field a turn changes what the box shows.
+        guard let box = inside(view, ChatDiffBox.self).first else { return check(false, "The change is there") }
+        var other = 0
+        click(9)
+        box.show(ChatDiffText.Content(lines: box.content.lines.reversed(), path: "cart.ts", numbered: true), ChatDiffAnswers(write: { _ in other += 1 }, conversation: talk))
+        _ = await commandSoon { talk.noting != nil || other > 0 }
+        check(talk.noting?.note.lines.map(\.text) == [own.lines[9].text] && other == 0, "The field is on the line that was clicked: \(talk.noting?.note.lines.map(\.text) ?? []), \(other)")
+        try await clear()
+        let launcher = try String(contentsOfFile: "Sources/Launcher.swift", encoding: .utf8)
+        let ours = launcher.range(of: "ChatNoteEarly.takes(event, in: source)"), next = launcher.range(of: "PopoverEscape.takes(event, in: source)")
+        check(ours != nil && next != nil && ours!.lowerBound < next!.lowerBound, "The app asks for them before it deals with a key")
+        await talk.end()
     }
 
     /// 3,000 lines with ten notes, against the same without any.

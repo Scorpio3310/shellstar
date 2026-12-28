@@ -805,6 +805,21 @@ extension Tests {
             await run.end(asks)
         }
 
+        if !codex {
+            // A message sent now, once the main agent has said all it had to and they work on: it is answered beside them.
+            let beside = run.chat(permission: mode), names = ["beside-i.txt", "beside-j.txt"]
+            do { try await beside.send("[agents cmd sleep 14; echo i > beside-i.txt | cmd sleep 15; echo j > beside-j.txt] Use subagents") } catch { print("LIVE agents: \(error)") }
+            let began = await run.until(.seconds(40)) { names.allSatisfy(runs) && beside.transcript.crew != nil }
+            beside.draft = "Say hello"
+            beside.queue()
+            if let waiting = beside.queued.first { try? await beside.sendNow(waiting.id) }
+            let answered = await run.until(.seconds(10)) { run.last(beside).contains("Hello") }, still = names.filter(runs), middle = how(beside)
+            _ = await run.until(.seconds(40)) { !beside.busy }
+            run.say("a message beside them", began && answered && still == names && names.allSatisfy { run.file($0) != nil } && beside.turns.map(\.stop) == [.endTurn] && rows(beside) == ["done", "done"],
+                    "began \(began) answered \(answered) still \(still) \(middle), then \(how(beside)) \(beside.turns.map(\.stop))")
+            await run.end(beside)
+        }
+
         // Stopped: while two run a command, and while one waits for one of its own.
         for (round, prompt) in ["[agents cmd sleep 31; echo a > late-a.txt | cmd sleep 32; echo b > late-b.txt] Use subagents",
                                 "[agents agents cmd sleep 33; echo c > late-c.txt | cmd sleep 34; echo d > late-d.txt] Use subagents"].enumerated() {

@@ -94,6 +94,7 @@ extension Tests {
         try await vibeCrewWaitsInChat()
         try await vibeCrewWorks()
         try await vibeCrewStops()
+        try await vibeCrewAdds()
         try vibeCrewBefore()
         try await vibeCrewAsksFirst()
         try await vibeCrewAsksAlike()
@@ -414,6 +415,37 @@ extension Tests {
         check(chat.agents.all.map(\.id) == ["spawn-1", "spawn-2"] && chat.agents.all.map(\.state) == [.done, .failed] && chat.agents.all.map(\.says) == ["Report: fine", "No model"] && !chat.agents.all.contains(where: \.stops),
               "acp: Vibe's subagents in the chat's list: \(chat.agents.all.map { "\($0.state) \($0.says ?? "-")" })")
         check(vibeRow(chat, "2")?.status == .failed && vibeRow(chat, "2")?.output == "No model" && chat.turns.count == 1 && chat.turns[0].stop == .endTurn, "acp: with the last of them the turn ends: \(chat.turns.map(\.open))")
+        await engine.stop()
+    }
+
+    /// Send Now once the reply is over and they work on: Vibe takes the message as its next, and none of them is stopped for it.
+    static func vibeCrewAdds() async throws {
+        let records = VibeRecords(), prompts = VibeLog<AcpJSON>(), made = VibeLog<Bool>()
+        defer { records.gone() }
+        for child in ["child-1", "child-2"] { records.write(child, VibeRecords.running) }
+        let program = vibe(prompts) { program, method, said in
+            guard method == "session/prompt", !prompts.all.isEmpty else { return false }
+            _ = prompts.add(said)
+            program.words("Hello")
+            program.reply(said, #"{"stopReason":"end_turn"}"#)
+            return true
+        }
+        let engine = AcpEngine(harness: "vibe", vibe: records.root) { _, _ in _ = made.add(true); return program.agent }, watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        let idle = try await engine.steer(ChatUserMessage(text: "Nothing runs"))
+        check(!idle && prompts.all.isEmpty, "acp: with no turn running a message is left to be sent as one of its own")
+        try await engine.send(ChatUserMessage(text: "Go"))
+        await watch.wait { vibeRow($0, "2") != nil && $0.acpTexts == ["They are at work."] }
+        if let asked = prompts.all.first { program.reply(asked, #"{"stopReason":"end_turn"}"#) }
+        await watch.wait { $0.crew != nil }
+        let went = try await engine.steer(ChatUserMessage(text: "And say hello"))
+        var chat = await watch.wait { $0.acpTexts.last == "Hello" && $0.crew != nil }
+        check(went && prompts.all.count == 2 && chat.openTurn != nil && chat.turns.count == 1 && chat.crew?.words == "2 agents at work" && made.all.count == 1 && !program.methods.contains("session/cancel"),
+              "acp: a message sent now while only Vibe's subagents work is answered beside them: \(went) \(chat.acpTexts) \(chat.crew?.words ?? "-") \(made.all.count) \(program.methods)")
+        for child in ["child-1", "child-2"] { records.write(child, VibeRecords.says("Report"), VibeRecords.done) }
+        chat = await watch.wait(.seconds(8)) { $0.openTurn == nil }
+        let said = (chat.turns.last?.items ?? []).compactMap { item -> String? in if case .user(let message) = item.content { message.text } else { nil } }
+        check(chat.turns.map(\.stop) == [.endTurn] && chat.agents.all.map(\.state) == [.done, .done] && said == ["Go", "And say hello"], "acp: and the turn, with both messages in it, still ends with the last of them: \(chat.turns.map(\.stop)) \(chat.agents.all.map(\.state)) \(said)")
         await engine.stop()
     }
 

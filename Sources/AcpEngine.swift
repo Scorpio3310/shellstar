@@ -416,6 +416,14 @@ actor AcpEngine: ChatEngine {
         }
     }
 
+    /// Mistral Vibe's reply is over and its subagents work on: it takes a message as its next then, beside them. Stop, which
+    /// Send Now does where this says no, would end them all with its program (`endCrew`).
+    func steer(_ message: ChatUserMessage) async throws -> Bool {
+        guard held != nil, turn != nil, prompts.isEmpty, !endsCrew else { return false }
+        try await send(message)
+        return true
+    }
+
     func interrupt() async {
         guard connection != nil, !ended, let session, let turn else { return }
         stopped = turn

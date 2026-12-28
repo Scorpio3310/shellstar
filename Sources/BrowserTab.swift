@@ -2131,6 +2131,14 @@ private struct Unchecked: @unchecked Sendable {
         if host.hasSuffix(".") { host.removeLast() }
         return host.hasSuffix(".test") && !LocalNames.here(host)
     }
+    /// The ports no browser opens a page at, as they belong to other services: the list of the Fetch standard.
+    nonisolated static let shutPorts: Set<Int> = [1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115,
+        117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720,
+        1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]
+    nonisolated static func shutPort(_ url: URL) -> String? {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let port = url.port, shutPorts.contains(port) else { return nil }
+        return "No browser opens a page at port \(port), which belongs to another kind of service. Have the server use another one, such as 3000."
+    }
     /// The same address over a secure connection, to be typed: without a name and a password in it, and only the site where the
     /// whole would be long. Nil with a port of its own, at which a server speaks one of the two.
     nonisolated static func secured(_ url: URL) -> String? {
@@ -2243,6 +2251,13 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
                 for watch in watches { watch.refusal = words }
                 failed?(url, words, !watches.isEmpty)
             }
+            return .cancel
+        }
+        // WebKit opens nothing at such a port and leaves an empty page, as if that were what was asked for.
+        if main, let words = Self.shutPort(url) {
+            record("warn", "Refused to open \(Self.short(url)): \(words)")
+            for watch in watches { watch.refusal = words }
+            failed?(url, words, !watches.isEmpty)
             return .cancel
         }
         guard action.targetFrame?.isMainFrame == true, scheme != "javascript" else { return .allow }

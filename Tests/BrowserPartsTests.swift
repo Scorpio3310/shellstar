@@ -16,6 +16,7 @@ extension Tests {
         try await partsDates(temp)
         try await partsOpened(temp)
         try await partsCopies(temp)
+        try await partsPorts(temp)
     }
 
     /// A shell with a list at the left and a main part, each of which scrolls by itself.
@@ -264,5 +265,21 @@ extension Tests {
         check(NSPasteboard.general.changeCount == before, "Nothing of it is on the person's clipboard")
         let hidden = await engineValue(tab, "navigator.clipboard.writeText.name + document.execCommand.name + document.execCommand('selectAll')")
         check(hidden == "writeTextexecCommandtrue", "Every other command goes on as it did: \(hidden)")
+    }
+
+    /// A port that browsers keep shut is said to be shut, to the agent and to the person, and no empty page passes for one that opened.
+    static func partsPorts(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/", title: "Home", "<a href='http://127.0.0.1:6666/'>Chat server</a>")
+        await bench.open("/")
+        for address in ["http://localhost:6000", "localhost:6666", "http://127.0.0.1:10080/x"] {
+            let reply = await bench.send(.open, BrowserArguments(url: address))
+            check(!reply.ok && reply.text.contains("No browser opens a page at port") && !reply.text.contains("check that it runs"), "\(address) is said not to open: \(reply.text)")
+        }
+        check(bench.hub.tabs[bench.chat.id]?.url?.port == bench.server.port, "The page that was open stays")
+        let entered = await bench.hub.enter("localhost:6000", in: bench.chat)
+        check(!entered && bench.hub.tabProblems[bench.chat.id]?.contains("port 6000") == true, "The pane says so to the person: \(bench.hub.tabProblems[bench.chat.id] ?? "-")")
+        check(BrowserTab.shutPort(URL(string: "http://localhost:3000")!) == nil && BrowserTab.shutPort(URL(string: "http://localhost")!) == nil, "Others open")
     }
 }

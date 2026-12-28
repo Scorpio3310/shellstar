@@ -76,12 +76,16 @@ A project is a folder you work in. Choose it in the sidebar, press its **+**, or
 - **Harness** is the first button in the field. Its list has the harnesses you used here, then the others; **More Harnesses…** has those that aren't installed, with the command that installs each, and those the engine can't run, with the reason. The folder's next chats begin with your choice too.
 - **Model** is the second, with its engine, as `Muse-Glimmer-1.5-30B on oMLX`. Click it, or press ⌥⌘K: the engines are at the top, a green dot on each that runs, and under them the models of the one you chose, each with its context, whether it is loaded, and what it can do. A click on another engine only shows its models: the project goes there once you choose one, or with **Use**, which names the one it had there last. A model that is too small for the harness is grey and says why. Below are the **Effort**, once the harness has said which it takes, and **Ultracode** where Claude Code has it; at the foot the model's memory with **Load** or **Unload**, **Browse Models…**, **Compare** and **Engine Settings…**
 - **The mode** beside them says how far the harness may go without asking.
-- **The line under the field** says how things stand:
-  - The branch, with how much is not committed. Its menu says where the chat works: in this folder, in a new worktree (⌥⌘N), or in one that is there, each with the chat in it. **Change Branch** and **Commit…** are there too ([Git, worktrees and your editor](#git-worktrees-and-your-editor)).
-  - The model: that it is loaded, that it loads first and for how long, or that it runs in the cloud or on another computer, and what you write leaves this Mac. A message sent while the engine is stopped starts it, and goes once it answers.
-  - With [Check After Each Turn](#check-after-each-turn), how the check went the last time, until files change again. Click it for the chat it ran in.
-  - Anything in the way of the chat, and an update of the harness, has a line of its own under that, with the button that helps.
-- **Project Settings…**, at the end of that line, has what every chat of the project is given: [Instructions](#instructions), [Keep to This Folder](#keep-to-this-folder), [Network](#network), [Check After Each Turn](#check-after-each-turn) and [Launch Options](#launch-options).
+- **The tray under the field** says in words what the project's chats are given, always in the same order. What is off is grey, and orange is only what doesn't hold or failed. The pointer on a place says more, and a click changes it:
+  - **The folder**: `Files anywhere`, `This folder only`, or `This folder only, doesn’t ask` ([Keep to This Folder](#keep-to-this-folder)). Its three choices count at once.
+  - **The network**: `Internet allowed`, `Internet blocked`, or how many sites are blocked ([Network](#network)). Its switches and the project's sites are there, and **Add or Change Sites…** opens the whole list.
+  - **Instructions**: how many lines a chat is given, the project's and your own together ([Instructions](#instructions)).
+  - **The check**: its command, and how it went the last time, until files change again ([Check After Each Turn](#check-after-each-turn)). A click on one that ran has the chat it ran in, and the check itself.
+  - **Launch options**: how many there are ([Launch options](#launch-options)).
+  - **The branch**, at the right end, with how much is not committed. Its menu says where the chat works: in this folder, in a new worktree (⌥⌘N), or in one that is there, each with the chat in it. **Change Branch** and **Commit…** are there too ([Git, worktrees and your editor](#git-worktrees-and-your-editor)).
+
+  In a narrow window the three in the middle are signs alone, and then there is a second row. The page of the chats without a project has the folder, the launch options and **Show in Finder**.
+- **The line under the tray** is there only when something is in the way of the chat, with the button that helps, or when the model runs in the cloud or on another computer and what you write leaves this Mac. An update of the harness is said there too. A message sent while the engine is stopped starts it, and goes once it answers.
 - **The chats**, under it, are the project's own, of every harness: those that need you first, then those at work, then those you pinned, then the others by when you last used them. Under each title stands what it asks, what it does now, or the last thing said, where Shellstar knows it. **Show All** (⇧⌘O) lists them all with a search, and right-click [puts them in order](#new-chat-continue-and-resume). A project without any offers a few things to begin with instead.
 
 **Continue Last Chat** (⇧⌘N) goes on with the folder's newest one of the project's harness. When new chats open in a terminal, the window's or Terminal's, what you write goes along: the harness starts with it as its first message, and files and pictures go as their paths. A message longer than 100,000 bytes stays in the field. OpenClaw's page has no field: its first message is written in its terminal.
@@ -132,7 +136,7 @@ Every harness but OpenClaw keeps its conversations on your Mac and says which fo
 To ask something without choosing a folder, use **Just Chat** on the welcome screen, **File › New Chat Without a Project** (⌃⌘N), or **New Chat** in the menu bar item. Each shows "New chat", the page of **Chats**, a project that Shellstar keeps itself. Write there and press Return: the chat begins with what you wrote, and before that there is none. Chats is first in the sidebar once you have been there, and has its harness, model and engine in the field and its chats under it, like any other project. The first chat takes Pi when it is installed, as it sends a model the least to read before your question, else the harness you used last, and the model you used last or one that is loaded. After that the names in the page's field say what runs.
 
 - **The folder** is `~/Library/Application Support/Shellstar/Chats`. All these chats share it, so one can read what another wrote. What they write there is yours: Shellstar never cleans it up, and removing Chats from the history leaves it where it is. **Show in Finder** on the page opens it.
-- **Keep to This Folder** is on for these chats, as their folder starts empty, unless you switch it off under **Settings…** on the page. With a harness that has never run on this Mac it comes on after its first chat, once it has set itself up. While it is on, a file you add from elsewhere is copied into the folder as you send the message, and yours stays where it is. The chat says once which name the copy has.
+- **Keep to This Folder** is on for these chats, as their folder starts empty, unless you choose **Files anywhere** under the field on the page. With a harness that has never run on this Mac it comes on after its first chat, once it has set itself up. While it is on, a file you add from elsewhere is copied into the folder as you send the message, and yours stays where it is. The chat says once which name the copy has.
 - **When it becomes work**, choose **Go On in a Project…** on the newest card of what a turn changed, in the Chat menu or in the chat's right-click menu. A new chat opens in the project you choose, with a summary of this one in its composer to read, change and send. The files it made and the ones you gave it are listed, and those you tick are copied along. One whose name the project has already is not copied, and neither are links and files that a harness or git would run, such as `.mcp.json`. The first chat stays where it is.
 - **From any app.** Record a shortcut in **Settings › General › Shortcut for a New Chat**, with ⌃, ⌥ or ⌘ among the keys. It opens a small window over whatever you are doing. Return sends the message and shows the chat in Shellstar; Esc closes the window, and what you wrote is there the next time, until you quit. Pictures and files can be dropped or pasted on it. macOS needs no permission for this. It says when another program has the keys for itself, but not when one only listens for them too: if both answer, choose other keys. In another keyboard layout the shortcut stays on the same keys.
 
@@ -304,7 +308,7 @@ You leave, and the chat you have open goes on. **Go On Without Me…** in the me
 
 ### Keep to This Folder
 
-A chat can be kept to its project: it changes files only there and in temporary folders, and can't read your keys, your other projects or the rest of your home folder. Because it can't leave, it can also stop asking. **Project Settings… › Keep to This Folder** has three choices: **Off**, **Keep to this folder**, and **Keep to this folder, and don't ask**. It counts from a chat's next start.
+A chat can be kept to its project: it changes files only there and in temporary folders, and can't read your keys, your other projects or the rest of your home folder. Because it can't leave, it can also stop asking. The first place under the field of the project's page has the three choices, **Files anywhere**, **This folder only**, and **This folder only, and don't ask**, and **Also Allowed and What Works Differently…** opens the sheet with the rest. It counts from a chat's next start.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/fence-dark.png">
@@ -341,7 +345,7 @@ What it does not promise:
 
 ### Check After Each Turn
 
-"Done" is the model's word. A project can have a command of its own that says so too: its tests, a build, a linter. Shellstar runs it after each turn in the Chat view that changed files, and the turn's card ends with what came of it: "Checked `npm test` · 13 passed · 12 s". A failure is open, with the end of what it printed. **Project Settings… › Check After Each Turn** has it.
+"Done" is the model's word. A project can have a command of its own that says so too: its tests, a build, a linter. Shellstar runs it after each turn in the Chat view that changed files, and the turn's card ends with what came of it: "Checked `npm test` · 13 passed · 12 s". A failure is open, with the end of what it printed. The check's place under the field of the project's page, **No check** at first, opens it.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/checked-dark.png">
@@ -397,10 +401,10 @@ A list of tasks for the night. Shellstar works through it, one task after the ot
 | Change the harness for the folder | ⌃⌘K, or click it in the field; the arrows and Return choose | |
 | Change the model or the engine | ⌥⌘K, or click the model in the field; the arrows and Return choose | T |
 | Put a new chat's first message on the list for the night | ⌥⌘Return, or hold **Send** | |
-| Extra arguments for the folder | **Project Settings…** on the project's page | |
-| What every agent should know about the folder | **Project Settings…** on the project's page | |
-| A command that checks each turn | **Project Settings…** on the project's page | |
-| What new chats of the project reach | **Project Settings…** › **Network** on the project's page | |
+| What new chats of the project reach, on the disk and on the internet | The first two places under the field of the project's page | |
+| What every agent should know about the folder | **Instructions** under the field | |
+| A command that checks each turn | The check under the field | |
+| Extra arguments for the folder | **Launch options** under the field, or **Project › Launch Options…** | |
 | Load or unload the model | ⌘L, and L in the model list | |
 | Choose a folder | ⌘O | N |
 | Pin or unpin | ⌘D | F |
@@ -548,7 +552,7 @@ A harness that changes can change how it speaks, too:
 
 ### Launch options
 
-**Project Settings… › Launch Options** (also **Project › Launch Options…**) takes one line of extra arguments. They are added every time that project's harness starts there: a new chat, Continue and Resume, in the window and in the Terminal menu.
+The last of the five places under the field of the project's page, **No launch options** at first (also **Project › Launch Options…**), takes one line of extra arguments. They are added every time that project's harness starts there: a new chat, Continue and Resume, in the window and in the Terminal menu.
 
 - Every word goes to the harness as it is. For Claude Code that could be `--permission-mode plan` or `--add-dir ~/Sites/shared`.
 - A few options are oMLX's own, and those go to oMLX instead: with Claude Code `--cross-session`, `--opus <model>`, `--sonnet <model>` and `--haiku <model>`, and with OpenClaw `--tools-profile <minimal|coding|messaging|full>`. To hand one of these words to the harness itself, write `--` first: everything after it is the harness's.
@@ -561,7 +565,7 @@ A harness that changes can change how it speaks, too:
 
 ### Instructions
 
-**Project Settings… › Instructions** is what every agent should know about the project: how to build and test it, its rules. Write it once, and every harness that can read it has it when a chat starts there. The line under the project's field names the file the project has, and a click on the name opens the sheet as well. **Instructions…** in the context popover opens the same sheet for a chat's project.
+**Instructions**, under the field of the project's page, are what every agent should know about the project: how to build and test it, its rules. Write it once, and every harness that can read it has it when a chat starts there. Their place there says how many lines a chat is given and turns orange where a harness doesn't get them. The pointer on it names the file and the harness, and a click opens the sheet. **Instructions…** in the context popover opens the same sheet for a chat's project.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/instructions-dark.png">
@@ -727,7 +731,7 @@ What a chat has reached is on the side pane's **Network** page, and in the toolt
   - Not for Hermes Agent and OpenClaw, whose tools run in one program for all their chats.
 - **To block a site** while the rest stays open, use **Add Site…** with an address such as `youtube.com`, or **Block…** at the row of one the chat has reached. The names under it are blocked with it, such as `www.youtube.com`. It counts for the harness, everything it starts and the browser beside the chat. This stops ordinary use. A program that sets out to get around it can, over another site of the same provider, and another site can still show what is on a blocked one. Only **Block Internet** stops everything.
   - The first blocked site puts the chat in the same sandbox as Block Internet, so the harness [starts again](#when-you-switch) for it. After that, sites switch at once. In that sandbox `ssh`, git over `ssh` and a few other programs have no internet, and an address on the internet is reached by its name, not by its number. It lasts until the chat starts again, also once no site is blocked any more: the page says so then, with **Restart** beside it, which lets a reply end first.
-  - **For the whole project:** choose **Always in** the project as you allow or add a site, or open **Project Settings…** › **Network** on the project's page. It has Block Internet, the local network, Skip Statistics and Updates and a list of sites for the project's new chats. A chat takes them as it begins and keeps what it has: what you change in one chat stays there until you choose **Always in** for it, which asks once more for a site that you allowed.
+  - **For the whole project:** choose **Always in** the project as you allow or add a site, or click the network under the field of the project's page. It has Block Internet, the local network, Skip Statistics and Updates and the project's sites, for its new chats, and **Add or Change Sites…** opens the whole list. A chat takes them as it begins and keeps what it has: what you change in one chat stays there until you choose **Always in** for it, which asks once more for a site that you allowed.
   - The app keeps a project's network settings in your Keychain, where the programs of a chat don't write, with a copy in the settings folder. If the Keychain's is missing or can't be read, only what the copy blocks counts, and the page asks you whether the list is yours. A list that another program puts in the Keychain in place of the app's is not believed: until you delete it in Keychain Access, only what the copy blocks counts, and nothing you allowed.
   - No site can be blocked alone for Hermes Agent and OpenClaw, whose tools run in one program for all their chats, nor for Codex, which keeps its commands off the internet itself and asks before one may use it. A new chat of theirs doesn't start in a project that has sites blocked, and the window says why. Block Internet works for all three.
   - Not in a chat whose model is on another computer, or while the app doesn't watch the chat's traffic. The page says why there.

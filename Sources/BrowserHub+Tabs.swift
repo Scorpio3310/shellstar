@@ -67,6 +67,7 @@ extension BrowserHub {
         let page: any Page
         /// The tab a page opened this one from.
         var opener: String?
+        let made = Date()
         /// Who closed it, once it is closed.
         var closedBy: Actor?
         /// The agent's changing commands running in it.
@@ -496,6 +497,21 @@ extension BrowserHub {
             tell(chat, "The page in \(opener.name) opened \(record.name)\(address).")
         }
         return record.tab.webView
+    }
+
+    /// The page of a tab that a step of the agent's in `tab` opened, as a snapshot has it: that tab is the agent's now, and its
+    /// next step is there. Nil when none came.
+    func opened(by tab: Record, since mark: Mark, _ say: Speech) async -> String? {
+        guard let new = groups[tab.chat]?.agentRecord, new !== tab, new.opener == tab.name, new.made >= mark.time else { return nil }
+        await new.tab.attend()
+        defer { new.tab.unattend() }
+        let clock = ContinuousClock(), end = clock.now + BrowserTab.afterLoad
+        while clock.now < end, isOpen(new), !Task.isCancelled, question(new) == nil, new.page.url == nil || new.page.loading { try? await Task.sleep(for: .milliseconds(20)) }
+        guard isOpen(new) else { return nil }
+        if let asked = question(new) { return "\(new.name) wants to open \(asked.site), which the person has to allow first. Wait a moment, then take a snapshot." }
+        await new.page.settle(timeout: Self.long)
+        guard let sight = await sight(new, say) else { return "\(new.name) has not loaded yet: wait for what you expect with \(say.tool(.wait))." }
+        return "\(new.name) shows:\n" + sight
     }
 
     /// Closes one tab. The agent goes back to the tab it was in before, else to its opener, else to the front tab if

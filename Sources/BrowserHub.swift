@@ -1240,7 +1240,7 @@ struct BrowserDoing: Sendable, Equatable {
                                     facts: (named ? ["Clicked: \(Self.clip(Self.line(role), 30)) \(Self.quoted(name, 80)) [\(ref)]"] : [])
                                         + (beside.map { ["It stands beside: " + Self.quoted($0, 80)] } ?? []),
                                     awaiting: awaiting.text, shownBefore: awaiting.shown, acted: ref, follow: true, say: say)
-            return Outcome(text, step: "Clicked " + (name.isEmpty ? Self.called(recalled(tab, ref), ref) : Self.quoted(Self.clip(Self.line(name), 40))))
+            return Outcome(await along(text, tab, mark, say), step: "Clicked " + (name.isEmpty ? Self.called(recalled(tab, ref), ref) : Self.quoted(Self.clip(Self.line(name), 40))))
         }
         guard let x = arguments.x, let y = arguments.y else {
             throw Stop(.badRequest, "Say what to click: its name on the page, a ref from the latest snapshot (like e3), or x and y.")
@@ -1261,7 +1261,11 @@ struct BrowserDoing: Sendable, Equatable {
         await page.click(at: CGPoint(x: x, y: y))
         let point = "\(Self.number(x)), \(Self.number(y))"
         let text = await finish(tab, mark, settle: Self.long, done: "Clicked at \(point).", effect: true, awaiting: awaiting.text, shownBefore: awaiting.shown, say: say)
-        return Outcome(text, step: "Clicked at \(point)")
+        return Outcome(await along(text, tab, mark, say), step: "Clicked at \(point)")
+    }
+    /// The reply to a click or a key with what it brought besides a change of the page: the page of a tab it opened.
+    private func along(_ text: String, _ tab: Record, _ mark: Mark, _ say: Speech) async -> String {
+        ([text] + [await opened(by: tab, since: mark, say)].compactMap { $0 }).joined(separator: "\n")
     }
     /// The ref of what the agent named: a ref as it is, or the one element that has the name on the page, as a snapshot
     /// writes it. Where several have it, or none, the reply says which there are, and nothing is done: the agent is
@@ -1675,7 +1679,7 @@ struct BrowserDoing: Sendable, Equatable {
         let unused = page.unusedKey
         var text = await finish(tab, mark, settle: Self.long, done: "Pressed \(key).", effect: !Self.moves(key), awaiting: awaiting.text, shownBefore: awaiting.shown, say: say)
         if unused, let way = Self.outside(key, say) { text += "\nThe page has no use for \(key), and your keys do nothing outside it" + (way.isEmpty ? "." : ": \(way).") }
-        return Outcome(text, step: "Pressed \(key)")
+        return Outcome(await along(text, tab, mark, say), step: "Pressed \(key)")
     }
     private func choose(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
         guard let ref = try await place(arguments.ref, tab, say, field: true), let value = arguments.value, !value.isEmpty else {

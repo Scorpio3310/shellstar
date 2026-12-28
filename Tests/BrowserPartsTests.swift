@@ -14,6 +14,7 @@ extension Tests {
         try await partsPlain(temp)
         try await partsEnd(temp)
         try await partsDates(temp)
+        try await partsOpened(temp)
     }
 
     /// A shell with a list at the left and a main part, each of which scrolls by itself.
@@ -219,5 +220,22 @@ extension Tests {
         check(!reply.ok && reply.text.contains("is a date field and did not take \"01/02/2027\". Give it as a date such as 2026-12-14.") && !reply.text.contains("cannot do that"), "One that could be two days is refused in words that help: \(reply.text)")
         reply = await bench.send(.fill, BrowserArguments(ref: "Hour", text: "soon"))
         check(!reply.ok && reply.text.contains("Give it as a time such as 14:30."), "And so is what is no time: \(reply.text)")
+    }
+
+    /// A click that opens a tab brings the new tab's page in its reply.
+    static func partsOpened(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/from", title: "From", "<a href='/new' target=_blank>Details</a> <button onclick=\"window.open('/new')\">Pop up</button> <a href='#x'>Stay</a>")
+        bench.server.put("/new", .init(body: "<!doctype html><title>New</title><h1>New page</h1><label>Card number <input></label><p>" + (1 ... 12).map { "<a href='#\($0)'>Chapter \($0)</a> " }.joined(), delay: 0.4))
+        await bench.open("/from")
+        var reply = await bench.send(.click, BrowserArguments(ref: "Details")).text
+        check(reply.contains("Your click opened t2") && reply.contains("t2 shows:") && reply.contains("textbox \"Card number\" [t2:e"), "A link to a new tab answers with the page there: \(reply)")
+        reply = await bench.send(.fill, BrowserArguments(ref: AnswersBench.ref(reply, "Card number"), text: "42")).text
+        check(reply.contains("Changes on the page") && !reply.contains("# New page"), "Which the agent knows from then on: \(reply)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Pop up", tab: "t1")).text
+        check(reply.contains("t3 shows:") && reply.contains("[t3:e"), "So does a window that a script opens: \(reply)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Stay", tab: "t1")).text
+        check(!reply.contains(" shows:"), "A click that opens none says nothing of tabs: \(reply)")
     }
 }

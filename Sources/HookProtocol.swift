@@ -461,7 +461,7 @@ enum HookEvents {
     /// tools that harnesses have for it.
     static func waits(_ name: String, _ command: Any?) -> Bool {
         let tool = name.lowercased().split { ".:/".contains($0) }.last.map(String.init) ?? ""
-        if ["bashoutput", "taskoutput", "read_bash", "wait", "sleep"].contains(tool) || tool.hasPrefix("wait_") || tool.hasSuffix("_wait") { return true }
+        if ["bashoutput", "taskoutput", "read_bash", "read_agent", "wait", "sleep"].contains(tool) || tool.hasPrefix("wait_") || tool.hasSuffix("_wait") { return true }
         guard let text = command as? String else { return false }
         return text.range(of: #"(^|[;&|(\n]\s*|\b(do|then|time)\s+)\s*(sleep\s+[\d$."]|wait(\s|;|$))"#, options: .regularExpression) != nil
             || text.range(of: #"(SHELLSTAR_BROWSER_HELPER\}?"?|shellstar-browser"?)\s+wait\b"#, options: .regularExpression) != nil

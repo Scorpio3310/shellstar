@@ -133,10 +133,9 @@ struct StuckWatch: Sendable {
 
         /// Something new was done: what a call comes to may be another thing now.
         mutating func renew() { (runs, hasty, fresh, unseen) = ([:], [:], [:], 0) }
-        /// Whether a step is of a circle, or comes near to it.
+        /// Whether a step is of a circle, or comes near to it. A look after a wait comes near to one only by the longer count.
         func circles(_ call: String, _ file: String?) -> Bool {
-            let count = runs[call] ?? 0
-            return count >= StuckWatch.repeats - 1 && !failing.contains(call) || count >= StuckWatch.looks - 1
+            hasty[call] ?? 0 >= StuckWatch.repeats - 1 && !failing.contains(call) || runs[call] ?? 0 >= StuckWatch.looks - 1
                 || failures.contains { $0.key.hasPrefix(call + "|") && $0.value >= StuckWatch.failures - 1 }
                 || file.map { edits[$0] ?? 0 >= StuckWatch.edits - 1 } ?? false
         }

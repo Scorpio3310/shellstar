@@ -93,7 +93,7 @@ extension Tests {
         check(["zsh -lc 'a' && zsh -lc 'b'", "git status", "zsh script.sh", "bash -c"].allSatisfy { inner($0) == $0 }, "Anything more stays as it is")
         let codex = [HookEvents.step(name: "shell", input: ["command": "/bin/zsh -lc 'git status --short'"], failed: false, error: nil, key: key), HookEvents.step(name: "shell", input: ["command": "/bin/zsh -lc 'npm run test:unit'"], failed: false, error: nil, key: key)]
         check(codex[0]?.command == "git status" && codex[0]?.changes == nil && codex[1]?.command == "npm run test:unit" && codex[1]?.changes == true, "and what is said and counted goes by it")
-        check([("Bash", "sleep 5"), ("Bash", "sleep 60 && gh run list"), ("Bash", "while ! test -f a; do sleep 1; done"), ("BashOutput", nil), ("browser_wait", nil), ("mcp__shellstar_browser__browser_wait", nil), ("bash", "\"$SHELLSTAR_BROWSER_HELPER\" wait Saved"), ("Bash", "npm start & wait")]
+        check([("Bash", "sleep 5"), ("Bash", "sleep 60 && gh run list"), ("Bash", "while ! test -f a; do sleep 1; done"), ("BashOutput", nil), ("read_agent", nil), ("browser_wait", nil), ("mcp__shellstar_browser__browser_wait", nil), ("bash", "\"$SHELLSTAR_BROWSER_HELPER\" wait Saved"), ("Bash", "npm start & wait")]
                 .allSatisfy { HookEvents.waits($0.0, $0.1) }
               && [("Bash", "ls"), ("Bash", "echo sleep 5"), ("Edit", nil), ("Bash", "cat waiting.txt"), ("Bash", "npm run wait-less")].allSatisfy { !HookEvents.waits($0.0, $0.1) }, "What waits is known by its words")
     }

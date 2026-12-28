@@ -141,6 +141,16 @@ extension Tests {
                 for t in 1 ... 3 { for line in [acpLook("test-\(t)", as: "npm test")[0], acpEnd("test-\(t)", #"1 failed\n<shellId: 3 completed with exit code 1>"#)] { program.say(line) } }
                 check(await until(.seconds(2)) { chat.circles?.kind == .failing } && chat.circles?.count == 3, "copilot: three tests that fail the same are told as failures: \(String(describing: chat.circles))")
             }
+            if crew.harness == "copilot" {
+                // To ask how an agent gets on is to wait for it.
+                await clear()
+                func asked() -> Int { calls().count { $0.title == "read_agent" && $0.status == .done } }
+                for t in 1 ... 6 {
+                    for line in [acpUpdate(#"{"sessionUpdate":"tool_call","toolCallId":"poll-\#(t)","title":"read_agent","kind":"read","status":"pending","rawInput":{"agent_id":"agent-1"}}"#),
+                                 acpEnd("poll-\(t)", "Agent is running. agent_id: agent-1, agent_type: general-purpose, status: running, description: Look around, elapsed: \(t * 30)s")] { program.say(line) }
+                }
+                check(await until { asked() == 6 } && chat.circles == nil && chat.stuck == nil, "copilot: six times asked how an agent gets on is no circle: \(asked()), \(String(describing: chat.circles))")
+            }
             if crew.harness == "hermes" {
                 // Of an edit that it makes without asking it says only the file, and the same words each time.
                 await clear()

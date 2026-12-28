@@ -18,6 +18,21 @@ struct LocalSettings {
         return (base, env["SHELLSTAR_OMLX_SETTINGS"].map { URL(fileURLWithPath: $0) } ?? base.appendingPathComponent("settings.json"))
     }
 
+    /// Where oMLX looks for a web search, by its settings: only that is read of them. Nil where they don't say it in a way that is known.
+    static func searches() -> String? {
+        let json = (try? Data(contentsOf: location().file)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        return searches(json?["integrations"] as? [String: Any] ?? [:])
+    }
+    static func searches(_ integrations: [String: Any]) -> String? {
+        switch integrations["web_search_provider"] as? String ?? "ddgs" {
+        case "", "ddgs", "ddgs_custom": "DuckDuckGo and other search engines"
+        case "duckduckgo": "DuckDuckGo"
+        case "brave": "Brave Search"
+        case "searxng": (integrations["web_search_searxng_url"] as? String).flatMap { URL(string: $0)?.host(percentEncoded: false) }.map { NetName.cut($0) }
+        default: nil
+        }
+    }
+
     static func load() throws -> LocalSettings {
         var settings = LocalSettings()
         let url: URL

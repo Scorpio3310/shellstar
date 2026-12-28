@@ -44,6 +44,8 @@ struct NetPlace: Identifiable, Equatable {
     var model = false
     /// The browser beside the chat asked: what it carried isn't known, and what lets it through is for the browser.
     var pane: Bool { latest.first?.seenBy == .pane }
+    /// The model's server looked something up. How much that was isn't known either.
+    var server: Bool { latest.first?.seenBy == .server }
     /// macOS lets it through by now: a newer connection to the same place got further.
     var past = false
     var count = 0
@@ -90,6 +92,7 @@ struct NetPlace: Identifiable, Equatable {
 
     static func name(_ flow: NetFlow) -> String {
         if let service = flow.service { return service.name }
+        if flow.seenBy == .server { return "Web search" }
         guard !(flow.cause == .model && !flow.online) else { return "The model" }
         guard let host = flow.host.map(NetName.shown) else { return NetName.shown(flow.address) }
         return [80, 443].contains(flow.port) || flow.modelElsewhere ? host : ChatNetwork.joined(host, flow.port)
@@ -100,6 +103,7 @@ struct NetPlace: Identifiable, Equatable {
         // A service that is shut says so at once: else its row reads as if Docker, say, were broken.
         if flow.service != nil, let detail = flow.detail { return detail }
         if flow.seenBy == .pane { return "The browser beside the chat" }
+        if flow.seenBy == .server { return flow.detail ?? "By the model’s server" }
         return switch flow.cause {
         case .model: "Your prompts and the replies"
         case .command(let words): words
@@ -121,7 +125,7 @@ struct NetPlace: Identifiable, Equatable {
         }
     }
     private static func plain(_ flow: NetFlow, part: NetPart) -> Bool {
-        guard part != .here, flow.service == nil, flow.seenBy != .pane, !flow.near, flow.chain.count < 2 else { return false }
+        guard part != .here, flow.service == nil, ![.pane, .server].contains(flow.seenBy), !flow.near, flow.chain.count < 2 else { return false }
         return flow.cause == .unknown || flow.cause == .harness(nil)
     }
 
@@ -131,7 +135,7 @@ struct NetPlace: Identifiable, Equatable {
     var times: String? { count > 1 && !model ? "\(count) times" : nil }
     /// How much went each way, or that nobody answered. Nil for what was stopped.
     var amount: String? {
-        if part == .stopped || pane { return nil }
+        if part == .stopped || pane || server { return nil }
         return unanswered == count ? "No answer" : NetBytes.both(sent: sent, received: received)
     }
     /// Who and why, and what to do about it where macOS is in the way.
@@ -143,7 +147,7 @@ struct NetPlace: Identifiable, Equatable {
     /// How it stands, for VoiceOver.
     var spoken: String {
         if part == .stopped { return "stopped" + (times.map { " " + $0 } ?? "") }
-        if pane { return times ?? "reached" }
+        if pane || server { return times ?? (pane ? "reached" : "once") }
         return [times, unanswered == count ? "no answer" : NetBytes.spoken(sent: sent, received: received)].compactMap { $0 }.joined(separator: ", ")
     }
 }
@@ -152,7 +156,7 @@ extension [NetPlace] {
     /// "4 sites", "3 sites, 1 device": how many far ends the rows of a part are to, and of what went out, how many were reached. Nil where
     /// they are none, as Docker is.
     var ends: String? {
-        let flows = filter { $0.part == .stopped || $0.unanswered < $0.count }.compactMap(\.latest.first).filter { $0.service == nil }
+        let flows = filter { $0.part == .stopped || $0.unanswered < $0.count }.compactMap(\.latest.first).filter { $0.service == nil && $0.seenBy != .server }
         let near = Set(flows.filter(\.near).map(\.name)).count, sites = Set(flows.filter { !$0.near }.map(\.name)).count
         let words = [sites == 0 ? nil : sites == 1 ? "1 site" : "\(sites) sites", near == 0 ? nil : near == 1 ? "1 device" : "\(near) devices"].compactMap { $0 }
         return words.isEmpty ? nil : words.joined(separator: ", ")

@@ -357,6 +357,15 @@ final class PickerState {
         browsers.went = { [weak network] in network?.visited($0, $1) }
         // What the person lets through beside Block Internet opens there as well.
         network.doors = { [browsers] in browsers.passes = $0 }
+        // Claude Code asks the model's server to search the web. These two do, outside the chat.
+        network.searches = { [weak self] id in
+            guard let self, let chat = self.terminals.chats.first(where: { $0.id == id }), chat.tool == "claude" else { return nil }
+            return switch (chat.engine ?? self.engine).kind {
+            case .omlx: ("oMLX", LocalSettings.searches())
+            case .ollama: ("Ollama", "ollama.com")
+            case .endpoint: nil
+            }
+        }
         network.modelPlace = { [weak self] in self?.modelPlace($0) }
         network.modelNow = { [weak self] id in
             guard let self, let chat = self.terminals.chats.first(where: { $0.id == id }) else { return nil }

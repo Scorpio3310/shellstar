@@ -34,6 +34,8 @@ struct NetworkAnswer: Equatable {
         let bytes = NetBytes.both(sent: summary.sent, received: summary.received) + (summary.browsed ? ", without its browser." : ".")
         func sites(_ count: Int) -> String { count == 1 ? "1 site was reached" : "\(count) sites were reached" }
         let devices = near == 0 ? nil : near == 1 ? "1 device on your network too." : "\(near) devices on your network too."
+        // Nobody but that server knows how much went where.
+        let search = summary.searches == 0 ? nil : summary.searches == 1 ? "1 web search" : "\(summary.searches) web searches", by = summary.searcher.map { "by \($0)" } ?? "by the model’s server"
         let held = shut == 0 ? nil : shut == 1 ? "1 site is blocked." : "\(shut) sites are blocked."
         func said(_ parts: String?...) -> String { parts.compactMap { $0 }.joined(separator: " ") }
         // The chat's own programs count wherever they run. One that others use too, or that may be another chat's, does not.
@@ -73,7 +75,7 @@ struct NetworkAnswer: Equatable {
             title = lan ? "Nothing goes to the internet" : "Nothing leaves this Mac"
             help = "Not covered: a container or a service that the chat started before."
             // What was reached before the chat was blocked stays in the list.
-            let before = reached > 0 ? sites(reached) + " before." : nil
+            let known = [reached > 0 ? sites(reached) + " before." : nil, search.map { "\($0) went out before." }].compactMap { $0 }, before = known.isEmpty ? nil : known.joined(separator: " ")
             line = over ? said("The chat is stopped, and starts blocked.", stopped) : !watched ? "What the chat tries is not listed, as it runs without a proxy of its own."
                 : stopped == nil && before == nil ? (lan ? "The chat reaches only this Mac, the model on it and your network." : "The chat reaches only this Mac and the model on it.")
                 : said(stopped, before)
@@ -84,11 +86,15 @@ struct NetworkAnswer: Equatable {
         } else if reached > 0 {
             title = sites(reached)
             help = doubt
-            line = said(own ? bytes : "By the browser beside the chat.", devices, left, held ?? (summary.modelLeft ? "Earlier prompts went to a model elsewhere." : "The model runs on this Mac."))
+            line = said(own ? bytes : "By the browser beside the chat.", devices, search.map { "\($0) went out \(by) too." }, left, held ?? (summary.modelLeft ? "Earlier prompts went to a model elsewhere." : "The model runs on this Mac."))
         } else if near > 0 {
             title = "Only your network was reached"
             help = doubt
-            line = said(near == 1 ? "1 device," : "\(near) devices,", own ? bytes : "by the browser beside the chat.", held)
+            line = said(near == 1 ? "1 device," : "\(near) devices,", own ? bytes : "by the browser beside the chat.", search.map { "\($0) went out \(by) too." }, held)
+        } else if let search {
+            title = search + " went out"
+            help = doubt
+            line = said(by.prefix(1).uppercased() + by.dropFirst() + ", for this chat. The chat’s own programs reached nothing.", left, held)
         } else if summary.unanswered > 0 {
             // It was tried, so that nothing left is not said.
             title = "Nothing was reached"
@@ -771,6 +777,7 @@ struct NetPlaceDetails: View {
     static func facts(_ flow: NetFlow) -> String {
         var parts = [time(flow.started), NetName.cut(flow.address, 60)]
         // The browser's pages say neither how much it was nor how long it took.
+        if flow.seenBy == .server { return parts[0] }
         if flow.seenBy == .pane { return (parts + (flow.outcome == .blocked ? ["stopped"] : [])).joined(separator: " · ") }
         if flow.outcome != .blocked { parts.append(NetBytes.both(sent: flow.sent, received: flow.received)) }
         switch flow.outcome {

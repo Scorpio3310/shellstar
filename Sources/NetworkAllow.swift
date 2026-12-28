@@ -96,6 +96,7 @@ extension NetAllowance {
 extension NetworkWords {
     static let onlySecure = "Only a secure connection to a site can be allowed."
     static let onlyNamed = "Only a site with a name can be allowed, not a number."
+    static let searched = "The model’s server searches, not the chat, so it can’t be blocked for itself. With Block Internet on, the chat has no web search."
     static let nameless = "Only a site with a name can be blocked, not a number."
     static let nearby = "It is a device on your network. With Block Internet on, Local Network decides about it."
     static func many(_ name: String) -> String { "Many people’s sites are at \(NetName.cut(name)), so it can’t be blocked as one." }
@@ -135,6 +136,7 @@ extension NetworkHub {
     }
     /// Why Block isn't offered for a connection that went out, in a sentence. Nil when it is, and where the page has said why already.
     func unblockable(_ flow: NetFlow) -> String? {
+        if flow.seenBy == .server { return NetworkWords.searched }
         guard flow.outcome != .blocked, flow.service == nil, flow.online, !flow.modelElsewhere, !blocked.contains(flow.chat), ruleable(flow.chat), canBlock(flow) == nil else { return nil }
         if flow.near { return NetworkWords.nearby }
         guard let host = flow.host, case .name(let name) = NetSite.host(host) else { return NetworkWords.nameless }

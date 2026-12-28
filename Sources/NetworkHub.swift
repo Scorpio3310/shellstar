@@ -94,6 +94,8 @@ enum NetSource: String, Sendable, Codable {
     case proxy
     /// By the browser beside the chat, whose pages don't go through the chat's proxy. What it carried is not known.
     case pane
+    /// By the model's server, which looked something up on the internet for the harness. The app hears of it by the tool's call alone.
+    case server
     /// Seen as a socket of a chat's program that did not go through the proxy: an address, and a name only if the
     /// proxy resolved it for the chat before.
     case socket
@@ -174,6 +176,9 @@ struct NetSummary: Sendable, Equatable {
     /// What only the pages of the browser beside the chat reached, and none of its programs: sites, and devices on this Mac's own network.
     var pane = 0
     var paneNear = 0
+    /// What the model's server looked up on the internet for the chat, and that server's name.
+    var searches = 0
+    var searcher: String? = nil
     /// The browser went somewhere, whether a program of the chat did too. What it carried is in none of the figures.
     var browsed = false
     /// Attempts Block Internet stopped.
@@ -231,6 +236,15 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         visits[chat, default: []].append(NetFlow(id: NetworkWatch.newID(), chat: chat, started: now, ended: now, host: host, address: ChatNetwork.joined(host, port), port: port, seenBy: .pane,
                                                  outcome: visit.stopped == nil ? .closed : .blocked, stopped: visit.stopped))
         if let count = visits[chat]?.count, count > Self.mostVisits + Self.spare { visits[chat]?.removeFirst(count - Self.mostVisits) }
+    }
+    /// Who answers a chat's web searches in place of its harness: the model's server, and where that looks. Nil where the harness searches by
+    /// itself, whose connections the chat's proxy sees. Set by the window, which knows the engine.
+    @ObservationIgnored var searches: (@MainActor (UUID) -> (server: String, place: String?)?)?
+    /// The harness had a web search answered.
+    func searched(_ chat: UUID, from: Date, to: Date) {
+        guard let (server, place) = searches?(chat) else { return }
+        visits[chat, default: []].append(NetFlow(id: NetworkWatch.newID(), chat: chat, started: from, ended: to, host: nil, address: "Web search", port: 443, seenBy: .server, cause: .tool("WebSearch"), outcome: .closed,
+                                                 detail: "By \(server)" + (place.map { ", which asks \($0)" } ?? "")))
     }
     /// Everything of a chat for its page: its programs' connections, and the browser's.
     func all(_ chat: UUID) -> [NetFlow] {
@@ -437,6 +451,11 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         }
         var pages = Set<String>(), devices = Set<String>()
         for visit in visits[chat] ?? [] {
+            if visit.seenBy == .server {
+                result.searches += 1
+                result.searcher = searches?(chat)?.server ?? result.searcher
+                continue
+            }
             if visit.outcome == .blocked { result.blocked += 1; continue }
             result.browsed = true
             if hosts.contains(visit.name) { continue }

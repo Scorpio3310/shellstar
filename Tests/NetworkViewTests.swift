@@ -19,6 +19,7 @@ extension Tests {
         try await networkViewAlways(temp)
         try await networkViewTakenBack(temp)
         try await networkViewBrowser(temp)
+        try await networkViewSearch(temp)
         try await networkViewWindow(temp)
         try await networkViewHistoryWindow(temp)
     }
@@ -560,6 +561,33 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         hub.arrange(chat.id, allowing: true) { $0.allow(site, SitePass(commands: true), given: true) }
         state.say(site, on: false, in: chat, always: false, on: hub)
         check(hub.list(chat.id) == ChatSites(on: [site]), "The same for one from its project's list: \(hub.list(chat.id))")
+    }
+
+    /// A web search that the model's server answers for Claude Code goes out from there: it is a row of its own, and nobody says that nothing left.
+    private static func networkViewSearch(_ temp: URL) async throws {
+        let state = PickerState(store: Store(temp.appendingPathComponent("network-search")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .ready) }, services: inert)
+        let chat = OpenChat.still(folder: home + "/Sites/coffee-store", model: large, tool: "claude", phase: .running), other = OpenChat.still(folder: home + "/Sites/coffee-store", model: large, tool: "pi", phase: .running)
+        for each in [chat, other] { state.terminals.add(each) }
+        check(state.network.searches?(chat.id)?.server == "oMLX" && state.network.searches?(other.id) == nil, "On oMLX it is the server that searches for Claude Code, and for no harness that does so by itself")
+        check(LocalSettings.searches([:]) == "DuckDuckGo and other search engines" && LocalSettings.searches(["web_search_provider": "brave", "web_search_brave_api_key": "x"]) == "Brave Search"
+              && LocalSettings.searches(["web_search_provider": "searxng", "web_search_searxng_url": "https://search.example.org/x"]) == "search.example.org" && LocalSettings.searches(["web_search_provider": "new"]) == nil, "and where it looks is known by its settings")
+        let hub = NetworkHub(), id = chat.id
+        hub.searches = { $0 == id ? ("oMLX", "DuckDuckGo") : nil }
+        hub.set(id, NetSwitches())
+        hub.called(HookTool(phase: .pre, name: "WebSearch", id: "a"), chat: id)
+        check(hub.visits[id] == nil, "Asked for and not answered, nothing went out yet")
+        hub.called(HookTool(phase: .post, name: "WebSearch", id: "a"), chat: id)
+        hub.called(HookTool(phase: .post, name: "WebSearch", id: "b"), chat: other.id)
+        let summary = hub.summary(id), answer = NetworkAnswer(summary, blocked: false)
+        check(answer.title == "1 web search went out" && answer.line == "By oMLX, for this chat. The chat’s own programs reached nothing." && hub.visits[other.id] == nil && NetworkStatus(summary: summary, blocked: false, watched: true).mode == .online,
+              "Answered, the headline says who looked it up: “\(answer.title)” “\(answer.line)”")
+        hub.called(HookTool(phase: .post, name: "WebSearch", id: "c"), chat: id)
+        let row = NetPlace.list(hub.all(id), harness: "Claude Code").first { $0.server }
+        check(row?.name == "Web search" && row?.why == "By oMLX, which asks DuckDuckGo" && row?.part == .out && row?.line == "By oMLX, which asks DuckDuckGo · 2 times" && row.map { [$0].ends } == .some(nil) && row?.latest.first.map(hub.unblockable) == .some(NetworkWords.searched),
+              "It is a row of its own, with where it was looked up and no size that nobody knows: \(row?.line ?? "none")")
+        check(NetworkAnswer(NetSummary(hosts: 1, sent: 1_000, searches: 2, searcher: "oMLX"), blocked: false).line == "↑ 1 KB ↓ 0 B. 2 web searches went out by oMLX too. The model runs on this Mac."
+              && NetworkAnswer(NetSummary(searches: 1, searcher: "oMLX"), blocked: true).line == "1 web search went out before." && NetworkAnswer(NetSummary(searches: 1), blocked: false).line.hasPrefix("By the model’s server"), "beside other sites, and before the internet was blocked, too")
+        for each in [chat, other] { state.terminals.close(each) }
     }
 
     /// The browser beside the chat has rows of its own: where its pages went, with Block, and what was kept from them, with Allow… for the

@@ -62,6 +62,7 @@ extension NetworkHub {
             if list.count > Self.recentCalls { list.removeFirst(list.count - Self.recentCalls) }
         }
         toolCalls[chat] = list
+        if tool.phase == .post, call.name == "WebSearch" { searched(chat, from: call.from, to: time) }
         for flow in flows[chat] ?? [] where call.covers(flow.started) {
             let labelled = Self.label(flow, calls: list)
             if labelled != flow { record(labelled) }

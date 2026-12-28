@@ -91,6 +91,12 @@ struct NetworkStatus: Equatable {
                     : "\(said), with this chat's model at \(host), not on this Mac. \(totals) so far."
             } ?? "\(said). \(totals) so far."
             if summary.browsed { help += " What the browser beside the chat reached is not counted." }
+        } else if summary.searches > 0, !summary.browsed {
+            mode = .online
+            words = "Online · web search"
+            count = nil
+            symbol = Self.symbol
+            help = "\(summary.searches == 1 ? "1 web search" : "\(summary.searches) web searches") for this chat went out by \(summary.searcher ?? "the model’s server"). The chat's programs reached nothing."
         } else if summary.browsed {
             mode = .online
             words = "Online · browser"

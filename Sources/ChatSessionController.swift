@@ -1906,6 +1906,13 @@ final class ChatSessionController {
         // Also after an end without an error, as long as the app did not ask for it: the message had no answer.
         let lost = error != nil || unfollowed != nil || !stopping
         line?.leave()
+        // One that the harness keeps itself may be in its conversation already: its records say so as it goes on (`sift`).
+        if capabilities.adding == .given {
+            for place in queued.indices where queued[place].given?.isEmpty == false {
+                queued[place].left = .init(queued[place], in: transcript.turns.suffix(1))
+                (queued[place].given, queued[place].when, queued[place].kept, queued[place].doubted) = (nil, .end, true, true)
+            }
+        }
         // What waits for the engine waits on while the program only starts again.
         if restarting == nil || held == nil && !keepsQueue {
             // The message that had no answer comes back before the queue, where the composer holds nothing.

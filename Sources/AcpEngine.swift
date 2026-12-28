@@ -567,7 +567,8 @@ actor AcpEngine: ChatEngine {
     /// A message's own request came back with an error, before its step was over or long after: OpenCode 1 answers so now and then, and the
     /// model never gets it. A message is where the model read it, or it waits: so it leaves the chat again, if it stood there, and is given
     /// once more, after the step under way or, with nothing else open in the turn, at once. After a second error it waits for the person,
-    /// and at once where nothing says whether it arrived: given on a guess, the model might have it twice.
+    /// and at once where nothing says whether it arrived: given on a guess, the model might have it twice. The same is asked of one that a
+    /// Stop met before the model had read it.
     private func fell(_ ones: [Added], shown: Bool, in turn: String, _ result: Result<AcpJSON, Acp.Failure>) {
         added.removeAll { one in ones.contains { $0.id == one.id } }
         // The turn stays open until it is known what becomes of them.
@@ -587,7 +588,7 @@ actor AcpEngine: ChatEngine {
             guard self.turn == turn, !ended else { return }
             let ends = turn == stopped || stopping
             let name = Harness.named(harness).name
-            for one in unknown { emit(.unsaid(id: one.id, kept: !ends, why: "\(name) answered with an error")) }
+            for one in unknown { emit(.unsaid(id: one.id, kept: true, why: ends ? "\(name) may have it already" : "\(name) answered with an error")) }
             for one in left where ends || one.fell > 0 { emit(.unsaid(id: one.id, kept: !ends, why: "\(name) didn’t take it, twice")) }
             let again: [Added] = ends ? [] : left.filter { $0.fell == 0 }.map { one in
                 var one = one
@@ -1352,6 +1353,9 @@ actor AcpEngine: ChatEngine {
             return
         }
         if passing, turn != stopped, case .success = result, passed(turn) { return }
+        // OpenCode 1 writes a message down as it is given, and reads it with the next one: whether it has this one is asked before the
+        // stopped turn ends.
+        if turn == stopped, adding == .joins, case let given = added.filter(\.given), !given.isEmpty { return fell(given, shown: false, in: turn, result) }
         let stop: ChatTurn.Stop
         switch result {
         case .success(let value):

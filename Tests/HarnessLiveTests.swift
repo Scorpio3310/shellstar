@@ -301,7 +301,8 @@ private final class LiveLaunch: Sendable {
             default:
                 // The checks' program leads the app's own places away from the person's: the harness writes in the run's home.
                 let records = harness == "vibe" ? ProcessInfo.processInfo.environment["HOME"].map { URL(fileURLWithPath: $0 + "/.vibe/logs/session/unified", isDirectory: true) } : nil
-                return AcpEngine(harness: harness, vibe: records) { begun, words in
+                let database = URL(fileURLWithPath: (ProcessInfo.processInfo.environment["HOME"] ?? "/") + "/.local/share/opencode/opencode.db")
+                return AcpEngine(harness: harness, vibe: records, databases: { [database] }) { begun, words in
                 let pipe = try start(words, begun.folder)
                 return .init(output: wire.output(of: pipe), send: wire.sending(to: pipe), stop: { _ = await pipe.stop() }, ready: { try await pipe.ready() }, browser: .init(servers: launched == nil ? servers : []))
             }
@@ -882,6 +883,23 @@ extension Tests {
         if let one = chat.queued.first { await chat.asked { try await chat.stopStep(one.id) } }
         let said = await until(.seconds(30), chat) { chat.queued.isEmpty && !chat.busy && chat.turns.last?.stop == .endTurn && chat.turns.suffix(2).flatMap { users($0) }.contains("Say hello instead") }, took = ContinuousClock.now - start
         run.say("a step stopped for it", third && stops && said && took < .seconds(20) && !runs(way(3), chat) && run.file(way(3)) == nil && !chat.turns.suffix(2).flatMap({ users($0) }).contains("a command failed") && run.all(chat).contains("Hello"), "began \(third) after \(took) runs \(runs(way(3), chat)) \(how(chat))")
+
+        // Stop with one that waits: it is in one place, and the model has it with the next message only where the chat has it too.
+        do { try await chat.send(waits(40, "four > \(way(5))")) } catch { print("LIVE midway: \(error)") }
+        let fourth = await until(patience, chat) { runs(way(5), chat) }
+        await write(chat, "Never the blue one")
+        _ = await until(.seconds(6), chat) { chat.queued.first?.given?.isEmpty == false }
+        let had = chat.queued.first?.given != nil
+        await chat.stop()
+        _ = await until(.seconds(40), chat) { !chat.busy }
+        _ = await until(.seconds(2), chat) { false }
+        let stood = [chat.turns.flatMap { users($0) }.contains("Never the blue one"), chat.queued.contains { $0.text == "Never the blue one" }, chat.draft.contains("Never the blue one")]
+        (chat.queued, chat.draft) = ([], "")
+        let count = run.asked
+        await write(chat, "Say hello then")
+        let then = await until(patience, chat) { !chat.busy && chat.queued.isEmpty && chat.turns.last?.stop == .endTurn && users(chat.turns.last).contains("Say hello then") }
+        let model = run.asked(after: count).contains("Never the blue one")
+        run.say("stopped with one that waits", fourth && had && then && stood.count { $0 } == 1 && (stood[1] || model == stood[0]), "had \(had) chat, row, field \(stood) model \(model) \(how(chat))")
         await run.end(chat)
 
         let again = run.chat(chat.session, permission: .bypass)

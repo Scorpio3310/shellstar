@@ -105,8 +105,8 @@ enum ChatMidway {
     static func times(_ words: String, in turns: ArraySlice<ChatTurn>) -> Int {
         turns.reduce(0) { all, turn in all + turn.items.reduce(0) { if $1.parent == nil, case .user(let message) = $1.content { $0 + times(words, in: message.text) } else { $0 } } }
     }
-    /// What the bubble says of it.
-    static func caption(_ line: Substring) -> String { AwayWords.caption(line) ?? (line == stopped ? "Its step was stopped for this" : "Read while it worked") }
+    /// What the bubble says of it. `read`: the model went on after it (`ChatSessionController.wentOn`).
+    static func caption(_ line: Substring, read: Bool = true) -> String { AwayWords.caption(line) ?? (line == stopped ? "Its step was stopped for this" : read ? "Read while it worked" : "Sent while it worked") }
 }
 
 /// What Stop This Step and Send ends, and since when that has run: "Ends npm test, which has run for 4 min".
@@ -166,6 +166,15 @@ extension ChatSessionController {
         guard let step = ChatNow.of(turn, folder: folder) else { return ChatStopping(ends: "Cuts the reply off here") }
         guard step.command != nil, !step.code.isEmpty else { return ChatStopping(ends: "Ends what it does now") }
         return ChatStopping(ends: "Ends " + (step.code.count > 40 ? step.code.prefix(39) + "…" : step.code[...]), began: step.call.flatMap(began))
+    }
+
+    /// Whether the model went on after the message `id`. One that stands last in a turn the person stopped may be read only with the next.
+    func wentOn(after id: String) -> Bool {
+        guard let turn = turns.last(where: { $0.items.contains { $0.id == id } }), turn.stop == .cancelled, let at = turn.items.firstIndex(where: { $0.id == id }) else { return true }
+        return turn.items[(at + 1)...].contains { item in
+            guard item.parent == nil else { return false }
+            return switch item.content { case .assistant, .thinking, .tool: true; default: false }
+        }
     }
 
     /// How long a message can still be changed that the harness keeps itself from the moment it has it.

@@ -615,7 +615,7 @@ struct ChatUserBubble: View {
                     }
                 }
                 ChatUndoTold(notes: parted.notes)
-                if let line = parted.midway { ChatMidwayNote(line: line) }
+                if let line = parted.midway { ChatMidwayNote(line: line, read: conversation?.wentOn(after: id) ?? true) }
                 if editing {
                     Label("Editing", systemImage: "pencil").font(type.metaFont).foregroundStyle(.tint)
                 }
@@ -702,17 +702,18 @@ private final class ChatBubbleChoice: NSMenuItem {
 /// Under a message that the model read while it worked: a click, or the pointer over it, has the line that went along with it.
 struct ChatMidwayNote: View {
     let line: String
+    var read = true
     @State private var opened = false
     @Environment(\.chatType) private var type
 
     var body: some View {
         Button { opened.toggle() } label: {
-            Text(opened ? line : ChatMidway.caption(line[...]))
+            Text(opened ? line : ChatMidway.caption(line[...], read: read))
                 .font(type.metaFont).foregroundStyle(ChatInk.secondary).multilineTextAlignment(.trailing)
         }
         .buttonStyle(.plain)
         .help(opened ? "The model read this with your message" : line)
-        .accessibilityLabel(opened ? line : ChatMidway.caption(line[...]))
+        .accessibilityLabel(opened ? line : ChatMidway.caption(line[...], read: read))
         .accessibilityHint("Shows the line that went to the model with your message")
     }
 }

@@ -211,8 +211,7 @@ struct KeptComposer: Codable, Equatable, Sendable {
         }
         for message in waiting.prefix(Self.most) {
             var kept = Message(message.text, message.attachments)
-            kept.left = message.left ?? Message.Left(written: message.at, step: message.when == .step, given: message.given != nil || message.why != nil,
-                                                     said: ChatMidway.times(message.asked, in: conversation.transcript.turns.suffix(1)))
+            kept.left = message.left ?? .init(message, in: conversation.transcript.turns.suffix(1))
             guard kept.text.utf8.count + (kept.notes ?? []).reduce(0, { $0 + $1.short.size }) <= room else { continue }
             room -= kept.text.utf8.count
             kept.fit(&room)
@@ -275,6 +274,13 @@ extension KeptComposer.File {
     var sound: Bool {
         (path.hasPrefix("/") || path.isEmpty && element != nil) && path.count < 4096
             && (name?.count ?? 0) < 1024 && (element.map { $0.line.count < 4096 } ?? true)
+    }
+}
+
+extension KeptComposer.Message.Left {
+    /// Of a message that waits, beside the turn that ran.
+    init(_ message: ChatQueuedMessage, in turn: ArraySlice<ChatTurn>) {
+        self.init(written: message.at, step: message.when == .step, given: message.given != nil || message.why != nil || message.doubted, said: ChatMidway.times(message.asked, in: turn))
     }
 }
 

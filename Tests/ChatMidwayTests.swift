@@ -66,6 +66,7 @@ extension Tests {
         try await chatMidwayBetweenTurns()
         try await chatMidwayOwnWays()
         try await chatMidwayFell()
+        try await chatMidwayDied()
         try await chatMidwayAgain()
         try await chatMidwayPi()
         try await chatMidwayCodex()
@@ -469,7 +470,7 @@ extension Tests {
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: folder) }
         let error = "Internal error: OpenCode service failure", told = ChatMidway.told("Also the tax")
-        enum When: CaseIterable { case before, at, after, atEnd, twice, twiceAtEnd, there, unread, shapeless, forbidden, refused, stopped }
+        enum When: CaseIterable { case before, at, after, atEnd, twice, twiceAtEnd, there, unread, shapeless, forbidden, refused, stopped, metThere, metNot, metUnread }
         func row(_ id: String, _ session: String, _ text: String) -> String {
             "INSERT INTO part VALUES ('\(id)', 'm', '\(session)', \(Int(Date().timeIntervalSince1970 * 1000)), 0, '{\"type\":\"text\",\"text\":\"\(text.replacingOccurrences(of: "\n", with: "\\n"))\"}')"
         }
@@ -483,7 +484,7 @@ extension Tests {
             // The session is there, and the message isn't, unless the case says otherwise. Another session has the same words.
             let table = "CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)"
             if when == .shapeless { _ = Self.database(database, ["CREATE TABLE part (id TEXT, session TEXT)"]) }
-            else if when != .unread { _ = Self.database(database, [table, row("1", "ses_1", "Go"), row("2", "ses_2", told)] + (when == .there ? [row("3", "ses_1", told)] : [])) }
+            else if ![.unread, .metUnread].contains(when) { _ = Self.database(database, [table, row("1", "ses_1", "Go"), row("2", "ses_2", told)] + ([.there, .metThere].contains(when) ? [row("3", "ses_1", told)] : [])) }
             func users() -> [String] { Self.users(chat.transcript).filter { !$0.hasPrefix("“") } }
             /// The message stands in the chat, or it waits.
             func once() -> Bool { users().count { $0 == "Also the tax" } + chat.queued.count { $0.text == "Also the tax" } == 1 }
@@ -587,9 +588,48 @@ extension Tests {
                 agent.refuse(agent.prompts[1], error)
                 _ = await commandSoon { chat.status == .idle }
                 well = agent.prompts.count == 2
+            case .metThere, .metNot, .metUnread:
+                // Stop before the model has read it. OpenCode's database says whether it has it, and reads it with the next then.
+                await chat.stop()
+                await over()
+                try await Task.sleep(for: .milliseconds(80))
+                ones.removeLast()
+                let row = chat.queued.first
+                switch when {
+                case .metThere:
+                    let id = chat.turns.last?.items.last?.id ?? "-"
+                    well = users().last == "Also the tax" && chat.queued.isEmpty && chat.draft.isEmpty && !chat.wentOn(after: id) && ChatMidway.caption(ChatMidway.line[...], read: false) == "Sent while it worked"
+                case .metNot: well = users() == ["Go", "a"] && chat.queued.isEmpty && chat.draft == "Also the tax"
+                default: well = users() == ["Go", "a"] && chat.draft.isEmpty && row?.kept == true && row?.why == "OpenCode may have it already"
+                }
+                well = well && agent.prompts.count == 2 && chat.turns.last?.stop == .cancelled
             }
             how += " \(agent.words.count) prompts, \(agent.cancels) cancels, \(users()), waits \(chat.queued.map { "\($0.text) \($0.kept)" }), \(String(describing: chat.turns.last?.stop))"
             check(well && (when == .stopped || ones.allSatisfy { $0 }), "opencode: an error for the message's own request, \(when): \(ones) \(how)")
+            await chat.end()
+        }
+    }
+
+    /// A program that ends by itself with a message that it keeps itself: its records say, as it goes on, whether it had it.
+    static func chatMidwayDied() async throws {
+        for had in [false, true] {
+            let fake = FakeChatEngine(harness: "codex", adding: .given), chat = ChatSessionController(harness: "codex", folder: "/Users/person/midway", model: "m") { _ in fake }
+            let was = ChatSessionController.graceful
+            defer { ChatSessionController.graceful = was }
+            ChatSessionController.graceful = .milliseconds(30)
+            try await chat.send("Go")
+            _ = await commandSoon { chat.status == .working }
+            chat.draft = "Also the tax"
+            try await chat.enter()
+            _ = await commandSoon { chat.queued.first?.given?.isEmpty == false }
+            await fake.say(.ended(error: "It fell"))
+            _ = await commandSoon { !chat.active }
+            let waits = chat.queued.map(\.doubted), draft = chat.draft, kept = KeptComposer(chat)
+            check(waits == [true] && !draft.contains("Also the tax"), "One that the harness had as it fell waits over the composer, and says that it may have been read: \(waits) \(draft)")
+            let next = ChatSessionController(harness: "codex", folder: "/Users/person/midway", model: "m", session: "s") { _ in FakeChatEngine(harness: "codex") }
+            kept?.restore(into: next)
+            next.load(ChatHistory(turns: [ChatTurn(id: "t", items: ["Go"].map { ChatItem(id: "u", content: .user(ChatUserMessage(text: $0))) } + (had ? [ChatItem(id: "v", content: .user(ChatUserMessage(text: ChatMidway.told("Also the tax"))))] : []), stop: .cancelled, began: Date(timeIntervalSinceNow: -5))]))
+            check(next.queued.map(\.text) == (had ? [] : ["Also the tax"]) && !next.queued.contains(where: \.doubted), "and the records tell: \(had) \(next.queued.map(\.text))")
             await chat.end()
         }
     }

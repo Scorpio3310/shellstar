@@ -37,6 +37,8 @@
 #   2          not run: not in a virtual machine, not installed, or no server
 #
 #
+# FAKE_WAIT=<seconds>, with "agents" for vibe, has each subagent wait so long for the model's first answer, as on a slow model of one's own.
+#
 # "agents", for codex and vibe, starts subagents: the chat is at work until they are through, Stop ends them with what they run, also
 # those that they started, and what they changed is the turn's. For opencode, whose subagents can't ask: they are refused, end,
 # and the main agent does what is left and asks.

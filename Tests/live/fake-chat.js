@@ -225,7 +225,15 @@ const chunks = (s, n) => { const o = []; for (let i = 0; i < s.length; i += n) o
 // With SHELLSTAR_LIVE_COUNT, the address of a counter with a real tokenizer (Tests/live/count.py), a request takes what that says.
 const tally = async (body, quiet) => process.env.SHELLSTAR_LIVE_COUNT ? (await (await fetch(process.env.SHELLSTAR_LIVE_COUNT + (quiet ? '/quiet' : '/'), { method: 'POST', body: JSON.stringify(body) })).json()).total : 0;
 
+// FAKE_WAIT: how many seconds an agent waits for the model's first answer, as on a slow model of one's own that answers one request after
+// another. The main reply takes seven then, longer than the app waits for an agent's records.
+const WAIT = +process.env.FAKE_WAIT || 0;
 async function completions(body, res, k) {
+  const who = WAIT ? scene(body) : null;
+  if (who && tools(body).length) {
+    if (/\] Do this$/.test(who.prompt.trim()) && !who.results) await sleep(WAIT * 1000);
+    else if (/^\[agents/.test(who.prompt) && who.results) await sleep(7000);
+  }
   const parts = plan(body), id = 'chatcmpl-fake' + String(k).padStart(4, '0'), created = Math.floor(Date.now() / 1000);
   const prompt_tokens = await tally(body) || Math.max(1, Math.round(JSON.stringify(body.messages || []).length / 4));
   const completion_tokens = Math.max(1, Math.round(JSON.stringify(parts).length / 4));

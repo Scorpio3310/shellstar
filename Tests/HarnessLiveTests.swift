@@ -351,13 +351,15 @@ private final class LiveLaunch: Sendable {
         fflush(stdout)
     }
     func until(_ limit: Duration = .seconds(90), _ done: () -> Bool) async -> Bool {
-        let clock = ContinuousClock(), end = clock.now + limit
+        let clock = ContinuousClock(), end = clock.now + limit + .seconds(Self.waits * 1.3)
         while !done() {
             if clock.now >= end { return false }
             try? await Task.sleep(for: .milliseconds(20))
         }
         return true
     }
+    /// How many seconds an agent waits for the first answer of the canned model (FAKE_WAIT), which every limit gets more.
+    static let waits = ProcessInfo.processInfo.environment["FAKE_WAIT"].flatMap(Double.init) ?? 0
     /// Sends a prompt and answers what it asks with `option`, until its turn has ended. Returns how many it asked.
     func turn(_ chat: ChatSessionController, _ prompt: String, _ option: ChatApproval.Option = .once, with attachments: [ChatAttachment] = [],
               within limit: Duration = .seconds(90)) async -> (asked: Int, ended: Bool) {
@@ -796,7 +798,10 @@ extension Tests {
                 }
                 return seen.count > 0 && !asks.busy
             }
-            run.say("who asks", named == ["Agent: [cmd touch asked-a.txt] Do this of 1", "Agent: [cmd touch asked-b.txt] Do this of 2"] && run.file("asked-a.txt") != nil && run.file("asked-b.txt") != nil, "\(named) \(how(asks))")
+            // On a slow model both are there before the first of them asks, and either may.
+            let right = LiveRun.waits > 0 ? Set(named.map { String($0.dropLast(5)) }) == ["Agent: [cmd touch asked-a.txt] Do this", "Agent: [cmd touch asked-b.txt] Do this"] && named.count == 2
+                : named == ["Agent: [cmd touch asked-a.txt] Do this of 1", "Agent: [cmd touch asked-b.txt] Do this of 2"]
+            run.say("who asks", right && run.file("asked-a.txt") != nil && run.file("asked-b.txt") != nil, "\(named) \(how(asks))")
             await run.end(asks)
         }
 

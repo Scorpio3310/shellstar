@@ -206,6 +206,22 @@ struct OutsideCommand: Sendable {
             listed.insert(place)
         }
     }
+    /// Whether a file changed last when the command was over already, before macOS had answered: that was the person, or another program. Where its
+    /// content is from the command's own time it is the command's all the same, as when the next one only lets it be run.
+    private func later(_ stamp: Stamp) -> Bool {
+        guard let ended, stamp.told > ended else { return false }
+        return stamp.changed < earliest || stamp.changed > ended
+    }
+    /// The same of one that is gone. It has no time any more, and the folder it lay in has.
+    private func later(gone path: String) -> Bool {
+        guard let ended, !Self.lies(path, in: places.taken) else { return false }
+        var folder = path
+        repeat {
+            folder = (folder as NSString).deletingLastPathComponent
+            if let info = Self.info(folder) { return Self.date(info.st_mtimespec) > ended }
+        } while folder.count > 1
+        return false
+    }
     /// How a file was before the command, where that was still to be seen.
     private func before(_ path: String) -> Stamp? { there[path].flatMap { max($0.told, $0.born) < earliest ? $0 : nil } }
 
@@ -251,7 +267,7 @@ struct OutsideCommand: Sendable {
             answer.files.append(UndoOutside(path: path, old: old, kind: kind, sure: sure && known && !shared(path)))
         }
         // What lies there now, and the folders that got another name meanwhile: of the files in those macOS says nothing.
-        var now: [String: stat] = [:], carried = Set<String>(), origins: [String: String] = [:], gone = Set<String>(), folders: [(path: String, number: UInt64)] = []
+        var now: [String: stat] = [:], carried = Set<String>(), doubt = Set<String>(), origins: [String: String] = [:], gone = Set<String>(), folders: [(path: String, number: UInt64)] = []
         for (path, one) in said {
             guard let info = Self.info(path) else { gone.insert(path); continue }
             if !Self.isFolder(info) { now[path] = info } else if one.all & moved != 0, Self.date(info.st_ctimespec) >= earliest { folders.append((path, UInt64(info.st_ino))) }
@@ -264,10 +280,11 @@ struct OutsideCommand: Sendable {
             }.min()
         }
         for (folder, number) in folders {
-            let old = source(number, of: folder)
+            let old = source(number, of: folder), late = Self.info(folder).map { later(Stamp($0)) } == true
             for file in Self.files(in: folder, rules, most: Self.most) ?? [] {
                 now[file] = Self.info(file)
                 carried.insert(file)
+                if late { doubt.insert(file) }
                 if let old { origins[file] = old + file.dropFirst(folder.count) }
             }
             if let old { gone.remove(old) }
@@ -280,7 +297,7 @@ struct OutsideCommand: Sendable {
         // The numbers of the files that were followed to another name: a name that one had on the way there is no change of its own.
         var followed = Set<UInt64>()
         for (path, info) in now.sorted(by: { $0.key < $1.key }) {
-            let stamp = Stamp(info), flags = said[path]?.numbers[stamp.number] ?? said[path]?.all ?? 0
+            let stamp = Stamp(info), sure = !later(stamp) && !doubt.contains(path), flags = said[path]?.numbers[stamp.number] ?? said[path]?.all ?? 0
             // The file's own time says when anything of it changed last, its name too. Before the command that was somebody else. One that came
             // with its folder keeps its time.
             guard carried.contains(path) || stamp.told >= earliest else {
@@ -291,26 +308,26 @@ struct OutsideCommand: Sendable {
                 continue
             }
             if !carried.contains(path), let before = before(path) {
-                if stamp.differs(before) { add(path, .changed) }
+                if stamp.differs(before) { add(path, .changed, sure: sure) }
                 continue
             }
             if let old = left.removeValue(forKey: stamp.number) ?? origins[path] ?? source(stamp.number, of: path) {
                 gone.remove(old)
                 followed.insert(stamp.number)
-                add(path, .changed, old: old)
+                add(path, .changed, old: old, sure: sure)
                 continue
             }
             let written = stamp.changed >= earliest, others = said[path]?.numbers.filter { $0.key != stamp.number } ?? [:]
-            if carried.contains(path) { add(path, .new) } else if OutsidePlaces.has(path, in: places.edited) { add(path, .changed) } else if !others.isEmpty {
+            if carried.contains(path) { add(path, .new, sure: sure) } else if OutsidePlaces.has(path, in: places.edited) { add(path, .changed, sure: sure) } else if !others.isEmpty {
                 // Another file lay there, which this one took the place of: from before the command, unless it had made that one as well.
-                add(path, others.values.contains { $0 & made == 0 } ? .changed : .new)
+                add(path, others.values.contains { $0 & made == 0 } ? .changed : .new, sure: sure)
             } else if stamp.born >= earliest || flags & (made | moved) != 0 && !written {
                 // Made just now, or come here with an older time of its own, from the project or an archive.
-                add(path, .new)
+                add(path, .new, sure: sure)
             } else if there[path] == nil, listed.contains(where: { Fence.within(path, $0) }) {
-                add(path, .new)
+                add(path, .new, sure: sure)
             } else if written || flags & moved != 0 {
-                add(path, .changed)
+                add(path, .changed, sure: sure)
             }
         }
         // One that went on from its new place already, or away from there: that is told with the command that did it.
@@ -322,7 +339,7 @@ struct OutsideCommand: Sendable {
                 add(path, .changed, old: old)
             }
         }
-        for path in left.values { add(path, .deleted); gone.remove(path) }
+        for path in left.values { add(path, .deleted, sure: !later(gone: path)); gone.remove(path) }
         // What was gone as the command was looked at, or lies in a folder that nobody looked at.
         for path in gone {
             guard let one = said[path] else { continue }
@@ -343,7 +360,7 @@ struct OutsideCommand: Sendable {
             }
             guard one.all & (removed | moved) != 0 else { continue }
             // Nothing says when it went but the number: before the word that the command began, it may have been the person.
-            add(path, .deleted, sure: one.last > self.said || places.way(to: path) == .file)
+            add(path, .deleted, sure: (one.last > self.said || places.way(to: path) == .file) && !later(gone: path))
         }
         return answer
     }

@@ -15,6 +15,7 @@ extension Tests {
         try await outsideAgents(root)
         try await outsideMissing(root)
         try await outsideOthers(root)
+        try await outsideAfter(root)
         try await outsideFar(root)
         #if !ALONE
         try await outsideWired(root)
@@ -586,6 +587,23 @@ extension Tests {
         check(asked.flatMap(\.self) == [place + "/site/src/a"] && OutsidePlaces.of("make", in: place + "/disk", rules).isEmpty, "Nor is one asked about after a command, or read for a script: \(asked.flatMap(\.self))")
         let mounts = FarDisk.mounts()
         check(mounts.allSatisfy { $0.hasPrefix("/") } && !mounts.contains("/") && !mounts.contains("/System/Volumes/Data") && !FarDisk.holds(place + "/site/src/a"), "This Mac's own disks are none of them: \(mounts.count)")
+    }
+
+    /// What happens between a command's end and macOS's answer.
+    @MainActor static func outsideAfter(_ root: URL) async throws {
+        let bench = OutsideBench(try await OutsideBench.world(root, "after"))
+        bench.begin("t")
+        bench.watch.macOS = { since, places in
+            try? await Task.sleep(for: .milliseconds(50))
+            await bench.write("lib/f1.txt")
+            await bench.write("lib/person.txt")
+            chmod(bench.place + "/lib/b.txt", 0o700)
+            unlink(bench.place + "/lib/f2.txt")
+            return await OutsideEvents.since(since, at: places)
+        }
+        try await bench.run("cd ../lib && make b && rm f3.txt")
+        try await bench.end()
+        check(bench.list() == "+lib/b.txt ~lib/f1.txt? -lib/f2.txt? -lib/f3.txt +lib/person.txt?", "What the person changes once a command is over, and before macOS has answered, isn't the chat's for certain: \(bench.list())")
     }
 
     #if !ALONE

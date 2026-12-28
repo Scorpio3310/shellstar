@@ -905,6 +905,8 @@ The chat that is open goes on while nobody is there. The values, the words and t
 
 **The hour** is a moment, whatever the time zone. A clock that is put forward past it ends it; one that is put back does not make it longer, as the time that has passed is counted by a clock nobody can set. A Mac that wakes after the hour sends nothing: each message asks for the hour as well as for the proofs (`AwayWatch.past`), as a turn may end before the next look.
 
+**After a crash.** The harness is a program of its own, and nothing ends it when the app is killed: its input closes, and it may still finish the turn it is in. In Don't Ask in This Folder it was told to ask, and gets no answer. In a mode that does something without asking it may do that, still in the fence and the block it was started with, and the sheet says so (`AwayFacts.crash`).
+
 **The file.** `away.json` is written before anything is switched, and once a minute: after a crash the line says until when the app saw the chat at work, and what it asked. `AwayBook` reads it as the app starts and turns whatever was on into an end. What was added stays on until **Put Back**, which starts the chat once more with both as they were.
 
 ### The views and the history

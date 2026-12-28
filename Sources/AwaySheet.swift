@@ -27,6 +27,8 @@ struct AwayFacts: Equatable, Sendable {
     var plan = false, never = false, inFolder = false
     /// What the mode says of itself, where the harness decides what it asks about, or runs commands without asking whatever its mode.
     var decides: String?
+    /// It changes files without asking in its mode, whatever else it asks about.
+    var edits = false
     var projectUnasked = false
     /// The chat is kept to its folder already; the other folders it may write in; and why it can't be kept.
     var kept = false
@@ -88,14 +90,16 @@ struct AwayFacts: Equatable, Sendable {
         guard limits.unasked else {
             if never { return (neverWords, true) }
             if let decidesWords { return (decidesWords, true) }
-            return (inFolder ? "While you’re away it asks first, and waits at its first question." : "It stays in \(mode), and waits at its first question.", false)
+            return (inFolder ? "While you’re away it asks first, and waits at its first question." : "It stays in \(mode), and waits at its first question." + (edits ? " " + Self.crash : ""), false)
         }
         if let first = loose.first { return ((loose.count == 1 ? "\(first) runs" : "\(loose.count) programs run") + " outside this folder, so it would still ask.", true) }
         let where_ = also.isEmpty ? "" : also.count == 1 ? " and in \(also[0])" : " and in \(also.count) folders you allowed"
         return ("Edits and commands run without asking. Files change only here\(where_), but a database on this Mac stays in reach." + (projectUnasked || inFolder ? "" : " Only until it stops."), false)
     }
-    private var neverWords: String { "It stays in \(mode): nothing asks, and it can change whatever you can." }
-    private var decidesWords: String? { decides.map { "It stays in \(mode). \($0)\($0.hasSuffix(".") ? "" : ".") It waits at its first question." } }
+    private var neverWords: String { "It stays in \(mode): nothing asks, and it can change whatever you can. " + Self.crash }
+    private var decidesWords: String? { decides.map { "It stays in \(mode). \($0)\($0.hasSuffix(".") ? "" : ".") It waits at its first question. " + Self.crash } }
+    /// The harness's program is not the app's: nothing ends it when the app is gone without a word, and what its mode lets it do it needs nobody for.
+    static let crash = "If \(appName) crashes, it may still finish its turn."
 
     // MARK: Block the internet
 

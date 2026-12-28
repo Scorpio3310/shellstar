@@ -70,6 +70,8 @@ extension Tests {
         check(auto.asking(asks).words.hasPrefix("It stays in Auto. Claude Code decides what needs asking. It waits at its first question.") && auto.asking(asks).warns, "In Auto the harness decides: \(auto.asking(asks).words)")
         let free = awayFacts { $0.unfenceable = "It can't be kept"; $0.decides = runs }
         check(free.asking(both).words.hasPrefix("It can't be kept. It stays in Ask First. " + runs + " It waits at its first question.") && free.asking(both).warns, "Hermes Agent runs commands without asking in every mode: \(free.asking(both).words)")
+        check(auto.asking(asks).words.hasSuffix(AwayFacts.crash) && awayFacts { $0.edits = true; $0.mode = "Accept Edits" }.asking(asks).words.hasSuffix(AwayFacts.crash) && !awayFacts().asking(asks).words.contains("crashes") && !auto.asking(both).words.contains("crashes"),
+              "What runs without a question may go on after a crash, and only there it is said")
         check(AwayFacts.foot == "What it asks waits for you.", "Under it all stands what is true in every mode")
 
         func on(_ change: (inout AwayFacts) -> Void) -> String { awayFacts(change).goesOn(both) }
@@ -90,7 +92,7 @@ extension Tests {
         check(awayFacts { $0.projectUnasked = true }.asking(both).words.hasSuffix("stays in reach."), "Where the project says so, it holds afterwards too")
         check(awayFacts { $0.also = ["shared-ui"] }.asking(both).words.contains("only here and in shared-ui, but") && awayFacts { $0.also = ["a", "b", "c"] }.asking(both).words.contains("only here and in 3 folders you allowed, but"), "The other folders are named")
         check(awayFacts().asking(asks) == ("It stays in Ask First, and waits at its first question.", false), "Off, it says that it waits")
-        check(awayFacts { $0.never = true; $0.mode = "Never Ask" }.asking(asks) == ("It stays in Never Ask: nothing asks, and it can change whatever you can.", true), "Never Ask is said in orange")
+        check(awayFacts { $0.never = true; $0.mode = "Never Ask" }.asking(asks) == ("It stays in Never Ask: nothing asks, and it can change whatever you can. If Shellstar crashes, it may still finish its turn.", true), "Never Ask is said in orange")
         let loose = awayFacts { $0.loose = ["vite"] }
         check(loose.asking(both) == ("vite runs outside this folder, so it would still ask.", true) && loose.refusal(both) == loose.asking(both).words && loose.refusal(asks) == nil, "A program from before keeps it from going on, unless it asks anyway")
 

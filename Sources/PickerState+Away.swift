@@ -87,6 +87,7 @@ extension PickerState {
             facts.never = conversation.permission == .bypass || conversation.modes.first { $0.id == conversation.permission.rawValue }?.nearest == .bypass
             facts.inFolder = conversation.permission == .inFolder
             let decides = conversation.permission.told == .auto || chat.tool == "hermes" || conversation.modes.first { $0.id == conversation.permission.rawValue }?.nearest == .auto
+            facts.edits = conversation.permission.told == .acceptEdits || conversation.modes.first { $0.id == conversation.permission.rawValue }?.nearest == .acceptEdits
             facts.decides = decides && !facts.never ? conversation.permissionMode.note : nil
             facts.agents = conversation.agents.all.contains(where: \.live)
             if let approval = conversation.pendingApproval?.approval {

@@ -449,10 +449,11 @@ struct ChatFolds: Equatable, Sendable {
     }
 
     /// The failures that no later call of their kind put right, the last first. A step in the browser is put right only by the same
-    /// on the same element or page: to the harness they are all of one kind, and a click on something else puts nothing right.
+    /// on the same element or page, and a command only by one of the same program: to the harness they are all of one kind, and a
+    /// click on something else, or a `sleep` after a test that failed, puts nothing right.
     static func failures(_ group: [ChatItem]) -> [(id: String, output: String)] {
         guard let first = group.firstIndex(where: { if $0.parent == nil, case .tool(let call) = $0.content { broke(call) } else { false } }) else { return [] }
-        func deeds(_ call: ChatToolCall) -> [String] { ChatMCPTool.deeds(call) ?? [call.kind.rawValue] }
+        func deeds(_ call: ChatToolCall) -> [String] { ChatMCPTool.deeds(call) ?? ChatShellWords.deeds(call) ?? [call.kind.rawValue] }
         var right: Set<String> = [], failures: [(id: String, output: String)] = []
         for item in group[first...].reversed() where item.parent == nil {
             guard case .tool(let call) = item.content else { continue }

@@ -72,7 +72,7 @@
 - **A step that Stop ended reads "Stopped",** not "Failed" in red, also where its harness says so only after the turn is over, and after a new start.
 - **A Codex turn that took in a message stays one turn after a new start.** It read "Stopped" before each such message, though nothing was stopped, with the wrong time, and sometimes had its reply twice.
 - **Out of full screen the window is as wide as before.** One that had grown for the browser beside a chat came back narrow, with the sidebar hidden.
-- **The folded line of a turn counts the steps that failed as the rows under it do.** Five of six failed in the browser, and it said one. There a step now counts as put right only by the same one on the same element.
+- **The folded line of a turn counts the steps that failed as the rows under it do.** Five of six failed in the browser, and it said one. There a step now counts as put right only by the same one on the same element, and a command only by a later one of the same program: `npm test` by `npm test`, not by an `ls`.
 - **Under "3 steps failed" stands why,** also in the browser: it was the last line of the page's list.
 - **The match chosen with ⌘F can be seen where text was selected.** The selection hid it.
 - A bar in a table's cell, as in `a \| b`, no longer cuts the cell in two, `<br>` breaks its line, and `:-:` sets a column to the middle.

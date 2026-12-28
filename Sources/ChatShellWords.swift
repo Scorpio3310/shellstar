@@ -111,6 +111,103 @@ enum ChatShellWords {
         return words
     }
 
+    // MARK: The same command again
+
+    /// What a command runs, to know whether a later one is the same again: its program by its name, with the subcommand where it has
+    /// them ("npm test", "git push"), or the script it is, or that an interpreter is given. The first is the call's own. The others
+    /// are what `&&` joins to it, which has all run where the whole went well. Nil for a call that is no command.
+    static func deeds(_ call: ChatToolCall) -> [String]? {
+        guard ChatToolWords.runs(call) else { return nil }
+        let parts = commands(unwrapped(bare(call.title, tool: call.name)))
+        // A step into a folder and a word that is printed say nothing of what is done.
+        guard let first = parts.firstIndex(where: { !aside.contains($0.words[0]) && !$0.words.allSatisfy(sets) }) ?? parts.indices.first else { return nil }
+        let rest = parts[(first + 1)...].prefix { $0.joined }
+        return ([parts[first]] + rest).map { "$ " + deed($0.words[...]) }
+    }
+    private static let aside: Set<String> = ["cd", "pushd", "export", "set", "source", ".", "echo", "true", ":"]
+    /// What stands before a program and runs it.
+    private static let before: Set<String> = ["sudo", "env", "time", "command", "nohup", "exec", "nice", "timeout", "npx", "bunx", "uvx", "!"]
+    private static let interpreters: Set<String> = ["sh", "bash", "zsh", "fish", "python", "node", "ruby", "perl", "php", "tsx", "ts-node", "osascript"]
+    private static let several: Set<String> = [
+        "npm", "pnpm", "yarn", "bun", "deno", "git", "gh", "swift", "cargo", "rustup", "go", "docker", "podman", "kubectl", "helm", "brew", "pip", "uv", "poetry", "make", "just",
+        "rake", "bundle", "gem", "composer", "dotnet", "gradle", "gradlew", "mvn", "mvnw", "terraform", "apt", "apt-get", "conda", "flutter", "dart", "mix", "rails", "xcrun",
+    ]
+    /// Options of these whose value is a word of its own.
+    private static let valued: Set<String> = ["-C", "-c", "-f", "-j", "-r", "-W", "-X", "--prefix", "--cwd", "--dir", "--git-dir", "--work-tree", "--package-path"]
+
+    /// `CI=1`, before a command or alone.
+    private static func sets(_ word: String) -> Bool { word.wholeMatch(of: /\w+=.*/) != nil }
+    private static func deed(_ words: ArraySlice<String>) -> String {
+        func name(_ path: String) -> String { path.split(separator: "/").last.map(String.init) ?? path }
+        var words = words
+        while let word = words.first, words.count > 1, before.contains(word) || sets(word) {
+            words = words.dropFirst()
+            // Its own options, and the time that `timeout` is given.
+            if before.contains(word), word != "!" { words = words.drop { $0.hasPrefix("-") || $0.first?.isNumber == true } }
+        }
+        guard var program = words.popFirst().map(name) else { return "" }
+        // `python3.12` is `python`, which one of them may not find.
+        if let plain = program.wholeMatch(of: /(python|pip)[0-9.]+/) { program = String(plain.1) }
+        let runs = interpreters.contains(program)
+        guard runs || several.contains(program) else { return program }
+        var said = [program]
+        while let word = words.popFirst(), !word.hasPrefix("<"), !word.contains(">") {
+            if word.hasPrefix("-") {
+                if runs, word == "-m", let module = words.first { return module }
+                if runs, ["-c", "-lc", "-e"].contains(word) { break }
+                if valued.contains(word) { words = words.dropFirst() }
+                continue
+            }
+            if runs { return name(word) }
+            // `npm run test` is `npm test`.
+            if word == "run", ["npm", "pnpm", "yarn", "bun"].contains(program) { continue }
+            said.append(word)
+            if !["run", "exec", "compose", "pr", "issue", "release"].contains(word) { break }
+        }
+        return said.joined(separator: " ")
+    }
+
+    /// The commands of a line in their words, without the quotes. `joined`: by `&&` to the one before. What is behind a pipe is none of its
+    /// own, and of what the shell would fill in the words stay as they are written.
+    private static func commands(_ line: String) -> [(words: [String], joined: Bool)] {
+        var commands: [(words: [String], joined: Bool)] = [], words: [String] = [], word = "", open = false, quote: Character?
+        var joined = false, piped = false, rest = line.prefix(20_000)[...]
+        func end() {
+            if open || !word.isEmpty { words.append(word) }
+            (word, open) = ("", false)
+        }
+        func cut(joined next: Bool = false, piped after: Bool = false) {
+            end()
+            if !words.isEmpty, !piped { commands.append((words, joined)) }
+            (words, joined, piped) = ([], next, after)
+        }
+        while let next = rest.popFirst() {
+            if let mark = quote {
+                if next == mark { quote = nil } else { word.append(next == "\\" && mark == "\"" ? rest.popFirst() ?? next : next) }
+                continue
+            }
+            switch next {
+            case "'", "\"": (quote, open) = (next, true)
+            case "\\": if let escaped = rest.popFirst(), !escaped.isNewline { word.append(escaped) }
+            case "#" where word.isEmpty && !open: rest = rest.drop { !$0.isNewline }
+            case "&" where rest.first == "&":
+                rest = rest.dropFirst()
+                cut(joined: true)
+            // `2>&1` is one word.
+            case "&" where word.hasSuffix(">"): word.append(next)
+            case "|":
+                let other = rest.first == "|"
+                if other { rest = rest.dropFirst() }
+                cut(piped: !other)
+            case ";", "&", _ where next.isNewline: cut()
+            case "(", ")", _ where next.isWhitespace: end()
+            default: word.append(next)
+            }
+        }
+        cut()
+        return commands
+    }
+
     // MARK: Steps in the browser
 
     /// The steps in the app's browser that a command is made of, in their order. Nil for one that does anything besides, or

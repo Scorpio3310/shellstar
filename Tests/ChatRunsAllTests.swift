@@ -25,7 +25,7 @@ extension Tests {
         Tongue(harness: "hermes", read: ("read_file: %", .read), run: ("terminal: %", .execute), edit: ("patch: %", .edit), search: ("search_files: %", .search), server: ("mcp__figma__get_node", .other)),
     ]
 
-    /// Forty steps: at each ten a read, a command, two changes, a search, a server's tool, a command that fails, a change, a command and a page.
+    /// Forty steps: at each ten a read, a command, two changes, a search, a server's tool, a command that fails, a change, the same command again and another.
     private static func hard(_ tongue: Tongue, stopped: Bool = false) -> [ChatItem] {
         var items: [ChatItem] = []
         func add(_ id: String, _ tool: (name: String, kind: ChatToolCall.Kind), _ title: String, _ input: [String: String], _ status: ChatToolCall.Status = .done) {
@@ -44,7 +44,9 @@ extension Tests {
                 case 4: add(id, tongue.search, "total", ["pattern": "total"])
                 case 5: add(id, tongue.server, tongue.server.name, ["node": "1"])
                 case 6: add(id, tongue.run, "npm test -- \(ten)", ["command": "npm test -- \(ten)"], .failed)
-                default: add(id, tongue.run, "npm run part\(step)", ["command": "npm run part\(step)"], stopped && ten == 3 && step > 7 ? .cancelled : .done)
+                default:
+                    let line = step == 8 ? "npm test" : "npm run part\(step)"
+                    add(id, tongue.run, line, ["command": line], stopped && ten == 3 && step > 7 ? .cancelled : .done)
                 }
             }
         }

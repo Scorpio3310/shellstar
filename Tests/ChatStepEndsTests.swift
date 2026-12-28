@@ -60,8 +60,36 @@ extension Tests {
         check(sites.line?.failed == 1, "and another page is not the one that didn't open: \(sites.line?.failed ?? -1)")
         let pages = work(["!open|url|localhost:3000", "open|url|localhost:3000", "!type|ref|Email|text|a", "type|ref|Email|text|b", "Home"])
         check(pages.line?.failed == 0, "The same page, and the same field whatever is typed: \(pages.line?.failed ?? -1)")
+        chatCommandsFolded()
         let none = work(["Home", "!Save", "About", "Prices", "Team"], refused: [1])
         check(none.line?.failed == 0 && none.line?.denied == 1, "One the person refused is no failure: \(none.line?.failed ?? -1)")
+    }
+
+    /// A command that failed is put right by a later one of the same program or script, and not by whatever goes well after it. (Six failed, a
+    /// `sleep` went well, and the folded line said nothing of the six.)
+    @MainActor private static func chatCommandsFolded() {
+        /// "!" before one that fails.
+        func failed(_ commands: [String], name: String = "Bash") -> Int {
+            let items = commands.enumerated().map { at, line in
+                ChatItem(id: "c\(at)", content: .tool(ChatToolCall(name: name, kind: .execute, title: line.hasPrefix("!") ? String(line.dropFirst()) : line, inputState: .whole, status: line.hasPrefix("!") ? .failed : .done)))
+            }
+            return ChatFolds.failures(items).count
+        }
+        let six = Array(repeating: "!cat nosuch", count: 6)
+        check(failed(six + ["sleep 22"]) == 6, "Six that failed are six after a command that does something else: \(failed(six + ["sleep 22"]))")
+        check(failed(six + ["cat there"]) == 0, "and none after one of the same program")
+        for (broke, right) in [("npm test", "npm install && npm test -- --watch=false"), ("cd /p/app && npm test 2>&1 | tail -5", "CI=1 npm run test"), ("git push", "git -C /p push origin main"),
+                               ("swift build", "/usr/bin/swift build -c release"), ("./build.sh", "bash /p/build.sh --fast"), ("python3 -c 'import x; y()'", "python -c \"print(1)\""),
+                               ("python tool.py a", "python3.12 tool.py b"), ("python3 -m pytest -q", "timeout 60 pytest"), ("npx tsc --noEmit", "node_modules/.bin/tsc"),
+                               ("X=1; npm test", "npm test"), ("# Build it\nmake -j 8 all", "cd /p; make all"), ("docker compose up -d", "docker compose up"), ("cd nosuch", "cd there")] {
+            check(failed(["!" + broke, "ls", right]) == 0, "“\(broke)” is put right by “\(right)”")
+        }
+        for (broke, other) in [("npm test", "npm install"), ("git push", "git status"), ("swift build", "swift --version"), ("npm run build", "npm run lint"), ("python3 a.py", "python3 b.py"),
+                               ("./build.sh", "cat build.sh"), ("npm test", "echo 'npm test' && ls"), ("npm test", "ls; npm test | tail"), ("docker compose up", "docker compose down"), ("make", "make clean")] {
+            check(failed(["!" + broke, other]) == 1, "“\(broke)” is not put right by “\(other)”")
+        }
+        check(failed(["!/bin/zsh -lc 'npm test'", "/bin/zsh -lc 'ls'"], name: "commandExecution") == 1 && failed(["!/bin/zsh -lc 'npm test'", "npm test"], name: "commandExecution") == 0,
+              "The shell around Codex's commands is none of it")
     }
 
     /// Under several steps that failed stands why the last one did: in the browser what it said first, not the last line of the page's list.

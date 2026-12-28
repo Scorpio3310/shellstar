@@ -207,7 +207,10 @@ extension Tests {
         running.apply(.toolOutputDelta(id: "b", "compiling…"))
         check(ChatFolds.failures(running.turns[0].items).map(\.id) == ["a"], "A command that failed stands while the next one runs")
         running.apply(.toolFinished(id: "b", output: "built", failed: false))
-        check(ChatFolds.failures(running.turns[0].items).isEmpty, "A later one of its kind puts it right")
+        check(ChatFolds.failures(running.turns[0].items).map(\.id) == ["a"], "and when that one went well, which is another")
+        running.apply(.toolStarted(id: "c", name: "Bash", kind: .execute, title: "npm test"))
+        running.apply(.toolFinished(id: "c", output: "", failed: false))
+        check(ChatFolds.failures(running.turns[0].items).isEmpty, "The same one again puts it right")
 
         let codex = cartTranscript(CartScript().codex, harness: "codex")
         let ends = ChatBlock.of(codex.turns)

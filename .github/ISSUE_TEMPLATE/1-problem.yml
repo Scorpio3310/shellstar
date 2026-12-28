@@ -1,0 +1,61 @@
+name: Something is wrong
+description: Shellstar does something it shouldn't, or doesn't do what it says
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Did something get past a limit, such as Block Internet, Keep to This Folder or an approval? Please don't describe it here: [SECURITY.md](https://github.com/Scorpio3310/shellstar/blob/main/SECURITY.md) says how to report it.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected and what came instead. A picture helps.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where?
+      options:
+        - The Chat view
+        - A chat in its terminal
+        - The sidebar or a project's page
+        - Changes, Review or Undo
+        - The browser beside a chat
+        - The Network page or Block Internet
+        - Keep to This Folder
+        - An engine or a model
+        - The Harness Benchmark
+        - Installing or updating
+        - Somewhere else
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Your setup
+      description: Write what you know behind each. Shellstar's version is under Shellstar › About Shellstar, and Check Setup (⇧⌘K) shows those of the harness and the engine.
+      value: |
+        Shellstar:
+        macOS:
+        Mac and memory:
+        Engine and its version:
+        Harness and its version:
+        Model:
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: The app's own words
+      description: The text of the error, or what Copy Details gave you where the app offers it. For an update that failed, the end of ~/Library/Logs/Shellstar/Update.log.
+      render: text
+  - type: checkboxes
+    id: clean
+    attributes:
+      label: Before you send it
+      description: Everybody can read this.
+      options:
+        - label: There are no keys, private code or names of clients in it, and none in the pictures.
+          required: true

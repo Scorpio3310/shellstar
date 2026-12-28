@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: How do I…?
+    url: https://github.com/Scorpio3310/shellstar/blob/main/docs/guide.md
+    about: The guide has every key, setting and limit, by subject.

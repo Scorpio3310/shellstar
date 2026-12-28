@@ -844,6 +844,12 @@ final class ChatUndo {
     }
     /// The files have moved, and the newest picture is of before that: the next turn begins at one that is right.
     func look() { if keeper.keeps { store.schedule { _ = $0.warm() } } }
+    /// Review has put files back. Another chat at work in the folder is told of that as of an undo: it is none of its turn's work.
+    func tookBack() {
+        keeper.company.changed(store.folder, chat: chat, name: name())
+        moved()
+        look()
+    }
     func redo(_ id: String) async {
         guard working == nil, !busy, let turn = turns[id] else { return }
         refused[id] = nil

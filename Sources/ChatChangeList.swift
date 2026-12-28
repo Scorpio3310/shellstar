@@ -601,8 +601,7 @@ extension ChatSessionController {
         }
         reverted = back
         tell([file.path] + (whole ? [file.oldPath].compactMap { $0 } : []))
-        undo.moved()
-        undo.look()
+        undo.tookBack()
     }
     private func tell(_ paths: [String]) {
         for path in paths.map({ ChatRevert.relative($0, folder: folder) }) where !untold.contains(path) { untold.append(path) }
@@ -641,8 +640,7 @@ extension ChatSessionController {
                 for file in taken.stayed.compactMap({ open[$0] }) { if file.hunks.isEmpty { stayed.append(ChatRevert.relative(file.path, folder: folder)) } else { byLines.append(file) } }
                 for words in taken.failed.map(\.words) where !problems.contains(words) { problems.append(words) }
                 if !done.isEmpty {
-                    undo.moved()
-                    undo.look()
+                    undo.tookBack()
                 }
             }
         }

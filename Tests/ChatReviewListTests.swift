@@ -167,6 +167,7 @@ extension Tests {
         try await undoReviewTurns(root)
         try await undoReviewOwners(root)
         try await undoReviewCut(root)
+        try await undoReviewCompany(root)
         try await undoReviewAtWork(root)
         try await undoReviewMany(root)
         try await undoReviewStrip(root)
@@ -313,6 +314,20 @@ extension Tests {
         _ = await chat.undo.result(of: next)
         check(chat.undo.turns[next] == nil && it.names == ["a.txt"], "at work: and the turn changed nothing: \(it.names)")
         check(await chat.takeBack([it.file("a.txt")!]).isEmpty && bench.read("a.txt") == "1\n" && it.names.isEmpty, "at work: after it the file goes back")
+    }
+    /// Another chat is at work in the folder as Review puts something back: that is none of its turn's work.
+    @MainActor private static func undoReviewCompany(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review company"), bench = it.bench, chat = it.chat
+        for name in ["a.txt", "b.txt"] { try bench.write(name, "1\n2\n") }
+        await it.keeper.store(bench.project).warm()
+        chat.undo.name = { "Add codes" }
+        try await it.turn { for name in ["a.txt", "b.txt"] { try bench.write(name, "1\n3\n") } }
+        for (index, name) in ["a.txt", "b.txt"].enumerated() {
+            let other = UUID()
+            it.keeper.company.began(other, folder: TurnUndo.real(bench.project), chat: "other", name: "Fix the header")
+            if index == 0 { check(await chat.takeBack([it.file(name)!]).isEmpty, "company: a file goes back") } else { try chat.revert([0], of: it.file(name)!) }
+            check(bench.read(name) == "1\n2\n" && it.keeper.company.ended(other) == ["Add codes"], "company: the other chat's turn knows who put \(name) back")
+        }
     }
     /// The app went in the middle of a turn, and the person wrote on until it was opened again: the turn's last picture has that too.
     @MainActor private static func undoReviewCut(_ root: URL) async throws {

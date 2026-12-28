@@ -985,6 +985,12 @@ private struct Unchecked: @unchecked Sendable {
     /// Whether the wall stands, once its rules have been made. Without it no page loads.
     private func stands(_ wall: BrowserWall) async -> Bool {
         // The person has given this Mac another name meanwhile, or taken one away.
+        if wall.sites == nil, LocalNames.asks() {
+            deciding += 1
+            await LocalNames.look()
+            deciding -= 1
+            guard !closed, self.wall === wall else { return false }
+        }
         wall.refresh()
         if edition != wall.edition { ruled = false }
         if !ruled {
@@ -1032,6 +1038,8 @@ private struct Unchecked: @unchecked Sendable {
     /// WebKit kept a load of the page's back: the console says so, in place of the element's own word.
     private func withheld(_ address: URL) {
         guard !closed, let wall else { return }
+        // A name of this Mac's that no page was opened by yet is let through the next time.
+        Task { await LocalNames.look(at: address) }
         policyRefused(address.absoluteString, level: "error",
                       text: "Not loaded, as \(wall.sites == nil ? "Block Internet is on" : "its site is blocked") for this chat: \(BrowserNetwork.shown(address.absoluteString))")
         keptOut?(address)
@@ -2226,7 +2234,7 @@ private struct Unchecked: @unchecked Sendable {
             return insecure(error.userInfo[NSURLErrorFailingURLErrorKey] as? URL)
         }
         // A site of the person's own has its certificate from a tool of theirs. macOS says of all of them that the server may pretend.
-        if error.domain == NSURLErrorDomain, let host = (error.userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.host(percentEncoded: false), LocalNames.here(host) || host.lowercased().hasSuffix(".test") {
+        if error.domain == NSURLErrorDomain, let host = (error.userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.host(percentEncoded: false), LocalNames.leads(host) || host.lowercased().hasSuffix(".test") {
             let tool = "with the tool that made it, such as “mkcert -install”, “valet secure” or “herd secure”, and load the page again."
             switch error.code {
             case NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasUnknownRoot: return "This Mac doesn’t trust its certificate, or it is for another name. Make it trusted " + tool
@@ -2243,7 +2251,7 @@ private struct Unchecked: @unchecked Sendable {
     static func insecure(_ url: URL?) -> String {
         let host = url?.host(percentEncoded: false)?.lowercased() ?? "", start: String
         if host.hasSuffix(".test") { start = "This Mac doesn’t answer for that name itself, so it opens" }
-        else if LocalNames.here(host) { start = "macOS lets http:// through only for names that end in .test or .localhost, so it opens" }
+        else if LocalNames.leads(host) { start = "macOS lets http:// through only for names that end in .test or .localhost, so it opens" }
         else { start = BrowserHub.nearby(host) ? "It opens" : "Sites on the internet open" }
         return start + " only over a secure connection here." + (url.flatMap(secured).map { " Try \($0) instead." } ?? "")
     }
@@ -2252,7 +2260,7 @@ private struct Unchecked: @unchecked Sendable {
     nonisolated static func astray(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "http", var host = url.host(percentEncoded: false)?.lowercased() else { return false }
         if host.hasSuffix(".") { host.removeLast() }
-        return host.hasSuffix(".test") && !LocalNames.here(host)
+        return host.hasSuffix(".test") && !LocalNames.leads(host)
     }
     /// The ports no browser opens a page at, as they belong to other services: the list of the Fetch standard.
     nonisolated static let shutPorts: Set<Int> = [1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115,
@@ -2288,9 +2296,9 @@ private struct Unchecked: @unchecked Sendable {
     private static func schemeWords(_ url: URL) -> String {
         "This browser opens http, https and file pages only, not \(url.scheme.map { $0 + ":" } ?? "addresses without a scheme") (\(short(url)))."
     }
-    /// Whether a host is this Mac: by itself, or by a name that this Mac answers for (`LocalNames`). WebKit looks the name up on its
-    /// own and can't be held to the address.
-    nonisolated static func here(_ host: String) -> Bool { loopback(host) || LocalNames.here(host) }
+    /// Whether a host is this Mac: by itself, or by a name that this Mac answers for and that leads to it (`LocalNames.leads`). WebKit
+    /// looks the name up on its own and can't be held to the address, so where it leads is asked before each page.
+    nonisolated static func here(_ host: String) -> Bool { loopback(host) || LocalNames.leads(host) }
     /// Whether a host is this Mac by its loopback address or a name for it that no file has to say.
     nonisolated static func loopback(_ host: String) -> Bool {
         let host = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
@@ -2335,7 +2343,10 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        guard !closed, let url = action.request.url else { return .cancel }
+        guard let url = action.request.url else { return .cancel }
+        // Before anything is judged by its name.
+        await LocalNames.look(at: url)
+        guard !closed else { return .cancel }
         if let wall, url.scheme?.lowercased() != "about", await !stands(wall) {
             for watch in watches { watch.refusal = wall.sites == nil ? "Block Internet is on for this chat, and WebKit does not take the rules that keep its browser on this Mac."
                 : "Sites are blocked for this chat, and WebKit does not take the rules that keep its browser off them." }

@@ -97,7 +97,7 @@ final class EngineDoor: Sendable, Equatable {
     /// Whether an address of the web is one of theirs, for the browser beside such a chat.
     static func serves(_ url: URL) -> Bool {
         guard ["http", "https", "ws", "wss"].contains(url.scheme?.lowercased() ?? ""), let port = url.port, let host = url.host(percentEncoded: false) else { return false }
-        return ports.withLock { $0.contains(port) } && (BrowserTab.here(host) || ChatNetwork.here(host))
+        return ports.withLock { $0.contains(port) } && (BrowserTab.loopback(host) || LocalNames.here(host) || ChatNetwork.here(host))
     }
 
     // MARK: Opening

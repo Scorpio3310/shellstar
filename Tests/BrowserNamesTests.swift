@@ -1,4 +1,5 @@
 import AppKit
+import Synchronization
 import WebKit
 
 // Sites by a name that this Mac answers for, such as `shop.test` of Laravel Valet and Herd: they open like `localhost`, over http and
@@ -12,6 +13,7 @@ extension Tests {
         namesTyped()
         try await namesGate(temp)
         try await namesWall(temp)
+        try await namesLead(temp)
     }
     private static func valet() { LocalNames.standIn(hosts: "127.0.0.1 localhost shop shop.dev\n192.168.56.56 homestead.test", resolvers: ["test": "nameserver 127.0.0.1"]) }
     private static func url(_ text: String) -> URL { URL(string: text)! }
@@ -98,6 +100,61 @@ extension Tests {
             // A made-up question has no certificate, so that this Mac's own falls to macOS here too: only the others are told apart.
             if !taken { check(what == .performDefaultHandling, "The certificate of \(host) is \(method) to judge") }
         }
+    }
+
+    /// A name server on this Mac may hand a question on: what it has leads here only where it says so, asked anew each time.
+    private static func namesLead(_ temp: URL) async throws {
+        let project = temp.appendingPathComponent("names lead"), away = Mutex(false)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        LocalNames.standIn(hosts: "127.0.0.1 localhost shop.hand", resolvers: ["corp": "nameserver 127.0.0.1", "demo": "nameserver 127.0.0.1", "hand": "nameserver 127.0.0.1"]) { name in
+            switch name {
+            case "wiki.corp", "away.demo": ["93.184.215.14"]
+            case "half.corp": ["127.0.0.1", "93.184.215.14"]
+            case "mine.corp": away.withLock { $0 } ? ["93.184.215.14"] : ["127.0.0.1", "::1"]
+            case _ where name.hasSuffix(".demo"): ["127.0.0.1"]
+            default: []
+            }
+        }
+        let policy = BrowserPolicy(), folder = temp.appendingPathComponent("names lead rules"), wall = BrowserWall(folder: folder)
+        /// What the policy says, and whether the wall and its rules let it through.
+        func judged(_ address: String) async -> String {
+            await LocalNames.look(at: url(address))
+            wall.refresh()
+            let rules = (try? JSONSerialization.jsonObject(with: Data(BrowserWall.rules(near: false, names: LocalNames.patterns.names, others: BrowserWall.others(LocalNames.proved())).utf8)) as? [[String: [String: Any]]]) ?? []
+            let last = rules.last { rule in
+                rule["trigger"]?["resource-type"] == nil && (rule["trigger"]?["url-filter"] as? String).map { address.range(of: $0, options: .regularExpression) != nil } == true
+            }
+            return "\(policy.verdict(for: url(address), project: "/p")) \(wall.allows(url(address))) \(last?["action"]?["type"] as? String == "ignore-previous-rules")"
+        }
+        for (address, here) in [("https://wiki.corp/", false), ("https://half.corp/", false), ("https://nobody.corp/", false), ("https://mine.corp/", true), ("https://api.demo/", true), ("https://away.demo/", false),
+                                ("https://shop.hand/", true), ("https://other.hand/", false)] {
+            let said = await judged(address)
+            check(said == (here ? "allow true true" : "ask false false"), "\(address) \(here ? "leads here and opens" : "leads elsewhere, or nobody knows where, and is a site like others"): \(said)")
+        }
+        check(LocalNames.leads("new.demo") && !LocalNames.leads("new.corp"), "One that was not asked for yet counts where its whole domain leads here")
+        away.withLock { $0 = true }
+        let now = await judged("https://mine.corp/")
+        check(now == "ask false false", "Once it leads elsewhere it is another site, with the same files: \(now)")
+        // An engine's port stays shut by every name that could lead to it.
+        let ports = EngineDoor.ports.withLock { $0 }
+        EngineDoor.ports.withLock { $0 = [8123] }
+        check(EngineDoor.serves(url("http://new.corp:8123/")), "An engine is shut by a name that nobody has asked for")
+        EngineDoor.ports.withLock { $0 = ports }
+
+        let hub = BrowserHub(persistent: false), chat = OpenChat.still(folder: project.path, model: "m", tool: "codex", phase: .running), id = chat.id
+        hub.policy.enabled = true
+        defer { hub.close(id) }
+        func open(_ address: String) -> Task<BrowserReply, Never> {
+            Task { await hub.perform(BrowserRequest(id: 1, command: .open, arguments: BrowserArguments(url: address), client: "codex"), for: chat) }
+        }
+        let asked = open("https://wiki.corp/")
+        check(await until { hub.questions[id]?.first?.site == "wiki.corp" }, "The agent's open of one that leads elsewhere asks the person")
+        hub.decide(id, .deny)
+        let denied = await asked.value
+        check(!denied.ok && denied.text.contains("did not allow wiki.corp"), "and their no holds: \(denied.text)")
+        hub.offline = [id]
+        let shut = await open("https://wiki.corp/").value
+        check(!shut.ok && hub.questions[id] == nil && hub.frontTab(id)?.url == nil, "With Block Internet on it does not open, and nobody is asked: \(shut.text)")
     }
 
     /// Block Internet's pane has the same names, and takes a change in them.

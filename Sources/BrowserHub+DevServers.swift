@@ -97,7 +97,9 @@ extension BrowserHub {
         guard policy.devServers else {
             throw Stop(.blocked, "Pages on this Mac do not open beside the chat: that is off in Shellstar's Settings › Browser for Agents › Open Dev Servers Beside the Chat. It goes to the person's own browser.", logged: true)
         }
-        guard let given = URL(string: raw), let url = DevServerWatch.page(given) else {
+        let given = URL(string: raw)
+        if let given { await LocalNames.look(at: given) }
+        guard let given, let url = DevServerWatch.page(given) else {
             throw Stop(.blocked, "\(Self.quoted(raw, 120)) is not a page on this Mac, so it does not open beside the chat. It goes to the person's own browser.", logged: true)
         }
         let id = chat.id, page = Self.display(url)

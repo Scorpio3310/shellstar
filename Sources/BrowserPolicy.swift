@@ -234,14 +234,14 @@ struct BrowserPolicy: Sendable, Equatable {
         }
 
         /// This Mac: 127.0.0.0/8, ::1 and the IPv4 loopback written as IPv6, `localhost` and the names under it,
-        /// and the names this Mac itself answers for (`LocalNames`).
+        /// and the names this Mac itself answers for that lead to it (`LocalNames.leads`).
         var loopback: Bool {
             switch self {
             case .ipv4(let address): return address >> 24 == 127
             case .ipv6(let pieces):
                 return pieces == [0, 0, 0, 0, 0, 0, 0, 1] || pieces[0 ..< 5].allSatisfy { $0 == 0 } && pieces[5] == 0xFFFF && pieces[6] >> 8 == 127
             case .name(let name):
-                return name == "localhost" || name.hasSuffix(".localhost") || LocalNames.here(name)
+                return name == "localhost" || name.hasSuffix(".localhost") || LocalNames.leads(name)
             }
         }
 

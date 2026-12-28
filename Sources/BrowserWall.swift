@@ -41,7 +41,7 @@ import WebKit
         self.allowed = allowed
         self.barred = barred
         (names, whole) = sites == nil ? LocalNames.patterns : ([], true)
-        others = sites == nil ? Self.others(LocalNames.book()) : []
+        others = sites == nil ? Self.others(LocalNames.proved()) : []
         engines = EngineDoor.ports.withLock { $0 }
         (identifier, source) = Self.made(sites, near, names, others, allowed, barred, engines)
     }
@@ -85,7 +85,7 @@ import WebKit
     /// Takes in what has changed in `/etc/hosts` and `/etc/resolver`.
     func refresh() {
         guard sites == nil else { return }
-        let now = LocalNames.patterns, others = Self.others(LocalNames.book())
+        let now = LocalNames.patterns, others = Self.others(LocalNames.proved())
         whole = now.whole
         let engines = EngineDoor.ports.withLock { $0 }
         guard now.names != names || others != self.others || engines != self.engines else { return }
@@ -141,7 +141,7 @@ import WebKit
     }
     /// Whether an address goes by a name of `/etc/hosts` that the rules don't have, as there are too many.
     func crowded(_ url: URL) -> Bool {
-        guard sites == nil, !whole, let host = url.host(percentEncoded: false)?.lowercased(), !BrowserTab.loopback(host), LocalNames.here(host) else { return false }
+        guard sites == nil, !whole, let host = url.host(percentEncoded: false)?.lowercased(), !BrowserTab.loopback(host), LocalNames.leads(host) else { return false }
         // The rules are text in JSON, where a backslash is two.
         return !names.contains { host.range(of: "^" + $0.replacingOccurrences(of: #"\\"#, with: #"\"#) + "$", options: .regularExpression) != nil }
     }

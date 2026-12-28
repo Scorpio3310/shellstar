@@ -290,6 +290,7 @@ struct BrowserDoing: Sendable, Equatable {
         policy = BrowserPolicy.load(from: store)
         problem = nil
         answers = { await DevServerWatch.answers($0) }
+        Task { await LocalNames.look() }
         // A skill the app wrote is kept the same as the app's own, which may have changed with an update.
         let hermes = hermesHome()
         if let resources, HermesBrowser.state(home: hermes) == .ours { HermesBrowser.install(home: hermes, resources: resources) }
@@ -721,6 +722,7 @@ struct BrowserDoing: Sendable, Equatable {
     /// so that the person's time to answer does not count against the page's time to load.
     private func clear(_ url: URL, _ record: Record, _ say: Speech) async throws {
         let site = Self.site(url)
+        await LocalNames.look(at: url)
         if barred(record.chat, url) { throw Stop(.blocked, refuse(record, url, barring(record.chat, url)).words(say, own: true), logged: true) }
         if Self.web(url), record.visit == site { return }
         switch verdict(url, record.tab.project, in: record.chat) {

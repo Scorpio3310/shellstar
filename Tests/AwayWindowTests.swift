@@ -154,6 +154,7 @@ extension Tests {
         try await awayCrash(root.appendingPathComponent("crash"))
         awayStricter()
         try await awayModes(root.appendingPathComponent("modes"))
+        try await awayStays(root.appendingPathComponent("stays"))
         for mode in [ChatPermission.ask, .acceptEdits, .auto, .bypass, .inFolder] { try await awayKilled(root.appendingPathComponent("killed-" + mode.rawValue), mode) }
         await awayFactsInTheBar()
     }
@@ -658,6 +659,53 @@ extension Tests {
         _ = await going.value
         check(await until { talk.permission == .acceptEdits && other.returning == nil } && !late.log.all.contains { $0.hasPrefix("send") }, "Cancelled just then it is in its mode all the same: \(talk.permission.rawValue), \(late.log.all)")
         await late.terminals.closeAll()
+    }
+
+    /// What the app added stays offered: after a second time away that adds nothing, and after a start that came to nothing.
+    private static func awayStays(_ root: URL) async throws {
+        for failed in [false, true] {
+            let bench = try Bench(root.appendingPathComponent(failed ? "failed" : "twice")), chat = await bench.open(), picker = bench.picker, file = picker.store.file(AwayFile.name)
+            guard let conversation = chat.conversation else { return }
+            conversation.draft = "Add the export"
+            bench.holds = !failed
+            let going = Task { await bench.go(chat) }
+            if failed {
+                _ = await until(.seconds(30)) { chat.away?.trouble == .slow }
+                chat.away?.back()
+                _ = await going.value
+                bench.holds = true
+            } else {
+                _ = await going.value
+                _ = await until { conversation.busy }
+                await bench.engine.say(.turnEnded(.endTurn, usage: nil))
+                _ = await until { chat.away == nil }
+                // The person goes on, and doesn't press Put Back.
+                conversation.draft = "And the import"
+                try? await conversation.enter()
+                _ = await until { conversation.busy }
+                await bench.engine.say(.turnEnded(.endTurn, usage: nil))
+                _ = await until { !conversation.busy }
+                let next = AwayBook(file).records.last
+                check(next?.passed == true && next?.fenced == true && next?.blocked == true, "Gone on with, it is remembered what was added: \(String(describing: next?.passed))")
+            }
+            conversation.draft = "Then the docs"
+            guard await bench.go(chat) != nil, await until(.seconds(20), { conversation.busy }) else { return check(false, "It is left alone once more: \(bench.log.all)") }
+            await bench.engine.say(.turnEnded(.endTurn, usage: nil))
+            _ = await until { chat.away == nil }
+            guard let record = bench.line(chat)?.away else { return check(false, "It has its line") }
+            check(picker.awayStill(chat, record) == "Still kept to coffee-store, internet blocked.", "\(failed ? "After a start that came to nothing" : "After a second night"): what the app added has Put Back: \(picker.awayStill(chat, record) ?? "-")")
+            picker.awayPutBack(chat, record)
+            check(await until(.seconds(20)) { chat.fenceChoice == nil && !picker.network.wanted(chat.id).blocked } && AwayBook(file).records.isEmpty, "which takes off both, and is over then: \(AwayBook(file).records.count)")
+            // What the person has switched on themselves is theirs.
+            picker.switchFence(chat, on: true)
+            _ = await until(.seconds(10)) { chat.fence?.on == true && conversation.running }
+            conversation.draft = "Once more"
+            guard let own = await bench.go(chat, blocked: false) else { return }
+            check(!own.record.fenced && !own.record.blocked, "What the person switched on isn't offered")
+            own.back()
+            _ = await until { chat.away == nil }
+            await bench.terminals.closeAll()
+        }
     }
 
     /// The app goes in the middle: what the next one finds.

@@ -80,7 +80,7 @@ extension PickerState {
             _ = await self?.switchWaiting(chat)
             // What a time away is to have, before the first message after the turn it began in.
             await chat.away?.beforeStart()
-            if chat.away == nil { self?.aways.passed(chat) }
+            if chat.away == nil { self?.awayPassed(chat) }
         }
         host.asksFirst = { [weak self] chat in self?.network.older.contains(chat.id) == true }
         host.lost = { [weak self] chat, loss in self?.lost(chat, loss) }

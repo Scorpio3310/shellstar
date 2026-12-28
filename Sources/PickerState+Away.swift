@@ -36,6 +36,12 @@ import Foundation
     }
     /// The person has gone on with it, or closed it: its line needs not come again.
     func passed(_ chat: OpenChat) { if let record = record(of: chat), record.end != nil { drop(record.id) } }
+    /// The same where something that was added is still on: that is remembered until it is put back.
+    func goneBy(_ chat: OpenChat) {
+        guard let record = record(of: chat), record.end != nil, record.passed != true, let index = records.firstIndex(where: { $0.id == record.id }) else { return }
+        records[index].passed = true
+        try? AwayFile.write(records, to: file)
+    }
     func forget(_ chat: OpenChat) {
         if let record = record(of: chat) { drop(record.id) }
         mine[chat.id] = nil
@@ -149,9 +155,12 @@ extension PickerState {
         if AwayRule.plan.holds, awayFacts(chat, answers: true).stays != nil { limits.unasked = false }
         var record = AwayRecord(folder: chat.folder, harness: chat.tool, session: chat.conversationID, since: now.date, until: until, before: conversation.permission.rawValue,
                                 limits: limits, seen: now.date)
-        record.fenced = limits.unasked && !kept
-        record.apart = chat.fenceChoice?.on == false
-        record.blocked = limits.blocked && !network.wanted(chat.id).blocked
+        // What an earlier time away has added and nobody has put back since was not the person's either.
+        let last = aways.record(of: chat).flatMap { awayStill(chat, $0) == nil ? nil : $0 }
+        let fence = last?.fenced == true && chat.fenceChoice?.on == true
+        record.fenced = limits.unasked && !kept || fence
+        record.apart = fence ? last?.apart == true : chat.fenceChoice?.on == false
+        record.blocked = network.wanted(chat.id).blocked ? last?.blocked == true : limits.blocked
         let window = AwayWindowChat(self, chat, limits)
         let port = AwayRunner.Port(
             answers: { [weak self, weak chat] in
@@ -266,6 +275,11 @@ extension PickerState {
         }
         terminals.call(chat, call)
     }
+    /// The person goes on with it: its line needs not come again.
+    func awayPassed(_ chat: OpenChat) {
+        guard let record = aways.record(of: chat), record.end != nil else { return }
+        if awayStill(chat, record) == nil { aways.passed(chat) } else { aways.goneBy(chat) }
+    }
     /// What of the limits that were added is still on, as the line says it. Nil once it was put back, or switched off by hand.
     func awayStill(_ chat: OpenChat, _ record: AwayRecord) -> String? {
         guard chat.away == nil else { return nil }
@@ -309,7 +323,7 @@ extension PickerState {
     }
     /// A chat from the last time the app ran: what became of it then stands under its last turn again.
     func awayRevive(_ chat: OpenChat) {
-        guard let conversation = chat.conversation, let record = aways.record(of: chat), let words = AwayWords.line(record) ?? (awayStill(chat, record) == nil ? nil : "") else { return }
+        guard let conversation = chat.conversation, let record = aways.record(of: chat), let words = (record.passed == true ? nil : AwayWords.line(record)) ?? (awayStill(chat, record) == nil ? nil : "") else { return }
         conversation.note(away: record, words)
     }
 }

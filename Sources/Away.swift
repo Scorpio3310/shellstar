@@ -133,6 +133,8 @@ struct AwayRecord: Identifiable, Equatable, Sendable, Codable {
     var fenced = false, blocked = false
     /// Keep to This Folder was off for this chat alone, whatever its project says: so it is again once it is put back.
     var apart = false
+    /// The person has gone on with the chat since: its line needs not come again. What is still on from it stays offered.
+    var passed: Bool?
     /// When the chat was last looked at. After a crash nobody knows more.
     var seen: Date
     var end: AwayEnd?

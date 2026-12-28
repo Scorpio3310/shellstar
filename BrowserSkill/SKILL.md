@@ -38,7 +38,7 @@ Each command prints a short reply. A reply to an action says what changed on the
 | `type "text" [--ref <ref>]` | Type where the focus is, or at the end of a field |
 | `press <key> [--wait_for "text"]` | A key: `Enter`, `Tab`, `Escape`, `ArrowDown`, `Meta+a` |
 | `select <ref> "option"` | Choose an option of a select, by value or label |
-| `scroll [down] [--amount 2] [--ref <ref>]` | Scroll by screens. A ref alone is brought into view; with a direction, the part of the page it is in scrolls |
+| `scroll [down] [--amount 2] [--to end] [--ref <ref>]` | Scroll by screens, or `--to` the end or until a text shows. The reply has the text that came into view. A ref alone is brought into view; with a direction, the part of the page it is in scrolls |
 | `wait "text" [--timeout 20]` | Wait until the text shows. Also `--ref <ref>` or `--url <part>`. 10 seconds unless you say, 60 at most |
 | `text [ref] [--amount 2000] [--find "words"]` | The page's readable text, or the parts that have some words |
 | `console` | Console messages and page errors since you last asked, failed requests and CORS and security-policy refusals too |

@@ -85,6 +85,7 @@ private func milliseconds(_ from: ContinuousClock.Instant, _ to: ContinuousClock
         try await clock.time("script") { try await inner.evaluate(body, arguments: arguments, in: world) }
     }
     func click(at point: CGPoint) async { await clock.time("click") { await inner.click(at: point) } }
+    func click(at point: CGPoint, _ how: BrowserClick) async { await clock.time("click") { await inner.click(at: point, how) } }
     func type(_ text: String) async { await clock.time("type") { await inner.type(text) } }
     func press(_ key: String) async throws { try await clock.time("key") { try await inner.press(key) } }
     func scroll(by delta: CGVector, at point: CGPoint?) async { await clock.time("wheel") { await inner.scroll(by: delta, at: point) } }
@@ -121,6 +122,13 @@ private func milliseconds(_ from: ContinuousClock.Instant, _ to: ContinuousClock
     func focused() async throws -> PageElement? { try await clock.time("focused") { try await inner.focused() } }
     func notices() async throws -> PageNotices { try await clock.time("notices") { try await inner.notices() } }
     func wide() async throws -> PageWidth { try await clock.time("wide") { try await inner.wide() } }
+    func viewed(_ look: PageLook) async throws -> PageViewed { try await clock.time("viewed") { try await inner.viewed(look) } }
+    var unusedKey: Bool { inner.unusedKey }
+    func toEnd(_ ref: String) async throws -> Bool { try await clock.time("target") { try await inner.toEnd(ref) } }
+    func option(_ ref: String, value: String) async throws -> PageElement { try await clock.time("select") { try await inner.option(ref, value: value) } }
+    func scroller(_ ref: String?, way: CGVector) async throws -> PageScroller? { try await clock.time("scroller") { try await inner.scroller(ref, way: way) } }
+    func scrolled() async throws -> PageScroller? { try await clock.time("scroller") { try await inner.scrolled() } }
+    func shift(by delta: CGVector) async throws -> PageScroller? { try await clock.time("wheel") { try await inner.shift(by: delta) } }
 }
 
 /// A loopback server that keeps its connections, answers after a delay and has one stream that never ends, as a dev

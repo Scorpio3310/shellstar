@@ -1134,6 +1134,8 @@ struct Tests {
         // Tests/browser.sh runs the browser's checks alone, and SHELLSTAR_TEST_ONLY=updater the app's own updates.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "security" { try await security(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browser" { try await browser(temp); return }
+        // SHELLSTAR_TEST_ONLY=browserscroll runs those of a scroll that reads alone, which "browser" has too.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browserscroll" { try await answersScroll(temp); return }
         // SHELLSTAR_TEST_ONLY=browserwaits runs the checks of what the browser waits for alone, which "browser" has too.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browserwaits" { try await browserWaits(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browserparts" { try await browserParts(temp); return }

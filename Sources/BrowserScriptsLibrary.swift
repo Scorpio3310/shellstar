@@ -1215,6 +1215,85 @@ extension PageScripts {
         flush();
         return out;
       }
+      // What is in view and was not given before, for a scroll's reply: whole paragraphs, in page order, as readText has them. Nothing
+      // counts as given that was in no reply. `known`: the lines the agent has from the page's list, which cuts long ones. `peek`: all
+      // that is in view, given or not, to look for a text in it. `forget`: the reply never went out. What has no room any more stays
+      // for the next call. A list that uses its rows again writes other words into the same nodes: those are new. `from`: where the
+      // scroll was when it was read last. On a busy Mac a wheel can arrive after the app has given it up and moved the page itself:
+      // then the page is further than one screen, and it goes back to where the next one begins (`far`), so that nothing between is
+      // passed by unread.
+      let given = new WeakMap();
+      function viewed(a) {
+        if (a.forget) { given = new WeakMap(); return { lines: [], more: false }; }
+        const had = new Set(a.known || []);
+        const mover = scrolling && scrolling.isConnected ? scrolling : document.scrollingElement || document.documentElement, now = held(false);
+        const at = a.across ? now.left : now.top, screen = a.across ? now.width : now.height;
+        if (typeof a.from === 'number' && Math.abs(at - a.from) > screen) {
+          mover.scrollTo({ [a.across ? 'left' : 'top']: a.from + Math.sign(at - a.from) * screen * 0.85, behavior: 'instant' });
+          return { lines: [], more: false, at: a.from, far: true };
+        }
+        const limit = Math.max(1, (a.limit | 0) || 6000), out = [];
+        let size = 0, more = false, run = '', nodes = [];
+        const seen = part => {
+          const range = part.node.ownerDocument.createRange();
+          range.selectNodeContents(part.node);
+          const r = range.getBoundingClientRect(), top = r.top + part.clip.dy, bottom = r.bottom + part.clip.dy;
+          return r.width > 0 && r.height > 0 && bottom > part.clip.top + 2 && top < part.clip.bottom - 2;
+        };
+        const flush = () => {
+          if (!nodes.length) { run = ''; return; }
+          const mine = nodes, text = clean(run);
+          run = ''; nodes = [];
+          if (more || !text || !a.peek && mine.every(p => given.get(p.node) === p.node.data) || !mine.some(seen)) return;
+          if (a.peek || !had.has(text)) {
+            // What does not fit is for the next reply, whole. Only a paragraph longer than a whole reply (`empty`: nothing is in this
+            // one yet) is cut.
+            if ((size || !a.empty) && size + text.length > limit) { more = true; return; }
+            out.push(cut(text, limit)); size += text.length + 1;
+          }
+          if (!a.peek) for (const p of mine) given.set(p.node, p.node.data);
+        };
+        // `clip`: the part of the viewport that is left inside the boxes that cut off what they hold. `dy`: where a frame starts.
+        const visit = (node, invisible, clip) => {
+          const type = node.nodeType;
+          if (type === 3) { if (!invisible && node.data.trim()) { run += node.data; nodes.push({ node, clip }); } else if (!invisible) run += ' '; return; }
+          if (type === 9 || type === 11) { for (const k of node.childNodes) visit(k, invisible, clip); return; }
+          if (type !== 1) return;
+          const el = node, tag = el.localName;
+          if (SKIP.has(tag) || tag === 'svg' || tag === 'select' || tag === 'textarea') return;
+          const style = styleOf(el);
+          if (!style || style.display === 'none' || el.hasAttribute('inert') || el.getAttribute('aria-hidden') === 'true') return;
+          if (tag !== 'body' && tag !== 'html' && shut(el, style)) return;
+          if (tag === 'br') { flush(); return; }
+          const block = isBlock(style), box = isBox(style);
+          if (block) flush();
+          if (block && tag !== 'body' && tag !== 'html') {
+            // A block out of view that nothing sticks out of has nothing to give, and most of a long page is that.
+            const r = el.getBoundingClientRect();
+            if (r.height > 0 && el.scrollHeight <= r.height + 1 && (r.bottom + clip.dy < clip.top || r.top + clip.dy > clip.bottom)) return;
+            if (style.overflowY !== 'visible') clip = { dy: clip.dy, top: Math.max(clip.top, r.top + clip.dy), bottom: Math.min(clip.bottom, r.bottom + clip.dy) };
+          }
+          if (tag === 'iframe' || tag === 'frame') {
+            const doc = shows(el, style) && frameDoc(el);
+            flush();
+            if (doc) {
+              const r = el.getBoundingClientRect(), dy = clip.dy + frameInset(el)[1];
+              visit(doc.body || doc.documentElement, false, { dy, top: Math.max(clip.top, r.top + clip.dy), bottom: Math.min(clip.bottom, r.bottom + clip.dy) });
+            }
+            flush();
+            return;
+          }
+          if (box) run += ' ';
+          if (style.contentVisibility !== 'hidden') for (const k of kids(el)) visit(k, style.visibility !== 'visible', clip);
+          if (box) run += ' ';
+          if (block) flush();
+        };
+        // A part that scrolls by itself is read in all its height, also where the window's edge cuts it: it moves by that height.
+        const box = now.own ? mover.getBoundingClientRect() : { top: 0, bottom: innerHeight };
+        visit(now.own ? mover : topModal() || document.body || document.documentElement, false, { dy: 0, top: box.top, bottom: box.bottom });
+        flush();
+        return { lines: out, more, at, far: false };
+      }
       // The parts of the text with some words: a line that has them under its heading, or all that stands under a heading
       // that has them. The words as they are, else lines that have each of them.
       function passages(root, given, limit) {
@@ -1809,7 +1888,7 @@ extension PageScripts {
         return { element: item, text, selector: selector || null, url: location.href, title: cut(clean(document.title || ''), 100) };
       }
 
-      const api = { snapshot, find, target, setValue, holds, toEnd, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, watch, pictures, wide, locate, option, scroller, scrolled: () => held(false), shift };
+      const api = { snapshot, find, target, setValue, holds, toEnd, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, watch, pictures, wide, locate, viewed, option, scroller, scrolled: () => held(false), shift };
       const tidy = (key, value) => typeof value === 'string' && value.toWellFormed ? value.toWellFormed() : value;
       // `base`: the last ref the tab's pages have given. A page that has given none yet goes on from it, so that a ref
       // names one element for as long as the tab lives, and an old one is known as old. Every answer says how far it got.

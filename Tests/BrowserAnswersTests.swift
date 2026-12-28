@@ -50,8 +50,210 @@ extension Tests {
         try await answersNames(temp)
         try await answersForm(temp)
         try await answersSelect(temp)
+        try await answersScroll(temp)
         try await answersLong(temp)
         try await chatBrowserStepNamed(temp)
+    }
+
+    /// A scroll says what came into view, once, and goes on to the end or to a text, with what the page loads on the way.
+    static func answersScroll(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        func paragraph(_ n: Int) -> String { "<p>Paragraph \(n) of the text, which says on two lines or so what the keeper of the harbour wrote down that day, and ends with the word number\(n).</p>" }
+        let style = "<style>body{margin:0;font:18px/1.6 -apple-system;width:600px} p{margin:0 0 40px} header{position:sticky;top:0;background:white}</style>"
+        bench.server.put("/short", title: "Short", style + "<header>Always there</header><h1>Short</h1><button>Save</button>" + (1 ... 30).map(paragraph).joined() + "<footer>The last line</footer>")
+        bench.server.put("/long", title: "Long", style + "<h1>Long</h1>" + (1 ... 160).map(paragraph).joined() + "<footer>The last line</footer>")
+        bench.server.put("/more", .init(type: "application/json", body: "{}", delay: 0.12))
+        bench.server.put("/feed", title: "Feed", style + """
+            <h1>Feed</h1><div id="feed"></div><div id="foot" style="height:30px">Loading</div><script>
+            let n = 0, busy = false
+            const more = async () => {
+              if (busy || n >= 60) return
+              busy = true; await fetch('/more'); busy = false
+              for (let i = 0; i < 10; i++) { n++; const p = document.createElement('p'); p.style.minHeight = '90px'; p.innerHTML = '<h3><a href="#' + n + '">Story ' + n + '</a></h3> happened at the harbour, and <a href="#more' + n + '">more of ' + n + '</a> is told there.'; feed.append(p) }
+              if (n >= 60) foot.textContent = 'That was all'; else if (foot.getBoundingClientRect().top < innerHeight) more()
+            }
+            new IntersectionObserver((seen) => { if (seen[0].isIntersecting) more() }).observe(foot)
+            </script>
+            """)
+        bench.server.put("/box", title: "Box", style + "<h1>Box</h1><div id=\"box\" style=\"height:300px;overflow:auto\"><button>First in the box</button>" + (1 ... 40).map(paragraph).joined() + "</div>")
+
+        func numbers(_ text: String) -> [Int] { text.components(separatedBy: "word number").dropFirst().compactMap { Int($0.prefix { $0.isNumber }) } }
+        await bench.open("/short")
+        var reply = await bench.send(.scroll)
+        let first = numbers(reply.text)
+        guard let from = first.first, let last = first.last else { return check(false, "A scroll's reply has the paragraphs that came into view: \(reply.text)") }
+        check(reply.ok && reply.text.contains("Came into view:") && first == Array(from ... last) && !reply.text.contains("No change seen") && !reply.text.contains("Always there"),
+              "A scroll's reply has the paragraphs that came into view, whole and in their order, and not what stands still: \(reply.text)")
+        check(from == 1 && !reply.text.contains("\nShort\n"), "What the page's list had whole is not given again, but a paragraph that it cuts is, from the first: \(from)")
+        reply = await bench.send(.scroll)
+        let second = numbers(reply.text)
+        check(second.first == last + 1, "The next goes on where that one ended: \(first), then \(second)")
+        reply = await bench.send(.scroll, BrowserArguments(direction: "up", amount: 2))
+        check(reply.ok && numbers(reply.text).isEmpty && !reply.text.contains("Came into view"), "Back over what was given, nothing is given again: \(reply.text)")
+        reply = await bench.send(.scroll, BrowserArguments(to: "end"))
+        check(reply.ok && numbers(reply.text) == Array((second.last ?? 0) + 1 ... 30) && reply.text.contains("The last line") && reply.text.contains("This is the bottom of the page.") && !reply.text.contains("scroll again"),
+              "To the end in one call, with all that is left: \(reply.text)")
+
+        reply = await bench.send(.scroll, BrowserArguments(to: "top"))
+        let step = bench.hub.steps[bench.chat.id]?.last?.summary ?? "-"
+        check(reply.ok && reply.text.hasPrefix("Scrolled up") && !reply.text.contains("to: end") && step == "Scrolled to the top",
+              "And back to the top, which is called so: \(reply.text.prefix(200)), \(step)")
+        check(BrowserHub.edge("Bottom") == "end" && BrowserHub.edge("start") == "top" && BrowserHub.edge("The end") == nil, "Only the bare word names an end of the page, else it is a text")
+
+        // More than one reply takes: it says how to go on, and nothing is lost between two.
+        await bench.open("/long")
+        var all: [Int] = [], calls = 0, longest = 0
+        repeat {
+            reply = await bench.send(.scroll, BrowserArguments(to: "end"))
+            all += numbers(reply.text)
+            calls += 1
+            longest = max(longest, reply.text.count)
+        } while reply.text.contains("to go on") && calls < 12
+        check(longest < BrowserHub.readBudget + 700, "A reply keeps to its ceiling: \(longest) characters")
+        check(all == Array(1 ... 160) && calls > 1 && reply.text.contains("The last line"), "In \(calls) calls every paragraph once, from the top, as the page's list had left the text out: \(all.count)")
+
+        // A page that goes on says once how to go on by itself.
+        check(!reply.text.contains("To go on in one call"), "Nothing of going on at the end")
+        await bench.open("/long")
+        reply = await bench.send(.scroll)
+        check(reply.text.contains("To go on in one call, scroll with to: end"), "On a long page a scroll says how to go on by itself: \(reply.text.prefix(200))")
+        reply = await bench.send(.scroll)
+        check(!reply.text.contains("To go on in one call"), "And not again: \(reply.text.prefix(200))")
+        // A wheel that comes late, as on a busy Mac after the app has moved the page itself, takes it two screens at once. Nothing
+        // between is passed by: not on the way to the end, and not screen by screen.
+        bench.server.put("/late", title: "Late", style + "<h1>Late</h1>" + (1 ... 60).map(paragraph).joined() + "<footer>The last line</footer>"
+            + "<script>addEventListener('wheel', () => setTimeout(() => scrollBy(0, innerHeight * 1.1), 25))</script>")
+        for goal in ["end", nil] {
+            await bench.open("/late")
+            (all, calls) = ([], 0)
+            repeat {
+                reply = await bench.send(.scroll, BrowserArguments(to: goal))
+                all += numbers(reply.text)
+                calls += 1
+            } while !reply.text.contains("This is the bottom of the page.") && calls < 60
+            check(all == Array(1 ... 60), "A page that went two screens at once is read without a gap, \(goal ?? "a screen at a time"): \(calls) calls, \(all)")
+        }
+        // One that goes on moving by itself is not held for ever, and the reply says that something is missing.
+        bench.server.put("/runs", title: "Runs", style + "<h1>Runs</h1>" + (1 ... 160).map(paragraph).joined()
+            + "<script>addEventListener('wheel', () => setInterval(() => { if (scrollY + innerHeight < document.documentElement.scrollHeight - 5) scrollBy(0, innerHeight * 1.3) }, 15), { once: true })</script>")
+        await bench.open("/runs")
+        let started = ContinuousClock.now
+        reply = await bench.send(.scroll, BrowserArguments(to: "end"))
+        check(reply.ok && reply.text.contains("moved on by itself") && reply.text.contains("browser_text") && ContinuousClock.now - started < .seconds(40),
+              "A page that will not stay is read where it is, and the reply says what is missing: \(ContinuousClock.now - started), \(reply.text.prefix(330))")
+        // What comes into view between two scrolls is new too.
+        await bench.open("/long")
+        _ = await bench.send(.scroll)
+        reply = await bench.send(.scroll)
+        let sofar = numbers(reply.text).last ?? 0
+        _ = try? await bench.hub.tabs[bench.chat.id]?.evaluate("scrollBy(0, innerHeight * 0.5)", in: .page)
+        reply = await bench.send(.scroll)
+        check(numbers(reply.text).first == sofar + 1, "What came into view since the last scroll is given with the next: after \(sofar) \(numbers(reply.text))")
+
+        // Where the room of a reply ends in the middle of a paragraph, that one is whole in the next: it was cut to the room that was
+        // left, and its end never came. Paragraphs of every length find a place where that is so, whatever the font.
+        for length in stride(from: 610, through: 1090, by: 60) {
+            func long(_ n: Int) -> String { let head = "Entry \(n): ", tail = " the word number\(n)."; return "<p>" + head + String(repeating: "oats ", count: (length - head.count - tail.count) / 5) + tail + "</p>" }
+            bench.server.put("/room", title: "Room", style + "<h1>Room</h1>" + (1 ... 24).map(long).joined() + "<footer>The last line</footer>")
+            await bench.open("/room")
+            (all, calls) = ([], 0)
+            var cutOff = 0
+            repeat {
+                reply = await bench.send(.scroll, BrowserArguments(to: "end"))
+                all += numbers(reply.text)
+                cutOff += reply.text.components(separatedBy: "\n").filter { $0.hasPrefix("Entry") && $0.hasSuffix("…") }.count
+                calls += 1
+            } while reply.text.contains("to go on") && calls < 20
+            check(all == Array(1 ... 24) && cutOff == 0, "Paragraphs of \(length) characters are whole, in \(calls) calls: \(all), \(cutOff) cut")
+        }
+        // One longer than a whole reply is cut, and does not hold up the rest.
+        bench.server.put("/giant", title: "Giant", style + "<h1>Giant</h1><p>" + String(repeating: "oats ", count: 2000) + "</p>" + (1 ... 5).map(paragraph).joined())
+        await bench.open("/giant")
+        (all, calls) = ([], 0)
+        repeat { reply = await bench.send(.scroll, BrowserArguments(to: "end")); all += numbers(reply.text); calls += 1 } while reply.text.contains("to go on") && calls < 12
+        check(all == [1, 2, 3, 4, 5] && calls < 12, "A paragraph longer than a reply does not hold up what comes after it: \(calls) calls, \(all)")
+
+        // Nothing counts as given that was in no reply. What a scroll to a text passed by comes when it is scrolled back to, a text that
+        // was given before is found all the same, and after Take Over the whole page is new.
+        await bench.open("/long")
+        reply = await bench.send(.scroll, BrowserArguments(to: "number40."))
+        var had = Set(numbers(reply.text))
+        check(had.contains(40) && !had.contains(20), "A scroll to a text has its last screen: \(had.sorted())")
+        calls = 0
+        repeat { reply = await bench.send(.scroll, BrowserArguments(direction: "up")); had.formUnion(numbers(reply.text)); calls += 1 } while !reply.text.contains("top of the page") && calls < 40
+        check(had.isSuperset(of: 1 ... 40), "On the way back comes what it passed by: missing \(Set(1 ... 40).subtracting(had).sorted())")
+        reply = await bench.send(.scroll, BrowserArguments(to: "number12."))
+        check(reply.ok && reply.text.contains("the text \"number12.\" is in view"), "A text that was given before is found as well: \(reply.text.prefix(200))")
+        await bench.open("/long")
+        let taken = Task { await bench.send(.scroll, BrowserArguments(to: "end")) }
+        try await Task.sleep(for: .milliseconds(450))
+        bench.hub.takeOver(bench.chat.id)
+        let lost = await taken.value
+        bench.hub.handBack(bench.chat.id)
+        (all, calls) = ([], 0)
+        for goal in ["top", "end"] {
+            repeat { reply = await bench.send(.scroll, BrowserArguments(to: goal)); all += numbers(reply.text); calls += 1 } while reply.text.contains("to go on") && calls < 30
+        }
+        check(!lost.ok && Set(all) == Set(1 ... 160), "What was read for a reply that never came is given later: missing \(Set(1 ... 160).subtracting(all).sorted())")
+        // A part of the page that the window's edge cuts in two moves by its whole height, and is read in it.
+        bench.server.put("/half", title: "Half", style + "<h1>Half</h1><div style=\"height:500px\">Over it</div><div id=\"half\" style=\"height:700px;overflow:auto\"><button>First in the half</button>" + (1 ... 60).map(paragraph).joined() + "</div>")
+        let half = await bench.open("/half")
+        (all, calls) = ([], 0)
+        repeat {
+            reply = await bench.send(.scroll, BrowserArguments(ref: AnswersBench.ref(half, "First in the half"), direction: "down", to: "end"))
+            all += numbers(reply.text)
+            calls += 1
+        } while reply.text.contains("to go on") && calls < 12
+        check(all == Array(1 ... 60), "A part that stands half out of view is read without a gap: \(calls) calls, \(all) \(reply.text.prefix(160))")
+        // The same screen by screen, with the element that has long gone out of view.
+        let again = await bench.open("/half")
+        (all, calls) = ([], 0)
+        repeat {
+            reply = await bench.send(.scroll, BrowserArguments(ref: AnswersBench.ref(again, "First in the half"), direction: "down"))
+            all += numbers(reply.text)
+            calls += 1
+        } while !reply.text.contains("That is its end") && calls < 30
+        check(all == Array(1 ... 60) && calls > 3, "And screen by screen with the same ref, which goes on and doesn't begin again: \(calls) calls, \(all)")
+        reply = await bench.send(.scroll, BrowserArguments(ref: AnswersBench.ref(again, "First in the half")))
+        check(reply.ok && reply.text.contains("into view"), "Its ref alone brings it into view as before: \(reply.text.prefix(120))")
+        // More in view than one reply takes: it is given first, and only then the page moves on.
+        bench.server.put("/dense", title: "Dense", "<style>body{margin:0;font:7px/1.1 -apple-system} p{margin:0}</style>" + (1 ... 200).map(paragraph).joined())
+        await bench.open("/dense")
+        (all, calls) = ([], 0)
+        repeat { reply = await bench.send(.scroll); all += numbers(reply.text); calls += 1 } while (reply.text.contains("scroll again to go on") || !reply.text.contains("bottom of the page") && !reply.text.contains("at its end")) && calls < 40
+        check(all == Array(1 ... 200), "A page with more in view than a reply takes is given in turns: \(calls) calls, missing \(Set(1 ... 200).subtracting(all).sorted())")
+
+        // To a text: the screen it is on, not all before it.
+        await bench.open("/long")
+        reply = await bench.send(.scroll, BrowserArguments(to: "number90."))
+        check(reply.ok && reply.text.contains("the text \"number90.\" is in view") && numbers(reply.text).contains(90) && numbers(reply.text).count < 14, "To a text, with the screen it is on: \(reply.text)")
+        reply = await bench.send(.scroll, BrowserArguments(to: "no such words"))
+        check(reply.ok && reply.text.contains("did not show on the way") && reply.text.contains("This is the bottom of the page."), "A text that isn't there is said not to have shown, at the end: \(reply.text.prefix(300))")
+
+        // What the page loads as one scrolls belongs to it, and the end is the end only once nothing more comes.
+        await bench.open("/feed")
+        reply = await bench.send(.scroll, BrowserArguments(amount: 5))
+        check(!reply.text.contains("This is the bottom of the page.") || reply.text.contains("Story 60"), "While more is loading this is not the bottom: \(reply.text.prefix(300))")
+        reply = await bench.send(.scroll, BrowserArguments(to: "end"))
+        check(reply.text.count < BrowserHub.readBudget + 700 && !reply.text.contains("- link"), "Not with a list of the whole page beside the text either: \(reply.text.count) characters")
+        let text = reply.text, stories = (1 ... 60).filter { text.contains("Story \($0)\n") }.count
+        check(reply.ok && text.contains("Story 60\n") && text.contains("That was all") && text.contains("This is the bottom of the page.") && stories >= 40 && !text.contains("+ link"),
+              "To the end of a page that loads as one scrolls, with all it loaded and without each of its links: \(stories) stories, \(text.prefix(500))")
+
+        // A part that scrolls by itself: the text beside it is not in it.
+        let box = await bench.open("/box")
+        reply = await bench.send(.scroll, BrowserArguments(ref: AnswersBench.ref(box, "First in the box"), direction: "down", to: "end"))
+        check(reply.ok && numbers(reply.text).last == 40 && reply.text.contains("That is its end."), "Inside a part of the page too: \(reply.text.prefix(300))")
+
+        // The person can stop it.
+        await bench.open("/long")
+        let running = Task { await bench.send(.scroll, BrowserArguments(to: "no such words")) }
+        try await Task.sleep(for: .milliseconds(700))
+        bench.hub.takeOver(bench.chat.id)
+        let begun = ContinuousClock.now, stopped = await running.value, took = ContinuousClock.now - begun
+        let place = (try? await bench.hub.tabs[bench.chat.id]?.evaluate("return (scrollY + innerHeight) / document.documentElement.scrollHeight", in: .page)) as? Double ?? 1
+        check(!stopped.ok && stopped.error == .userControl && took < .seconds(1) && place < 0.9, "Take Over stops it on the way, at \(place): \(stopped.text)")
     }
 
     /// A select's list is a menu of the system's: no click at a point and no key opens it, and the reply says what does it.
@@ -512,7 +714,7 @@ extension Tests {
         reply = await bench.send(.scroll, BrowserArguments(amount: 500))
         check(reply.text.hasPrefix("Scrolled down 500 pixels (amount is in screens). Now about 2"), "A hundred screens and more are pixels: \(reply.text)")
         reply = await bench.send(.scroll, BrowserArguments(direction: "bottom"))
-        check(reply.text.hasPrefix("Scrolled down 20 screens. This is the bottom of the page."), "bottom goes to the end: \(reply.text)")
+        check(reply.text.hasPrefix("Scrolled down ") && reply.text.contains("This is the bottom of the page."), "bottom goes to the end: \(reply.text)")
         reply = await bench.send(.tabs, BrowserArguments(url: bench.server.url("/settings").absoluteString, action: "open"))
         check(reply.ok && reply.text.contains("Took action \"open\" as new.") && bench.hub.records(bench.chat.id).count == 2, "open is new for a tab: \(reply.text)")
         reply = await bench.send(.tabs, BrowserArguments(tab: "t1", action: "switch"))

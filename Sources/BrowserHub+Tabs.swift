@@ -79,6 +79,14 @@ extension BrowserHub {
         var known: Known?
         /// The page, by its generation, whose agent has heard that a form can be filled in one call.
         var told: Int?
+        /// The page, by its generation, that a scroll has read from: since then the agent knows what it was given, and no more.
+        var scrolled: Int?
+        /// The page, by its generation, whose agent has heard how a scroll goes on by itself.
+        var hinted: Int?
+        /// The element, by its ref, whose part of the page the scroll before moved, and the page.
+        var part: (generation: Int, ref: String)?
+        /// The lines of the page's list as the agent got it, and the page it was of.
+        var listed: (generation: Int, lines: [String])?
         /// The page, by its generation, whose agent has heard what Block Internet kept out of it.
         var lacks: Int?
         /// The agent's last view of the page: what the replies to actions tell the changes against.
@@ -187,6 +195,7 @@ extension BrowserHub {
         var restless: Bool { inner.restless }
         var idle: Bool { inner.idle }
         var unusedKey: Bool { inner.unusedKey }
+        func viewed(_ look: PageLook) async throws -> PageViewed { try await inner.viewed(look) }
         func evaluate(_ body: String, arguments: [String: Any], in world: WKContentWorld) async throws -> Any? {
             try await inner.evaluate(body, arguments: arguments, in: world)
         }

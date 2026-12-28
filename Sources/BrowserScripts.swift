@@ -191,6 +191,34 @@ struct PageMatch: Codable, Sendable, Equatable {
     var some: [PageElement] = []
 }
 
+/// What a scroll asks of the text in view. What it gets counts as given, and is not given again.
+struct PageLook: Sendable, Equatable {
+    /// The most characters. A paragraph that does not fit waits for the next look, whole.
+    var limit = BrowserHub.readBudget
+    /// Nothing is in the reply yet: a paragraph longer than any reply is cut then, not kept back for ever.
+    var empty = true
+    /// Where the scroll was when it was read last. Further than a screen from it the page goes back first.
+    var from: Double?
+    var across = false
+    /// Lines the agent has already, from the page's list.
+    var known: [String] = []
+    /// All that is in view, whether given or not, and none of it counts as given.
+    var peek = false
+    /// The reply with what was given never went out: all of it is new again.
+    var forget = false
+}
+
+/// The text that is in view and was not given before.
+struct PageViewed: Codable, Sendable, Equatable {
+    var lines: [String] = []
+    /// There is more in view than there was room for.
+    var more = false
+    /// Where the scroll was as this was read.
+    var at: Double?
+    /// The page had gone further than a screen since it was read last, and has gone back: nothing was read yet.
+    var far: Bool?
+}
+
 /// How wide the page is against the screen it is laid out for.
 struct PageWidth: Codable, Sendable, Equatable {
     /// An element that reaches past the screen's edge: `table#compare`, its name or first words, its width.
@@ -332,6 +360,11 @@ struct PageTarget: Codable, Sendable, Equatable {
     static func shift(_ tab: BrowserTab, by delta: CGVector) async throws -> PageScroller {
         try await call(evaluator(tab), "shift", Arguments(x: Double(delta.dx), y: Double(delta.dy)), as: PageScroller.self)
     }
+    /// The text that came into view and was in no reply yet.
+    static func viewed(_ tab: BrowserTab, _ look: PageLook) async throws -> PageViewed {
+        try await call(evaluator(tab), "viewed", Arguments(limit: look.limit, from: look.from, across: look.across, empty: look.empty, known: look.known,
+                                                           peek: look.peek, forget: look.forget), as: PageViewed.self)
+    }
     /// Whether the page is wider than its screen, and what makes it so.
     static func wide(_ tab: BrowserTab) async throws -> PageWidth { try await wide(evaluator(tab)) }
 
@@ -431,6 +464,13 @@ struct PageTarget: Codable, Sendable, Equatable {
         var field: Bool? = nil
         /// `text`: only the parts with these words.
         var find: String? = nil
+        /// `viewed`: see `PageLook`.
+        var from: Double? = nil
+        var across: Bool? = nil
+        var empty: Bool? = nil
+        var known: [String]? = nil
+        var peek: Bool? = nil
+        var forget: Bool? = nil
     }
     private struct Request: Encodable {
         let method: String

@@ -4,6 +4,7 @@
 
 ### New
 
+- **An agent reads a long page as it scrolls.** The reply to a scroll has the text that came into view, each part once, so the agent need not look at the page again after every screen. It can also go on to the end of a page, or until some words show, in one step: screen by screen before your eyes, with what the page loads on the way, and **Take Over** stops it at once.
 - **The agent waits less for its own pointer.** Where nobody can see the page, as behind another window or on another desktop, the pointer is there at once, and from field to field in a form it takes half the time. While you watch, it glides to each click as before.
 - **The Software Update window shows at a glance what is new.** Each change is a row that opens with a click, all that was mended is one, and Aster greets every version in its own way. Versions that came out between yours and the new one are named too.
 - **Tables in the Chat view are easier to read.** Each has a frame, its header small and grey, and a line between rows; columns are as wide as their words need, a cell of several lines has more room round it, and code looks as in the text. Select across cells and copy them into a spreadsheet or a letter as a table, or take the whole one with **Copy Table** at its corner. ⌘F finds words in tables too, and a table that is too wide goes sideways.

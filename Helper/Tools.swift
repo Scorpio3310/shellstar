@@ -135,6 +135,7 @@ extension BrowserTool {
         case (.text, "limit"), (.text, "maxchars"), (.text, "maxcharacters"): "amount"
         case (.screenshot, "fullpage"), (.screenshot, "full"): "all"
         case (.network, "filter"): "url"
+        case (.scroll, "until"), (.scroll, "text"), (.scroll, "untiltext"), (.scroll, "goal"): "to"
         case (.eval, "script"), (.eval, "code"), (.eval, "function"), (.eval, "javascript"), (.eval, "js"): "expression"
         case (.tabs, "tabid"): "tab"
         case (_, "tabid"): "tab"

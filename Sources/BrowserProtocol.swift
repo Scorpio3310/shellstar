@@ -142,25 +142,27 @@ struct BrowserArguments: Codable, Sendable, Equatable {
     var fields: [BrowserField]?
     /// `text`: only the parts of the text with these words.
     var find: String?
+    /// `scroll`: go on to the `end`, or until this text shows.
+    var to: String?
     /// `click`: `double`, `right` or `hover`. Nil: a plain click.
     var how: String?
 
     enum CodingKeys: String, CodingKey {
         case url, ref, x, y, text, key, value, direction, amount, timeout, role, name, scope, all, expression, device, width, height, failed
         case waitFor = "wait_for"
-        case tab, action, site, kinds, dialog, fields, find, how
+        case tab, action, site, kinds, dialog, fields, find, how, to
     }
 
     init(url: String? = nil, ref: String? = nil, x: Double? = nil, y: Double? = nil, text: String? = nil, key: String? = nil,
          value: String? = nil, direction: String? = nil, amount: Int? = nil, timeout: Double? = nil, role: String? = nil,
          name: String? = nil, scope: String? = nil, all: Bool? = nil, expression: String? = nil, device: String? = nil,
          width: Int? = nil, height: Int? = nil, failed: Bool? = nil, waitFor: String? = nil, tab: String? = nil, action: String? = nil,
-         site: String? = nil, kinds: String? = nil, dialog: String? = nil, fields: [BrowserField]? = nil, find: String? = nil, how: String? = nil) {
+         site: String? = nil, kinds: String? = nil, dialog: String? = nil, fields: [BrowserField]? = nil, find: String? = nil, how: String? = nil, to: String? = nil) {
         self.url = url; self.ref = ref; self.x = x; self.y = y; self.text = text; self.key = key; self.value = value
         self.direction = direction; self.amount = amount; self.timeout = timeout; self.role = role; self.name = name
         self.scope = scope; self.all = all; self.expression = expression; self.device = device; self.width = width
         self.height = height; self.failed = failed; self.waitFor = waitFor; self.tab = tab; self.action = action
-        self.site = site; self.kinds = kinds; self.dialog = dialog; self.fields = fields; self.find = find; self.how = how
+        self.site = site; self.kinds = kinds; self.dialog = dialog; self.fields = fields; self.find = find; self.how = how; self.to = to
     }
     /// The ref without a leading `@`, or nil.
     var element: String? {
@@ -307,9 +309,10 @@ struct BrowserTool: Sendable {
                                  .init(name: "value", type: "string", required: true, summary: "option value or label"),
                                  dialogParameter],
                     positional: ["ref", "value"]),
-        BrowserTool(command: .scroll, summary: "Scroll the page, an element into view, or the list an element is in.",
+        BrowserTool(command: .scroll, summary: "Scroll the page, an element into view, or the list an element is in. The reply has the text that came into view.",
                     parameters: [.init(name: "direction", type: "string", required: false, summary: "up, down, left, right", standard: "\"down\""),
                                  .init(name: "amount", type: "integer", required: false, summary: "screens", standard: "1", minimum: 1),
+                                 .init(name: "to", type: "string", required: false, summary: "go on: end, or until this text shows"),
                                  .init(name: "ref", type: "string", required: false, summary: "element to bring into view, by name or ref; with a direction, the part it is in scrolls")],
                     positional: ["direction"]),
         BrowserTool(command: .wait, summary: "Wait until text or an element shows, or the URL contains something: give one of text, ref or url.",

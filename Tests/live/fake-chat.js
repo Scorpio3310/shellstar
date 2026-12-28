@@ -141,7 +141,7 @@ function plan(body) {
       if (m[1] === 'cmd' ? results : results >= 40) return done('The command said');
       const t = find(list, SHELL) || findLike(list, /shell|bash|exec|command|terminal/i);
       if (!t) return [{ kind: 'text', text: 'There is no shell tool among: ' + list.map((t) => t.name).join(', ') }];
-      return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify(args(t, { command: arg || 'echo made-by-the-harness > made.txt && echo made', fill: ['description'] })) }];
+      return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify(args(t, { command: (arg || 'echo made-by-the-harness > made.txt && echo made') + (m[1] === 'loop' && process.env.FAKE_VARIES ? ' # ' + (results + 1) : ''), fill: ['description'] })) }];
     }
     // One that doesn't take a no: the command again after the first answer.
     case 'twice': {
@@ -156,13 +156,23 @@ function plan(body) {
       // What a subagent was refused, as it can't ask, the main agent does itself.
       const left = each.length === results && /rule which prevents you|no way to ask the person/.test(last) && find(list, SHELL);
       if (left) return [{ kind: 'call', name: left.name, call, arguments: JSON.stringify(args(left, { command: arg.split(' | ').pop().replace(/^\w+ /, ''), fill: ['description'] })) }];
-      if (results) return [{ kind: 'text', text: 'The subagents are at work.' }];
+      if (results && !(results === 1 && find(list, ['tool_search']) && find(list, ['tool_call']))) return [{ kind: 'text', text: 'The subagents are at work.' }];
       const script = find(list, ['run_typescript']);
       // Mistral Vibe starts them in a program of the model's.
       if (script) return [{ kind: 'call', name: script.name, call, arguments: JSON.stringify({ code: 'async function main() {\n' + (together ? '  await Promise.all([\n' : '') + each.map((message, i) => (together ? '  ' : '  await ') + 'tools.agents.spawn(' + JSON.stringify({ name: 'one' + i, message, instructions: 'Do as you are told.' }) + (together ? '),' : ');')).join('\n') + (together ? '\n  ]);' : '') + '\n  return "started";\n}' }) }];
       const t = find(list, ['task', 'subagent', 'agent', 'delegate_task', 'delegate']);
+      // Qwen Code keeps its agents back until the model looks them up, and has them called through another tool.
+      const search = find(list, ['tool_search']), through = find(list, ['tool_call']);
+      if (!t && search && through) {
+        if (!results) return [{ kind: 'call', name: search.name, call, arguments: JSON.stringify(search.parameters.properties.queries ? { queries: ['agent'] } : { query: 'select:agent' }) }];
+        if (results > 1) return [{ kind: 'text', text: 'The subagents are at work.' }];
+        const calls = each.map((words, i) => ({ name: 'agent', arguments: { description: 'Part ' + (i + 1), prompt: words, subagent_type: process.env.FAKE_AGENT || 'general-purpose', ...(process.env.FAKE_BEHIND ? { run_in_background: true } : {}) } }));
+        return through.parameters.properties.calls ? [{ kind: 'call', name: through.name, call, arguments: JSON.stringify({ calls }) }] : calls.map((one, i) => ({ kind: 'call', name: through.name, call: call + 'abcdefgh'[i], arguments: JSON.stringify(one) }));
+      }
       if (!t) return [{ kind: 'text', text: 'There is no tool for subagents among: ' + list.map((t) => t.name).join(', ') }];
-      return each.map((words, i) => ({ kind: 'call', name: t.name, call: call + 'abcdefgh'[i], arguments: JSON.stringify(args(t, { over: { prompt: words, description: 'Part ' + (i + 1), subagent_type: 'general' } })) }));
+      // Hermes Agent takes all of them in one call.
+      if (t.name === 'delegate_task') return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify({ tasks: each.map((goal) => ({ goal, context: 'Canned' })) }) }];
+      return each.map((words, i) => ({ kind: 'call', name: t.name, call: call + 'abcdefgh'[i], arguments: JSON.stringify(args(t, { over: { prompt: words, goal: words, description: 'Part ' + (i + 1), subagent_type: process.env.FAKE_AGENT || 'general', run_in_background: true, background: true }, enumPick: ['general-purpose', 'background'], fill: process.env.FAKE_BEHIND ? ['run_in_background', 'background', 'mode'] : [] })) }));
     }
     case 'write': {
       if (results) return done('The write said');

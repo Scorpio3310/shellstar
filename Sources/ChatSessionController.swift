@@ -158,7 +158,7 @@ final class ChatSessionController {
     /// What the person sent while a turn ran, oldest first: it goes once the turn has ended (see `queue`), and what waits
     /// for the engine once it is the chat's turn (see ChatTurns.swift).
     var queued: [ChatQueuedMessage] = [] {
-        didSet { if queued.isEmpty { waitsNoMore() } }
+        didSet { if queued.allSatisfy(\.kept) { waitsNoMore() } }
     }
     /// What the queue waits for while another chat, or the benchmark, has the engine. Nil while it does not.
     var held: ChatHeld? { didSet { if held != oldValue { meter.stands(held) } } }

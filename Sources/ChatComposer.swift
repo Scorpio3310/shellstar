@@ -121,7 +121,7 @@ struct ChatComposer: View {
                 ChatQueuedRow(message: message, place: place, count: queued.count,
                               edit: { Task { await conversation.takeToField(message.id); focused = true } },
                               command: conversation.command(in: message) != nil,
-                              held: held != nil, anyway: anyway,
+                              held: held != nil, anyway: anyway, rests: conversation.resting,
                               time: conversation.time(of: message, short: (fieldWidth ?? 600) < 460),
                               choose: { when in Task { await conversation.setWhen(message.id, when) } },
                               stopStep: { Task { await conversation.asked { try await conversation.stopStep(message.id) } } },
@@ -800,6 +800,8 @@ struct ChatQueuedRow: View {
     var held = false
     /// Send Anyway, on the first message of those that wait for the engine.
     var anyway: (() -> Void)? = nil
+    /// The line over the queue says what waits (`ChatSessionController.resting`). While a turn runs a row that is kept says so itself.
+    var rests = true
     /// When it is read, and what can be chosen instead. Nil for one that no turn is under way for.
     var time: ChatQueuedTime? = nil
     var choose: (ChatWhen) -> Void = { _ in }
@@ -845,7 +847,7 @@ struct ChatQueuedRow: View {
                 Text(why).font(.system(size: type.meta)).lineLimit(1).truncationMode(.tail).layoutPriority(1).padding(.horizontal, 6)
                     .help(why + ". It was taken out of the chat, as nothing shows that the model has read it. Send gives it once more.")
             }
-            if message.doubted, count > 1 { Text("May have been read").font(.system(size: type.meta)).lineLimit(1).fixedSize().padding(.horizontal, 6) }
+            if message.kept, message.why == nil, message.doubted ? count > 1 || !rests : !rests { Text(message.doubted ? "May have been read" : "Not sent yet").font(.system(size: type.meta)).lineLimit(1).fixedSize().padding(.horizontal, 6) }
             if time?.fixed != true { buttons }
         }
         .font(.system(size: type.step)).foregroundStyle(ChatInk.secondary)

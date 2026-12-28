@@ -1321,6 +1321,8 @@ struct ChatQueuedMessage: Equatable, Identifiable, Sendable {
     var why: String?
     /// The harness had it as the app went, and nothing says whether the model read it.
     var doubted = false
+    /// The model may have it, or didn't take it twice: only the person's own Send gives it again, never another message's.
+    var unsure: Bool { kept && (doubted || why != nil) }
     /// The turn is stopped for it, and it says so to the model.
     var stopped = false
     /// The app's own: a failure of the project's check that goes back (`CheckMessage`).
@@ -1667,7 +1669,7 @@ extension ChatSessionController {
         // Behind the messages that were kept, in their order: one that goes alone would overtake them.
         if resting, editing == nil {
             queue()
-            return sendResting()
+            return sendResting(all: false)
         }
         var text = draft.trimmingCharacters(in: .whitespacesAndNewlines), files = attachments
         draft = ""
@@ -1690,7 +1692,8 @@ extension ChatSessionController {
             // waited on its own, and the one that woke first was not always the first sent (QA round 4, N1). One that a
             // quit had left in the queue goes before them: it kept this one from ever going.
             guard queued.contains(where: { $0.id == waiting.id }), !opening else { return }
-            let first = queued.removeFirst()
+            release(all: false)
+            let first = queued.remove(at: queued.firstIndex { !$0.kept } ?? 0)
             (text, files) = (first.text, first.attachments)
             opening = true
         }
@@ -1906,6 +1909,8 @@ extension ChatSessionController {
             // One that the harness begins the next turn with, or that is on its way there: it says so, or it stays here.
             let has = stop == .cancelled ? [] : queued.filter { $0.given != nil }
             queued.removeAll { $0.given != nil && stop != .cancelled }
+            let unsure = queued.filter(\.unsure)
+            queued.removeAll(where: \.unsure)
             // What the person said to do instead of a refused call still goes: it is the answer to the refusal.
             let instead = queued.filter(\.instead)
             queued.removeAll(where: \.instead)
@@ -1914,7 +1919,7 @@ extension ChatSessionController {
             if queued.count == 1, draft.isEmpty { commands = [] }
             queued.removeAll { message in commands.contains { $0.id == message.id } }
             unqueue()
-            queued = has + instead + commands.map { var kept = $0; kept.kept = true; return kept }
+            queued = has + instead + unsure + commands.map { var kept = $0; kept.kept = true; return kept }
             guard !instead.isEmpty else { return }
         }
         // The next turn begins with one the harness has, and its end sends the rest.
@@ -1923,15 +1928,16 @@ extension ChatSessionController {
         if queued.contains(where: \.instead) { line?.pass() } else if line?.enter(self) == false { return }
         goOn()
     }
-    /// Gives every queued message back to the composer, before what it holds now.
+    /// Gives every queued message back to the composer, before what it holds now. One that the model may have stays, and says so.
     func unqueue() {
+        let unsure = queued.filter(\.unsure), queued = queued.filter { !$0.unsure }
         guard !queued.isEmpty else { return }
         // A failure that the check was to send back is not the person's to go on with.
         if queued.contains(where: \.returned) { checker?.withdrawn() }
         let words = queued.filter { !$0.own }.map { ChatMidway.plain($0.text) } + [draft.trimmingCharacters(in: .whitespacesAndNewlines)]
         draft = words.filter { !$0.isEmpty }.joined(separator: "\n\n")
         attachments = queued.flatMap(\.attachments) + attachments.filter { file in !queued.contains { $0.attachments.contains(file) } }
-        queued = []
+        self.queued = unsure
     }
 
     /// The person's answer on a question's card. Skip answers nothing.

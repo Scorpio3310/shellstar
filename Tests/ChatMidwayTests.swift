@@ -73,6 +73,7 @@ extension Tests {
         try await chatMidwayQueue()
         try await chatMidwayQueueEnds()
         try await chatMidwayAfterStop()
+        try await chatMidwayUnsure()
         try await chatMidwayClaudeStopped()
         try await chatMidwayOrder()
         try await chatMidwayField()
@@ -743,6 +744,51 @@ extension Tests {
     }
 
     // MARK: The queue
+
+    /// One that the model may have goes again only by a Send of its own: not with another message, not at a turn's end, and a Stop leaves it.
+    static func chatMidwayUnsure() async throws {
+        func chat(_ fake: FakeChatEngine) -> ChatSessionController { ChatSessionController(harness: "vibe", folder: "/Users/person/midway", model: "m") { _ in fake } }
+        func sent(_ fake: FakeChatEngine) async -> [String] { await fake.asked.filter { $0.hasPrefix("send") } }
+        func rows(_ chat: ChatSessionController) -> [String] { chat.queued.map { $0.text + ($0.kept ? " kept" : "") + ($0.doubted ? "?" : "") } }
+        // After a start: one that may have been read, one that wasn't, and a new one.
+        var fake = FakeChatEngine(harness: "vibe", adding: .kept), one = chat(fake)
+        let left = KeptComposer.Message.Left(written: Date(), step: true, given: true)
+        one.queued = [ChatQueuedMessage(text: "Also the tax", kept: true, left: left, doubted: true), ChatQueuedMessage(text: "And the notes", kept: true)]
+        one.draft = "Now the export"
+        try await one.enter()
+        _ = await commandSoon { one.status == .working && one.queued.count == 1 }
+        var went = await sent(fake)
+        check(went == ["send And the notes\n\nNow the export"] && rows(one) == ["Also the tax kept?"], "Return on a new message sends what surely waits, and not what may have been read: \(went) \(rows(one))")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { one.status == .idle }
+        try await one.sendNow(one.queued[0].id)
+        _ = await commandSoon { one.status == .working }
+        went = await sent(fake)
+        check(went.last == "send Also the tax" && one.queued.isEmpty, "Its own Send gives it: \(went)")
+        await one.end()
+        // In a turn: the harness can't say whether it has the first, and the second waits for the turn's end.
+        for stops in [false, true] {
+            fake = FakeChatEngine(harness: "vibe", adding: .kept)
+            one = chat(fake)
+            try await one.send("Go")
+            _ = await commandSoon { one.status == .working }
+            one.draft = "Also the tax"
+            try await one.enter()
+            _ = await commandSoon { one.queued.first?.given?.isEmpty == false }
+            await fake.say(.unsaid(id: "added-1", kept: true, why: "It answered with an error"))
+            one.draft = "Then the notes"
+            one.queue()
+            _ = await commandSoon { one.queued.contains(where: \.unsure) }
+            if stops { await one.stop() } else { await fake.say(.turnEnded(.endTurn, usage: nil)) }
+            _ = await commandSoon { one.queued.count == 1 }
+            try await Task.sleep(for: .milliseconds(80))
+            went = await sent(fake)
+            check(went == ["send Go"] + (stops ? [] : ["send Then the notes"]) && rows(one) == ["Also the tax kept"] && one.draft == (stops ? "Then the notes" : ""),
+                  "At the turn's end \(stops ? "by Stop the other comes back into the field" : "the other goes alone"), and that one waits on: \(went) \(rows(one)) \(one.draft)")
+            await one.end()
+            check(rows(one) == ["Also the tax kept"], "also as the program ends: \(rows(one))")
+        }
+    }
 
     /// After the person's Stop nothing goes by itself, also what is written while the harness still stops, and however the turn ends then.
     static func chatMidwayAfterStop() async throws {

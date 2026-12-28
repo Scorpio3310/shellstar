@@ -410,16 +410,21 @@ extension ChatSessionController: ChatInLine {
         guard held == nil, transcript.openTurn == nil, !opening, phase != .starting else { return false }
         return queued.contains(where: \.kept)
     }
-    /// Send over the queue: what was kept goes, all of it, in its order.
-    func sendResting() {
+    /// Send over the queue: what was kept goes, all of it, in its order. With another message (`all` false) goes what surely wasn't sent
+    /// yet; one that the model may have waits on for a Send of its own.
+    func sendResting(all: Bool = true) {
         guard resting else { return }
-        for index in queued.indices { queued[index].kept = false }
+        release(all: all)
         sends += 1
         guard line?.enter(self) ?? true else { return }
         goOn()
     }
 
-    /// Sends what waits, as one message, as the terminals send their queues; a command goes alone. Each stays in the queue,
+    func release(all: Bool) {
+        for index in queued.indices where all || !queued[index].unsure { queued[index].kept = false }
+    }
+
+    /// Sends what waits, as one message, as the terminals send their queues; a command goes alone. What is kept waits on. Each stays in the queue,
     /// where it can still be taken out, until the program has been seen to run. What does not go is given back to the
     /// composer.
     func goOn() {
@@ -429,14 +434,15 @@ extension ChatSessionController: ChatInLine {
                 _ = try await ready()
                 // Another turn began meanwhile: its end sends the rest.
                 guard transcript.openTurn == nil else { return }
-                guard !queued.isEmpty else { line?.leave(); return }
-                let command = command(in: queued[0])
-                waiting = command != nil || queued[0].slash ? [queued[0]] : Array(queued.prefix { self.command(in: $0) == nil && !$0.slash })
-                queued.removeFirst(waiting.count)
+                let due = queued.filter { !$0.kept }
+                guard !due.isEmpty else { line?.leave(); return }
+                let command = command(in: due[0])
+                waiting = command != nil || due[0].slash ? [due[0]] : Array(due.prefix { self.command(in: $0) == nil && !$0.slash })
+                queued.removeAll { one in waiting.contains { $0.id == one.id } }
                 if let command {
                     meter.gaveUp()
                     try await carryOut(command.command, arguments: command.arguments)
-                    if !queued.isEmpty { afterCommand() }
+                    if !queued.allSatisfy(\.kept) { afterCommand() }
                 } else {
                     try await send(waiting.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n"), attachments: waiting.flatMap(\.attachments))
                 }
@@ -464,7 +470,7 @@ extension ChatSessionController: ChatInLine {
     private func afterCommand() {
         Task {
             try? await Task.sleep(for: commandLull)
-            guard !queued.isEmpty, held == nil, !busy else { return }
+            guard !queued.allSatisfy(\.kept), held == nil, !busy else { return }
             line?.leave()
             if line?.enter(self) ?? true { goOn() }
         }

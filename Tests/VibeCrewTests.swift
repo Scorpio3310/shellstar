@@ -541,7 +541,7 @@ extension Tests {
         try await engine.send(ChatUserMessage(text: "Go"))
         await watch.wait { vibeRow($0, "2") != nil && $0.acpTexts == ["They are at work."] }
         if let asked = prompts.all.first { program.reply(asked, #"{"stopReason":"end_turn"}"#) }
-        var chat = await watch.wait { $0.crew != nil || $0.openTurn == nil }
+        var chat = await watch.wait { $0.crew?.working == 2 || $0.openTurn == nil }
         check(chat.openTurn != nil && chat.crew?.words == "2 agents at work" && vibeRow(chat, "1")?.status == .running && vibeRow(chat, "1")?.title == "Task 1 and report",
               "acp: Vibe's reply is over and its subagents work: so does the chat: \(chat.session.status) \(chat.crew?.words ?? "-") \(vibeRow(chat, "1").map { "\($0.status) \($0.title)" } ?? "-")")
         check(chat.agents.all.map(\.step) == ["Running npm test", "Running npm test"] && chat.agents.all.map(\.task) == ["Task 1 and report", "Task 2 and report"], "acp: and what each does: \(chat.agents.all.map { $0.step ?? "-" })")
@@ -580,9 +580,9 @@ extension Tests {
         try await engine.send(ChatUserMessage(text: "Go"))
         await watch.wait { vibeRow($0, "2") != nil && $0.acpTexts == ["They are at work."] }
         if let asked = prompts.all.first { program.reply(asked, #"{"stopReason":"end_turn"}"#) }
-        await watch.wait { $0.crew != nil }
+        await watch.wait { $0.crew?.working == 2 }
         let went = try await engine.steer(ChatUserMessage(text: "And say hello"))
-        var chat = await watch.wait { $0.acpTexts.last == "Hello" && $0.crew != nil }
+        var chat = await watch.wait { $0.acpTexts.last == "Hello" && $0.crew?.working == 2 }
         check(went && prompts.all.count == 2 && chat.openTurn != nil && chat.turns.count == 1 && chat.crew?.words == "2 agents at work" && made.all.count == 1 && !program.methods.contains("session/cancel"),
               "acp: a message sent now while only Vibe's subagents work is answered beside them: \(went) \(chat.acpTexts) \(chat.crew?.words ?? "-") \(made.all.count) \(program.methods)")
         for child in ["child-1", "child-2"] { records.write(child, VibeRecords.says("Report"), VibeRecords.done) }

@@ -557,14 +557,14 @@ extension Tests {
             return await bench.open("/" + name)
         }
         let nothing = "\nNo change seen on the page.\n", itself = "The page changes by itself: ", told = "This same click changed nothing"
-        // What changes once a second does so a while after each click: at the very moment of one it would pass for the click's.
-        func ticks(_ says: String) -> String {
-            "<script>let n = 0; const tick = () => t.textContent = \(says); let i = setInterval(tick, 1000); addEventListener('click', () => { clearInterval(i); setTimeout(() => { tick(); i = setInterval(tick, 1000) }, 300) }, true)</script>"
+        // Each changes a while after a click, and then again and again: at the very moment of the click it would pass for the click's.
+        func ticks(_ does: String, every pause: Int = 1000) -> String {
+            "<script>let n = 0; const tick = () => { \(does) }; let i = setInterval(tick, \(pause)); addEventListener('click', () => { clearInterval(i); setTimeout(() => { tick(); i = setInterval(tick, \(pause)) }, 300) }, true)</script>"
         }
-        for (name, clock) in [("clock", "<p id=t></p>" + ticks("new Date(2026, 0, 5, 12, 0, ++n).toLocaleTimeString()")),
-                              ("line", "<p>In the shop it is <b id=t>-</b> now, and open.</p><script>setInterval(() => t.textContent = new Date().toISOString(), 250)</script>"),
-                              ("countdown", "<button id=t>Send again in 90 s</button><script>let n = 90; setInterval(() => t.firstChild.data = 'Send again in ' + (--n) + ' s', 400)</script>"),
-                              ("second", "<p id=t>12:00:00</p>" + ticks("'12:00:' + String(++n % 60).padStart(2, '0')"))] {
+        for (name, clock) in [("clock", "<p id=t></p>" + ticks("t.textContent = new Date(2026, 0, 5, 12, 0, ++n).toLocaleTimeString()")),
+                              ("line", "<p>In the shop it is <b id=t>-</b> now, and open.</p>" + ticks("t.textContent = new Date().toISOString()", every: 250)),
+                              ("countdown", "<button id=t>Send again in 90 s</button>" + ticks("t.firstChild.data = 'Send again in ' + (90 - ++n) + ' s'", every: 400)),
+                              ("second", "<p id=t>12:00:00</p>" + ticks("t.textContent = '12:00:' + String(++n % 60).padStart(2, '0')"))] {
             let page = await put(name, clock + "<p><button>Dead</button> <button onclick=\"m.textContent = 'Sent 1 of 3'\">Send</button></p><p id=m></p>")
             var texts: [String] = []
             for _ in 1 ... 3 { texts.append(await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(page, "button \"Dead\""))).text) }

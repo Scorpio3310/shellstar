@@ -10,6 +10,7 @@ extension Tests {
         engineAskReads()
         engineAskSchemas()
         try await doorServes(root)
+        try await doorHead()
         try await doorHangsUp()
         try await doorSwitched()
         try await doorSandbox(root)
@@ -293,7 +294,6 @@ extension Tests {
         defer { engine.stop() }
         engine.answers.withLock {
             $0["POST /v1/messages"] = (200, #"{"answer":1}"#)
-            $0["POST /v1/messages?beta=true"] = (200, #"{"answer":2}"#)
             $0["GET /v1/models/org/name"] = (200, "{}")
             for path in ["POST /v1/web/fetch", "POST /v1/web/search", "GET /admin/api/activity", "POST /v1/mcp/execute", "POST /v1/models/m/unload", "GET /"] { $0[path] = (200, "ENGINE") }
         }
@@ -303,7 +303,7 @@ extension Tests {
         check(answer == (200, #"{"answer":1}"#) && engine.bodies.withLock { $0 } == [body], "The model's request goes to the engine as it is, and its answer comes back: \(answer)")
         check(engine.asked.withLock { $0 } == ["POST /v1/messages | Authorization: Bearer the-engines-key"], "with the engine's key in the place of the chat's")
         let beta = await send(door, "/v1/messages?beta=true", body), entry = await send(door, "/v1/models/org/name")
-        check(beta.text == #"{"answer":2}"# && entry.status == 200, "so do its other ways to be asked")
+        check(beta.text == #"{"answer":1}"# && entry.status == 200 && !engine.asked.withLock { $0 }.contains { $0.contains("?") }, "so do its other ways to be asked, and what stands behind the address stays here")
         let before = engine.asked.withLock { $0.count }
         for (method, path) in [("POST", "/v1/web/fetch"), ("POST", "/v1/web/search"), ("GET", "/admin/api/activity"), ("POST", "/v1/mcp/execute"), ("POST", "/v1/models/m/unload"), ("POST", "//v1/web/fetch"), ("POST", "/v1/messages/../web/fetch"),
                                ("GET", "/v1/models/../../admin/api/activity"), ("PUT", "/v1/messages"), ("GET", "/v1/messages")] {
@@ -342,6 +342,26 @@ extension Tests {
         check(elsewhere.status == 502 && elsewhere.text.contains("which is not this Mac any more, so nothing was sent there"), "An engine by a number that this Mac has no more is not looked for on another computer: \(elsewhere)")
         let gone = try opened(1), missing = await send(gone, "/v1/messages", body)
         check(missing.status == 502 && missing.text.contains("oMLX does not answer"), "An engine that isn't there is said to be: \(missing)")
+    }
+
+    /// Of a request's head the engine gets what it needs, and nothing that the door doesn't know.
+    private static func doorHead() async throws {
+        let listener = try BenchProxy.listen(), got = Mutex("")
+        Thread.detachNewThread {
+            let client = accept(listener.fd, nil, nil)
+            var buffer: [UInt8] = []
+            _ = Wire.head(client, &buffer, limit: 65536, patience: 5)
+            got.withLock { $0 = String(decoding: buffer, as: UTF8.self) }
+            _ = Wire.send(client, Array("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".utf8), within: 5)
+            close(client)
+            close(listener.fd)
+        }
+        let door = try opened(listener.port)
+        defer { door.end() }
+        let answer = await send(door, "/v1/messages?beta=true&model=other", "{}", headers: ["anthropic-version": "2023-06-01", "anthropic-beta": "a", "x-api-key": door.token, "x-model": "other", "X-Forwarded-For": "1.2.3.4", "Cookie": "a=b", "Content-Type": "application/json"])
+        let lines = got.withLock { $0 }.components(separatedBy: "\r\n\r\n")[0].components(separatedBy: "\r\n"), names = Set(lines.dropFirst().map { $0.prefix { $0 != ":" }.lowercased() })
+        check(answer.status == 200 && lines.first == "POST /v1/messages HTTP/1.1" && names.isSuperset(of: ["anthropic-version", "anthropic-beta", "content-type", "authorization", "x-api-key", "content-length"])
+              && names.isSubset(of: ["host", "accept", "user-agent", "accept-encoding", "content-length", "connection", "content-type", "anthropic-version", "anthropic-beta", "authorization", "x-api-key"]), "The engine gets the head's known fields alone: \(lines)")
     }
 
     /// An answer comes in pieces as the engine writes them, and an engine whose chat has hung up is let go at once.

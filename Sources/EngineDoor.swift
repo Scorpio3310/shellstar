@@ -453,6 +453,9 @@ final class EngineDoor: Sendable, Equatable {
             }
         }
 
+        /// The fields of a request's head that go on to the engine. The two with the key get the engine's.
+        private static let fields: Set<String> = ["accept", "content-type", "user-agent", "anthropic-version", "anthropic-beta", "authorization", "x-api-key"]
+
         /// One connection, one request.
         private func serve(_ client: Int32) {
             let limits = setup.limits
@@ -541,7 +544,11 @@ final class EngineDoor: Sendable, Equatable {
             }
             guard enter(engine) else { close(engine); return }
             defer { leave(engine) }
-            let outgoing = BenchProxy.forwarded(head, host: setup.host, port: setup.port, key: setup.key(), length: method == "POST" ? body.count : nil)
+            // Nor does more of the head go on than the engine needs: what stands behind the address, and other fields, can ask for things too.
+            var asked = head
+            asked.words[1] = path
+            asked.fields = head.fields.filter { Self.fields.contains($0.name.lowercased()) }
+            let outgoing = BenchProxy.forwarded(asked, host: setup.host, port: setup.port, key: setup.key(), length: method == "POST" ? body.count : nil)
             guard Wire.send(engine, Array(outgoing.utf8) + body, within: 300) else { return say(502, "\(setup.name) did not take the request.") }
             body = []
             relay(engine, client, &record)

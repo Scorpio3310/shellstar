@@ -158,6 +158,7 @@ struct SidebarList: View {
                 }
                 Button("Show in Finder", systemImage: "folder") { if LooseChats.is(chat.folder) { state.revealLoose() } else { state.reveal(Project(path: chat.folder)) } }
                 KeepAwakeToggle(state: state, chat: chat)
+                if chat.mode != .update { AwayItem(state: state, chat: chat, symbol: AwayLineView.symbol) }
                 // The Chat view has it in the composer's mode menu.
                 if chat.conversation == nil, chat.mode != .update, !chat.over { FenceToggle(state: state, chat: chat, on: chat.fence?.on == true) }
                 // What it sent and got, in the Network History window.
@@ -341,7 +342,10 @@ struct SidebarChatRow: View {
                             // Its program runs no more: it is there to go on with.
                             .foregroundStyle(lit ? .white : mood.over && !chosen ? quiet : .primary)
                         Spacer(minLength: 4)
-                        if chat.wakeful {
+                        if let away = chat.away {
+                            Image(systemName: AwayLineView.symbol).font(small).foregroundStyle(quiet)
+                                .help("On its own until " + LaterClock().time(away.until))
+                        } else if chat.wakeful {
                             Image(systemName: KeepAwakeToggle.symbol(on: true)).font(small).foregroundStyle(quiet)
                                 .help("Keeps the Mac awake while it runs")
                         }
@@ -388,7 +392,7 @@ struct SidebarChatRow: View {
         // Without a kind the row is an unknown element to VoiceOver, and what its value says is lost.
         .accessibilityAddTraits(.isStaticText)
         .accessibilityLabel("\(title), \(chat.harness.name), \(words)")
-        .accessibilityValue(chat.wakeful ? chat.status + ", keeps the Mac awake" : chat.status)
+        .accessibilityValue(chat.away.map { chat.status + ", on its own until " + LaterClock().time($0.until) } ?? (chat.wakeful ? chat.status + ", keeps the Mac awake" : chat.status))
         .accessibilityAction(named: "Close Chat", close)
     }
     private nonisolated static let space = "SidebarChatRow"

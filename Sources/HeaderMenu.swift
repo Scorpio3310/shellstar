@@ -20,6 +20,7 @@ struct HeaderMenu: View {
         Section {
             KeepAwakeToggle(state: state, chat: chat).labelStyle(.titleOnly)
             if chat.mode != .update {
+                AwayItem(state: state, chat: chat)
                 // What is asked for: a switch waits for the end of a reply, or asks (see `PickerState.switchNetwork`).
                 let wanted = hub.wanted(chat.id)
                 MenuSwitch(title: "Block Internet", note: hub.waiting[chat.id] != nil && wanted.blocked != hub.blocked.contains(chat.id) ? "When the reply ends" : nil,

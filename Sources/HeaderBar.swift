@@ -60,6 +60,8 @@ enum HeaderFact: Equatable, CaseIterable, Identifiable {
     case blocked
     /// The chat keeps the Mac awake.
     case awake
+    /// The chat goes on without the person, until when. The Mac stays awake for it too, so the two never stand beside each other.
+    case alone
 
     var id: Self { self }
     var words: String {
@@ -67,6 +69,7 @@ enum HeaderFact: Equatable, CaseIterable, Identifiable {
         case .leaves: "Prompts Leave This Mac"
         case .blocked: "Internet Blocked"
         case .awake: "Kept Awake"
+        case .alone: "On Its Own"
         }
     }
     var symbol: String {
@@ -74,11 +77,12 @@ enum HeaderFact: Equatable, CaseIterable, Identifiable {
         case .leaves: "cloud.fill"
         case .blocked: "shield.fill"
         case .awake: KeepAwakeToggle.symbol(on: true)
+        case .alone: AwayLineView.symbol
         }
     }
     /// The first two are said by the Network page while it is open beside the chat, and by the bar when it is not.
-    static func all(leaves: Bool, blocked: Bool, awake: Bool, networkOpen: Bool) -> [HeaderFact] {
-        [leaves && !networkOpen ? .leaves : nil, blocked && !networkOpen ? .blocked : nil, awake ? .awake : nil].compactMap { $0 }
+    static func all(leaves: Bool, blocked: Bool, awake: Bool, alone: Bool = false, networkOpen: Bool) -> [HeaderFact] {
+        [leaves && !networkOpen ? .leaves : nil, blocked && !networkOpen ? .blocked : nil, alone ? .alone : awake ? .awake : nil].compactMap { $0 }
     }
 }
 
@@ -202,7 +206,7 @@ struct HeaderToolbar: ToolbarContent {
         if (again + (plan.pages?.parted == true ? 1 : 0)).isMultiple(of: 2) { items(plan) } else { items(plan) }
     }
 
-    private var facts: [HeaderFact] { HeaderFact.all(leaves: state.promptsLeave(chat), blocked: blocked, awake: chat.wakeful, networkOpen: networkOpen) }
+    private var facts: [HeaderFact] { HeaderFact.all(leaves: state.promptsLeave(chat), blocked: blocked, awake: chat.wakeful, alone: chat.away != nil, networkOpen: networkOpen) }
     private var plan: HeaderPlan {
         let engine = ChatHeader.Facts(state)
         return HeaderPlan.of(room: room, wanted: HeaderTitle<EmptyView>.width(SidebarWords.title(chat), state.headerLine(chat)), facts: facts,
@@ -351,7 +355,7 @@ struct HeaderFacts: View {
                 Button { act(fact) } label: {
                     HStack(spacing: Self.step) {
                         Image(systemName: fact.symbol).font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(fact == .awake ? Color.accentColor : ink(fact))
+                            .foregroundStyle(fact == .awake || fact == .alone ? Color.accentColor : ink(fact))
                             .frame(width: Self.sign)
                         if index < said { Text(fact.words).font(Font(HeaderText.fact)).fixedSize() }
                     }
@@ -361,7 +365,8 @@ struct HeaderFacts: View {
                 .buttonStyle(.plain)
                 // On macOS 26 the tooltip of one of several buttons in an item doesn't reach VoiceOver, so its value says it.
                 .accessibilityLabel(fact.words)
-                .accessibilityValue(HeaderRoom.wide ? help(fact) : "")
+                .accessibilityValue(fact == .alone ? chat.away.map { "until " + LaterClock().time($0.until) } ?? "" : HeaderRoom.wide ? help(fact) : "")
+                .accessibilityHint(fact == .alone ? "Click when you’re back" : "")
                 .help(help(fact))
                 .padding(.leading, Self.before(index, said: said))
             }
@@ -376,12 +381,14 @@ struct HeaderFacts: View {
         switch fact {
         case .leaves, .blocked: SidePane(chat: chat.id, network: networkStandIn ?? state.network, browsers: browserStandIn ?? state.browsers).press(.network, state)
         case .awake: state.terminals.keepAwake(chat, false)
+        case .alone: chat.away?.back()
         }
     }
     private func help(_ fact: HeaderFact) -> String {
         switch fact {
         case .leaves, .blocked: NetworkStatus(networkStandIn ?? state.network, chat: chat.id).help
         case .awake: "The Mac stays awake while this chat runs. Click to let it sleep again."
+        case .alone: chat.away.map { AwayWords.bar($0.record, counts: $0.counts || !$0.record.fenced && !$0.record.blocked, folder: chat.name) } ?? ""
         }
     }
 

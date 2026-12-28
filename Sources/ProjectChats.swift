@@ -138,7 +138,7 @@ private struct ProjectOpenChatRow: View {
         let mood = SidebarMood.of(chat), title = SidebarWords.own(chat) ?? record?.name ?? SidebarWords.title(chat)
         ProjectChatRow(title: title, harness: chat.tool == state.tool ? nil : chat.harness.short, tree: SidebarWorktree.of(chat.folder)?.branch,
                        time: ProjectChats.used(chat, record).map { ProjectAge.words($0, now: now) } ?? "", pinned: state.pinned(chat), note: ProjectChats.note(chat, record), since: mood.calls ? state.terminals.waits.since[chat.id] : nil,
-                       wakeful: chat.wakeful, mark: { SidebarMark(chat: chat) }, help: mood.calls || mood == .held ? SidebarWords.words(chat) : nil,
+                       wakeful: chat.wakeful, alone: chat.away?.until, mark: { SidebarMark(chat: chat) }, help: mood.calls || mood == .held ? SidebarWords.words(chat) : nil,
                        words: SidebarWords.words(chat)) { state.show(chat, focus: true) }
             .chatRowMenu(state, NotedChat(chat, state), folder: chat.folder)
     }
@@ -164,6 +164,8 @@ struct ProjectChatRow<Mark: View>: View {
     /// Since when it needs the person.
     var since: Date?
     var wakeful = false
+    /// Until when it goes on without the person.
+    var alone: Date?
     @ViewBuilder let mark: Mark
     let help: String?
     /// How it is doing, for VoiceOver.
@@ -181,7 +183,7 @@ struct ProjectChatRow<Mark: View>: View {
                     HStack(alignment: .firstTextBaseline, spacing: 0) {
                         Text(title).font(.system(size: 13)).foregroundStyle(enabled ? .primary : ChatInk.secondary).lineLimit(1)
                         Spacer(minLength: 1)
-                        if wakeful { Image(systemName: KeepAwakeToggle.symbol(on: true)).help("Keeps the Mac awake while it runs").padding(.leading, 9) }
+                        if let alone { Image(systemName: AwayLineView.symbol).help("On its own until " + LaterClock().time(alone)).padding(.leading, 9) } else if wakeful { Image(systemName: KeepAwakeToggle.symbol(on: true)).help("Keeps the Mac awake while it runs").padding(.leading, 9) }
                         if let tree {
                             HStack(spacing: 4) { Image(systemName: ProjectPlaceMenu.tree).imageScale(.small); Text(tree).lineLimit(1).truncationMode(.middle) }
                                 .frame(maxWidth: 150, alignment: .trailing).padding(.leading, 9).help("Works in the worktree \(tree)")

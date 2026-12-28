@@ -18,6 +18,7 @@ enum Command: Int, CaseIterable {
     case runLater, sendLater
     case goTo
     case keepPrompt
+    case goOnAlone
 
     var title: String {
         switch self {
@@ -47,6 +48,7 @@ enum Command: Int, CaseIterable {
         case .nextChat: "Show Next Chat"
         case .previousChat: "Show Previous Chat"
         case .keepAwake: "Keep Mac Awake"
+        case .goOnAlone: AwayItem.title
         case .statusBar: "Hide Status Bar"
         case .updateHarness: "Update Harness…"
         case .launchOptions: "Launch Options…"
@@ -120,7 +122,7 @@ enum Command: Int, CaseIterable {
         // Beside the Return that sends it.
         case .sendLater: ("\r", [.command, .option])
         case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions, .goOn,
-             .commit, .mergeBack, .removeWorktree, .runCheck, .keepTask, .keepPrompt, .runLater: nil
+             .commit, .mergeBack, .removeWorktree, .runCheck, .keepTask, .keepPrompt, .runLater, .goOnAlone: nil
         }
     }
 }
@@ -424,7 +426,7 @@ enum MainMenu {
 
         // What comes of the chat that is shown: its changes into the project, and a chat without a project into one.
         let chat = menu("Chat")
-        add(.sendLater, to: chat)
+        add(.sendLater, .goOnAlone, to: chat)
         chat.addItem(.separator())
         add(.commit, .mergeBack, .removeWorktree, to: chat)
         chat.addItem(.separator())

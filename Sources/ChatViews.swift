@@ -555,24 +555,28 @@ private struct StatusLabel: LabelStyle {
     }
 }
 
-/// Asks before a running chat is closed.
+/// Asks before a running chat is closed, and before one that holds something that wasn't sent.
 struct CloseConfirmation: ViewModifier {
     let state: PickerState
 
     func body(content: Content) -> some View {
         // An update that is still running is asked about in its own words.
-        let updating = state.closeRequest.flatMap { id in state.terminals.chats.first { $0.id == id } }?.mode == .update
-        return content.alert(updating ? "Stop this update?" : "End this chat?", isPresented: Binding(
+        let asked = state.closeRequest.flatMap { id in state.terminals.chats.first { $0.id == id } }, updating = asked?.mode == .update, over = asked?.over == true
+        return content.alert(updating ? "Stop this update?" : over ? "Close this chat?" : "End this chat?", isPresented: Binding(
             get: { state.closeRequest != nil && state.screen == .projects },
             set: { if !$0 { state.cancelClose() } }), presenting: state.closeRequest) { id in
             // The button names the chat it was shown for, as the question before an unload does.
-            Button(updating ? "Stop Update" : "End Chat", role: .destructive) { state.confirmClose(id) }
+            Button(updating ? "Stop Update" : over ? "Close Chat" : "End Chat", role: .destructive) { state.confirmClose(id) }
             Button("Cancel", role: .cancel) { state.cancelClose() }
         } message: { id in
             let chat = state.terminals.chats.first { $0.id == id }, harness = chat?.harness ?? Harness.named(Harness.standard)
             Text(updating ? "\(harness.name)'s update stops now. What it has changed so far stays as it is."
-                 : Self.words(harness, folder: chat?.folder ?? ""))
+                 : Self.words(harness, folder: chat?.folder ?? "", over: over, unsent: chat?.holdsUnsent == true))
         }
+    }
+    static let unsent = "What you wrote here and didn't send is discarded."
+    static func words(_ harness: Harness, folder: String, over: Bool, unsent: Bool) -> String {
+        over ? Self.unsent : words(harness, folder: folder) + (unsent ? " " + Self.unsent : "")
     }
     static func words(_ harness: Harness, folder: String) -> String {
         guard harness.keepsTranscripts else { return "\(harness.name) stops now. What it has saved of the conversation stays with it." }

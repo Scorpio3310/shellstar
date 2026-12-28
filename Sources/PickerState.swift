@@ -4237,9 +4237,10 @@ final class PickerState {
         for id in models { changes[id] = task }
     }
     func cancelUnloadOthers() { unloadOthersRequest = nil }
-    /// A running chat is asked about first. One that has ended just goes.
+    /// A running chat is asked about first, and so is one whose composer holds something that wasn't sent: that goes with it. Any other
+    /// that has ended just goes.
     func requestClose(_ chat: OpenChat) {
-        if chat.over { close(chat) } else { closeRequest = chat.id }
+        if chat.over, !chat.holdsUnsent { close(chat) } else { closeRequest = chat.id }
     }
     func confirmClose(_ answered: OpenChat.ID? = nil) {
         let id = answered ?? closeRequest

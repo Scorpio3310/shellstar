@@ -2406,6 +2406,26 @@ extension Tests {
         _ = await until { !state.terminals.chats.contains { $0.conversation === untold.chat } }
         _ = await sent("copilot", known, .gone)
         check(begun.get() == [nil, nil, known, known], "One that can't be told of, or that something was said in, goes on with its own: \(begun.get())")
+        // An ended chat is closed at once, but not with words in its composer that weren't sent: nothing keeps those.
+        state.stillThere = { _ in .there }
+        let writing = ChatSessionController(harness: "claude", folder: project.path, model: large, session: "7e6f1860-f0fe-4d6e-91ea-1822725548e4") { _ in FakeChatEngine(harness: "claude") }
+        writing.draft = "Half a thought"
+        state.revive([KeptChat(folder: project.path, harness: "claude", model: large, session: "7e6f1860-f0fe-4d6e-91ea-1822725548e4", surface: .chat, composer: KeptComposer(writing))])
+        if let holding = state.terminals.chats.last {
+            func open() -> Bool { state.terminals.chats.contains { $0 === holding } }
+            _ = await until { holding.conversation?.loaded == true && holding.conversation?.draft == "Half a thought" }
+            state.requestClose(holding)
+            check(holding.over && open() && state.closeRequest == holding.id, "Closing an ended chat with words that weren't sent asks first")
+            state.cancelClose()
+            check(open() && holding.conversation?.draft == "Half a thought", "After Cancel they stand there as before")
+            holding.conversation?.draft = " \n"
+            state.requestClose(holding)
+            check(!open() && state.closeRequest == nil, "Without any it closes at once, as ever")
+        } else { check(false, "A chat with words that weren't sent") }
+        let asked = Harness.named("claude"), plain = CloseConfirmation.words(asked, folder: project.path)
+        check(CloseConfirmation.words(asked, folder: project.path, over: true, unsent: true) == CloseConfirmation.unsent
+              && CloseConfirmation.words(asked, folder: project.path, over: false, unsent: true) == plain + " " + CloseConfirmation.unsent
+              && CloseConfirmation.words(asked, folder: project.path, over: false, unsent: false) == plain, "The question says what goes, of a chat that runs too")
         state.terminals.chatMode.engine = make
         state.terminals.turns.on = turns
 

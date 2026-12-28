@@ -609,6 +609,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// queued messages. They are the person's, whichever conversation the terminal goes on to, and are there again when
     /// the chat comes back. A quit keeps them with the chat (`KeptChat.composer`).
     @ObservationIgnored var heldComposer: KeptComposer?
+    /// Whether its composer holds words, files or messages that weren't sent.
+    var holdsUnsent: Bool { (surface == .chat ? KeptComposer(conversation)?.words : heldComposer?.words) != nil }
 
     /// Puts the chat in Chat mode, once `discard` has taken its terminal down. A chat from the last run stays as it is,
     /// with nothing running, until a message is sent; another is about to start its run.

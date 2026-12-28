@@ -26,6 +26,14 @@ enum LauncherLayout {
     /// What a terminal needs to be comfortable: about 110 columns and 36 lines beside the sidebar.
     static let chat = CGSize(width: 1000, height: 680)
 
+    /// The frame a window goes to as it comes out of full screen: the one it had before, where it came out smaller and its place is still
+    /// on the screen. Nil where it is right as it is.
+    static func returned(_ frame: CGRect, from before: CGRect, within visible: CGRect) -> CGRect? {
+        guard before.width > frame.width + 1 || before.height > frame.height + 1, before.width <= visible.width, before.height <= visible.height else { return nil }
+        return CGRect(x: min(max(before.minX, visible.minX), visible.maxX - before.width), y: min(max(before.minY, visible.minY), visible.maxY - before.height),
+                      width: before.width, height: before.height)
+    }
+
     /// The window's frame once it has room for a chat: grown from its top left corner where it was
     /// smaller, never larger than the screen allows, and moved only as far as it takes to stay on it.
     static func roomy(_ frame: CGRect, within visible: CGRect) -> CGRect {

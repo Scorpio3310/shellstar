@@ -7,6 +7,17 @@ extension Tests {
         chatStepBegins()
         chatStepUnasked()
         chatStepStopped()
+        windowReturns()
+    }
+
+    /// Out of full screen a window that had grown for a pane is as wide as before.
+    @MainActor private static func windowReturns() {
+        let visible = CGRect(x: 0, y: 40, width: 1512, height: 900), before = CGRect(x: 60, y: 80, width: 1360, height: 698)
+        check(LauncherLayout.returned(CGRect(x: 60, y: 80, width: 836, height: 698), from: before, within: visible) == before, "A window that comes back narrower gets its width again")
+        check(LauncherLayout.returned(before, from: before, within: visible) == nil && LauncherLayout.returned(CGRect(x: 0, y: 40, width: 1400, height: 800), from: before, within: visible) == nil,
+              "One that comes back as it was, or larger, is left alone")
+        check(LauncherLayout.returned(CGRect(x: 60, y: 80, width: 836, height: 698), from: before, within: CGRect(x: 0, y: 0, width: 1280, height: 800)) == nil, "On a screen without that room it stays as macOS has it")
+        check(LauncherLayout.returned(CGRect(x: 60, y: 80, width: 836, height: 698), from: before.offsetBy(dx: 300, dy: 0), within: visible)?.maxX == visible.maxX, "and none stands outside the screen")
     }
 
     // MARK: Its time begins as it does

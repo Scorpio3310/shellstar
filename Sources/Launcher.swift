@@ -940,6 +940,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.attended = false
         state.terminals.away()
     }
+    /// macOS brings a window back from full screen to the size the person last gave it, and not to one that it was given since, as for
+    /// the browser beside a chat (`BrowserRoom`) or the first chat (`makeRoom`).
+    private var beforeFullScreen: NSRect?
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        if let window, notification.object as? NSWindow === window { beforeFullScreen = window.frame }
+    }
+    func windowDidExitFullScreen(_ notification: Notification) {
+        guard let window, notification.object as? NSWindow === window, let before = beforeFullScreen else { return }
+        beforeFullScreen = nil
+        let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? before
+        if let back = LauncherLayout.returned(window.frame, from: before, within: visible) { window.setFrame(back, display: true) }
+    }
     /// Edit > Undo then names and restores a project that was removed from the list.
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { state.undoManager }
     /// AppKit asks this too when the small window closes while this one is hidden or in the Dock, as it counts only windows

@@ -261,6 +261,13 @@ final class ChatTurnMeter {
     @ObservationIgnored var sight: @MainActor () -> ChatEngineSight? = { nil }
     @ObservationIgnored var crowded: @MainActor () -> Bool = { false }
     @ObservationIgnored private let words: ChatCacheWord
+    /// How long the Mac has slept so far. Nothing is read, loaded or waited for meanwhile: `losses` goes by the time without it.
+    @ObservationIgnored var slept: () -> TimeInterval = { LaterMoment.now().slept }
+    private func awake(_ now: Date) -> Date { now - slept() }
+    /// A moment of `losses` as the clock on the wall had it, but for a sleep since.
+    func wall(_ moment: Date) -> Date { moment + slept() }
+    /// How long it had slept when the model was asked last.
+    @ObservationIgnored private var sleptBefore: TimeInterval = 0
     /// When the engine said last what it does.
     @ObservationIgnored private(set) var heardAt: Date?
     /// A turn that ended before it was known whether the model had come into memory: its waits as they were, and what was told of the
@@ -348,11 +355,11 @@ final class ChatTurnMeter {
             if own { pace.rest() }
             if turn != nil {
                 ask(at: now)
-                if own { losses.ask(at: now, on: sight()); beside() }
+                if own { losses.ask(at: awake(now), on: sight()); beside() }
             }
         case .compaction(_, let compaction):
             guard own else { break }
-            losses.compacts(compaction, at: now, on: sight())
+            losses.compacts(compaction, at: awake(now), on: sight())
             // The wait begins anew once it is through.
             if turn != nil { if compaction.done { ask(at: now); beside() } else { asked = nil } }
         case .cleared:
@@ -381,11 +388,15 @@ final class ChatTurnMeter {
     /// A new run of the harness begins, on a conversation of so many tokens.
     func starts(_ harness: String, with context: Int?) { losses.starts(harness, with: context) }
     /// The harness has said that it runs.
-    func started(at now: Date = Date()) { losses.started(at: now) }
+    func started(at now: Date = Date()) { losses.started(at: awake(now)) }
     /// The conversation goes on from an earlier message.
     func forget() { losses.forget() }
     /// The chat's message waits for its turn on the engine, or not any more. And: it was put back.
-    func stands(_ held: ChatHeld?, at now: Date = Date()) { losses.stands(held, at: now) }
+    func stands(_ held: ChatHeld?, at now: Date = Date()) {
+        var held = held
+        if let since = held?.since { held?.since = awake(since) }
+        losses.stands(held, at: awake(now))
+    }
     func gaveUp() { losses.gaveUp() }
     /// Agents of the chat are at work.
     func agents(_ live: Bool) { if losses.agents != live { losses.agents = live } }
@@ -422,7 +433,7 @@ final class ChatTurnMeter {
     func looked(_ activity: EngineTurnActivity?, at now: Date = Date()) {
         heardAt = now
         guard let activity, turn != nil else { return }
-        losses.heard(activity, at: now)
+        losses.heard(activity, at: awake(now))
         if activity.loading != nil, asked != nil { loads = true }
         if let reading = activity.reading {
             read = reading
@@ -469,6 +480,7 @@ final class ChatTurnMeter {
     /// The model is asked, and the wait for its first word begins.
     private func ask(at now: Date) {
         asked = now
+        sleptBefore = slept()
         loads = false
     }
     private func begin(_ id: String, at now: Date) {
@@ -476,7 +488,7 @@ final class ChatTurnMeter {
         began = now
         ask(at: now)
         open = nil
-        losses.begin(at: now, on: sight())
+        losses.begin(at: awake(now), on: sight())
         beside()
         firstToken = nil
         answering = nil
@@ -506,11 +518,11 @@ final class ChatTurnMeter {
     /// `own`: how the chat's own model began, and nil for a subagent's.
     private func answered(at now: Date, own: ChatTurnLosses.Sign?) {
         guard turn != nil else { return }
-        defer { if own != nil { worked = now } }
+        defer { if own != nil { worked = awake(now) } }
         if answering == nil {
             answering = now
             settle()
-            if let asked, case let wait = max(0, now.timeIntervalSince(asked)) {
+            if let asked, case let wait = max(0, now.timeIntervalSince(asked) - (slept() - sleptBefore)) {
                 waited += wait
                 readFor = loads ? nil : wait
                 if loads { loaded = true }
@@ -520,7 +532,7 @@ final class ChatTurnMeter {
         if let own, losses.wait != nil {
             beside()
             losses.settle(nil, unseen: nil, by: words, harness: writer.harness)
-            losses.answers(at: now, with: own)
+            losses.answers(at: awake(now), with: own)
         }
         wrote = now
         if asked != nil { asked = nil }
@@ -567,7 +579,7 @@ final class ChatTurnMeter {
     }
     private func finish(_ said: ChatUsage?, at now: Date, stopped: Bool = false) {
         close(at: now)
-        if let turn, let last = losses.answered, last.absent, !last.came { open = (losses, told, now, stopped, turn, Self.speed(readings), unseen) }
+        if let turn, let last = losses.answered, last.absent, !last.came { open = (losses, told, awake(now), stopped, turn, Self.speed(readings), unseen) }
         settle()
         defer {
             turn = nil
@@ -598,7 +610,7 @@ final class ChatTurnMeter {
         // The engine's own speed, else the new tokens of the turn's prompts over the waits for their first tokens: of those without
         // a load, where there was one.
         result.prefill = prefill ?? Self.speed(loaded ? readings : (tokens: input, seconds: waited))
-        result.loss = losses.finish(at: now, stopped: stopped, by: words, harness: writer.harness)
+        result.loss = losses.finish(at: awake(now), stopped: stopped, by: words, harness: writer.harness)
         if !result.empty { figures[turn] = result }
         if let speed = result.generation { newest = Speed(generation: speed, prompt: result.prefill, about: result.about) }
     }

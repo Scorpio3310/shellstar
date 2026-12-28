@@ -670,6 +670,9 @@ struct LaterMoment: Equatable, Sendable {
     var awake: TimeInterval
     var clock: TimeInterval
 
+    /// How long the Mac has slept since the first of these moments, to the second.
+    var slept: TimeInterval { (clock - awake).rounded() }
+
     private static let began = (SuspendingClock.now, ContinuousClock.now)
     static func now() -> LaterMoment {
         LaterMoment(date: Date(), awake: (SuspendingClock.now - began.0) / .seconds(1), clock: (ContinuousClock.now - began.1) / .seconds(1))

@@ -78,7 +78,7 @@ import Foundation
     /// The seconds until the next look. Nil once nothing waits any more.
     private func left() -> TimeInterval? {
         guard let wait = meter.losses.wait else { looking = nil; return nil }
-        return max(0, max(wait.began, looked).addingTimeInterval(pause).timeIntervalSinceNow)
+        return max(0, max(meter.wall(wait.began), looked).addingTimeInterval(pause).timeIntervalSinceNow)
     }
     private func once() async {
         looked = Date()

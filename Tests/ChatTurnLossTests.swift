@@ -11,6 +11,8 @@ import SwiftUI
     var now: TimeInterval = 0
     var turn = 0
     var crowded = false
+    /// What of `now` the Mac slept through.
+    var slept: TimeInterval = 0
     var way: ChatEngineSight.Way?
     private var open: String?
 
@@ -20,6 +22,7 @@ import SwiftUI
         meter.writer = ("claude", model)
         meter.sight = { [weak self] in self?.way.map { ChatEngineSight(way: $0, name: engine, key: model, thinks: thinks) } }
         meter.crowded = { [weak self] in self?.crowded ?? false }
+        meter.slept = { [weak self] in self?.slept ?? 0 }
         // A turn from before, after which the conversation is this long.
         guard let context else { return }
         begin(); word(after: 2)
@@ -38,6 +41,7 @@ import SwiftUI
     func told(input: Int?, cached: Int?, context: Int? = nil, output: Int = 9) { take(.usage(ChatUsage(input: input, cachedInput: cached, output: output, context: context))) }
     func say(_ event: ChatEvent) { take(event) }
     func pass(_ seconds: TimeInterval) { now += seconds }
+    func sleep(_ seconds: TimeInterval) { now += seconds; slept += seconds }
     @discardableResult func end(after seconds: TimeInterval = 0, _ stop: ChatTurn.Stop = .endTurn, usage: ChatUsage? = nil) -> ChatTurnLoss? {
         now += seconds
         let id = open!
@@ -83,6 +87,7 @@ extension Tests {
         lossLine()
         lossCompacted()
         lossCounted()
+        lossAsleep()
         try await lossWatched()
         try await lossHolds()
         try await lossChosen()
@@ -440,6 +445,54 @@ extension Tests {
         later.meter.absent(); later.meter.goes()
         later.begin(); later.word(after: 128); later.meter.came(in: later.meter.losses.answered?.number ?? 0)
         check(later.end(after: 50) == nil, "What was seen before an earlier message says nothing of this one")
+    }
+
+    // MARK: The Mac's sleep
+
+    /// The lid was closed for a night in the middle of it.
+    @MainActor private static func lossAsleep() {
+        let night: TimeInterval = 8 * 3_600
+        func load(before: TimeInterval, after: TimeInterval) -> (loss: ChatTurnLoss?, figures: ChatTurnFigures?) {
+            let chat = SlowChat(.counted, engine: "Ollama")
+            chat.meter.absent()
+            chat.begin(); chat.pass(before); chat.sleep(night); chat.word(after: after)
+            chat.meter.came(in: chat.meter.losses.answered?.number ?? 0)
+            chat.told(input: 43_000, cached: nil, context: 43_000)
+            return (chat.end(after: 30), chat.meter.figures["t2"])
+        }
+        let long = load(before: 60, after: 70)
+        check(long.loss?.long == "about 2 min 10 s went to loading the model and reading the chat again" && load(before: 20, after: 20).loss == nil,
+              "A night's sleep is no reading: \(long.loss?.long ?? "nothing"), \(load(before: 20, after: 20).loss?.long ?? "nothing")")
+        check(long.figures?.firstToken == night + 130, "The first word came when it came: \(long.figures?.firstToken ?? 0)")
+        let reads = SlowChat(.counted, engine: "Ollama")
+        reads.begin(); reads.pass(5); reads.sleep(night); reads.word(after: 5); reads.told(input: 5_000, cached: 40_000, context: 45_000)
+        reads.end(after: 3)
+        check(reads.meter.figures["t2"]?.prefill == 500, "Nor does the reading speed have the night in it: \(reads.meter.figures["t2"]?.prefill ?? 0) tok/s")
+        for way in [ChatEngineSight.Way.measured, .counted] {
+            let chat = SlowChat(way)
+            chat.begin(); chat.pass(1)
+            chat.say(.compaction(id: "z", ChatCompaction(automatic: true, before: nil, done: false)))
+            chat.pass(20); chat.sleep(night); chat.pass(50)
+            chat.say(.compaction(id: "z", ChatCompaction(automatic: true, before: 90_000, done: true)))
+            chat.word(after: 5)
+            let loss = chat.end(after: 40)
+            check(loss?.long == "1 min 10 s went to compacting the conversation", "Nor compacting: \(loss?.long ?? "nothing")")
+        }
+        let line = SlowChat(.counted), since = SlowChat.start + line.now
+        line.meter.stands(ChatHeld(ahead: .chats("design-system", more: 0), since: since), at: since)
+        line.pass(100); line.sleep(night); line.pass(100)
+        line.meter.stands(nil, at: SlowChat.start + line.now)
+        line.begin(); line.word(after: 3)
+        let waited = line.end(after: 45)
+        check(waited?.long == "waited 3 min 20 s for design-system first", "Nor the wait for another chat: \(waited?.long ?? "nothing")")
+        // What was asleep before the message counts for nothing either, and the engine's own times are held against the time awake.
+        let later = SlowChat(.measured)
+        later.sleep(night)
+        later.begin(); later.pass(111); later.look([("a", 43_800, 2_100, 110)]); later.word(after: 1)
+        check(later.end(after: 48)?.long == "1 min 48 s went to reading the chat again", "A chat of the day after")
+        let moment = LaterMoment.now()
+        check(moment.slept == moment.slept.rounded() && moment.slept >= 0 && LaterMoment.now().slept - moment.slept < 2, "The Mac's own sleep, in whole seconds: \(moment.slept)")
+        check(abs(later.meter.wall(SlowChat.start + 5).timeIntervalSince(SlowChat.start) - night - 5) < 0.001, "And a moment without it as the wall's clock had it")
     }
 
     // MARK: Looking while nobody does

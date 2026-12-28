@@ -649,7 +649,7 @@ struct ChatPhaseLine: View {
             }
         }
         // VoiceOver hears of each step that goes on for a while, and of one that failed.
-        .onChange(of: step?.text) { _, words in spoken.now(words) }
+        .onChange(of: conversation.halted != nil ? "Stopping" : step?.text) { _, words in spoken.now(words) }
         .onChange(of: Self.broke(turn)) { _, id in
             if let id, case .tool(let call)? = conversation.transcript.item(id)?.content { spoken.failed(call, folder: conversation.folder) }
         }
@@ -667,8 +667,8 @@ struct ChatPhaseLine: View {
 
     private func line(_ thought: (id: String, thinking: ChatThinking)?, open: Bool, opens: Bool) -> some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            let meter = conversation.meter, turn = conversation.transcript.openTurn, phase = Self.phase(conversation, at: context.date)
-            let said = Self.said(phase, turn: turn, left: meter.reads.end?.timeIntervalSince(context.date),
+            let meter = conversation.meter, turn = conversation.transcript.openTurn, phase = Self.phase(conversation, at: context.date), halted = conversation.halted
+            let said = halted.map { Self.stopping(at: $0, began: conversation.turnBegan) } ?? Self.said(phase, turn: turn, left: meter.reads.end?.timeIntervalSince(context.date),
                                  elapsed: conversation.turnBegan.map { context.date.timeIntervalSince($0) },
                                  ran: { meter.clock.began[$0].map { context.date.timeIntervalSince($0) } }, thought: thought?.thinking, folder: conversation.folder)
             let quiet = said.now.call.flatMap { meter.clock.quiet($0, at: context.date) }
@@ -680,12 +680,12 @@ struct ChatPhaseLine: View {
                 if let time = said.time { Text("· " + time).monospacedDigit().fixedSize().padding(.leading, -4) }
                 if let quiet { Text("· " + quiet).monospacedDigit().lineLimit(1).padding(.leading, -4) }
                 // How far the prompt is read, where the engine says.
-                if let share = phase.share {
+                if halted == nil, let share = phase.share {
                     ProgressView(value: share).progressViewStyle(.linear).controlSize(.small).frame(width: 96)
                         .accessibilityHidden(true)
                 }
             }
-            .help([phase.detail, Self.help(phase, waited: meter.waiting(at: context.date))].compactMap { $0 }.filter { !$0.isEmpty }
+            .help(halted != nil ? "\(chat.harness.name) was told to stop, and ends what it had begun." : [phase.detail, Self.help(phase, waited: meter.waiting(at: context.date))].compactMap { $0 }.filter { !$0.isEmpty }
                 .joined(separator: "\n"))
         }
     }

@@ -906,7 +906,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// Presses the harness's own key that stops its turn, as the person would. In Chat mode the engine stops it.
     func interrupt() {
         if let conversation {
-            if !over { Task { await conversation.stop() } }
+            if !over, !conversation.stopRests { Task { await conversation.stop() } }
             return
         }
         guard interrupts, let presses = StuckKeys.escapes(tool) else { return }

@@ -1168,9 +1168,29 @@ final class ChatSessionController {
     /// composer.
     func stop() async {
         if held != nil { return unqueue() }
-        if engine != nil { transcript.stop() }
+        if engine != nil {
+            transcript.stop()
+            halt()
+        }
         await engine?.interrupt()
     }
+    /// The person stopped the turn, and it hasn't ended yet, since when: a harness may take a while to end what runs, above all with agents
+    /// at work. The chat says "Stopping" from the press on, its clocks stand still and its Stop is off, whatever the harness says meanwhile.
+    private(set) var halted: Date?
+    /// It takes long: Stop can be pressed again.
+    private(set) var haltsAgain = false
+    static var haltPatience = Duration.seconds(30)
+    private func halt() {
+        guard transcript.openTurn != nil else { return }
+        let since = halted ?? Date()
+        (halted, haltsAgain) = (since, false)
+        Task { [weak self] in
+            try? await Task.sleep(for: Self.haltPatience)
+            if let self, self.halted == since { self.haltsAgain = true }
+        }
+    }
+    /// Stop does nothing now: it was heard.
+    var stopRests: Bool { halted != nil && !haltsAgain }
     /// Takes a question back whose harness takes no words for an answer: its turn stops, and what the person wrote goes next.
     func takeBack(question id: String, with ticked: [[String]]) async {
         transcript.apply(.questionResolved(id: id, .said(with: ticked)))
@@ -1633,6 +1653,7 @@ final class ChatSessionController {
             for (id, note) in checks.notes(after: event, in: transcript) { transcript.apply(.notice(id: id, note)) }
         }
         if unanswered != nil, !replaying, Self.replies(event) || Self.ends(event) { unanswered = nil }
+        if halted != nil, transcript.openTurn == nil { halted = nil }
         if underway != nil, !replaying, Self.ends(event) || { if case .user = event { true } else { false } }() { underway = nil }
         // The line over the conversation is about the wait for the next reply: it goes once the reply begins.
         if notice != nil, !replaying, transcript.openTurn != nil, Self.replies(event) { notice = nil }
@@ -1799,6 +1820,7 @@ final class ChatSessionController {
         checker?.lost()
         heldBack = nil
         underway = nil
+        halted = nil
         // A message sent with Send Now, whose turn was still being stopped, comes back with the queue. It went with a
         // later turn otherwise, by itself.
         if let message = jumping { queued.insert(message, at: 0) }

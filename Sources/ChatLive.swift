@@ -269,6 +269,10 @@ extension ChatPhaseLine {
         }
         return (now, time)
     }
+    /// From the press of Stop until the turn's end: "Stopping", and how long the turn had taken by then.
+    static func stopping(at halted: Date, began: Date?) -> (now: ChatNow, time: String?) {
+        (ChatNow(symbol: "stop.circle", words: "Stopping"), began.map { ChatProgress.clock(halted.timeIntervalSince($0)) })
+    }
     /// The same in one: "Writing · 0:41".
     static func words(_ phase: ChatTurnPhase, turn: ChatTurn?, left: TimeInterval?, elapsed: TimeInterval?, ran: ((String) -> TimeInterval?)? = nil, thought: ChatThinking? = nil, folder: String = "") -> String {
         let said = said(phase, turn: turn, left: left, elapsed: elapsed, ran: ran, thought: thought, folder: folder)

@@ -71,6 +71,7 @@ extension Tests {
         try await chatMidwayQueueEnds()
         try await chatMidwayField()
         try await chatMidwayQuit()
+        try await chatStopSaid()
         await chatMidwayWords()
     }
 
@@ -758,6 +759,45 @@ extension Tests {
         _ = try await engine.add(message("Also the tax"), stopping: false)
         await engine.stop()
         check(agent.prompts.count == 1, "The engine gives the agent nothing more as it stops: \(agent.words)")
+    }
+
+    /// Stop is said from the press on, however long the harness takes to end what runs.
+    static func chatStopSaid() async throws {
+        let was = ChatSessionController.haltPatience
+        defer { ChatSessionController.haltPatience = was }
+        ChatSessionController.haltPatience = .milliseconds(400)
+        for harness in ["vibe", "claude", "codex", "pi"] {
+            let fake = FakeChatEngine(harness: harness), conversation = ChatSessionController(harness: harness, folder: "/Users/person/midway", model: "m") { _ in fake }
+            let chat = OpenChat.still(folder: "/Users/person/midway", model: "m", tool: harness, mode: .new, phase: .running, activity: .idle)
+            chat.enterChat(conversation, resting: true)
+            await fake.stopsLate()
+            try await conversation.send("Go")
+            await fake.say(.toolStarted(id: "a", name: "bash", kind: .execute, title: "sleep 305"))
+            await fake.say(.toolUpdated(id: "a", ChatToolUpdate(status: .running)))
+            _ = await commandSoon { ChatNow.of(conversation.transcript.openTurn) != nil && conversation.turnBegan != nil }
+            let before = conversation.halted == nil && !conversation.stopRests
+            chat.interrupt()
+            _ = await commandSoon { await fake.asked.last == "interrupt" }
+            let halted = conversation.halted, rests = conversation.stopRests
+            let said = halted.map { ChatPhaseLine.stopping(at: $0, began: $0.addingTimeInterval(-81)) }
+            // What the harness says meanwhile changes nothing of that, and a second press goes nowhere.
+            await fake.say(.toolOutputDelta(id: "a", "still here"))
+            chat.interrupt()
+            try await Task.sleep(for: .milliseconds(80))
+            let asked = await fake.asked.count { $0 == "interrupt" }
+            check(before && halted != nil && rests && conversation.status == .working && said?.now.text == "Stopping" && said?.time == "1:21" && conversation.halted == halted && asked == 1,
+                  "\(harness): from the press on the chat says that it stops, its clock stands, and Stop is off: \(said?.now.text ?? "-") \(said?.time ?? "-") \(rests) \(asked)")
+            let again = await commandSoon { !conversation.stopRests }
+            chat.interrupt()
+            _ = await commandSoon { await fake.asked.count { $0 == "interrupt" } == 2 }
+            check(again && conversation.halted == halted && conversation.stopRests, "\(harness): where that takes long it can be pressed again")
+            await fake.say(.turnEnded(.cancelled, usage: nil))
+            _ = await commandSoon { conversation.status == .idle }
+            check(conversation.halted == nil && !conversation.stopRests && conversation.turns.last?.stop == .cancelled, "\(harness): and once the turn has ended nothing of it is left")
+            await conversation.end()
+        }
+        let now = Date(), agents = [ChatAgent(id: "1", call: "1", task: "One", state: .working, began: now), ChatAgent(id: "2", call: "2", task: "Two", state: .done, began: now)]
+        check(ChatAgentWords.stopping(agents) == "Stopping 1 agent" && ChatAgentWords.stopping([agents[0], agents[0]]) == "Stopping 2 agents", "The agents' frame says so too: \(ChatAgentWords.stopping(agents))")
     }
 
     static func chatMidwayWords() async {

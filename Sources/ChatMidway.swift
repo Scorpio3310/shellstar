@@ -151,7 +151,7 @@ extension ChatSessionController {
     /// Whether the step under way can be stopped for a message and nothing else: by the engine, or, where the whole turn stops
     /// for it, while no agent works beside it that would be stopped too.
     var stopsStep: Bool {
-        ChatComposerAction.of(status, draft: "") == .stop && (capabilities.stopsStep || transcript.crew == nil && !agents.all.contains(where: \.live))
+        halted == nil && ChatComposerAction.of(status, draft: "") == .stop && (capabilities.stopsStep || transcript.crew == nil && !agents.all.contains(where: \.live))
     }
 
     // MARK: Giving them to the turn

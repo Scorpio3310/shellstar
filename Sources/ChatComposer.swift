@@ -629,7 +629,7 @@ struct ChatComposerFoot: View, @MainActor Equatable {
             HStack(spacing: 8) {
                 // Words in the field take the place at the end: a click there by habit then sends them, and never stops
                 // the turn they are for.
-                if running { ChatStopButton(quiet: sending != nil) { chat.interrupt() } }
+                if running { ChatStopButton(quiet: sending != nil, rests: conversation.stopRests, again: conversation.halted != nil) { chat.interrupt() } }
                 if sending != nil || !running {
                     ChatSendButton(sending: sending, name: chat.harness.name, short: page != nil && sending != .insert || !room.word, later: later ? runLater : nil,
                                    queue: sending?.answers == true || sending == .add ? { conversation.queue() } : nil, action: send)
@@ -643,6 +643,9 @@ struct ChatComposerFoot: View, @MainActor Equatable {
 /// Stops the turn that runs. Beside words to send it is quiet: the button at the end is theirs.
 struct ChatStopButton: View {
     let quiet: Bool
+    /// It was pressed, and the turn is ending. `again`: that takes long, and it can be pressed once more.
+    var rests = false
+    var again = false
     let action: () -> Void
     @State private var over = false
 
@@ -656,10 +659,12 @@ struct ChatStopButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .disabled(rests)
+        .opacity(rests ? 0.35 : 1)
         .onHover { over = $0 }
         .keyboardShortcut(".", modifiers: .command)
-        .help("Stop (⌘.)")
-        .accessibilityLabel("Stop")
+        .help(rests ? "Stopping" : again ? "Stop Again (⌘.)" : "Stop (⌘.)")
+        .accessibilityLabel(rests ? "Stopping" : again ? "Stop Again" : "Stop")
     }
 }
 

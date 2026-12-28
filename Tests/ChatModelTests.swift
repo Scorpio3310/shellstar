@@ -131,8 +131,12 @@ actor FakeChatEngine: ChatEngine {
         for one in added { continuation.yield(.user(id: one.id, one.message)) }
         added = []
     }
+    /// It hears a Stop, and its turn ends only when the check says so, as a harness's that ends its agents first.
+    private var slow = false
+    func stopsLate() { slow = true }
     func interrupt() async {
         asked.append("interrupt")
+        guard !slow else { return }
         continuation.yield(.turnEnded(.cancelled, usage: nil))
     }
     func respond(to approval: String, with option: ChatApproval.Option) async throws {

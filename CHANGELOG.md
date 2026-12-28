@@ -62,6 +62,7 @@
 - A repository inside the project with more than 20,000 files isn't said to have changed when nothing in it did.
 - Review says how many files that git ignores changed, and in which folders.
 - A large file that an agent rewrites at every step no longer fills the disk with copies for Undo while the turn runs.
+- **Stop says at once that it was heard.** While a harness ended what ran, above all its agents, the chat went on as if nothing had been pressed, with its clocks running, for up to half a minute. Now it says **Stopping**, and its times stand still.
 - **A command in OpenCode keeps its line.** One described as "Open the ledger" was shown as "Read" once it had ended.
 - **The time beside a running command is its own.** It was the turn's, and counted how long you took to allow the command.
 - **A command you never allowed no longer reads as one that ran.** After a quit with its question open the chat said "Ran … Stopped". Now it says "Not run".

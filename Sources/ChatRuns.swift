@@ -486,7 +486,7 @@ struct ChatRunLine: View {
     private var running: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let clock = conversation.meter.clock, first = line.steps.compactMap { step in clock.began[step.id].map { ($0, step.id) } }.min { $0.0 < $1.0 }?.1
-            if let time = first.flatMap({ clock.words($0, running: true, at: context.date) }) {
+            if let time = first.flatMap({ clock.words($0, running: true, at: conversation.halted ?? context.date) }) {
                 Text(time).monospacedDigit().lineLimit(1)
             } else {
                 ProgressView().controlSize(.mini)

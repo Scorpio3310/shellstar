@@ -75,11 +75,11 @@ struct ChatCrewFrame: View {
     private func frame(_ agents: [ChatAgent]) -> some View {
         let fold = Self.id(steps[0].id), all = conversation.folds.shows(fold, standard: false)
         let shown = hold.shown(agents, all: all), here = over || key != nil || voice != nil, rest = agents.filter { agent in !shown.contains { $0.id == agent.id } }
-        let ends = agents.filter { $0.live && $0.stops }
+        let halted = conversation.halted != nil, ends = halted ? [] : agents.filter { $0.live && $0.stops }
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: ChatStep.gap) {
                 Image(systemName: "person.2").foregroundStyle(.tint).breathing().frame(width: ChatStep.mark).accessibilityHidden(true)
-                numbers(ChatAgentWords.working(agents))
+                numbers(halted ? ChatAgentWords.stopping(agents) : ChatAgentWords.working(agents))
                 if ends.count > 1 {
                     stop("Stop All", help: "Ends the agents. The chat goes on.") { for agent in ends { end(agent) } }
                 }
@@ -171,12 +171,12 @@ struct ChatCrewFrame: View {
 
     private func row(_ agent: ChatAgent) -> some View {
         if let links {
-            return ChatAgentRow(agent: agent, open: false, opens: true, away: true, shown: links.shown == agent.id, marks: marks(agent), emptied: hold.ended(agent), here: ChatCrewHere(key: $key, voice: $voice)) {
+            return ChatAgentRow(agent: agent, open: false, opens: true, away: true, shown: links.shown == agent.id, marks: marks(agent), halted: conversation.halted, emptied: hold.ended(agent), here: ChatCrewHere(key: $key, voice: $voice)) {
                 links.open(agent)
             } stop: { end(agent) }
         }
         let id = "agent:" + agent.id, opens = agent.says?.contains(where: { !$0.isWhitespace }) == true && !agent.live, open = opens && conversation.folds.shows(id, standard: false)
-        return ChatAgentRow(agent: agent, open: open, opens: opens, marks: marks(agent), emptied: hold.ended(agent), here: ChatCrewHere(key: $key, voice: $voice)) {
+        return ChatAgentRow(agent: agent, open: open, opens: opens, marks: marks(agent), halted: conversation.halted, emptied: hold.ended(agent), here: ChatCrewHere(key: $key, voice: $voice)) {
             scroll.fold(opens: !open) { conversation.folds.flip(id) }
         } stop: { end(agent) }
     }
@@ -219,6 +219,8 @@ struct ChatAgentRow: View {
     var away = false
     var shown = false
     var marks: [String] = []
+    /// The person stopped the whole turn, then: its clock stands, and it has no Stop of its own any more.
+    var halted: Date?
     /// It had a Stop when somebody came to the frame, and has ended since.
     var emptied = false
     var here: ChatCrewHere?
@@ -264,7 +266,7 @@ struct ChatAgentRow: View {
     /// Stop, or its empty place once the agent has ended: a click that comes too late does nothing. It is the same button, so that
     /// the keyboard and VoiceOver stay at it.
     @ViewBuilder private var ending: some View {
-        if emptied || agent.live && agent.stops {
+        if emptied || agent.live && agent.stops && halted == nil {
             let task = ChatAgentWords.title(agent)
             Button("Stop") { if !emptied { stop() } }
                 .buttonStyle(.plain).foregroundStyle(Color(nsColor: .linkColor)).fixedSize().opacity(emptied ? 0 : 1).frame(height: line).padding(.top, Self.edge)
@@ -307,12 +309,12 @@ struct ChatAgentRow: View {
 
     /// While it waits for the model the line has a clock of its own, which goes once a minute.
     @ViewBuilder private var under: some View {
-        if let waits = agent.waits, !agent.asks, agent.state == .working, agent.many == nil {
+        if halted == nil, let waits = agent.waits, !agent.asks, agent.state == .working, agent.many == nil {
             TimelineView(.periodic(from: waits, by: 60)) { under(at: $0.date) }
         } else { under(at: nil) }
     }
     private func under(at now: Date?) -> some View {
-        Text(([ChatAgentWords.under(agent, at: now)] + marks).joined(separator: " · ")).font(type.metaFont).lineLimit(1).truncationMode(.tail)
+        Text(([halted != nil && agent.live ? "Stopping" : ChatAgentWords.under(agent, at: now)] + marks).joined(separator: " · ")).font(type.metaFont).lineLimit(1).truncationMode(.tail)
             .foregroundStyle(agent.asks ? ChatInk.warning : agent.state == .failed ? ChatColumn.removed : ChatInk.secondary)
             .contentTransition(.opacity).animation(ChatMotion.quick, value: agent.step)
     }
@@ -325,7 +327,9 @@ struct ChatAgentRow: View {
     /// Its own clock, so that a second that passes lays out nothing but itself.
     @ViewBuilder private var time: some View {
         if let began = agent.began {
-            if agent.live {
+            if agent.live, let halted {
+                Text(ChatTimes.length(max(1, halted.timeIntervalSince(began)))).font(type.metaFont).monospacedDigit().fixedSize()
+            } else if agent.live {
                 TimelineView(.periodic(from: began, by: 1)) { context in
                     Text(ChatTimes.length(max(1, context.date.timeIntervalSince(began)))).font(type.metaFont).monospacedDigit().fixedSize()
                 }

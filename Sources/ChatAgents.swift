@@ -211,6 +211,8 @@ enum ChatAgentWords {
         if roll != ChatCrew() { return roll.words + (stopped > 0 ? ", \(stopped) stopped" : "") }
         return count(agents.count) + (agents.contains { $0.state == .begun } ? " started" : " starting")
     }
+    /// After Stop, until they have ended: "Stopping 2 agents".
+    static func stopping(_ agents: [ChatAgent]) -> String { "Stopping " + count(max(1, agents.count(where: \.live))) }
     /// "3 agents done", "2 agents done, 1 stopped". What failed is said apart, in its colour.
     static func over(_ agents: [ChatAgent]) -> (words: String, failed: Int) {
         let roll = ChatAgents.roll(agents)

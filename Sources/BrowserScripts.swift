@@ -287,6 +287,26 @@ struct PageSurroundings: Codable, Sendable, Equatable {
     var named = 0
 }
 
+/// What a click on an element met, as the page's own events tell it.
+struct PagePress: Codable, Sendable, Equatable {
+    /// `it` for the element it was for, `other` for something else that the press met, `page` for what lies around both.
+    enum Met: String, Codable, Sendable { case it, other, page }
+    /// Whether the button was down.
+    var pressed = false
+    /// The press, the menu of a right click and the click. Nil when no such event came.
+    var press: Met?, menu: Met?, click: Met?
+    /// What the press met in its place: `button "Delete" [e7]`.
+    var other: String?
+    /// Whether the element is under the pointer still, and else where to let go.
+    var under = true
+    /// The page has drawn it anew since the press. A browser gives such a one no click, but the page may have acted on the press.
+    var anew = false
+    var x: Double?, y: Double?
+    /// The element is not to be found there, nor in any other place.
+    var gone: Bool { !under && x == nil }
+    var place: CGPoint? { x.flatMap { x in y.map { CGPoint(x: x, y: $0) } } }
+}
+
 /// Where to act on an element, worked out right before acting: the element has been scrolled into view.
 struct PageTarget: Codable, Sendable, Equatable {
     /// Its middle, in the viewport.
@@ -354,6 +374,10 @@ struct PageTarget: Codable, Sendable, Equatable {
     /// What stands around each of these fields, with the text it is given.
     static func around(_ tab: BrowserTab, refs: [String], texts: [String]) async throws -> [PageSurroundings] {
         try await call(evaluator(tab), "around", Arguments(refs: refs, texts: texts), as: [PageSurroundings].self)
+    }
+    /// What a click at this point, meant for this element, has met so far, and where the element is now.
+    static func struck(_ tab: BrowserTab, ref: String, at point: CGPoint, pressed: Bool, sign: String?) async throws -> PagePress {
+        try await call(evaluator(tab), "struck", Arguments(ref: ref, pressed: pressed, sign: sign, x: point.x, y: point.y), as: PagePress.self)
     }
     /// Puts the caret at the end of a field's text. False where only a key can.
     static func toEnd(_ tab: BrowserTab, ref: String) async throws -> Bool { try await call(evaluator(tab), "toEnd", Arguments(ref: ref), as: Bool.self) }
@@ -498,6 +522,9 @@ struct PageTarget: Codable, Sendable, Equatable {
     struct Arguments: Encodable {
         var ref: String? = nil
         var refs: [String]? = nil
+        /// `struck`: whether the button is down, and what tells the page's hooks that its copies are the agent's.
+        var pressed: Bool? = nil
+        var sign: String? = nil
         var texts: [String]? = nil
         var scope: String? = nil
         var role: String? = nil

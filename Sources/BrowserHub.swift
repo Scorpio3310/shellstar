@@ -1248,7 +1248,7 @@ struct BrowserDoing: Sendable, Equatable {
             if !name.isEmpty { refine(how.doing + " " + Self.curly(name, 40), tab) }
             page.mark(target)
             let awaiting = await expectable(arguments.waitFor, page)
-            await page.click(at: CGPoint(x: target.x, y: target.y), how)
+            let doubt = try await press(CGPoint(x: target.x, y: target.y), how, on: ref, tab, since: mark, say)
             if how == .plain || how == .double, let link = target.link.flatMap(URL.init(string:)) { tab.tab.refuseLink(link) }
             // The click may move what it clicked, with a message put above it: the outline goes with it, at once and
             // again once the page settles.
@@ -1257,7 +1257,7 @@ struct BrowserDoing: Sendable, Equatable {
             let named = !name.isEmpty && !role.isEmpty
             let text = await finish(tab, mark, settle: Self.long, done: named ? nil : "\(how.done) \(ref).", effect: true,
                                     facts: (named ? ["\(how.done): \(Self.clip(Self.line(role), 30)) \(Self.quoted(name, 80)) [\(ref)]"] : [])
-                                        + (beside.map { ["It stands beside: " + Self.quoted($0, 80)] } ?? []),
+                                        + (beside.map { ["It stands beside: " + Self.quoted($0, 80)] } ?? []) + (doubt.map { [$0] } ?? []),
                                     awaiting: awaiting.text, shownBefore: awaiting.shown, acted: how == .hover ? nil : ref, follow: true,
                                     step: Step(at: "\(how) \(ref)", name: name, role: role, counted: how != .hover), say: say)
             return Outcome(text, step: how.done + " " + (name.isEmpty ? Self.called(recalled(tab, ref), ref) : Self.quoted(Self.clip(Self.line(name), 40))))
@@ -1284,6 +1284,36 @@ struct BrowserDoing: Sendable, Equatable {
         let text = await finish(tab, mark, settle: Self.long, done: "\(how == .hover ? "Pointed" : how.done) at \(point).", effect: true, awaiting: awaiting.text, shownBefore: awaiting.shown,
                                 step: Step(at: "\(how) \(point)", counted: how != .hover), say: say)
         return Outcome(text, step: "\(how == .hover ? "Pointed" : how.done) at \(point)")
+    }
+    /// A click on an element. The page may move as the pointer comes, so that the press meets something else: it is let go beside
+    /// that, so that nothing is clicked. It is not made again: what the page has done meanwhile nobody knows, and an order
+    /// placed twice is worse than a click that the agent hears it has to make. Only a `field` to type into, which takes nothing
+    /// but the focus, is gone after, as a list that opens above it may push it down.
+    /// Gives what is not certain of one that was made.
+    @discardableResult private func press(_ point: CGPoint, _ how: BrowserClick = .plain, on ref: String, field: Bool = false, _ tab: Record, since mark: Mark? = nil, _ say: Speech) async throws -> String? {
+        let page = tab.page, mark = mark ?? self.mark(tab)
+        guard var met = await page.click(at: point, how, on: ref) else { return nil }
+        // Pressed once, a field may have opened a list, which a second press would close: whether it has the focus says the rest.
+        if field, met.press == .it, (try? await page.focused())?.ref == ref { return nil }
+        // Whether the page has acted on the press alone nobody knows.
+        if how != .right, met.press == .it, !field {
+            return (met.anew ? "The page drew it anew between the press and the release" : "It moved between the press and the release") + ", so the click may not have reached it. See whether it did before another."
+        }
+        for _ in 0 ..< 2 where field && met.press != .it && met.click != .other {
+            await page.settle(timeout: .milliseconds(300))
+            guard let there = try? await aim(ref, tab), there.visible, !there.covered else { break }
+            guard let again = await page.click(at: CGPoint(x: there.x, y: there.y), how, on: ref) else { return nil }
+            met = again
+        }
+        let verb = switch how { case .plain: "clicked"; case .double: "double-clicked"; case .right: "right-clicked"; case .hover: "pointed at" }
+        let done = "\(ref) was not \(verb): " + (!met.pressed ? "it is gone from where it was as the pointer came to it. Nothing was clicked. Look for it again, by its name or with \(say.tool(.snapshot))."
+            : "the page moved as the pointer came to it. " + (met.click == .other ? "Something else was clicked." : how == .right ? "The menu of something else may have been asked for." : "What the pointer met in its place was not clicked.")
+                + " If \(ref) is still what you want, click it again.")
+        // What it brought is told here, and not with the next step.
+        _ = tab.tab.takeMenu()
+        let text = await finish(tab, mark, settle: Self.long, done: done, effect: true, facts: met.other.map { ["The pointer met: " + Self.clip(Self.line($0), 120)] } ?? [],
+                                step: Step(at: "\(how) \(ref)", counted: false), say: say)
+        throw Stop(.failed, text, again: true)
     }
     /// The ref of what the agent named: a ref as it is, or the one element that has the name on the page, as a snapshot
     /// writes it. Where several have it, or none, the reply says which there are, and nothing is done: the agent is
@@ -1503,7 +1533,10 @@ struct BrowserDoing: Sendable, Equatable {
             remember(tab, [option])
             guard let there = try? await aim(option.ref, tab), there.visible, there.enabled, !there.covered else { return false }
             page.mark(there)
-            await page.click(at: CGPoint(x: there.x, y: there.y))
+            if await page.click(at: CGPoint(x: there.x, y: there.y), .plain, on: option.ref) != nil {
+                kept.facts.append("The click on \(Self.quoted(option.name, 60)) in the suggestions of \(field.called) did not reach it, as the page moved.")
+                return false
+            }
             await page.settle(timeout: Self.short)
             taken[field.ref] = option.name
             return true
@@ -1707,7 +1740,7 @@ struct BrowserDoing: Sendable, Equatable {
         let tag = target.tag.lowercased()
         // A one-line field keeps no line breaks, and typing one would press Enter, which may send the form.
         let wanted = tag == "input" ? text.filter { !$0.isNewline } : text
-        await page.click(at: point)
+        try await press(point, on: ref, field: true, tab, say)
         try await page.press("Meta+a")
         if wanted.isEmpty { try await page.press("Backspace") } else { await page.type(wanted) }
         // Only a text field has a value to compare. An editable element of another kind holds markup.
@@ -1755,7 +1788,7 @@ struct BrowserDoing: Sendable, Equatable {
         if kind == "radio", !on { throw Stop(.failed, "\(ref) is a radio button: it goes off when another of its group is chosen.") }
         try await obstacle(target, ref, tab, say, acting: "clicked")
         page.mark(target)
-        await page.click(at: CGPoint(x: target.x, y: target.y))
+        try await press(CGPoint(x: target.x, y: target.y), on: ref, tab, say)
         await page.follow(ref)
         // A page's framework may turn it a moment after the click.
         if await isOn() == !on { await page.settle(timeout: Self.short) }
@@ -1852,7 +1885,7 @@ struct BrowserDoing: Sendable, Equatable {
             element = recalled(tab, ref)
             page.mark(target)
             refine(target.name.isEmpty ? nil : "Typing in " + Self.curly(target.name, 40), caption: Self.typing(text, into: target), tab)
-            await page.click(at: CGPoint(x: target.x, y: target.y))
+            try await press(CGPoint(x: target.x, y: target.y), on: ref, field: target.editable, tab, say)
             // The click puts the caret in the middle of the text that is there. Whoever types into a field goes on at its end.
             if (try? await page.toEnd(ref)) == false { try await page.press("Meta+ArrowRight") }
             into = " into \(ref)"
@@ -1939,7 +1972,7 @@ struct BrowserDoing: Sendable, Equatable {
         try await obstacle(target, ref, tab, say, acting: group ? "chosen from" : "opened", covering: !group)
         if target.opens == "closed" {
             page.mark(target)
-            await page.click(at: CGPoint(x: target.x, y: target.y))
+            try await press(CGPoint(x: target.x, y: target.y), on: ref, tab, say)
             await page.settle(timeout: Self.short)
         }
         let option: PageElement
@@ -1956,7 +1989,7 @@ struct BrowserDoing: Sendable, Equatable {
         } else {
             try await obstacle(there, option.ref, tab, say, acting: "chosen")
             page.mark(there)
-            await page.click(at: CGPoint(x: there.x, y: there.y))
+            try await press(CGPoint(x: there.x, y: there.y), on: option.ref, tab, say)
             await page.settle(timeout: Self.short)
             put = Put(done: "", step: "", chosen: true)
         }
@@ -3238,6 +3271,8 @@ extension BrowserHub {
         func click(at point: CGPoint) async
         /// A click of another kind, or the pointer alone.
         func click(at point: CGPoint, _ how: BrowserClick) async
+        /// The same on an element, which it goes after when the page moves under it. What it met if not that.
+        func click(at point: CGPoint, _ how: BrowserClick, on ref: String) async -> PagePress?
         func type(_ text: String) async
         func press(_ key: String) async throws
         /// Whether the page had no use for the latest key.
@@ -3323,6 +3358,9 @@ extension BrowserHub {
         }
         func click(at point: CGPoint) async { await tab.click(at: point) }
         func click(at point: CGPoint, _ how: BrowserClick) async { await tab.click(at: point, how) }
+        func click(at point: CGPoint, _ how: BrowserClick, on ref: String) async -> PagePress? {
+            await tab.click(at: point, how) { [tab] point, pressed, sign in try? await PageScripts.struck(tab, ref: ref, at: point, pressed: pressed, sign: sign) }
+        }
         func type(_ text: String) async { await tab.type(text) }
         func press(_ key: String) async throws { try await tab.press(key) }
         var unusedKey: Bool { tab.unusedKey }
@@ -3393,6 +3431,10 @@ extension BrowserHub.Page {
     var unusedKey: Bool { false }
     func viewed(_ look: PageLook) async throws -> PageViewed { PageViewed() }
     func click(at point: CGPoint, _ how: BrowserClick) async { await click(at: point) }
+    func click(at point: CGPoint, _ how: BrowserClick, on ref: String) async -> PagePress? {
+        await click(at: point, how)
+        return nil
+    }
     func around(_ refs: [String], texts: [String]) async throws -> [PageSurroundings] { [] }
     func toEnd(_ ref: String) async throws -> Bool { true }
     func option(_ ref: String, value: String) async throws -> PageElement { throw BrowserError.noElement(ref) }

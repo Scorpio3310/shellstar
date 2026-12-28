@@ -18,6 +18,8 @@ extension Tests {
         try await partsCopies(temp)
         try await partsPorts(temp)
         try await partsManners(temp)
+        try await partsMoves(temp)
+        try await partsMisses(temp)
         try await partsSeveral(temp)
         try await partsKeeps(temp)
     }
@@ -334,6 +336,193 @@ extension Tests {
         let wrong = await bench.send(.click, BrowserArguments(ref: "Plain", how: "gently"))
         check(!wrong.ok && wrong.text.contains("how is double, right or hover"), "Another word is refused: \(wrong.text)")
         check(bench.steps.contains("Pointed at \"Report\"") && bench.steps.contains("Double-clicked \"Title\"") && bench.steps.contains("Right-clicked \"File\""), "The person reads each as what it was: \(bench.steps)")
+    }
+
+    /// A row that is taller under the pointer gives way when the pointer leaves it, and what is below moves up, between the
+    /// press of a click and its release. The click goes after the element it is for.
+    static func partsMoves(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/moves", title: "Moves", """
+            <style>body{font:16px system-ui;margin:24px}button{font:inherit;padding:4px 10px}.row .edit{display:none}.row:hover .edit{display:inline}</style>
+            <div class=row>Invoice 1 <button class=edit>Edit</button></div><p id=c>File row</p><p id=o role=status></p>
+            <script>const c=document.getElementById('c'),o=document.getElementById('o');window.seen=[];c.onclick=e=>o.textContent='chosen '+e.detail;c.ondblclick=()=>o.textContent='renaming';
+            c.oncontextmenu=e=>{e.preventDefault();o.textContent='menu of the page'};for(const t of ['mousedown','mouseup','click'])addEventListener(t,e=>seen.push(t+':'+(e.target.id||e.target.localName)),true)</script>
+            """)
+        await bench.open("/moves")
+        guard let tab = bench.hub.tabs[bench.chat.id] else { return check(false, "The page is open") }
+        func ref(_ words: String) async -> String { AnswersBench.ref(await bench.send(.find, BrowserArguments(text: words)).text, words) }
+        let row = await ref("File row"), above = await ref("Invoice 1")
+        for (how, wanted) in [(nil, "chosen 1"), ("right", "menu of the page"), ("double", "renaming")] as [(String?, String)] {
+            _ = await bench.send(.click, BrowserArguments(ref: above, how: "hover"))
+            let there = await engineValue(tab, "Math.round(c.getBoundingClientRect().top)")
+            _ = await engineValue(tab, "(o.textContent = '', seen.length = 0)")
+            let reply = await bench.send(.click, BrowserArguments(ref: row, how: how)).text
+            let after = await engineValue(tab, "Math.round(c.getBoundingClientRect().top)"), seen = await engineValue(tab, "seen.join(' ')")
+            check(reply.contains(wanted) && !reply.contains("no menu of its own") && there != after, "\(how ?? "A click") on a row that moved from \(there) to \(after) meets it: \(seen) \(reply)")
+            if how == nil { check(seen == "mousedown:c mouseup:c click:c", "With one press and one release: \(seen)") }
+        }
+    }
+
+    /// Moves the page as the pointer comes to its place, after the click was aimed.
+    private final class Mover: BrowserPointer {
+        var tab: BrowserTab?, script = ""
+        /// Or at the last moment, when it is asked for the so-manieth time whether the agent may go on.
+        var turns = 0, at = 1
+        func last(_ proceeds: @escaping @MainActor () async -> Bool) {
+            tab?.proceeds = { [self] in
+                turns += 1
+                if turns == at { _ = try? await tab?.evaluate("up()", in: .page) }
+                return await proceeds()
+            }
+        }
+        func glide(to point: CGPoint) async { if !script.isEmpty { _ = try? await tab?.evaluate(script, in: .page) } }
+        func press() async {}
+        func typing() {}
+        func rest() {}
+        func say(_ words: String?) {}
+        func mark(_ box: CGRect?, corner: CGFloat?) {}
+        var marked: CGRect? { nil }
+        func follow(_ box: CGRect?) {}
+        func hide() {}
+    }
+    /// No click is made twice, and none on what it was not for.
+    static func partsMisses(_ temp: URL) async throws {
+        // A second function of a name takes the place of the first without a word, and what called that one fails.
+        let names = PageScripts.library.matches(of: /(?m)^ *function (\w+)\(/).map { String($0.1) }, twice = Set(names.filter { name in names.count { $0 == name } > 1 })
+        check(names.count > 80 && twice.isEmpty, "No function of the page library is there twice: \(names.count) \(twice)")
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        // `up()` takes what stands above away, and Delete comes to where Edit was. The card around both takes clicks too.
+        bench.server.put("/misses", title: "Misses", """
+            <style>body{margin:0}#gap,button,input{height:40px;display:block;width:200px;box-sizing:border-box}</style><div id=gap></div><div id=card><button id=edit>Edit</button><button id=del>Delete</button></div><input id=name aria-label=Name><input id=town aria-label=Town><p id=o role=status></p>
+            <script>const g=i=>document.getElementById(i),n={edit:0,del:0,card:0,downs:0,doubles:0};let on='';
+            const up=()=>{g('gap').style.display='none'},reset=()=>{g('gap').style.display='';g('edit').style.display='';for(const k in n)n[k]=0;on=''};
+            for(const i of ['edit','del','card'])g(i).onclick=()=>{n[i]++;g('o').textContent=i+' '+n[i];if(i==='edit'&&on==='after')up()};
+            addEventListener('mousedown',e=>{n.downs++;if(e.target.id==='name'&&on==='up')up();if(e.target.id==='edit'){if(on==='up')up();if(on==='gone')g('edit').style.display='none';if(on==='act')g('o').textContent='acted at the press';
+              if(on==='busy'){const t=Date.now();while(Date.now()-t<1500);}}});
+            var opened=0;g('name').onclick=()=>opened++;g('edit').ondblclick=()=>n.doubles++;for(const i of ['edit','del'])g(i).oncontextmenu=e=>{e.preventDefault();g('o').textContent='menu of '+i};const said=()=>[n.edit,n.del,n.card,n.downs,n.doubles].join()</script>
+            """)
+        await bench.open("/misses")
+        guard let tab = bench.hub.tabs[bench.chat.id] else { return check(false, "The page is open") }
+        let mover = Mover(), proceeds = tab.proceeds
+        mover.tab = tab
+        func click(_ on: String, _ how: String? = nil, _ name: String = "Edit") async -> (BrowserReply, String) {
+            _ = await engineValue(tab, "(reset(), on = '\(on)')")
+            let reply = await bench.send(.click, BrowserArguments(ref: name, how: how))
+            return (reply, await engineValue(tab, "said()"))
+        }
+        // Edit, Delete, the card, presses, double clicks.
+        var (reply, said) = await click("")
+        check(reply.ok && said == "1,0,1,1,0", "A click is one press and one click: \(said) \(reply.text)")
+        (reply, said) = await click("up")
+        check(reply.ok && said == "1,0,1,1,0", "A button that moves away under the press, so that another comes under the release, gets its click, and once, and the other none: \(said) \(reply.text)")
+        (reply, said) = await click("up", "double")
+        check(reply.ok && said == "2,0,2,2,1", "So it is with a double click: \(said) \(reply.text)")
+        (reply, said) = await click("after", "double")
+        check(reply.ok && said.hasPrefix("2,0,2,2"), "And with one whose first click moves the page: \(said) \(reply.text)")
+        (reply, said) = await click("gone")
+        check(reply.ok && said.hasPrefix("0,0,") && said.hasSuffix(",1,0"), "One that the page takes away at the press leaves none to what comes in its place: \(said) \(reply.text)")
+        (reply, said) = await click("act")
+        check(reply.ok && said == "1,0,1,1,0" && reply.text.contains("1"), "A page that acts at the press gets one: \(said) \(reply.text)")
+        (reply, said) = await click("busy")
+        check(reply.ok && said == "1,0,1,1,0", "So does one that is at work for long at the press: \(said) \(reply.text)")
+        // The page moves while the pointer is on its way.
+        tab.pointer = mover
+        mover.script = "up()"
+        (reply, said) = await click("")
+        check(reply.ok && said == "1,0,1,1,0", "The element is gone after when it moved while the pointer was on its way: \(said) \(reply.text)")
+        // And at the last moment, after it was looked for.
+        mover.script = ""
+        mover.last(proceeds)
+        (reply, said) = await click("")
+        check(!reply.ok && said == "0,0,0,1,0" && reply.text.contains(" was not clicked: the page moved as the pointer came to it. What the pointer met in its place was not clicked. If e")
+              && reply.text.contains("The pointer met: button \"Delete\" ["), "A press that meets another button is let go beside both, and the reply says so: \(said) \(reply.text)")
+        mover.turns = 0
+        (reply, said) = await click("", "double")
+        check(!reply.ok && said == "0,0,0,1,0" && reply.text.contains("was not double-clicked"), "Nor is it made a second time for a double click: \(said)")
+        (mover.turns, mover.at) = (0, 2)
+        (reply, said) = await click("", "right")
+        check(!reply.ok && reply.text.contains("was not right-clicked") && reply.text.contains("The menu of something else may have been asked for."), "A right click that misses says what may have come of it: \(reply.text)")
+        // A field takes nothing but the focus: it is gone after, so that no other gets its text.
+        (mover.turns, mover.at) = (0, 1)
+        _ = await engineValue(tab, "reset()")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Name", text: "Ada"))
+        var name = await engineValue(tab, "[g('name').value, g('town').value, opened].join('|')")
+        check(reply.ok && name == "Ada||1", "The text goes into the field it is for when the page moves, with one click there: \(name) \(reply.text)")
+        tab.proceeds = proceeds
+        // One that gives way at the press has had it: a second would close what the first has opened.
+        _ = await engineValue(tab, "(reset(), opened = 0, on = 'up', g('name').value = '')")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Name", text: "Bo"))
+        name = await engineValue(tab, "[g('name').value, g('town').value, opened].join('|')")
+        check(reply.ok && name == "Bo||1", "And one that moves at the press is clicked once: \(name) \(reply.text)")
+        (reply, said) = await click("")
+        check(reply.ok && said == "1,0,1,1,0" && !reply.text.contains("no menu of its own"), "The agent's next click meets it, and has nothing left of the one before: \(said) \(reply.text)")
+        check(bench.steps.contains { $0.hasPrefix("Could not click") }, "The person's list has the others as not done: \(bench.steps.suffix(4))")
+
+        // It is gone when the pointer is there: nothing is pressed, whatever stands in its place.
+        mover.script = "g('edit').remove(); up()"
+        let gone = await bench.send(.click, BrowserArguments(ref: "Edit"))
+        said = await engineValue(tab, "said()")
+        check(!gone.ok && said == "1,0,1,1,0" && gone.text.contains("Nothing was clicked."), "Where the element is gone nothing is pressed: \(said) \(gone.text)")
+
+        // A page that draws its rows anew: the same control is known by its role, its name and its row, and no other takes its place.
+        bench.server.put("/rows", title: "Rows", """
+            <style>body{margin:0}li{height:40px;list-style:none}ul{margin:0;padding:0}</style><ul id=l></ul><p id=o></p>
+            <script>let rows=['Ada','Bo','Cy'];const gone=[];const draw=()=>l.innerHTML=rows.map(r=>`<li>${r} <button onclick="gone.push('${r}')">Delete</button></li>`).join('');draw()</script>
+            """)
+        await bench.open("/rows")
+        mover.script = "draw()"
+        reply = await bench.send(.click, BrowserArguments(ref: "Delete Bo"))
+        said = await engineValue(tab, "gone.join()")
+        check(reply.ok && said == "Bo", "A button that was drawn anew while the pointer was on its way is clicked: \(said) \(reply.text)")
+        // One that the page draws anew because of the click has had it.
+        mover.script = ""
+        _ = await engineValue(tab, "(l.onclick = () => draw())")
+        reply = await bench.send(.click, BrowserArguments(ref: "Delete Bo"))
+        said = await engineValue(tab, "(l.onclick = null, gone.splice(1).join())")
+        check(reply.ok && said == "Bo" && !reply.text.contains("may not have reached"), "A page that draws itself anew at the click leaves no doubt: \(said) \(reply.text)")
+        mover.script = "rows = ['Bo', 'Cy']; draw()"
+        reply = await bench.send(.click, BrowserArguments(ref: "Delete Ada"))
+        said = await engineValue(tab, "gone.join()")
+        check(!reply.ok && said == "Bo" && reply.text.contains("Nothing was clicked. Look for it again"), "The next row's stays untouched when its own row is gone: \(said) \(reply.text)")
+        // Again and again, also between a press and its release: each click has met it, or its reply says that it may not have.
+        mover.script = ""
+        _ = await engineValue(tab, "(gone.length = 0, window.timer = setInterval(draw, 150))")
+        var met = 0, open = 0
+        for _ in 0 ..< 6 {
+            let before = await engineValue(tab, "gone.length")
+            let one = await bench.send(.click, BrowserArguments(ref: "Delete Cy"))
+            let after = await engineValue(tab, "gone.length")
+            if before != after, one.ok { met += 1 } else if !one.ok || one.text.contains("may not have reached it") { open += 1 }
+        }
+        said = await engineValue(tab, "(clearInterval(timer), [...new Set(gone)].join())")
+        check(met + open == 6 && met > 1 && said == "Cy", "Of six clicks on a page that never rests \(met) met it, and \(open) say that they may not have: \(said)")
+
+        // A click that opens a link is looked after on its own page alone: the next one, which may be there at once, knows nothing of it.
+        bench.server.put("/next", title: "Next", "<h1>Next page</h1><button onclick='document.title += 1'>Go</button>")
+        bench.server.put("/go", title: "Go", "<a href='/next'>Plain</a> <a href='/next' onclick=\"location = '/next'; const t = Date.now(); while (Date.now() - t < 200);\">Slow</a>")
+        var lost: [String] = []
+        for round in 0 ..< 12 {
+            await bench.open("/go")
+            let one = await bench.send(.click, BrowserArguments(ref: round % 2 == 0 ? "Plain" : "Slow", how: round % 4 == 3 ? "double" : nil))
+            if !one.ok || !one.text.contains("Next page") || one.text.contains("may not have") { lost.append(one.text) }
+        }
+        check(lost.isEmpty && tab.title == "Next", "Of twelve clicks that open a link none is said to have missed, and none is made on the next page: \(lost.count) \(tab.title) \(lost.first ?? "")")
+
+        // The element is in a frame, and the press lands outside it. Refs of a second tab have its name.
+        bench.server.put("/framed", title: "Framed", "<style>body{margin:0}iframe{border:0;height:60px;display:block}</style><div id=gap style='height:80px;display:none'><button style='width:300px;height:80px'>Above</button></div><iframe srcdoc=\"<body style='margin:0'><button style='width:300px;height:60px' onclick='parent.hits++'>Inside</button>\"></iframe><script>var hits = 0</script>")
+        let framed = await bench.send(.tabs, BrowserArguments(url: bench.server.url("/framed").absoluteString, action: "new")).text
+        guard let second = bench.hub.tabs[bench.chat.id], second !== tab else { return check(false, "A second tab is open: \(framed)") }
+        let inside = AnswersBench.ref(framed, "Inside"), old = second.proceeds
+        second.proceeds = { _ = try? await second.evaluate("document.getElementById('gap').style.display = ''", in: .page); return await old() }
+        reply = await bench.send(.click, BrowserArguments(ref: inside))
+        var hits = await engineValue(second, "String(hits)")
+        check(!reply.ok && hits == "0" && reply.text.contains("The pointer met: button \"Above\" [t2:e"), "A press beside a frame is told of too, with a ref of its tab: \(hits) \(reply.text)")
+        second.proceeds = old
+        reply = await bench.send(.click, BrowserArguments(ref: inside))
+        hits = await engineValue(second, "String(hits)")
+        check(reply.ok && hits == "1", "A click in the frame is made as ever: \(hits) \(reply.text)")
     }
 
     /// A form's fields are looked at once more when all are filled: what a page took away again is said, and of a field with

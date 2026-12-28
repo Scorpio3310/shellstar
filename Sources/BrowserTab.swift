@@ -1296,28 +1296,48 @@ private struct Unchecked: @unchecked Sendable {
     /// A trusted click: the pointer glides there, then mouse events go to the web view.
     func click(at point: CGPoint) async { await click(at: point, .plain) }
     /// Of another kind too: twice, with the right button, or the pointer alone.
-    func click(at point: CGPoint, _ how: BrowserClick) async {
-        guard !closed else { return }
+    /// `struck` says of the element the click is for where it is by now, and once the button is down what the press has met: the
+    /// click goes after it. Gives what it met if not that.
+    @discardableResult func click(at point: CGPoint, _ how: BrowserClick, struck: (@MainActor (CGPoint, Bool, String?) async -> PagePress?)? = nil) async -> PagePress? {
+        guard !closed else { return nil }
         ensureWindow()
+        let page = generation
         if let pointer { await pointer.glide(to: point, brisk: brisk) }
-        await copies(true)
-        guard !closed else { return }
-        // The press shows only for a click that is made: the person may have taken over during the glide.
-        guard await proceeds(), !closed else {
-            pointer?.rest()
-            return
+        var point = point
+        /// Another page may be there by now, as once a click has opened its link. The element is none of that one's, and what it
+        /// says of the click counts for nothing.
+        var left: Bool { struck != nil && generation != page }
+        /// Whether there is something to click. The element may have moved while the pointer was on its way.
+        func look(_ pressed: Bool = false, sign: String? = nil) async -> PagePress? {
+            guard !closed, let struck else { return nil }
+            let place = point, met = await soon { await struck(place, pressed, sign) }
+            guard !left else { return nil }
+            if let place = met?.place { point = place }
+            return met
         }
-        let location = webView.convert(viewPoint(point), to: nil), pressed = mousedowns, seen = mouseups
+        let first = await look(sign: copySign)
+        if first == nil { await copies(true) }
+        // The press shows only for a click that is made: the person may have taken over during the glide.
+        guard !closed, !left, first?.gone != true, await proceeds(), !closed, !left else {
+            pointer?.rest()
+            return closed ? nil : left ? PagePress(under: false) : first?.gone == true ? first : nil
+        }
+        func location() -> NSPoint { webView.convert(viewPoint(point), to: nil) }
         stepped()
-        deliver(mouse(.mouseMoved, at: location))
-        if how == .hover {
+        deliver(mouse(.mouseMoved, at: location()))
+        let right = how == .right
+        if how == .hover || right && struck != nil {
             // In a window that is not in front WebKit passes over a pointer that only moves, unless a button is down with it.
-            if webView.window?.isKeyWindow != true { deliver(mouse(.leftMouseDragged, at: location)) }
+            if webView.window?.isKeyWindow != true { deliver(mouse(.leftMouseDragged, at: location())) }
             // The page hears of the pointer a moment later, as of any event.
             await until(.milliseconds(60)) { false }
             stepped()
-            pointer?.rest()
-            return
+            // The menu's event comes with the press: where the element is by now is asked before it.
+            let met = how == .hover ? nil : await look()
+            guard how != .hover, !closed, !left, met?.gone != true, await proceeds(), !closed, !left else {
+                pointer?.rest()
+                return closed || how == .hover ? nil : left ? PagePress(under: false) : met?.gone == true ? met : nil
+            }
         }
         // The press shows while the button is down, as it does under a hand.
         let shown = Answered()
@@ -1325,23 +1345,61 @@ private struct Unchecked: @unchecked Sendable {
             shown.done = true
             await pointer?.press()
         }
-        let right = how == .right
+        /// Whether the page has seen it.
+        func down(_ clicks: Int = 1) async -> Bool {
+            let before = mousedowns
+            deliver(mouse(right ? .rightMouseDown : .leftMouseDown, at: location(), clicks: clicks))
+            // The button comes up once the page has seen it go down: what the page does at that comes before the click.
+            await until(.milliseconds(300)) { shown.done && self.mousedowns > before }
+            return mousedowns > before
+        }
+        func up(_ clicks: Int = 1) async {
+            let before = mouseups
+            deliver(mouse(right ? .rightMouseUp : .leftMouseUp, at: location(), clicks: clicks))
+            stepped()
+            // WebKit queues events for the page and sends scripts at once: a snapshot right after must see the click.
+            await until(.milliseconds(right ? 300 : 600)) { self.mouseups > before }
+        }
         surface.keepsMenu = right
-        deliver(mouse(right ? .rightMouseDown : .leftMouseDown, at: location))
-        // The button comes up once the page has seen it go down: what the page does at that comes before the click.
-        await until(.milliseconds(300)) { shown.done && self.mousedowns > pressed }
-        deliver(mouse(right ? .rightMouseUp : .leftMouseUp, at: location))
-        stepped()
-        // WebKit queues events for the page and sends scripts at once: a snapshot right after must see the click.
-        await until(.milliseconds(right ? 300 : 600)) { self.mouseups > seen }
-        if how == .double, !closed {
-            deliver(mouse(.leftMouseDown, at: location, clicks: 2))
-            await until(.milliseconds(300)) { self.mousedowns > pressed + 1 }
-            deliver(mouse(.leftMouseUp, at: location, clicks: 2))
-            await until(.milliseconds(600)) { self.mouseups > seen + 1 }
+        // A page may move as the pointer leaves what it stood on, a row that is taller under it: the button comes up where the
+        // element is now, or beside what the press met in its place. A page that has not even seen the press is not asked.
+        let met = await down() && !right ? await look(true) : nil
+        await up()
+        // The page's own events say whether it has come: it may have drawn itself anew at the last moment. One that it takes away
+        // at the press, as an option of a list, has had what it wants and gets no click.
+        var missed: PagePress?
+        if right || met != nil, let now = await look(true) {
+            let astray = if right { (now.menu ?? now.press).map { $0 != .it } ?? false }
+                else if now.press != .it { now.press != nil || !now.under }
+                else { now.click != .it && (now.anew || now.click != nil && !now.gone) }
+            if astray { missed = now }
+        }
+        if how == .double, missed == nil, !closed, await look()?.gone != true, await proceeds(), !closed, !left {
+            _ = await down(2)
+            await up(2)
         }
         stepped()
         pointer?.rest()
+        return missed
+    }
+    /// What is asked of the page beside a click, if it answers soon: one that works on at the press does not hold the click up.
+    private func soon(_ ask: @escaping @MainActor () async -> PagePress?) async -> PagePress? {
+        await withCheckedContinuation { continuation in
+            let once = Once(continuation)
+            Task { once.give(await ask()) }
+            Task {
+                try? await Task.sleep(for: .seconds(1))
+                once.give(nil)
+            }
+        }
+    }
+    @MainActor private final class Once {
+        private var continuation: CheckedContinuation<PagePress?, Never>?
+        init(_ continuation: CheckedContinuation<PagePress?, Never>) { self.continuation = continuation }
+        func give(_ answer: PagePress?) {
+            continuation?.resume(returning: answer)
+            continuation = nil
+        }
     }
 
     /// Trusted key events for every character, into what has the focus. A character no key can carry is

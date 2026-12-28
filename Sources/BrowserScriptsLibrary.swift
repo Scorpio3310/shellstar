@@ -1040,29 +1040,113 @@ extension PageScripts {
         const first = typeof el.className === 'string' ? el.className.trim().split(/\s+/)[0] : '';
         return el.localName + (el.id ? '#' + el.id : first ? '.' + first : '') + (words ? ' "' + cut(words, 60) + '"' : '');
       }
-      function target(a) {
-        active = deepActive();
-        const el = resolve(a.ref), control = controlOf(el);
-        let aim = el;
-        // A checkbox drawn by its label is clicked on the label.
-        if (aim === control && !visibleControl(control) && control.labels) {
-          const label = Array.from(control.labels).find(visibleControl);
-          if (label) aim = label;
-        }
-        try { aim.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); }
-        catch (e) { aim.scrollIntoView({ block: 'center', inline: 'center' }); }
-        look.begin(aim);
-        const style = styleOf(aim), [dx, dy] = offsetOf(aim), width = innerWidth, height = innerHeight;
-        const inside = (x, y) => x >= 0 && y >= 0 && x < width && y < height;
+      // A checkbox drawn by its label is clicked on the label.
+      function aimOf(el, control) {
+        return el === control && !visibleControl(control) && control.labels && Array.from(control.labels).find(visibleControl) || el;
+      }
+      const inView = (x, y) => x >= 0 && y >= 0 && x < innerWidth && y < innerHeight;
+      // The middle of its first box in view.
+      function middleOf(aim) {
+        const [dx, dy] = offsetOf(aim);
         let rect = null;
         for (const r of aim.getClientRects()) {
           if (r.width <= 1 || r.height <= 1) continue;
           if (!rect) rect = r;
-          if (inside(r.left + r.width / 2 + dx, r.top + r.height / 2 + dy)) { rect = r; break; }
+          if (inView(r.left + r.width / 2 + dx, r.top + r.height / 2 + dy)) { rect = r; break; }
         }
         rect = rect || boxOf(aim);
-        const x = rect ? rect.left + rect.width / 2 + dx : 0, y = rect ? rect.top + rect.height / 2 + dy : 0;
-        const visible = !!rect && !!style && style.visibility === 'visible' && inside(x, y) && !blocked(aim, false) &&
+        return { rect, x: rect ? rect.left + rect.width / 2 + dx : 0, y: rect ? rect.top + rect.height / 2 + dy : 0 };
+      }
+      const strikes = (hit, aim, control) => !!hit && (within(hit, aim) || within(hit, control) ||
+        (!!control.labels && Array.from(control.labels).some(l => within(hit, l))));
+      // By what a control is known when the page draws it anew, as one that writes a list or a clock again each second: its
+      // role, its name and the words of its row, or of what it stands in.
+      function identity(el) {
+        const control = controlOf(el), role = roleOf(control), box = control.closest('li, tr, [role=row], [role=listitem], article') || up(control);
+        const whole = !box || box === control.ownerDocument.body || box === control.ownerDocument.documentElement;
+        return [role, calledOf(control, role)[0], whole ? '' : clean(box.textContent || '').slice(0, 300)].join('\n');
+      }
+      const drawnAnew = (path, as) => path.slice(0, 6).find(n => n.nodeType === 1 && identity(n) === as) || null;
+      // What the press of a click meets, as the events themselves tell it, in every document that is within reach.
+      let press = null;
+      const PRESSES = ['mousedown', 'contextmenu', 'click'];
+      function expectPress(aim, control) {
+        if (press) press.end();
+        const views = [], met = {}, as = identity(control);
+        for (let v = viewOf(aim) || window; v && views.length < 10; v = v.parent === v ? null : v.parent) {
+          try { if (!v.document) break; } catch (_) { break; }
+          views.push(v);
+        }
+        const hear = e => {
+          if (!e.isTrusted) return;
+          // Each press begins anew: the one before may have been the person's.
+          if (e.type === 'mousedown') for (const k in met) delete met[k];
+          const path = e.composedPath(), node = [aim, control, ...(control.labels || [])].find(n => path.includes(n)) || (aim.isConnected ? null : drawnAnew(path, as)), it = !!node;
+          if (it && e.type === 'mousedown') met.node = node;
+          if (!it && !met.other && e.type !== 'click') met.other = path.find(n => n.nodeType === 1) || null;
+          met[e.type] = it ? 'it' : met.other && path.includes(met.other) ? 'other' : 'page';
+        };
+        for (const v of views) for (const type of PRESSES) v.addEventListener(type, hear, true);
+        press = { met, as, aim, end() { for (const v of views) for (const type of PRESSES) { try { v.removeEventListener(type, hear, true); } catch (_) {} } } };
+      }
+      // A place to let go of a press that met this by mistake: a click goes to what holds both, and is to find as little as possible.
+      function letGo(other) {
+        const right = innerWidth - 3, low = innerHeight - 3, mid = innerWidth / 2;
+        let best = null, least = Infinity;
+        for (const [x, y] of [[2, 2], [right, 2], [2, low], [right, low], [mid, 2], [mid, low]]) {
+          const hit = deepHit(x, y);
+          if (!hit || (other && within(hit, other))) continue;
+          let both = hit, depth = 0;
+          while (both && other && !within(other, both)) both = up(both);
+          if (both === other && other) continue;
+          for (let n = both; n; n = up(n)) depth++;
+          if (depth < least) { least = depth; best = [x, y]; }
+        }
+        return best;
+      }
+      // Where a click on this element is to go. Before the press: where it is by now, if it is not at that point any more, as a
+      // page may move when the pointer comes to one place and leaves another. After it (`pressed`): what the press has met, and
+      // where to let go, which is the element, or beside what the press met in its place.
+      // `sign` tells the hooks in the page that what it copies from now on is the agent's.
+      function struck(a) {
+        if (a.sign) {
+          const tell = page => {
+            try { page.dispatchEvent(new page.CustomEvent(a.sign)); } catch (_) {}
+            for (let i = 0; i < page.length; i++) { try { if (page[i].document) tell(page[i]); } catch (_) {} }
+          };
+          tell(window);
+        }
+        // One that is gone is in no place, unless the same stands there drawn anew. What the press has met counts all the same.
+        let el = null;
+        try { el = resolve(a.ref); } catch (_) {
+          const path = [];
+          for (let n = deepHit(a.x, a.y); n && path.length < 6; n = up(n)) path.push(n);
+          el = press && (press.aim.isConnected ? press.aim : drawnAnew(path, press.as));
+          if (el && !a.pressed) expectPress(aimOf(el, controlOf(el)), controlOf(el));
+        }
+        const control = el && controlOf(el), aim = el && aimOf(el, control), met = a.pressed && press ? press.met : {};
+        const under = !!el && strikes(deepHit(a.x, a.y), aim, control), out = { pressed: !!a.pressed, press: met.mousedown || null, menu: met.contextmenu || null, click: met.click || null,
+          other: met.other ? sketch(met.other) : null, under, anew: !!met.node && !met.node.isConnected && under, x: null, y: null };
+        const astray = a.pressed && met.mousedown !== 'it' && (!under || !!met.mousedown);
+        if (under && !astray) return out;
+        let spot = null;
+        if (astray) spot = letGo(met.other || null);
+        else if (el) {
+          const { rect, x, y } = middleOf(aim);
+          if (rect && inView(x, y) && strikes(deepHit(x, y), aim, control)) spot = [x, y];
+        }
+        if (spot) { out.x = round(spot[0]); out.y = round(spot[1]); }
+        return out;
+      }
+      function target(a) {
+        active = deepActive();
+        const el = resolve(a.ref), control = controlOf(el), aim = aimOf(el, control);
+        try { aim.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); }
+        catch (e) { aim.scrollIntoView({ block: 'center', inline: 'center' }); }
+        look.begin(aim);
+        expectPress(aim, control);
+        const style = styleOf(aim), { rect, x, y } = middleOf(aim);
+        const visible = !!rect && !!style && style.visibility === 'visible' && inView(x, y) && !blocked(aim, false) &&
           (style.display === 'contents' || !aim.checkVisibility || aim.checkVisibility());
         let covered = false, cover = null;
         if (visible) {
@@ -1070,9 +1154,7 @@ extension PageScripts {
           if (modal && aim.ownerDocument === document && !within(aim, modal)) { covered = true; cover = sketch(modal); }
           else {
             const hit = deepHit(x, y);
-            const ours = hit && (within(hit, aim) || within(hit, control) ||
-              (control.labels && Array.from(control.labels).some(l => within(hit, l))));
-            if (!ours) { covered = true; cover = hit ? sketch(hit) : null; }
+            if (!strikes(hit, aim, control)) { covered = true; cover = hit ? sketch(hit) : null; }
           }
         }
         const group = control === el && !disabled(control) && el.querySelector(RADIOS) ? groupAt(el) : null, role = group ? 'radiogroup' : roleOf(control);
@@ -1970,7 +2052,7 @@ extension PageScripts {
         return { element: item, text, selector: selector || null, url: location.href, title: cut(clean(document.title || ''), 100) };
       }
 
-      const api = { snapshot, find, target, setValue, holds, around, toEnd, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, watch, before, proof, pictures, wide, locate, viewed, option, scroller, scrolled: () => held(false), shift };
+      const api = { snapshot, find, target, setValue, holds, around, struck, toEnd, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, watch, before, proof, pictures, wide, locate, viewed, option, scroller, scrolled: () => held(false), shift };
       const tidy = (key, value) => typeof value === 'string' && value.toWellFormed ? value.toWellFormed() : value;
       // `base`: the last ref the tab's pages have given. A page that has given none yet goes on from it, so that a ref
       // names one element for as long as the tab lives, and an old one is known as old. Every answer says how far it got.

@@ -201,6 +201,11 @@ extension BrowserHub {
         }
         func click(at point: CGPoint) async { if await Turn.pass() { await inner.click(at: point) } }
         func click(at point: CGPoint, _ how: BrowserClick) async { if await Turn.pass() { await inner.click(at: point, how) } }
+        func click(at point: CGPoint, _ how: BrowserClick, on ref: String) async -> PagePress? {
+            guard await Turn.pass(), var met = await inner.click(at: point, how, on: own(ref)) else { return nil }
+            met.other = met.other?.replacing(/\[(e\d+)\]/) { "[\(prefix)\($0.1)]" }
+            return met
+        }
         func type(_ text: String) async { if await Turn.pass() { await inner.type(text) } }
         func press(_ key: String) async throws {
             try await Turn.gate()

@@ -86,6 +86,7 @@ private func milliseconds(_ from: ContinuousClock.Instant, _ to: ContinuousClock
     }
     func click(at point: CGPoint) async { await clock.time("click") { await inner.click(at: point) } }
     func click(at point: CGPoint, _ how: BrowserClick) async { await clock.time("click") { await inner.click(at: point, how) } }
+    func click(at point: CGPoint, _ how: BrowserClick, on ref: String) async -> PagePress? { await clock.time("click") { await inner.click(at: point, how, on: ref) } }
     func type(_ text: String) async { await clock.time("type") { await inner.type(text) } }
     func press(_ key: String) async throws { try await clock.time("key") { try await inner.press(key) } }
     func scroll(by delta: CGVector, at point: CGPoint?) async { await clock.time("wheel") { await inner.scroll(by: delta, at: point) } }

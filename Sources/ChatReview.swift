@@ -800,7 +800,8 @@ struct ChatReviewSheet: View {
             if let owner = owners[file.path], owner.kind != .chat {
                 let who = owner.words(file)
                 if owner.kind == .both { return who + " Only the chat’s own edits go back, and the rest stays." }
-                return who + (file.created ? " It goes to the Trash." : file.deleted ? " It comes back as it was." : " All of it goes back as it was before.")
+                // Of a file that somebody changed since, or between two turns, only the turns' lines go back.
+                return who + (file.created ? " It goes to the Trash." : file.deleted ? " It comes back as it was." : " What changed in the chat’s turns goes back, and the rest stays.")
             }
             if file.created { return Self.made(file, gone: conversation.undo.outsides.values.joined().filter { $0.kind == .deleted }.map(\.path)) }
             let moved = file.oldPath.map { "The chat moved this file. It goes back to \(ChatRevert.relative($0, folder: conversation.folder))." }

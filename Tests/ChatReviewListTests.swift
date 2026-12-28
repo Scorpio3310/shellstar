@@ -269,7 +269,7 @@ extension Tests {
         chat.undo.asking = nil
         check(groups.count == 6 && groups.allSatisfy { ($0.value == .said) == (owner($0.key) == .chat) }, "owners: Review and the turn's Undo judge alike: \(groups)")
         func asked(_ name: String) -> String { it.file(name).map { ChatReviewSheet.words(.file($0), chat) } ?? "" }
-        check(asked("new.txt") == "A command of the chat, or you while a turn ran, made this file. It goes to the Trash." && asked("mine.txt").hasSuffix("changed this file. All of it goes back as it was before.")
+        check(asked("new.txt") == "A command of the chat, or you while a turn ran, made this file. It goes to the Trash." && asked("mine.txt").hasSuffix("changed this file. What changed in the chat’s turns goes back, and the rest stays.")
               && asked("both.txt") == "A command of the chat, or you while a turn ran, changed this file too. Only the chat’s own edits go back, and the rest stays." && asked("own.txt") == "Its change goes back as it was before the chat made it.",
               "owners: the question says whose it may be: \(asked("new.txt")) \(asked("both.txt")) \(asked("own.txt"))")
         let all = ChatReviewSheet.words(.all, chat)
@@ -286,6 +286,15 @@ extension Tests {
         await again.undo.judge(again.turns)
         check(again.standing.map(\.path).sorted() == chat.standing.map(\.path).sorted() && again.allChanges.owners == chat.allChanges.owners, "owners: a new start has the same: \(again.standing.map(\.path))")
         check(await chat.takeBack([it.file("new.txt")!, it.file("mine.txt")!]).isEmpty && !bench.there("new.txt") && bench.read("mine.txt") == lines, "owners: and after that question the others go too")
+
+        // A command of the chat changed a file, and the person wrote elsewhere in it after the turn: that stays, and the question says no more.
+        try await it.turn { try write("mine.txt", agent) }
+        try write("mine.txt", person)
+        await chat.undo.judge(chat.turns)
+        let since = asked("mine.txt")
+        check(owner("mine.txt") == .unsaid && since == "A command of the chat, or you while a turn ran, changed this file. What changed in the chat’s turns goes back, and the rest stays.", "owners: the question promises no more than goes back: \(since)")
+        check(await chat.takeBack([it.file("mine.txt")!]).isEmpty && bench.read("mine.txt") == person(lines), "owners: and the person's lines are still there: \(bench.read("mine.txt") ?? "nothing")")
+        try bench.write("mine.txt", lines)
 
         // Another chat in the folder meanwhile: Revert All leaves what the harness said nothing of.
         let company = UUID()

@@ -2113,6 +2113,14 @@ private struct Unchecked: @unchecked Sendable {
     private static func clipped(_ text: String) -> String {
         text.count > lineLimit ? String(text.prefix(lineLimit - 1)) + "…" : text
     }
+    /// A link that was clicked leads to a port no browser opens. On macOS 27 WebKit asks about it as about any; on macOS 26 it
+    /// passes over it without a word, so the click says it too. Once is enough.
+    func refuseLink(_ url: URL) {
+        guard let words = Self.shutPort(url) else { return }
+        let refusal = "The link was not opened: " + words.prefix(1).lowercased() + words.dropFirst()
+        if let last = lines.last(where: { $0.refusal == refusal }), Date().timeIntervalSince(last.time) < 2 { return }
+        record("warn", "Refused to open \(Self.short(url)): \(words)", refusal: refusal)
+    }
     private func record(_ level: String, _ text: String, resource: String? = nil, refusal: String? = nil) {
         lines.append(BrowserConsoleLine(level: level, text: Self.clipped(text), time: Date(), resource: resource, page: generation, refusal: refusal))
         if lines.count > Self.consoleLimit {
@@ -2293,7 +2301,7 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
         }
         // WebKit opens nothing at such a port and leaves an empty page, as if that were what was asked for.
         if main, let words = Self.shutPort(url) {
-            record("warn", "Refused to open \(Self.short(url)): \(words)")
+            if watches.isEmpty { refuseLink(url) } else { record("warn", "Refused to open \(Self.short(url)): \(words)") }
             for watch in watches { watch.refusal = words }
             failed?(url, words, !watches.isEmpty)
             return .cancel

@@ -1249,6 +1249,7 @@ struct BrowserDoing: Sendable, Equatable {
             page.mark(target)
             let awaiting = await expectable(arguments.waitFor, page)
             await page.click(at: CGPoint(x: target.x, y: target.y), how)
+            if how == .plain || how == .double, let link = target.link.flatMap(URL.init(string:)) { tab.tab.refuseLink(link) }
             // The click may move what it clicked, with a message put above it: the outline goes with it, at once and
             // again once the page settles.
             await page.follow(ref)

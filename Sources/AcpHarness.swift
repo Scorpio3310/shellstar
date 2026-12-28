@@ -400,6 +400,9 @@ enum AcpHarness {
     static func delegated(_ update: AcpJSON, _ harness: String) -> String? {
         guard harness == "hermes", let title = update["title"]?.string, title.hasPrefix("delegate_task: ") else { return nil }
         let tasks = title.dropFirst("delegate_task: ".count).trimmingCharacters(in: .whitespacesAndNewlines)
+        // The same tool looks after those at work: "list", "stop sa-0-a2db8145".
+        let words = tasks.split(separator: " ", maxSplits: 2)
+        if let first = words.first, ["list", "steer", "stop", "continue"].contains(first), words.count == 1 || words[1].hasPrefix("sa-") { return nil }
         return tasks.isEmpty ? nil : TerminalText.plain(tasks, limit: 200)
     }
 

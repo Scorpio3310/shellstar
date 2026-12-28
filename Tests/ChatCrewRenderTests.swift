@@ -8,7 +8,7 @@ extension Tests {
         for (end, name) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             for scene in CrewScene.allCases {
                 for (width, wide) in [("wide", 680.0), ("narrow", 366)] {
-                    let bench = CrewBench(store, scene)
+                    let bench = CrewBench(store, scene, harness: scene.harness)
                     bench.play()
                     try crewPicture(bench, "\(scene.rawValue)-\(width)-\(end)", CGSize(width: wide + 2 * ChatColumn.margin, height: scene.height), NSAppearance(named: name))
                 }
@@ -72,11 +72,15 @@ private enum CrewScene: String, CaseIterable {
     case one, three, asks, twelve, more
     /// All are through: one line, with one that failed, and open with a report.
     case done, failed, opened
+    /// Three of Mistral Vibe's: one that is to stop, one whose commands fail, and one at work.
+    case stops
+
+    var harness: String { self == .stops ? "vibe" : "codex" }
 
     var height: CGFloat {
         switch self {
         case .one: 360
-        case .three, .done, .failed: 460
+        case .three, .done, .failed, .stops: 460
         case .asks: 640
         case .twelve: 520
         case .more: 860
@@ -127,6 +131,10 @@ private enum CrewScene: String, CaseIterable {
             agents = (0 ..< 12).map { agent($0, $0 < 3 ? .done : .working, since: 92 - Double($0) * 3, took: $0 < 3 ? 30 + Double($0) * 9 : nil) }
             agents[10] = agent(10, .working, since: 60, asks: true)
             agents[11] = agent(11, .failed, since: 58, took: 9, says: "No answer from the model.")
+        case .stops:
+            agents = (0 ..< 3).map { agent($0, .working, since: 48 - Double($0)) }
+            (agents[0].halts, agents[0].step) = (true, nil)
+            agents[1].fails = 4
         case .done, .opened: agents = (0 ..< 3).map { agent($0, .done, since: 200 - Double($0), took: 40 + Double($0) * 16) }
         case .failed: agents = [agent(0, .done, since: 200, took: 72), agent(1, .done, since: 199, took: 35), agent(2, .failed, since: 198, took: 12, says: "The model refuses this request.")]
         }

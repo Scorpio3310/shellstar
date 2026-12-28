@@ -605,6 +605,7 @@ extension Tests {
     /// Files of Sources that name three harnesses or more, and are no table that every harness must be in.
     nonisolated private static let notTables = [
         "AcpEngine.swift": "what one of them alone says or leaves out, each at its own place: OpenCode's, Mistral Vibe's and Copilot CLI's subagents, questions and stopped calls",
+        "BackCrew.swift": "how the three whose agents work on once the call that began them is over say so, each in its own words: Qwen Code, OpenCode 2 and Hermes Agent",
         "ChatConversation.swift": "what an answer that is remembered lets through, for the three whose answers the app words itself",
         "ChatPanels.swift": "renaming, where the harness keeps the name with the conversation",
         "ChatProblems.swift": "the command that signs in, where the harness has one",

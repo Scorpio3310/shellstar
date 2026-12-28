@@ -71,7 +71,8 @@ struct BackCrew: Sendable {
     // MARK: What the harnesses say
 
     /// Said after a Stop. Hermes Agent runs its subagents in a program for all its chats, and takes no word from outside that ends them (1.0.4).
-    static let hermesStays = "The agents in the background work on: Hermes Agent runs them in its gateway, where a Stop doesn’t reach them. “hermes gateway stop” in a terminal ends them, and whatever else runs in it."
+    /// Its main agent can: the tool that starts them stops one too.
+    static let hermesStays = "The agents in the background work on: Hermes Agent runs them in its gateway, where Stop doesn’t reach them. Ask it to stop them, and it does."
 
     /// The harness's name for an agent that goes on, by the answer of the call that started it. Nil for any other answer.
     static func id(_ harness: String, _ update: AcpJSON, call: String, text: String?) -> String? {

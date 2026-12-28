@@ -225,7 +225,7 @@ function plan(body) {
       return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify(args) }];
     }
     case 'tool': {
-      const [, name, words] = arg.match(/^(\S+)\s*(.*)$/) || [0, arg, ''], given = JSON.stringify({ text: words });
+      const [, name, words] = arg.match(/^(\S+)\s*(.*)$/) || [0, arg, ''], given = words.startsWith('{') ? words : JSON.stringify({ text: words });
       const use = (t, args) => [{ kind: 'call', name: t.name, call, arguments: typeof args === 'string' ? args : JSON.stringify(args) }];
       const t = list.find((t) => t.name === name) || list.find((t) => new RegExp('[^a-z]' + name + '$', 'i').test(t.name));
       if (t) return results ? done('The tool said') : use(t, given);

@@ -1213,13 +1213,14 @@ extension Tests {
         let chat = run.chat(permission: .bypass), slow = run.harness == "opencode" ? 2 : 1
         do { try await chat.send("[agents loop echo x >> a.txt; sleep \(slow) | loop echo x >> b.txt; sleep \(slow)] Use subagents") } catch { print("LIVE one: \(error)") }
         if run.harness == "hermes" {
-            // None can be stopped alone, and `session/cancel` leaves them at work: Stop ends them all the same.
+            // None can be stopped alone, and they work on in its gateway: the turn is over, and the chat says that they aren't.
             let began = await run.until(.seconds(60)) { lines("a.txt") >= 2 && lines("b.txt") >= 2 && ChatAgents.all(of: chat).contains(where: \.live) }
             run.say("they work on", began && chat.busy, how(chat))
             await chat.stop()
             let over = await run.until(.seconds(40)) { !chat.busy }, (a, b) = (lines("a.txt"), lines("b.txt"))
             try? await Task.sleep(for: .seconds(5))
-            run.say("Stop ends them", over && lines("a.txt") == a && lines("b.txt") == b && chat.turns.last?.stop == .cancelled && ChatAgents.all(of: chat).allSatisfy { !$0.live }, "a \(a) b \(b) then \(how(chat))")
+            let says = chat.turns.last?.items.contains { if case .notice(let note) = $0.content { note.text == BackCrew.hermesStays } else { false } } == true
+            run.say("the chat says that they work on", over && says && chat.turns.last?.stop == .cancelled && ChatAgents.all(of: chat).allSatisfy { !$0.live }, "a \(a) b \(b) then \(how(chat))")
             let next = await run.turn(chat, "Say hello", within: .seconds(30))
             run.say("the chat goes on", next.ended && chat.turns.last?.stop == .endTurn && !chat.busy, run.last(chat))
             return await run.end(chat)

@@ -11,6 +11,7 @@ extension Tests {
         try await qwenBehind()
         try await qwenStopsAll()
         try await openCodeBehind()
+        try await hermesBehind()
         try await openCodeStopsOne()
     }
 
@@ -76,6 +77,9 @@ extension Tests {
         check(id("qwen", #"{"_meta":{"toolName":"agent"},"rawOutput":{"type":"task_execution","status":"background"}}"#, "Background agent launched successfully.\ntask_id: general-purpose-c1 (internal ID)") == "general-purpose-c1"
               && id("qwen", #"{"_meta":{"toolName":"agent"},"rawOutput":{"status":"completed"}}"#, "Done") == nil && id("qwen", #"{"_meta":{"toolName":"run_shell_command"},"rawOutput":{"status":"background"}}"#, "task_id: x") == nil,
               "Agents behind: Qwen Code says of one that it goes on, and a command that does is none")
+        func sets(_ title: String) -> String? { AcpHarness.delegated(.object(["title": .string(title)]), "hermes") }
+        check(sets("delegate_task: 2 tasks: Look | Test") == "2 tasks: Look | Test" && sets("delegate_task: stop the clock in cart.ts") == "stop the clock in cart.ts" && sets("delegate_task: stop sa-0-a2db8145") == nil && sets("delegate_task: list") == nil && sets("terminal: ls") == nil,
+              "Agents behind: Hermes Agent's tool that starts agents also stops and lists them, which starts none")
         check(id("opencode", #"{"rawOutput":{"metadata":{"sessionID":"ses_d42634cadffet13YoF1PLK4hOq","status":"running"}}}"#) == "ses_d42634cadffet13YoF1PLK4hOq" && id("opencode", #"{"rawOutput":{"metadata":{"sessionID":"ses_d42634cadffet13YoF1PLK4hOq","status":"completed"}}}"#) == nil,
               "Agents behind: OpenCode 2 says the session of one that goes on")
         check(id("hermes", "{}", #"{"status": "dispatched", "mode": "background", "count": 2, "delegation_id": "deleg_1f2aeda1"}"#) == "deleg_1f2aeda1" && id("hermes", "{}", #"{"status": "completed"}"#) == nil && id("hermes", "{}", "Done") == nil && id("goose", "{}", #"{"status": "dispatched", "mode": "background", "delegation_id": "d"}"#) == nil,
@@ -170,6 +174,27 @@ extension Tests {
         let over = await watch.wait { $0.turns.last?.stop != nil }, programs = made.withLock { $0 }
         check(over.turns.last?.stop == .cancelled && programs.count == 2 && programs[0].stops == 1 && programs[1].methods.contains("session/load") && agents(over) == ["Look stopped -"] && statuses(over) == ["cancelled"],
               "Agents behind: Stop ends them with their program, which starts again: \(over.turns.map(\.stop)) \(programs.map(\.methods)) \(agents(over))")
+        await engine.stop()
+    }
+
+    /// Hermes Agent's agents work on in its gateway: they have a row, the turn waits for them, and a Stop says that they go on.
+    static func hermesBehind() async throws {
+        let program = MadeProgram.acp(AcpScript.asking("hermes")) { program, method, said in
+            guard method == "session/prompt" else { return false }
+            program.update(#"{"sessionUpdate":"tool_call","toolCallId":"c1","kind":"execute","title":"delegate_task: 2 tasks: Look at the cart | Run the tests","locations":[],"content":[{"type":"content","content":{"type":"text","text":"Delegating 2 tasks"}}]}"#)
+            program.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"c1","kind":"execute","status":"completed","content":[{"type":"content","content":{"type":"text","text":"{\"status\": \"dispatched\", \"mode\": \"background\", \"delegation_id\": \"deleg_41d5ac28\"}"}}]}"#)
+            program.reply(said, #"{"stopReason":"end_turn"}"#)
+            return true
+        }
+        let engine = AcpEngine(harness: "hermes", databases: { [] }) { _, _ in program.agent }, watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Use agents"))
+        let works = await watch.wait { $0.crew != nil }
+        check(works.turns.last?.stop == nil && agents(works) == ["2 tasks: Look at the cart | Run the tests working -"] && works.turns.flatMap(\.items).contains(where: ChatAgentWords.starts), "Agents behind: Hermes Agent's have a row, and no Stop of their own: \(agents(works)) \(works.crew?.words ?? "-")")
+        await engine.interrupt()
+        let over = await watch.wait { $0.turns.last?.stop != nil }
+        let says = over.turns.flatMap(\.items).contains { if case .notice(let note) = $0.content { note.text == BackCrew.hermesStays } else { false } }
+        check(over.turns.last?.stop == .cancelled && agents(over) == ["2 tasks: Look at the cart | Run the tests left -"] && says && program.stops == 0, "Agents behind: a Stop there says that they work on, and leaves the program: \(agents(over)) \(says)")
         await engine.stop()
     }
 

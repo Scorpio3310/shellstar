@@ -1897,7 +1897,12 @@ actor AcpEngine: ChatEngine {
             endCrew(turn)
             return true
         }
-        if !behind.working.isEmpty, turn != stopped {
+        // Hermes Agent's began in the reply that the person stopped, and work on in its gateway.
+        if let turn, turn == stopped, !behind.working.isEmpty {
+            close(.cancelled)
+            return true
+        }
+        if !behind.working.isEmpty {
             held = stop
             endSegment()
             watchBehind()
@@ -2211,7 +2216,9 @@ actor AcpEngine: ChatEngine {
             title = TerminalText.plain(task, limit: 200)
         }
         var kind = Acp.kind(update["kind"]?.string)
-        if let delegates { (title, kind) = (delegates, .other) }
+        if let delegates { title = delegates }
+        // Its answer says "execute" again, with no title.
+        if delegates != nil || harness == "hermes" && tools[id]?.name == "delegate_task" { kind = .other }
         // A program that the model wrote runs commands and calls tools: OpenCode 2's "execute", which it calls `other`.
         if Self.program(update["rawInput"]) != nil, kind == nil || kind == .other {
             kind = .execute

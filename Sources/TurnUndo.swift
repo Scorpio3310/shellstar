@@ -362,6 +362,8 @@ struct UndoTurn: Codable, Equatable, Identifiable, Sendable {
     /// Why it can't be undone, though it changed files or may have: `files` are then what changed since the last picture
     /// there was before it, if there was one.
     var missing: UndoReason?
+    /// What had changed since that picture before the message went: the person's work, and none of the turn's.
+    var prior: [UndoPath]?
     /// The app was gone before the turn's end, and the picture after it is of the next start: what the person changed until
     /// then is in it too.
     var cut: Bool?
@@ -535,6 +537,8 @@ actor TurnUndo {
         var head: UndoHead?
         var last: String?
         var missing: UndoReason?
+        /// When the message went, where that was before its picture.
+        var went: UndoMoment?
     }
     private var starts: [UUID: Start] = [:]
     /// The turns under way as they are written down beside the copies, for the next start should the app go before they
@@ -642,9 +646,10 @@ actor TurnUndo {
                 return Start(picture: picture, head: head)
             }
         } catch {
-            start = Start(head: book?.head, last: last, missing: error)
+            start = Start(head: book?.head, last: last, missing: error, went: .now)
             // Whatever the message set off is in no picture yet.
             if !ticket.settle(.refused(error)) { update { $0.last = nil } }
+            if case .late(let gone) = ticket.state { start.went = gone }
         }
         starts[ticket.id] = start
         note(ticket, start, turn, name)
@@ -789,7 +794,9 @@ actor TurnUndo {
             turn.others = open.filter { $0.ticket != one.ticket && !$0.name.isEmpty }.map(\.name)
             var why = trouble
             if let after {
-                do throws(UndoReason) { guard try finish(&turn, after) else { rested(turn); continue } } catch { why = error }
+                // One that went before its picture has an older one.
+                let went = turn.missing == nil ? nil : UndoMoment(turn.began)
+                do throws(UndoReason) { guard try finish(&turn, after, went: went) else { rested(turn); continue } } catch { why = error }
             }
             if let why { turn = Self.unknown(turn, why) }
             update { $0.turns.append(turn) }
@@ -807,7 +814,7 @@ actor TurnUndo {
     private static func unknown(_ turn: UndoTurn, _ reason: UndoReason) -> UndoTurn {
         var turn = turn
         turn.missing = reason
-        (turn.before, turn.after, turn.files, turn.count, turn.added, turn.removed, turn.aside, turn.unread) = ("", "", [], 0, nil, nil, [], nil)
+        (turn.before, turn.after, turn.files, turn.count, turn.added, turn.removed, turn.aside, turn.unread, turn.prior) = ("", "", [], 0, nil, nil, [], nil, nil)
         return turn
     }
 
@@ -853,15 +860,15 @@ actor TurnUndo {
         }
     }
     /// A turn that changed files, or may have, and can't be undone is written down as well: its card says so and why, now and
-    /// at the next start. What a command changed is told by the newest picture from before, if there is one; what the
-    /// person changed after that one is in it too. Nil when nothing has changed since.
+    /// at the next start. What a command changed is told by the newest picture from before, if there is one, less what the
+    /// person had changed after that one and before the message went. Nil when nothing has changed since.
     private func missed(_ turn: UndoTurn, _ reason: UndoReason, _ start: Start, _ after: String?, ran: Bool) -> UndoTurn? {
         var made = Self.unknown(turn, reason)
         made.ended = tools.now()
         if ran, let before = start.picture ?? start.last, let after {
             var told = made
             (told.before, told.headBefore) = (before, start.head)
-            if let changed = try? held({ () throws(UndoReason) in try finish(&told, after) }) {
+            if let changed = try? held({ () throws(UndoReason) in try finish(&told, after, went: start.picture == nil ? start.went : nil) }) {
                 guard changed else { _ = try? held { () throws(UndoReason) in rested(made) }; return nil }
                 made = told
             }
@@ -900,13 +907,19 @@ actor TurnUndo {
         guard let session, fm.fileExists(atPath: place.appendingPathComponent("turns.json").path), let book = try? opened() else { return ([], nil) }
         return (book.still?.filter { $0.harness == harness && $0.session == session } ?? [], book.since)
     }
-    /// Writes down what lies between the turn's first picture and `after`. False when nothing does.
-    private func finish(_ turn: inout UndoTurn, _ after: String) throws(UndoReason) -> Bool {
+    /// Writes down what lies between the turn's first picture and `after`. False when nothing does. `went`: the first picture is an
+    /// older one than of the moment at which the message went.
+    private func finish(_ turn: inout UndoTurn, _ after: String, went: UndoMoment? = nil) throws(UndoReason) -> Bool {
         turn.after = after
         turn.headAfter = book?.head
         turn.prefix = prefix
         guard turn.before != after else { return false }
-        try sum(&turn, try scene(turn.before), try scene(after))
+        let before = try scene(turn.before), after = try scene(after)
+        if let went {
+            let prior = try self.prior(from: before, to: after, went)
+            turn.prior = prior.isEmpty ? nil : prior
+        }
+        try sum(&turn, before, after)
         return turn.count > 0 || !turn.aside.isEmpty
     }
 
@@ -935,6 +948,22 @@ actor TurnUndo {
                 return files
             }
         } catch { return nil }
+    }
+
+    /// What differs between two pictures and was so already before a moment, by the times that the system alone writes. A file that
+    /// is gone was gone by then where the folder that it was in is as it was. A new one may have come with its folder, which alone has
+    /// another time for that.
+    private func prior(from before: UndoScene, to after: UndoScene, _ moment: UndoMoment) throws(UndoReason) -> [UndoPath] {
+        guard let disk = try? UndoFolder(top) else { throw .failed }
+        // As in `untouched`: some disks write down a moment that is a little old already.
+        let then = moment.ns - 100_000_000
+        func old(_ path: UndoPath) -> Bool? { disk.look(path).map { UndoMoment($0.st_ctimespec).ns < then } }
+        return changes(from: after, to: before, folds: try folds()).moves.filter { move in
+            if let own = old(move.path) { return own && (move.then != nil || move.path.folders.allSatisfy { old($0) == true }) }
+            if let folder = move.path.folders.reversed().lazy.compactMap(old).first { return folder }
+            var info = stat()
+            return lstat(top, &info) == 0 && UndoMoment(info.st_ctimespec).ns < then
+        }.map(\.path)
     }
 
     /// One more picture for a turn that has ended: what has been written since, as by the check that ran after it,
@@ -2013,10 +2042,11 @@ actor TurnUndo {
 
     /// The files a turn changed with their counts, and what it changed that is never undone.
     private func sum(_ turn: inout UndoTurn, _ before: UndoScene, _ after: UndoScene, most: Int? = nil) throws(UndoReason) {
-        let found = changes(from: after, to: before, folds: try folds())
-        turn.count = found.moves.count
-        let counts = found.moves.isEmpty ? [:] : (try? counts(turn.before, turn.after)) ?? [:], named = turn
-        let files = found.moves.map { Self.file($0, named, counts) }
+        var moves = changes(from: after, to: before, folds: try folds()).moves
+        if let prior = turn.prior.map(Set.init) { moves.removeAll { prior.contains($0.path) } }
+        turn.count = moves.count
+        let counts = moves.isEmpty ? [:] : (try? counts(turn.before, turn.after)) ?? [:], named = turn
+        let files = moves.map { Self.file($0, named, counts) }
         turn.files = Array(files.prefix(most ?? limits.shown))
         (turn.added, turn.removed) = (files.reduce(0) { $0 + ($1.added ?? 0) }, files.reduce(0) { $0 + ($1.removed ?? 0) })
         let old = Dictionary(before.notes.marks.map { ($0.path, $0) }) { $1 }, new = Dictionary(after.notes.marks.map { ($0.path, $0) }) { $1 }
@@ -2488,6 +2518,7 @@ struct UndoMoment: Equatable, Sendable {
     /// Nanoseconds since 1970.
     var ns: Int64
     init(_ time: timespec) { ns = Int64(time.tv_sec) * 1_000_000_000 + Int64(time.tv_nsec) }
+    init(_ date: Date) { ns = Int64(date.timeIntervalSince1970 * 1e9) }
     static var now: UndoMoment {
         var time = timespec()
         clock_gettime(CLOCK_REALTIME, &time)

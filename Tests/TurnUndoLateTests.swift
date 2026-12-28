@@ -63,9 +63,21 @@ extension Tests {
         check(committed?.missing == .late, "Nor one that committed before that")
         check(try await turn(ran: false, { try bench.write("a.txt", "mine\n") }, {}) == .failure(.late), "What the person writes while the harness only reads is nothing that a turn has to tell")
 
+        // What the person did between two turns, when the next message goes before its picture: only the older one is there.
+        await store.warm()
+        for name in ["between.txt", "theirs/x.txt"] { try bench.write(name, "1\n") }
+        await store.warm()
+        try bench.write("between.txt", "the person's\n")
+        try bench.write("theirs/new.txt", "the person's\n")
+        try fm.removeItem(atPath: bench.path("theirs/x.txt"))
+        let mixed = try await turn({ try bench.write("a.txt", "the turn's\n") }, { try bench.write("made/new.txt", "the turn's\n") }).get()
+        check(mixed?.missing == .late && mixed?.files.map(\.shown) == ["a.txt", "made/new.txt"] && mixed?.count == 2, "What the person had changed before a message that went first is none of its turn's: \(mixed?.files.map(\.shown) ?? [])")
+        let named = try await store.files(of: mixed!.id).get().map(\.shown), read = try await store.lines(of: mixed!.id).get().keys.map(\.text).sorted()
+        check(named == ["a.txt", "made/new.txt"] && read == named, "Nor when its files are asked for again, or their lines: \(named) \(read)")
+
         let again = TurnUndo(folder: bench.store.folder, place: bench.place, tools: bench.tools)
         let kept = await again.turns(harness: "h", session: "s")
-        check(kept.filter { $0.missing == .late }.count == ways.count + 1, "The next start says it too")
+        check(kept.filter { $0.missing == .late }.count == ways.count + 2, "The next start says it too")
         check(await again.changedSince("a.txt") == .success(["a.txt": .changed]), "And what is asked of the last turn is asked of one with pictures")
 
         // The next message goes while the picture after the turn before is still being taken.

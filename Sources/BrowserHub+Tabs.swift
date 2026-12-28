@@ -88,7 +88,7 @@ extension BrowserHub {
         var owed: Owed?
         struct Owed {
             let generation: Int
-            var lines: [String] = [], boxes: [PageViewed.Box] = [], hid = false
+            var lines: [String] = [], boxes: [PageViewed.Box] = [], hid = false, front: String?
         }
         /// The element, by its ref, whose part of the page the scroll before moved, and the page.
         var part: (generation: Int, ref: String)?
@@ -209,6 +209,7 @@ extension BrowserHub {
                 box.ref = prefix + box.ref
                 return box
             }
+            viewed.front = viewed.front.map { prefix + $0 }
             return viewed
         }
         func evaluate(_ body: String, arguments: [String: Any], in world: WKContentWorld) async throws -> Any? {

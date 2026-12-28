@@ -2130,7 +2130,7 @@ struct BrowserDoing: Sendable, Equatable {
                 }
             }
             if !owed.lines.isEmpty { done += " What the scroll before had read, which you did not get, comes first." }
-            if let all = tab.owed { done += Self.apart(all.boxes) + (all.hid ? Self.unseen(say) : "") }
+            if let all = tab.owed { done += Self.apart(all.boxes) + (all.hid ? Self.unseen(say) : "") + (all.front.map(Self.behind) ?? "") }
         } else {
             let before = await position(page)
             await page.scroll(by: delta, at: nil)
@@ -2226,6 +2226,7 @@ struct BrowserDoing: Sendable, Equatable {
                 tab.owed?.lines += came.lines
                 tab.owed?.boxes += came.boxes ?? []
                 if came.hid == true { tab.owed?.hid = true }
+                if let front = came.front { tab.owed?.front = front }
             }
             return came
         } catch {
@@ -2244,6 +2245,7 @@ struct BrowserDoing: Sendable, Equatable {
     nonisolated static func unseen(_ say: Speech) -> String { " Text that can't be seen on the page is left out here: \(say.tool(.text)) has it, marked as not visible." }
     /// What a scroll by several screens or by pixels went by. `back`: it went up or to the left.
     nonisolated static func between(_ back: Bool) -> String { " It went past text that is not here: scroll \(back ? "down" : "up") for it, by 1 screen at a time." }
+    nonisolated static func behind(_ dialog: String) -> String { " A dialog, \(dialog), is open in front of the page, and what the page says behind it was not read: close it first." }
     nonisolated static func passed(_ say: Speech) -> String {
         " The page moved on by itself: some of its text was passed by and is not here. Read it with \(say.tool(.text)) and find."
     }

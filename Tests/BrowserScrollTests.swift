@@ -278,7 +278,7 @@ extension Tests {
         check((try? await PageScripts.contains(tab, text: "for you only")) == true, "What is waited for is looked for in all of it")
     }
 
-    /// What a scroll by several screens goes past is said.
+    /// What a scroll goes past, or can't read, is said: several screens in one go, a dialog in front.
     static func scrollGaps(_ temp: URL) async throws {
         let bench = try AnswersBench(temp)
         defer { bench.end() }
@@ -293,6 +293,15 @@ extension Tests {
         check(all.sorted() == Array(1 ... (all.max() ?? 1)), "And the way it names brings it: \(all.sorted())")
         reply = await bench.send(.scroll, BrowserArguments(amount: 2))
         check(!reply.text.contains("went past text"), "Not where all of it was given before: \(reply.text.prefix(300))")
+
+        // A dialog in front of the page.
+        bench.server.put("/dialog", title: "Dialog", scrollStyle + "<h1>Dialog</h1><dialog id=d><p>Sign up first</p><button onclick=\"d.close()\">Not now</button></dialog>" + (1 ... 40).map(paragraph).joined() + "<script>d.showModal()</script>")
+        await bench.open("/dialog")
+        reply = await bench.send(.scroll, BrowserArguments(to: "end"))
+        check(scrollNumbers(reply.text).isEmpty && reply.text.firstMatch(of: /A dialog, e\d+, is open in front of the page, and what the page says behind it was not read: close it first\./) != nil, "A dialog in front is named: \(reply.text.prefix(400))")
+        _ = await bench.send(.click, BrowserArguments(ref: "Not now"))
+        reply = await bench.send(.scroll, BrowserArguments(to: "top"))
+        check(scrollNumbers(reply.text).sorted() == Array(1 ... 40) && !reply.text.contains("A dialog, "), "With it closed the page is read: \(scrollNumbers(reply.text).count) \(reply.text.prefix(300))")
     }
 
     /// The ceilings of what one reading brings hold for text made to break them, and no line of a page passes for one of the app's.

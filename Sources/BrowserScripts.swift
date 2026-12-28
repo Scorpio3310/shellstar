@@ -258,6 +258,8 @@ struct PageViewed: Codable, Sendable, Equatable {
     var boxes: [Box]?
     /// Text that can't be seen was left out, for the first time on this page.
     var hid: Bool?
+    /// The dialog that is open in front of the page. What is behind it was not read.
+    var front: String?
     struct Box: Codable, Sendable, Equatable {
         var ref: String
         /// A frame, whose own page scrolls in it.

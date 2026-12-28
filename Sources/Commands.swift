@@ -27,7 +27,7 @@ enum Command: Int, CaseIterable {
         case .resume: "Resume…"
         case .openFolder: "Open Folder…"
         case .terminal: "Open Terminal Menu"
-        case .changeModel: "Browse Models…"
+        case .changeModel: "Manage Models…"
         case .changeRuns: "Model and Engine…"
         case .changeHarness: "Harness…"
         case .load: "Load Model"

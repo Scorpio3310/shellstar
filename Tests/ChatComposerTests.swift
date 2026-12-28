@@ -50,34 +50,40 @@ extension Tests {
         typealias Label = ChatMenuLabel
         let name = "Qwen4-35B-A3B-oQ6e-mtp"
         /// The parts of a chat's foot, and of a page's (`page`), as `ChatChoices.parts` has them.
-        func parts(_ mode: String = "Ask First", _ mark: String? = nil, effort: String? = nil, page: Bool = false) -> ChatChoicesRoom.Parts {
-            .init(name: Label.wide(name), model: Label.width(nil) + 5 + Label.width(after: effort), engine: Label.width(engine: "oMLX"), mode: Label.width(mode, mark: mark), symbol: Label.width(nil, mark: mark),
-                  harness: Label.width("Claude Code", opens: page), sign: page ? Label.width(nil) : 0, words: !page)
+        func parts(_ mode: String = "Ask First", _ mark: String? = nil, effort: String = "High", least: String? = nil, says: ModelWord = ModelWord(sign: .asleep, word: "not loaded"), page: Bool = false) -> ChatChoicesRoom.Parts {
+            .init(name: Label.wide(name), model: ModelLabel.around(says.sign, badges: 0), state: says.width > 0 ? says.width + 5 : 0, mode: Label.width(mode, mark: mark) + 2, symbol: Label.width(nil, mark: mark) + 2,
+                  harness: Label.width("Claude Code", opens: page) + 2, sign: page ? Label.width(nil) + 2 : 0, effort: Label.width(effort) + 2, level: Label.width(least ?? effort) + 2, gauge: Label.width(nil) + 2, words: !page)
         }
         func room(_ width: CGFloat, _ parts: ChatChoicesRoom.Parts) -> ChatChoicesRoom { .of(width, parts) }
-        check(room(700, parts()) == ChatChoicesRoom(), "With room for all of them the three buttons have all their words")
-        // What gives way, from wide to narrow: after the model's name, its engine, then the harness, the mode's name, and the last word.
-        var steps: [ChatChoicesRoom] = []
-        for width in stride(from: 700, through: 240, by: -1) { let now = room(CGFloat(width), parts()); if steps.last != now { steps.append(now) } }
-        check(steps == [.init(), .init(engine: false), .init(engine: false, harness: false), .init(engine: false, mode: false, harness: false), .init(engine: false, mode: false, harness: false, word: false)],
-              "In a narrow column the engine goes first, then the harness, then the mode's name, and the word at the end last: \(steps)")
+        func steps(_ parts: ChatChoicesRoom.Parts) -> [ChatChoicesRoom] {
+            stride(from: 900, through: 200, by: -1).reduce(into: []) { found, width in let now = room(CGFloat(width), parts); if found.last != now { found.append(now) } }
+        }
+        check(room(900, parts()) == ChatChoicesRoom(), "With room for all of them the buttons have all their words")
+        // What gives way, from wide to narrow: after the model's name, the word that its sign says too, then the harness, the mode's
+        // name, all but one word of the effort, the word at the end, and the effort's level last.
+        let narrow = ChatChoicesRoom(state: false, mode: false, harness: false)
+        func after(_ effort: ChatChoicesRoom.Effort, _ word: Bool = true) -> ChatChoicesRoom { var room = narrow; (room.effort, room.word) = (effort, word); return room }
+        let both = parts(effort: "Max · Ultracode", least: "Max")
+        check(steps(both) == [.init(), .init(state: false), .init(state: false, harness: false), narrow, after(.least), after(.least, false), after(.sign, false)],
+              "In a narrow column the word after the model goes first, then the harness, the mode's name, Ultracode, the word at the end, and the level last: \(steps(both))")
         // The model's name is cut before any of that: whole it would take more than there is.
-        let first = (240 ... 700).first { room(CGFloat($0), parts()).engine } ?? 0
-        let left = CGFloat(first) - ChatChoicesRoom.adding - ChatChoicesRoom.ending - parts().model - parts().engine - parts().mode - parts().harness
-        check(left >= ChatChoicesRoom.cut && left < Label.wide(name), "The model's name gives way before its engine does: \(left)")
+        let one = parts(), first = (240 ... 900).first { room(CGFloat($0), one).state } ?? 0
+        let left = CGFloat(first) - ChatChoicesRoom.adding - ChatChoicesRoom.ending - one.model - one.state - one.mode - one.harness - one.effort
+        check(left >= ChatChoicesRoom.cut && left < Label.wide(name), "The model's name gives way before the word after it does: \(left)")
         check(room(291, parts()).word == false && !room(291, parts("Don't Ask in This Folder", "lock.fill")).mode, "The narrowest column beside the browser has all that must stay")
-        let low = Label.width(after: "Medium")
-        check(low > 40 && Label.width(after: nil) == 0 && (240 ... 700).allSatisfy { room(CGFloat($0), parts()) == room(CGFloat($0) + low, parts(effort: "Medium")) }, "The effort always keeps its room: \(low)")
+        check((200 ... 900).allSatisfy { room(CGFloat($0), parts()).effort != .whole || CGFloat($0) >= ChatChoicesRoom.adding + ChatChoicesRoom.least + ModelLabel.around(.asleep, badges: 0) + parts().effort + parts().symbol }, "The effort is said only where there is room for it")
+        // What counts down keeps the room of the longest it says.
+        let loads = ModelWord(sign: .busy, loads: .init(since: Date(), usual: 40)), began = Date(timeIntervalSince1970: 1_000), load = ModelWord.Loads(since: began, usual: 40)
+        check([0, 12, 30, 39, 45].allSatisfy { Label.wide(load.words(at: began + $0)) <= loads.width }, "Nothing moves while a load counts down: \(loads.width)")
+        check([0, 27, 45].map { load.words(at: began + $0) } == ["loading, about 40 s left", "loading, about 15 s left", "loading, longer than usual"] && ModelWord.Loads().words() == "loading", "It says how long is left, and nothing where nobody knows")
+        check(room(700, parts()) == room(700 - parts().state, { var bare = parts(); bare.state = 0; return bare }()), "A model with nothing to say takes no room for it")
         // A page has no word at the end, and its harness stays as its symbol, which opens the panel.
-        check(room(332, parts(page: true)) == .init(engine: false, mode: false, harness: false) && room(640, parts(page: true)) == .init(), "On a page the harness is still there to choose: \(room(332, parts(page: true)))")
+        check(steps(parts(effort: "Max · Ultracode", least: "Max", page: true)) == [.init(), .init(state: false), .init(state: false, mode: false), narrow, after(.least), after(.sign)], "On a page the mode's name goes before the harness's: \(steps(parts(effort: "Max · Ultracode", least: "Max", page: true)))")
         // In the smallest window, whose field is 487 points wide, 459 of them for the row.
         let smallest = room(459, parts(page: true))
-        check(smallest.harness && !smallest.engine, "In the smallest window a page still says the harness: \(smallest)")
-        // And in a chat of a window 1000 points wide an engine with a long name is still said.
-        var long = parts()
-        long.engine = Label.width(engine: "Custom Endpoint")
-        long.name = Label.wide("Muse-Glimmer-1.5-30B")
-        check(room(650, long) == .init(), "In a chat beside the sidebar the engine is said: \(room(650, long))")
+        check(smallest.effort == .whole && !smallest.state, "In the smallest window a page still says the effort: \(smallest)")
+        // And beside the sidebar of a window 1000 points wide all of it but the quiet word.
+        check(room(650, parts(says: ModelWord(sign: .ready))) == .init(), "In a chat beside the sidebar everything is said: \(room(650, parts(says: ModelWord(sign: .ready))))")
         let words = [ChatComposerSend.queue, .add, .deny, .revise, .answer].compactMap(\.word)
         let longest = words.map { ($0 as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: ChatMenuLabel.size)]).width }.max() ?? 0
         check(26 + 8 + longest + 7 + 26 <= ChatChoicesRoom.ending && 26 + 8 + 26 + 8 <= ChatChoicesRoom.least, "The room kept for Stop and Send holds the longest word: \(longest)")

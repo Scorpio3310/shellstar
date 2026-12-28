@@ -636,7 +636,7 @@ struct ChatComposerFoot: View, @MainActor Equatable {
 
     var body: some View {
         // A page has no word at its end but for a prompt that Return writes into the field.
-        let parts = ChatChoices.parts(ChatChoicesSaid(state, chat: chat, conversation: conversation, page: page != nil), mode: mode, word: page == nil || sending == .insert)
+        let parts = ChatChoices.parts(ChatChoicesSaid(state, chat: chat, conversation: conversation, page: page != nil, terminal: page?.terminal == true), mode: mode, word: page == nil || sending == .insert)
         // How wide it is is read as the row is laid out, and it takes what it is offered, whatever is in it. A width that was
         // measured after the layout stayed what it had been for a moment while the smallest window was made.
         GeometryReader { place in
@@ -1043,11 +1043,11 @@ enum ChatComposerKeys {
 
 /// What the model's button and its panel say of a chat's model (`ChatChoices`, `ModelPanel`), and the `/model` panel with them.
 @MainActor enum ChatModelMenu {
-    /// The button's value, read out: the model, what it can do, its window, and how hard it thinks.
+    /// The button's value, read out: the model, what it can do and its window. How hard it thinks the next button says.
     static func spoken(_ state: PickerState, _ chat: OpenChat?, _ conversation: ChatSessionController) -> String {
-        let current = conversation.model, effort = conversation.capabilities.effort ? conversation.effortChoices.first(where: \.on) : nil
+        let current = conversation.model
         let profile: ModelProfile? = current.isEmpty ? nil : chat.map { state.profile(of: $0, model: current) }
-        let said: [String?] = [current, profile?.words, profile?.context.map(StatusItem.window), effort.map { "effort " + $0.title }, conversation.ultracode == true ? "Ultracode" : nil]
+        let said: [String?] = [current, profile?.words, profile?.context.map(StatusItem.window)]
         return said.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
@@ -1080,16 +1080,6 @@ enum ChatComposerKeys {
         models(state.catalog(of: chat), fenced: state.network.switches(of: chat.id).blocked)
     }
     static func models(_ catalog: Catalog, fenced: Bool) -> [Model] { catalog.models.filter { !$0.blocked && !($0.cloud && fenced) } }
-
-    /// What the button says after the model's name: the effort where it isn't the harness's own, and that Ultracode is on. In
-    /// the narrowest column one of them, and the menu and the tooltip say the other.
-    static func after(_ conversation: ChatSessionController, least: Bool = false) -> String? {
-        after(effort: conversation.effortNamed, ultracode: conversation.ultracode == true, least: least)
-    }
-    static func after(effort: String?, ultracode: Bool, least: Bool) -> String? {
-        guard ultracode else { return effort }
-        return least ? effort ?? "Ultra" : [effort, ChatEffort.ultracode].compactMap { $0 }.joined(separator: " · ")
-    }
 
     /// "128K · loaded", or "128K · in the cloud", as the status bar says it, and the harness's own name for the model where
     /// it has one.
@@ -1176,49 +1166,39 @@ struct ChatModeMenu: View {
 struct ChatMenuLabel: View {
     /// Nil leaves the symbol alone, in a narrow column.
     let title: String?
-    /// The engine, after its model: "on oMLX".
-    var engine: String? = nil
-    /// What stands whole after a title that gives way: the effort.
-    var after: String? = nil
     let symbol: String
-    /// What the model can do, after its name (`ModelProfile.badges`).
-    var badges: [ModelProfile.Badge] = []
     /// A symbol that stays when the title gives way: what the person must not lose sight of, such as a mode's lock.
     var mark: String?
     /// The ink of what is chosen, in the field. Nil: all of it is as quiet as what stands around it.
     var ink: Color?
+    /// It has the arrows of a pop-up.
+    var opens = true
 
-    static let size: CGFloat = 12, height: CGFloat = 26
+    static let size: CGFloat = 12.5, height: CGFloat = 26, padding: CGFloat = 7
 
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: symbol).imageScale(.small)
-            // A long name keeps its start and its end: models of one family differ there.
             if let title { inked(Text(title).lineLimit(1).truncationMode(.middle)) }
-            if let engine { Text("on " + engine).lineLimit(1).fixedSize().padding(.leading, -1) }
-            if let after { inked(Text("· " + after).lineLimit(1).fixedSize()).padding(.leading, -1) }
             if let mark { Image(systemName: mark).font(.system(size: 10, weight: .medium)) }
-            if !badges.isEmpty { ChatModelBadges(badges: badges) }
-            Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
+            if opens { Self.arrows }
         }
         .font(.system(size: Self.size))
-        .padding(.horizontal, 6).frame(height: Self.height)
+        .padding(.horizontal, Self.padding).frame(height: Self.height)
         .contentShape(Rectangle())
         // One element: VoiceOver would read a menu's name once for its symbol, once for its title and once for the arrows.
         .accessibilityElement(children: .combine)
     }
+    static var arrows: some View { Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold)) }
     @ViewBuilder private func inked(_ words: some View) -> some View { if let ink { words.foregroundStyle(ink) } else { words } }
 
     /// How wide the label is with its title whole, or without one. `opens`: it has the arrows of a pop-up.
     static func width(_ title: String?, mark: String? = nil, opens: Bool = true) -> CGFloat {
         // The padding, the symbol, the chevrons and the gap between them, and the mark with its gap.
-        let around: CGFloat = 12 + 15 + (opens ? 5 + 9 : 0) + (mark == nil ? 0 : 15)
+        let around: CGFloat = padding * 2 + 15 + (opens ? 5 + 9 : 0) + (mark == nil ? 0 : 15)
         guard let title else { return around }
         return around + 5 + wide(title)
     }
-    /// What `after` adds to it, with its gap.
-    static func width(after: String?) -> CGFloat { after.map { 4 + wide("· " + $0) } ?? 0 }
-    static func width(engine: String) -> CGFloat { 4 + wide("on " + engine) }
     static func wide(_ words: String) -> CGFloat { ceil((words as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width) }
 }
 

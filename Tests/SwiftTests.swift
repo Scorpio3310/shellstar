@@ -447,6 +447,7 @@ struct Tests {
         /// =gitwork draws only those of that group.
         /// =firstmodel draws only the pages of a Mac that has no model yet.
         /// =loosechats draws only those of that group, and =page only a project's page in its states.
+        /// =modelpanel draws only the model's and the effort's buttons and panels.
         /// =benchown draws only those of that group.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         // The folder of the chats without a project, for as long as the pictures are drawn: what the ones of those chats
@@ -984,6 +985,10 @@ struct Tests {
                 try renderInstructions(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "modelpanel" {
+                try renderModelPanel(store.dir, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "page" {
                 try renderProjectPage(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -1243,6 +1248,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "loosechats" { try await looseChats(temp); return }
         // SHELLSTAR_TEST_ONLY=firstmodel runs the checks of the model suggested on a Mac that has none, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "firstmodel" { try await firstModel(temp); return }
+        // SHELLSTAR_TEST_ONLY=modelpanel runs the checks of the model's and the effort's buttons and panels alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "modelpanel" { try await modelPanel(temp); return }
         // SHELLSTAR_TEST_ONLY=page runs the checks of a project's page, and of the chat written there, alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "page" { try await projectPage(temp); return }
         // SHELLSTAR_TEST_ONLY=keyboard runs the checks of who has the keyboard in the main window alone.
@@ -1995,12 +2002,12 @@ struct Tests {
               && shortcut("Close Window") == "⌘W" && shortcut("Find") == "⌘F" && shortcut("Quit Shellstar") == "⌘Q"
               && shortcut("Minimize") == "⌘M" && shortcut("Hide Sidebar") == "⌃⌘S" && shortcut("Undo") == "⌘Z",
               "Standard commands have their standard shortcuts")
-        check(["About Shellstar", "Continue Last Chat", "Resume…", "Open Terminal Menu", "Browse Models…", "Load Model", "Pin",
+        check(["About Shellstar", "Continue Last Chat", "Resume…", "Open Terminal Menu", "Manage Models…", "Load Model", "Pin",
                "Show in Finder", "Open in Editor", "Remove from History", "Reload", "Hide Others", "Zoom", "Bring All to Front",
                "Enter Full Screen"]
             .allSatisfy { title in items.contains { $0.title == title } }, "Window commands have menu items")
         let projectMenu = menus.bar.items.first { $0.title == "Project" }?.submenu?.items.map(\.title) ?? []
-        check(projectMenu.prefix(4) == ["Harness…", "Model and Engine…", "Browse Models…", "Load Model"] && shortcut("Load Model") == "⌘L"
+        check(projectMenu.prefix(4) == ["Harness…", "Model and Engine…", "Manage Models…", "Load Model"] && shortcut("Load Model") == "⌘L"
               && shortcut("Harness…") == "⌃⌘K" && shortcut("Model and Engine…") == "⌥⌘K" && shortcut("Open in Editor") == "", "The field's two panels come first, then Load Model follows Browse Models, with Command-L: \(projectMenu.prefix(4))")
         let chatMenu = menus.bar.items.first { $0.title == "Chat" }?.submenu?.items.map(\.title) ?? []
         check(chatMenu == ["Run Later", "Go On Without Me…", "", "Commit…", "Merge Back…", "Remove Worktree…", "", "Run Check", "Keep as Benchmark Task…", "Keep Last Message as a Prompt…", "", "Go On in a Project…"], "The Chat menu has what comes of a chat: a new one onto the list for the night, its changes home, a check of them, or the chat into a project: \(chatMenu)")

@@ -188,6 +188,7 @@ extension OpenChat {
             return self.chatMode.checker?(self, controller)
         }
         controller.checker = controller.checking()
+        controller.thinks = { [weak self] model in self.flatMap { $0.chatMode.thinks?($0, model) } }
         controller.keptTo = { [weak self] in self.flatMap { $0.chatMode.keptTo?($0) } }
         controller.naming = { [weak self] ref in self.flatMap { $0.chatMode.naming?($0, ref) } }
         controller.fetching = { [tool, folder] in AcpHarness.fetching(tool, folder: folder) }

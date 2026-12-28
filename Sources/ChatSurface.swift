@@ -160,6 +160,8 @@ struct ChatModeHost {
     /// Nothing was ever said in the conversation of a chat from last time, and its harness does not have it: the chat was
     /// kept for what its composer held. There is nothing to go on with, and the next message begins a conversation.
     var unsaid: (@MainActor (_ chat: OpenChat, _ session: String) async -> Bool)?
+    /// Whether a model of the chat's engine thinks, as far as anything says.
+    var thinks: (@MainActor (_ chat: OpenChat, _ model: String) -> Bool?)?
     /// Ends what a chat's terminal left running, and returns once it has. Nil until `OpenChats` lists the chat, which
     /// then ends it as it ends what a closed chat left.
     var retire: (@MainActor (OpenChat.Retired) async -> Void)?

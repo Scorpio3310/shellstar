@@ -233,22 +233,28 @@ final class ChatSessionController {
     let panels = ChoicePanels()
     /// What the harness says of its effort now (`ChatEffort.choices`).
     private(set) var effortStanding = ChatEffort.Standing()
-    /// Before the program has said which efforts there are, they are the ones it said last for the model. Where it never did, as
-    /// in a chat from before the app kept them, the one it will begin with stands alone.
+    /// Whether a model thinks, as far as anything says: some harnesses' levels go by it (`ChatEffort.Owns`).
+    @ObservationIgnored var thinks: @MainActor (_ model: String) -> Bool? = { _ in nil }
+    /// The levels its harness has with the model, as far as that is certain before its program has said them.
+    private var knownEfforts: [String]? { owns.levels(harness, model, thinks: thinks(model)) }
+    /// It is known that there are none with this model.
+    var lacksEfforts: Bool { efforts.isEmpty && (engine == nil || !offerSaid ? owns.lacks(harness, model, thinks: thinks(model)) : true) }
+    /// The program that runs has said what it has.
+    private var offerSaid = false
+    /// Before the program has said which efforts there are, also while it starts, they are the ones it said last where those hold
+    /// for the model. Where nothing did, as in a chat from before the app kept them, the one it will begin with stands alone.
     var effortChoices: [ChatEffort.Choice] {
-        if efforts.isEmpty, engine == nil, let known = owns.levels(harness, model) {
+        let waits = efforts.isEmpty && (engine == nil || !offerSaid)
+        if waits, let known = knownEfforts {
             return ChatEffort.choices(known, chosen: effort ?? owns.own(harness, model), standing: .init(own: owns.own(harness, model), returns: true))
         }
-        if efforts.isEmpty, engine == nil, let effort {
-            return [ChatEffort.Choice(id: effort, title: ChatEffort.title(effort) + (effort == effortStanding.own ? " · default" : ""), on: true)]
+        if waits, let effort {
+            return [ChatEffort.Choice(id: effort, title: ChatEffort.title(effort), on: true, usual: effort == effortStanding.own)]
         }
         return ChatEffort.choices(efforts, chosen: effort, standing: effortStanding)
     }
-    /// The effort where it isn't the harness's own, for the composer's button.
-    var effortNamed: String? {
-        guard capabilities.effort else { return nil }
-        return ChatEffort.named(effortChoices, standing: .init(own: effortStanding.own ?? (engine == nil ? owns.own(harness, model) : nil)))
-    }
+    /// Its program is on its way up and can't be asked for another one yet.
+    var effortWaits: Bool { phase == .starting }
     /// What the harnesses said their own efforts are.
     private let owns: ChatEffort.Owns
     /// Ultracode as the harness says it now (`ChatEngine.ultracode`).
@@ -964,6 +970,7 @@ final class ChatSessionController {
         let made: any ChatEngine
         do { made = try make(start) } catch { failed(error, run: run); return }
         engine = made
+        offerSaid = false
         // A harness that says its past turns again as it goes on with a conversation has them take the place of these.
         replaying = made.capabilities.replays && start.resume != nil
         (heardCount, matched, matching, repeating) = (0, nil, nil, false)
@@ -1325,7 +1332,7 @@ final class ChatSessionController {
     /// harness's own again: the chat then starts without one, as before any was chosen.
     func setEffort(_ next: String?) async throws {
         // A chat that has not begun, on a project's page or after a quit, begins with it.
-        if engine == nil, owns.levels(harness, model) != nil {
+        if engine == nil, knownEfforts != nil {
             let chosen = next == owns.own(harness, model) ? nil : next
             meter.change(.effort, from: effort, to: chosen)
             effort = chosen
@@ -1466,7 +1473,7 @@ final class ChatSessionController {
     /// The same for the effort and Ultracode, as far as the model of this one takes them.
     func take(effort next: String?, ultracode on: Bool?) {
         guard engine == nil else { return }
-        if let next, owns.levels(harness, model)?.contains(next) == true { effort = next }
+        if let next, knownEfforts?.contains(next) == true { effort = next }
         if on == true, owns.splits(harness, model) { ultracodeChosen = true }
     }
     /// The modes for the composer's menu: the harness's own, or the app's words for its modes.
@@ -1569,11 +1576,12 @@ final class ChatSessionController {
     /// an effort it does not offer is forgotten. A harness that says no modes of its own keeps the ones the app knew
     /// it by.
     private func offered(by engine: any ChatEngine, said: Bool = true) {
+        if said { offerSaid = true }
         efforts = engine.efforts
         var standing = engine.effortStanding
         if let own = standing.own { owns.keep(own, harness, model) } else if (standing.now ?? effort) != nil { standing.own = owns.own(harness, model) }
         effortStanding = standing
-        if said, !efforts.isEmpty { owns.keep(levels: efforts, harness, model) }
+        if said, !efforts.isEmpty { owns.keep(levels: efforts, harness, model, thinks: thinks(model)) }
         if engine.ultracode != nil { owns.keepSplits(harness, model) }
         if said, let effort, !efforts.contains(effort) { self.effort = nil }
         ultracodeSaid = engine.ultracode
@@ -1784,6 +1792,8 @@ final class ChatSessionController {
             keeping.proves()
         case .turnEnded(let stop, let usage):
             if let usage { report(usage, request: false) }
+            // By now it has said all that it has: no levels with this model, so that a page says that and not that it isn't known.
+            if let engine, engine.efforts.isEmpty, ChatCapabilities.standard(harness).effort, case .endTurn = stop { owns.keep(levels: [], harness, model) }
             if !replaying, notice != nil { notice = nil }
             if !replaying, refusal != nil { refusal = nil }
             if !replaying {

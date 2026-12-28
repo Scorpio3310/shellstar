@@ -361,7 +361,7 @@ struct ChatStatusLine: View {
     let chat: OpenChat
 
     /// What the bar says after its lead, which has the model. In the Chat view the composer names the effort, on the button that
-    /// chooses it (`ChatSessionController.effortNamed`).
+    /// chooses it (`EffortChoices.said`).
     static func said(_ items: [StatusItem], composer: Bool) -> [StatusItem] { items.filter { $0.kind != .model && !(composer && $0.kind == .effort) } }
 
     var body: some View {

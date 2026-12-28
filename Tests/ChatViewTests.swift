@@ -1214,7 +1214,7 @@ extension Tests {
               && started?.permission == .auto && started?.effort == "high"
               && state.status(of: chat).contains { $0.kind == .effort && $0.said == "Effort high" && !$0.marked && $0.said(tight: true, short: false) == "Effort high" }
               && !ChatStatusLine.said(state.status(of: chat), composer: true).contains { $0.kind == .effort }
-              && ChatStatusLine.said(state.status(of: chat), composer: false).contains { $0.kind == .effort } && conversation.effortNamed == "High"
+              && ChatStatusLine.said(state.status(of: chat), composer: false).contains { $0.kind == .effort } && EffortChoices(state, conversation, chat: chat).said() == "High"
               && SidebarWords.title(chat) == "[think] Say hi",
               "In the Chat view it goes on in the mode and at the effort its terminal was in, the composer's button says the effort and the bar only under a terminal, and the row keeps its title")
 

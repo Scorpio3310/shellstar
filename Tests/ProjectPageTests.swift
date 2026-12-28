@@ -126,7 +126,8 @@ extension Tests {
         check(spot?.area == .more && claude.moved(spot, down: 1, open: true)?.id == claude.more[0].rows[0].id, "The last is More Harnesses…, and once it is open they go on into it")
     }
 
-    /// The panel of the model on a page: the engines, the models with what is known of them, and what else can be done there.
+    /// The panel of the model on a page: the models with what is known of them, and what else can be done there. The rest of it is
+    /// in ModelPanelTests.swift.
     private static func pageModels(_ temp: URL) async throws {
         let mac = try await PageMac(temp, "page-models", projects: ["shop"]), state = mac.state
         var catalog = Catalog(state: .ready)
@@ -135,22 +136,23 @@ extension Tests {
         mac.open("shop")
         state.catalog = catalog
         let list = ModelChoices(state, conversation: nil)
-        check(list.engines.map(\.kind) == EngineKind.allCases && list.engines.filter(\.on).map(\.kind) == [state.projectEngine] && list.engines.first(where: \.on)?.state == .ready,
-              "The engines are at the top, the project's marked, and how it is is known: \(list.engines)")
-        check(list.rows.map(\.id) == catalog.models.map(\.id), "Every model of the engine is there")
-        check(list.rows[0].line?.hasPrefix("1M · loaded") == true && list.rows[0].line?.contains("can’t see pictures") == true, "with what is known of it in words: \(list.rows[0].line ?? "nothing")")
-        check(list.rows[1].refusal == "Claude Code needs 48K, Qwen3-4B has 32K" && list.rows[1].line == list.rows[1].refusal, "One that is too small for the harness is grey and says who needs what")
-        check(list.rows[2].cloud && list.rows[2].line?.contains("in the cloud") == true && list.rows[2].refusal == nil, "One in the cloud says so")
-        // The arrow keys: from the engines through the models, past one that can't be had.
-        let first = ChoiceSpot(area: .model, id: catalog.models[0].id)
-        check(list.moved(first, down: 1) == .init(area: .model, id: "kimi-k3:cloud") && list.moved(first, down: -1) == .init(area: .engine, id: state.projectEngine.rawValue), "They pass over one that can't be had, and the engines are above: \(list.moved(first, down: 1)?.id ?? "-")")
-        check(list.moved(.init(area: .engine, id: "omlx"), across: 1) == .init(area: .engine, id: "ollama") && list.moved(.init(area: .engine, id: "omlx"), across: -1) == .init(area: .engine, id: "omlx")
-              && list.moved(first, across: 1) == first, "Sideways goes among the engines alone")
+        check(list.held?.rows.map(\.model) == ["Qwen4-35B-A3B-oQ6e-mtp"] && list.part(.omlx)?.rows.map(\.model) == ["Qwen3-4B", "kimi-k3:cloud"], "Every model of the engine is there, what is in memory first: \(list.rows.map(\.id))")
+        check(list.rows[0].line?.hasPrefix("oMLX · 1M") == true && list.rows[0].line?.contains("can’t see pictures") == true && list.rows[0].memory?.unloads == true, "with what is known of it in words: \(list.rows[0].line ?? "nothing")")
+        check(list.rows[1].refusal == "Claude Code needs 48K, Qwen3-4B has 32K" && list.rows[1].line == list.rows[1].refusal && list.rows[1].memory == nil, "One that is too small for the harness is grey and says who needs what")
+        check(list.rows[2].cloud && list.rows[2].line?.contains("in the cloud") == true && list.rows[2].refusal == nil && list.rows[2].memory == nil, "One in the cloud says so, and has nothing to load")
+        // The arrow keys: through the models, past one that can't be had.
+        let first = ChoiceSpot(area: .model, id: "omlx " + catalog.models[0].id)
+        check(list.moved(nil) == first && list.moved(first, down: 1) == .init(area: .model, id: "omlx kimi-k3:cloud") && list.moved(first, down: -1) == nil, "They pass over one that can't be had, and the search is above: \(list.moved(first, down: 1)?.id ?? "-")")
+        check(list.moved(first, across: 1) == .init(area: .memory, id: first.id) && list.moved(.init(area: .memory, id: first.id), across: 1) == .init(area: .memory, id: first.id)
+              && list.moved(.init(area: .model, id: "omlx kimi-k3:cloud"), across: 1) == .init(area: .model, id: "omlx kimi-k3:cloud"), "Sideways goes to Load or Unload, where there is one")
         check(list.moved(.init(area: .model, id: "gone"), down: 1) != nil, "A row that has gone meanwhile leads back into the list")
         // The buttons say it.
         let said = ChatChoicesSaid(state, chat: nil, conversation: nil, page: true)
-        check(said.harness == state.harness.name && said.engine == state.projectEngine.name && said.chooses, "The field has the harness, and the model with its engine: \(said)")
+        check(said.harness == state.harness.name && said.engine == state.projectEngine.name && said.chooses && said.effort == nil, "The field has the harness and the model, and no effort where nothing is written: \(said)")
+        check(ChatChoicesSaid(state, chat: state.draft, conversation: state.draft?.conversation, page: true).effort != nil && ChatChoicesSaid(state, chat: state.draft, conversation: state.draft?.conversation, page: true, terminal: true).effort == nil,
+              "Where a chat begins in a terminal, the harness asks for its effort there")
         check(HarnessPanel.holds(mac.path("shop")) == "The next new chat in shop begins with it too.", "The harness's panel says that the choice is the project's")
+        await mac.end()
     }
 
     // MARK: The line under the field
@@ -983,6 +985,7 @@ extension Tests {
         try alone("Harness-More", HarnessPanel(state: state, panels: state.drafts.panels))
         state.drafts.panels.more = false
         try alone("Model", ModelPanel(state: state, chat: nil, conversation: state.draft?.conversation, panels: state.drafts.panels))
+        if let conversation = state.draft?.conversation { try alone("Effort", EffortPanel(state: state, chat: nil, conversation: conversation, panels: state.drafts.panels)) }
         try alone("Settings", ProjectSettingsPanel(state: state) { _ in })
         state.chats = []
     }

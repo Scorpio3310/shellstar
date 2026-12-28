@@ -46,7 +46,7 @@ GROUPS = {
     "checkSetup": "checksetup", "contextReports": "context", "chatModel": "chatmodel", "chatDiffs": "diffs", "chatNotes": "notes", "chatCodex": "chatcodex",
     "chatCommands": "chatcommands", "acp": "acp", "chatPi": "pi", "chatAttachments": "attach", "chatSyntax": "syntax",
     "chatOnce": "chatonce", "harnessUpdates": "harnessupdates", "harnessLosses": "harnessupdates",
-    "instructions": "instructions", "security": "security", "harnessTables": "tables", "fence": "fence",
+    "instructions": "instructions", "security": "security", "harnessTables": "tables", "fence": "fence", "away": "away",
     "projectCheck": "projectcheck", "gitWork": "gitwork", "gitSheets": "gitsheets", "looseChats": "loosechats", "screenGuard": "screen",
     "turnUndo": "undo", "benchOwn": "benchown", "chatIndex": "search", "runLater": "runlater", "gitCrashes": "gitcrashes", "projectPage": "page",
     "escapeCloses": "escape", "windowKeyboard": "keyboard", "fileMask": "filemask", "claudeKeeping": "keeping", "keptPrompts": "prompts", "processKin": "kin",

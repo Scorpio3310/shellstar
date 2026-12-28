@@ -430,6 +430,15 @@ extension Tests {
         let mode = (try? fm.attributesOfItem(atPath: store.dir.appendingPathComponent("hermes-door").path)[.posixPermissions]) as? Int
         check(mode == 0o600, "which the account alone can read")
         other.leave()
+        // One that fell is not given to the next chat.
+        again?.breakDown()
+        let fell = await soon { again?.stands == false }
+        try? await Task.sleep(for: .milliseconds(300))
+        let next = try EngineDoor.open(engine, tool: "hermes", store: store, blocked: { true })
+        again?.end()
+        let up = next == nil ? (status: 0, text: "") : await send(next!, "/", method: "HEAD")
+        check(fell && next !== again && next?.port == port && next?.token == token && up.status == 200 && next?.folder.map { fm.fileExists(atPath: $0.path) } == true,
+              "After one that fell the next chat gets a new one, with the same port and key and a folder of its own: \(fell) \(String(describing: next?.port)) \(port) \(up)")
         // A conversation goes on only where it began.
         try fm.createDirectory(at: home, withIntermediateDirectories: true)
         let database = HermesStore.database(home: home.path), id = "local-0123456789abcdef", old = "local-fedcba9876543210"

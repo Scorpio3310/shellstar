@@ -140,8 +140,13 @@ final class EngineDoor: Sendable, Equatable {
     /// Nobody gets in any more, and what is under way ends.
     func end() {
         core.stop()
-        if let root = setup.root { Self.clear(port, of: getpid(), in: root) }
+        // Once: Hermes Agent's next door has the same port, and so the same folder.
+        guard cleared.withLock({ cleared in defer { cleared = true }; return !cleared }), let root = setup.root else { return }
+        Self.clear(port, of: getpid(), in: root)
     }
+    private let cleared = Mutex(false)
+    /// Whether it still takes anybody.
+    var stands: Bool { core.state.withLock { !$0.stopped } }
     /// A door's folder, and what the recipes wrote for its address beside that.
     private static func clear(_ port: Int, of pid: pid_t, in root: URL) {
         for name in ["doors/\(pid)-\(port)"] + Recipe.files(at: "http://127.0.0.1:\(port)") { try? FileManager.default.removeItem(at: root.appendingPathComponent(name)) }
@@ -163,7 +168,11 @@ final class EngineDoor: Sendable, Equatable {
         ports.withLock { _ = $0.insert(place.port) }
         // Hermes Agent's chats have one gateway for all, which asks the model: so they have one door, for as long as the app runs.
         let shared = tool == HermesBrowser.tool
-        if shared, let known = lasting.withLock({ $0 }), known.setup.port == place.port, known.setup.name == place.name { return known }
+        if shared, let known = lasting.withLock({ $0 }), known.setup.port == place.port, known.setup.name == place.name {
+            if known.stands { return known }
+            // It fell. The next one has its port and its key again, by which Hermes knows its conversations.
+            known.end()
+        }
         var key: @Sendable () -> String = { "" }
         if engine is OMLXEngine { key = { (try? LocalSettings.load())?.token ?? "" } }
         // The Keychain may answer only after the chat has started.

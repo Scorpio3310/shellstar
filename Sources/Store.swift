@@ -856,6 +856,8 @@ struct Store {
     var engine: EngineKind {
         EngineKind(rawValue: ((try? read(Store.engine)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) ?? .standard
     }
+    /// Whether a model was ever chosen in this app, for any folder on any engine. A file that can't be read counts as a yes.
+    var hadModel: Bool { !(config["MODEL"] ?? "").isEmpty || EngineKind.allCases.contains { savedModels($0)?.isEmpty != true } }
     /// Whether nothing says which engine is meant: none is chosen for new projects or for one of them, and no model was
     /// chosen on oMLX, which is the engine of all who chose none.
     var choosesNoEngine: Bool {

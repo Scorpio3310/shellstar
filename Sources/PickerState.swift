@@ -247,6 +247,8 @@ final class PickerState {
     @ObservationIgnored var git = GitDesk()
     /// The chats' browsers. See `BrowserHub`.
     let browsers = BrowserHub()
+    /// A model for a Mac that has none. See `FirstModel`.
+    let firstModels = FirstModelDesk()
     /// What the chats send and get over the network. See `NetworkHub`.
     let network = NetworkHub()
     /// The branch and the changes of the folders the chats work in, for the bar over the chat that is shown.
@@ -1709,6 +1711,7 @@ final class PickerState {
         if [.ready, .empty].contains(result.state) { examineEndpointIfNeeded() }
         // The answer may be for the harness of a project that was selected when it was asked for.
         catalog = result.adapted(to: tool)
+        weighFirstModel()
         noteHosts(result, of: engine.identity)
         for model in result.models where model.loading {
             loadStarts[model.id] = model.since ?? loadStarts[model.id] ?? Date()

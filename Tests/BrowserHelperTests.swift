@@ -1043,6 +1043,23 @@ extension Tests {
         turn(9200, names.map { ("click", #"{"ref":"\#($0)"}"#) })
         check(await until { (9200 ..< 9208).allSatisfy { session.answer("\($0)") != nil } } && took.get() == names,
               "Eight clicks sent at once reach the app in the order they were written: \(took.get())")
+        // Goose numbers the calls of a turn as they were written, and sends their lines in no certain order.
+        _ = await call(9299, "browser_click", #"{"ref":"First"}"#)
+        _ = await call(9300, "browser_click", #"{"ref":"First"}"#)
+        took.set([])
+        session.send(bytes: [6, 3, 1, 8, 2, 5, 4, 7].flatMap { index in
+            Array(#"{"jsonrpc":"2.0","id":\#(9300 + index),"method":"tools/call","params":{"name":"browser_click","arguments":{"ref":"\#(names[index - 1])"}}}"#.utf8) + [0x0A]
+        })
+        check(await until { (9301 ..< 9309).allSatisfy { session.answer("\($0)") != nil } } && took.get() == names,
+              "Lines that come mixed are done by their numbers: \(took.get())")
+        // A client that leaves numbers out is waited for a moment at first, and then no more.
+        var waited: [Double] = []
+        for number in stride(from: 9400, to: 9450, by: 10) {
+            let begun = ContinuousClock.now
+            _ = await call(number, "browser_click", #"{"ref":"Gap"}"#)
+            waited.append((ContinuousClock.now - begun) / .milliseconds(1))
+        }
+        check(waited.allSatisfy { $0 < 400 } && took.get().filter { $0 == "Gap" }.count == 5, "Numbers left out hold nothing up for long: \(waited.map { Int($0) }) ms")
         // One that fails stops those after it, a wait too. What only reads goes on, and so does the next turn.
         took.set([])
         app.respond { request in

@@ -163,6 +163,7 @@ final class MCPServer: @unchecked Sendable {
             answer(Self.error(.null, Code.request, "Invalid Request: an id is a string or a number"))
             return
         }
+        if case .integer(let place) = identified { order.saw(place) }
         if let params, params.members == nil {
             answer(Self.error(identified, Code.params, "Invalid params: params must be an object"))
             return
@@ -258,17 +259,19 @@ final class MCPServer: @unchecked Sendable {
         }
         let link = link, heard = said, order = order
         // Its place is taken here, where the lines come in one after another, not on its own thread.
-        let step = CallOrder.Step(request, tool: tool)
+        var step = CallOrder.Step(request, tool: tool)
+        if case .integer(let place) = id { step?.place = place }
         if let step { order.enter(step) }
+        let placed = step
         Thread.detachNewThread { [self] in
             let outcome: Result<BrowserReply, LinkFailure>
-            if let step, let failed = order.wait(step, cancelled: { flag.raised }) {
+            if let placed, let failed = order.wait(placed, cancelled: { flag.raised }) {
                 outcome = .success(.failure(request.id, .failed, CallOrder.words(failed)))
             } else {
                 outcome = link.send(request, cancelled: { flag.raised }).map { $0.saying(heard) }
             }
             // Before the answer goes out: what comes after it was written with the answer known.
-            if let step { order.leave(step, failed: flag.raised || (try? outcome.get().ok) != true) }
+            if let placed { order.leave(placed, failed: flag.raised || (try? outcome.get().ok) != true) }
             lock.withLock { if running[id] === flag { running[id] = nil } }
             // A call the client cancelled gets no answer at all.
             if flag.raised { answer(nil); return }
@@ -315,14 +318,24 @@ final class MCPServer: @unchecked Sendable {
 /// and each call has a connection of its own: Send could reach the page before the form was filled. A step waits here until the
 /// ones before it are answered. One that fails stops the steps of its turn after it, as the model wrote them for a page on which
 /// it had gone well; what only reads goes on. Steps that name two different tabs do not wait for each other.
+///
+/// Goose writes the lines of one turn in no certain order, but numbers them as its model wrote them. So a client's numbers go
+/// before the order of its lines, and a step with one missing below it waits a moment for that one.
 final class CallOrder: @unchecked Sendable {
     struct Step: Sendable {
         let number: Int
+        /// The number the client gave the call, where it counts them.
+        var place: Int64?
         let tool: String
         /// The tab it names, itself or in its ref. Nil: the agent's own, which only the app knows.
         let tab: String?
         /// It does something, or waits for what a step before it does.
         let acts: Bool
+
+        func comes(before other: Step) -> Bool {
+            if let place, let theirs = other.place, place != theirs { return place < theirs }
+            return number < other.number
+        }
 
         /// Nil for a question about the browser itself, which the app answers whatever else runs.
         init?(_ request: BrowserRequest, tool: BrowserTool) {
@@ -340,12 +353,43 @@ final class CallOrder: @unchecked Sendable {
     private var open: [Step] = []
     /// Open steps that are not to be done, by number, with the tool of the one that failed.
     private var stopped: [Int: String] = [:]
+    /// The first number the client has not sent yet, and those beyond it that it has.
+    private var next: Int64?, ahead: Set<Int64> = []
+    /// How often in a row a number was waited for in vain. A client that leaves some out each time is not waited for again.
+    private var vain = 0
+    /// How long a step waits for the numbers below it: lines of one turn come within a millisecond.
+    static let gap: TimeInterval = 0.03
 
+    /// A request with this number came, whatever it asks.
+    func saw(_ place: Int64) {
+        condition.withLock {
+            guard let first = next else { next = place + 1; return }
+            guard place >= first, ahead.count < 1000 else { return }
+            // It counts on where it was.
+            if place == first { vain = 0 }
+            ahead.insert(place)
+            advance()
+            condition.broadcast()
+        }
+    }
+    private func advance() {
+        while let first = next, ahead.remove(first) != nil { next = first + 1 }
+    }
     func enter(_ step: Step) { condition.withLock { open.append(step) } }
     /// Waits for its turn. The tool of the step that failed before it, when it is not to be done.
     func wait(_ step: Step, cancelled: () -> Bool) -> String? {
         condition.withLock {
-            while !cancelled(), open.contains(where: { $0.number < step.number && ($0.tab == nil || step.tab == nil || $0.tab == step.tab) }) {
+            if let place = step.place, vain < 3 {
+                let end = Date().addingTimeInterval(Self.gap)
+                while !cancelled(), let first = next, first < place, Date() < end { condition.wait(until: end) }
+                if let first = next, first < place {
+                    vain += 1
+                    next = place
+                    ahead = ahead.filter { $0 >= place }
+                    advance()
+                }
+            }
+            while !cancelled(), open.contains(where: { $0.comes(before: step) && ($0.tab == nil || step.tab == nil || $0.tab == step.tab) }) {
                 condition.wait(until: Date().addingTimeInterval(0.2))
             }
             return step.acts ? stopped[step.number] : nil
@@ -356,7 +400,7 @@ final class CallOrder: @unchecked Sendable {
             open.removeAll { $0.number == step.number }
             let first = stopped.removeValue(forKey: step.number) ?? step.tool
             if failed, step.acts {
-                for later in open where later.number > step.number && later.tab == step.tab && stopped[later.number] == nil { stopped[later.number] = first }
+                for later in open where step.comes(before: later) && later.tab == step.tab && stopped[later.number] == nil { stopped[later.number] = first }
             }
             condition.broadcast()
         }

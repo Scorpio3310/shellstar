@@ -4,12 +4,12 @@
 
 ### New
 
-- **Stop one agent.** When one of several has lost its way, **Stop** beside it ends that one, and the others and the chat go on. That was there in Claude Code and Codex, and is now in Mistral Vibe, OpenCode and Qwen Code too. In Mistral Vibe it ends before its next step. Hermes Agent stops one when you ask it to. Copilot CLI, Goose and Oh My Pi have no way to stop one alone.
-- **An agent in trouble says so.** From the third command in a row that failed or was refused, its row says "its last 3 commands failed", so you see which one to look at.
+- **Stop one agent.** When one of several gets nowhere, **Stop** beside it ends that one, and the others and the chat go on. That was there in Claude Code and Codex, and is now in Mistral Vibe, OpenCode and Qwen Code too. In Mistral Vibe it ends before its next step. One that waits for your permission ends too, and what it asked is declined. Hermes Agent stops one when you ask it to. Copilot CLI, Goose and Oh My Pi have no way to stop one alone.
+- **An agent in trouble says so.** From the third command in a row that failed or was refused, its row says "Its last 3 commands failed", so you see which one has lost its way.
 
 ### Mended
 
-- **Agents in the background count as at work.** In Qwen Code, OpenCode 2 and Hermes Agent the chat was done as soon as its agents had begun, and there was nothing to stop them with. Now it waits for them, each has a row with what it does, and **Stop** ends them. Hermes Agent's work on in its gateway after a Stop, and the chat says so: ask it to stop them, and it does.
+- **Agents in the background count as at work.** In Qwen Code, OpenCode 2 and Hermes Agent the chat was done as soon as its agents had begun, and there was nothing to stop them with. Now it waits for them, each has its row, and **Stop** ends them. Hermes Agent's work on in its gateway after a Stop, and the chat says so: ask it to stop them, and it does.
 
 ## 1.0.4
 

@@ -28,6 +28,9 @@ extension AcpHistory {
                 default:
                     break
                 }
+            case "reasoning":
+                // A thought has an entry of its own, before the words it led to.
+                built.thinking(entry["text"] as? String)
             case "effect":
                 guard let detail = entry["detail"] as? [String: Any], let id = entry["toolCallId"] as? String ?? entry["id"] as? String else { continue }
                 if detail["kind"] as? String == "subagent" { agent(id, detail, entry, in: root, onto: &built); continue }

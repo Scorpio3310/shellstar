@@ -23,6 +23,7 @@
 - **A click that opens a new tab tells the agent what is there,** and an address with a port no browser opens, such as 6000, says so and no longer shows an empty page.
 - A bar in a table's cell, as in `a \| b`, no longer cuts the cell in two.
 - **In Copilot CLI you see what a command prints while it runs.** Until now it came once the command had ended.
+- **A Mistral Vibe chat that you open again has the model's thoughts,** as it had them live.
 
 ## 1.0.3
 

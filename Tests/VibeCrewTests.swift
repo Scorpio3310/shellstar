@@ -264,7 +264,8 @@ extension Tests {
         }
         let said = #"{"id":"u","type":"message","role":"user","content":[{"text":"Check the shop","type":"text"}],"createdAt":1798360262000,"updatedAt":1798360262000}"#
         let words = #"{"id":"a","type":"message","role":"assistant","content":[{"text":"They are at work.","type":"text"}],"createdAt":1798360263000,"updatedAt":1798360263000}"#
-        let steps = ([said] + ["1", "2", "3", "4"].map(starts) + [words]).map { #"{"op":"append_entry","entry":\#($0)}"# }
+        let thought = #"{"id":"reasoning-1","type":"reasoning","text":"Four can look at once.","createdAt":1798360262100,"updatedAt":1798360262100}"#
+        let steps = ([said, thought] + ["1", "2", "3", "4"].map(starts) + [words]).map { #"{"op":"append_entry","entry":\#($0)}"# }
         for (path, text) in [("CURRENT", #"{"session_id":"\#(session)","generation":"0000000000000000","snapshot_sequence":0}"#), ("generations/0000000000000000/manifest.json", #"{"projection_state":{"chunks":[]}}"#),
                              ("journal/0000000000000001.jsonl", VibeRecords.record(steps, 3) + "\n")] {
             let file = records.root.appendingPathComponent(session + "/" + path)
@@ -281,6 +282,8 @@ extension Tests {
         let agents = ChatAgents.of(turns.first, told: ChatAgents(), folder: "/p")
         check(turns.count == 1 && agents.map(\.state) == [.done, .failed, .left, .left] && agents.map(\.says) == ["Report: fine", "No model", nil, nil] && agents.map(\.task) == ["Task 1", "Task 2", "Task 3", "Task 4"],
               "vibe: its subagents from the records, each as its journal left it: \(agents.map { "\($0.task) \($0.state) \($0.says ?? "-")" })")
+        let thoughts: [String] = turns.first?.items.compactMap { if case .thinking(let thinking) = $0.content { thinking.text } else { nil } } ?? []
+        check(thoughts == ["Four can look at once."], "vibe: a conversation from the records has the model's thoughts: \(thoughts)")
     }
 
     static func vibeCrewRecords() {

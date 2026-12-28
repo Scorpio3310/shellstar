@@ -15,6 +15,7 @@ extension Tests {
         try await outsideAgents(root)
         try await outsideMissing(root)
         try await outsideOthers(root)
+        try await outsideMany(root)
         try await outsideAfter(root)
         try await outsideFar(root)
         #if !ALONE
@@ -604,6 +605,26 @@ extension Tests {
         try await bench.run("cd ../lib && make b && rm f3.txt")
         try await bench.end()
         check(bench.list() == "+lib/b.txt ~lib/f1.txt? -lib/f2.txt? -lib/f3.txt +lib/person.txt?", "What the person changes once a command is over, and before macOS has answered, isn't the chat's for certain: \(bench.list())")
+    }
+
+    /// More than is listed, or asked about.
+    @MainActor static func outsideMany(_ root: URL) async throws {
+        let bench = OutsideBench(try await OutsideBench.world(root, "many"))
+        bench.begin("files")
+        try await bench.run("cd ../notes && i=0; while [ $i -lt 1100 ]; do : > m$i; i=$((i+1)); done")
+        try await bench.end()
+        check(bench.said["files"]?.count == OutsideWatch.most && bench.missing["files"] == true, "Of very many files the first are listed, and the list says that there are more: \(bench.said["files"]?.count ?? 0), missing \(bench.missing["files"] ?? false)")
+        for index in 0 ..< 70 { bench.write("lib/g\(index)") }
+        try await Task.sleep(for: .seconds(1))
+        bench.begin("names")
+        try await bench.run("rm " + (0 ..< 70).map { "../lib/g\($0)" }.joined(separator: " "))
+        try await bench.end()
+        check(bench.said["names"]?.count == OutsidePlaces.most && bench.missing["names"] == true, "So it does where a command names more than are asked about: \(bench.said["names"]?.count ?? 0), missing \(bench.missing["names"] ?? false)")
+        let rules = OutsideRules(project: bench.place + "/shop", home: bench.place + "/home"), names = (0 ..< 100).map { "../lib/g\($0)" }
+        bench.write("shop/tools/many.py", names.map { "open('\($0)')\n" }.joined())
+        let script = OutsidePlaces.of("python3 tools/many.py ../notes/out.txt", rules)
+        check(!OutsidePlaces.of("rm " + names.prefix(OutsidePlaces.most).joined(separator: " "), rules).more && !OutsidePlaces.of("git -C ../lib add " + names.joined(separator: " "), rules).more
+              && !script.more && script.named == [bench.place + "/notes/out.txt"], "But not for what lies in a folder that is asked about, or stands in a script's text, which takes no place from the command's own names: \(script.named.count)")
     }
 
     #if !ALONE

@@ -437,6 +437,7 @@ final class OutsideCompany: Sendable {
     private var last: Task<Void, Never>?
     /// The questions to macOS that are not answered yet, for the checks.
     private(set) var open = 0
+    /// So many files of a turn are listed. Where there are more, the list says that something is missing.
     static let most = 1_000
     /// After so long without an answer the list says that something may be missing.
     static let slowly: Duration = .seconds(1.5)
@@ -582,19 +583,21 @@ final class OutsideCompany: Sendable {
         command.places.named.formUnion(now.named)
         command.places.scripted.formUnion(now.scripted)
         command.places.written.formUnion(now.written)
+        command.places.more = command.places.more || now.more
         guard !command.places.isEmpty else { return .init() }
         let said = await macOS(command.from.id, command.places.all), again = said == nil ? command.again(rules) : (events: [], whole: true)
         let others = company.others(than: chat, from: command.began, to: command.ended ?? Date())
         var answer = command.changes(said ?? again.events, rules) { path in others.contains { $0.way(to: path) != nil } }
-        if !again.whole { answer.missing = true }
+        if !again.whole || command.places.more { answer.missing = true }
         return answer
     }
     /// `heard`: the turn's list was said to have gaps until now.
     private func take(_ answer: OutsideCommand.Answer, _ turn: String, heard: Bool = false) {
         let before = found[turn] ?? [:], lacked = missing.contains(turn)
-        var all = before
-        for file in answer.files where all[file.path] != nil || all.count < Self.most {
+        var all = before, dropped = false
+        for file in answer.files {
             var file = file
+            guard all[file.path] != nil || file.old.map({ all[$0] != nil }) == true || all.count < Self.most else { dropped = true; continue }
             // One that the turn had made itself is new under its other name, and none at all once it is gone.
             if let old = file.old {
                 let first = all.removeValue(forKey: old)
@@ -610,7 +613,7 @@ final class OutsideCompany: Sendable {
         }
         if !answer.made.isEmpty { made[turn, default: []].formUnion(answer.made) }
         // What an earlier command of the turn did is in the list already.
-        if answer.missing || !answer.doubtful.subtracting(made[turn] ?? []).allSatisfy({ all[$0] != nil }) { missing.insert(turn) }
+        if answer.missing || dropped || !answer.doubtful.subtracting(made[turn] ?? []).allSatisfy({ all[$0] != nil }) { missing.insert(turn) }
         guard all != before || heard || missing.contains(turn) != lacked else { return }
         found[turn] = all.isEmpty ? nil : all
         say(turn)

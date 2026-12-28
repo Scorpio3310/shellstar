@@ -36,6 +36,8 @@ struct OutsidePlaces: Equatable, Sendable {
     var written = Set<String>()
     /// Something of it goes on when it is over: `&`.
     var leaves = false
+    /// It names more than are asked about.
+    var more = false
     /// They were looked up before the command has run.
     fileprivate(set) var early = false
 
@@ -48,7 +50,7 @@ struct OutsidePlaces: Equatable, Sendable {
         if named.contains(where: { Fence.within(path, $0) }) { return .folder }
         return scripted.contains { Fence.within(path, $0) } ? .script : nil
     }
-    /// No command needs more, and a long list of names in one is no reason to look at them all.
+    /// No command needs more, and a long list of names in one is no reason to look at them all. Of its own, and of its script's.
     static let most = 64
 }
 
@@ -212,7 +214,12 @@ extension OutsidePlaces {
     /// What a command does with a file that it names.
     private enum Does { case uses, takes, edits, writes }
     private mutating func add(_ word: String, in folder: String?, _ rules: OutsideRules, bare: Bool, script: Bool, _ does: Does = .uses) {
-        guard named.count + scripted.count < Self.most, let place = rules.place(word, in: folder, bare: bare) else { return }
+        guard script ? scripted.count < Self.most : !more, let place = rules.place(word, in: folder, bare: bare) else { return }
+        if !script, named.count >= Self.most {
+            // One in a folder that is asked about is not lost.
+            if !named.contains(where: { Fence.within(place, $0) }) { more = true }
+            return
+        }
         // What lies behind a link goes by where it leads. The link itself may be what is changed.
         let real = TurnUndo.real(place)
         // And a name in other letters goes by those that the disk has.

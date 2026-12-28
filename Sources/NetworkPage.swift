@@ -26,8 +26,9 @@ struct NetworkAnswer: Equatable {
     /// `outside`: what the chat started that runs outside its sandbox, or with nothing blocked, outside its tree. `looked`: somebody
     /// has looked for that since the block. `certain`: the app knows of all of it.
     /// `untraced`: a connection may have been the chat's that nobody could tell the program of.
+    /// `earlier`: its conversation is older than its row, as after a quit. What that reached before is known of no more, so nothing is said of it.
     init(_ summary: NetSummary, blocked: Bool, unheld: String? = nil, watched: Bool = true, problem: String? = nil, place: String? = nil, allowed: [String] = [], whose: String? = nil, keeps: Bool = true, shares: [String] = [], shut: Int = 0, lan: Bool = false, over: Bool = false,
-         outside: [NetStray] = [], looked: Bool = true, certain: Bool = true, untraced: Bool = false) {
+         outside: [NetStray] = [], looked: Bool = true, certain: Bool = true, untraced: Bool = false, earlier: Bool = false) {
         let reached = summary.hosts - summary.near + summary.pane, near = summary.near + summary.paneNear, own = summary.hosts > 0
         let stopped = summary.blocked == 0 ? nil : summary.blocked == 1 ? "1 attempt was stopped." : "\(summary.blocked) attempts were stopped."
         // What the browser beside the chat carried nobody here sees, as its pages go around the chat's proxy.
@@ -45,6 +46,7 @@ struct NetworkAnswer: Equatable {
         // With none known, the doubt stands in the tooltip and in what the title promises, not as a line about programs that nobody saw.
         let doubt = untraced ? "A program that ran for only a moment reached another computer, and nobody saw whether it was this chat’s."
             : certain || left != nil ? "" : "A program that was left running may not be counted: macOS doesn’t say which ones are this chat’s."
+        let since = earlier ? " since this chat was opened" : ""
         if blocked, let unheld {
             title = "This chat doesn’t start"
             line = "\(unheld) can’t be kept off the internet. Switch Block Internet off to start it."
@@ -92,7 +94,7 @@ struct NetworkAnswer: Equatable {
             help = doubt
             line = said(own ? bytes : "By the browser beside the chat.", devices, search.map { "\($0) went out \(by) too." }, left, held ?? (summary.modelLeft ? "Earlier prompts went to a model elsewhere." : "The model runs on this Mac."))
         } else if near > 0 {
-            title = "Only your network was reached"
+            title = "Only your network was reached" + since
             help = doubt
             line = said(near == 1 ? "1 device," : "\(near) devices,", own ? bytes : "by the browser beside the chat.", search.map { "\($0) went out \(by) too." }, held)
         } else if let search {
@@ -101,14 +103,15 @@ struct NetworkAnswer: Equatable {
             line = said(by.prefix(1).uppercased() + by.dropFirst() + ", for this chat. The chat’s own programs reached nothing.", left, held)
         } else if summary.unanswered > 0 {
             // It was tried, so that nothing left is not said.
-            title = "Nothing was reached"
+            title = "Nothing was reached" + since
             help = doubt
             line = said(summary.unanswered == 1 ? "1 address didn’t answer." : "\(summary.unanswered) addresses didn’t answer.", left, held)
         } else {
-            title = left == nil && certain && !untraced ? "Nothing has left this Mac" : "Nothing is known to have left this Mac"
+            title = (left == nil && certain && !untraced ? "Nothing has left this Mac" : "Nothing is known to have left this Mac") + since
             help = doubt
-            line = left ?? held ?? (summary.modelSent + summary.modelReceived > 0 ? "Only the model on it was reached." : "Nothing has been reached yet.")
+            line = left ?? held ?? (summary.modelSent + summary.modelReceived > 0 ? "Only the model on it was reached." : earlier ? "What it reached earlier isn’t shown here." : "Nothing has been reached yet.")
         }
+        if earlier, !blocked, reached > 0 { help = said(help.isEmpty ? nil : help, "Counted since this chat was opened.") }
     }
     /// What else can be reached through sites that were let through.
     private static func others(_ shares: [String], of allowed: [String]) -> String? {
@@ -116,6 +119,11 @@ struct NetworkAnswer: Equatable {
         return "Other sites at " + (allowed.count == 1 ? "its provider" : shares.count == 1 ? "the provider of \(NetName.cut(first))" : "their providers") + " may be, too."
     }
     private static func sentence(_ text: String) -> String { text.hasSuffix(".") ? text : text + "." }
+}
+
+extension OpenChat {
+    /// It was opened on a conversation from before, as every chat is after a quit: of what that reached the hub knows nothing.
+    var goesOn: Bool { mode != .new }
 }
 
 // MARK: The switches' words
@@ -213,7 +221,7 @@ struct NetworkPage: View {
         let outside = hub.outside[id] ?? []
         let answer = NetworkAnswer(summary, blocked: blocked, unheld: NetworkBlock.unheld[chat.tool].map { _ in chat.harness.name }, watched: !unwatched, problem: unwatched && hub.policy.watch ? hub.reasons[id] ?? hub.problem : nil,
                                    place: place, allowed: passed.map(\.name), whose: whose(passed), keeps: passed.allSatisfy { $0.keeping != .unkept }, shares: passed.filter(\.shares).map(\.name), shut: blocked ? 0 : shut.count, lan: hub.lan(id) == true, over: chat.over,
-                                   outside: outside, looked: hub.outside[id] != nil || hub.stopOutside == nil, certain: hub.outsideCertain, untraced: hub.untraced.contains(id))
+                                   outside: outside, looked: hub.outside[id] != nil || hub.stopOutside == nil, certain: hub.outsideCertain, untraced: hub.untraced.contains(id), earlier: chat.goesOn)
         let rules = NetChoices(passes: blocked ? hub.allowed[id] ?? [] : [], shut: shut, doors: blocked ? Set(hub.list(id).passes.keys) : [])
         // What was let through since is no longer among what is stopped, once nobody is pointing there.
         let standing = Set((still.kept?.places ?? []).map(\.id))
@@ -542,7 +550,7 @@ struct NetworkPage: View {
             }
             if hub.policy.keepHistory {
                 Button("Network History…") { state.openNetworkHistory(NetworkHistoryChat(chat)) }.buttonStyle(.plain)
-                    .help("What this chat’s programs reached, over days and months")
+                    .help("What this chat’s programs reached since it was opened")
             }
         }
         .font(.system(size: 12)).foregroundStyle(ChatInk.secondary)

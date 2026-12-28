@@ -85,9 +85,9 @@ extension Tests {
               "Blocked with nothing stopped yet says Offline, and never “0 blocked”")
         let local = NetworkStatus(summary: NetSummary(modelSent: 1_200, modelReceived: 640), blocked: false, watched: true)
         check(local.mode == .local && local.words == "Local only" && local.count == nil && local.tint == nil
-              && local.help == "Nothing in this chat has gone online so far: only the local model was reached.",
+              && local.help == "Nothing in this chat has gone online since it was opened: only the local model was reached.",
               "Nothing off the Mac: Local only, plain and without a number")
-        check(NetworkStatus(summary: NetSummary(), blocked: false, watched: true).help == "Nothing in this chat has gone online so far.",
+        check(NetworkStatus(summary: NetSummary(), blocked: false, watched: true).help == "Nothing in this chat has gone online since it was opened.",
               "Nothing at all yet")
         let unwatched = NetworkStatus(summary: NetSummary(hosts: 2), blocked: false, watched: false)
         let failed = NetworkStatus(summary: NetSummary(), blocked: false, watched: true, problem: "The chat's proxy could not start")
@@ -115,6 +115,13 @@ extension Tests {
         let model = NetSummary(modelSent: 1_200, modelReceived: 640), online = NetSummary(hosts: 5, sent: 332_000, received: 11_500_000, modelSent: 10)
         says(NetworkAnswer(NetSummary(), blocked: false), "Nothing has left this Mac", "Nothing has been reached yet.", "Nothing at all yet")
         says(NetworkAnswer(model, blocked: false), "Nothing has left this Mac", "Only the model on it was reached.", "A local chat")
+        // A conversation that is older than its row, as after a quit: what it reached before nobody here knows.
+        says(NetworkAnswer(NetSummary(), blocked: false, earlier: true), "Nothing has left this Mac since this chat was opened", "What it reached earlier isn’t shown here.", "Opened again")
+        says(NetworkAnswer(model, blocked: false, earlier: true), "Nothing has left this Mac since this chat was opened", "Only the model on it was reached.", "Opened again, with a reply")
+        says(NetworkAnswer(NetSummary(unanswered: 1), blocked: false, earlier: true), "Nothing was reached since this chat was opened", "1 address didn’t answer.", "Opened again, and nobody there")
+        let row = OpenChat.kept(KeptChat(folder: home + "/Sites/coffee-store", harness: "claude", model: large, session: "a"), font: TerminalFont.font(TerminalFont.standard), theme: .light)
+        check(row.goesOn && !OpenChat.still(folder: home + "/Sites/coffee-store", model: large, tool: "claude", phase: .running).goesOn, "A chat from before a quit is one of those, a new one isn't")
+        check(NetworkAnswer(online, blocked: false, earlier: true).help == "Counted since this chat was opened.", "and its figures say since when they count")
         says(NetworkAnswer(online, blocked: false), "5 sites were reached", "↑ 332 KB ↓ 11.5 MB. The model runs on this Mac.", "Online")
         says(NetworkAnswer(NetSummary(hosts: 1, sent: 1_000, modelLeft: true), blocked: false), "1 site was reached", "↑ 1 KB ↓ 0 B. Earlier prompts went to a model elsewhere.", "The model came back to this Mac")
         says(NetworkAnswer(NetSummary(hosts: 3, near: 1), blocked: false, shut: 2), "2 sites were reached", "↑ 0 B ↓ 0 B. 1 device on your network too. 2 sites are blocked.", "With a device on the network and blocked sites")
@@ -838,11 +845,12 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         model.show(chat)
         await model.settled()
         check(model.chat == chat && model.harness == "codex" && model.project == chat.folder && store.asked.get().contains { $0.chat == chat.id }
-              && model.sums.hosts == 3 && model.line == "coffee-store, Codex · last 7 days · 3 sites · ↑ 23 KB ↓ 4 MB online",
+              && model.sums.hosts == 3 && model.line == "coffee-store, Codex · last 7 days, since it was opened · 3 sites · ↑ 23 KB ↓ 4 MB online",
               "Opened for one chat, the window shows that chat alone, with its harness and project chosen")
+        check(model.nothing.hasPrefix("Nothing went out in this time since this chat was opened."), "and says of nothing since when that is, as a chat from before a quit has a row of its own")
         model.harness = "claude"
         await model.settled()
-        check(model.chat == nil && store.asked.get().last?.chat == nil, "Another harness is no longer that chat")
+        check(model.nothing == "Nothing went out in this time." && model.chat == nil && store.asked.get().last?.chat == nil, "Another harness is no longer that chat")
         model.show(nil)
         await model.settled()
         check(model.chat == nil && model.harness == "claude", "From the Window menu, the window keeps the choices made before")

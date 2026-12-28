@@ -109,7 +109,7 @@ struct NetworkStatus: Equatable {
             words = "Local only"
             count = nil
             symbol = Self.symbol
-            help = summary.unanswered > 0 ? "Nothing that this chat tried online has answered so far." : "Nothing in this chat has gone online so far" + (summary.modelSent + summary.modelReceived > 0 ? ": only the local model was reached." : ".")
+            help = summary.unanswered > 0 ? "Nothing that this chat tried online has answered so far." : "Nothing in this chat has gone online since it was opened" + (summary.modelSent + summary.modelReceived > 0 ? ": only the local model was reached." : ".")
         }
     }
 

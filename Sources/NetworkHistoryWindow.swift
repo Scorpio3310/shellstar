@@ -283,6 +283,11 @@ struct NetworkHistorySums: Equatable {
     /// Waits for the reading under way. For the checks and the pictures.
     func settled() async { await reading?.value }
 
+    /// Where there is no line. The history knows a chat by its row, which is a new one each time a conversation is opened.
+    var nothing: String {
+        chat == nil ? "Nothing went out in this time." : "Nothing went out in this time since this chat was opened.\nAnything from before is under Show All Chats."
+    }
+
     /// "Codex · last 7 days · 14 chats · 9 hosts · ↑ 1.1 MB ↓ 53.6 MB online".
     var line: String {
         var parts: [String] = []
@@ -292,7 +297,7 @@ struct NetworkHistorySums: Equatable {
             parts.append(harness.map { Harness.named($0).name } ?? "All harnesses")
             if let project { parts.append(URL(fileURLWithPath: project).lastPathComponent) }
         }
-        parts.append(period.words)
+        parts.append(period.words + (chat == nil ? "" : ", since it was opened"))
         if chat == nil { parts.append(sums.chats == 1 ? "1 chat" : "\(sums.chats) chats") }
         parts.append(sums.hosts == 1 ? "1 site" : "\(sums.hosts) sites")
         parts.append(NetBytes.both(sent: sums.sent, received: sums.received) + " online")
@@ -347,7 +352,7 @@ struct NetworkHistoryView: View {
             if let problem = model.problem {
                 placeholder(problem)
             } else if model.empty {
-                placeholder(model.chat == nil ? "Nothing went out in this time." : "Nothing of this chat's went out in this time.")
+                placeholder(model.nothing)
             } else {
                 causes(sums)
                 Divider().padding(.vertical, 14)
@@ -391,7 +396,7 @@ struct NetworkHistoryView: View {
     }
 
     private func placeholder(_ line: String) -> some View {
-        Text(line).foregroundStyle(.secondary)
+        Text(line).foregroundStyle(.secondary).multilineTextAlignment(.center)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 

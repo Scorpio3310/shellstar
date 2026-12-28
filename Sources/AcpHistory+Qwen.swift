@@ -22,6 +22,8 @@ extension AcpHistory {
                 if subtype == "notification", let told = payload?["displayText"] as? String, !told.isEmpty {
                     built.notice(told, warning: (payload?["backgroundTask"] as? [String: Any])?["status"] as? String == "failed")
                 }
+                // Written while a turn ran, and read after one of its steps.
+                if subtype == "mid_turn_user_message", let words = payload?["displayText"] as? String { built.prompt(words, within: true) }
                 if subtype == "turn_result" {
                     if state == "cancelled" { built.stopped() }
                     // A turn that failed, as the request to the model did: the words where Qwen kept them.

@@ -729,7 +729,8 @@ enum CodexHistory {
             // The app's own word to the model, that the person stopped subagents.
             guard !CodexAppServerEngine.isNote(text) else { return }
             if prompted, !busy, let said, said.text == text, said.item != item { return }
-            let more = prompted || busy, joins = more && named != nil && (id == nil || id == named)
+            // In the turn by Codex's own word for it, or by the app's words in such a message.
+            let more = prompted || busy, joins = more && (named != nil && (id == nil || id == named) || turn != nil && !waiting && ChatMidway.isOne(text))
             if turn == nil || more && !joins {
                 begin(id)
                 named = id

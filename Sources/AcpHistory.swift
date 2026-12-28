@@ -130,12 +130,12 @@ enum AcpHistory {
             (tag, goesOn, self.lives) = ("history-" + harness, agent, lives)
         }
 
-        /// A prompt someone wrote, which begins a turn.
-        mutating func prompt(_ text: String) {
+        /// A prompt someone wrote, which begins a turn. `within`: the harness says that it was read in the one that ran.
+        mutating func prompt(_ text: String, within: Bool = false) {
             let text = ChatMidway.bare(text.trimmingCharacters(in: .whitespacesAndNewlines))
             guard !text.isEmpty else { return }
             // One that was read within a turn stays in it, whatever the records say of the prompt it took the place of.
-            if open, ChatMidway.isOne(text, orStopped: true) { stop = .endTurn } else {
+            if open, within || ChatMidway.isOne(text, orStopped: true) { stop = .endTurn } else {
                 close()
                 goesOn = false
                 turns += 1

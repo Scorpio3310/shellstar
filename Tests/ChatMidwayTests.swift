@@ -61,6 +61,7 @@ extension Tests {
     static func chatMidway() async throws {
         chatMidwayLine()
         chatMidwayTogether()
+        try chatMidwayRecords()
         try await chatMidwayBetween()
         try await chatMidwayBetweenTurns()
         try await chatMidwayOwnWays()
@@ -139,6 +140,42 @@ extension Tests {
             texts.append(ChatCopy.conversation(chat.turns))
             check(!texts.contains { $0.contains("Sent while") } && texts.contains("At the end\n\nsay the sum"), "The app's line is in no find, no copy and no kept prompt: \(texts)")
         }
+    }
+
+    /// The records of Qwen Code and Codex have each such message by itself, in a way of their own.
+    static func chatMidwayRecords() throws {
+        let home = fm.temporaryDirectory.appendingPathComponent("midway-records-" + UUID().uuidString), id = "0199a6f2-1111-7222-8333-444455556666"
+        defer { try? fm.removeItem(at: home) }
+        func write(_ path: String, _ lines: [String]) throws {
+            let file = home.appendingPathComponent(path)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(lines.joined(separator: "\n").utf8).write(to: file)
+        }
+        func json(_ text: String) -> String { AcpJSON.string(text).text }
+        func shown(_ turns: [ChatTurn]?) -> [[String]] {
+            (turns ?? []).map { turn in turn.items.compactMap { if case .user(let message) = $0.content { ChatUndo.parted(message.text).text } else { nil } } }
+        }
+        let first = ChatMidway.told("Also the tax"), second = ChatMidway.told("And the notes"), right = [["Go", "Also the tax", "And the notes"], ["Next"]]
+        func codex(_ text: String) -> [String] {
+            [#"{"type":"event_msg","payload":{"type":"user_message","message":\#(json(text))}}"#,
+             #"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"i","content":[{"type":"text","text":\#(json(text))}]}}}"#]
+        }
+        let reply = #"{"type":"response_item","payload":{"type":"message","role":"assistant","id":"m","content":[{"type":"output_text","text":"Yes."}]}}"#
+        func turn(_ word: String, _ id: String) -> String { #"{"type":"event_msg","payload":{"type":"\#(word)","turn_id":"\#(id)"}}"# }
+        try write("codex/sessions/2026/12/28/rollout-2026-12-28T10-00-00-\(id).jsonl", [#"{"type":"session_meta","payload":{"id":"\#(id)","cwd":"/p"}}"#, turn("task_started", "t1")] + codex("Go") + [reply] + codex(first) + codex(second)
+                  + [reply, turn("task_complete", "t1"), turn("task_started", "t2")] + codex("Next") + [reply, turn("task_complete", "t2")])
+        let rollout = shown(ChatHistory.read(harness: "codex", folder: "/p", session: id, codex: home.appendingPathComponent("codex"))?.turns)
+        check(rollout == right, "What Codex read within a turn is in that one, in its records too: \(rollout)")
+        func qwen(_ text: String, midway: Bool = false) -> String {
+            midway ? #"{"type":"user","provenance":"real_user","subtype":"mid_turn_user_message","message":{"role":"user","parts":[{"text":\#(json("\n[User message received during tool execution]: " + text))}]},"systemPayload":{"displayText":\#(json(text))}}"#
+                : #"{"type":"user","provenance":"real_user","message":{"role":"user","parts":[{"text":\#(json(text))}]}}"#
+        }
+        let answer = #"{"type":"assistant","model":"m","message":{"role":"model","parts":[{"text":"Yes."}]}}"#
+        try write("qwen/projects/-p/chats/\(id).jsonl", [qwen("Go"), answer, qwen(first, midway: true), qwen("And the notes", midway: true), answer, qwen("Next"), answer])
+        var places = AcpHistory.Places()
+        places.qwen = home.appendingPathComponent("qwen")
+        let chat = shown(AcpHistory.read(harness: "qwen", session: id, folder: "/p", places: places)?.turns)
+        check(chat == right, "and so is what Qwen Code did, also one that was written in its terminal: \(chat)")
     }
 
     static func chatMidwayBetween() async throws {

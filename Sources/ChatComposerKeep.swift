@@ -246,6 +246,14 @@ struct KeptTurn: Codable, Equatable, Sendable {
     var error: String?
     var began: Date?
     var ended: Date?
+    /// The calls that never ran, as the question about them was still open when their turn ended, or is now that the app goes. A record
+    /// has such a call as one that ran, or that the person said no to.
+    var unrun: [Call]? = nil
+    struct Call: Codable, Equatable, Sendable {
+        var id: String
+        var kind: String
+        var title: String
+    }
 
     /// No more turns of a chat than this are kept, the newest.
     static let most = 6
@@ -253,12 +261,16 @@ struct KeptTurn: Codable, Equatable, Sendable {
     static let longestPrompt = 2000
     static let longestReply = 8000
     static let longestError = 2000
+    /// The most calls of a turn kept, and the longest name and title of one.
+    static let mostCalls = 20
+    static let longestCall = 500
 
     /// The turns of `turns` that ended other than whole, the newest `most`, with the times the app saw (`seen`, `took`)
     /// where the turn has none of its own. One begun by a longer message than `longestPrompt` is not kept.
     static func of(_ turns: [ChatTurn], seen: [String: Date] = [:], took: [String: TimeInterval] = [:]) -> [KeptTurn] {
         let kept = turns.compactMap { turn -> KeptTurn? in
-            guard let stop = turn.stop, stop != .endTurn,
+            let unrun = Self.unrun(turn)
+            guard let stop = turn.stop ?? (unrun == nil ? nil : .cancelled), stop != .endTurn,
                   let asked = turn.items.first(where: { if $0.parent == nil, case .user = $0.content { true } else { false } }),
                   case .user(let message) = asked.content else { return nil }
             let prompt = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -268,15 +280,24 @@ struct KeptTurn: Codable, Equatable, Sendable {
             switch stop {
             case .cancelled:
                 return KeptTurn(prompt: prompt, reply: ChatCopy.reply(turn).map { String($0.prefix(longestReply)) }, stop: "cancelled",
-                                began: began, ended: ended)
-            case .maxTokens: return KeptTurn(prompt: prompt, stop: "maxTokens", began: began, ended: ended)
-            case .refusal: return KeptTurn(prompt: prompt, stop: "refusal", began: began, ended: ended)
+                                began: began, ended: ended, unrun: unrun)
+            case .maxTokens: return KeptTurn(prompt: prompt, stop: "maxTokens", began: began, ended: ended, unrun: unrun)
+            case .refusal: return KeptTurn(prompt: prompt, stop: "refusal", began: began, ended: ended, unrun: unrun)
             case .error(let words):
-                return KeptTurn(prompt: prompt, stop: "error", error: words.map { String($0.prefix(longestError)) }, began: began, ended: ended)
+                return KeptTurn(prompt: prompt, stop: "error", error: words.map { String($0.prefix(longestError)) }, began: began, ended: ended, unrun: unrun)
             case .endTurn: return nil
             }
         }
         return Array(kept.suffix(most))
+    }
+
+    private static func unrun(_ turn: ChatTurn) -> [Call]? {
+        let open = Set(turn.items.compactMap { item in if case .approval(let approval) = item.content, approval.pending, !approval.runs { approval.tool } else { nil } })
+        let calls = turn.items.compactMap { item -> Call? in
+            guard case .tool(let call) = item.content, call.unanswered || open.contains(item.id) && call.status == .pending, item.id.count <= longestCall else { return nil }
+            return Call(id: item.id, kind: call.kind.rawValue, title: String(call.title.prefix(longestCall)))
+        }
+        return calls.isEmpty ? nil : Array(calls.suffix(mostCalls))
     }
 
     /// The turns to put over what the records say: the person's message, the reply as far as it came, how it ended.
@@ -285,6 +306,11 @@ struct KeptTurn: Codable, Equatable, Sendable {
             var items = [ChatItem(id: "kept-\(index)-user", content: .user(ChatUserMessage(text: kept.prompt)))]
             if let reply = kept.reply, !reply.isEmpty {
                 items.append(ChatItem(id: "kept-\(index)-reply", content: .assistant(ChatText(text: reply, streaming: false))))
+            }
+            for call in kept.unrun ?? [] {
+                var made = ChatToolCall(name: "", kind: ChatToolCall.Kind(rawValue: call.kind) ?? .other, title: call.title, inputState: .whole, status: .cancelled)
+                made.unanswered = true
+                items.append(ChatItem(id: call.id, content: .tool(made)))
             }
             let stop: ChatTurn.Stop = switch kept.stop {
             case "maxTokens": .maxTokens
@@ -300,6 +326,7 @@ struct KeptTurn: Codable, Equatable, Sendable {
     var sound: Bool {
         !prompt.isEmpty && prompt.count <= Self.longestPrompt && (reply?.count ?? 0) <= Self.longestReply
             && (error?.count ?? 0) <= Self.longestError && ["cancelled", "maxTokens", "refusal", "error"].contains(stop)
+            && (unrun?.count ?? 0) <= Self.mostCalls && (unrun ?? []).allSatisfy { !$0.id.isEmpty && $0.id.count <= Self.longestCall && $0.title.count <= Self.longestCall }
     }
 }
 

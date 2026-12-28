@@ -696,7 +696,7 @@ final class ChatSessionController {
                     default: false
                     }
                 }
-                if words.count == old.items.count {
+                if words.count == old.items.count || old.id.hasPrefix("kept-") {
                     let taken = others.union(turn.items.map(\.id))
                     turn.items += words.filter { if case .user = $0.content { false } else { true } }
                         .map { taken.contains($0.id) ? ChatItem(id: "kept-" + $0.id, content: $0.content, parent: $0.parent) : $0 }
@@ -736,10 +736,12 @@ final class ChatSessionController {
             used.insert(same[id]!)
         }
         for (id, call) in calls(old.items) {
-            // A denied call that is said again as one that was stopped, as Qwen Code's "was canceled by the user" reads.
+            // A denied call that is said again as one that was stopped, as Qwen Code's "was canceled by the user" reads; and one that never
+            // ran, which a record may have as denied: a program that ends says no to what is open.
             guard let place = same[id], call.status == .cancelled || call.denied,
                   let index = turn.items.firstIndex(where: { $0.id == place }), case .tool(var told) = turn.items[index].content,
-                  told.status == .failed || (call.denied || call.unanswered) && told.status == .cancelled, !told.denied else { continue }
+                  told.status == .failed || (call.denied || call.unanswered) && told.status == .cancelled, !told.denied || call.unanswered else { continue }
+            if told.denied { told.take(output: ChatToolCall.neverAnswered) }
             told.status = call.status
             told.denied = call.denied
             told.unanswered = call.unanswered

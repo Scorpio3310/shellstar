@@ -5,6 +5,7 @@ import Foundation
 extension Tests {
     @MainActor static func chatStepEnds() {
         chatStepBegins()
+        chatStepUnasked()
     }
 
     // MARK: Its time begins as it does
@@ -58,6 +59,59 @@ extension Tests {
     }
 
     // MARK: Asked about, never allowed, and then a quit
+
+    @MainActor private static func chatStepUnasked() {
+        let message = "Once more"
+        func call(_ id: String, _ turns: [ChatTurn]) -> ChatToolCall? {
+            turns.lazy.flatMap(\.items).first { $0.id == id }.flatMap { if case .tool(let call) = $0.content { call } else { nil } }
+        }
+        func said(_ id: String, _ turns: [ChatTurn]) -> String { call(id, turns).map { ChatToolWords.verb($0) + " " + $0.title + " " + (ChatToolSummary.of($0)?.text ?? "") } ?? "gone" }
+        var chat = ChatTranscript(session: ChatSession(id: "s", harness: "opencode", folder: "/p", model: large, permission: .ask))
+        chat.apply(.turnStarted(id: "turn"))
+        chat.apply(.user(id: "user", ChatUserMessage(text: message)))
+        chat.apply(.textDelta(id: "text", "I'll wait twice."))
+        for (id, title) in [("call_test", "npm test"), ("call_sleep", "sleep 40")] {
+            chat.apply(.toolStarted(id: id, name: "bash", kind: .execute, title: title))
+            chat.apply(.toolUpdated(id: id, ChatToolUpdate(status: .running)))
+        }
+        chat.apply(.toolUpdated(id: "call_sleep", ChatToolUpdate(status: .pending)))
+        chat.apply(.approval(id: "ask", ChatApproval(tool: "call_sleep", kind: .execute, summary: "Run sleep 40")))
+        // The app is asked to go, with the question open: this is what it writes down.
+        let written = KeptTurn.of(chat.turns), kept = (try? JSONDecoder().decode([KeptTurn].self, from: JSONEncoder().encode(written))) ?? []
+        check(kept.count == 1 && kept == written && kept.allSatisfy(\.sound), "A quit keeps that a question was open: \(written.count)")
+
+        // OpenCode's records have the call as one that runs, when its program ended at once.
+        func records(_ end: (inout AcpHistory.Builder) -> Void) -> [ChatTurn] {
+            var built = AcpHistory.Builder("opencode")
+            built.prompt(message)
+            built.text("I'll wait twice.")
+            built.call("call_test", name: "bash", input: ["command": "npm test"])
+            built.call("call_sleep", name: "bash", input: ["command": "sleep 40"])
+            end(&built)
+            var transcript = ChatTranscript(session: ChatSession(id: "s", harness: "opencode", folder: "/p", model: large, permission: .ask))
+            for event in built.end() ?? [] { transcript.apply(event) }
+            return transcript.turns
+        }
+        let sleep = "history-opencode-tool-call_sleep", test = "history-opencode-tool-call_test"
+        let open = records { _ in }, again = ChatSessionController.carried(KeptTurn.turns(kept), into: open).turns
+        check(said(sleep, open).hasSuffix("Stopped"), "The records alone don't know it: \(said(sleep, open))")
+        check(said(sleep, again) == "Run sleep 40 Not run", "After the new start it never ran, and says so: \(said(sleep, again))")
+        check(said(test, again) == "Ran npm test Stopped", "One that ran as the app went was stopped: \(said(test, again))")
+        check(again.count == 1 && again[0].items.map(\.id) == open[0].items.map(\.id), "Nothing else of the turn is another: \(again.map { $0.items.map(\.id) })")
+        // With a moment to end, OpenCode writes that the person said no, which they didn't.
+        let refused = ChatSessionController.carried(KeptTurn.turns(kept), into: records { $0.result("call_sleep", output: "The user rejected permission to use this specific tool call.", failed: true) }).turns
+        check(said(sleep, refused) == "Run sleep 40 Not run", "Nor is it denied: \(said(sleep, refused))")
+        // The next quit keeps it again, and so does the one after.
+        let next = KeptTurn.of(again), later = ChatSessionController.carried(KeptTurn.turns(next), into: open).turns
+        check(said(sleep, later) == "Run sleep 40 Not run", "And after the next start too: \(said(sleep, later))")
+        // The app went without a word and the call was allowed after what was written: the records say that it ran.
+        let ran = ChatSessionController.carried(KeptTurn.turns(kept), into: records { $0.result("call_sleep", output: "", failed: false) }).turns
+        check(said(sleep, ran) == "Ran sleep 40 ", "One that the records say was done is done: \(said(sleep, ran))")
+        // A turn at work with no question open is no turn that ended.
+        chat.apply(.approvalResolved(id: "ask", .chosen(.once)))
+        chat.apply(.toolUpdated(id: "call_sleep", ChatToolUpdate(status: .running)))
+        check(KeptTurn.of(chat.turns).isEmpty, "Allowed, there is nothing to keep")
+    }
 
     // MARK: Failed after the person's Stop
 }

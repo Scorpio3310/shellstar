@@ -10,6 +10,7 @@ extension Tests {
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         kinKinds()
         try await kinFollows(root)
+        try await kinLeaves(root)
         try await kinNet(root)
         try await kinShell(root)
         try await kinEngines(root)
@@ -513,6 +514,30 @@ extension Tests {
     }
 
     /// One that is stopped takes nothing of the next one's: each of the checks above has its own, one after the other.
+    /// What a turn leaves at work, by name: what goes on without the chat's program, but no server and nothing from before the turn.
+    private static func kinLeaves(_ root: URL) async throws {
+        let ours = Shared<Set<pid_t>>([getpid()]), app = getpid()
+        let folder = root.appendingPathComponent("leaves"), kin = ProcessKin(responsible: { ours.get().contains($0) ? app : $0 }), id = UUID()
+        kin.start()
+        defer { kin.stop() }
+        let serve = "/usr/bin/perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => \"127.0.0.1\"); open F, \">$ENV{KIN}/serves\"; print F \"$$\\n\"; close F; sleep 100'"
+        let began = Date()
+        let pipe = try chat("sleep 0.3; NAME=writes nohup /bin/sh -c '\("echo $$ > \"$KIN/$NAME\"; " + loop)' >/dev/null 2>&1 &\nnohup \(serve) >/dev/null 2>&1 &\nsleep 2", folder)
+        guard let leader = pipe.leader else { return check(false, "The program is listed") }
+        kin.follow(leader, chat: id, folder: folder.path, mark: "KIN=leaves")
+        var started: [ProcessEntry] = []
+        for name in ["writes", "serves"] { if let pid = await number(name, in: folder), let entry = ProcessTree.entry(pid) { started.append(entry) } }
+        await over(pipe)
+        defer { started.forEach(end) }
+        check(started.count == 2, "Both run")
+        ours.update { $0.formUnion(started.map(\.pid)) }
+        let names = LeftAtWork.names(chat: id, leader: leader, tool: "claude", since: began.addingTimeInterval(-1), kin: kin)
+        check(names.count == 1 && !names[0].contains("perl"), "What a turn left at work is named, and a server that waits for calls isn't: \(names)")
+        check(LeftAtWork.names(chat: id, leader: leader, tool: "claude", since: Date(), kin: kin).isEmpty, "Nor is what runs since before the turn")
+        started.forEach(end)
+        check(await wait { LeftAtWork.names(chat: id, leader: leader, tool: "claude", since: began.addingTimeInterval(-1), kin: kin).isEmpty }, "Nor one that has ended")
+    }
+
     private static func kinNext() async throws {
         func run(_ path: String, _ words: [String]) throws -> Process {
             let process = Process()

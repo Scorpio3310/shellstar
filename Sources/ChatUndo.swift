@@ -100,6 +100,15 @@ final class ChatUndo {
     @ObservationIgnored private var blind: [String: UndoReason] = [:] { didSet { stamp += 1 } }
     /// The turns of the chat as it last showed them, by which the kept ones are found.
     @ObservationIgnored private var shown: [ChatTurn] = []
+    /// What the chat's commands started since a moment and that runs still, by name (`LeftAtWork`).
+    @ObservationIgnored var leaves: @Sendable (_ since: Date) async -> [String] = { _ in [] }
+    /// What the last turn left at work, until that has ended or the next message goes.
+    private(set) var writing: (turn: String, names: [String])? { didSet { stamp += 1 } }
+    /// What changed after a turn was over while something it had left ran on, by the turn: that program's work, or the person's.
+    private(set) var later: [String: [UndoFile]] = [:] { didSet { stamp += 1 } }
+    @ObservationIgnored private var following: (turn: String, kept: UUID, task: Task<Void, Never>)?
+    /// How long before it is looked again whether that has ended: a little longer each time.
+    @ObservationIgnored var patrol: @Sendable (Duration) -> Duration = { max(.seconds(2), min($0 * 1.5, .seconds(ProcessInfo.processInfo.isLowPowerModeEnabled ? 60 : 20))) }
 
     init(harness: String, folder: String, keeper: UndoKeeper = .shared, patience: TimeInterval = 5) {
         self.harness = harness
@@ -161,7 +170,49 @@ final class ChatUndo {
         let ticket = store.ask(chat, turn, name: name())
         going = (ticket, turn, nil, false)
         keeper.company.began(ticket.id, folder: store.folder, chat: chat, name: name())
+        // What changed until now was no work of the turn that this message begins.
+        if let (turn, kept, _) = unfollow() {
+            store.schedule { [weak self, chat] store in
+                let files = store.later(kept, chat: chat, next: ticket) ?? []
+                Task { @MainActor in self?.came(files, after: turn, kept) }
+            }
+        }
         return ticket
+    }
+    /// A turn is over: something that it left at work may change files still. For as long as that runs, and until the next message.
+    private func follow(_ turn: String, _ kept: UUID, since: Date) {
+        following?.task.cancel()
+        following = (turn, kept, Task { [weak self, leaves, patrol] in
+            var names = await leaves(since), pause = Duration.zero
+            guard !names.isEmpty, !Task.isCancelled else { return }
+            while !names.isEmpty {
+                if self?.writing?.names != names { self?.writing = (turn, names) }
+                pause = patrol(pause)
+                try? await Task.sleep(for: pause)
+                guard !Task.isCancelled else { return }
+                names = await leaves(since)
+                guard !Task.isCancelled else { return }
+            }
+            await self?.settleLater()
+        })
+    }
+    /// What is followed no longer, if that has left anything at work.
+    private func unfollow() -> (turn: String, kept: UUID, task: Task<Void, Never>)? {
+        defer { following = nil; writing = nil }
+        following?.task.cancel()
+        return writing == nil ? nil : following
+    }
+    /// What the last turn left at work has ended, or files are about to be put back: what has changed until now is looked up.
+    private func settleLater() async {
+        guard let (turn, kept, _) = unfollow() else { return }
+        came(await store.later(kept, chat: chat) ?? [], after: turn, kept)
+    }
+    private func came(_ files: [UndoFile], after turn: String, _ id: UUID) {
+        guard !files.isEmpty else { return }
+        if let index = kept.firstIndex(where: { $0.id == id }) { kept[index].later = files }
+        if let index = lost.firstIndex(where: { $0.id == id }) { lost[index].later = files }
+        if let index = calm.firstIndex(where: { $0.id == id }) { calm[index].later = files }
+        later[turn] = files
     }
     /// Just before the message goes: waits for the picture, for a second at the most. One without a picture of its own
     /// waits until the one before it has gone.
@@ -282,6 +333,7 @@ final class ChatUndo {
                     self?.bare.append(gap)
                 }
                 self?.took(id, answer)
+                if case .success = answer { self?.follow(id, over.id, since: over.began) }
             }
         }
     }
@@ -367,6 +419,8 @@ final class ChatUndo {
         self.turns = self.turns.filter { left.contains($0.key) }
         without = without.filter { left.contains($0.key) }
         spoken = spoken.filter { left.contains($0.key) }
+        later = later.filter { left.contains($0.key) }
+        _ = unfollow()
         store.schedule { $0.named(ids, session: "") }
     }
     /// The chat began a new conversation in the same program: the turns so far are the old one's.
@@ -379,7 +433,8 @@ final class ChatUndo {
         turns = [:]
         lost = []
         without = [:]
-        (calm, bare, unmoved, spoken) = ([], [], [], [:])
+        (calm, bare, unmoved, spoken, later) = ([], [], [], [:], [:])
+        _ = unfollow()
         answers = [:]
         refused = [:]
         asking = nil
@@ -448,6 +503,7 @@ final class ChatUndo {
         unmoved = Set(places.filter { $0.value.rested }.keys)
         without = places.filter { $0.value.missing != nil && !none.contains($0.value.id) }
         gaps = places.filter { none.contains($0.value.id) }.compactMapValues(\.missing)
+        later = places.compactMapValues(\.later)
         spoken = Dictionary(uniqueKeysWithValues: turns.compactMap { turn in
             guard let said = places[turn.id]?.said, !turn.open else { return nil }
             let less = Self.less(ChatChanges.of(turn, in: folder), than: said, in: folder)
@@ -646,6 +702,7 @@ final class ChatUndo {
     }
     private func make(_ id: String, _ said: [String], _ only: Set<UndoPath>) async {
         guard let turn = turns[id] else { return }
+        await settleLater()
         let answer = await store.undo(turn.id, said: said, only: only)
         switch answer {
         case .failure(let reason):
@@ -670,6 +727,7 @@ final class ChatUndo {
     func redo(_ id: String) async {
         guard working == nil, !busy, let turn = turns[id] else { return }
         refused[id] = nil
+        await settleLater()
         switch await work(id, { await store.redo(turn.id) }) {
         case .failure(let reason): refused[id] = reason.words
         case .success(let outcome):

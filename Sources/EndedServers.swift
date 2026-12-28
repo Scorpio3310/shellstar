@@ -1,5 +1,25 @@
 import Foundation
 
+/// What a turn of a chat leaves at work: a build behind `nohup`, a loop in the background. It may change files once the turn is
+/// over. A server, which waits for calls at a port, is none of it, and neither is a shell that waits for the next command.
+enum LeftAtWork {
+    /// The names of what the chat's commands started since `since` and that runs still.
+    static func names(chat: UUID, leader: ProcessEntry?, tool: String, since: Date, kin: ProcessKin = .shared) -> [String] {
+        let table = ProcessTree.table(), began = Int64(since.timeIntervalSince1970 * 1_000_000)
+        let strays = kin.strays(of: chat, in: table).filter { $0.kind == .own }.map(\.entry)
+        let members = leader.map { ProcessTree.members(of: $0.pid, in: table) } ?? []
+        var had = Set<String>()
+        return (strays + members).filter { $0.started >= began && !$0.zombie && $0.pid != leader?.pid }.compactMap { entry -> String? in
+            let stray = strays.contains(entry), origin = NetChain.origin(entry.pid, leader: leader?.pid ?? 0, table: table, tool: tool)
+            let program = origin.chain.last ?? ""
+            guard let name = origin.command ?? (stray ? program : nil), !name.isEmpty else { return nil }
+            // A shell with something below it is as busy as that is, which has a name of its own.
+            if NetChain.shells.contains(program), ProcessTree.arguments(of: entry.pid).count < 2 || table.contains(where: { $0.parent == entry.pid }) { return nil }
+            return NetSockets.listening(entry.pid)?.isEmpty == false ? nil : name
+        }.filter { had.insert($0).inserted }
+    }
+}
+
 /// The servers that end with a chat's programs as something that closes is switched on (`PickerState.shut`): a dev server
 /// that the agent started before has the internet, or the whole Mac, for as long as it runs. The person reads which, and the
 /// agent is told, so that it starts them again inside.

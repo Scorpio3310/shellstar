@@ -356,6 +356,9 @@ struct UndoTurn: Codable, Equatable, Identifiable, Sendable {
     var ignored: [String]?
     /// What the harness said it changed in it, wherever that is.
     var said: [UndoSaid]?
+    /// What changed after it was over and before the next message, while something that it had started ran on: that program's work,
+    /// or the person's. The first few.
+    var later: [UndoFile]?
     /// Why it can't be undone, though it changed files or may have: `files` are then what changed since the last picture
     /// there was before it, if there was one.
     var missing: UndoReason?
@@ -549,6 +552,8 @@ actor TurnUndo {
     /// How many messages each chat has begun, and how many it had as a turn ended (see `extend`).
     private var begun: [String: Int] = [:]
     private var closed: [UUID: (chat: String, count: Int)] = [:]
+    /// The picture at the end of each chat's last turn, for what changes after it (`later`).
+    private var ends: [String: (turn: UUID, picture: String, at: Date)] = [:]
     /// The notes of the newest picture.
     private var lastNotes: UndoNotes?
     /// What git ignores has changed: a file that was copied may be one of those now.
@@ -832,6 +837,7 @@ actor TurnUndo {
                 turn.before = picture
                 turn.headBefore = start.head
                 turn.ended = tools.now()
+                ends[chat] = (turn.id, after, turn.ended)
                 do throws(UndoReason) { guard try finish(&turn, after) else { rested(turn); return nil } } catch {
                     // A picture that can't be read: this turn has no undo, and the next one is not to go the same way.
                     if error == .gone, !sound() { erase() }
@@ -904,6 +910,33 @@ actor TurnUndo {
         return turn.count > 0 || !turn.aside.isEmpty
     }
 
+    /// What has changed since the end of the chat's last turn, for one that left something at work: up to now, or up to the message
+    /// `next`, whose turn it is not. It is written down with the turn and is no part of it: the person may have changed it, and an
+    /// undo leaves it. Nil when that is not known. What another chat's turn changed meanwhile is that one's.
+    func later(_ id: UUID, chat: String, next: UndoTicket? = nil) -> [UndoFile]? {
+        guard let end = ends[chat], end.turn == id else { return nil }
+        ends[chat] = nil
+        do throws(UndoReason) {
+            return try held { () throws(UndoReason) in
+                let now: String
+                if let next {
+                    guard let picture = starts[next.id]?.picture else { return nil }
+                    now = picture
+                } else { now = try take(.background) }
+                var turn = UndoTurn(harness: "", turn: "", began: .distantPast, ended: .distantPast)
+                (turn.before, turn.after, turn.prefix) = (end.picture, now, prefix)
+                if end.picture != now { try sum(&turn, try scene(end.picture), try scene(now), most: .max) }
+                let others = Set((book?.turns ?? []).filter { $0.id != id && $0.ended > end.at }.flatMap(\.files).map(\.path))
+                let files = Array(turn.files.filter { !others.contains($0.path) }.prefix(limits.shown))
+                guard !files.isEmpty else { return [] }
+                update { book in
+                    if let index = book.turns.firstIndex(where: { $0.id == id }) { book.turns[index].later = files } else if let index = book.still?.firstIndex(where: { $0.id == id }) { book.still?[index].later = files }
+                }
+                return files
+            }
+        } catch { return nil }
+    }
+
     /// One more picture for a turn that has ended: what has been written since, as by the check that ran after it,
     /// belongs to the turn too. Nil when that has put everything back as it was before. Refused once the chat's next
     /// message has begun, whose changes these may be, and the turn stays as it was.
@@ -920,6 +953,7 @@ actor TurnUndo {
                     throw .late
                 }
                 for other in others where !turn.others.contains(other) { turn.others.append(other) }
+                if ends[closed.chat]?.turn == id { ends[closed.chat]?.picture = after }
                 let changed = try finish(&turn, after), index = try index(of: id)
                 update { if changed { $0.turns[index] = turn } else { $0.turns.remove(at: index) } }
                 return changed ? turn : nil
@@ -2397,6 +2431,7 @@ actor TurnUndo {
         starts = [:]
         running = [:]
         closed = [:]
+        ends = [:]
     }
 
     /// Lets go of what is too old or too much, oldest first, and has git take away what nothing names any more. A message
@@ -2417,7 +2452,7 @@ actor TurnUndo {
                 if turns.count != book.turns.count || still?.count != book.still?.count || bare?.count != book.bare?.count {
                     update { ($0.turns, $0.still, $0.bare) = (turns, still, bare) }
                 }
-                let needed = Set(turns.flatMap { [$0.before, $0.after] + ($0.undone.map { [$0.picture] } ?? []) } + starts.values.flatMap { [$0.picture, $0.last].compactMap(\.self) } + under.map(\.turn.before) + (book.last.map { [$0] } ?? []))
+                let needed = Set(turns.flatMap { [$0.before, $0.after] + ($0.undone.map { [$0.picture] } ?? []) } + starts.values.flatMap { [$0.picture, $0.last].compactMap(\.self) } + ends.values.map(\.picture) + under.map(\.turn.before) + (book.last.map { [$0] } ?? []))
                 let names = store.appendingPathComponent("refs/pictures")
                 var dropped = false
                 for name in (try? fm.contentsOfDirectory(atPath: names.path)) ?? [] where !needed.contains(name) {

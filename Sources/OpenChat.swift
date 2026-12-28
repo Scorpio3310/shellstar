@@ -625,6 +625,10 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             guard let self, let controller, self.conversation === controller else { return }
             self.heard(update)
         }
+        controller.undo.leaves = { [weak self] since in
+            guard let (id, leader, tool) = await MainActor.run(body: { self.map { ($0.id, $0.process, $0.tool) } }) else { return [] }
+            return await Task.detached(priority: .utility) { LeftAtWork.names(chat: id, leader: leader, tool: tool, since: since) }.value
+        }
     }
     /// A new run of the chat's program on pipes, for the engine of the next run in Chat mode to start (see
     /// `ChatPipeRun`). The run before is over by then: its program has gone.

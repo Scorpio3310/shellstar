@@ -133,6 +133,8 @@ struct ChatListed {
     var by: Set<String> = []
     /// What the turns changed that is never copied, once each, for Review to name.
     var asides: [UndoAside] = []
+    /// What may be this chat's work or the person's: it is named apart and doesn't count.
+    var maybe: [DiffModel] = []
     /// Why what a command changed is not known, in one of the turns that are over.
     var blind: UndoReason?
     /// The turns made files that git ignores.
@@ -241,6 +243,13 @@ extension ChatUndo {
         return all.enumerated().sorted { (order[$0.element.key] ?? .max, $0.offset) < (order[$1.element.key] ?? .max, $1.offset) }.map(\.element)
     }
 
+    /// A file that is not sure to be the chat's, with why.
+    static func maybe(_ file: UndoFile, _ why: String, folder: String) -> DiffModel {
+        var model = DiffModel(path: folder + "/" + (file.renamed ?? file.shown), oldPath: file.renamed == nil ? nil : folder + "/" + file.shown, created: file.kind == .new, deleted: file.kind == .deleted)
+        (model.words, model.stays, model.parts) = (why, why, false)
+        model.counted = .init(added: file.added ?? 0, removed: file.removed ?? 0)
+        return model
+    }
     /// The files whose names a turn does not keep, for a turn that changed very many.
     func name(_ turn: UndoTurn) {
         guard turn.count > turn.files.count, names[turn.id] == nil, !turn.before.isEmpty else { return }
@@ -271,6 +280,8 @@ extension DiffModel {
         var added: Int
         var removed: Int
     }
+    /// Of a file that changed after a turn was over, while something it had left ran on.
+    static let after = "It changed after the turn was over: by something the turn left running, or by you."
     static let reading = "Reading the changes…"
     /// Of a file that a command of the turn that runs has changed.
     static let later = "Its lines show once the turn is over."
@@ -327,6 +338,12 @@ extension ChatSessionController {
             list.ignored = named.contains { name in
                 let name = UndoPath(name).folded
                 return !own.contains { $0 == name || $0.below(name) }
+            }
+        }
+        if !undo.later.isEmpty {
+            var had = Set(files.flatMap { [$0.file.path, $0.file.oldPath].compactMap(\.self) }.map { ChatUndo.key($0, folder: folder) })
+            for turn in turns {
+                for file in undo.later[turn.id] ?? [] where had.insert(UndoPath(file.renamed ?? file.shown).folded).inserted { list.maybe.append(ChatUndo.maybe(file, DiffModel.after, folder: folder)) }
             }
         }
         list.blind = turns.lazy.filter { !$0.open }.compactMap(undo.blind).first

@@ -162,6 +162,7 @@ extension Tests {
         try await undoReviewSaidAgain(root)
         try await undoReviewTerminal(root)
         try await undoReviewAgents(root)
+        try await undoReviewAfter(root)
         try await undoReviewGlance(root)
         try await undoReviewGlanceGives(root)
         if env["SHELLSTAR_TEST_LARGE"] != nil { try await undoReviewGlanceCost(root) }
@@ -699,6 +700,62 @@ extension Tests {
               "agents: in a folder too large for copies too: \(large.names) \(total(later)) \(String(describing: later.blind))")
         large.chat.undo.arrange(large.chat.turns)
         check(large.chat.undo.unmoved.isEmpty && large.chat.blind == .files(3), "agents: where a turn without copies is never taken for one that changed nothing: \(large.chat.undo.unmoved)")
+    }
+
+    /// What a turn left at work may change files once it is over. Those are in no turn: they are named apart, for they may be the
+    /// person's as well, and an undo leaves them.
+    @MainActor private static func undoReviewAfter(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review after"), bench = it.bench, chat = it.chat
+        for name in ["a.txt", "b.txt", "mine.txt"] { try bench.write(name, "1\n") }
+        await it.keeper.store(bench.project).warm()
+        let runs = Mutex<[String]>([])
+        chat.undo.leaves = { _ in runs.withLock { $0 } }
+        chat.undo.patrol = { _ in .milliseconds(10) }
+        func maybe(_ chat: ChatSessionController) -> [String] { chat.allChanges.maybe.map { ChatRevert.relative($0.path, folder: bench.project) } }
+
+        // Nothing was left: what changes then is the person's.
+        try await it.turn { try bench.write("a.txt", "2\n") }
+        try bench.write("mine.txt", "2\n")
+        try await it.turn { try bench.write("b.txt", "2\n") }
+        check(it.names == ["a.txt", "b.txt"] && maybe(chat).isEmpty && chat.undo.writing == nil, "after: what the person changes between two turns is on no list")
+
+        // A program runs on, writes, and ends.
+        runs.withLock { $0 = ["python3 build.py"] }
+        let left = try await it.turn { try bench.write("a.txt", "3\n") }
+        try await it.until { chat.undo.writing != nil }
+        check(chat.undo.writing?.names == ["python3 build.py"] && maybe(chat).isEmpty, "after: what the turn left at work is known by its name")
+        try bench.write("out/late.txt", "x\ny\n")
+        try fm.removeItem(atPath: bench.path("mine.txt"))
+        runs.withLock { $0 = [] }
+        try await it.until { chat.undo.writing == nil && !maybe(chat).isEmpty }
+        check(maybe(chat) == ["mine.txt", "out/late.txt"] && it.names == ["a.txt", "b.txt"] && it.sum() == (2, 3, 3), "after: what changed until it ended is named apart, and doesn't count: \(maybe(chat)), \(it.names) \(it.sum())")
+        let late = chat.allChanges.maybe.last
+        check(late?.created == true && late?.added == 2 && late?.words == DiffModel.after && late?.stays == DiffModel.after && chat.allChanges.maybe.first?.deleted == true, "after: with what it was, and why it isn't sure")
+        let again = try await it.again()
+        check(maybe(again) == maybe(chat) && again.standing.map(\.path) == chat.standing.map(\.path), "after: and is there after a new start: \(maybe(again))")
+        await chat.undo.undo(left, edits: [])
+        if chat.undo.asking != nil { await chat.undo.confirm(Set(chat.undo.asking!.plan.ticked)) }
+        check(bench.read("a.txt") == "2\n" && bench.there("out/late.txt") && !bench.there("mine.txt"), "after: an undo of the turn leaves it")
+
+        // The next message comes while it runs: what it wrote before is none of the new turn's.
+        runs.withLock { $0 = ["make"] }
+        try await it.turn()
+        try await it.until { chat.undo.writing != nil }
+        try bench.write("between.txt", "x\n")
+        let next = try await it.turn { runs.withLock { $0 = [] }; try bench.write("during.txt", "x\n") }
+        try await it.until { maybe(chat).contains("between.txt") }
+        check(it.names.contains("during.txt") && !it.names.contains("between.txt") && it.card(next).rows.map(\.path) == ["during.txt"], "after: what it wrote before the next message isn't the next turn's: \(it.card(next).rows.map(\.path))")
+
+        // Files are put back while something runs: that is no change of anybody's.
+        runs.withLock { $0 = ["make"] }
+        let put = try await it.turn { try bench.write("b.txt", "9\n") }
+        try await it.until { chat.undo.writing != nil }
+        let before = maybe(chat)
+        await chat.undo.undo(put, edits: [])
+        if chat.undo.asking != nil { await chat.undo.confirm(Set(chat.undo.asking!.plan.ticked)) }
+        runs.withLock { $0 = [] }
+        try? await Task.sleep(for: .milliseconds(200))
+        check(bench.read("b.txt") == "2\n" && maybe(chat) == before && chat.undo.writing == nil, "after: nor is what an undo put back meanwhile: \(maybe(chat))")
     }
 
     /// A turn made in the terminal has no pictures, and the strip says so; one that changed nothing had them, and is known for it

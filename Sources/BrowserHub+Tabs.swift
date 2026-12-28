@@ -189,6 +189,7 @@ extension BrowserHub {
             try await inner.evaluate(body, arguments: arguments, in: world)
         }
         func click(at point: CGPoint) async { if await Turn.pass() { await inner.click(at: point) } }
+        func click(at point: CGPoint, _ how: BrowserClick) async { if await Turn.pass() { await inner.click(at: point, how) } }
         func type(_ text: String) async { if await Turn.pass() { await inner.type(text) } }
         func press(_ key: String) async throws {
             try await Turn.gate()

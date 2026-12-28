@@ -32,13 +32,13 @@ Each command prints a short reply. A reply to an action says what changed on the
 | `back`, `forward`, `reload` | Go back, go forward, load the page again |
 | `snapshot [ref] [--all] [--amount 40]` | The page's controls, each with a ref |
 | `find [role] [name] [--text words]` | Elements by role and name, or by visible text, label or placeholder. One in a table comes with its row's controls |
-| `click <ref> [--wait_for "text"] [--dialog accept]` | Click an element. `--wait_for` waits for the text afterwards, as `wait` does. `--dialog`: see below |
+| `click <ref> [--how double] [--wait_for "text"] [--dialog accept]` | Click an element. `--how` is `double`, `right` or `hover`: a double click, a right click, or the pointer alone, for what shows only under it. `--wait_for` waits for the text afterwards, as `wait` does. `--dialog`: see below |
 | `fill <ref> "text"` | Replace the text in a field, choose in a select, or turn a checkbox on (`true`) or off (`false`) |
-| `fill --fields '{"Email": "a@b.c", "Country": "Italy", "I agree": true}'` | Fill in a whole form at once. It is not sent: click its button |
-| `type "text" [--ref <ref>]` | Type where the focus is |
+| `fill --fields '{"Email": "a@b.c", "Country": "Italy", "Tags": ["a", "b"], "I agree": true}'` | Fill in a whole form at once. It is not sent: click its button |
+| `type "text" [--ref <ref>]` | Type where the focus is, or at the end of a field |
 | `press <key> [--wait_for "text"]` | A key: `Enter`, `Tab`, `Escape`, `ArrowDown`, `Meta+a` |
 | `select <ref> "option"` | Choose an option of a select, by value or label |
-| `scroll [down] [--amount 2] [--ref <ref>]` | Scroll by screens, or bring an element into view |
+| `scroll [down] [--amount 2] [--ref <ref>]` | Scroll by screens. A ref alone is brought into view; with a direction, the part of the page it is in scrolls |
 | `wait "text" [--timeout 20]` | Wait until the text shows. Also `--ref <ref>` or `--url <part>`. 10 seconds unless you say, 60 at most |
 | `text [ref] [--amount 2000] [--find "words"]` | The page's readable text, or the parts that have some words |
 | `console` | Console messages and page errors since you last asked, failed requests and CORS and security-policy refusals too |

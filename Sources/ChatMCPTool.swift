@@ -172,7 +172,9 @@ enum ChatMCPTool {
         case .click:
             let point = (input["x"] as? NSNumber).flatMap { x in (input["y"] as? NSNumber).map { "at \(x.intValue), \($0.intValue)" } }
             // Of one that nobody knows the name of, a row says where it was: "Clicked in the browser".
-            return said("Click", "Clicking", "Clicked", (stage == .done ? clicked(output) : nil) ?? element(stage == .asked ? "an element" : "in the browser") ?? point)
+            let how = text("how").flatMap { BrowserClick(rawValue: $0.lowercased()) } ?? .plain
+            let base = switch how { case .plain: "Click"; case .double: "Double-click"; case .right: "Right-click"; case .hover: "Point at" }
+            return said(base, how.doing, how.done, (stage == .done ? clicked(output) : nil) ?? element(stage == .asked ? "an element" : "in the browser") ?? point)
         case .fill:
             // A form: the fields by name. What goes into them may be a password.
             if let fields = input["fields"] as? [String: Any], !fields.isEmpty {
@@ -230,8 +232,8 @@ enum ChatMCPTool {
     /// what stands beside it where others have the name too. It is the page's own text: shown as it is, on one line.
     private static func clicked(_ output: String) -> String? {
         let lines = output.split(separator: "\n", maxSplits: 24, omittingEmptySubsequences: true)
-        guard let at = lines.firstIndex(where: { $0.hasPrefix("Clicked: ") }),
-              let match = lines[at].firstMatch(of: /^Clicked: [^"]*"(.+)" \[[^\]\s]+\]\s*$/) else { return nil }
+        guard let at = lines.firstIndex(where: { line in BrowserClick.allCases.contains { line.hasPrefix($0.done + ": ") } }),
+              let match = lines[at].firstMatch(of: /^[A-Z][a-z -]+: [^"]*"(.+)" \[[^\]\s]+\]\s*$/) else { return nil }
         let beside = at + 1 < lines.count ? lines[at + 1].firstMatch(of: /^It stands beside: "(.+)"\s*$/).map { String($0.1) } : nil
         return name(String(match.1), beside: beside)
     }

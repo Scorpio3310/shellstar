@@ -75,6 +75,16 @@ enum BrowserCommand: String, Codable, CaseIterable, Sendable {
     var toolName: String { BrowserWire.toolPrefix + rawValue }
 }
 
+/// What a click does with the element: the plain one, or one of those a page may answer in another way.
+enum BrowserClick: String, Codable, CaseIterable, Sendable {
+    case plain, double, right
+    /// The pointer goes there and presses nothing, for what a page shows only under it.
+    case hover
+
+    var doing: String { switch self { case .plain: "Clicking"; case .double: "Double-clicking"; case .right: "Right-clicking"; case .hover: "Pointing at" } }
+    var done: String { switch self { case .plain: "Clicked"; case .double: "Double-clicked"; case .right: "Right-clicked"; case .hover: "Pointed at" } }
+}
+
 /// One field of a form: its ref or its name, and what goes into it. A checkbox takes `true` or `false`.
 struct BrowserField: Codable, Sendable, Equatable {
     var name: String
@@ -132,23 +142,25 @@ struct BrowserArguments: Codable, Sendable, Equatable {
     var fields: [BrowserField]?
     /// `text`: only the parts of the text with these words.
     var find: String?
+    /// `click`: `double`, `right` or `hover`. Nil: a plain click.
+    var how: String?
 
     enum CodingKeys: String, CodingKey {
         case url, ref, x, y, text, key, value, direction, amount, timeout, role, name, scope, all, expression, device, width, height, failed
         case waitFor = "wait_for"
-        case tab, action, site, kinds, dialog, fields, find
+        case tab, action, site, kinds, dialog, fields, find, how
     }
 
     init(url: String? = nil, ref: String? = nil, x: Double? = nil, y: Double? = nil, text: String? = nil, key: String? = nil,
          value: String? = nil, direction: String? = nil, amount: Int? = nil, timeout: Double? = nil, role: String? = nil,
          name: String? = nil, scope: String? = nil, all: Bool? = nil, expression: String? = nil, device: String? = nil,
          width: Int? = nil, height: Int? = nil, failed: Bool? = nil, waitFor: String? = nil, tab: String? = nil, action: String? = nil,
-         site: String? = nil, kinds: String? = nil, dialog: String? = nil, fields: [BrowserField]? = nil, find: String? = nil) {
+         site: String? = nil, kinds: String? = nil, dialog: String? = nil, fields: [BrowserField]? = nil, find: String? = nil, how: String? = nil) {
         self.url = url; self.ref = ref; self.x = x; self.y = y; self.text = text; self.key = key; self.value = value
         self.direction = direction; self.amount = amount; self.timeout = timeout; self.role = role; self.name = name
         self.scope = scope; self.all = all; self.expression = expression; self.device = device; self.width = width
         self.height = height; self.failed = failed; self.waitFor = waitFor; self.tab = tab; self.action = action
-        self.site = site; self.kinds = kinds; self.dialog = dialog; self.fields = fields; self.find = find
+        self.site = site; self.kinds = kinds; self.dialog = dialog; self.fields = fields; self.find = find; self.how = how
     }
     /// The ref without a leading `@`, or nil.
     var element: String? {
@@ -272,11 +284,12 @@ struct BrowserTool: Sendable {
                     parameters: [.init(name: "ref", type: "string", required: false, summary: "its ref, or its name on the page: Save. Several of one name: add words beside it: Delete #17"),
                                  .init(name: "x", type: "number", required: false, summary: "viewport x, without a ref"),
                                  .init(name: "y", type: "number", required: false, summary: "viewport y, without a ref"),
+                                 .init(name: "how", type: "string", required: false, summary: "double, right or hover, instead of a click"),
                                  .init(name: "wait_for", type: "string", required: false, summary: "text to wait for after the click"),
                                  dialogParameter],
                     positional: ["ref"]),
         BrowserTool(command: .fill, summary: "Fill in a whole form with fields, or one field with ref and text. It does not send the form: click its button.",
-                    parameters: [.init(name: "fields", type: "object", required: false, summary: "each field by name or ref: {\"Email\": \"a@b.c\", \"Country\": \"Italy\", \"I agree\": true}"),
+                    parameters: [.init(name: "fields", type: "object", required: false, summary: "each field by name or ref: {\"Email\": \"a@b.c\", \"Country\": \"Italy\", \"Tags\": [\"a\", \"b\"], \"I agree\": true}"),
                                  .init(name: "ref", type: "string", required: false, summary: "one field's name or ref"),
                                  .init(name: "text", type: "string", required: false, summary: "its new text")],
                     positional: ["ref", "text"]),

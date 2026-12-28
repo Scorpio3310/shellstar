@@ -1143,22 +1143,29 @@ extension PageScripts {
           throw fail('unsupported', `${a.ref} is a ${roleOf(el)}, not a select element: click it, then click the option.`);
         }
         if (disabled(el)) throw fail('unsupported', `${a.ref} is disabled.`);
-        const options = Array.from(el.options), w = fold(wanted), label = o => clean(o.label || o.text);
-        let option = options.find(o => o.value === wanted) || options.find(o => fold(o.value) === w) ||
-          options.find(o => fold(label(o)) === w);
-        if (!option) {
-          const partial = options.filter(o => fold(label(o)).includes(w));
-          if (w && partial.length === 1) option = partial[0];
-        }
-        if (!option) {
-          const names = options.slice(0, 15).map(o => '"' + label(o) + '"').join(', ');
-          throw fail('noElement', `${a.ref} has no option "${wanted}". Its options: ${names}${options.length > 15 ? ', …' : ''}.`);
-        }
-        if (option.disabled) throw fail('unsupported', `The option "${label(option)}" is disabled.`);
-        if (el.multiple) for (const o of options) o.selected = o === option;
-        else el.selectedIndex = option.index;
-        dispatch(el, option.value);
-        return label(option);
+        const options = Array.from(el.options), label = o => clean(o.label || o.text);
+        const seek = given => {
+          const w = fold(given), partial = options.filter(o => fold(label(o)).includes(w));
+          return options.find(o => o.value === given) || options.find(o => fold(o.value) === w) || options.find(o => fold(label(o)) === w) ||
+            (w && partial.length === 1 ? partial[0] : null);
+        };
+        // Several of a list that takes several: a line for each, or with commas where no option is called so.
+        const lines = wanted.split('\n').map(s => s.trim()).filter(Boolean);
+        if (lines.length > 1 && !el.multiple) throw fail('unsupported', `${a.ref} takes one option, not ${lines.length}.`);
+        const parts = lines.length > 1 ? lines : !el.multiple || seek(wanted) ? [wanted] : wanted.split(',').map(s => s.trim()).filter(Boolean);
+        const picked = parts.map(part => {
+          const option = seek(part);
+          if (!option) {
+            const names = options.slice(0, 15).map(o => '"' + label(o) + '"').join(', ');
+            throw fail('noElement', `${a.ref} has no option "${part}". Its options: ${names}${options.length > 15 ? ', …' : ''}.`);
+          }
+          if (option.disabled) throw fail('unsupported', `The option "${label(option)}" is disabled.`);
+          return option;
+        });
+        if (el.multiple) for (const o of options) o.selected = picked.includes(o);
+        else el.selectedIndex = picked[0].index;
+        dispatch(el, picked.length ? picked[0].value : '');
+        return picked.map(label).join(', ');
       }
 
       // The page's text in lines, as drawn: shadow roots, readable frames, no hidden parts, no form values.

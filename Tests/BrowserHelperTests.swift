@@ -849,6 +849,9 @@ extension Tests {
             (208, "browser_wait", #"{"text":"Saved","timeout":"500 ms"}"#, BrowserArguments(text: "Saved", timeout: 0.5), ""),
             (209, "browser_resize", #"{"width":"390px","height":844}"#, BrowserArguments(width: 390, height: 844), ""),
             (210, "browser_text", #"{"ref":"e9"}"#, BrowserArguments(scope: "e9"), "Took ref as scope."),
+            (211, "browser_hover", #"{"ref":"e3"}"#, BrowserArguments(ref: "e3", how: "hover"), "browser_hover is browser_click with how: hover here."),
+            (212, "browser_click", #"{"ref":"e3","button":"right"}"#, BrowserArguments(ref: "e3", how: "right"), "Took button as how: right."),
+            (213, "browser_click", #"{"text":"Save","clickCount":2}"#, BrowserArguments(ref: "Save", how: "double"), "Took clickCount as how: double.\nTook text as ref."),
         ] {
             app.respond { .reply(.success($0.id, "did \($0.command.rawValue)")) }
             let answer = await call(number, name, given), command = app.last?.command.rawValue ?? ""
@@ -865,6 +868,8 @@ extension Tests {
             let answer = await call(number, "browser_fill", given)
             check(answer.isError == false && (app.last?.arguments.fields ?? []).sorted { $0.name < $1.name } == form, "browser_fill takes a form: \(given)")
         }
+        _ = await call(234, "browser_fill", #"{"fields":{"Tags":["Red","Green"]}}"#)
+        check(app.last?.arguments.fields == [BrowserField(name: "Tags", value: "Red\nGreen")], "Several options of one list go along as lines")
         let formless = app.count
         for (number, given, words) in [
             (241, #"{"fields":{}}"#, #""fields" of browser_fill must be names with their values, such as {"Email": "a@b.c"}."#),
@@ -880,7 +885,7 @@ extension Tests {
         let sent = app.count
         for (number, name, given, words) in [
             (221, "browser_click", #"{"ref":"e3","target":"e4"}"#, #"browser_click has no argument "target"."#),
-            (222, "browser_click", #"{"ref":"e3","button":"right"}"#, #"browser_click has no argument "button"."#),
+            (222, "browser_click", #"{"ref":"e3","button":"middle"}"#, #"browser_click has no argument "button"."#),
             (223, "browser_type", #"{"text":"a","submit":true}"#, "browser_type does not send a form. When it is filled, click its button, or press Enter with browser_press."),
             (224, "browser_tabs", #"{"action":"select","index":1}"#, #"browser_tabs has no argument "index"."#),
         ] {

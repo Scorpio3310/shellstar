@@ -1214,12 +1214,17 @@ struct BrowserDoing: Sendable, Equatable {
     private func click(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
         let page = tab.page
         let mark = mark(tab)
+        let given = Self.word(arguments.how)?.lowercased()
+        guard let how = given == nil || given == "click" ? .plain : given.flatMap(BrowserClick.init) else {
+            throw Stop(.badRequest, "how is double, right or hover. Leave it out for a click.")
+        }
         if let ref = try await place(arguments.ref, tab, say) {
             let target = try await aim(ref, tab)
-            try await obstacle(target, ref, tab, say, acting: "clicked")
+            // The pointer goes to a control that is disabled too: what it shows there may say why it is.
+            if how != .hover || !target.visible || target.covered { try await obstacle(target, ref, tab, say, acting: "clicked") }
             // Its list is the system's menu, which no reply shows: a click said that nothing changed, and the form went on
             // with the option it had.
-            if target.tag.lowercased() == "select" {
+            if target.tag.lowercased() == "select", how != .hover {
                 throw Stop(.failed, "\(ref) is a select, so it was not clicked. Choose in it with \(say.tool(.fill)): give the option you want as text.")
             }
             // The name as the page has it at the click, not as an older view said it: `Cart (3)`, not `Cart (0)`.
@@ -1227,20 +1232,20 @@ struct BrowserDoing: Sendable, Equatable {
             let role = target.role.isEmpty ? recalled(tab, ref)?.role ?? "" : target.role
             // Of several with its name, which one it was: read now, as the click may take it away.
             let beside = Self.word(recalled(tab, ref)?.near)
-            if !name.isEmpty { refine("Clicking " + Self.curly(name, 40), tab) }
+            if !name.isEmpty { refine(how.doing + " " + Self.curly(name, 40), tab) }
             page.mark(target)
             let awaiting = await expectable(arguments.waitFor, page)
-            await page.click(at: CGPoint(x: target.x, y: target.y))
+            await page.click(at: CGPoint(x: target.x, y: target.y), how)
             // The click may move what it clicked, with a message put above it: the outline goes with it, at once and
             // again once the page settles.
             await page.follow(ref)
             // One line says what was done: with the element's name, it goes between the markers, which the name needs.
             let named = !name.isEmpty && !role.isEmpty
-            let text = await finish(tab, mark, settle: Self.long, done: named ? nil : "Clicked \(ref).", effect: true,
-                                    facts: (named ? ["Clicked: \(Self.clip(Self.line(role), 30)) \(Self.quoted(name, 80)) [\(ref)]"] : [])
+            let text = await finish(tab, mark, settle: Self.long, done: named ? nil : "\(how.done) \(ref).", effect: true,
+                                    facts: (named ? ["\(how.done): \(Self.clip(Self.line(role), 30)) \(Self.quoted(name, 80)) [\(ref)]"] : [])
                                         + (beside.map { ["It stands beside: " + Self.quoted($0, 80)] } ?? []),
-                                    awaiting: awaiting.text, shownBefore: awaiting.shown, acted: ref, follow: true, say: say)
-            return Outcome(await along(text, tab, mark, say), step: "Clicked " + (name.isEmpty ? Self.called(recalled(tab, ref), ref) : Self.quoted(Self.clip(Self.line(name), 40))))
+                                    awaiting: awaiting.text, shownBefore: awaiting.shown, acted: how == .hover ? nil : ref, follow: true, say: say)
+            return Outcome(await along(text, tab, mark, say), step: how.done + " " + (name.isEmpty ? Self.called(recalled(tab, ref), ref) : Self.quoted(Self.clip(Self.line(name), 40))))
         }
         guard let x = arguments.x, let y = arguments.y else {
             throw Stop(.badRequest, "Say what to click: its name on the page, a ref from the latest snapshot (like e3), or x and y.")
@@ -1253,23 +1258,24 @@ struct BrowserDoing: Sendable, Equatable {
             throw Stop(.badRequest, "\(Self.number(x)), \(Self.number(y)) is outside the visible part of the page, which is \(Self.number(size.width))×\(Self.number(size.height)). Scroll first, or click by ref.")
         }
         // As by its ref: its list is the system's menu, which opens over all windows and holds the app until somebody closes it.
-        if let there = await probe(page, at: CGPoint(x: x, y: y)), ["select", "option"].contains(there.tag.lowercased()), !there.listed {
+        if how != .hover, let there = await probe(page, at: CGPoint(x: x, y: y)), ["select", "option"].contains(there.tag.lowercased()), !there.listed {
             throw Stop(.failed, "At \(Self.number(x)), \(Self.number(y)) is a select, so it was not clicked. Choose in it with \(say.tool(.fill)): give its name, and the option you want as text.")
         }
         page.mark(nil)
         let awaiting = await expectable(arguments.waitFor, page)
-        await page.click(at: CGPoint(x: x, y: y))
+        await page.click(at: CGPoint(x: x, y: y), how)
         let point = "\(Self.number(x)), \(Self.number(y))"
-        let text = await finish(tab, mark, settle: Self.long, done: "Clicked at \(point).", effect: true, awaiting: awaiting.text, shownBefore: awaiting.shown, say: say)
-        return Outcome(await along(text, tab, mark, say), step: "Clicked at \(point)")
+        let text = await finish(tab, mark, settle: Self.long, done: "\(how == .hover ? "Pointed" : how.done) at \(point).", effect: true, awaiting: awaiting.text, shownBefore: awaiting.shown, say: say)
+        return Outcome(await along(text, tab, mark, say), step: "\(how == .hover ? "Pointed" : how.done) at \(point)")
     }
     /// The reply to a click or a key with what it brought besides a change of the page: the page of a tab it opened, and
     /// what the page copied.
     private func along(_ text: String, _ tab: Record, _ mark: Mark, _ say: Speech) async -> String {
+        let menu = tab.tab.takeMenu() ? "The page has no menu of its own there." : nil
         let copy = tab.tab.takeCopied().map {
             "The page copied this. The person's clipboard was left as it is:\n" + BrowserPolicy.untrusted(Self.clip($0, 2000), source: Self.display(tab.page.url))
         }
-        return ([text] + [copy, await opened(by: tab, since: mark, say)].compactMap { $0 }).joined(separator: "\n")
+        return ([text] + [menu, copy, await opened(by: tab, since: mark, say)].compactMap { $0 }).joined(separator: "\n")
     }
     /// The ref of what the agent named: a ref as it is, or the one element that has the name on the page, as a snapshot
     /// writes it. Where several have it, or none, the reply says which there are, and nothing is done: the agent is
@@ -1718,7 +1724,7 @@ struct BrowserDoing: Sendable, Equatable {
                        + (options ?? " Choose one by its label or value as a snapshot shows the select, or click it and take a snapshot."), passing: true)
         }
         let element = recalled(tab, ref)
-        let same = label.lowercased() == value.lowercased()
+        let value = value.split(separator: "\n").joined(separator: ", "), same = label.lowercased() == value.lowercased()
         return Put(done: same ? "Chose \(Self.quoted(value)) in \(ref)." : "Chose an option in \(ref).", facts: same ? [] : ["Chosen: " + Self.quoted(label, 120)],
                    step: "Chose \(Self.quoted(Self.clip(label, 40)))" + (element.map { " in " + Self.called($0, $0.ref) } ?? ""), chosen: true)
     }
@@ -2453,9 +2459,10 @@ struct BrowserDoing: Sendable, Equatable {
         case .reload: return be("Reloading the page", "reloading")
         case .snapshot, .find, .text: return be("Reading the page", "reading the page")
         case .click:
-            if let name { return be("Clicking " + name, "clicking") }
-            guard let x = arguments.x, let y = arguments.y else { return be("Clicking", "clicking") }
-            return be("Clicking at \(number(x)), \(number(y))", "clicking")
+            let how = word(arguments.how).flatMap { BrowserClick(rawValue: $0.lowercased()) } ?? .plain, verb = how == .hover ? "pointing" : how.doing.lowercased()
+            if let name { return be(how.doing + " " + name, verb) }
+            guard let x = arguments.x, let y = arguments.y else { return be(how == .hover ? "Pointing" : how.doing, verb) }
+            return be("\(how == .hover ? "Pointing" : how.doing) at \(number(x)), \(number(y))", verb)
         case .fill, .type: return be(name.map { "Typing in " + $0 } ?? "Typing", "typing")
         case .press: return be("Pressing " + clip(line(word(arguments.key) ?? "a key"), 30), "pressing keys")
         case .select:
@@ -2696,6 +2703,8 @@ extension BrowserHub {
         var idle: Bool { get }
         func evaluate(_ body: String, arguments: [String: Any], in world: WKContentWorld) async throws -> Any?
         func click(at point: CGPoint) async
+        /// A click of another kind, or the pointer alone.
+        func click(at point: CGPoint, _ how: BrowserClick) async
         func type(_ text: String) async
         func press(_ key: String) async throws
         /// Whether the page had no use for the latest key.
@@ -2766,6 +2775,7 @@ extension BrowserHub {
             return try await tab.evaluate(body, arguments: arguments, in: world)
         }
         func click(at point: CGPoint) async { await tab.click(at: point) }
+        func click(at point: CGPoint, _ how: BrowserClick) async { await tab.click(at: point, how) }
         func type(_ text: String) async { await tab.type(text) }
         func press(_ key: String) async throws { try await tab.press(key) }
         var unusedKey: Bool { tab.unusedKey }
@@ -2827,6 +2837,7 @@ extension BrowserHub.Page {
     var restless: Bool { false }
     var idle: Bool { true }
     var unusedKey: Bool { false }
+    func click(at point: CGPoint, _ how: BrowserClick) async { await click(at: point) }
     func toEnd(_ ref: String) async throws -> Bool { true }
     func option(_ ref: String, value: String) async throws -> PageElement { throw BrowserError.noElement(ref) }
     func scroller(_ ref: String?, way: CGVector) async throws -> PageScroller? { nil }

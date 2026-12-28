@@ -35,7 +35,7 @@ extension BrowserTool {
             (.reload, "Load the page again, as after a change to the code.", [], [:]),
             (.snapshot, "List the whole page again: its controls, each with a ref.", ["scope", "all", "tab"], ["scope": "ref of a part"]),
             (.find, "Find elements by their text, name or label. One in a table comes with its row's controls.", ["text"], ["text": "what to look for"]),
-            (.click, sees ? nil : "Click an element.", ["ref"] + (sees ? ["x", "y"] : []) + ["wait_for", "dialog"],
+            (.click, sees ? nil : "Click an element.", ["ref"] + (sees ? ["x", "y"] : []) + ["how", "wait_for", "dialog"],
              ["dialog": "answer to a page dialog you were told of: accept, or a prompt's text"]),
             (.fill, nil, ["fields", "ref", "text"], [:]),
             (.press, nil, ["key", "wait_for"], [:]),
@@ -84,10 +84,33 @@ extension BrowserTool {
         case "takescreenshot": .screenshot
         case "evaluate", "evaluatescript", "javascript", "runjavascript": .eval
         case "resizepage", "setviewport": .resize
+        case _ where manner(name) != nil: .click
         case "listtabs", "tab": .tabs
         default: BrowserCommand.allCases.first { plain($0.rawValue) == plain(name) }
         }
         return command.flatMap { command in all.first { $0.command == command } }
+    }
+
+    /// How a click is done, by the name another browser server has for a tool of its own, such as `browser_hover`.
+    static func manner(_ name: String) -> BrowserClick? {
+        var name = name
+        if let last = name.range(of: BrowserWire.toolPrefix, options: .backwards) { name = String(name[last.upperBound...]) }
+        return switch plain(name) {
+        case "hover", "hoverelement", "mousehover", "hoverover": .hover
+        case "doubleclick", "dblclick": .double
+        case "rightclick", "contextclick": .right
+        default: nil
+        }
+    }
+    /// What other browser tools say of a click in arguments of their own: `button: right`, `clickCount: 2`, `doubleClick: true`.
+    private func manner(_ key: String, _ value: JSONValue) -> BrowserClick? {
+        guard command == .click else { return nil }
+        return switch (Self.plain(key), value) {
+        case ("button", .string("right")): .right
+        case ("clickcount", .integer(2)), ("doubleclick", .bool(true)), ("double", .bool(true)): .double
+        case ("hover", .bool(true)): .hover
+        default: nil
+        }
     }
 
     /// The parameter meant by a name this tool does not have: its own in another spelling, `waitFor`, or the one other
@@ -101,6 +124,7 @@ extension BrowserTool {
         case (.snapshot, _) where elements.contains(plain), (.text, _) where elements.contains(plain): "scope"
         case (_, _) where elements.contains(plain) && parameter("ref") != nil: "ref"
         case (.open, "address"), (.open, "link"), (.open, "href"), (.open, "uri"), (.tabs, "address"): "url"
+        case (.click, "text"), (.click, "name"), (.click, "label"): "ref"
         case (.fill, "value"), (.fill, "content"), (.type, "value"), (.type, "content"): "text"
         case (.select, "text"), (.select, "option"), (.select, "label"), (.select, "values"): "value"
         case (.press, "keys"): "key"
@@ -177,6 +201,11 @@ extension BrowserTool {
         for member in values.sorted(by: { (parameter($0.key) == nil ? 1 : 0, $0.key) < (parameter($1.key) == nil ? 1 : 0, $1.key) }) {
             if case .null = member.value { continue }
             var key = member.key
+            if parameter(key) == nil, let how = manner(key, member.value), !given.contains("how"), !fields.contains(where: { $0.key == "how" }) {
+                fields.append(.init(key: "how", value: .string(how.rawValue)))
+                said.append("Took \(key) as how: \(how.rawValue).")
+                continue
+            }
             if parameter(key) == nil {
                 if let meant = meant(key), !given.contains(meant.name), !fields.contains(where: { $0.key == meant.name }) {
                     key = meant.name
@@ -265,6 +294,13 @@ extension BrowserTool {
         var fields: [JSONValue] = []
         for (name, value) in members {
             if case .null = value { continue }
+            // Several options of one list, a line for each.
+            if case .array(let several) = value, several.count > 1 {
+                let lines = several.compactMap { coerce($0, to: "string") }.compactMap { if case .string(let line) = $0 { line } else { nil } }
+                guard lines.count == several.count else { return nil }
+                fields.append(.object(["name": .string(name), "value": .string(lines.joined(separator: "\n"))]))
+                continue
+            }
             guard let text = coerce(value, to: "string") else { return nil }
             fields.append(.object(["name": .string(name), "value": text]))
         }

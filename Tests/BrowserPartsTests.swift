@@ -17,6 +17,8 @@ extension Tests {
         try await partsOpened(temp)
         try await partsCopies(temp)
         try await partsPorts(temp)
+        try await partsManners(temp)
+        try await partsSeveral(temp)
     }
 
     /// A shell with a list at the left and a main part, each of which scrolls by itself.
@@ -281,5 +283,55 @@ extension Tests {
         let entered = await bench.hub.enter("localhost:6000", in: bench.chat)
         check(!entered && bench.hub.tabProblems[bench.chat.id]?.contains("port 6000") == true, "The pane says so to the person: \(bench.hub.tabProblems[bench.chat.id] ?? "-")")
         check(BrowserTab.shutPort(URL(string: "http://localhost:3000")!) == nil && BrowserTab.shutPort(URL(string: "http://localhost")!) == nil, "Others open")
+    }
+
+    /// Pointing, a double click and a right click are ways of a click. No menu of the system's opens.
+    static func partsManners(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/manners", title: "Manners", """
+            <style>.row .act{display:none}.row:hover .act{display:inline}#tip{visibility:hidden}#t:hover+#tip{visibility:visible}</style>
+            <div class=row><a href='#r'>Report</a> <button class=act onclick="o.textContent='archived'">Archive</button></div>
+            <button id=t disabled>Send</button><span id=tip> Fill in the address first</span><button id=d>Title</button> <button id=c>File</button> <button id=n>Plain</button><p id=o role=status></p>
+            <script>const o=document.getElementById('o'),g=i=>document.getElementById(i);let clicks=0;g('d').onclick=()=>clicks++;g('d').ondblclick=()=>o.textContent='renaming after '+clicks+' clicks';
+            g('c').oncontextmenu=e=>{e.preventDefault();o.textContent='menu of the page'};g('n').oncontextmenu=()=>o.textContent='asked for a menu'</script>
+            """)
+        await bench.open("/manners")
+        var reply = await bench.send(.click, BrowserArguments(ref: "Report", how: "hover")).text
+        check(reply.contains("Pointed at: link \"Report\"") && reply.contains("+ button \"Archive\"") && !reply.contains("#r"), "Pointing shows what a page shows under the pointer, and presses nothing: \(reply)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Archive")).text
+        check(reply.contains("archived"), "And that can be clicked then: \(reply)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Send", how: "hover")).text
+        check(reply.contains("Fill in the address first"), "A disabled control can be pointed at: \(reply)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Title", how: "double")).text
+        check(reply.contains("Double-clicked: button \"Title\"") && reply.contains("renaming after 2 clicks"), "A double click is two clicks and a double click: \(reply)")
+        let clock = ContinuousClock(), begun = clock.now
+        reply = await bench.send(.click, BrowserArguments(ref: "File", how: "right")).text
+        check(reply.contains("Right-clicked: button \"File\"") && reply.contains("menu of the page") && !reply.contains("no menu of its own"), "A right click gets the page's own menu: \(reply)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Plain", how: "right")).text
+        check(reply.contains("asked for a menu") && reply.contains("The page has no menu of its own there.") && clock.now - begun < .seconds(6), "Where there is none the reply says so, and the system's does not open: \(reply)")
+        let wrong = await bench.send(.click, BrowserArguments(ref: "Plain", how: "gently"))
+        check(!wrong.ok && wrong.text.contains("how is double, right or hover"), "Another word is refused: \(wrong.text)")
+        check(bench.steps.contains("Pointed at \"Report\"") && bench.steps.contains("Double-clicked \"Title\"") && bench.steps.contains("Right-clicked \"File\""), "The person reads each as what it was: \(bench.steps)")
+    }
+
+    /// A list that takes several options is given several at once.
+    static func partsSeveral(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/several", title: "Several", "<label>Tags <select multiple size=4><option>Red<option>Green<option>Blue<option>Black, white</select></label><label>One <select><option>A<option>B</select></label>")
+        await bench.open("/several")
+        let tab = bench.hub.tabs[bench.chat.id]!
+        func chosen() async -> String { await engineValue(tab, "Array.from(document.querySelector('select').selectedOptions).map(o => o.text).join('|')") }
+        for (given, wanted) in [("Red\nBlue", "Red|Blue"), ("Green, Red", "Red|Green"), ("Black, white", "Black, white"), ("Blue", "Blue")] {
+            let reply = await bench.send(.fill, BrowserArguments(fields: [.init(name: "Tags", value: given)]))
+            let now = await chosen()
+            check(reply.ok && now == wanted, "\(given.debugDescription) chooses \(wanted), and nothing besides: \(now) \(reply.text)")
+        }
+        var reply = await bench.send(.fill, BrowserArguments(ref: "Tags", text: "Red, Purple"))
+        let now = await chosen()
+        check(!reply.ok && reply.text.contains("Its options: \"Red\"") && now == "Blue", "One that is not there changes nothing: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(ref: "One", text: "A\nB"))
+        check(!reply.ok && reply.text.contains("takes one option"), "A list that takes one says so: \(reply.text)")
     }
 }

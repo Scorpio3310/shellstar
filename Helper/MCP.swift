@@ -231,7 +231,7 @@ final class MCPServer: @unchecked Sendable {
             answer(Self.error(id, Code.params, "Unknown tool: \(name). The browser's tools: " + BrowserTool.all.map(\.command.toolName).joined(separator: ", ")))
             return
         }
-        let values: [JSONValue.Member]
+        var values: [JSONValue.Member]
         switch params?["arguments"] {
         case nil, .null?: values = []
         case .object(let members)?: values = members
@@ -241,6 +241,10 @@ final class MCPServer: @unchecked Sendable {
         }
         let arguments: BrowserArguments
         var said = BrowserTool.named(name) == nil ? ["\(name) is \(tool.command.toolName) here."] : []
+        if !said.isEmpty, let how = BrowserTool.manner(name), !values.contains(where: { $0.key == "how" }) {
+            values.append(.init(key: "how", value: .string(how.rawValue)))
+            said = ["\(name) is \(tool.command.toolName) with how: \(how.rawValue) here."]
+        }
         do {
             // A parameter of the command line alone, such as snapshot's amount, is not in the schema: one a model
             // sends anyway is left out, as it would cut the page short.

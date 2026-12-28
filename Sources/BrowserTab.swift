@@ -102,6 +102,10 @@ final class BrowserWebView: WKWebView {
     /// How long a ⌘-click or a middle-click waits for the tab it may open.
     static let holdBack = Duration.milliseconds(500)
 
+    /// The agent's right click is under way: a menu of the system's does not open. And whether one would have.
+    fileprivate var keepsMenu = false
+    fileprivate var menuKept = false
+
     /// The person's own press of a button or a key. False when it is kept from the page.
     private func noticed(_ event: NSEvent) -> Bool {
         guard sending == 0, !SyntheticInput.made(event) else { return true }
@@ -143,6 +147,14 @@ final class BrowserWebView: WKWebView {
     }
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
+        // The agent's right click is for a menu of the page's own. The system's would stand on the person's screen and hold
+        // the app until they close it.
+        if keepsMenu {
+            keepsMenu = false
+            menuKept = true
+            menu.removeAllItems()
+            return
+        }
         if walled { menu.items.removeAll { $0.identifier?.rawValue.hasPrefix("WKMenuItemIdentifierDownload") == true } }
     }
     override func mouseDown(with event: NSEvent) { if noticed(event) { super.mouseDown(with: event) } }
@@ -1267,6 +1279,11 @@ private struct Unchecked: @unchecked Sendable {
     private let copySign = "shellstar-" + UUID().uuidString.lowercased()
     /// What the page put on the clipboard at the agent's latest step, which the person's clipboard did not get.
     private var copied: String?
+    /// Whether the agent's right click met no menu of the page's own.
+    func takeMenu() -> Bool {
+        defer { surface.menuKept = false; surface.keepsMenu = false }
+        return surface.menuKept
+    }
     func takeCopied() -> String? {
         defer { copied = nil }
         return copied
@@ -1283,7 +1300,9 @@ private struct Unchecked: @unchecked Sendable {
     }
 
     /// A trusted click: the pointer glides there, then mouse events go to the web view.
-    func click(at point: CGPoint) async {
+    func click(at point: CGPoint) async { await click(at: point, .plain) }
+    /// Of another kind too: twice, with the right button, or the pointer alone.
+    func click(at point: CGPoint, _ how: BrowserClick) async {
         guard !closed else { return }
         ensureWindow()
         if let pointer { await pointer.glide(to: point, brisk: brisk) }
@@ -1297,19 +1316,36 @@ private struct Unchecked: @unchecked Sendable {
         let location = webView.convert(viewPoint(point), to: nil), pressed = mousedowns, seen = mouseups
         stepped()
         deliver(mouse(.mouseMoved, at: location))
+        if how == .hover {
+            // In a window that is not in front WebKit passes over a pointer that only moves, unless a button is down with it.
+            if webView.window?.isKeyWindow != true { deliver(mouse(.leftMouseDragged, at: location)) }
+            // The page hears of the pointer a moment later, as of any event.
+            await until(.milliseconds(60)) { false }
+            stepped()
+            pointer?.rest()
+            return
+        }
         // The press shows while the button is down, as it does under a hand.
         let shown = Answered()
         Task {
             shown.done = true
             await pointer?.press()
         }
-        deliver(mouse(.leftMouseDown, at: location))
+        let right = how == .right
+        surface.keepsMenu = right
+        deliver(mouse(right ? .rightMouseDown : .leftMouseDown, at: location))
         // The button comes up once the page has seen it go down: what the page does at that comes before the click.
         await until(.milliseconds(300)) { shown.done && self.mousedowns > pressed }
-        deliver(mouse(.leftMouseUp, at: location))
+        deliver(mouse(right ? .rightMouseUp : .leftMouseUp, at: location))
         stepped()
         // WebKit queues events for the page and sends scripts at once: a snapshot right after must see the click.
-        await until(.milliseconds(600)) { self.mouseups > seen }
+        await until(.milliseconds(right ? 300 : 600)) { self.mouseups > seen }
+        if how == .double, !closed {
+            deliver(mouse(.leftMouseDown, at: location, clicks: 2))
+            await until(.milliseconds(300)) { self.mousedowns > pressed + 1 }
+            deliver(mouse(.leftMouseUp, at: location, clicks: 2))
+            await until(.milliseconds(600)) { self.mouseups > seen + 1 }
+        }
         stepped()
         pointer?.rest()
     }
@@ -1964,10 +2000,10 @@ private struct Unchecked: @unchecked Sendable {
         eventNumber += 1
         return eventNumber
     }
-    private func mouse(_ type: NSEvent.EventType, at location: NSPoint) -> NSEvent? {
+    private func mouse(_ type: NSEvent.EventType, at location: NSPoint, clicks: Int = 1) -> NSEvent? {
         NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                            windowNumber: webView.window?.windowNumber ?? 0, context: nil, eventNumber: nextEventNumber(),
-                           clickCount: type == .mouseMoved ? 0 : 1, pressure: type == .leftMouseDown ? 1 : 0)
+                           clickCount: type == .mouseMoved ? 0 : clicks, pressure: type == .leftMouseDown || type == .rightMouseDown ? 1 : 0)
     }
     private func key(_ type: NSEvent.EventType, _ stroke: Keys.Stroke, flags: NSEvent.ModifierFlags) -> NSEvent? {
         NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
@@ -2007,6 +2043,9 @@ private struct Unchecked: @unchecked Sendable {
         case .mouseMoved: surface.mouseMoved(with: event)
         case .leftMouseDown: surface.mouseDown(with: event)
         case .leftMouseUp: surface.mouseUp(with: event)
+        case .leftMouseDragged: surface.mouseDragged(with: event)
+        case .rightMouseDown: surface.rightMouseDown(with: event)
+        case .rightMouseUp: surface.rightMouseUp(with: event)
         case .scrollWheel: surface.scrollWheel(with: event)
         default: break
         }

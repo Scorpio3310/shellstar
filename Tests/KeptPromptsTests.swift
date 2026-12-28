@@ -77,7 +77,13 @@ extension Tests {
         let taken: Set = ["release", "release-2", "abcdefghijklmnopqrstuvwx"]
         check(KeptPrompt.free("release") { taken.contains($0) } == "release-3" && KeptPrompt.free("new") { taken.contains($0) } == "new"
               && KeptPrompt.free("abcdefghijklmnopqrstuvwx") { taken.contains($0) } == "abcdefghijklmnopqrstuv-2", "A name that is taken gets the next number, within its length")
-        check(KeptPrompt.suggested(for: "Look over the diff before I commit.") { _ in false } == "look-over-the" && KeptPrompt.suggested(for: "Internationalization documentation, please") { _ in false } == "internationalization"
+        func suggested(_ text: String) -> String { KeptPrompt.suggested(for: text) { _ in false } }
+        let proposed = [("Look over the diff before I commit. Say only what is wrong.", "look-over-diff"), ("Explain ___ to me in plain words, without code.", "explain-plain-words"), ("Write the release notes from the commits", "write-release-notes"),
+                        ("Fix it", "fix"), ("Is it in?", "is-it-in"), ("The", "the"), ("Preglej to kodo, preden jo objavim, in povej samo, kaj je narobe.", "preglej-to-kodo"), ("Schau dir an, was an der Seite falsch ist.", "schau-dir-an")]
+        check(proposed.allSatisfy { suggested($0.0) == $0.1 }, "Words that say nothing are left out of the name, in English alone, and where there are only such they stay: \(proposed.map { suggested($0.0) })")
+        let keys = ["Use API_KEY=abcd1234 for it", "token=q9Zx81mm", "Log in with password: hunter2abc now"].map(suggested)
+        check(!keys.contains { name in ["abcd", "q9zx", "hunter"].contains(where: name.contains) }, "and what looks like a key is never in it: \(keys)")
+        check(KeptPrompt.suggested(for: "Internationalization documentation, please") { _ in false } == "internationalization"
               && KeptPrompt.suggested(for: "— ??? 🎉") { _ in false } == "" && KeptPrompt.suggested(for: "Release") { taken.contains($0) } == "release-3", "The sheet proposes the first words, three at most, as many as fit whole")
     }
 
@@ -331,7 +337,7 @@ extension Tests {
         let one = editor("Look over the diff before I commit.", files: 2)
         var closed = 0
         one.close = { closed += 1 }
-        check(one.name == "look-over-the" && one.word.text == "/look-over-the writes it into the field of any chat." && one.button == "Keep" && one.ready && one.filesLine == "Only the words are kept, not the 2 files.", "The sheet begins with a name, and says what it does: \(one.word.text)")
+        check(one.name == "look-over-diff" && one.word.text == "/look-over-diff writes it into the field of any chat." && one.button == "Keep" && one.ready && one.filesLine == "Only the words are kept, not the 2 files.", "The sheet begins with a name, and says what it does: \(one.word.text)")
         for (name, word, ready) in [("", "Give it a name, such as check-diff.", false), ("?", "Give it a name, such as check-diff.", false), ("diff", "Codex has its own /diff. Choose another name.", false), ("Compact", "Mistral Vibe has its own /compact. Choose another name.", false),
                                     ("Check diff", "/check-diff writes it into the field of any chat.", true)] {
             one.name = name
@@ -800,7 +806,7 @@ extension Tests {
             let (window, found) = try await shown(all, room), bounds = window.contentView!.window!.frame
             let tall = window.contentView!.fittingSize.height
             check(tall <= room + 0.5 && abs(window.contentView!.fittingSize.width - KeepPromptSheet.width) < 1, "The sheet is no taller than its window: \(tall) of \(room)")
-            for words in ["Keep as a Prompt", "/deploy-it-with writes it into the field of any chat.", "Write ___ where something is to be filled in.", "Only the words are kept, not the 2 files.", "This looks like it holds a key or a password.", "Not kept: Permission denied."] {
+            for words in ["Keep as a Prompt", "/deploy-api-key-say writes it into the field of any chat.", "Write ___ where something is to be filled in.", "Only the words are kept, not the 2 files.", "This looks like it holds a key or a password.", "Not kept: Permission denied."] {
                 let place = found.first { $0.text.contains(words) && $0.frame.height > 0 }
                 check(place.map { bounds.insetBy(dx: -1, dy: -1).contains($0.frame) } == true, "\(room) points: it says “\(words)”, whole")
             }
@@ -816,12 +822,12 @@ extension Tests {
         editor.close = { closed += 1 }
         let (window, found) = try await shown(editor)
         check(!found.contains { $0.role == "AXButton" && ["Move to Trash", "Show in Finder"].contains($0.text) }, "A new prompt has nothing to throw away")
-        check(await commandSoon { (window.firstResponder as? NSTextView).map { $0.string == "look-over-the" && $0.selectedRange() == NSRange(location: 0, length: 13) } == true }, "The name is chosen as the sheet opens, so that typing takes its place: \(String(describing: window.firstResponder))")
+        check(await commandSoon { (window.firstResponder as? NSTextView).map { $0.string == "look-over-diff" && $0.selectedRange() == NSRange(location: 0, length: 14) } == true }, "The name is chosen as the sheet opens, so that typing takes its place: \(String(describing: window.firstResponder))")
         func key(_ code: UInt16, _ letter: String, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
             NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: letter, charactersIgnoringModifiers: letter, isARepeat: false, keyCode: code)!
         }
         _ = window.contentView?.performKeyEquivalent(with: key(36, "\r", .command))
-        check(await commandSoon { closed == 1 } && desk.text("look-over-the") == "Look over the diff.", "⌘Return keeps, wherever the keyboard is")
+        check(await commandSoon { closed == 1 } && desk.text("look-over-diff") == "Look over the diff.", "⌘Return keeps, wherever the keyboard is")
         window.contentView = nil
         window.close()
         // Edit Prompt.
@@ -832,7 +838,7 @@ extension Tests {
         check(its.contains { $0.text == "Edit Prompt" } && ["Move to Trash", "Show in Finder", "Cancel"].allSatisfy { button in its.contains { $0.role == "AXButton" && $0.text == button && $0.enabled } }
               && its.first { $0.role == "AXButton" && $0.text == "Save" }?.enabled == false, "Edit Prompt has its own buttons, and Save is off: \(its.filter { $0.role == "AXButton" }.map(\.text))")
         _ = other.contentView?.performKeyEquivalent(with: key(53, "\u{1B}"))
-        check(await commandSoon { left == 1 } && desk.text("look-over-the") != nil, "Escape closes it, and nothing has changed")
+        check(await commandSoon { left == 1 } && desk.text("look-over-diff") != nil, "Escape closes it, and nothing has changed")
         other.contentView = nil
         other.close()
     }

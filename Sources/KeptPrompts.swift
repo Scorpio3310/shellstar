@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import NaturalLanguage
 import SwiftUI
 
 // Kept prompts: a message of the person's that they use again. Each is a text file of the app's own, `prompts/check-diff.md`,
@@ -91,15 +92,24 @@ extension KeptPrompt {
         }.first { !taken($0) } ?? name
     }
 
-    /// The name for a message: its first words, three at most, as many as fit whole.
+    /// The name for a message: its first words that say something, three at most, as many as fit whole. What looks like a key is
+    /// none of them: a file's name shows everywhere.
     static func suggested(for text: String, _ taken: (String) -> Bool) -> String {
+        let start = String(text.prefix(1_000)), safe = holdsKey(start) ? withoutKey(start) ?? "" : start
+        let words = safe.split(whereSeparator: \.isWhitespace).map { Self.name(String($0)) }.filter { !$0.isEmpty }
+        let telling = words.filter { !small.contains($0) }
+        // Only in English: "to" and "a" are words of other languages too, and say more there.
+        let english = telling.count < words.count && !telling.isEmpty && NLLanguageRecognizer.dominantLanguage(for: safe) == .english
         var name = ""
-        for word in text.prefix(1_000).split(whereSeparator: \.isWhitespace).lazy.map({ Self.name(String($0)) }).filter({ !$0.isEmpty }).prefix(3) {
+        for word in (english ? telling : words).prefix(3) {
             guard name.isEmpty || name.count + 1 + word.count <= longestName else { break }
             name += (name.isEmpty ? "" : "-") + word
         }
         return free(name, taken)
     }
+    /// English words that say nothing in a name of three.
+    private static let small: Set = ["a", "an", "the", "this", "that", "these", "those", "it", "its", "i", "me", "my", "we", "us", "our", "you", "your", "of", "to", "in", "on",
+                                     "at", "by", "for", "with", "and", "or", "as", "so", "is", "are", "be", "please", "just"]
 }
 
 // MARK: Words

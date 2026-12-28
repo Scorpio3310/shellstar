@@ -22,6 +22,7 @@
 - **A page's Copy button leaves your clipboard alone when the agent presses it.** The agent reads the text in place of that. Only in a frame of another site does the page still copy as ever.
 - **A click that opens a new tab tells the agent what is there,** and an address with a port no browser opens, such as 6000, says so and no longer shows an empty page.
 - A bar in a table's cell, as in `a \| b`, no longer cuts the cell in two.
+- **In Copilot CLI you see what a command prints while it runs.** Until now it came once the command had ended.
 
 ## 1.0.3
 

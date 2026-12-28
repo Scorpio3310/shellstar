@@ -369,6 +369,7 @@ extension Tests {
         try acpPrompts()
         try await acpFiles()                    // ChatFileWordsTests.swift
         try await acpCopilot()
+        try await acpCopilotPrints()
         try await acpQwen()
         try await acpVibe()
         try await acpOmp()
@@ -561,6 +562,26 @@ extension Tests {
         try Data([0x89, 0x50, 0x4e, 0x47]).write(to: URL(fileURLWithPath: bare))
         let shown = try AcpEngine.prompt(ChatUserMessage(text: "", attachments: [ChatAttachment(path: bare, kind: .image)]), agent: agent)
         check(shown.map { $0["mimeType"]?.string } == ["image/png"], "acp: a picture is one by what it holds, not its name")
+    }
+
+    /// Copilot CLI says what a command prints as it runs, whole each time and with no status beside it.
+    static func acpCopilotPrints() async throws {
+        let program = MadeProgram.acp(AcpScript.asking("copilot")) { program, method, _ in
+            guard method == "session/prompt" else { return false }
+            program.update(#"{"sessionUpdate":"tool_call","toolCallId":"run-1","title":"npm test","kind":"execute","status":"in_progress","rawInput":{"command":"npm test"}}"#)
+            for text in ["first\\n", "first\\nsecond\\n"] { program.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"run-1","content":[{"type":"content","content":{"type":"text","text":"\#(text)"}}]}"#) }
+            return true
+        }
+        let engine = AcpEngine(harness: "copilot") { _, _ in program.agent }, watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        @Sendable nonisolated func call(_ chat: ChatTranscript) -> ChatToolCall? { if case .tool(let found)? = chat.item("run-1")?.content { found } else { nil } }
+        var chat = await watch.wait { call($0)?.output == "first\nsecond\n" }
+        check(call(chat)?.output == "first\nsecond\n" && call(chat)?.status == .running, "copilot: what a command prints comes as it runs: \(call(chat).map { "\($0.status) \($0.output)" } ?? "-")")
+        program.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"run-1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"first\nsecond\nthird\n<shellId: 0 completed with exit code 0>"}}]}"#)
+        chat = await watch.wait { call($0)?.status == .done }
+        check(call(chat)?.output.hasPrefix("first\nsecond\nthird") == true, "copilot: and its result takes the place of that: \(call(chat)?.output ?? "-")")
+        await engine.stop()
     }
 
     static func acpCopilot() async throws {

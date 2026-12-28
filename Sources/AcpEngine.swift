@@ -1397,7 +1397,9 @@ actor AcpEngine: ChatEngine {
             emit(.toolUpdated(id: id, ChatToolUpdate(status: going ? status : nil, diffs: diffs.isEmpty ? nil : diffs, locations: locations)))
         }
         let text = Acp.text(update["content"])
-        if going, let text, let said = tools[id]?.output, text.count > said.count, text.hasPrefix(said) {
+        // Copilot CLI says what a command prints with no status beside it: the call's stays as it was.
+        let prints = going || status == nil && !fresh && tools[id]?.done == false && tools[id]?.kind == .execute
+        if prints, let text, let said = tools[id]?.output, text.count > said.count, text.hasPrefix(said) {
             tools[id]?.output = text
             emit(.toolOutputDelta(id: id, String(text.dropFirst(said.count))))
         }

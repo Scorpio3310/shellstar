@@ -12,6 +12,7 @@ extension Tests {
         try await firstModelAsksNobody(temp)
         try await firstModelPage(temp)
         try await firstModelProject(temp)
+        try await firstModelScript(temp)
     }
     private static func day(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 12) -> Date {
         Calendar(identifier: .gregorian).date(from: DateComponents(year: year, month: month, day: day, hour: hour))!
@@ -456,6 +457,70 @@ extension Tests {
             for (compact, size) in sizes where compact.isEmpty || ["16", "16-Ollama", "8"].contains(name) {
                 try render(AnyView(PickerView(state: state)), "Page-NoModel-\(name)\(compact)-\(suffix)", size)
             }
+        }
+    }
+}
+
+// MARK: Before a release
+
+extension Tests {
+    /// `Tests/first-model.sh` against a server of this Mac's: it reads every row, and says which one is off. The run of the checks never starts
+    /// it on the real ones.
+    static func firstModelScript(_ temp: URL) async throws {
+        let server = try StubServer()
+        defer { server.stop() }
+        func run(_ words: [String]) async throws -> (code: Int32, said: String) {
+            try await Task.detached {
+                let process = Process(), output = Pipe()
+                process.executableURL = URL(fileURLWithPath: "/bin/bash")
+                process.arguments = ["Tests/first-model.sh"] + words
+                process.environment = ["PATH": "/usr/bin:/bin", "FIRST_MODEL_HUB": "http://127.0.0.1:\(server.port)", "FIRST_MODEL_REGISTRY": "http://127.0.0.1:\(server.port)", "no_proxy": "*"]
+                process.standardOutput = output
+                process.standardError = output
+                try process.run()
+                let said = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                process.waitUntilExit()
+                return (process.terminationStatus, said)
+            }.value
+        }
+        let rows = try await run(["--rows"])
+        check(rows.code == 0 && rows.said == FirstModel.table.map { "\($0.name)\t\($0.omlx.name)\t\($0.ollama.name)\n" }.joined() && server.asked.withLock { $0.isEmpty }, "first-model.sh reads every row of the table, and asks nobody for that: \(rows.said)")
+        for file in ["Tests/run.sh", "Tests/parallel.py", "Tests/suite.sh", "build-app.sh"] {
+            let text = try String(contentsOf: URL(fileURLWithPath: file), encoding: .utf8)
+            check(!text.contains("first-model.sh"), "\(file) doesn't start it")
+        }
+
+        let file = temp.appendingPathComponent("first-model-row.swift")
+        func table() throws {
+            try Data("""
+                static let month = (year: 2026, month: 12)
+                    FirstModel(16 ..< 32, "Small 9B", by: "Acme", omlx: Build("Jundot/Small", 8.1), ollama: Build("small:9b", 7.7, mac: "9b-mlx"), cache: 1.4, given: 12.7, note: "x"),
+                """.utf8).write(to: file)
+        }
+        func hub(_ size: Int = 8_100_000_000, licence: String = "apache-2.0", gated: String = "false") -> String {
+            #"{"id":"Jundot/Small","gated":\#(gated),"private":false,"cardData":{"license":"\#(licence)","base_model":"acme/small"},"siblings":[{"size":\#(size)},{"rfilename":"x"}]}"#
+        }
+        func manifest(_ size: Int) -> String { #"{"layers":[{"mediaType":"application/vnd.ollama.image.tensor","digest":"sha256:a","size":\#(size)},{"mediaType":"application/vnd.ollama.image.license","digest":"sha256:b","size":10}]}"# }
+        let good: [String: (Int, String)] = [
+            "GET /api/models/Jundot/Small?blobs=true": (200, hub()), "GET /api/models/acme/small": (200, #"{"id":"acme/small","cardData":{"license":"apache-2.0"}}"#),
+            "GET /v2/library/small/manifests/9b": (200, manifest(1)), "GET /v2/library/small/manifests/9b-mlx": (200, manifest(7_710_000_000)),
+            "GET /v2/library/small/blobs/sha256:b": (200, "Apache License\nVersion 2.0, January 2004"),
+        ]
+        func tries(_ change: [String: (Int, String)] = [:]) async throws -> (code: Int32, said: String) {
+            server.answers.withLock { $0 = good.merging(change) { $1 } }
+            return try await run([file.path])
+        }
+        try table()
+        let holds = try await tries()
+        check(holds.code == 0 && holds.said.contains("1 rows, all hold") && !holds.said.contains("OFF"), "A row that holds passes: \(holds.said)")
+        check(!server.asked.withLock { $0 }.contains { $0.contains("sha256:a") || $0.contains("resolve") }, "and no part of a model is asked for")
+        for (what, change) in [("a size that moved", ["GET /api/models/Jundot/Small?blobs=true": (200, hub(8_700_000_000))]), ("another licence", ["GET /api/models/Jundot/Small?blobs=true": (200, hub(licence: "other"))]),
+                               ("a sign-in", ["GET /api/models/Jundot/Small?blobs=true": (200, hub(gated: #""manual""#))]), ("a build that has gone", ["GET /api/models/Jundot/Small?blobs=true": (404, "{}")]),
+                               ("another licence of the model itself", ["GET /api/models/acme/small": (200, #"{"id":"acme/small","cardData":{"license":"other"}}"#)]),
+                               ("a tag that has gone", ["GET /v2/library/small/manifests/9b": (404, "{}")]), ("another size at Ollama", ["GET /v2/library/small/manifests/9b-mlx": (200, manifest(8_400_000_000))]),
+                               ("another licence at Ollama", ["GET /v2/library/small/blobs/sha256:b": (200, "Community licence")])] as [(String, [String: (Int, String)])] {
+            let one = try await tries(change)
+            check(one.code == 1 && one.said.contains("OFF"), "It finds \(what): \(one.said.split(separator: "\n").first { $0.hasPrefix("OFF") } ?? "nothing")")
         }
     }
 }

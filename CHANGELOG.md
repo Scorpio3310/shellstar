@@ -19,6 +19,7 @@
 - **The line over the composer counts files in repositories inside the project too,** as in a folder that holds several of your projects, or in a worktree: "6 files changed in this chat", and beside it "2 outside the project". Until now such a repository was one word, "not copied", however much a command had changed there. Your repositories are only read for it.
 - **Review shows the files by where they are:** the project's own, each repository's, and those outside. It takes back files in the repositories as well. What Undo leaves, the turn's card says.
 - **"At least 6 files"** stands there where something is known to be missing, such as while a program that a turn started still runs. Point at it for the reason. "edits only" and "not copied" are gone.
+- **A new Mac without a model gets a suggestion.** The welcome page names one that fits its memory, with its maker, its size and the month it was suggested, and **Get It…** says how oMLX or Ollama gets it. Nothing is downloaded until you start it there.
 
 ### Mended
 

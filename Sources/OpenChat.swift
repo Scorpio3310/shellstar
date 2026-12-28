@@ -88,8 +88,14 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// Chats off.
     private(set) var stuck: StuckFinding?
     @ObservationIgnored private var watch = StuckWatch()
-    /// What a task of Run Later ends by, whether or not the person has Notice Stuck Chats on (`StuckFinding.ends`).
+    /// What a task of Run Later and a chat on its own end by, whether or not the person has Notice Stuck Chats on (`StuckFinding.ends`).
     var circles: StuckFinding? { watch.ending }
+    /// The chat is on its own (Go On Without Me): the Mac stays awake for it, and it calls nobody until that is over. It is the
+    /// person's all the same, and isn't put behind their others on the engine, as a task of Run Later is.
+    var away: AwayRunner?
+    /// The mode it was in before that, for as long as it isn't back in it. It is what is kept with the chat: no quit and no crash
+    /// leaves one that doesn't ask because nobody was there.
+    var modeBefore: ChatPermission?
     /// A task of Run Later that is at work: nobody waits for it, so it calls nobody. The list says in the morning how it went.
     @ObservationIgnored var unattended = false
     /// Notice Stuck Chats. `OpenChats` sets it.
@@ -905,6 +911,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     }
     /// Presses the harness's own key that stops its turn, as the person would. In Chat mode the engine stops it.
     func interrupt() {
+        // Whoever presses Stop is there.
+        away?.back()
         if let conversation {
             if !over, !conversation.stopRests { Task { await conversation.stop() } }
             return

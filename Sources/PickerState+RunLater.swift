@@ -252,6 +252,7 @@ extension PickerState {
     /// What to ask before the app quits. Nil when nothing would be cut off.
     var quitQuestion: String? {
         if later.running { return "Quit and stop Run Later? " + (later.list.waiting.isEmpty ? "The task at work ends." : "Its other tasks will not start by themselves.") }
+        if let words = awayQuit() { return words }
         if let date = later.armed { return "Quit? Run Later starts at \(LaterClock().time(date)) only while \(appName) is open." }
         return terminals.quitQuestion
     }
@@ -271,13 +272,15 @@ extension PickerState {
 
     var session: String? { chat?.conversationID }
 
-    func sight() -> LaterSight {
+    func sight() -> LaterSight { Self.sight(state, chat, after: before) }
+    /// A chat as Run Later and Go On Without Me see one. `after`: how many turns there were as its message went.
+    static func sight(_ state: PickerState?, _ chat: OpenChat?, after before: Int) -> LaterSight {
         guard let state, let chat, state.terminals.chats.contains(where: { $0 === chat }) else { return LaterSight(doing: .gone, proof: .nothing) }
         // Moved to its terminal: whoever did that goes on with it.
         guard let conversation = chat.conversation else { return LaterSight(doing: .working, proof: proof(chat), blocked: blocked(chat), person: true) }
-        return LaterSight(doing: doing(conversation), asks: asks(conversation), because: because(chat, conversation), proof: proof(chat), blocked: blocked(chat), stuck: chat.circles, person: conversation.sends > conversation.passes)
+        return LaterSight(doing: doing(chat, conversation, after: before), asks: asks(conversation), because: because(state, chat, conversation), proof: proof(chat), blocked: blocked(chat), stuck: chat.circles, person: conversation.sends > conversation.passes)
     }
-    private func proof(_ chat: OpenChat) -> LaterProof {
+    static func proof(_ chat: OpenChat) -> LaterProof {
         guard let fence = chat.fence, !fence.over else { return .nothing }
         // A run that is not to be kept is none of the list's.
         guard let run = fence.run else { return .fails }
@@ -287,12 +290,12 @@ extension PickerState {
     }
     /// Whether macOS keeps the harness's own process off the internet, asked of the one the proof above is of. Where there
     /// is none nothing could reach it.
-    private func blocked(_ chat: OpenChat) -> Bool {
+    static func blocked(_ chat: OpenChat) -> Bool {
         guard let ask = chat.fence?.run?.asked, let leader = chat.process?.pid, let harness = Fence.kept(ask, leader: leader) else { return true }
         return NetworkBlock.fenced(harness)
     }
     /// The card's own words, for the list: the chat has the card only as long as the program that asks.
-    private func asks(_ conversation: ChatSessionController) -> String? {
+    private static func asks(_ conversation: ChatSessionController) -> String? {
         if let approval = conversation.pendingApproval?.approval { return approval.summary }
         for item in conversation.turns.last?.items.reversed() ?? [] {
             guard case .question(let question) = item.content, question.pending else { continue }
@@ -304,13 +307,13 @@ extension PickerState {
     }
     /// Why a card is there that Don't Ask in This Folder would have answered: something of the chat is not kept, as a
     /// program that the person's shell files start.
-    private func because(_ chat: OpenChat, _ conversation: ChatSessionController) -> String? {
-        guard let state, conversation.permission == .inFolder, conversation.pendingApproval != nil, let why = state.whyLoose(chat) else { return nil }
+    private static func because(_ state: PickerState, _ chat: OpenChat, _ conversation: ChatSessionController) -> String? {
+        guard conversation.permission == .inFolder, conversation.pendingApproval != nil, let why = state.whyLoose(chat) else { return nil }
         let loose = state.unkept(chat)
         guard !loose.isEmpty else { return "It had to ask: " + why + "." }
         return (loose.count == 1 ? "\(ChatMarks.shown(loose[0].name)) runs" : "\(loose.count) programs run") + " outside its folder, so it had to ask."
     }
-    private func doing(_ conversation: ChatSessionController) -> LaterSight.Doing {
+    private static func doing(_ chat: OpenChat, _ conversation: ChatSessionController, after before: Int) -> LaterSight.Doing {
         if conversation.folderTrust != nil { return .asking }
         switch conversation.status {
         case .waitingApproval, .waitingQuestion: return .asking
@@ -318,20 +321,20 @@ extension PickerState {
         case .idle, .ended: break
         }
         if let held = conversation.held { return .waiting(String(held.line.dropFirst("Waiting for ".count))) }
-        if conversation.opening || conversation.queued.contains(where: { !$0.kept }) { return .working }
+        if conversation.opening || !conversation.holdsBack && conversation.queued.contains(where: { !$0.kept }) { return .working }
         // The project's check follows the turn, and a failure goes back to the model: the task isn't over before both are.
         if let checker = conversation.checker, !checker.resting { return checker.running ? .checking : .working }
-        return .resting(rest(conversation))
+        return .resting(rest(chat, conversation, after: before))
     }
     /// How the turn that followed the message ended. One the program did not live to end is no turn the person stopped.
-    private func rest(_ conversation: ChatSessionController) -> LaterSight.Rest {
+    private static func rest(_ chat: OpenChat, _ conversation: ChatSessionController, after before: Int) -> LaterSight.Rest {
         let turns = conversation.turns
         guard turns.count > before, let turn = turns.last else {
             guard case .ended(let error) = conversation.phase else { return LaterSight.Rest() }
             return LaterSight.Rest(turn: "none", stop: .error(conversation.setup?.words ?? error ?? "it ended before its turn began"))
         }
         var stop = turn.stop ?? .cancelled
-        if case .ended(let error) = conversation.phase, stop == .cancelled { stop = .error(error ?? "\(chat?.harness.name ?? "The harness") ended by itself") }
+        if case .ended(let error) = conversation.phase, stop == .cancelled { stop = .error(error ?? "\(chat.harness.name) ended by itself") }
         guard let checker = conversation.checker else { return LaterSight.Rest(turn: turn.id, stop: stop) }
         // Only a run that saw the last change says anything of it.
         let run = checker.seen, loop = checker.loop

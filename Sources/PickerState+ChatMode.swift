@@ -78,6 +78,9 @@ extension PickerState {
         host.beforeNext = { [weak self] chat in
             await self?.settleOlder(chat)
             _ = await self?.switchWaiting(chat)
+            // What a time away is to have, before the first message after the turn it began in.
+            await chat.away?.beforeStart()
+            if chat.away == nil { self?.aways.passed(chat) }
         }
         host.asksFirst = { [weak self] chat in self?.network.older.contains(chat.id) == true }
         host.lost = { [weak self] chat, loss in self?.lost(chat, loss) }
@@ -144,6 +147,8 @@ extension PickerState {
             await settleOlder(chat)
             guard !network.older.contains(chat.id) else { return }
         }
+        // Whoever moves it is there.
+        await chat.away?.ends()
         // The conversation that runs in the terminal at this moment: the harness may have begun another in the same
         // process since it was last asked, as after /clear.
         if surface == .chat, chat.surface == .terminal { await identify(chat) }

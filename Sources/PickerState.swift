@@ -492,6 +492,19 @@ final class PickerState {
     @ObservationIgnored var laterGround = LaterGround()
     @ObservationIgnored var laterMac: @MainActor ([String]) -> LaterMac = { LaterMac.now($0) }
     @ObservationIgnored var laterMoment: @MainActor () -> LaterMoment = { LaterMoment.now() }
+    /// The time away of each chat, as it is written down. Read the first time it is asked for, and nothing in it goes on by itself.
+    @ObservationIgnored private(set) lazy var aways = AwayBook(store.file(AwayFile.name))
+    /// The chat whose sheet Go On Without Me is open.
+    var leavingAlone: OpenChat.ID?
+    /// It comes back once the project's check, asked for in it, is set.
+    @ObservationIgnored var awayWaits: OpenChat.ID?
+    /// What is being put back after one, once the reply under way has ended.
+    @ObservationIgnored var awayPutting: [OpenChat.ID: Task<Void, Never>] = [:]
+    /// Whether an engine answers, where the checks say it themselves.
+    @ObservationIgnored var awayEngine: (@MainActor (any Engine) async -> Bool)?
+    @ObservationIgnored var awayPause: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// Whether macOS keeps a chat's program off the internet, where no fence says it. The checks hand in their own.
+    @ObservationIgnored var awayShut: @MainActor (OpenChat) -> Bool = { AwayWindowChat.shut($0) }
     /// The task whose card is shown in the project's place, until something else is.
     var laterShown: LaterTask.ID?
     /// The list Run Later comes back once the sheet that it opened has closed.
@@ -1167,7 +1180,8 @@ final class PickerState {
     func tell(_ trouble: ChatWatch.Trouble) async -> Bool {
         guard terminals.notifies, !terminals.effects.active() else { return false }
         // Nobody waits for the tasks of Run Later: their list says in the morning what went wrong.
-        guard watched.contains(where: { !$0.unattended }) else { return false }
+        // Nor for a chat that is on its own, which waits for its engine and says afterwards how that went.
+        guard watched.contains(where: { !$0.unattended && $0.away == nil }) else { return false }
         switch trouble {
         case .server(let id):
             guard let asked = watchedEngines.first(where: { $0.identity == id }) else { return false }
@@ -2721,7 +2735,8 @@ final class PickerState {
                      surface: $0.surface == .chat && $0.session != nil ? .chat : nil,
                      composer: $0.surface == .chat ? $0.session != nil ? KeptComposer($0.conversation) : nil : $0.heldComposer,
                      title: SidebarWords.given($0).map { TerminalText.plain($0, limit: 300) },
-                     mode: $0.surface == .chat ? $0.conversation?.permission.rawValue : nil,
+                     // Of a chat that is on its own, the mode from before.
+                     mode: $0.surface == .chat ? (AwayRule.mode.holds ? $0.modeBefore : nil)?.rawValue ?? $0.conversation?.permission.rawValue : nil,
                      ultracode: $0.conversation.map(\.ultracodeChosen) ?? $0.leftChatView?.ultracode,
                      turns: Self.lasting($0),
                      blocked: own(of: $0).blocked, quiet: own(of: $0).quiet, kept: own(of: $0).kept, sites: own(of: $0).sites, lan: own(of: $0).lan,
@@ -2835,6 +2850,7 @@ final class PickerState {
         for chat in terminals.chats { chat.conversation?.leaving = true }
         // Before the chats end: their ends are then no ends of tasks.
         later.quit()
+        closeAways()
         terminals.leaving = true
         defer { noteSwitches() }
         noteHomes()
@@ -4233,6 +4249,9 @@ final class PickerState {
     func cancelClose() { closeRequest = nil }
     private func close(_ chat: OpenChat) {
         let place = sidebarPlace(of: chat.folder), shown = terminals.shownID == chat.id
+        chat.away?.back()
+        aways.forget(chat)
+        if leavingAlone == chat.id { leavingAlone = nil }
         terminals.close(chat)
         // Its project keeps its place in the sidebar. A chat in a worktree was listed under its repository, whose page
         // is shown then: the worktree's own folder is not in the list.
@@ -4389,6 +4408,7 @@ final class PickerState {
         case .runCheck: return chat.map(canCheck) == true
         case .keepTask: return keepsNewest == .ready
         case .keepPrompt: return promptToKeep != nil
+        case .goOnAlone: return chat.map { $0.away != nil || awayRefusal($0) == nil } == true
         // An ended chat has nothing running to stay awake for.
         case .keepAwake: return chat.map { !$0.over } == true
         // The browser beside the chat shown.
@@ -4406,7 +4426,7 @@ final class PickerState {
     /// The menu bar's answer. A sheet takes over the window, so only what works with one stays enabled.
     func enabled(_ command: Command) -> Bool {
         // A question about ending a chat is answered before anything else is started.
-        closeRequest == nil && moveRequest == nil && blockRequest == nil && outsideRequest == nil && olderRequest == nil && gatewayRequest == nil && (screen == .projects && !git.open && keeping == nil && naming == nil || [.find, .reload, .settings].contains(command)) && can(command)
+        closeRequest == nil && moveRequest == nil && blockRequest == nil && leavingAlone == nil && outsideRequest == nil && olderRequest == nil && gatewayRequest == nil && (screen == .projects && !git.open && keeping == nil && naming == nil || [.find, .reload, .settings].contains(command)) && can(command)
     }
     func title(_ command: Command) -> String {
         if let title = browserTitle(command) { return title }
@@ -4418,6 +4438,7 @@ final class PickerState {
         case .statusBar where !statusBar: "Show Status Bar"
         case .close where closesTab: "Close Tab"
         case .close where terminals.shown != nil: "Close Chat"
+        case .goOnAlone where terminals.shown?.away != nil: AwayItem.back
         case .chatView where terminals.shown?.movesLater == true: terminals.shown?.surface == .chat ? "Stay in Chat View" : "Stay in Terminal"
         case .chatView where terminals.shown?.surface == .chat: "Show in Terminal"
         case .updateHarness where selected != nil: "Update \(harness.name)…"
@@ -4479,6 +4500,7 @@ final class PickerState {
         case .keepTask: keepNewest()
         case .keepPrompt: if let kept = promptToKeep { keep(kept.prompt, of: kept.conversation) }
         case .keepAwake: if let chat { terminals.keepAwake(chat, !chat.keepsAwake) }
+        case .goOnAlone: if let chat { awayAct(chat) }
         case .newTab: if let chat { browsers.newTab(chat) }
         case .reopenTab: if let chat { browsers.reopenClosedTab(chat) }
         case .previousTab: if let chat { switchTab(chat, by: -1) }

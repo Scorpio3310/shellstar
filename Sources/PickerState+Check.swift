@@ -76,7 +76,7 @@ extension PickerState {
             check: { [weak self, weak chat] in
                 guard var check = self?.store.check(for: folder) else { return nil }
                 // Nobody is there to send a task's failure back (Run Later). Once the chat is the person's, their choice counts.
-                if chat?.unattended == true, check.tries == 0 { check.tries = RunLater.tries }
+                if chat?.unattended == true || chat?.away != nil, check.tries == 0 { check.tries = RunLater.tries }
                 return check
             },
             folder: { folder },
@@ -87,7 +87,11 @@ extension PickerState {
                 return self.fenceOfCheck(chat)
             },
             busy: { [weak conversation] in conversation?.busy ?? true },
-            held: { [weak conversation, weak chat] in conversation?.holdsCheck(stuck: chat?.stuck != nil) },
+            held: { [weak conversation, weak chat] in
+                let hold = conversation?.holdsCheck(stuck: chat?.stuck != nil)
+                // What stands in the composer is for when the person is back, and doesn't keep a failure from going back.
+                return hold == .typing && chat?.away != nil && AwayRule.draft.holds ? nil : hold
+            },
             send: { [weak conversation] in await conversation?.sendCheck($0, asked: $1) ?? false },
             interrupt: { [weak conversation] in Task { await conversation?.stop() } },
             after: { [weak conversation] in _ = await conversation?.undo.extend($0) },

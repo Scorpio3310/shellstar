@@ -327,7 +327,7 @@ final class OpenChats {
     /// A chat that nobody is looking at asked for attention. The first call marks it, bounces the Dock
     /// icon and notifies. While it waits, a later call that says more replaces what the notification says.
     private func signalled(_ chat: OpenChat, _ call: ChatCall) {
-        guard chats.contains(where: { $0 === chat }), !chat.unattended else { return }
+        guard chats.contains(where: { $0 === chat }), !chat.unattended, chat.away == nil || !AwayRule.silent.holds else { return }
         defer { if call.unanswered { unanswered(chat) } }
         guard chat.id != shownID || !effects.active() else { chat.heard(call); return }
         let first = !chat.attention
@@ -380,7 +380,7 @@ final class OpenChats {
             reported = count
             effects.badge(count)
         }
-        let wanted = chats.contains(where: \.wakeful)
+        let wanted = chats.contains { $0.wakeful || $0.away != nil }
         guard wanted != awake else { return }
         awake = effects.awake(wanted)
         // macOS refused. The chats say so by not showing the mark, and the next try is the person's.
@@ -392,6 +392,16 @@ final class OpenChats {
         chat.keepsAwake = on
         report()
     }
+
+    /// The chat is on its own from now on, or no longer. Returns whether the Mac is held awake.
+    func leaveAlone(_ chat: OpenChat, _ away: AwayRunner?) -> Bool {
+        guard away == nil || chats.contains(where: { $0 === chat }) else { return false }
+        chat.away = away
+        report()
+        return awake
+    }
+    /// The one call of a chat that was on its own: as from any chat, so not while the person looks at it.
+    func call(_ chat: OpenChat, _ call: ChatCall) { signalled(chat, call) }
 
     /// Ends what runs in a chat in its terminal, and everything it started, also what left it for the background. The row
     /// stays as an ended one, with what its terminal says. Nobody is called for it: the person asked for this.

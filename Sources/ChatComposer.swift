@@ -1167,6 +1167,8 @@ struct ChatModeMenu: View {
 
     private func choose(_ permission: ChatPermission) {
         Task {
+            // A mode that is chosen by hand ends a time away, and stays.
+            await state.chat(of: conversation)?.away?.ends()
             await conversation.asked {
                 // A harness with modes of its own is put in one by its id; the others take the app's permission.
                 // The app's own mode is the app's to set.

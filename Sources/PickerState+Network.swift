@@ -85,6 +85,8 @@ extension PickerState {
             notice = why + (chat.over ? "" : " The chat goes on as it was.")
             return
         }
+        // Whoever opens it is there.
+        if !switches.blocked, network.wanted(id).blocked { chat.away?.back() }
         if network.waiting[id] != nil, switches == network.switches(of: id), network.holds(id) {
             network.unwait(id)
             switchWatches.removeValue(forKey: id)?.cancel()
@@ -350,6 +352,11 @@ extension PickerState {
         network.set(chat.id, switches)
         networkRestarts[chat.id] = nil
         await chat.restartChat(keepsQueue: keepsQueue)
+    }
+    /// What Go On Without Me had switched on is taken off again, once no reply is under way: one start for both.
+    func putBack(_ chat: OpenChat, _ switches: NetSwitches) async {
+        await switchInChat(chat, switches, keepsQueue: true)
+        keepSwitches()
     }
     /// Why a chat can't run with Block Internet, in a sentence, and is not started: its model is not on this Mac, or the
     /// sandbox does not hold here. Nil when it can. `names`: the chat's model, as `modelNames` has it.
@@ -693,6 +700,7 @@ extension PickerState {
     func revive(_ kept: [KeptChat], ran: Set<String> = [], older: Bool = false) {
         let whole = switchRecord().whole
         var guessed = false
+        defer { for chat in terminals.chats where chat.dormant { awayRevive(chat) } }
         // One that went on on another engine than its project's is on that one still.
         terminals.restore(kept, engine: { self.restsOn($0) }) { chat, item in
             var own = OwnSwitches(blocked: item.blocked, quiet: item.quiet, kept: item.kept, sites: item.sites, lan: item.lan)

@@ -186,6 +186,8 @@ extension PickerState {
     func switchFence(_ chat: OpenChat, on: Bool) {
         guard terminals.chats.contains(where: { $0 === chat }) else { return }
         if on || alwaysKept(chat), let why = unfenceable(chat) { notice = why + "."; return }
+        // Whoever takes it off is there.
+        if !on { chat.away?.back() }
         let before = chat.fenceChoice, project = fence(for: chat.folder)
         chat.fenceChoice = Fence.Setting(on: on, unasked: on && project.unasked, also: project.also)
         if !on { chat.conversation?.asksAgain() }

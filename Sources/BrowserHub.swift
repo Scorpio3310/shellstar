@@ -835,16 +835,16 @@ struct BrowserDoing: Sendable, Equatable {
                                             tab: record?.name ?? "")
         if let now { begin(now, chat.id, record, request.command) }
         defer { if now != nil { end(chat.id, record) } }
+        // Each of its steps waits while the person is asked whether to take over.
+        let turn = changing && !opener ? Turn(hub: self, chat: chat.id, say: say) : nil
         do {
-            // Each of its steps waits while the person is asked whether to take over.
-            let turn = changing && !opener ? Turn(hub: self, chat: chat.id, say: say) : nil
             let outcome = try await Turn.$current.withValue(turn) { try await execute(request, chat, record, say, since: since) }
             if changing, !opener { chat.stands(still[chat.id]?.max { $0.times < $1.times }) }
             if let stop = turn?.stop { throw stop }
             let ran = outcome.record ?? record
-            // The person took over while it ran: it may not have done all it was asked.
+            // The person took over while it ran: it may not have done all it was asked, or it has, and only looked at what came of it.
             if Task.isCancelled, changing, owner(of: chat.id) == .user {
-                return .failure(request.id, .userControl, reply(chat.id, ran, ignored + [say.takenDuring]), tab: ran?.name)
+                return .failure(request.id, .userControl, reply(chat.id, ran, ignored + [say.takenDuring(partway: turn?.stepped == true)]), tab: ran?.name)
             }
             if let record, let words = closedUnder(record, request) {
                 return .failure(request.id, .failed, reply(chat.id, record, ignored + [words]), tab: record.name)
@@ -862,7 +862,7 @@ struct BrowserDoing: Sendable, Equatable {
                             tab: ran?.name ?? groups[chat.id]?.agentRecord?.name)
         } catch {
             if owner(of: chat.id) == .user, error is CancellationError || Task.isCancelled {
-                return .failure(request.id, .userControl, reply(chat.id, record, ignored + [say.takenDuring]), tab: record?.name)
+                return .failure(request.id, .userControl, reply(chat.id, record, ignored + [say.takenDuring(partway: turn?.stepped == true)]), tab: record?.name)
             }
             if let record, let words = closedUnder(record, request) {
                 return .failure(request.id, .failed, reply(chat.id, record, ignored + [words]), tab: record.name)
@@ -3905,8 +3905,10 @@ extension BrowserHub {
         var userControl: String {
             "The person is using the browser now, so nothing was done. Wait until they hand it back (\(tool(.status)) says when), or ask them in the chat what to do: when they write to you there, the browser is yours again. Reading the page with \(tool(.snapshot)) or \(tool(.text)) still works."
         }
-        var takenDuring: String {
-            "The person took over the browser while this ran, so it stopped. Wait until they hand it back, or ask them in the chat what to do: when they write to you there, the browser is yours again."
+        /// `partway`: some of the command's steps had reached the page, all of them perhaps. An order is not to be placed twice.
+        func takenDuring(partway: Bool) -> String {
+            "The person took over the browser while this ran" + (partway ? ". It may have been done already, all of it or a part: look at the page with \(tool(.snapshot)) before you do any of it again." : ", so it stopped.")
+                + " Wait until they hand it back, or ask them in the chat what to do: when they write to you there, the browser is yours again."
         }
         /// The person was asked whether to take over and has not answered: what waited for them did nothing.
         /// `partway`: some of the command's steps had reached the page before it waited.

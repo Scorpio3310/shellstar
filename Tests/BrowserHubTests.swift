@@ -543,6 +543,14 @@ extension Tests {
         let reply = await bench.send(.click, BrowserArguments(ref: "e1"))
         check(hub.owner(of: id) == .agent && reply.ok && page.clicks.count == 1, "Handed back, the agent's commands run again")
 
+        // The click has reached the page, and the person takes over while its reply is made: an order would be placed twice.
+        page.onClick = { _ in hub.takeOver(id) }
+        let made = await bench.send(.click, BrowserArguments(ref: "e1"))
+        page.onClick = nil
+        check(!made.ok && made.error == .userControl && page.clicks.count == 2 && made.text.contains("It may have been done already") && !made.text.contains("so it stopped"),
+              "Taken over after the click, the reply doesn't say that nothing came of it: \(made.text)")
+        hub.handBack(id)
+
         page.holding = true
         page.focus = "e1"
         let typing = Task { await bench.send(.type, BrowserArguments(text: "slow text")) }

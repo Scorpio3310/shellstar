@@ -611,6 +611,7 @@ extension Tests {
         "ChatProcess.swift": "one thing each that a start needs: Pi's first message, Codex's trust in the folder, and OpenCode's package and limit",
         "ChatSessionController.swift": "Codex's own commands and first mode, and Pi's modes, which are walked as Modes",
         "EngineRun.swift": "one thing each that a start needs: Claude Code's from Ollama's launcher and its models by tier, and behind a chat's own door to oMLX the provider that Codex's and OpenCode's conversations belong to",
+        "KeepPromptSheet.swift": "whose built-in commands a kept prompt may not be named after, for the three that the app keeps a list of its own for: Claude Code, Codex and Pi",
         "LocalServices.swift": "whose own service on this Mac is not shut for its chats: OpenClaw's and Hermes Agent's, and which gets a port of the app's",
         "NetworkGateway.swift": "the three that leave a program of their own running for all their chats: two gateways, and Oh My Pi's",
     ]

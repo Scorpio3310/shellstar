@@ -14,6 +14,7 @@
 - **An agent hears what its step really did in a page.** A button that turns the page dark or sends an order changes no text, so the agent was told that nothing had changed. Now it hears what looks different, what was sent and why a form wasn't, and after the third click that changes nothing it is told to stop and look for the reason.
 - **A chat that goes in circles says so once,** over the composer: what repeats, how often, and **Stop and Ask Why**. The note goes by itself once the model has moved on.
 - **Claude Code's chats no longer go unnoticed.** Claude Code deletes a chat 30 days after its last use. A week before the first one goes, the project's page says which and when, and **Keep Chats…** shows the one line it adds to Claude Code's own settings to keep them for ten years. Nothing is written before you press it. **Settings › Chats** has it too.
+- **Say something while it works, and it is read on the way.** While a turn runs, **Return** adds your message to it: the model reads it after the step under way and goes on with its task. Until now it waited until everything was finished, on a local model for half an hour. The message says when it is read, "Read after this step", and a click there has the other time, **When It Finishes**, and **Stop This Step and Send**, which says what it ends. In every harness, and the engine doesn't read the conversation again for it. For the model a line goes along, so that a small one doesn't take a question for the end of its task: it is under your message, at "Read while it worked".
 
 ### Mended
 
@@ -30,6 +31,9 @@
 - **A Mistral Vibe chat that you open again has the model's thoughts,** as it had them live.
 - **Run Later no longer ends a task that runs its tests after each edit.** It took them for a circle.
 - **A to-do list a harness doesn't take is one quiet line in plain words,** and the plan shows it all the same.
+- **A message sent now no longer ends Mistral Vibe's subagents.** With **Send Now** while they worked they were all stopped, and Vibe was started again. Now Vibe reads the message beside them.
+- **A message sent now no longer costs the step that runs,** without a word. In all harnesses but Claude Code and Codex the turn was stopped for it, and a small model then often forgot what it was doing.
+- **A Copilot chat that is opened again has no empty messages.** In Autopilot Copilot tells itself to go on, and each time stood there as an empty message of yours after a new start.
 
 ## 1.0.3
 

@@ -26,6 +26,8 @@
 #   run, and reads what its records say of the call. "left", for each, closes and kills a chat with a command at work, for
 #   codex and vibe with subagents too, goes on with it, and counts what asks the model by itself: started directly, or with
 #   SHELLSTAR_LIVE_APP by the app's own launcher, as on a custom endpoint, or as on oMLX with SHELLSTAR_LIVE_OMLX=1;
+#   "door", for each, begins a conversation in an open chat and goes on with it in one with Block Internet and in an open one again, in the
+#   Chat view, and begins a blocked one in the terminal: each reaches the model, and a command in the blocked ones no engine.
 #   SHELLSTAR_LIVE_WAY=<open, kept or blocked> takes only one of its three ways. "speed", for each, asks a real model on a real server, whose
 #   address is in SHELLSTAR_LIVE_SERVER and which calls the model demo-model, and holds the speed that the app counts
 #   while a reply comes against what the server sent in the same seconds.
@@ -67,7 +69,7 @@ fail() { echo "LIVE ${harness:-?} not run: $*" >&2; exit 2; }
 
 [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ] || fail "real harnesses run only in a virtual machine"
 [[ $version =~ ^(newest|installed|[0-9]+(\.[0-9]+){1,3})$ ]] || fail "$version is no version"
-case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" left"|*" words"|*" outside"|*" speed"|*" shell"|*" midway"|*" context"|"codex agents"|"vibe agents"|"opencode agents") ;; *) fail "the third word is more, for claude and codex, shared, search, history, words, files, stops, quit, left, speed, shell or midway, or agents for codex, vibe and opencode" ;; esac
+case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" left"|*" words"|*" door"|*" outside"|*" speed"|*" shell"|*" midway"|*" context"|"codex agents"|"vibe agents"|"opencode agents") ;; *) fail "the third word is more, for claude and codex, shared, search, history, words, files, stops, quit, left, speed, shell or midway, or agents for codex, vibe and opencode" ;; esac
 [ "$steps" != speed ] || [ -n "${SHELLSTAR_LIVE_SERVER:-}" ] || fail "SHELLSTAR_LIVE_SERVER is no address of a model server"
 # What is written while a turn runs is read before the next answer, which has to take a moment, as with a real model.
 [ "$steps" != midway ] || export SHELLSTAR_LIVE_THINKS=1200
@@ -155,7 +157,10 @@ git -C "$project" -c user.name=check -c user.email=check@example.invalid add -A
 git -C "$project" -c user.name=check -c user.email=check@example.invalid commit -qm start
 port=$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')
 case "$harness" in claude) server=fake-anthropic ;; codex) server=fake-openai ;; *) server=fake-chat ;; esac
+# On oMLX Copilot CLI asks as Codex does.
+[ "$harness $steps ${SHELLSTAR_LIVE_OMLX:+omlx}" != "copilot door omlx" ] || server=fake-openai
 [ "$steps" = files ] && export FAKE_EYES=1
+[ "$steps" = door ] && export FAKE_WINDOW=131072
 to=$project
 [ "$steps" = speed ] && server=speed-proxy to=$SHELLSTAR_LIVE_SERVER
 node "$root/Tests/live/$server.js" "$port" "$work/out/server" "$to" > "$work/out/server/errors.log" 2>&1 &
@@ -255,12 +260,13 @@ if [ -n "${SHELLSTAR_LIVE_WORDS:-}" ]; then while IFS= read -r word; do set -- "
 if [ -n "${SHELLSTAR_LIVE_VARS:-}" ]; then while IFS= read -r one; do export "${one?}"; done <<< "$SHELLSTAR_LIVE_VARS"; fi
 if [ -n "${SHELLSTAR_LIVE_SETTINGS:-}" ]; then mkdir -p "$HOME/.$harness" && echo "$SHELLSTAR_LIVE_SETTINGS" > "$HOME/.$harness/settings.json"; fi
 
-if [ "$steps" = shared ] || [ "$steps" = search ] || [ "$steps" = history ] || [ "$steps" = files ] || [ "$steps" = shell ] || [ "$steps ${SHELLSTAR_LIVE_APP:+app}" = "left app" ]; then
+key=shellstar; [ "$steps" != door ] || key=the-engines-key
+if [ "$steps" = shared ] || [ "$steps" = door ] || [ "$steps" = search ] || [ "$steps" = history ] || [ "$steps" = files ] || [ "$steps" = shell ] || [ "$steps ${SHELLSTAR_LIVE_APP:+app}" = "left app" ]; then
   # The app's own settings for the project: its launcher sets the harness up by itself, on this server as a custom endpoint.
   [ -x "${SHELLSTAR_LIVE_APP:-}/Contents/MacOS/Launcher" ] || fail "SHELLSTAR_LIVE_APP is no app"
-  if [ -n "${SHELLSTAR_LIVE_OMLX:-}" ]; then export OMLX_BASE_PATH=$work/omlx; mkdir -p "$OMLX_BASE_PATH"; fi
-  node - "$given" "$project" "$harness" "$base" "$HOME" "${twin:-$project}" <<'JS'
-const [given, project, harness, url, home, twin] = process.argv.slice(2), fs = require('fs');
+  if [ -n "${SHELLSTAR_LIVE_OMLX:-}" ]; then export OMLX_BASE_PATH=$HOME/.omlx; mkdir -p "$OMLX_BASE_PATH"; fi
+  node - "$given" "$project" "$harness" "$base" "$HOME" "${twin:-$project}" "$key" <<'JS'
+const [given, project, harness, url, home, twin, key] = process.argv.slice(2), fs = require('fs');
 const all = (value) => ({ [project]: value, [twin]: value });
 const write = (name, value) => fs.writeFileSync(given + '/' + name, typeof value === 'string' ? value : JSON.stringify(value), { mode: 0o600 });
 // The canned server speaks one way of the three, and the app picks for a harness among those the endpoint has.
@@ -269,7 +275,7 @@ write('project-harnesses.json', all(harness)); write('project-engines.json', all
 // Or as oMLX, whose own program then starts the harness.
 if (process.env.SHELLSTAR_LIVE_OMLX) {
   write('engine', 'omlx\n'); write('project-engines.json', all('omlx')); write('project-models.json', all('demo-model'));
-  fs.writeFileSync(process.env.OMLX_BASE_PATH + '/settings.json', JSON.stringify({ version: '1.0', server: { host: '127.0.0.1', port: Number(new URL(url).port) }, auth: { api_key: 'shellstar' } }));
+  fs.writeFileSync(process.env.OMLX_BASE_PATH + '/settings.json', JSON.stringify({ version: '1.0', server: { host: '127.0.0.1', port: Number(new URL(url).port) }, auth: { api_key: key } }));
 }
 write('network.json', { watch: false, keepHistory: false }); write('harness-updates', 'off\n'); write('app-updates', 'off\n');
 fs.writeFileSync(home + '/.zshrc', '# none\n');
@@ -307,7 +313,7 @@ command=$(node -e 'console.log(JSON.stringify(process.argv.slice(1)))' -- "$@")
 shape=$root/Tests/live/shapes/$harness.txt
 cd "$root" || fail "no $root"
 export SHELLSTAR_TEST_ONLY=live SHELLSTAR_LIVE=$harness SHELLSTAR_LIVE_COMMAND=$command SHELLSTAR_LIVE_ENV=$work/env.json
-export SHELLSTAR_LIVE_PROJECT=$project SHELLSTAR_LIVE_OUT=$work/out SHELLSTAR_LIVE_STEPS=$steps SHELLSTAR_LIVE_MCP SHELLSTAR_LIVE_VERSION=$said
+export SHELLSTAR_LIVE_ENGINE=$base SHELLSTAR_LIVE_KEY=$key SHELLSTAR_LIVE_PROJECT=$project SHELLSTAR_LIVE_OUT=$work/out SHELLSTAR_LIVE_STEPS=$steps SHELLSTAR_LIVE_MCP SHELLSTAR_LIVE_VERSION=$said
 [ -f "$shape" ] && export SHELLSTAR_LIVE_SHAPE=$shape
 "$checks" < /dev/null > "$work/out/steps.log" 2>&1
 status=$?

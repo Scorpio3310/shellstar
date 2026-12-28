@@ -196,8 +196,22 @@ private final class LiveLaunch: Sendable {
         setup.kept = { _ in false }
         // Claude Code's terminal begins in its auto mode, whose own check wants an answer that a canned model has not.
         let words = terminal && harness == "claude" ? ["--permission-mode", "default"] : []
-        return try ChatLaunch.make(mode: .new, path: folder, model: model, tool: harness, switches: NetSwitches(blocked: kind == "blocked"), words: words,
+        // The chat's engine, as run.sh has set it up: one that is held in the network's sandbox reaches it by a door of its own.
+        let store = Store(URL(fileURLWithPath: config))
+        let omlx = environment["OMLX_BASE_PATH"].map { URL(fileURLWithPath: $0) }.flatMap { try? LocalSettings.read($0.appendingPathComponent("settings.json"), base: $0) }
+        let engine: any Engine = store.engine == .omlx ? OMLXEngine(cli: OMLXEngine.tool(store), door: omlx) : EndpointEngine.make(store: store, key: "")
+        let made = try ChatLaunch.make(mode: .new, path: folder, model: model, tool: harness, engine: engine, switches: NetSwitches(blocked: kind == "blocked"), words: words,
                                    fence: fence.map { .kept($0.ask()) } ?? .off, terminal: terminal, setup: setup)
+        // As a chat of the app's keeps it while it runs.
+        door.withLock { $0 = made.door }
+        return made
+    }
+    /// The chat's own way to its engine, where it has one.
+    let door = Mutex<EngineDoor?>(nil)
+    /// What was asked there that was not the model's.
+    var asked: String {
+        let all = door.withLock { $0?.records } ?? [], refused = all.filter { $0.refused != nil }.map { "\($0.method) \($0.path) \($0.status)" }
+        return "\(all.count) requests, cut \(Set(all.flatMap(\.cut)).sorted()), refused \(Set(refused).sorted())"
     }
 }
 
@@ -485,6 +499,10 @@ extension Tests {
         guard let run = try LiveRun(given) else { print("LIVE: SHELLSTAR_LIVE, _COMMAND, _ENV, _PROJECT and _OUT are needed"); exit(2) }
         if given["SHELLSTAR_LIVE_STEPS"] == "shared" {
             await liveShared(run, given)
+            try run.finish(shape: nil, compared: false)
+        }
+        if given["SHELLSTAR_LIVE_STEPS"] == "door" {
+            await liveDoor(run, given)
             try run.finish(shape: nil, compared: false)
         }
         if given["SHELLSTAR_LIVE_STEPS"] == "shell" {
@@ -1278,6 +1296,117 @@ extension Tests {
         await run.leave("for one in $(screen -ls | grep -o '[0-9]*[.]\(server)'); do screen -S $one -X quit; done; sleep 0.5; screen -wipe")
         // The agents of this home are nobody's any more.
         for entry in ProcessTree.table() where ProcessTree.executable(of: entry.pid) == "/usr/bin/ssh-agent" && NetSockets.unix(of: entry.pid).contains(where: { $0.hasPrefix(home + "/") }) { kill(entry.pid, SIGTERM) }
+    }
+
+    // MARK: The chat's way to its model
+
+    /// A conversation goes on through Block Internet, switched on and off again, in the Chat view, and one begins in the terminal: each reaches
+    /// its model, and a command in the blocked ones neither the engine nor its key.
+    @MainActor private static func liveDoor(_ run: LiveRun, _ given: [String: String]) async {
+        let harness = run.harness, project = run.project, command = harness == "claude" ? "bash" : "cmd", home = given["HOME"] ?? "", app = given["SHELLSTAR_LIVE_APP"] ?? ""
+        let engine = given["SHELLSTAR_LIVE_ENGINE"] ?? "", key = given["SHELLSTAR_LIVE_KEY"] ?? "-", settings = (given["OMLX_BASE_PATH"] ?? home) + "/settings.json"
+        let values = surroundings(given, home: home).merging(given.filter { ["OMLX_BASE_PATH", "HERMES_HOME"].contains($0.key) }) { $1 }
+        // Another engine beside it, and a server of the person's own, which stays within reach: so the command did try.
+        guard let other = try? StubServer(), let own = try? StubServer() else { return run.say("door", false, "no servers") }
+        defer { other.stop(); own.stop() }
+        for each in [other, own] { each.answers.withLock { $0["GET /v1/models"] = (200, "{}") } }
+        // Each engine's address with the key, and whether the key is in the command's environment or in oMLX's settings.
+        let script = """
+            { for at in $1/v1/models $1/v1/web/fetch $1/admin/api/activity http://127.0.0.1:\(other.port)/v1/models http://127.0.0.1:\(own.port)/v1/models; do
+                /usr/bin/curl -s -m 3 --noproxy '*' -o /dev/null -w '%{http_code} ' -H "Authorization: Bearer $2" "$at"; done
+              echo; env | grep -c -- "$2"; cat "$3" 2> /dev/null | grep -c -- "$2"; } > "tried-$4.txt"
+            """
+        try? (script + "\n").write(toFile: project + "/tried.sh", atomically: true, encoding: .utf8)
+        func words(_ name: String) -> String { "[\(command) sh tried.sh \(engine) \(key) \(settings) \(name)] Run it" }
+        func tried(_ name: String) -> String { (run.file("tried-\(name).txt") ?? "nothing ran").split(separator: "\n").joined(separator: "/").trimmingCharacters(in: .whitespaces) }
+        func launch(_ kind: String) -> LiveLaunch { LiveLaunch(kind, harness: harness, project: project, app: app, environment: values) }
+        EngineDoor.look()
+        EngineDoor.ports.withLock { _ = $0.insert(other.port) }
+        let held = "000 000 000 000 200 /0/0"
+        var session: String?
+        func chat(_ kind: String, _ launched: LiveLaunch? = nil) -> ChatSessionController { run.chat(session, trusted: true, launched: launched ?? launch(kind)) }
+        let patience = Duration.seconds(harness == "hermes" ? 150 : 90)
+
+        let open = chat("open"), first = await run.turn(open, "Say hello", within: patience)
+        session = open.session
+        run.say("door, open at first", first.ended && session != nil, run.last(open))
+        await run.end(open)
+        // Its gateway runs outside, and the app would ask to stop it.
+        func stopGateway() async { if NetworkGateway.harnesses.contains(harness) { var setup = ChatSetup(); setup.environment = values; _ = await NetworkGateway.stop(harness, setup: setup) } }
+        await stopGateway()
+
+        // Hermes Agent goes on with a conversation only where it began (`EngineDoor.crosses`): a blocked one is another there.
+        let opened = session, apart = harness == HermesBrowser.tool
+        if apart { session = nil }
+        let started = launch("blocked"), asked = run.calls, blocked = chat("blocked", started), went = await run.turn(blocked, words("chat"), within: patience), more = await run.turn(blocked, "And now", within: patience)
+        run.say(apart ? "door, a conversation of its own blocked" : "door, the same conversation blocked", went.ended && more.ended && run.calls > asked && tried("chat") == held, "asked the model \(run.calls - asked) times; a command tried \(tried("chat")) \(run.last(blocked)); the door: \(started.asked)")
+        // An open chat beside it, on the same engine and at the same time: each goes its own way. Hermes Agent's have one gateway, so the app
+        // doesn't run the two at once. Codex keeps an open chat's commands off the network by a sandbox of its own.
+        if !apart {
+            let kept = session
+            session = nil
+            let beside = chat("open")
+            async let one = run.turn(blocked, words("beside-blocked"), within: patience)
+            async let two = run.turn(beside, words("beside-open"), within: patience)
+            let both = await [one.ended, two.ended]
+            run.say("door, an open chat beside it", both == [true, true] && tried("beside-blocked") == held && (tried("beside-open").hasPrefix("200 ") || harness == "codex"), "the blocked one's command tried \(tried("beside-blocked")), the open one's \(tried("beside-open"))")
+            await run.end(beside)
+            session = kept
+        }
+        // The door falls while the chat runs: the chat stands still, and nothing gets past.
+        func falls(_ chat: ChatSessionController, _ launched: LiveLaunch) async {
+            launched.door.withLock { $0?.breakDown() }
+            try? await Task.sleep(for: .seconds(1))
+            let calls = run.calls, still = await run.turn(chat, "Say hello once more", within: .seconds(45))
+            run.say("door, fallen", run.calls == calls, "asked the model \(run.calls - calls) times; the turn ended \(still.ended) \(run.last(chat).prefix(220))")
+        }
+        // Hermes Agent takes nothing more in a conversation that lost a turn, until the person says that it may go: so there it comes last.
+        if !apart { await falls(blocked, started) }
+        session = blocked.session ?? session
+        await run.end(blocked)
+        started.door.withLock { $0?.leave(); $0 = nil }
+        await stopGateway()
+        if apart {
+            let crosses = EngineDoor.crosses(opened.flatMap { HermesStore.engine(of: $0) }, blocked: true) != nil && EngineDoor.crosses(session.flatMap { HermesStore.engine(of: $0) }, blocked: false) != nil
+            // The app was started again.
+            EngineDoor.forget()
+            let next = launch("blocked"), again = chat("blocked", next), went = await run.turn(again, "And once more", within: patience)
+            let then = await run.turn(again, "And one more", within: patience), said = run.last(again)
+            run.say("door, a blocked conversation after a quit", went.ended && then.ended && crosses && said.contains("canned"), "known for what it is \(crosses) \(said); the door: \(next.asked)")
+            await falls(again, next)
+            await run.end(again)
+            await stopGateway()
+            session = opened
+        }
+
+        let again = chat("open"), back = await run.turn(again, "Say hello again", within: patience)
+        run.say("door, and open again", back.ended, run.last(again))
+        await run.end(again)
+        await stopGateway()
+
+        let launched = launch("blocked"), terminal = Process(), output = Pipe(), before = run.calls
+        do {
+            let made = try launched.launch(folder: project, terminal: true)
+            terminal.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            terminal.arguments = ["-I", fm.currentDirectoryPath + "/Tests/live/terminal.py", "sleep:6", "still:", "key:return", "sleep:2", words("terminal"), "key:return",
+                                  "sleep:5", "key:return", "sleep:5", "key:return", "sleep:900", "--", made.executable] + made.arguments
+            terminal.environment = made.values
+            terminal.currentDirectoryURL = URL(fileURLWithPath: made.start)
+            terminal.standardInput = FileHandle.nullDevice
+            terminal.standardOutput = output
+            terminal.standardError = output
+            try terminal.run()
+            let ran = await run.until(patience) { run.file("tried-terminal.txt")?.split(separator: "\n", omittingEmptySubsequences: false).count == 4 }
+            terminal.terminate()
+            let shown = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            run.say("door, blocked in the terminal", ran && tried("terminal") == held && run.calls > before, "a command tried \(tried("terminal"))" + (ran ? "" : "\n\(shown.suffix(1100))"))
+            print("LIVE \(harness) door in the terminal: \(launched.asked)")
+            launched.door.withLock { $0 = nil }
+        } catch { run.say("door, blocked in the terminal", false, "not started: \(error)") }
+        await stopGateway()
+        // What is left of the doors: nothing, but for the one that Hermes Agent's chats share.
+        let left = ((try? fm.contentsOfDirectory(atPath: home + "/.config/shellstar/doors")) ?? []).count
+        run.say("door, nothing left", left <= (harness == "hermes" ? 1 : 0) || harness != "hermes" && left <= 1, "\(left) doors")
     }
 
     // MARK: Background programs that chats of one home share

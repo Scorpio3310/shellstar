@@ -204,6 +204,11 @@ http.createServer((req, res) => {
         const input_tokens = await tally(body, true) || Math.max(1, Math.round(raw.length / 4));
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ input_tokens }));
+      // What the app asks of oMLX.
+      } else if (req.method === 'GET' && url === '/health') {
+        res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ status: 'healthy', default_model: 'demo-model' }));
+      } else if (req.method === 'GET' && url === '/v1/models/status') {
+        res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ models: [{ id: 'demo-model', model_type: 'llm', loaded: true, max_context_window: Number(process.env.FAKE_WINDOW || 200000) }] }));
       } else if (req.method === 'GET' && url.startsWith('/v1/models')) {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ data: [{ type: 'model', id: 'demo-model', display_name: 'Demo model', created_at: '2026-01-01T00:00:00Z' }, ...(process.env.FAKE_EYES ? [['demo-eyes', true], ['demo-blind', false]] : []).map(([id, vision]) => ({ id, type: 'model', display_name: id, created_at: '2026-01-01T00:00:00Z', capabilities: { vision }, architecture: { input_modalities: vision ? ['text', 'image'] : ['text'] } }))], has_more: false, first_id: 'demo-model', last_id: 'demo-model' }));

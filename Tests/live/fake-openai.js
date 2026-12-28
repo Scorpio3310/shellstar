@@ -63,8 +63,9 @@ function plan(body) {
     case 'cmd': {
       if (results) return [{ kind: 'text', text: 'The command said: ' + last.slice(0, 120) }];
       const command = arg || 'touch made-by-codex.txt && echo made';
-      const t = tools.find((t) => ['shell_command', 'shell', 'exec_command', 'local_shell'].includes(t.name)) || { name: 'shell_command' };
-      const args = t.name === 'shell' ? { command: ['bash', '-lc', command] } : t.name === 'exec_command' ? { cmd: command } : { command };
+      // Copilot CLI's is called bash.
+      const t = tools.find((t) => ['shell_command', 'shell', 'exec_command', 'local_shell', 'bash'].includes(t.name)) || { name: 'shell_command' };
+      const args = t.name === 'shell' ? { command: ['bash', '-lc', command] } : t.name === 'exec_command' ? { cmd: command } : t.name === 'bash' ? { command, description: 'Runs it' } : { command };
       return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify(args) }];
     }
     case 'patch': {
@@ -178,6 +179,9 @@ http.createServer((req, res) => {
     try { fs.writeFileSync(path.join(BODIES, String(k).padStart(4, '0') + url.replace(/[^a-zA-Z0-9]+/g, '_') + '.json'), JSON.stringify({ url: req.url, body }, null, 1)); } catch {}
     try {
       if (req.method === 'POST' && (url === '/v1/responses' || url === '/responses')) { await sleep(THINKS); await responses(body, res, k); }
+      // What the app asks of oMLX.
+      else if (req.method === 'GET' && url === '/health') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ status: 'healthy', default_model: 'demo-model' })); }
+      else if (req.method === 'GET' && url === '/v1/models/status') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ models: [{ id: 'demo-model', model_type: 'llm', loaded: true, max_context_window: Number(process.env.FAKE_WINDOW || 32768) }] })); }
       else if (req.method === 'GET' && (url === '/v1/models' || url === '/models')) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ object: 'list', data: [{ id: 'demo-model', object: 'model', owned_by: 'fake' }, ...(process.env.FAKE_EYES ? [['demo-eyes', true], ['demo-blind', false]] : []).map(([id, vision]) => ({ id, object: 'model', owned_by: 'fake', created: 1, capabilities: { vision }, architecture: { input_modalities: vision ? ['text', 'image'] : ['text'] } }))] })); }
       else { res.writeHead(404, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'fake-openai: no route for ' + req.method + ' ' + url } })); }
     } catch (e) { log('#' + k + ' failed ' + e.message); try { res.end(); } catch {} }

@@ -1449,11 +1449,34 @@ extension PageScripts {
         // What the lists show of an element, or what nobody sees.
         const LISTED = /^(aria-.*|on.*|value|disabled|checked|selected|href|tabindex|role|id|open|name|type|for|placeholder|title|alt|readonly|required|maxlength|autocomplete|nonce)$/;
         const MOST = 400, IDLE = 3000, OFTEN = 3;
-        let watcher = null, seen = new Map(), moving = new Map(), told = 0, begun = false, refused = [], sent = false, place = [0, 0], held = null, aimed = null, drawn = [], roots = [];
+        let watcher = null, seen = new Map(), texts = new Map(), moving = new Map(), told = 0, begun = false, refused = [], sent = false, place = [0, 0], held = null, aimed = null, drawn = [], roots = [];
         const moves = (el, key) => { const keys = moving.get(el); return !!keys && keys.has(key); };
+        // A text that was written: what stood there before, and the nodes that have it now. The lists leave out a text that is a
+        // control's name again, as "next" under a button "Next", and cut a long line, whose end may be all that grew.
+        const wrote = m => {
+          const el = m.type === 'characterData' ? m.target.parentElement : m.target;
+          if (!el || el.nodeType !== 1 || SKIP.has(el.localName)) return;
+          let at = texts.get(el);
+          if (!at) {
+            if (texts.size >= 40) return;
+            const before = m.type === 'characterData' ? m.oldValue || '' : Array.from(m.removedNodes, n => n.textContent || '').join(' ');
+            texts.set(el, at = { was: before.slice(0, 4000), nodes: new Set(), times: 0, after: 0 });
+          }
+          at.times++; at.after++;
+          if (m.type === 'characterData') at.nodes.add(m.target); else for (const n of m.addedNodes) if (at.nodes.size < 40) at.nodes.add(n);
+        };
+        // What such a text says now, or what it says at its end where only that is new. Empty when it is what it was.
+        const written = (el, at) => {
+          if (!shows(el) || blocked(el, true)) return '';
+          const now = clean(Array.from(at.nodes).filter(n => n.isConnected && !(n.nodeType === 1 && SKIP.has(n.localName))).map(n => n.textContent || '').join(' ').slice(0, 4000)), was = clean(at.was);
+          if (!now || now === was) return '';
+          const grew = was && now.startsWith(was) ? now.slice(was.length).trim() : '';
+          return grew && now.length > 100 ? '… ' + cut(grew, 140) : guard(cut(now, 140));
+        };
         const take = list => {
           if (told && performance.now() - told > IDLE) { stop(); return; }
           for (const m of list) {
+            if (m.type !== 'attributes') { wrote(m); continue; }
             const key = m.attributeName;
             if (LISTED.test(key) && m.target.localName !== 'link') continue;
             let keys = seen.get(m.target);
@@ -1463,7 +1486,7 @@ extension PageScripts {
           }
         };
         const stop = () => { if (watcher) watcher.disconnect(); watcher = null; };
-        const heed = root => { try { watcher.observe(root, { subtree: true, attributes: true, attributeOldValue: true }); } catch (e) {} };
+        const heed = root => { try { watcher.observe(root, { subtree: true, attributes: true, attributeOldValue: true, childList: true, characterData: true, characterDataOldValue: true }); } catch (e) {} };
         // A small copy of each canvas. It is read only when nothing else was seen, as that takes the longest.
         const copies = () => Array.from(document.getElementsByTagName('canvas')).filter(c => c.width && c.height && shows(c)).slice(0, 4).map(c => {
           try { const copy = new OffscreenCanvas(24, 24); copy.getContext('2d').drawImage(c, 0, 0, 24, 24); return [c, copy]; } catch (e) { return [c, null]; }
@@ -1506,7 +1529,8 @@ extension PageScripts {
             if (watcher) take(watcher.takeRecords());
             if (told && performance.now() - told > 1000) moving = new Map();
             if (told) for (const [el, keys] of seen) for (const [key, at] of keys) if (at.after > 1) moving.set(el, (moving.get(el) || new Set()).add(key));
-            seen = new Map(); told = 0; begun = true; refused = []; sent = false; place = [scrollX, scrollY]; held = deepActive(); aimed = aim || null;
+            if (told) for (const [el, at] of texts) if (at.after > 1) moving.set(el, (moving.get(el) || new Set()).add('#text'));
+            seen = new Map(); texts = new Map(); told = 0; begun = true; refused = []; sent = false; place = [scrollX, scrollY]; held = deepActive(); aimed = aim || null;
             if (!watcher) { watcher = new MutationObserver(take); heed(document); for (const root of roots) if (root.isConnected || root.nodeType === 9) heed(root); }
             const now = copies();
             // What changed since the last reply moves by itself.
@@ -1515,7 +1539,7 @@ extension PageScripts {
           // The shadow roots and frames met on the way through the page.
           meet(root) { if (!roots.includes(root) && roots.length < 40) { roots.push(root); if (watcher) heed(root); } },
           end() {
-            if (!begun) return { looks: [], focus: null, scrolled: 0, refused: [], canvases: 0 };
+            if (!begun) return { texts: [], looks: [], focus: null, scrolled: 0, refused: [], canvases: 0 };
             if (watcher) take(watcher.takeRecords());
             const looks = [];
             for (const [el, keys] of seen) {
@@ -1531,12 +1555,17 @@ extension PageScripts {
               if (looks.length > 60) break;
             }
             looks.sort((a, b) => a[0] - b[0]);
+            const said = [];
+            for (const [el, at] of texts) {
+              if (said.length < 5 && el.isConnected && at.times <= OFTEN && !moves(el, '#text')) { const text = written(el, at); if (text && !said.includes(text)) said.push(text); }
+              at.after = 0;
+            }
             for (const [el, keys] of seen) for (const at of keys.values()) at.after = 0;
             told = performance.now();
             const now = deepActive();
             for (const d of drawn) if (d.canvas.isConnected) { const again = copies().find(([c]) => c === d.canvas); d.after = again ? again[1] : null; }
             return {
-              looks: looks.length > 4 ? looks.slice(0, 3).map(l => l[1]).concat(`${looks.length - 3} more`) : looks.map(l => l[1]),
+              texts: said, looks: looks.length > 4 ? looks.slice(0, 3).map(l => l[1]).concat(`${looks.length - 3} more`) : looks.map(l => l[1]),
               focus: now && now !== held && !WHOLE_PAGE(now) ? what(now) : null, scrolled: Math.round(scrollY - place[1]),
               refused: sent ? [] : refused.map(el => what(el) + ': ' + cut(clean(el.validationMessage || 'not valid'), 120)), canvases: drawn.length
             };

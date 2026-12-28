@@ -159,6 +159,8 @@ struct PageNotices: Codable, Sendable, Equatable {
     var said: [String] = []
     /// `list "Products" (aria-busy)`, `progressbar "Uploading" 40%`.
     var busy: [String] = []
+    /// Text that a step wrote and that the lists leave out: one that says what a control is called, or the end of a long line.
+    var texts: [String] = []
     /// What a step changed that no list shows: `body got class "dark"`, `img "Lamp" shows another picture`. Not what moves by itself.
     var looks: [String] = []
     /// What has the focus since the step: `textbox "Email"`.

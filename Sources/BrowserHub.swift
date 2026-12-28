@@ -2145,7 +2145,7 @@ struct BrowserDoing: Sendable, Equatable {
                 if !seen.notices.refused.isEmpty { facts.append("The form was not sent: " + seen.notices.refused.map { Self.clip(Self.line($0), 180) }.joined(separator: "; ")) }
                 let sent = asked(tab, mark, all: seen.quiet)
                 var seldom = watched ?? effect ? seen.notices : PageNotices()
-                if seen.quiet, sent.isEmpty, seldom.looks.isEmpty, seldom.canvases > 0 {
+                if seen.quiet, sent.isEmpty, seldom.looks.isEmpty, seldom.texts.isEmpty, seldom.canvases > 0 {
                     let pictures = await page.pictures()
                     seldom.looks = pictures.other
                     if pictures.other.isEmpty, pictures.unread { after.append("What a canvas on the page shows is not seen here: take a \(say.tool(.screenshot)) if it matters and you can read images.") }
@@ -2253,6 +2253,8 @@ struct BrowserDoing: Sendable, Equatable {
     nonisolated static func unlisted(_ notices: PageNotices, sent: [String], quiet: Bool, elsewhere: Bool = false) -> String? {
         let request = sent.isEmpty ? [] : ["The page sent " + sent.joined(separator: "; ") + "."]
         guard quiet else { return request.first }
+        // A text is told as any other is.
+        if !notices.texts.isEmpty { return (request + notices.texts.prefix(4).map { "New text: " + clip(line($0), 160) }).joined(separator: "\n") }
         var said = request
         let looks = notices.looks.map { clip(line($0), 160) }
         if !looks.isEmpty { said.append("The page looks different now: " + looks.joined(separator: "; ") + ".") }

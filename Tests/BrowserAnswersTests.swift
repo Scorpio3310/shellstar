@@ -233,6 +233,24 @@ extension Tests {
         text = await click("Jump to the end")
         check(text.contains("#far") && text.contains("The page scrolled down by ") && !text.contains("No change seen"), "A link within the page: \(text)")
 
+        // A text that the lists leave out: a button's own name again, and the end of a line longer than they show.
+        let long = String(repeating: "A long line of a log. ", count: 12)
+        bench.server.put("/log", title: "Log", """
+            <label>Size <select><option>S</option><option>M</option></select></label><label>Colour <select><option>Red</option></select></label><label>Count <select><option>1</option></select></label>
+            <button onclick="out.textContent += ' next'">Next</button><p id=out></p><button onclick="log.firstChild.data += ' Escape'">Key</button><p id=log>\(long)</p>
+            <button onclick="same.innerHTML = '<b>Same</b>'">Again</button><p id=same><b>Same</b></p>
+            """)
+        let log = await bench.open("/log")
+        func write(_ name: String) async -> String { await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(log, "button \"\(name)\""))).text }
+        text = await write("Next")
+        check(text.contains("\nNew text: next\n") && !text.contains("No change seen"), "A text that is a button's name again is told: \(text)")
+        text = await write("Next")
+        check(text.contains("next next"), "and what it grows to: \(text)")
+        text = await write("Key")
+        check(text.contains("\nNew text: … Escape\n") && !text.contains("No change seen"), "The end of a long line, where only that is new: \(text)")
+        text = await write("Again")
+        check(text.contains("\nNo change seen on the page.\n"), "The same text written anew is nothing: \(text)")
+
         // What moves by itself, and what a page asks for on and on, is no click's doing.
         bench.server.put("/moving", title: "Moving", """
             <button onclick="this.classList.toggle('on')">Choose</button><button>Nothing</button><button onclick="fetch('/api/basket', { method: 'POST' })">Order</button>

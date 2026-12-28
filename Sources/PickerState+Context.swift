@@ -48,8 +48,15 @@ extension PickerState {
             engineWindow: listedWindow(chat), tokens: tokens,
             folder: chat.folder, running: chat.running, chatMode: chat.conversation != nil,
             compacts: chat.conversation?.compacts ?? false,
-            busy: ContextPanel.busy(chat.activity) || chat.conversation?.busy == true, compacted: chat.conversation?.awaitsCount ?? false,
+            busy: ContextPanel.busy(chat.activity) || chat.conversation?.busy == true, compacted: chat.conversation?.awaitsCount ?? false, reads: reads(chat, known),
             memoryFile: ContextFiles.memory(chat.tool, folder: chat.folder), mcpFile: ContextFiles.mcp(chat.tool, folder: chat.folder)))
+    }
+
+    /// How fast the chat's model reads, as its engine measured it in the last hours. Not said of a chat on another engine than the project's, nor
+    /// of a speed the app only estimates.
+    private func reads(_ chat: OpenChat, _ model: Model?) -> Double? {
+        guard let model, chat.engine.map({ $0.identity == engine.identity }) ?? true, let speed = speed(model), !speed.about else { return nil }
+        return speed.prompt
     }
 
     /// Compact in the popover: in the Chat view the harness compacts; in the terminal its command is typed into the chat's

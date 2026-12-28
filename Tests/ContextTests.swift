@@ -27,6 +27,7 @@ extension Tests {
         contextFirst()
         contextFell()
         contextCountedTwice()
+        contextStart()
         try await contextPressed(root)
         try await contextOthers(root)
         contextCompaction(root)
@@ -1002,6 +1003,32 @@ extension Tests {
         check(goose.staysInTurn == true, "It stays in the turn")
         goose.take(.init(context: 8_500, prompt: 8_500, text: 178, turn: 8_000))
         check(goose.thinking(beside: 4_322) == 4_000, "and one that the harness leaves out is not counted: \(goose.thinking(beside: 4_322))")
+    }
+
+    /// What came before the first word is the rows over Messages, never a figure of its own, in every harness.
+    static func contextStart() {
+        let at = contextMoment("2026-12-28T05:00:00.000Z"), weight = ContextWeight(user: 400, assistant: 1_600, results: 6_000)
+        for tool in ChatSurface.harnesses.sorted() {
+            let base = ContextBase(fixed: ContextBase.usual[tool] ?? 0, beside: 3, model: "m")
+            var facts = contextFacts(tool, chatMode: true)
+            facts.reads = 800
+            let panel = ContextPanel.make(ContextReport.total(base.fixed + 2_000, window: 131_072, at: at)?.filled(weight, base: base), facts)
+            let above = panel.rows.filter { $0.kind != .messages }.reduce(0) { $0 + $1.tokens }, seconds = Int((Double(base.fixed) / 800).rounded())
+            check(panel.start?.tokens == above && above == base.fixed && panel.start?.exact == false
+                  && panel.start?.words == "Before your first word: ≈ \(ContextPanel.tokens(above))" + (base.fixed >= 1_600 ? ", about \(seconds) s to read" : ""),
+                  "\(tool): what came before the first word is the rows over Messages: \(panel.start?.words ?? "none")")
+        }
+        // Claude Code's own count: every part, and no ≈ where all of them are exact.
+        let own = contextOwnReport(at), panel = ContextPanel.make(own, contextFacts())
+        check(panel.start?.tokens == panel.rows.filter { $0.kind != .messages }.reduce(0) { $0 + $1.tokens } && panel.start?.exact == panel.rows.filter { $0.kind != .messages }.allSatisfy { $0.exact == true }
+              && panel.start?.time == nil && panel.start?.help.contains("tokens a second") == false, "Claude Code's own parts, and no time where no speed was measured: \(panel.start?.words ?? "none")")
+        // Not while only the total is known, nor beside a guess or a figure of another chat's.
+        let total = ContextReport.total(30_000, window: 131_072, at: at)
+        check(ContextPanel.make(total, contextFacts("pi", chatMode: true)).start == nil && ContextPanel.make(nil, contextFacts("pi", chatMode: true)).start == nil, "A total alone says nothing of it")
+        for doubt in [ContextBase.Doubt.late, .opening, .thinking, .borrowed] {
+            check(ContextPanel.make(total?.filled(weight, base: ContextBase(fixed: 10_400, beside: 0, model: "m", doubt: doubt)), contextFacts("vibe", chatMode: true)).start == nil, "nor does a figure that is not the chat's own: \(doubt)")
+        }
+        check(ContextPanel.Start.time(19) == "19 s" && ContextPanel.Start.time(60) == "1 min" && ContextPanel.Start.time(80) == "1 min 20 s", "Seconds up to a minute, then minutes")
     }
 
     /// Every chat's figure opens the popover once something has counted, and only then does it light up under the pointer.

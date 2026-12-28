@@ -50,6 +50,8 @@ struct ContextPanel: Equatable {
     /// What is left of the window: the free space, and the room the harness keeps for compacting.
     var room: [Row]
     var segments: [Segment]
+    /// What came before the person's first word. Nil while only the total is known, or a part of it is a guess.
+    var start: Start?
     /// Where the window comes from, and when the figures were counted.
     var footer: [String]
     var compact: Action
@@ -92,6 +94,38 @@ struct ContextPanel: Equatable {
 }
 
 extension ContextPanel {
+    /// What the harness, the project's instructions and the app send before the person's first message: the rows over Messages together,
+    /// and how long the model takes to read that where its speed was measured.
+    struct Start: Equatable {
+        var tokens: Int
+        /// The harness counted all of it.
+        var exact: Bool
+        /// From two seconds on.
+        var time: String?
+        var help: String
+
+        /// "Before your first word: ≈ 10.2K, about 13 s to read"
+        var words: String { short + (time.map { ", about \($0) to read" } ?? "") }
+        /// The same without the time, where there is no room for it.
+        var short: String { "Before your first word: " + (exact ? "" : "≈ ") + ContextPanel.tokens(tokens) }
+
+        /// `speed`: how many tokens the model reads in a second.
+        init?(_ rows: [Row], harness: String, speed: Double?) {
+            let before = rows.filter { $0.kind != .messages }, all = before.reduce(0) { $0 + $1.tokens }
+            guard all > 0 else { return nil }
+            let speed = speed ?? 0, seconds = speed > 0 ? Double(all) / speed : 0, said = seconds >= 2 ? Self.time(Int(seconds.rounded())) : nil
+            tokens = all
+            exact = before.allSatisfy { $0.exact == true }
+            time = said
+            help = "What \(harness), your instructions and Shellstar send before your first message. The engine reads it once and keeps it in its cache."
+                + (said.map { " \($0) at \(ContextPanel.number(Int(speed.rounded()))) tokens a second, as measured on this Mac." } ?? "")
+        }
+        /// "19 s", "1 min 20 s", "2 min".
+        static func time(_ seconds: Int) -> String {
+            seconds < 60 ? "\(seconds) s" : "\(seconds / 60) min" + (seconds % 60 == 0 ? "" : " \(seconds % 60) s")
+        }
+    }
+
     /// What the window knows of a chat beside its report.
     struct Facts {
         /// The harness, by the app's id for it, and the model the status bar names.
@@ -113,6 +147,8 @@ extension ContextPanel {
         var busy = false
         /// In the Chat view, the harness has compacted, and nothing has counted since.
         var compacted = false
+        /// How many tokens of a prompt the chat's model reads in a second, where that was measured on this Mac.
+        var reads: Double?
         /// The project's memory file and the file of MCP servers, where they are there (see `ContextFiles`).
         var memoryFile: String?
         var mcpFile: String?
@@ -241,7 +277,7 @@ extension ContextPanel {
         return ContextPanel(subtitle: [harness.name, chat.model].filter { !$0.isEmpty }.joined(separator: " · "), total: total, window: window,
                             crowded: StatusItem.crowded(tokens: total, limit: window),
                             totalTag: report.map { !$0.exact && $0.source != .total } ?? false,
-                            rows: rows, room: room, segments: segments, footer: footer, compact: compact, mcp: mcp, memory: memory, note: note)
+                            rows: rows, room: room, segments: segments, start: report?.doubt == nil ? Start(rows, harness: harness.name, speed: chat.reads) : nil, footer: footer, compact: compact, mcp: mcp, memory: memory, note: note)
     }
 
     /// A file as short as it can be said: inside the chat's folder from there, else from the home folder.
@@ -443,8 +479,13 @@ struct ContextPopover: View {
                     ForEach(panel.room) { row in rows(row) }
                 }
             }
-            if !panel.footer.isEmpty {
+            if !panel.footer.isEmpty || panel.start != nil {
                 VStack(alignment: .leading, spacing: 1) {
+                    if let start = panel.start {
+                        // Beside the browser there may be no room for the time.
+                        ViewThatFits(in: .horizontal) { Text(start.words).fixedSize(); Text(start.short) }
+                            .help(start.help).accessibilityLabel(start.words).accessibilityHint(start.help)
+                    }
                     ForEach(panel.footer, id: \.self) { Text($0) }
                 }
                 .font(.system(size: 10.5)).foregroundStyle(.secondary)

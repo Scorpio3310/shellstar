@@ -248,6 +248,10 @@ JS
     printf '_config_version: 12\nproviders:\n  shellstar:\n    name: Canned\n    base_url: %s/v1\n    api_key: shellstar\n    api_mode: chat_completions\n    default_model: demo-model\nmodel:\n  provider: shellstar\n  default: demo-model\n  context_length: 65536\n' "$base" > "$HERMES_HOME/config.yaml"
     set -- "$program" '{words}' ;;
 esac
+# What a check adds to the harness's words and variables, one a line, and to its settings: what a project leaves out at the start (`LeaveOut`).
+if [ -n "${SHELLSTAR_LIVE_WORDS:-}" ]; then while IFS= read -r word; do set -- "$@" "$word"; done <<< "$SHELLSTAR_LIVE_WORDS"; fi
+if [ -n "${SHELLSTAR_LIVE_VARS:-}" ]; then while IFS= read -r one; do export "${one?}"; done <<< "$SHELLSTAR_LIVE_VARS"; fi
+if [ -n "${SHELLSTAR_LIVE_SETTINGS:-}" ]; then mkdir -p "$HOME/.$harness" && echo "$SHELLSTAR_LIVE_SETTINGS" > "$HOME/.$harness/settings.json"; fi
 
 if [ "$steps" = shared ] || [ "$steps" = search ] || [ "$steps" = history ] || [ "$steps" = files ] || [ "$steps" = shell ] || [ "$steps ${SHELLSTAR_LIVE_APP:+app}" = "left app" ]; then
   # The app's own settings for the project: its launcher sets the harness up by itself, on this server as a custom endpoint.

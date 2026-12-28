@@ -319,7 +319,9 @@ struct NetworkPage: View {
                 if project != nil, state.networks.of(chat.folder).doubted { SitesDoubt { state.networks.settle(chat.folder, trust: $0) } }
                 YourSites(stands: stands, blocked: blocked, project: project, harness: chat.harness.name, off: list.off,
                           blocks: hub.ruleable(id), asksBlock: !blocked && state.startsAgain(chat, on: hub)) { stand, on in
-                    if on { state.say(stand.name, on: true, in: chat, always: false, on: hub) } else { block(stand.name, hub) }
+                    if on { state.say(stand.name, on: true, in: chat, always: false, on: hub) } else if blocked, stand.allowed { state.shutAgain(stand.name, in: chat, on: hub) } else { block(stand.name, hub) }
+                } block: { stand in
+                    block(stand.name, hub)
                 } question: { stand, always, close in
                     always ? alwaysQuestion(stand, hub, close: close) : question(stand.name, NetAllowance.both(stand.name), hub, close: close)
                 } choices: { stand in
@@ -486,7 +488,7 @@ struct NetworkPage: View {
         } act: { step in
             switch step {
             case .allow: asking = .allow(place.id)
-            case .takeBack(let site): state.takeBack(site, in: chat, on: hub)
+            case .takeBack(let site): state.shutAgain(site, in: chat, row: true, on: hub)
             case .block(let site, _): block(site, hub)
             case .unblock(let site): state.say(site, on: true, in: chat, always: false, on: hub)
             }

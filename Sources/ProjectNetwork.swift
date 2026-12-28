@@ -48,8 +48,15 @@ struct ProjectNetwork: Codable, Equatable, Sendable {
         sites = list.filter { $0.name != name } + [OwnSite(name: name, on: on, pass: pass)]
     }
     mutating func allow(_ name: String, _ pass: SitePass) {
-        let pass = pass.joined(list.first { $0.name == name }?.pass)
+        let old = list.first { $0.name == name }
+        var pass = pass.joined(old?.pass)
+        if old?.on == false { pass.shut = true }
         sites = list.filter { $0.name != name } + [OwnSite(name: name, on: true, pass: pass)]
+    }
+    /// As `ChatSites.takeBack`.
+    mutating func takeBack(_ name: String) {
+        guard let pass = list.first(where: { $0.name == name })?.pass else { return }
+        sites = list.filter { $0.name != name } + [OwnSite(name: name, on: !pass.shut)]
     }
     mutating func remove(_ name: String) { sites = list.filter { $0.name != name } }
 }

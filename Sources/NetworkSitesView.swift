@@ -144,7 +144,10 @@ struct YourSites: View {
     var blocks = true
     /// Blocking one asks first, as the chat starts again for it.
     var asksBlock = false
+    /// The switch. Off, a site that is let through beside Block Internet is let through no longer, and that is all.
     let set: (SiteStand, Bool) -> Void
+    /// Block in the menu: the site is blocked for itself, whatever Block Internet says.
+    var block: ((SiteStand) -> Void)?
     /// `always`: it is to be let through in the project's other chats too, and not only here.
     let question: (SiteStand, _ always: Bool, _ close: @escaping () -> Void) -> NetQuestion
     let choices: (SiteStand) -> [Choice]
@@ -190,9 +193,10 @@ struct YourSites: View {
         // Switched on it would stay blocked with the site above it, or can't be let through at all.
         let switches = on ? blocks || stand.allowed && blocked : above == nil && (!asks || !NetAllowance.both(stand.name).isEmpty)
         let turn = { (on: Bool) in if on, asks { asked = Asked(id: stand.id) } else { set(stand, on) } }
-        // What the switch does, in the words of the rows under Stopped and Went Out.
-        let step = !switches ? nil : Choice(title: on ? asksBlock ? "Block…" : "Block" : asks ? "Allow…" : "Unblock") { turn(!on) }
-        let items = [step, change == nil ? nil : Choice(title: "Change Address…") { changing = stand.id }].compactMap { $0 } + choices
+        // In the words of the rows under Stopped and Went Out. Where the switch only takes back what was allowed, Block is there beside it.
+        let step = !switches || on && blocks ? nil : Choice(title: on ? "Block Again" : asks ? "Allow…" : "Unblock") { turn(!on) }
+        let bars = !blocks || !switches || stand.word == .blocked ? nil : Choice(title: asksBlock ? "Block…" : "Block") { (block ?? { set($0, false) })(stand) }
+        let items = [step, bars, change == nil ? nil : Choice(title: "Change Address…") { changing = stand.id }].compactMap { $0 } + choices
         return HStack(spacing: 10) {
             Image(systemName: stand.here && on ? "laptopcomputer" : on ? "checkmark.circle.fill" : "nosign").font(.system(size: stand.here ? 12 : 14))
                 .foregroundStyle(on && blocked && !stand.here ? AnyShapeStyle(.tint) : AnyShapeStyle(ChatInk.secondary)).frame(width: 16).accessibilityHidden(true)
@@ -212,7 +216,7 @@ struct YourSites: View {
                     .background(Color.clear.panel(isPresented: Binding(get: { asked == Asked(id: stand.id, always: true) }, set: { if !$0 { asked = nil } }), arrowEdge: .bottom) { question(stand, true) { asked = nil } })
             }
             if switches {
-                let does = on ? "Block \(stand.name)" : asks ? "Allow \(stand.name)…" : "Unblock \(stand.name)"
+                let does = on ? blocked && stand.allowed ? "Block \(stand.name) Again" : "Block \(stand.name)" : asks ? "Allow \(stand.name)…" : "Unblock \(stand.name)"
                 Toggle(stand.name, isOn: Binding(get: { on }, set: turn)).toggleStyle(.switch).controlSize(.mini).labelsHidden()
                     .help(does).accessibilityHint("\(line). \(does)")
                     .panel(isPresented: Binding(get: { asked == Asked(id: stand.id) }, set: { if !$0 { asked = nil } }), arrowEdge: .bottom) { question(stand, false) { asked = nil } }
@@ -472,7 +476,9 @@ struct NetworkSheet: View {
             }
             .networkGroup().disabled(known.doubted)
             YourSites(stands: stands, blocked: blocked, whose: false, project: name, harness: Harness.named(state.tool).name, off: network.off) { stand, on in
-                book.save(path) { $0.set(stand.name, on: on) }
+                book.save(path) { if !on, blocked, stand.allowed { $0.takeBack(stand.name) } else { $0.set(stand.name, on: on) } }
+            } block: { stand in
+                book.save(path) { $0.set(stand.name, on: false) }
             } question: { stand, _, close in
                 NetQuestion(site: stand.name, whom: NetAllowance.both(stand.name), harness: Harness.named(state.tool).name, project: name, projectOnly: true, keeps: book.keepingChats != .unkept, tryOut: state.tryOut,
                             allow: { _, shares in state.allow(NetAllowance.both(stand.name), project: path, shares: shares) }, close: close)

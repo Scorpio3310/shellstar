@@ -106,6 +106,13 @@ extension PickerState {
         (hub ?? network).takeBack(chat.id, name)
         noteSwitches()
     }
+    /// What let a site through goes: its switch in the list. `row`: Block Again, where it stood in no list before and leaves none, unless the
+    /// person had blocked it.
+    func shutAgain(_ name: String, in chat: OpenChat, row: Bool = false, on hub: NetworkHub? = nil) {
+        let hub = hub ?? network
+        if row, hub.list(chat.id).passes[name]?.shut != true { hub.takeBack(chat.id, name) } else { hub.shutAgain(chat.id, name) }
+        noteSwitches()
+    }
     func takeBack(_ name: String, project path: String) { networks.save(path) { $0.remove(name) } }
     /// Another address for a site of a chat's list: it gets the person's word on the old one, which goes. One that was let through is so for
     /// the same ones, after the question that names it. `always`: in the project's list as well.

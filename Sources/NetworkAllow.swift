@@ -140,13 +140,13 @@ extension NetworkHub {
     /// The chat's programs start again as the person has it, although nothing was switched: what started in the sandbox for a site stays in
     /// it until then (`enclosed`). While a reply is written it waits for its end, as a switch does.
     func startAgain(_ chat: UUID) { restart?(chat, wanted(chat)) }
-    /// A site is let through no longer and stays in the list: with Block Internet it is as blocked as everything else. For a chat
-    /// whose single sites can't be blocked (`ruleable`), where switched off can mean no more.
+    /// A site is let through no longer, and stays in the list (`ChatSites.takeBack`).
     func shutAgain(_ chat: UUID, _ name: String) {
+        // Its project had it blocked, which this chat can't have (`ruleable`).
+        let blocks = ruleable(chat)
         arrange(chat, allowing: true) { list in
-            guard list.on.contains(name) else { return }
-            list.passes[name] = nil
-            list.given.remove(name)
+            if !blocks { list.passes[name]?.shut = false }
+            list.takeBack(name)
         }
     }
     /// Another address for a site of the list (`SiteChange`). `pass`: what lets the new one through, which the person has said yes to. Where

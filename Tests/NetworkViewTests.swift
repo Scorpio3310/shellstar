@@ -17,6 +17,7 @@ extension Tests {
         try await networkViewHistorySums()
         try await networkViewCodex(temp)
         try await networkViewAlways(temp)
+        try await networkViewTakenBack(temp)
         try await networkViewWindow(temp)
         try await networkViewHistoryWindow(temp)
     }
@@ -547,6 +548,58 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         hub.arrange(chat.id, allowing: true) { $0.allow(site, SitePass(commands: true), given: true) }
         state.say(site, on: false, in: chat, always: false, on: hub)
         check(hub.list(chat.id) == ChatSites(on: [site]), "The same for one from its project's list: \(hub.list(chat.id))")
+    }
+
+    /// The switch of a site that is let through takes that back and no more: once the internet is open the site is reached like any other. It
+    /// was blocked for itself, and stayed so, with ssh kept off the internet for it.
+    private static func networkViewTakenBack(_ temp: URL) async throws {
+        let state = PickerState(store: Store(temp.appendingPathComponent("network-back")), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .ready) }, services: inert)
+        let chat = OpenChat.still(folder: home + "/Sites/coffee-store", model: large, tool: "claude", phase: .running), hub = NetworkHub(), id = chat.id
+        state.terminals.add(chat)
+        hub.set(id, NetSwitches(blocked: true))
+        hub.arrange(id) { $0.set("video.example", on: false) }
+        for site in ["npm.example", "video.example"] { state.allow(NetAllowance.both(site), in: chat, always: false, shares: false, on: hub) }
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 600), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close(); state.terminals.close(chat) }
+        window.contentView = NSHostingView(rootView: NetworkPage(state: state, chat: chat).environment(\.networkHub, hub))
+        try await settle(window)
+        func control(_ site: String) -> Element? { elements(window).first { $0.text == site && $0.role == "AXCheckBox" } }
+        check(control("npm.example")?.value == "1" && control("npm.example")?.help == "Allowed · this chat. Block npm.example Again" && control("npm.example")?.press() == true, "The switch of an allowed site says what it does: \(control("npm.example")?.help ?? "none")")
+        try await settle(window)
+        check(hub.list(id) == ChatSites(on: ["npm.example", "video.example"], passes: ["video.example": SitePass(commands: true, harness: true, shut: true)]) && control("npm.example")?.value == "0" && control("npm.example")?.help.hasPrefix("Blocked, as everything else is") == true,
+              "Switched off it is let through no longer, and is not blocked for itself: \(hub.list(id))")
+        _ = control("video.example")?.press()
+        try await settle(window)
+        check(hub.list(id) == ChatSites(off: ["video.example"], on: ["npm.example"]) && control("video.example")?.help.hasPrefix("Blocked · this chat") == true, "One that was blocked before it was allowed is blocked again: \(hub.list(id))")
+        hub.set(id, NetSwitches(rules: hub.rules[id] ?? NetRules()))
+        try await settle(window)
+        check(control("npm.example")?.value == "1" && control("video.example")?.value == "0", "With the internet open the one is reached like any other, and the other stays blocked")
+
+        // Block Again at a row: out of the list, but for one that was blocked before.
+        hub.set(id, NetSwitches(blocked: true, rules: hub.rules[id] ?? NetRules()))
+        for site in ["npm.example", "video.example", "new.example"] { state.allow(NetAllowance.both(site), in: chat, always: false, shares: false, on: hub) }
+        for site in ["new.example", "video.example"] { state.shutAgain(site, in: chat, row: true, on: hub) }
+        check(hub.list(id).off == ["video.example"] && hub.list(id).on == ["npm.example"], "Block Again does the same: \(hub.list(id))")
+        // Block in the menu is the person's word for good.
+        hub.block(id, site: "npm.example")
+        check(hub.list(id).off == ["video.example", "npm.example"] && hub.list(id).passes.isEmpty, "Blocked for itself it stays so")
+
+        // The project's list, and a harness whose single sites can't be blocked.
+        var project = ProjectNetwork(sites: [OwnSite(name: "video.example")])
+        for site in ["video.example", "npm.example"] { project.allow(site, SitePass(commands: true)) }
+        let stored = try JSONDecoder().decode(ProjectNetwork.self, from: JSONEncoder().encode(project.sound))
+        for site in ["video.example", "npm.example"] { project.takeBack(site) }
+        check(stored.list.first { $0.name == "video.example" }?.pass?.shut == true && stored.list.first { $0.name == "npm.example" }?.pass?.shut == false && project.sound.list == [OwnSite(name: "npm.example", on: true), OwnSite(name: "video.example")],
+              "The project's list has it the same, and keeps which was blocked: \(project.sound.list)")
+        let codex = UUID()
+        hub.set(codex, NetSwitches(blocked: true))
+        hub.give(codex, stored.list)
+        hub.unruled = { $0 == codex }
+        hub.shutAgain(codex, "video.example")
+        check(hub.rules[codex] == nil && hub.list(codex).passes["video.example"] == nil && hub.list(codex).on.contains("video.example"), "A chat that can have no site blocked gets none by it: \(hub.list(codex))")
     }
 
     /// Always in the project, for a site that is let through in the chat: it is asked about before it is in every new chat.

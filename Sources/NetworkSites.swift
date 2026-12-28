@@ -22,21 +22,24 @@ struct SitePass: Codable, Hashable, Sendable {
     var browser = false
     /// The provider would open other sites through it too, or nobody could tell (`NetTry`).
     var shares = false
+    /// The person had blocked the site before they let it through: taken back, it is blocked again.
+    var shut = false
     var isEmpty: Bool { !commands && !harness && !browser }
 
-    init(commands: Bool = false, harness: Bool = false, browser: Bool = false, shares: Bool = false) { (self.commands, self.harness, self.browser, self.shares) = (commands, harness, browser, shares) }
-    /// What 1.0.1 stored has no word on the browser.
+    init(commands: Bool = false, harness: Bool = false, browser: Bool = false, shares: Bool = false, shut: Bool = false) { (self.commands, self.harness, self.browser, self.shares, self.shut) = (commands, harness, browser, shares, shut) }
+    /// What 1.0.1 stored has no word on the browser, and nothing before 1.0.4 says whether the site was blocked.
     init(from decoder: any Decoder) throws {
         let all = try decoder.container(keyedBy: CodingKeys.self)
         (commands, harness, shares) = (try all.decode(Bool.self, forKey: .commands), try all.decode(Bool.self, forKey: .harness), try all.decode(Bool.self, forKey: .shares))
         browser = try all.decodeIfPresent(Bool.self, forKey: .browser) ?? false
+        shut = try all.decodeIfPresent(Bool.self, forKey: .shut) ?? false
     }
     init(_ passes: Set<NetAllowance>, shares: Bool) {
         self.init(commands: passes.contains { $0.commands }, harness: passes.contains { !$0.commands }, shares: shares)
     }
     func joined(_ other: SitePass?) -> SitePass {
         guard let other else { return self }
-        return SitePass(commands: commands || other.commands, harness: harness || other.harness, browser: browser || other.browser, shares: shares || other.shares)
+        return SitePass(commands: commands || other.commands, harness: harness || other.harness, browser: browser || other.browser, shares: shares || other.shares, shut: shut || other.shut)
     }
     func covers(_ asked: NetAllowance) -> Bool { asked.commands ? commands : harness }
     /// As the page has them: one for each that may.
@@ -63,8 +66,18 @@ struct ChatSites: Equatable, Sendable {
         if isGiven { given.insert(name) } else { given.remove(name) }
     }
     mutating func allow(_ name: String, _ pass: SitePass, given isGiven: Bool = false) {
+        var pass = pass.joined(passes[name])
+        if off.contains(name) { pass.shut = true }
         set(name, on: true, given: isGiven)
-        passes[name] = pass.joined(passes[name])
+        passes[name] = pass
+    }
+    /// What lets a site through goes, and no more: it stays in the list, as blocked as everything else is and reached like any other once
+    /// Block Internet is off. One that the person had blocked before is blocked again.
+    mutating func takeBack(_ name: String) {
+        guard let pass = passes[name] else { return }
+        if pass.shut { return set(name, on: false) }
+        passes[name] = nil
+        given.remove(name)
     }
     mutating func remove(_ name: String) {
         off.remove(name)

@@ -37,6 +37,16 @@ struct ChatLineNote: Equatable, Sendable, Codable, Identifiable {
         /// Counted from 1. For lines that were taken out the number of the one before them.
         var number: Int?
     }
+    /// How many of the lines above and below the note's, one after another, stand around another place with the same words too.
+    struct Twin: Equatable, Sendable, Codable {
+        var above: Int, below: Int
+
+        /// Of many the ones that have the most in common.
+        static func nearest(_ all: [Twin]) -> [Twin] {
+            let most = Dictionary(all.map { ($0.above, $0.below) }, uniquingKeysWith: max)
+            return most.keys.sorted().map { Twin(above: $0, below: most[$0] ?? 0) }
+        }
+    }
 
     var id = UUID()
     /// The file, as the change names it: whole, or in the chat's folder.
@@ -52,6 +62,10 @@ struct ChatLineNote: Equatable, Sendable, Codable, Identifiable {
     var row: Int?
     /// The same in the file before the change, for lines that were taken out: put back, they stand between these.
     var was: Beside?
+    /// The other places of the same words, for `now` and for `was`, as they were when the lines were last found. A place is the note's
+    /// only where more of what stood around it is there than around any of those: once its own line has gone, the other one stands in
+    /// the file alone. Nil: nobody has looked yet.
+    var twins: [Twin]?, wasTwins: [Twin]?
     var place = Place.unsure
     var words = ""
 
@@ -134,7 +148,13 @@ extension ChatLineNote {
             (line.kind == .removed) == own.removed && (line.text == own.text || sent && File.bare(Self.plain(line.text)) == File.bare(Self.unguarded(own.text)))
         }
         let all = (0 ... hunk.lines.count - lines.count).filter { at in lines.indices.allSatisfy { same(hunk.lines[at + $0], lines[$0]) } }.map { $0 ... $0 + lines.count - 1 }
-        guard all.count > 1, !sent else { return all.count == 1 ? all[0] : nil }
+        guard all.count > 1, !sent else {
+            guard let one = all.first, !sent, !(now.above.isEmpty && now.below.isEmpty), !Self.lacks("twins") else { return all.count == 1 ? all[0] : nil }
+            // Alone in this part it may still be another line of the file.
+            let here = Self.beside(one, in: hunk, without: .removed, from: 1, numbered: false)
+            let above = zip(here.above, now.above).prefix { $0 == $1 }.count, below = zip(here.below, now.below).prefix { $0 == $1 }.count
+            return ((removed ? nil : twins) ?? [Twin(above: 0, below: 0)]).allSatisfy { above > $0.above || below > $0.below } ? one : nil
+        }
         func alike(_ rows: ClosedRange<Int>, _ count: Int) -> Bool {
             let here = Self.beside(rows, in: hunk, without: .removed, from: 1, numbered: false)
             return here.above.prefix(count) == now.above.prefix(count) && here.below.prefix(count) == now.below.prefix(count)
@@ -192,64 +212,89 @@ extension ChatLineNote {
     /// Looks the lines up by what they say, and where they are more than once by what stands beside them. The number that Review has
     /// is the one of the turn that made the change: it decides only between places that are alike in all of that.
     ///
-    /// `known`: they have to stand between the same lines.
-    private func find(_ lines: [String], _ beside: Beside, in all: [ArraySlice<UInt8>], known: Bool = false) -> Found {
+    /// `back`: they were taken out, and are there again only between the same lines.
+    private func find(_ lines: [String], _ beside: Beside, _ twins: inout [Twin]?, in all: [ArraySlice<UInt8>], back: Bool = false) -> Found {
         // A line that went to the model shortened may be another one that begins the same.
         if sent, more > 0 || lines.contains(where: Self.cut) { return .unsure }
         let wanted = lines.map { File.bare(sent ? Self.unguarded($0) : $0) }
-        return find(wanted.count, beside, in: all, known: known) { line, index in
+        return find(wanted.count, beside, &twins, in: all, back: back) { line, index in
             line == wanted[index] || sent && !line.isEmpty && Self.plain(String(decoding: line, as: UTF8.self)).utf8.elementsEqual(wanted[index])
         }
     }
-    private func find(_ count: Int, _ beside: Beside, in all: [ArraySlice<UInt8>], known: Bool, _ same: (ArraySlice<UInt8>, Int) -> Bool) -> Found {
+    private func find(_ count: Int, _ beside: Beside, _ twins: inout [Twin]?, in all: [ArraySlice<UInt8>], back: Bool = false, _ same: (ArraySlice<UInt8>, Int) -> Bool) -> Found {
         guard count > 0, count <= all.count else { return .none }
         let above = beside.above, below = beside.below, found = (0 ... all.count - count).filter { at in (0 ..< count).allSatisfy { same(all[at + $0], $0) } }
-        guard !found.isEmpty else { return .none }
+        guard !found.isEmpty else {
+            if back { twins = [] }
+            return .none
+        }
         if Self.lacks("beside") { return .at(beside.number.map { $0 - 1 }.flatMap { found.contains($0) ? $0 : nil } ?? found[0]) }
         /// How many of the lines that stood above and below stand there, one after another.
-        func alike(_ at: Int) -> (above: Int, below: Int) {
+        func alike(_ at: Int) -> Twin {
             let up = above.indices.prefix { at - 1 - $0 >= 0 && File.mark(all[at - 1 - $0]) == above[$0] }.count
-            return (up, below.indices.prefix { at + count + $0 < all.count && File.mark(all[at + count + $0]) == below[$0] }.count)
+            return Twin(above: up, below: below.indices.prefix { at + count + $0 < all.count && File.mark(all[at + count + $0]) == below[$0] }.count)
         }
-        if !above.isEmpty || !below.isEmpty {
-            let near = found.map { ($0, alike($0)) }, both = near.filter { $0.1.above >= min(1, above.count) && $0.1.below >= min(1, below.count) }
-            if both.count == 1 { return .at(both[0].0) }
-            if both.count > 1 {
-                let whole = both.filter { $0.1 == (above.count, below.count) }.map(\.0)
-                if whole.count == 1 { return .at(whole[0]) }
-                return beside.number.map { whole.contains($0 - 1) } == true ? .at(beside.number! - 1) : .unsure
-            }
+        let near = found.map { (at: $0, beside: alike($0)) }, place = choose(near, beside, twins, back: back, says: { at in
+            all[at ..< at + count].contains { $0.contains { $0 >= 0x80 || (0x30 ... 0x39).contains($0) || (0x61 ... 0x7A).contains($0 | 0x20) } }
+        })
+        if case .at(let at) = place { twins = Twin.nearest(near.filter { $0.at != at }.map(\.beside)) } else if back || twins == nil { twins = Twin.nearest(near.map(\.beside)) }
+        return place
+    }
+    /// The one of the places that is the note's. `says`: whether its lines have a letter or a digit.
+    private func choose(_ near: [(at: Int, beside: Twin)], _ beside: Beside, _ twins: [Twin]?, back: Bool, says: (Int) -> Bool) -> Found {
+        let strict = !Self.lacks("twins"), full = Twin(above: beside.above.count, below: beside.below.count)
+        let own = near.filter { one in !strict || twins?.allSatisfy { one.beside.above > $0.above || one.beside.below > $0.below } ?? true }
+        if full != Twin(above: 0, below: 0) {
+            let both = own.filter { $0.beside.above >= min(1, full.above) && $0.beside.below >= min(1, full.below) }, whole = near.filter { $0.beside == full }.map(\.at)
+            // Review shows it as taken out: looked for the first time, it is back only with all that stood around it.
+            if both.count == 1, !strict || !back || twins != nil || whole == [both[0].at] { return .at(both[0].at) }
+            if both.count > 1, whole.count == 1 { return .at(whole[0]) }
+            if whole.count > 1, let number = beside.number, whole.contains(number - 1) { return .at(number - 1) }
+            if both.count > 1 || whole.count > 1 { return .unsure }
             // What stood right beside them was changed too: three lines in a row on the other side tell as well.
-            let one = near.filter { max($0.1.above, $0.1.below) >= 3 }
-            if !known, one.count == 1 { return .at(one[0].0) }
+            let one = own.filter { max($0.beside.above, $0.beside.below) >= 3 }
+            if !back, one.count == 1 { return .at(one[0].at) }
         }
-        if known { return .none }
+        if back { return .none }
         // A bracket alone may be anybody's.
-        return found.count == 1 && (Self.lacks("bracket") || all[found[0] ..< found[0] + count].contains { $0.contains { $0 >= 0x80 || (0x30 ... 0x39).contains($0) || (0x61 ... 0x7A).contains($0 | 0x20) } }) ? .at(found[0]) : .unsure
+        guard near.count == 1, Self.lacks("bracket") || says(near[0].at) else { return .unsure }
+        // Nothing that stood around it is left. It is still the one where there was no other, or, looked for the first time, at Review's number.
+        let alone = twins.map(\.isEmpty) ?? beside.number.map { $0 - 1 == near[0].at } ?? (full == Twin(above: 0, below: 0))
+        return alone || !strict ? .at(near[0].at) : .unsure
     }
 
     /// The place of the note's lines in the file as it is.
-    func placed(in file: File) -> Place {
+    func placed(in file: File) -> Place { looked(in: file).place }
+    /// The note with that place, and with the others that have the same words.
+    func looked(in file: File) -> ChatLineNote {
+        var note = self
+        note.place = note.look(in: file)
+        return note
+    }
+    private mutating func look(in file: File) -> Place {
+        var twins = twins, wasTwins = wasTwins
+        defer { (self.twins, self.wasTwins) = (twins, wasTwins) }
         switch file {
         case .missing: return .deleted
         case .unread: return removed ? .removed(after: nil) : .unsure
         case .lines(let all):
             guard removed else {
                 let own = lines.filter { !$0.removed }.map(\.text)
-                switch find(own, now, in: all) {
-                case .at(let at): return .lines(at + 1, at + own.count)
+                switch find(own, now, &twins, in: all) {
+                // Read back from a message, nothing tells it from another one but the number that it went with.
+                case .at(let at): return !sent || place == .lines(at + 1, at + own.count) || Self.lacks("twins") ? .lines(at + 1, at + own.count) : .unsure
                 case .none: return .gone
                 case .unsure: return .unsure
                 }
             }
             // Put back since, they are lines like any other.
-            if let was, !Self.lacks("back"), case .at(let at) = find(lines.map(\.text), was, in: all, known: true) { return .lines(at + 1, at + lines.count) }
+            if let was, !Self.lacks("back"), case .at(let at) = find(lines.map(\.text), was, &wasTwins, in: all, back: true) { return .lines(at + 1, at + lines.count) }
             guard let before = now.above.first else {
                 // Nothing stood over them: that is the file's start, if what came after them is still its first line.
                 return now.number == 0 && now.below.first == all.first.map({ File.mark($0) }) ? .removed(after: 0) : .removed(after: nil)
             }
             let rest = Beside(above: Array(now.above.dropFirst()), below: now.below, number: now.number)
-            if case .at(let at) = find(1, rest, in: all, known: false, { line, _ in File.mark(line) == before }) { return .removed(after: at + 1) }
+            if case .at(let at) = find(1, rest, &twins, in: all, { line, _ in File.mark(line) == before }) { return .removed(after: at + 1) }
             return .removed(after: nil)
         }
     }
@@ -272,8 +317,7 @@ extension ChatLineNote {
                 note.path = now
                 file = read()
             }
-            note.place = note.placed(in: file)
-            return note
+            return note.looked(in: file)
         }
     }
 }
@@ -545,7 +589,7 @@ extension ChatLineNote {
     }
 
     /// About how many bytes it takes in the kept list.
-    var size: Int { 200 + path.utf8.count + words.utf8.count + [now, was ?? Beside()].reduce(0) { $0 + 24 * ($1.above.count + $1.below.count) } + lines.reduce(0) { $0 + $1.text.utf8.count + 30 } }
+    var size: Int { 200 + path.utf8.count + words.utf8.count + [now, was ?? Beside()].reduce(0) { $0 + 24 * ($1.above.count + $1.below.count) } + 30 * ((twins ?? []).count + (wasTwins ?? []).count) + lines.reduce(0) { $0 + $1.text.utf8.count + 30 } }
     /// The same note with no more of its lines than the model gets. Where they are can't be told by that.
     var short: ChatLineNote {
         var short = self
@@ -553,6 +597,7 @@ extension ChatLineNote {
         short.lines = sent ? Array(texts) : texts.map { Line(text: Self.plain(String($0.text.unicodeScalars.dropFirst(left))), removed: $0.removed) }
         short.more = count - texts.count
         (short.sent, short.now, short.was, short.part, short.row, short.place) = (true, Beside(), nil, nil, nil, removed ? .removed(after: nil) : .unsure)
+        (short.twins, short.wasTwins) = (nil, nil)
         return short
     }
     /// Whether the app could have written it.
@@ -593,9 +638,9 @@ extension ChatSessionController {
         let mine = notes
         guard !mine.isEmpty else { return }
         for note in await looked(mine) {
-            guard let index = attachments.firstIndex(where: { $0.note?.id == note.id }), attachments[index].note?.place != note.place || attachments[index].note?.path != note.path else { continue }
-            attachments[index].note?.place = note.place
-            attachments[index].note?.path = note.path
+            guard let index = attachments.firstIndex(where: { $0.note?.id == note.id }), var own = attachments[index].note else { continue }
+            (own.place, own.path, own.twins, own.wasTwins) = (note.place, note.path, note.twins, note.wasTwins)
+            if own != attachments[index].note { attachments[index].note = own }
         }
     }
 
@@ -608,6 +653,12 @@ extension ChatSessionController {
         guard keepNoting() else { return }
         if let mine = notes.first(where: { $0.path == note.path && $0.lines == note.lines && $0.now == note.now }) { return write(mine.id) }
         noting = ChatNoting(note: note)
+        // The other places with the same words are counted while the line is there, before a Revert takes it out.
+        Task {
+            guard let seen = await looked([note]).first, noting?.note.id == note.id, noting?.again == false else { return }
+            noting?.note.twins = seen.twins
+            noting?.note.wasTwins = seen.wasTwins
+        }
     }
     /// Opens the field on a note that waits: in Review, or over its chip.
     func write(_ note: UUID, chip: Bool = false) {

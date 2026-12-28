@@ -164,7 +164,8 @@ extension Tests {
         at(9 ... 9, whole(["one more"], above, own, below, own), .unsure, "and with neither there nobody knows which")
         at(11 ... 11, whole(["a", "}", "b"], ["}", "c"]), .unsure, "A bracket whose neighbours have gone isn't guessed")
         at(11 ... 11, whole(["a", "}", "b"]), .unsure, "also where there is only one")
-        at(10 ... 10, whole(["a", "  return round(total);", "b"]), .lines(2, 2), "A line that says something and is there once is found without them")
+        at(10 ... 10, whole(["a", "  return round(total);", "b"]), .unsure, "A line that is there once, with nothing around it that stood there, is a guess for whoever has not seen it before")
+        check(note(10 ... 10).looked(in: left).placed(in: whole(["a", "  return round(total);", "b"])) == .lines(2, 2), "and is found without them where there was no other")
         at(9 ... 9, whole(above, below), .gone, "A line that isn't there any more has none")
         at(9 ... 11, whole(above, own.filter { $0 != "}" }, below), .gone, "nor have several of which one has gone")
         at(9 ... 9, .missing, .deleted, "The file was deleted")
@@ -192,9 +193,30 @@ extension Tests {
         let blank = part(" a\n+\n b", old: 1, new: 1)
         at(1 ... 1, file("x\na\n\nb\n\n"), .lines(3, 3), "An empty line goes by its neighbours", of: blank)
 
+        // The same words elsewhere in the file. Once the note's own line has gone, as by Revert, the other one stands there alone.
+        let line = own[3], other = ["function other() {", line, "  log();", "}"], close = ["x();", own[2], line, own[4], "y();"]
+        for (what, twin) in [("elsewhere", other), ("between the same lines", close)] {
+            let seen = note(9 ... 9).looked(in: whole(above, own, below, twin)), gone = own.filter { $0 != line }
+            check(seen.place == .lines(39, 39), "\(what): with another one there it has its own number: \(seen.place)")
+            check(seen.placed(in: whole(above, gone, below, twin)) == .unsure, "\(what): with its own gone it doesn't get the other's: \(seen.placed(in: whole(above, gone, below, twin)))")
+            let after = seen.looked(in: whole(above, gone, below, twin))
+            check(after.placed(in: whole(["one"], above, own, below, twin)) == .lines(40, 40) && seen.placed(in: whole(twin, above, own, below)) == .lines(39 + twin.count, 39 + twin.count), "\(what): there again, or moved, it is found: \(after.placed(in: whole(["one"], above, own, below, twin)))")
+            check(seen.placed(in: whole(above, own.map { $0 == own[4] ? "  return total;" : $0 }, below, twin)) == .lines(39, 39), "\(what): also with the line under it changed: \(seen.placed(in: whole(above, own.map { $0 == own[4] ? "  return total;" : $0 }, below, twin)))")
+        }
+        let copies = note(9 ... 9).looked(in: whole(above, own, below, own))
+        check(copies.place == .lines(39, 39) && copies.placed(in: whole(above, below, own)) == .unsure, "Of two that nothing tells apart the one that is left may be either: \(copies.placed(in: whole(above, below, own)))")
+        // A removed line: the one before it, and itself put back.
+        let before = own[2], taken = note(7 ... 7).looked(in: whole(above, own, below, ["a", before, "b"], ["  return total;"]))
+        check(taken.place == .removed(after: 38), "Of a removed line the one before it is told from another like it: \(taken.place)")
+        check(taken.placed(in: whole(above, own.filter { $0 != before }, below, ["a", before, "b"])) == .removed(after: nil), "and with that gone the other's number isn't given: \(taken.placed(in: whole(above, own.filter { $0 != before }, below, ["a", before, "b"])))")
+        let same = ["q();", old[6], old[7], old[8], "r();"], out = note(7 ... 7).looked(in: whole(above, own, below, same))
+        check(out.place == .removed(after: 38) && out.placed(in: whole(above, old, below, same)) == .lines(43, 43), "The same line between the same two elsewhere isn't it put back, and once it is, it is: \(out.place), \(out.placed(in: whole(above, old, below, same)))")
+
         // A note from a message has nothing beside it.
         func back(_ rows: ClosedRange<Int>) -> ChatLineNote { ChatLineNote.parted(note(rows, "x", .lines(1, 1)).told(noteFolder)).notes.first ?? note(rows) }
-        check(back(9 ... 9).placed(in: moved) == .lines(41, 41) && back(11 ... 11).placed(in: moved) == .unsure && back(9 ... 9).placed(in: whole(above)) == .gone, "One that is written again is looked up by its words alone: \(back(9 ... 9).placed(in: moved)) \(back(11 ... 11).placed(in: moved))")
+        func went(_ first: Int) -> ChatLineNote { ChatLineNote.parted(note(9 ... 9, "x", .lines(first, first)).told(noteFolder)).notes[0] }
+        check(went(41).placed(in: moved) == .lines(41, 41) && went(39).placed(in: moved) == .unsure && back(11 ... 11).placed(in: moved) == .unsure && back(9 ... 9).placed(in: whole(above)) == .gone,
+              "One that is written again is looked up by its words and the number it went with: \(went(41).placed(in: moved)) \(went(39).placed(in: moved))")
         let long = String(repeating: "x", count: 400), cut = ChatLineNote.parted(ChatLineNote(path: "a", lines: [.init(text: long)], place: .lines(1, 1), words: "x").told(noteFolder)).notes[0]
         check(cut.placed(in: file(long)) == .unsure && ChatLineNote(path: "a", lines: [.init(text: long)]).placed(in: file("a\n" + long)) == .lines(2, 2) && ChatLineNote(path: "a", lines: [.init(text: long)]).placed(in: file("a\n" + long + "y")) == .gone, "A line that was cut is only sure while all of it is known")
 
@@ -213,6 +235,9 @@ extension Tests {
         check(under([note(9 ... 9), note(3 ... 5)], [start, cart, later]) == ["1: 3...5", "1: 9...9"] && under([note(9 ... 9)], [start, later]) == ["1: 3...3"] && under([note(7 ... 7)], [start, later]).isEmpty && under([note(9 ... 9, path: noteFolder + "/src/b.ts")], [cart]).isEmpty,
               "A note stands in the part it was written on, or in the one that has its line now: \(under([note(9 ... 9), note(3 ... 5)], [start, cart, later])) \(under([note(9 ... 9)], [start, later]))")
         check(note(9 ... 11).rows(in: cart) == 9 ... 11 && note(7 ... 7).rows(in: cart) == 7 ... 7 && note(9 ... 9).rows(in: start) == nil, "Its rows in the part it is of")
+        // Another part has the same line between others: the note doesn't move there.
+        let foreign = part(" function other() {\n+  const total = items.reduce((sum, i) => sum + i.price * i.count, 0);\n+  log();\n }", old: 80, new: 82)
+        check(under([note(9 ... 9)], [start, foreign]).isEmpty && under([note(9 ... 9).looked(in: left)], [start, foreign]) == ["1: 1...1"], "It isn't shown under another line of the same words, unless the file had only one: \(under([note(9 ... 9)], [start, foreign]))")
         check(note(1 ... 1, of: made).rows(in: made) == 1 ... 1 && note(2 ... 2, of: made).rows(in: made) == 2 ... 2 && back(9 ... 9).rows(in: cart) == 9 ... 9, "also where two are alike, and of one that is written again: \(String(describing: back(9 ... 9).rows(in: cart)))")
     }
 
@@ -458,9 +483,11 @@ extension Tests {
         check(talk.unsent.text == "held" && talk.unsent.files.isEmpty, "Unchanged, they are the conversation’s and not kept")
         talk.attachments[0].note?.words = "Better"
         check(talk.unsent.files.compactMap(\.note).map(\.words) == ["Better"], "A note that was changed is")
+        await talk.lookUpNotes()
+        check(talk.notes.map(\.title) == ["cart.ts:39"], "Where nothing has moved it has the number it went with: \(talk.notes.map(\.title))")
         try shop.lay(4)
         await talk.lookUpNotes()
-        check(talk.notes.map(\.title) == ["cart.ts:43"], "Looked up anew: \(talk.notes.map(\.title))")
+        check(talk.notes.map(\.title) == ["cart.ts"], "Looked up anew: nothing tells whether the line further down is the one it was on: \(talk.notes.map(\.title))")
         talk.cancelEdit()
         check(talk.draft == "held" && talk.notes.isEmpty, "Cancel leaves the message as it was")
         talk.draft = ""

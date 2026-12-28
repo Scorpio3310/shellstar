@@ -1931,7 +1931,14 @@ actor TurnUndo {
             undone.stayed += undone.files.filter { now.files[$0] != before.files[$0] && !known.contains($0) }
             undone.finished = true
             guard let index = try? index(of: turn.id) else { return }
-            update { $0.turns[index].undone = undone }
+            // In a repository inside it was Review that put files back, which has no Redo and goes on where it stopped.
+            update { $0.turns[index].undone = outer == nil ? undone : nil }
+        }
+        for via in Set(try opened().turns.flatMap { ($0.inner ?? []).map(\.via) }) {
+            child(via).assumeIsolated { inner in
+                guard fm.fileExists(atPath: inner.place.appendingPathComponent("turns.json").path) else { return }
+                _ = try? inner.held { () throws(UndoReason) in try inner.recover() }
+            }
         }
     }
 

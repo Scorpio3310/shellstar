@@ -113,6 +113,28 @@ extension Tests {
 
     // MARK: Only read
 
+    /// The app went as Review put files back in a repository inside: the next start clears up there, and it can be done again.
+    static func undoInnerQuits(_ root: URL) async throws {
+        let counter = UndoStep(), bench = try UndoBench(root, "inner quits", step: counter)
+        for name in ["a.txt", "b.txt"] { try bench.write("web/" + name, "1\n") }
+        try bench.git(["init", "-q", "-b", "main", "web"])
+        await bench.store.warm()
+        guard let turn = try await bench.turn({ for name in ["a.txt", "b.txt"] { try bench.write("web/" + name, "2\n") } }) else { return check(false, "inner quits: a turn") }
+        let back = ["web/a.txt", "web/b.txt"].map { UndoBack(path: UndoPath($0), turns: [turn.id]) }, copy = root.appendingPathComponent("inner-quit"), aside = root.appendingPathComponent("inner-quit-aside")
+        // Its new self lies beside the first file, and nothing has changed places yet.
+        counter.at(1) { copyfile(bench.base.path, copy.path, nil, copyfile_flags_t(COPYFILE_ALL | COPYFILE_RECURSIVE | COPYFILE_CLONE)) }
+        _ = await bench.store.takeBack(back)
+        counter.at(0) {}
+        rename(bench.base.path, aside.path)
+        rename(copy.path, bench.base.path)
+        func spare() -> Bool { ((try? fm.contentsOfDirectory(atPath: bench.path("web"))) ?? []).contains { $0.hasPrefix(".shellstar-undo-") } }
+        let left = spare(), store = TurnUndo(folder: bench.store.folder, place: bench.place, limits: bench.store.limits, tools: UndoFuzz.tools(bench.base))
+        _ = await store.turns(harness: "h", session: "s")
+        check(left && !spare(), "inner quits: what was cut short leaves nothing in the repository: \(left)")
+        let taken = try await store.takeBack(back).get()
+        check(taken.done.count == 2 && taken.stayed.isEmpty && bench.read("web/a.txt") == "1\n" && bench.read("web/b.txt") == "1\n", "inner quits: and the files go back then: \(taken.done.map(\.text)) \(taken.stayed.map(\.text))")
+    }
+
     /// The promise: nothing in a repository of the person's is written, neither its list of files, its stash nor its hooks, not even the
     /// time of one of its files, and nothing it names is run. That is so for the project's own repository and for each one inside it,
     /// with turns, looks, Undo, Redo, Review and tidying.

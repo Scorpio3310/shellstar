@@ -13,7 +13,7 @@ extension Tests {
         undoEdits()
         let parts: [(String, @MainActor (URL) async throws -> Void)] = [
             ("whole", undoWhole), ("stays", undoStays), ("letters", undoLetters), ("links", undoLinks), ("company", undoCompany),
-            ("repositories", undoRepositories), ("inner", undoInner), ("lends", undoInnerLends), ("secrets", undoSecrets), ("folders", undoFolders), ("limits", undoLimits), ("room", undoRoom), ("waits", undoWaits),
+            ("repositories", undoRepositories), ("inner", undoInner), ("innerquits", undoInnerQuits), ("lends", undoInnerLends), ("secrets", undoSecrets), ("folders", undoFolders), ("limits", undoLimits), ("room", undoRoom), ("waits", undoWaits),
             ("late", undoLate), ("gone", undoGone), ("twice", undoTwice), ("many", undoMany), ("upkeep", undoUpkeep), ("quits", undoQuits),
             ("others", undoOthers), ("chat", undoChat), ("box", undoBox), ("review", undoReview),
         ]

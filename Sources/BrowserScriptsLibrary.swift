@@ -1074,6 +1074,8 @@ extension PageScripts {
       // What the press of a click meets, as the events themselves tell it, in every document that is within reach.
       let press = null;
       const PRESSES = ['mousedown', 'contextmenu', 'click'];
+      // The page itself, which every press has in its path: one that met nothing else has met no other element.
+      const ground = n => n === n.ownerDocument.documentElement || n === n.ownerDocument.body;
       function expectPress(aim, control) {
         if (press) press.end();
         const views = [], met = {}, as = identity(control);
@@ -1088,7 +1090,7 @@ extension PageScripts {
           const path = e.composedPath(), node = [aim, control, ...(control.labels || [])].find(n => path.includes(n)) || (aim.isConnected ? null : drawnAnew(path, as)), it = !!node;
           if (it && e.type === 'mousedown') met.node = node;
           if (!it && !met.other && e.type !== 'click') met.other = path.find(n => n.nodeType === 1) || null;
-          met[e.type] = it ? 'it' : met.other && path.includes(met.other) ? 'other' : 'page';
+          met[e.type] = it ? 'it' : met.other && !ground(met.other) && path.includes(met.other) ? 'other' : 'page';
         };
         for (const v of views) for (const type of PRESSES) v.addEventListener(type, hear, true);
         press = { met, as, aim, end() { for (const v of views) for (const type of PRESSES) { try { v.removeEventListener(type, hear, true); } catch (_) {} } } };
@@ -1130,7 +1132,7 @@ extension PageScripts {
         }
         const control = el && controlOf(el), aim = el && aimOf(el, control), met = a.pressed && press ? press.met : {};
         const under = !!el && strikes(deepHit(a.x, a.y), aim, control), out = { pressed: !!a.pressed, press: met.mousedown || null, menu: met.contextmenu || null, click: met.click || null,
-          other: met.other ? sketch(met.other) : null, under, anew: !!met.node && !met.node.isConnected && under, x: null, y: null };
+          other: met.other && !ground(met.other) ? sketch(met.other) : null, under, anew: !!met.node && !met.node.isConnected && under, x: null, y: null };
         const astray = a.pressed && met.mousedown !== 'it' && (!under || !!met.mousedown);
         if (under && !astray) return out;
         let spot = null;

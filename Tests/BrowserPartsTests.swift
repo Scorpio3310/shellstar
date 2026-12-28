@@ -366,13 +366,13 @@ extension Tests {
 
     /// Moves the page as the pointer comes to its place, after the click was aimed.
     private final class Mover: BrowserPointer {
-        var tab: BrowserTab?, script = ""
+        var tab: BrowserTab?, script = "", move = "up()"
         /// Or at the last moment, when it is asked for the so-manieth time whether the agent may go on.
         var turns = 0, at = 1
         func last(_ proceeds: @escaping @MainActor () async -> Bool) {
             tab?.proceeds = { [self] in
                 turns += 1
-                if turns == at { _ = try? await tab?.evaluate("up()", in: .page) }
+                if turns == at { _ = try? await tab?.evaluate(move, in: .page) }
                 return await proceeds()
             }
         }
@@ -450,6 +450,13 @@ extension Tests {
         reply = await bench.send(.fill, BrowserArguments(ref: "Name", text: "Ada"))
         var name = await engineValue(tab, "[g('name').value, g('town').value, opened].join('|')")
         check(reply.ok && name == "Ada||1", "The text goes into the field it is for when the page moves, with one click there: \(name) \(reply.text)")
+        // So it is when nothing but the page itself has come under the pointer.
+        (mover.turns, mover.move) = (0, "g('name').style.top = '360px'")
+        _ = await engineValue(tab, "(reset(), opened = 0, g('name').style.cssText = 'position:absolute;top:260px')")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Name", text: "Eve"))
+        name = await engineValue(tab, "[g('name').value, g('town').value, opened, n.downs].join('|')")
+        check(reply.ok && name == "Eve||1|2", "A field that leaves nothing under the pointer is gone after too, and clicked once: \(name) \(reply.text)")
+        _ = await engineValue(tab, "(g('name').style.cssText = '', 0)")
         tab.proceeds = proceeds
         // One that gives way at the press has had it: a second would close what the first has opened.
         _ = await engineValue(tab, "(reset(), opened = 0, on = 'up', g('name').value = '')")

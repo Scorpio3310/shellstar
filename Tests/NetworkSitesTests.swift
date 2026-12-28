@@ -103,7 +103,7 @@ extension Tests {
         func says(_ stand: SiteStand, above: String? = nil, blocked: Bool, from: String? = nil) -> String { NetworkWords.site(stand, above: above, blocked: blocked, from: from, harness: "Claude Code") }
         let shut = stand(off.name, .blocked), said = stand(on.name, .unsaid), passed = stand("registry.npmjs.org", .allowed(npm))
         check(says(shut, blocked: false, from: "coffee-store") == "Blocked · coffee-store" && says(shut, blocked: true, from: "this chat") == "Blocked · this chat" && says(said, blocked: false, from: "this chat") == "Not blocked now · this chat"
-              && says(said, above: "github.com", blocked: false) == "Blocked with github.com" && says(said, blocked: true) == "Blocked, as everything else is"
+              && says(said, above: "github.com", blocked: false) == "Blocked with github.com" && says(SiteStand(OwnSite(name: "gist.github.com"), always: false, keeping: .kept), above: "github.com", blocked: false) == "Blocked with github.com" && says(said, blocked: true) == "Blocked, as everything else is"
               && says(passed, blocked: true, from: "this chat") == "Allowed · this chat" && says(passed, blocked: false) == "Not blocked now", "Each row says what is so now")
         check(says(stand(passed.name, .allowed(npm.filter(\.commands))), blocked: true) == "Allowed for commands" && says(stand(passed.name, .allowed(npm.filter { !$0.commands })), blocked: true) == "Allowed for Claude Code"
               && says(stand(passed.name, .allowed(npm), shares: true), blocked: true) == "Allowed, with others at its provider" && says(stand("shop.test", .unsaid, here: true), blocked: true, from: "this chat") == "On this Mac, not blocked"

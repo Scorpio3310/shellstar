@@ -15,6 +15,8 @@ struct ToolCall: Sendable, Equatable {
     /// When it started, or, when only its end was told, as far back as it may have started: the end of the call
     /// before it, at most `NetworkHub.reach` before its own end.
     var from: Date
+    /// Only its end was told, as Codex does: when it started is a guess, and it may have been long after.
+    var guessed = false
     /// When it ended. Nil while it runs, or when its end was never told: it then covers `NetworkHub.reach` from its start.
     var to: Date?
 
@@ -57,7 +59,7 @@ extension NetworkHub {
             let earlier = list.last.map { $0.to ?? $0.from } ?? .distantPast
             call = ToolCall(name: tool.name, id: tool.id, host: tool.host, command: tool.command,
                             from: tool.phase == .pre ? time : max(earlier, time.addingTimeInterval(-Self.reach)),
-                            to: tool.phase == .pre ? nil : time)
+                            guessed: tool.phase != .pre, to: tool.phase == .pre ? nil : time)
             list.append(call)
             if list.count > Self.recentCalls { list.removeFirst(list.count - Self.recentCalls) }
         }
@@ -76,7 +78,10 @@ extension NetworkHub {
     ///   by that tool: `Tool · WebFetch`, the host in the details;
     /// - one a program under the harness made while a command ran was made by that command: `Command · npm install`.
     /// A connection known to be the model's, an MCP server's or another tool's keeps its cause, and so does one whose
-    /// program is not known. Called by `record` for every connection, with the chat's calls.
+    /// program is not known. So does one of a program that the harness started by itself, such as Codex's git for its plugins: what it was
+    /// for is known by its own processes, and a command that ran at about that time says nothing of it. Of a command whose start nobody
+    /// told only the connections of its own program are its. A cause that is missing is better than a wrong one. Called by `record` for every
+    /// connection, with the chat's calls.
     nonisolated static func label(_ flow: NetFlow, calls: [ToolCall]) -> NetFlow {
         guard !calls.isEmpty, !flow.chain.isEmpty else { return flow }
         switch flow.cause {
@@ -95,10 +100,11 @@ extension NetworkHub {
             result.cause = .tool(call.name)
             result.detail = call.host
         } else {
+            if case .harness = flow.cause { return flow }
             // A command whose program made the connection before any other: `npm view` for a connection of npm's.
             let program: String? = if case .command(let known) = flow.cause { known.split(separator: " ").first.map(String.init) } else { flow.chain.last }
             let commands = fitting.filter { $0.command != nil }
-            guard let words = (commands.first { $0.program != nil && $0.program == program } ?? commands.first)?.command else { return flow }
+            guard let words = (commands.first { $0.program != nil && $0.program == program } ?? commands.first { !$0.guessed })?.command else { return flow }
             if case .command = flow.cause {
                 if result.detail == nil { result.detail = words }
                 return result

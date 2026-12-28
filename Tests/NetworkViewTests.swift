@@ -20,6 +20,7 @@ extension Tests {
         try await networkViewTakenBack(temp)
         try await networkViewBrowser(temp)
         try await networkViewSearch(temp)
+        networkViewFreed()
         try await networkViewWindow(temp)
         try await networkViewHistoryWindow(temp)
     }
@@ -561,6 +562,15 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         hub.arrange(chat.id, allowing: true) { $0.allow(site, SitePass(commands: true), given: true) }
         state.say(site, on: false, in: chat, always: false, on: hub)
         check(hub.list(chat.id) == ChatSites(on: [site]), "The same for one from its project's list: \(hub.list(chat.id))")
+    }
+
+    /// A row under Stopped whose site the person has unblocked says so, and has Block again.
+    private static func networkViewFreed() {
+        let flow = { (stopped: NetStop) in NetFlow(id: 1, chat: UUID(), started: .now, ended: .now, host: "video.example", address: "video.example:443", port: 443, seenBy: .proxy, cause: .command("curl"), outcome: .blocked, stopped: stopped) }
+        let site = NetPlace.list([flow(.site)], harness: "Claude Code")[0], internet = NetPlace.list([flow(.internet)], harness: "Claude Code")[0]
+        check(NetPlaceRow.freed(site, .block("video.example", asks: false)) == "Let through from now on" && NetPlaceRow.freed(site, .unblock("video.example")) == nil && NetPlaceRow.freed(site, nil) == nil
+              && NetPlaceRow.freed(internet, .block("video.example", asks: false)) == nil, "A site that was unblocked says under Stopped that it is let through from now on")
+        check(NetPlaceRow.line(.other("Let through from now on"), site).hasPrefix("Let through from now on · "), "before what it was stopped for")
     }
 
     /// A web search that the model's server answers for Claude Code goes out from there: it is a row of its own, and nobody says that nothing left.

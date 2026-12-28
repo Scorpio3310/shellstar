@@ -405,6 +405,7 @@ extension Tests {
         EngineDoor.sweep(store)
         check(!fm.fileExists(atPath: old.path) && !fm.fileExists(atPath: list.path) && fm.fileExists(atPath: mine.path), "What the doors of an app that ended left behind is cleared up")
         check(EngineDoor.serves("/Applications/Ollama.app/Contents/Resources/ollama", ["ollama", "serve"]) && EngineDoor.serves("/usr/bin/python3", ["python3", "-m", "mlx_lm.server"]) && !EngineDoor.serves("/usr/bin/python3", ["python3", "-m", "http.server"]), "A program that serves models is known by its name")
+        check(EngineDoor.ports.withLock { $0 }.isSuperset(of: [11434, 1234]), "Ollama and LM Studio are shut at their usual ports before they run")
         check(NetworkBlock.unheld["openclaw"] != nil && NetworkBlock.unheld.count == 1
               && NetworkAnswer(NetSummary(), blocked: true, unheld: "OpenClaw").title == "This chat doesn’t start" && NetworkAnswer(NetSummary(), blocked: false, unheld: "OpenClaw").title.hasPrefix("Nothing")
               && NetworkWords.block(on: false, wait: nil, place: nil, allowed: 0, harness: "openclaw").hasPrefix("Can’t help here") && NetworkHub.gap(of: "openclaw")?.contains("Block Internet") == false, "OpenClaw, whose gateway asks the engine itself, isn't offered Block Internet as if it held")

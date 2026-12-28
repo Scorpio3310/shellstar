@@ -238,7 +238,8 @@ extension NetworkHub {
     func canBlock(_ flow: NetFlow) -> String? {
         guard flow.service == nil, !blocked.contains(flow.chat), ruleable(flow.chat), let host = flow.host, let name = NetSite.listed(host),
               (rules[flow.chat] ?? NetRules()).covering(name) == nil else { return nil }
-        return name
+        // As typed into the list: of www.example.com it is example.com that is meant. Another name in front is a site of its own.
+        return name.hasPrefix("www.") ? NetSite.listed(String(name.dropFirst(4))) ?? name : name
     }
     /// Whether the chat can have rules: its proxy sees its connections, and is the only way out for all its programs once
     /// they start in the sandbox.

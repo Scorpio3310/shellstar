@@ -137,7 +137,9 @@ extension Tests {
             NetFlow(id: 1, chat: chat, started: .now, host: host, address: "a:443", port: 443, seenBy: .proxy, chain: ["claude"], cause: .unknown)
         }
         hub.set(chat, NetSwitches())
-        check(hub.canBlock(flow("WWW.Video.example")) == "www.video.example" && hub.canBlock(flow("10.0.0.1")) == nil && hub.canBlock(flow("localhost")) == nil && hub.canBlock(flow(nil)) == nil,
+        check(hub.canBlock(flow("docs.video.example")) == "docs.video.example" && hub.canBlock(flow("www.example")) == "www.example" && hub.canBlock(flow("www.github.io")) == "www.github.io",
+              "Another name in front is a site of its own, and so is one that has nothing else")
+        check(hub.canBlock(flow("WWW.Video.example")) == "video.example" && hub.canBlock(flow("10.0.0.1")) == nil && hub.canBlock(flow("localhost")) == nil && hub.canBlock(flow(nil)) == nil,
               "Block This Site is offered for a site by its name")
         hub.block(chat, site: "video.example")
         check(hub.sites[chat] == ["video.example"] && hub.canBlock(flow("www.video.example")) == nil && told == [chat] && !hub.holds(chat) && hub.own[chat]?.sites == ["video.example"],

@@ -10,8 +10,9 @@ extension NetworkWords {
         if stand.here, above == nil { return blocks ? "On this Mac, not blocked" : "On this Mac, always reached" }
         let now = switch stand.word {
         case .blocked where stand.own: "Blocked by its name"
-        case .blocked: "Blocked"
+        // Also one that is blocked itself: it is why its switch isn't there.
         case _ where above != nil: "Blocked with \(NetName.cut(above ?? ""))"
+        case .blocked: "Blocked"
         case .unsaid: blocked ? "Blocked, as everything else is" : "Not blocked now"
         case .allowed where !blocked: "Not blocked now"
         case .allowed(let whom): "Allowed" + only(whom, harness) + (stand.shares ? ", with others at its provider" : "")

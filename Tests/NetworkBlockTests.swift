@@ -498,6 +498,46 @@ extension Tests {
         // program made it, are taken before the newer.
         let close = [ToolCall(name: "Bash", id: "n", command: "npm view", from: start.addingTimeInterval(50), to: start.addingTimeInterval(51.6)),
                      ToolCall(name: "Bash", id: "g", command: "git ls-remote", from: start.addingTimeInterval(51.7), to: start.addingTimeInterval(53))]
+        // What a harness started by itself stays its own, whatever command runs later.
+        let later = NetworkHub(), whose = UUID(), then = Date(timeIntervalSinceNow: -60)
+        later.set(whose, NetSwitches())
+        func made(_ id: Int64, _ host: String, _ chain: [String], _ cause: NetCause) -> NetFlow {
+            NetFlow(id: id, chat: whose, started: then, ended: then, host: host, address: host + ":443", port: 443, seenBy: .proxy, chain: chain, cause: cause, outcome: .closed)
+        }
+        later.record(made(1, "github.com", ["codex", "git", "git-remote-http"], .harness("plugins")))
+        later.record(made(2, "files.example", ["codex", "node"], .unknown))
+        later.called(HookTool(phase: .post, name: "Bash", id: "c1", command: "net.sh"), chat: whose)
+        let kept = later.latest(whose).first { $0.id == 1 }, open = later.latest(whose).first { $0.id == 2 }
+        check(kept?.cause == .harness("plugins") && open?.cause == .unknown, "A connection of the harness's own doesn't become a later command's: \(String(describing: kept?.cause)) \(String(describing: open?.cause))")
+        later.record(made(3, "github.com", ["codex", "zsh", "curl"], .command("net.sh")))
+        let causes = NetPlace.list(later.latest(whose), harness: "Codex").filter { $0.name == "github.com" }.map(\.why)
+        check(causes.count == 2 && causes.contains("net.sh"), "A site with two causes has a row for each: \(causes)")
+        let since = Date()
+        later.record(NetFlow(id: 4, chat: whose, started: since, ended: since, host: "tool.example", address: "tool.example:443", port: 443, seenBy: .proxy, chain: ["codex", "node"], cause: .unknown, outcome: .closed))
+        later.called(HookTool(phase: .post, name: "Bash", id: "c2", command: "node build.js"), chat: whose, at: since.addingTimeInterval(1))
+        check(later.latest(whose).first { $0.id == 4 }?.cause == .command("node build.js"), "One whose start nobody told has the connections of its own program: \(String(describing: later.latest(whose).first { $0.id == 4 }?.cause))")
+        // In the order Codex really has: it tells only of a command's end. A command, then Codex fetches its plugins with a git of its own, then
+        // Block Internet, then another command, whose start may have been any time since the first one's end.
+        let order = NetworkHub(), its = UUID(), today = Date()
+        func ended(_ id: String, _ command: String, _ ago: Double) {
+            let told = HookEvents.report(harness: "codex", event: "PostToolUse", payload: Data(#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"\#(id)","tool_input":{"command":"\#(command)"},"tool_response":"done"}"#.utf8))?.tool
+            check(told?.phase == .post && told?.command != nil, "Codex tells of the end of \(command): \(String(describing: told))")
+            if let told { order.called(told, chat: its, at: today.addingTimeInterval(-ago)) }
+        }
+        func rows() -> [String] {
+            NetPlace.list(order.latest(its), harness: "Codex").filter { $0.name == "github.com" }.map { $0.why + ", " + ($0.times ?? "once") }
+        }
+        order.set(its, NetSwitches())
+        ended("call_1", "ls", 90)
+        for id in Int64(1)...3 {
+            let began = today.addingTimeInterval(-65 + Double(id))
+            order.record(NetFlow(id: id, chat: its, started: began, ended: began.addingTimeInterval(1), host: "github.com", address: "github.com:443", port: 443, seenBy: .proxy,
+                                 chain: ["codex", "git", "git-remote-http"], cause: NetCauses.cause(tool: "codex", host: "github.com", port: 443, origin: nil, engine: nil), outcome: .closed))
+        }
+        let first = rows()
+        order.set(its, NetSwitches(blocked: true))
+        ended("call_2", "./net.sh", 0)
+        check(first == ["Codex’s plugins, 3 times"] && rows() == first, "Codex's plugins stay Codex's after a later command: \(first), then \(rows())")
         let early = NetworkHub.label(flow(12, "registry.npmjs.org", at: 51.4, chain: ["claude", "zsh", "node"]), calls: close)
         let named = NetworkHub.label(flow(13, "registry.npmjs.org", at: 51.8, chain: ["claude", "zsh", "node"], cause: .command("npm view")), calls: close)
         let git = NetworkHub.label(flow(14, "github.com", at: 51.5, chain: ["claude", "zsh", "git", "git-remote-http"], cause: .command("git ls-remote")), calls: close)

@@ -512,7 +512,7 @@ struct NetworkPage: View {
         if stand?.shares == true, stand?.allowed == true { notes.append("Other sites at its provider can be reached through it too.") }
         if case .block(let site, _) = step { notes.append(NetworkWords.limits(site)) }
         let word: NetPlaceRow.Word? = if case .allowed = rule { .allowed(in: stand?.always == true ? project : nil) }
-            else { rules.other(place).map { .other($0.commands ? "Allowed for commands only" : "Allowed for \(chat.harness.name) only") } }
+            else if let freed = NetPlaceRow.freed(place, step) { .other(freed) } else { rules.other(place).map { .other($0.commands ? "Allowed for commands only" : "Allowed for \(chat.harness.name) only") } }
         return NetPlaceRow(place: place, open: opened.contains(place.id), word: word, step: step, notes: notes,
                            always: stand.flatMap { $0.always || $0.word == .unsaid ? nil : project }, asked: asking == .allow(place.id)) {
             if opened.remove(place.id) == nil { opened.insert(place.id) }
@@ -603,6 +603,11 @@ struct NetPlaceRow: View {
     @State private var hovering = false
 
     private var allowed: Bool { if case .allowed = word { true } else { false } }
+    /// Of a site that was stopped as the person had blocked it, and that they have unblocked since.
+    static func freed(_ place: NetPlace, _ step: Step?) -> String? {
+        guard case .block = step, place.part == .stopped, place.latest.first?.stopped == .site else { return nil }
+        return "Let through from now on"
+    }
     /// What the person said of it, in the order of time where it was stopped first.
     static func said(_ word: Word?, _ place: NetPlace) -> String? {
         switch word {

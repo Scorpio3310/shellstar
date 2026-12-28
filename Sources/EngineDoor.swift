@@ -67,11 +67,13 @@ final class EngineDoor: Sendable, Equatable {
     // MARK: The engines' ports
 
     /// The ports of this Mac at which engines listen, as last looked: the chat's own and any other, as each of them has the internet. Shut to
-    /// every chat in the sandbox (`LocalServices.shut`). Ollama's usual one is among them from the start, as the person may start it any time.
-    static let ports = Mutex<Set<Int>>([OllamaEngine.standardPort])
+    /// every chat in the sandbox (`LocalServices.shut`). Ollama's and LM Studio's usual ones are among them from the start, as the person may start
+    /// either any time.
+    static let ports = Mutex<Set<Int>>(usual)
+    static let usual: Set<Int> = [OllamaEngine.standardPort, 1234]
     /// Looks for them: where the app's engines are said to be, and where programs that serve models listen now. Before each start.
     static func look(_ store: Store = Store(), table: [ProcessEntry] = ProcessTree.table()) {
-        var found: Set<Int> = [OllamaEngine.standardPort]
+        var found = usual
         for kind in EngineKind.allCases {
             guard let place = NetEngine.of(Engines.make(kind, store: store)), ChatNetwork.here(place.host) else { continue }
             found.insert(place.port)

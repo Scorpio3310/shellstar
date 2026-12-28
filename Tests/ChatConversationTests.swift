@@ -316,6 +316,26 @@ extension Tests {
         check(find.looking == "x" && find.asked == 1, "Opening the bar marks what it looks for, and asks for the field")
     }
 
+    /// The main thread's own time for some work, in milliseconds.
+    @MainActor private static func spent(_ work: () -> Void) -> Double {
+        let from = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        work()
+        return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - from) / 1_000_000
+    }
+    /// An answer is read anew with each piece that comes, on the main thread. One that is a single long block of code takes time by its
+    /// length, not by its length's square.
+    @MainActor static func chatLongCode() {
+        let lines = (0 ..< 20_000).map { "    let value\($0) = row[\($0 % 7)] * 3" }
+        func answer(_ count: Int) -> String { "```swift\n" + lines.prefix(count).joined(separator: "\n") }
+        func read(_ text: String, _ times: Int = 3) -> Double { (0 ..< times).map { _ in spent { _ = ChatMarkdown.segments(text) } }.min() ?? 0 }
+        let short = read(answer(2_500)), long = read(answer(20_000)), pieces = (1 ... 20).map { read(answer($0 * 1_000), 1) }
+        print("LONG CODE 2,500 lines \(Int(short)) ms, 20,000 lines \(Int(long)) ms, in twenty pieces \(Int(pieces.reduce(0, +))) ms, the last \(Int(pieces.last ?? 0)) ms")
+        guard case .code(let code)? = ChatMarkdown.segments(answer(20_000) + "\n```").first else { return check(false, "A long block of code is one") }
+        check(code == lines.joined(separator: "\n"), "Of 20,000 lines of code none is lost")
+        // By the square it was sixty times as long. A slower core in the middle can make three times of eight.
+        check(long < short * 24, "Eight times the lines take about eight times as long to read: \(short) ms and \(long) ms")
+    }
+
     static func chatConversationProse() {
         let segments = ChatMarkdown.segments("# Title\n\nA paragraph.\n\n- one\n- two\n\n```\ncode\n```\n\n1. first\n\n---\n\n> quoted")
         let kinds = segments.map { segment -> String in

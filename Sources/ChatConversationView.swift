@@ -1211,11 +1211,12 @@ enum ChatMarkdown {
                 flush(); table.append(line); continue
             }
             closeTable()
-            if var open = code {
+            // Each line is added where the others are: a copy of them all for each took a long block's time by its length's square.
+            if code != nil {
                 if line.hasPrefix(fence) && line.drop(while: { $0 == fence.first }).isEmpty {
-                    blocks.append(.code(open.joined(separator: "\n"))); code = nil
+                    blocks.append(.code(code?.joined(separator: "\n") ?? "")); code = nil
                 } else {
-                    open.append(raw); code = open
+                    code?.append(raw)
                 }
                 continue
             }

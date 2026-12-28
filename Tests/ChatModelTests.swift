@@ -256,6 +256,7 @@ final class ChatPipeLog: Sendable {
 extension Tests {
     static func chatModel(_ root: URL) async throws {
         chatStreaming()
+        chatLongCode()
         chatToolCalls()
         chatStatus()
         chatDiffs()

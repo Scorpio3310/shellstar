@@ -18,6 +18,8 @@ enum BrowserError: Error, Equatable {
 @MainActor protocol BrowserPointer: AnyObject {
     /// Moves to a point in the web view, top-left origin, in the page's viewport CSS pixels.
     func glide(to point: CGPoint) async
+    /// The same, shorter when `brisk`: from one field of a form to the next, which the agent fills in one step.
+    func glide(to point: CGPoint, brisk: Bool) async
     /// Shows a press where the pointer is.
     func press() async
     /// Shows that keys are being typed.
@@ -35,6 +37,10 @@ enum BrowserError: Error, Equatable {
     func follow(_ box: CGRect?)
     /// Goes at once, words, outline and all: the person took the browser over.
     func hide()
+}
+
+extension BrowserPointer {
+    func glide(to point: CGPoint, brisk: Bool) async { await glide(to: point) }
 }
 
 /// The pane's view that holds the tab's web view. The tab tells it when the page is to be laid out at another size.
@@ -499,6 +505,8 @@ private struct Unchecked: @unchecked Sendable {
     let name: String
     let webView: WKWebView
     weak var pointer: BrowserPointer?
+    /// The agent fills in a form in one step: its pointer goes from field to field with shorter glides.
+    var brisk = false
     /// Called after the URL, title, loading state or icon changes.
     var changed: (() -> Void)?
     /// Asked before every main-frame navigation, the page's own links too. False stops it.
@@ -1202,7 +1210,7 @@ private struct Unchecked: @unchecked Sendable {
     func click(at point: CGPoint) async {
         guard !closed else { return }
         ensureWindow()
-        if let pointer { await pointer.glide(to: point) }
+        if let pointer { await pointer.glide(to: point, brisk: brisk) }
         guard !closed else { return }
         // The press shows only for a click that is made: the person may have taken over during the glide.
         guard await proceeds(), !closed else {

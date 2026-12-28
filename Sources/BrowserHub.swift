@@ -1384,7 +1384,12 @@ struct BrowserDoing: Sendable, Equatable {
             return Stop(failure, (filled.isEmpty ? "Nothing was filled." : "Filled: \(filled.joined(separator: ", ")).")
                         + (rest.isEmpty ? "" : " Not tried: \(rest.joined(separator: ", ")).") + "\nStopped at \(name): " + text, logged: true)
         }
-        for (field, ref) in ready { try await fill(field, ref) }
+        // The person sees each field: the outline, the words and the pointer, which has the shorter way after the first.
+        defer { tab.tab.brisk = false }
+        for (field, ref) in ready {
+            try await fill(field, ref)
+            tab.tab.brisk = true
+        }
         for field in later {
             try go()
             do {
@@ -1649,7 +1654,8 @@ struct BrowserDoing: Sendable, Equatable {
                 throw Stop(.failed, "\(ref) is on the page but not visible, so it cannot be scrolled to. It may be in a closed menu, tab or dialog.")
             }
             let element = recalled(tab, ref)
-            await page.point(at: CGPoint(x: target.x, y: target.y))
+            // Nothing is pressed there: the pointer goes on its way while the page comes to rest.
+            Task { await page.point(at: CGPoint(x: target.x, y: target.y)) }
             let text = await finish(tab, mark, settle: Self.short, done: "Scrolled \(ref) into view.", say: say)
             return Outcome(text, step: "Scrolled to " + Self.called(element, ref))
         }
@@ -2616,7 +2622,7 @@ extension BrowserHub {
         func screenshot(full: Bool) async throws -> Data { try await tab.screenshot(full: full) }
         func takeConsole() -> [BrowserConsoleLine] { tab.takeConsole() }
         func takeRequests() -> BrowserTraffic.Taken { tab.takeRequests() }
-        func point(at point: CGPoint) async { await tab.pointer?.glide(to: point) }
+        func point(at point: CGPoint) async { await tab.pointer?.glide(to: point, brisk: tab.brisk) }
         func rest() { tab.pointer?.rest() }
         func say(_ words: String?) { tab.pointer?.say(words) }
         func mark(_ target: PageTarget?) { tab.pointer?.mark(target?.box, corner: target?.radius.map { CGFloat($0) }) }

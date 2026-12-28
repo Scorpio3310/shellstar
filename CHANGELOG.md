@@ -5,6 +5,7 @@
 ### New
 
 - **What fills the context, in every harness, also while it works.** Click **Context** in the status bar: the system prompt and tools, your messages, the replies, the tool calls and what they brought back. It was there for Claude Code and Codex alone, and in the Chat view it was gone during a turn. Claude Code's own count now stays while the turn works, and the messages grow by what comes. Codex has the parts its records say. For the other harnesses they are the app's estimate, marked **≈ Estimate**, and always add up to the harness's own total.
+- **The agent waits less for its own pointer.** Where nobody can see the page, as behind another window or on another desktop, the pointer is there at once, and from field to field in a form it takes half the time. While you watch, it glides to each click as before.
 
 ### Mended
 

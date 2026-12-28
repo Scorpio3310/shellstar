@@ -62,6 +62,14 @@ final class AgentCursorView: NSView, BrowserPointer {
     var afterwords: Duration = .milliseconds(500)
     /// Whether to leave movement out, as the system's Reduce Motion asks. The checks set it.
     var reduceMotion: @MainActor () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    /// Whether anybody can see it. Behind another window, on another desktop, in the Dock or behind a locked screen the agent
+    /// does not wait for a glide. The checks' windows are never shown: there it counts as seen unless a check says otherwise.
+    #if TESTING
+    var inSight: @MainActor (NSWindow?) -> Bool = { _ in true }
+    #else
+    var inSight: @MainActor (NSWindow?) -> Bool = AgentCursorView.shows
+    #endif
+    static func shows(_ window: NSWindow?) -> Bool { window.map { $0.isVisible && !$0.isMiniaturized && $0.occlusionState.contains(.visible) } ?? false }
 
     /// Where the pointer's tip is, or is on its way to, in the view's points from its top left. Nil before the first glide.
     private(set) var spot: CGPoint?
@@ -157,12 +165,13 @@ final class AgentCursorView: NSView, BrowserPointer {
     /// Glides from where the pointer is, along a slight curve, and returns once it is there. A pointer that is
     /// not up fades in on the way: from where it rested, or from a little way off the first time. A glide away from
     /// the outlined element takes the outline away.
-    func glide(to point: CGPoint) async {
+    func glide(to point: CGPoint) async { await glide(to: point, brisk: false) }
+    func glide(to point: CGPoint, brisk: Bool) async {
         fading?.cancel()
         let reduce = reduceMotion(), shown = showing
         let from = start(toward: point)
         let distance = hypot(point.x - from.x, point.y - from.y)
-        let duration = reduce || distance < 1 ? 0 : Self.duration(for: distance)
+        let duration = reduce || distance < 1 || !inSight(window) ? 0 : Self.duration(for: distance, brisk: brisk)
         if let marked, !marked.insetBy(dx: -Self.outlineGap * magnify, dy: -Self.outlineGap * magnify).contains(point) { unmark(over: 0.2) }
         quietly {
             pointer.position = point
@@ -356,9 +365,9 @@ final class AgentCursorView: NSView, BrowserPointer {
 
     /// How long a glide over a distance takes: a short hop is quick but still seen, and a long way across the
     /// page takes a quarter of a second, so that the person can follow it without the agent waiting on it. It grows
-    /// with the square root, as a hand's movement does.
-    nonisolated static func duration(for distance: CGFloat) -> TimeInterval {
-        0.08 + 0.17 * min(1, (max(0, distance) / 900).squareRoot())
+    /// with the square root, as a hand's movement does. Half of that between the fields of a form filled in one step.
+    nonisolated static func duration(for distance: CGFloat, brisk: Bool = false) -> TimeInterval {
+        (0.08 + 0.17 * min(1, (max(0, distance) / 900).squareRoot())) * (brisk ? 0.5 : 1)
     }
 
     /// A slight curve from one point to another, as a hand moves a mouse.

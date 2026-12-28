@@ -263,6 +263,17 @@ extension Tests {
               && AgentCursorView.duration(for: 300) > AgentCursorView.duration(for: 100)
               && abs(AgentCursorView.duration(for: 900) - 0.25) < 1e-9 && abs(AgentCursorView.duration(for: 5000) - 0.25) < 1e-9,
               "A glide takes 80 ms for a hop and 250 ms across a page at most, longer the further it goes")
+        // Between the fields of a form it takes half of that, and where nobody can see it no time at all.
+        _ = await until(.seconds(3)) { (cursor.pointer.presentation() ?? cursor.pointer).position == second }
+        await cursor.glide(to: first, brisk: true)
+        check(abs((cursor.glided?.duration ?? 0) - expected / 2) < 0.001 && AgentCursorView.duration(for: 900, brisk: true) == AgentCursorView.duration(for: 900) / 2,
+              "A brisk glide takes half the time: \(cursor.glided?.duration ?? 0) of \(expected)")
+        cursor.inSight = { _ in false }
+        let unseen = await atOnce { await cursor.glide(to: second) }
+        check(unseen && cursor.spot == second && cursor.pointer.position == second && cursor.pointer.animation(forKey: "glide") == nil && cursor.showing,
+              "Where nobody can see the page the pointer is there at once, for whoever looks next")
+        check(!AgentCursorView.shows(nil) && !AgentCursorView.shows(window), "A window that is not on the screen is one nobody sees")
+        cursor.inSight = { _ in true }
         let still = await atOnce { await cursor.glide(to: second) }
         check(cursor.pointer.animation(forKey: "glide") == nil && still, "A glide to where it already is returns at once")
 

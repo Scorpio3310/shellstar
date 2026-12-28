@@ -297,6 +297,8 @@ extension Tests {
         let had = try fm.contentsOfDirectory(atPath: real.path).sorted()
         check(shelf.prompts(nil).map(\.name) == ["linked", "own"], "A folder of prompts that is a link is read")
         let refused = fault { try shelf.keep("Words", as: "new", for: nil, over: nil) }
+        let kept = shelf.prompts(nil)[0]
+        check(fault { try shelf.remove(kept) } == .link("prompts") && (try? fm.contentsOfDirectory(atPath: real.path).sorted()) == had, "Nor does anything in it go to the Trash")
         check(refused == .link("prompts") && (try? fm.contentsOfDirectory(atPath: real.path).sorted()) == had && refused?.localizedDescription == "the folder prompts is a link to another place, and Shellstar writes only in its own.", "and never written: \(String(describing: refused))")
         try fm.removeItem(at: desk.prompts)
         try fm.moveItem(at: real, to: desk.prompts)
@@ -304,6 +306,10 @@ extension Tests {
         for folder in [shop, notes] { try fm.createDirectory(atPath: folder, withIntermediateDirectories: true) }
         try fm.createSymbolicLink(at: shelf.folder(notes), withDestinationURL: away)
         check(fault { try shelf.keep("Words", as: "new", for: notes, over: nil) } == .link(KeptShelf.folder(notes)) && !fm.fileExists(atPath: away.appendingPathComponent("new.md").path), "nor through a project's folder that is one")
+        let far = KeptPrompt(name: "far", file: shelf.folder(notes).appendingPathComponent("far.md"), project: notes)
+        try Data("Far\n".utf8).write(to: far.file)
+        check(fault { try shelf.remove(far) } == .link(KeptShelf.folder(notes)) && fm.fileExists(atPath: away.appendingPathComponent("far.md").path), "nor out of it into the Trash")
+        try fm.removeItem(at: away.appendingPathComponent("far.md"))
         try fm.removeItem(at: shelf.folder(notes))
         // The settings folder itself leads into somebody's dotfiles.
         let config = away.appendingPathComponent("shellstar"), store = Store(desk.root.appendingPathComponent("linked-settings"))

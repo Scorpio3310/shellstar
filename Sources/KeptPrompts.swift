@@ -51,6 +51,8 @@ enum KeptRule: String {
     case later
     /// The sheet asks before it closes over a text that was changed.
     case asks
+    /// Nothing goes to the Trash through a folder that is a link.
+    case away
     #if TESTING
     private static let without = ProcessInfo.processInfo.environment["SHELLSTAR_TEST_WITHOUT"]
     var holds: Bool { Self.without != rawValue }
@@ -357,8 +359,13 @@ struct KeptShelf: Sendable {
             guard renameatx_np(folder, file, target, name + ".md", UInt32(RENAME_EXCL)) == 0 else { throw errno == EEXIST ? KeptFault.there(name + ".md") : .system(errno) }
         }
     }
-    /// Moves a prompt to the Trash. Of a link, the link alone.
-    func remove(_ prompt: KeptPrompt) throws { try store.locked { try trash(prompt.file) } }
+    /// Moves a prompt to the Trash. Of a link, the link alone. In a folder that is a link the file stands somewhere else, and stays.
+    func remove(_ prompt: KeptPrompt) throws {
+        try store.locked {
+            for folder in [root] + (prompt.project.map { [folder($0)] } ?? []) where KeptRule.away.holds && Self.isLink(folder) { throw KeptFault.link(folder.lastPathComponent) }
+            try trash(prompt.file)
+        }
+    }
 
     /// The folder open for writing, with nobody else of the app's writing meanwhile.
     private func locked(_ project: String?, _ work: (Int32) throws -> Void) throws {

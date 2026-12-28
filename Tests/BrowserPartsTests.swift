@@ -669,6 +669,16 @@ extension Tests {
         check(reply.ok && from == "London" && plain == "London" && free == "Anywhere" && reply.text.hasPrefix("Filled 4 fields.") && !reply.text.contains("\n\"Free\"") && !reply.text.contains("of \"Free\""),
               "So it is with one that goes back to its old value, and with a list that says nothing of itself. One that takes any text is left alone: \(from), \(plain), \(free) \(reply.text)")
 
+        // A page that sends as its field changes, or goes elsewhere then: nobody says that the form is not sent.
+        for (path, then, words) in [("/saves", "fetch('/save', { method: 'POST', body: 'x' })", "The page has sent something meanwhile"), ("/goes", "location = '/save'", "The page went to another address meanwhile"),
+                                    ("/asks", "fetch('/save')", "The form is not sent: click its button")] {
+            bench.server.put("/save", title: "Saved", "<p>Saved")
+            bench.server.put(path, title: "Sends", "<label>Name <input id=a></label><label>City <input id=b role=combobox aria-autocomplete=list aria-expanded=false></label><button>Send</button><script>b.onchange = () => { \(then) }</script>")
+            await bench.open(path)
+            let sent = await fill([("Name", "Ada"), ("City", "Bled")])
+            check(sent.ok && sent.text.contains(words) && sent.text.contains("The form is not sent") == (path == "/asks"), "\(path), as its last field is left: \(sent.text)")
+        }
+        await bench.open("/trip")
         // The last field is left for a moment, to see what it keeps. The focus goes back to it, but not from where it is by then, and not while
         // the person is asked whether to take over.
         func focused() async -> String { await engineValue(tab, "document.activeElement.id || document.activeElement.localName") }

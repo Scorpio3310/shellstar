@@ -1512,7 +1512,12 @@ struct BrowserDoing: Sendable, Equatable {
         if !open.isEmpty { facts.append("Not filled: " + open.joined(separator: ", ")) }
         let count = (kept.lost.isEmpty ? "" : "\(filled.count - kept.lost.count) of ") + (filled.count == 1 ? "1 field" : "\(filled.count) fields")
         let next = !kept.lost.isEmpty ? "see first to what it did not keep." : open.isEmpty ? "click its button to send it." : "see whether what is not filled is wanted, then click its button to send it."
-        let reply = await finish(tab, mark, settle: chosen || kept.chosen ? Self.long : Self.short, done: "Filled \(count). The form is not sent: " + next,
+        // A page may send a form, or a part of it, as a field changes or is left. What it sent is in the reply.
+        let settle = chosen || kept.chosen ? Self.long : Self.short
+        await page.settle(timeout: settle)
+        let word = page.generation != mark.generation || page.url != mark.url ? "The page went to another address meanwhile, so the form may have been sent: look before you send it."
+            : !asked(tab, mark, all: false).isEmpty ? "The page has sent something meanwhile, which may have been the form: look before you send it." : "The form is not sent: " + next
+        let reply = await finish(tab, mark, settle: settle, done: "Filled \(count). " + word,
                                  effect: chosen || kept.chosen, facts: facts, say: say)
         // One that did not stay filled is no form that is filled: what was to come after it, such as its button, waits.
         guard kept.lost.isEmpty else { throw Stop(.failed, reply, logged: true) }

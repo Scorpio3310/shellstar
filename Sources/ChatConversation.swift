@@ -1867,6 +1867,7 @@ extension ChatSessionController {
         // A command is the harness's to run, and it takes none before the turn's end.
         if when == .step, command(in: message) == nil { message.when = .step }
         queued.append(message)
+        arrange()
         draft = ""
         attachments = []
         give()

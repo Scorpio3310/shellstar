@@ -95,7 +95,7 @@ extension ChatSessionController {
     }
 
     /// Sends a message of the app's own that the person asked for with a button, before what waits: into the turn that runs, to be read
-    /// after its step, or as Send Now does. The composer keeps what it holds. One that could not be sent waits over the composer, where
+    /// after its step, or as Send Now does. Only what the harness has and keeps is read before it, and stands over it. The composer keeps what it holds. One that could not be sent waits over the composer, where
     /// the person sees it.
     func sendAtOnce(_ text: String) async {
         var message = ChatQueuedMessage(text: text)
@@ -103,8 +103,7 @@ extension ChatSessionController {
             // Nobody is about to change it.
             (message.when, message.written) = (.step, .now - Self.graceful)
             queued.insert(message, at: 0)
-            give()
-            return
+            return await place(message.id, at: 0)
         }
         queued.insert(message, at: 0)
         do { try await sendNow(message.id) } catch { note("The question could not be sent now, and waits for the end of the turn.") }

@@ -178,6 +178,13 @@ extension ChatSessionController {
         change(&queued[place])
     }
 
+    /// One that didn't go into the turn waits for its end, among the others in the order they were written.
+    private func ends(_ id: UUID) {
+        guard let place = queued.firstIndex(where: { $0.id == id }) else { return }
+        var one = queued.remove(at: place)
+        (one.given, one.when) = (nil, .end)
+        queued.insert(one, at: queued.firstIndex { $0.when == .end && $0.at > one.at } ?? queued.count)
+    }
     /// Gives one to the engine. What the harness doesn't take waits for the turn's end, and its row says so.
     private func give(_ message: ChatQueuedMessage, stopping: Bool = false) async {
         guard let engine = runningEngine else { return }
@@ -190,7 +197,7 @@ extension ChatSessionController {
             if transcript.openTurn != nil { became = try await engine.add(ChatUserMessage(text: words, attachments: files), stopping: stopping) }
         } catch { note(chatWords(error)) }
         switch became {
-        case .refused: change(message.id) { ($0.given, $0.when) = (nil, .end) }
+        case .refused: ends(message.id)
         case .went: reached(message.id)
         case .waits(let id, let stays):
             // The model may have it already.
@@ -199,7 +206,7 @@ extension ChatSessionController {
                 reached(message.id)
             } else if transcript.openTurn == nil, !stays {
                 // The turn ended before the harness had said that it takes it.
-                change(message.id) { ($0.given, $0.when) = (nil, .end) }
+                ends(message.id)
             } else { change(message.id) { ($0.given, $0.stays) = (id, stays) } }
         }
         if transcript.openTurn == nil, phase == .running { afterTurn() }
@@ -229,6 +236,8 @@ extension ChatSessionController {
         for place in queued.indices where queued[place].given != nil && queued[place].given != "" && (stop == .cancelled || !queued[place].stays) {
             (queued[place].given, queued[place].stays, queued[place].when) = (nil, false, .end)
         }
+        // One that was never given is as any other for the turn's end now.
+        for id in queued.filter({ $0.when == .step && $0.given == nil }).map(\.id) { ends(id) }
         guard queued.contains(where: \.stays) else { return }
         // It has gone by, or the harness doesn't begin with it after all.
         Task { [weak self] in
@@ -267,13 +276,22 @@ extension ChatSessionController {
     func setWhen(_ id: UUID, _ when: ChatWhen) async {
         guard queued.first(where: { $0.id == id })?.when != when, await recall(id) else { return }
         change(id) { ($0.when, $0.written) = (when, .now) }
-        if when == .step { give() }
+        if when == .step, let at = queued.firstIndex(where: { $0.id == id }) { await place(id, at: at) } else { arrange() }
     }
-    /// Another place among those that wait. The ones the engine has go in again after it, in their order.
+    /// The composer shows what waits in the order in which it is read: what goes into the turn that runs, then what waits for its end.
+    func arrange() {
+        let now = queued.filter { $0.when == .step } + queued.filter { $0.when == .end }
+        if now.map(\.id) != queued.map(\.id) { queued = now }
+    }
+    /// Another place among those that wait. The ones the engine has go in again after it, in their order. Behind one that the harness
+    /// keeps, which is read before it.
     func place(_ id: UUID, at place: Int) async {
-        let given = queued.filter { $0.given != nil }.map(\.id)
-        for one in given where await !recall(one) && queued.contains(where: { $0.id == one }) { return give() }
-        moveQueued(id, to: place)
+        var kept: UUID?
+        for one in queued.filter({ $0.given != nil }).map(\.id) where await !recall(one) && queued.contains(where: { $0.id == one }) { kept = one }
+        guard queued.first(where: { $0.id == id })?.given == nil else { return give() }
+        let last = kept.flatMap { kept in queued.filter { $0.id != id }.firstIndex { $0.id == kept } } ?? -1
+        moveQueued(id, to: max(place, last + 1))
+        arrange()
         give()
     }
     /// Stops the step under way for the message, which is read then. Where the engine can't stop that alone, the turn stops, and the

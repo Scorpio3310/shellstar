@@ -70,6 +70,7 @@ extension Tests {
         try await chatMidwayClaude()
         try await chatMidwayQueue()
         try await chatMidwayQueueEnds()
+        try await chatMidwayOrder()
         try await chatMidwayField()
         try await chatMidwayQuit()
         try await chatStopSaid()
@@ -757,6 +758,49 @@ extension Tests {
         _ = await commandSoon { !chat.agents.all.isEmpty }
         check(!chat.stopsStep && chat.time(of: ChatQueuedMessage(text: "x"))?.stop == nil, "and with agents that would stop too it can't")
         await chat.end()
+    }
+
+    /// What waits stands in the order in which it is read, whoever wrote it and whatever was changed.
+    static func chatMidwayOrder() async throws {
+        let was = ChatSessionController.graceful
+        defer { ChatSessionController.graceful = was }
+        ChatSessionController.graceful = .milliseconds(30)
+        let question = "You ran “npm test” 5 times. What blocks you?"
+        for takes in [ChatTakes.kept, .given] {
+            let fake = FakeChatEngine(harness: takes == .kept ? "pi" : "codex", adding: takes), chat = ChatSessionController(harness: takes == .kept ? "pi" : "codex", folder: "/Users/person/midway", model: "m") { _ in fake }
+            func shown() -> [String] { chat.queued.map(\.text) }
+            /// What the engine has, and what is shown of the turn's, once all of it was given.
+            func same() async -> Bool {
+                _ = await commandSoon { chat.queued.allSatisfy { $0.when == .end || $0.given?.isEmpty == false } }
+                let has = await fake.toBeRead.map(ChatMidway.plain)
+                return has == chat.queued.filter { $0.when == .step }.map(\.text)
+            }
+            func write(_ text: String, _ when: ChatWhen = .step) async throws {
+                chat.draft = text
+                if when == .step { try await chat.enter() } else { chat.queue() }
+                _ = await commandSoon { chat.queued.allSatisfy { $0.when == .end || $0.given?.isEmpty == false } }
+            }
+            try await chat.send("Go")
+            _ = await commandSoon { chat.status == .working }
+            try await write("Also the tax")
+            await chat.sendAtOnce(question)
+            var fits = await same()
+            check(fits && shown() == (takes == .kept ? [question, "Also the tax"] : ["Also the tax", question]), "\(takes): Ask Why goes before what waits, and behind what the harness keeps: \(shown())")
+            try await write("Then the notes", .end)
+            try await write("And the total")
+            fits = await same()
+            check(fits && shown().suffix(2) == ["And the total", "Then the notes"], "\(takes): what is for the turn stands before what waits for its end: \(shown())")
+            await chat.setWhen(chat.queued[3].id, .step)
+            fits = await same()
+            check(fits && shown().last == "Then the notes" && chat.queued[3].when == .step, "\(takes): one that is to be read in it after all stands where it is read: \(shown())")
+            await chat.setWhen(chat.queued[0].id, .end)
+            fits = await same()
+            check(fits && (takes == .kept ? shown().last == question && chat.queued[3].when == .end : shown().first == "Also the tax"), "\(takes): and one that is to wait goes behind the others, where the harness gives it back: \(shown())")
+            await chat.place(chat.queued[2].id, at: 0)
+            fits = await same()
+            check(fits, "\(takes): dragged, too: \(shown())")
+            await chat.end()
+        }
     }
 
     /// Edit on a message that waits puts it into the field at once, also where others wait on, and what is typed next goes on after it.

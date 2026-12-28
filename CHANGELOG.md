@@ -6,6 +6,10 @@
 
 - **What fills the context, in every harness, also while it works.** Click **Context** in the status bar: the system prompt and tools, your messages, the replies, the tool calls and what they brought back. It was there for Claude Code and Codex alone, and in the Chat view it was gone during a turn. Claude Code's own count now stays while the turn works, and the messages grow by what comes. Codex has the parts its records say. For the other harnesses they are the app's estimate, marked **≈ Estimate**, and always add up to the harness's own total.
 
+### Mended
+
+- **What an agent presses in the browser stays in the page.** A key of its could reach Shellstar itself: it could turn down a question in your name, or stop the agent for two minutes. Now its keys end in the page, and only yours reach the app.
+
 ## 1.0.3
 
 ### New

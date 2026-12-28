@@ -1263,9 +1263,13 @@ struct BrowserDoing: Sendable, Equatable {
         let text = await finish(tab, mark, settle: Self.long, done: "Clicked at \(point).", effect: true, awaiting: awaiting.text, shownBefore: awaiting.shown, say: say)
         return Outcome(await along(text, tab, mark, say), step: "Clicked at \(point)")
     }
-    /// The reply to a click or a key with what it brought besides a change of the page: the page of a tab it opened.
+    /// The reply to a click or a key with what it brought besides a change of the page: the page of a tab it opened, and
+    /// what the page copied.
     private func along(_ text: String, _ tab: Record, _ mark: Mark, _ say: Speech) async -> String {
-        ([text] + [await opened(by: tab, since: mark, say)].compactMap { $0 }).joined(separator: "\n")
+        let copy = tab.tab.takeCopied().map {
+            "The page copied this. The person's clipboard was left as it is:\n" + BrowserPolicy.untrusted(Self.clip($0, 2000), source: Self.display(tab.page.url))
+        }
+        return ([text] + [copy, await opened(by: tab, since: mark, say)].compactMap { $0 }).joined(separator: "\n")
     }
     /// The ref of what the agent named: a ref as it is, or the one element that has the name on the page, as a snapshot
     /// writes it. Where several have it, or none, the reply says which there are, and nothing is done: the agent is

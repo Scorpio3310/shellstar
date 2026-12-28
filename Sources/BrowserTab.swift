@@ -842,7 +842,7 @@ private struct Unchecked: @unchecked Sendable {
         if !PageScripts.library.isEmpty {
             scripts.addUserScript(WKUserScript(source: PageScripts.library, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: PageScripts.world))
         }
-        scripts.addUserScript(WKUserScript(source: Self.pageHooks, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
+        scripts.addUserScript(WKUserScript(source: Self.pageHooks.replacingOccurrences(of: "shellstar-copies", with: copySign), injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
         scripts.addUserScript(WKUserScript(source: Self.engineHooks, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: Self.engineWorld))
         let frame = NSRect(origin: .zero, size: Self.standardSize)
         surface = BrowserWebView(frame: frame, configuration: configuration)
@@ -862,7 +862,10 @@ private struct Unchecked: @unchecked Sendable {
         surface.uiDelegate = self
         loads.tab = self
         watchesRequests = BrowserLoadWatch.attach(loads, to: surface)
-        surface.personActed = { [weak self] in self?.userActed?() }
+        surface.personActed = { [weak self] in
+            self?.userActed?()
+            Task { await self?.copies(false) }
+        }
         surface.holdsBack = { [weak self] press in self?.userPressed?(press) ?? false }
         surface.holdsScroll = { [weak self] in self?.userScrolled?() ?? false }
         observations = [
@@ -1260,11 +1263,31 @@ private struct Unchecked: @unchecked Sendable {
 
     // MARK: Input
 
+    /// The name of the event that tells the page's hooks of the agent's steps. The page's own scripts never learn it.
+    private let copySign = "shellstar-" + UUID().uuidString.lowercased()
+    /// What the page put on the clipboard at the agent's latest step, which the person's clipboard did not get.
+    private var copied: String?
+    func takeCopied() -> String? {
+        defer { copied = nil }
+        return copied
+    }
+    /// From now on, for a few seconds, what the page copies is the agent's; or, when the person acts, no longer.
+    private func copies(_ agents: Bool) async {
+        _ = try? await evaluate("""
+            const tell = (page) => {
+              try { page.dispatchEvent(new page.CustomEvent(sign)) } catch (_) {}
+              for (let i = 0; i < page.length; i++) { try { if (page[i].document) tell(page[i]) } catch (_) {} }
+            };
+            tell(window);
+            """, arguments: ["sign": copySign + (agents ? "" : "-over")], in: Self.engineWorld)
+    }
+
     /// A trusted click: the pointer glides there, then mouse events go to the web view.
     func click(at point: CGPoint) async {
         guard !closed else { return }
         ensureWindow()
         if let pointer { await pointer.glide(to: point, brisk: brisk) }
+        await copies(true)
         guard !closed else { return }
         // The press shows only for a click that is made: the person may have taken over during the glide.
         guard await proceeds(), !closed else {
@@ -1412,6 +1435,10 @@ private struct Unchecked: @unchecked Sendable {
         try usable()
         let chord = try Keys.chord(key)
         ensureWindow()
+        await copies(true)
+        try usable()
+        // The person may have taken over meanwhile.
+        guard await proceeds(), !closed else { return }
         pointer?.typing()
         stepped()
         let seen = keyups, page = generation, unused = surface.unusedKeys
@@ -2033,6 +2060,10 @@ private struct Unchecked: @unchecked Sendable {
             guard !gone.contains(where: { id.hasPrefix($0 + ":") }) else { return }
             let name = body["name"] as? String ?? "", answer = body["answer"] as? Bool == true
             begins(id, String(name.prefix(300)), limit: answer ? Self.longAnswer : Self.longRequest)
+        case "copy":
+            guard let text = body["text"] as? String, !text.isEmpty else { return }
+            copied = text
+            record("dialog", "The page copied a text at the agent's step. The clipboard was left as it is.")
         case "gone":
             guard let document = body["document"] as? String else { return }
             work = work.filter { !$0.key.hasPrefix(document + ":") }
@@ -2653,6 +2684,44 @@ extension BrowserTab {
         addEventListener(kind, () => step(600), true);
       }
       addEventListener('load', () => { until = now() + 600 });
+      // What the page copies at a step of the agent's is the agent's to read: the clipboard is the person's, who may have
+      // something on it. The app says when with an event whose name the page does not know. At any other time the page copies as ever.
+      let copies = 0;
+      addEventListener('shellstar-copies', () => { copies = now() + 5000 }, true);
+      addEventListener('shellstar-copies-over', () => { copies = 0 }, true);
+      const copied = (text) => { if (text) report({ kind: 'copy', text: String(text).slice(0, 4000) }) };
+      const clipboard = navigator.clipboard && Object.getPrototypeOf(navigator.clipboard);
+      if (clipboard && typeof clipboard.writeText === 'function') {
+        const writeText = clipboard.writeText, write = clipboard.write;
+        clipboard.writeText = { writeText(text) {
+          if (now() >= copies) return writeText.apply(this, arguments);
+          copied(text);
+          return P.resolve();
+        } }.writeText;
+        if (typeof write === 'function') clipboard.write = { write(items) {
+          if (now() >= copies) return write.apply(this, arguments);
+          const texts = Array.from(items || []).filter((item) => item && item.types && item.types.includes('text/plain')).map((item) => item.getType('text/plain').then((part) => part.text()));
+          return P.all(texts).then((all) => { copied(all.join('\n') || '(no text: a picture or another kind of data)') });
+        } }.write;
+      }
+      const command = window.Document && Document.prototype.execCommand;
+      if (typeof command === 'function') Document.prototype.execCommand = { execCommand(name) {
+        const kind = String(name).toLowerCase();
+        if (kind !== 'copy' && kind !== 'cut' || now() >= copies) return command.apply(this, arguments);
+        // As the browser does it: the page is told, and may give a text of its own, else what is selected goes.
+        let given = null;
+        const at = this.activeElement;
+        try {
+          const data = new DataTransfer(), event = new ClipboardEvent(kind, { clipboardData: data, bubbles: true, cancelable: true });
+          (at || this).dispatchEvent(event);
+          if (event.defaultPrevented) given = data.getData('text/plain');
+        } catch (_) {}
+        const field = at && typeof at.value === 'string' && typeof at.selectionStart === 'number';
+        const text = given !== null ? given : field ? at.value.slice(at.selectionStart, at.selectionEnd) : String(this.getSelection() || '');
+        if (kind === 'cut' && given === null) command.call(this, 'delete');
+        copied(text);
+        return !!text;
+      } }.execCommand;
       const begin = (name, answer) => {
         const id = documentID + ':' + (++serial);
         report({ kind: 'net', id: id, busy: true, name: name, answer: answer === true });

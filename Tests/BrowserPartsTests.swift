@@ -15,6 +15,7 @@ extension Tests {
         try await partsEnd(temp)
         try await partsDates(temp)
         try await partsOpened(temp)
+        try await partsCopies(temp)
     }
 
     /// A shell with a list at the left and a main part, each of which scrolls by itself.
@@ -237,5 +238,31 @@ extension Tests {
         check(reply.contains("t3 shows:") && reply.contains("[t3:e"), "So does a window that a script opens: \(reply)")
         reply = await bench.send(.click, BrowserArguments(ref: "Stay", tab: "t1")).text
         check(!reply.contains(" shows:"), "A click that opens none says nothing of tabs: \(reply)")
+    }
+
+    /// What a page copies at a click of the agent's comes to the agent, by each of the ways there are, and the clipboard is as it was.
+    /// Only its count of changes is looked at, never what is on it.
+    static func partsCopies(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/copy", title: "Copy", """
+            <button id=a>Copy link</button> <button id=b>Copy code</button> <button id=c>Copy number</button> <button id=d>Copy old</button><p id=o role=status></p>
+            <script>const o=document.getElementById('o'),on=(id,f)=>document.getElementById(id).onclick=f;
+            on('a',()=>navigator.clipboard.writeText('https://shop.test/42').then(()=>o.textContent='Link copied',e=>o.textContent='Failed '+e));
+            on('b',()=>navigator.clipboard.write([new ClipboardItem({'text/plain':new Blob(['let a = 1'],{type:'text/plain'})})]).then(()=>o.textContent='Code copied',e=>o.textContent='Failed '+e));
+            on('d',()=>{const t=document.createElement('textarea');t.value='from a field';document.body.append(t);t.select();o.textContent=document.execCommand('copy')?'Old copied':'Old failed';t.remove()});
+            document.addEventListener('copy',e=>{if(window.own){e.clipboardData.setData('text/plain',window.own);e.preventDefault()}});
+            on('c',()=>{window.own='No. 7';o.textContent=document.execCommand('copy')?'Number copied':'Number failed';window.own=''})</script>
+            """)
+        await bench.open("/copy")
+        let tab = bench.hub.tabs[bench.chat.id]!, before = NSPasteboard.general.changeCount
+        guard await engineValue(tab, "!!navigator.clipboard") == "true" else { fatalError("FAILED: the page of a loopback server has a clipboard") }
+        for (name, said, text) in [("Copy link", "Link copied", "https://shop.test/42"), ("Copy code", "Code copied", "let a = 1"), ("Copy old", "Old copied", "from a field"), ("Copy number", "Number copied", "No. 7")] {
+            let reply = await bench.send(.click, BrowserArguments(ref: name)).text
+            check(reply.contains(said) && reply.contains("The page copied this. The person's clipboard was left as it is:") && reply.contains("\n" + text + "\n"), "\(name): the page is content, and the agent reads what was copied: \(reply)")
+        }
+        check(NSPasteboard.general.changeCount == before, "Nothing of it is on the person's clipboard")
+        let hidden = await engineValue(tab, "navigator.clipboard.writeText.name + document.execCommand.name + document.execCommand('selectAll')")
+        check(hidden == "writeTextexecCommandtrue", "Every other command goes on as it did: \(hidden)")
     }
 }

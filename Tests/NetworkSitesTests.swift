@@ -131,7 +131,8 @@ extension Tests {
                      NetworkSheet.costs("claude"), NetworkSheet.costs("codex"), NetworkSheet.costs("hermes")]
         check(words.allSatisfy { !$0.lowercased().contains("proxy") && !$0.contains("allow") }, "In words for people who don't know what a proxy is, and none that blocks speaks of allowing")
         check(words[1].contains("youtube.com is blocked for every program of this chat") && words[1].contains("Only Block Internet stops everything.") && !words[1].contains("Nothing"), "and no more is promised than holds: \(words[1])")
-        check(NetworkSheet.costs("codex").hasPrefix("New Codex chats don’t start here while one is blocked. Codex keeps its commands off") && PickerState.sitesRefused("claude") == nil && PickerState.sitesRefused("openclaw")?.contains("Block Internet works") == true,
+        check(NetworkSheet.costs("codex").hasPrefix("New Codex chats don’t start here while one is blocked. Codex keeps its commands off") && PickerState.sitesRefused("claude") == nil && PickerState.sitesRefused("hermes")?.contains("Block Internet works") == true
+              && PickerState.sitesRefused("openclaw")?.contains("can’t be blocked") == true && PickerState.sitesRefused("openclaw")?.contains("Block Internet") == false,
               "Where it can't hold it says so")
         let row = { ProjectSetting.network($0, doubted: $1, blocked: $2, terminal: $3) }, two = ProjectNetwork(sites: [off, OwnSite(name: "a.example"), on])
         check(row(ProjectNetwork(), false, false, true).value == "Open" && row(ProjectNetwork(), false, false, true).note == nil && row(two, false, false, false).value == "2 sites blocked" && row(two, false, true, false).value == "Blocked"

@@ -381,6 +381,8 @@ final class PickerState {
             }
         }
         network.modelPlace = { [weak self] in self?.modelPlace($0) }
+        let fell: @Sendable (EngineDoor) -> Void = { [weak self] door in Task { @MainActor in await self?.fell(door) } }
+        EngineDoor.fell.withLock { $0 = fell }
         network.modelNow = { [weak self] id in
             guard let self, let chat = self.terminals.chats.first(where: { $0.id == id }) else { return nil }
             return self.modelElsewhere(chat).map { .elsewhere($0) } ?? .here
@@ -3492,7 +3494,7 @@ final class PickerState {
                         // A chat that is to be kept off the internet starts only once the sandbox is known to hold here.
                         // Nor does one start whose model it could then not reach.
                         var problem = switches.blocked ? model.offlineRefusal : nil
-                        if problem == nil { problem = await startProblem(harness.id, switches, runs, for: replacing) }
+                        if problem == nil { problem = await startProblem(harness.id, switches, runs, for: replacing, going: chat) }
                         if let problem { notice = problem; return }
                         // Switched meanwhile: it starts with what the person says now, never with what they said before.
                         let now = asked()

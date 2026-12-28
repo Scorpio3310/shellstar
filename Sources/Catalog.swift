@@ -34,9 +34,13 @@ struct LocalSettings {
     }
 
     static func load() throws -> LocalSettings {
+        let (base, url) = location()
+        return try read(url, base: base)
+    }
+    /// The settings in a file of the same form.
+    static func read(_ url: URL, base: URL) throws -> LocalSettings {
         var settings = LocalSettings()
-        let url: URL
-        (settings.base, url) = location()
+        settings.base = base
         guard fm.fileExists(atPath: url.path) else { return settings }
         let json = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String:Any]
         let server = json?["server"] as? [String:Any]

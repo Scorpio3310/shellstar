@@ -26,7 +26,7 @@ struct NetworkAnswer: Equatable {
     /// `outside`: what the chat started that runs outside its sandbox, or with nothing blocked, outside its tree. `looked`: somebody
     /// has looked for that since the block. `certain`: the app knows of all of it.
     /// `untraced`: a connection may have been the chat's that nobody could tell the program of.
-    init(_ summary: NetSummary, blocked: Bool, watched: Bool = true, problem: String? = nil, place: String? = nil, allowed: [String] = [], whose: String? = nil, keeps: Bool = true, shares: [String] = [], shut: Int = 0, lan: Bool = false, over: Bool = false,
+    init(_ summary: NetSummary, blocked: Bool, unheld: String? = nil, watched: Bool = true, problem: String? = nil, place: String? = nil, allowed: [String] = [], whose: String? = nil, keeps: Bool = true, shares: [String] = [], shut: Int = 0, lan: Bool = false, over: Bool = false,
          outside: [NetStray] = [], looked: Bool = true, certain: Bool = true, untraced: Bool = false) {
         let reached = summary.hosts - summary.near + summary.pane, near = summary.near + summary.paneNear, own = summary.hosts > 0
         let stopped = summary.blocked == 0 ? nil : summary.blocked == 1 ? "1 attempt was stopped." : "\(summary.blocked) attempts were stopped."
@@ -45,7 +45,11 @@ struct NetworkAnswer: Equatable {
         // With none known, the doubt stands in the tooltip and in what the title promises, not as a line about programs that nobody saw.
         let doubt = untraced ? "A program that ran for only a moment reached another computer, and nobody saw whether it was this chat’s."
             : certain || left != nil ? "" : "A program that was left running may not be counted: macOS doesn’t say which ones are this chat’s."
-        if let place = summary.modelHost ?? place {
+        if blocked, let unheld {
+            title = "This chat doesn’t start"
+            line = "\(unheld) can’t be kept off the internet. Switch Block Internet off to start it."
+            looks = true
+        } else if let place = summary.modelHost ?? place {
             title = "Your prompts leave this Mac"
             line = "The model runs at \(place). What the chat reads and writes goes there"
                 + (summary.modelHostSent > 0 ? ": \(NetBytes.text(summary.modelHostSent)) so far." : ".")
@@ -73,7 +77,7 @@ struct NetworkAnswer: Equatable {
                             + (keeps ? ", until you take \(one ? "it" : "them") back." : ", only until \(appName) quits."), stopped)
         } else if blocked {
             title = lan ? "Nothing goes to the internet" : "Nothing leaves this Mac"
-            help = "Not covered: a container or a service that the chat started before, and what the model’s server itself does on the internet."
+            help = "Not covered: a container or a service that the chat started before."
             // What was reached before the chat was blocked stays in the list.
             let known = [reached > 0 ? sites(reached) + " before." : nil, search.map { "\($0) went out before." }].compactMap { $0 }, before = known.isEmpty ? nil : known.joined(separator: " ")
             line = over ? said("The chat is stopped, and starts blocked.", stopped) : !watched ? "What the chat tries is not listed, as it runs without a proxy of its own."
@@ -134,6 +138,8 @@ struct NetworkAnswer: Equatable {
         // Open until then, and said so: nothing is called blocked before it is.
         if let wait { return on ? waits(wait) : wait.ends ? "Still open. Blocks when the reply ends." : "Still open. Blocks once the chat starts again." }
         if place != nil { return on ? "It holds the chat’s programs, but the model isn’t on this Mac." : "Can’t help here: the model isn’t on this Mac." }
+        // Not offered as if it held.
+        if NetworkBlock.unheld[harness] != nil { return (on ? "It doesn’t hold here" : "Can’t help here") + ": the harness’s gateway asks the model’s server directly." }
         guard on else { return "Keeps the chat to this Mac and the model on it." }
         let reach = allowed == 0 ? lan ? "Only this Mac, the model on it and your network." : "Only this Mac and the model on it."
             : (shares ? "This" : "Only this") + " Mac, its model" + (lan ? ", your network" : "") + " and \(allowed == 1 ? "the site" : "the \(allowed) sites") you allowed."
@@ -205,7 +211,7 @@ struct NetworkPage: View {
         let stands = state.stands(chat, on: hub), passed = blocked ? stands.filter(\.allowed) : []
         let shut = hub.sites[id] ?? [], place = summary.modelHost ?? state.modelElsewhere(chat)
         let outside = hub.outside[id] ?? []
-        let answer = NetworkAnswer(summary, blocked: blocked, watched: !unwatched, problem: unwatched && hub.policy.watch ? hub.reasons[id] ?? hub.problem : nil,
+        let answer = NetworkAnswer(summary, blocked: blocked, unheld: NetworkBlock.unheld[chat.tool].map { _ in chat.harness.name }, watched: !unwatched, problem: unwatched && hub.policy.watch ? hub.reasons[id] ?? hub.problem : nil,
                                    place: place, allowed: passed.map(\.name), whose: whose(passed), keeps: passed.allSatisfy { $0.keeping != .unkept }, shares: passed.filter(\.shares).map(\.name), shut: blocked ? 0 : shut.count, lan: hub.lan(id) == true, over: chat.over,
                                    outside: outside, looked: hub.outside[id] != nil || hub.stopOutside == nil, certain: hub.outsideCertain, untraced: hub.untraced.contains(id))
         let rules = NetChoices(passes: blocked ? hub.allowed[id] ?? [] : [], shut: shut, doors: blocked ? Set(hub.list(id).passes.keys) : [])
@@ -279,7 +285,7 @@ struct NetworkPage: View {
                 hub.change(id, blocked: $0, quiet: wanted.quiet)
             }
             // One that can only be switched off can't be switched on: the model could not be reached.
-            .disabled(place != nil && !wanted.blocked)
+            .disabled((place != nil || NetworkBlock.unheld[chat.tool] != nil) && !wanted.blocked)
             // With the internet open the local network is, too. It is asked about where it would be closed.
             if let lan = hub.lan(id), runs.blocked || !lan {
                 Divider().padding(.leading, 12)

@@ -370,7 +370,8 @@ struct Tests {
         setenv("SHELLSTAR_CHATS_DIR", temp.appendingPathComponent("loose/Chats").path, 1)
         // Hermes Agent's home, where Settings puts the browser's skill: a check that falls through to the real one finds
         // an empty folder of its own, never this Mac's, which holds the person's skills and keys.
-        setenv("HERMES_HOME", temp.appendingPathComponent("hermes-home").path, 1)
+        // The live check of a chat's way to its model has a whole home of its own, with Hermes Agent's in it.
+        if getenv("SHELLSTAR_LIVE_STEPS").map({ String(cString: $0) }) != "door" { setenv("HERMES_HOME", temp.appendingPathComponent("hermes-home").path, 1) }
         // Most checks were written for chats in their terminals: a new one begins there unless a check chooses otherwise.
         setenv("SHELLSTAR_NEW_CHATS", "terminal", 1)
         // Whether a program outside the app has a conversation open is asked of the checks' own stand-ins only.
@@ -1199,6 +1200,9 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networkwatch" { try await networkWatch(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networkplaces" { try await networkPlaces(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networkpage" { try await networkViews(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "enginedoor" { try await engineDoor(temp); return }
+        // A door to an engine that runs, for measuring by hand: SHELLSTAR_DOOR_ENGINE=<port> and SHELLSTAR_DOOR_KEY. Until its input ends.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "doorstands" { try engineDoorStands(); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "networksites" { try await networkSites(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "browserwall" { try await browserWall(temp); return }
         // SHELLSTAR_TEST_ONLY=checksetup runs Check Setup's checks alone.

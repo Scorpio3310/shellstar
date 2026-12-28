@@ -69,26 +69,29 @@ enum EngineRun {
 
     /// Why a harness cannot run on an engine. Nil when it can. `benchmark`: for a run of the Harness Benchmark, which
     /// reaches the engine through the benchmark's proxy with a token of the run's (see `Recipe.refusal`).
-    static func refusal(_ tool: String, on engine: any Engine, benchmark: Bool = false) -> String? {
+    ///
+    /// `door`: the chat reaches the engine by its own door (`EngineDoor`), with a key for that alone. Then the app starts the harness itself on
+    /// oMLX too: oMLX's launcher would write the door's address, which goes with the chat, into the harness's own files.
+    static func refusal(_ tool: String, on engine: any Engine, benchmark: Bool = false, door: Bool = false) -> String? {
         // Ollama's own launcher sets Claude Code up without a file of Claude Code's.
         if engine.kind == .ollama && tool == "claude" { return nil }
         // oMLX's own launcher starts the harnesses it has an integration for, and only those.
-        if engine.kind == .omlx, Harness.named(tool).integrated {
+        if !door, engine.kind == .omlx, Harness.named(tool).integrated {
             return "\(engine.name) starts \(Harness.named(tool).name) with its own launcher."
         }
         // Without an address to send chats to, whatever the server answers, a harness that has no recipe has none.
         guard let target = engine.target else {
-            return Recipe.refusal(tool, target: Recipe.Target(base: "", name: engine.name), benchmark: benchmark)
+            return Recipe.refusal(tool, target: Recipe.Target(base: "", name: engine.name), benchmark: benchmark, door: door)
         }
-        return Recipe.refusal(tool, target: target, benchmark: benchmark)
+        return Recipe.refusal(tool, target: target, benchmark: benchmark, door: door)
     }
 
     /// The plan for one launch. `context` is the model's context window, when it is known, and `models` every
     /// model of the engine with its own. Files a recipe needs go in `folder`, the app's own.
     static func plan(_ launch: Launch, on engine: any Engine, context: Int?, models: [(id: String, limit: Int?)] = [],
-                     folder: URL, environment: [String: String], benchmark: Bool = false, profiles: [ModelProfile] = [],
+                     folder: URL, environment: [String: String], benchmark: Bool = false, door: URL? = nil, profiles: [ModelProfile] = [],
                      codex: String? = nil, theirs: () -> [OrderedJSON] = { [] }) -> Result<Plan, Refusal> {
-        if let why = refusal(launch.tool, on: engine, benchmark: benchmark) { return .failure(Refusal(why)) }
+        if let why = refusal(launch.tool, on: engine, benchmark: benchmark, door: door != nil) { return .failure(Refusal(why)) }
         switch (engine.kind, launch.tool) {
         case (.ollama, "claude") where (engine as? OllamaEngine)?.proxied != true && launch.options.isEmpty:
             // Ollama's own launcher sets Claude Code up as oMLX's does and changes no file of Claude Code's.
@@ -111,12 +114,22 @@ enum EngineRun {
                                  + (launch.words.isEmpty ? [] : ["--"] + launch.words), environment: values,
                                  removed: ClaudeSettings.providers))
         default:
-            guard let target = engine.target else {
+            guard var target = engine.target else {
                 return .failure(Refusal("\(Harness.named(launch.tool).name) can't be set up for \(engine.name)."))
+            }
+            var launch = launch
+            if door != nil, let omlx = engine as? OMLXEngine {
+                // As oMLX's launcher names it: Codex lists the conversations of one provider together, and OpenCode 2 goes on with one on the
+                // provider it began on.
+                if ["codex", "opencode"].contains(launch.tool) { target.provider = "omlx" }
+                // Claude Code's models by its tiers, where the launch doesn't say them: those of oMLX's settings.
+                for (role, id) in launch.tool == "claude" ? omlx.door?.roles ?? [] : [] where !launch.options.contains("--" + role.lowercased()) {
+                    launch.options += ["--" + role.lowercased(), id]
+                }
             }
             do {
                 return .success(try Recipe.plan(launch, target: target, context: context, models: models, folder: folder,
-                                                environment: environment, benchmark: benchmark, profiles: profiles, codex: codex, theirs: theirs))
+                                                environment: environment, benchmark: benchmark, door: door, profiles: profiles, codex: codex, theirs: theirs))
             } catch let refusal as Refusal {
                 return .failure(refusal)
             } catch {
@@ -214,6 +227,19 @@ enum EngineRun {
         }
     }
 
+    /// The engine as a chat with a door of its own reaches it (`EngineDoor`): at the door, with the chat's key. Nil for any other chat.
+    static func doored(_ engine: any Engine, environment: [String: String]) -> (any Engine)? {
+        guard let text = environment[EngineDoor.variable] else { return nil }
+        if let omlx = engine as? OMLXEngine {
+            // Not oMLX itself, whatever is the matter with the door's settings: there it has nothing to start on.
+            guard let folder = environment[EngineDoor.folderVariable], folder.hasPrefix("/"),
+                  let settings = try? LocalSettings.read(URL(fileURLWithPath: folder).appendingPathComponent(EngineDoor.settings), base: LocalSettings.location().base), !settings.token.isEmpty
+            else { return OMLXEngine(cli: omlx.cli, door: LocalSettings(port: 0)) }
+            return OMLXEngine(cli: omlx.cli, door: settings)
+        }
+        return proxied(engine, environment: [BenchEngine.proxyVariable: text, Recipe.keyVariable: environment[Recipe.keyVariable] ?? ""])
+    }
+
     /// Said after a refused key when the app gave none, as in Terminal or with the app closed.
     static let keylessNote = "Shellstar gives the endpoint's key only to chats in its own window."
 
@@ -226,7 +252,11 @@ enum EngineRun {
         // after this is told.
         let fenced = environment.removeValue(forKey: fencedVariable) == "1"
         let run = proxied(given, environment: environment), benchmark = run != nil
-        var engine = run ?? given
+        // The server itself is started where it is.
+        let own = run == nil && args.first == "launch" ? Self.doored(given, environment: environment) : nil
+        let door = own == nil ? nil : environment[EngineDoor.folderVariable].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil }
+        for name in [EngineDoor.variable, EngineDoor.folderVariable] { environment[name] = nil }
+        var engine = run ?? own ?? given
         if let endpoint = engine as? EndpointEngine { engine = await endpoint.examined() }
         switch args.first {
         case "start" where engine.kind == .omlx:
@@ -259,7 +289,7 @@ enum EngineRun {
             }
             let model = catalog.model(launch.model)
             if let model, model.blocked { return .say("\(launch.model) is unavailable on \(engine.name): \(model.reason).", 1) }
-            if let why = refusal(launch.tool, on: engine, benchmark: benchmark) { return .say(why, 1) }
+            if let why = refusal(launch.tool, on: engine, benchmark: benchmark, door: door != nil) { return .say(why, 1) }
             guard find(launch.tool, in: environment) != nil else {
                 return .say("\(Harness.named(launch.tool).name) is not installed.", 127)
             }
@@ -270,7 +300,7 @@ enum EngineRun {
                 codex = await CodexCatalog.instructions(program: program, folder: store.dir, environment: environment)
             }
             switch plan(launch, on: engine, context: model?.limit, models: catalog.models.map { ($0.id, $0.limit) },
-                        folder: store.dir, environment: environment, benchmark: benchmark, profiles: ModelProfile.all(catalog), codex: codex,
+                        folder: store.dir, environment: environment, benchmark: benchmark, door: door, profiles: ModelProfile.all(catalog), codex: codex,
                         theirs: { OpenCodeRules.files(folder: here, environment: environment) }) {
             case .failure(let refusal): return .say(refusal.text, 1)
             case .success(let plan):

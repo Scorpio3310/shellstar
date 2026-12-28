@@ -38,7 +38,7 @@ extension PickerState {
     nonisolated static func sitesRefused(_ tool: String) -> String? {
         let name = Harness.named(tool).name
         if NetworkGateway.harnesses.contains(tool) {
-            return "Single sites can’t be blocked for \(name): one program runs the tools of all its chats, and the app can’t tell them apart. Block Internet works, for all of them."
+            return "Single sites can’t be blocked for \(name): one program runs the tools of all its chats, and the app can’t tell them apart." + (NetworkBlock.unheld[tool] == nil ? " Block Internet works, for all of them." : "")
         }
         return tool == "codex" ? "\(name) keeps its commands off the internet itself, and asks before one may use it. Single sites can’t be blocked for it. Block Internet works." : nil
     }

@@ -459,6 +459,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                   chats: { [state] in state.terminals.chats }, network: state.network)
         // Each chat started from now on gets its own proxy while Watch Network Traffic is on.
         networkWatch = NetworkWatch.start(hub: state.network)
+        Task.detached { EngineDoor.sweep() }
         networkHistory = HubNetworkHistory(hub: state.network)
         // The copies kept for Undo, and those of files that went with messages: at the start and once a day, what is too old
         // or too much goes.

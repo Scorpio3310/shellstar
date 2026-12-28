@@ -81,6 +81,10 @@ extension PickerState {
     }
     func switchNetwork(_ id: UUID, _ switches: NetSwitches) {
         guard let chat = terminals.chats.first(where: { $0.id == id }) else { return }
+        if switches.blocked, !network.switches(of: id).blocked, let why = NetworkBlock.unheld[chat.tool] {
+            notice = why + (chat.over ? "" : " The chat goes on as it was.")
+            return
+        }
         if network.waiting[id] != nil, switches == network.switches(of: id), network.holds(id) {
             network.unwait(id)
             switchWatches.removeValue(forKey: id)?.cancel()
@@ -356,11 +360,15 @@ extension PickerState {
     /// Why a chat of a harness can't start with these switches, in a sentence: Block Internet can't hold for it, or its
     /// harness's gateway runs the other way (see `NetworkGateway`). Nil when it can. `chat`: the one it is, when it is
     /// listed already. A gateway that a chat with Block Internet left behind is ended for one that is to have the internet.
-    func startProblem(_ tool: String, _ switches: NetSwitches, _ engine: any Engine, _ names: [String] = [], for chat: OpenChat? = nil) async -> String? {
+    /// `going`: the conversation it goes on with.
+    func startProblem(_ tool: String, _ switches: NetSwitches, _ engine: any Engine, _ names: [String] = [], for chat: OpenChat? = nil, going: String? = nil) async -> String? {
         #if TESTING
         // One that was closed as it started is forgotten already.
         if let chat, !chat.over || terminals.chats.contains(where: { $0 === chat }) { network.mustKnow(chat) }
         #endif
+        if switches.blocked, let why = NetworkBlock.unheld[tool] {
+            return why + (chat == nil ? " New chats begin with Block Internet here, as Settings › Chats or the project says, so this one was not started." : " Turn Block Internet off for this chat to start it.")
+        }
         if switches.blocked, let problem = await blockProblem(engine, names) { return problem }
         // Single sites and the local network: the sandbox again, with the chat's proxy as the only way out.
         if switches.enclosed, !switches.blocked {
@@ -372,10 +380,12 @@ extension PickerState {
         let ports = others.isEmpty ? [] : await HarnessPort.listening(others)
         HarnessPort.others.withLock { $0 = ports }
         // And those of the person's own name servers.
-        await Task.detached { LocalServices.lookForNameServers() }.value
+        // And those of the engines, which its own door leads past.
+        await Task.detached { LocalServices.lookForNameServers(); EngineDoor.look() }.value
         guard NetworkGateway.harnesses.contains(tool) else { return nil }
+        if tool == HermesBrowser.tool, let going, let why = await Task.detached(operation: { EngineDoor.crosses(HermesStore.engine(of: going), blocked: switches.blocked) }).value { return why }
         let state = await services.gateway(tool)
-        if case .fenced(let left) = state, !switches.blocked {
+        if case .fenced(let left) = state, !switches.blocked || !left.allSatisfy(EngineDoor.knows) {
             let used = terminals.chats.contains { $0 !== chat && $0.tool == tool && !$0.over && network.blocked.contains($0.id) }
             if !used, await services.retireGateway(left) { return nil }
         }
@@ -422,6 +432,17 @@ extension PickerState {
                     await ProcessTree.end(ProcessTree.targets(for: leader))
                 }
             }
+        }
+    }
+    /// Ends the chats whose way to their model is gone. They have no other, and would only say that they can't connect.
+    func fell(_ door: EngineDoor) async {
+        for chat in terminals.chats where chat.door === door && !chat.over {
+            guard let leader = chat.process else { continue }
+            notice = EngineDoor.fallen
+            if let conversation = chat.conversation {
+                await conversation.end()
+                conversation.note(EngineDoor.fallen)
+            } else { await ProcessTree.end(ProcessTree.targets(for: leader)) }
         }
     }
     /// What a chat's model may be called, the surest first: as its conversation or its newest reply says, then as the chat

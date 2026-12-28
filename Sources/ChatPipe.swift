@@ -535,7 +535,7 @@ extension ChatLaunch {
     /// The same launch without one of its variables.
     func without(_ name: String) -> ChatLaunch {
         ChatLaunch(executable: executable, arguments: arguments, environment: environment.filter { !$0.hasPrefix(name + "=") }, directory: directory,
-                   start: start, browserPass: browserPass, network: network, moveWords: moveWords)
+                   start: start, browserPass: browserPass, network: network, door: door, moveWords: moveWords)
     }
 
     func piped(_ words: [String], adding extra: [String: String] = [:]) throws -> ChatLaunch {
@@ -549,7 +549,7 @@ extension ChatLaunch {
         values[Self.readyVariable] = UUID().uuidString.lowercased()
         values.merge(extra) { $1 }
         return ChatLaunch(executable: executable, arguments: arguments, environment: ChatEnvironment.list(values),
-                          directory: directory, start: start, browserPass: browserPass, network: network)
+                          directory: directory, start: start, browserPass: browserPass, network: network, door: door)
     }
 }
 
@@ -570,6 +570,7 @@ final class ChatPipeRun: Sendable {
         var leader: ProcessEntry?
         var network: ChatNetwork?
         var pass: HermesBrowser.Pass?
+        var door: EngineDoor?
         var pipe: ChatPipe?
         var over = false
     }
@@ -584,6 +585,7 @@ final class ChatPipeRun: Sendable {
     var leader: ProcessEntry? { state.withLock { $0.leader } }
     var network: ChatNetwork? { state.withLock { $0.network } }
     var browserPass: HermesBrowser.Pass? { state.withLock { $0.pass } }
+    var door: EngineDoor? { state.withLock { $0.door } }
     var over: Bool { state.withLock { $0.over } }
     /// How the newest program ended, once it has.
     var status: Int32? { state.withLock { $0.pipe }?.status }
@@ -599,12 +601,13 @@ final class ChatPipeRun: Sendable {
             guard !over else { throw ChatEngineError.notRunning }
             pipe = try ChatPipe.start(try launch.piped(words, adding: extra))
         } catch {
-            Self.release(launch.network, launch.browserPass)
+            Self.release(launch.network, launch.browserPass, launch.door)
             throw error
         }
-        let (late, before) = state.withLock { state -> (Bool, (ChatNetwork?, HermesBrowser.Pass?)) in
-            guard !state.over else { return (true, (nil, nil)) }
-            let before = (state.network, state.pass)
+        let (late, before) = state.withLock { state -> (Bool, (ChatNetwork?, HermesBrowser.Pass?, EngineDoor?)) in
+            guard !state.over else { return (true, (nil, nil, nil)) }
+            let before = (state.network, state.pass, state.door)
+            state.door = launch.door
             state.leader = pipe.leader
             state.network = launch.network
             state.pass = launch.browserPass
@@ -623,24 +626,25 @@ final class ChatPipeRun: Sendable {
             waiting(false)
         }
         // The program before it in this run has ended: what it held goes.
-        Self.release(before.0 === launch.network ? nil : before.0, before.1 == launch.browserPass ? nil : before.1)
+        Self.release(before.0 === launch.network ? nil : before.0, before.1 == launch.browserPass ? nil : before.1, before.2 === launch.door ? nil : before.2)
         // The engine ends the program, as whatever ended the run ends the engine.
-        if late { Self.release(launch.network, launch.browserPass) }
+        if late { Self.release(launch.network, launch.browserPass, launch.door) }
         return pipe
     }
 
     /// The run is over: no process counts as the chat's by this program any more, the proxy stops and closes what went
     /// through it, and the pass's folder goes. Again does nothing.
     func end() {
-        let (network, pass) = state.withLock { state -> (ChatNetwork?, HermesBrowser.Pass?) in
+        let (network, pass, door) = state.withLock { state -> (ChatNetwork?, HermesBrowser.Pass?, EngineDoor?) in
             defer { state = State(over: true) }
-            return (state.network, state.pass)
+            return (state.network, state.pass, state.door)
         }
-        Self.release(network, pass)
+        Self.release(network, pass, door)
     }
 
-    private static func release(_ network: ChatNetwork?, _ pass: HermesBrowser.Pass?) {
+    private static func release(_ network: ChatNetwork?, _ pass: HermesBrowser.Pass?, _ door: EngineDoor?) {
         network?.end()
+        door?.leave()
         if let pass { HermesBrowser.discard(pass) }
     }
 }

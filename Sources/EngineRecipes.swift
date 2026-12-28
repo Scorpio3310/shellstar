@@ -35,6 +35,8 @@ enum Recipe {
         var wires: Wires = .all
         /// The key it asks for. Empty when it asks for none.
         var key = ""
+        /// What the harness calls it, where it keeps that with a conversation.
+        var provider = Recipe.provider
         /// It has not answered yet: `wires` is empty for that, and says nothing of what it can do.
         var silent = false
         var openAI: String { base + "/v1" }
@@ -133,7 +135,8 @@ enum Recipe {
     /// The harnesses a recipe can start, given what the engine answers, or why not. The reason goes in a line of
     /// `launch list` that ends in a bracket, so it has none of its own. `benchmark`: for a run of the Harness Benchmark,
     /// whose key is the run's token for the benchmark's proxy, never the engine's own.
-    static func refusal(_ tool: String, target: Target, benchmark: Bool = false) -> String? {
+    /// `door`: the same for a chat with a door of its own, whose key opens that alone (`EngineDoor`).
+    static func refusal(_ tool: String, target: Target, benchmark: Bool = false, door: Bool = false) -> String? {
         let name = Harness.named(tool).name, wires = target.silent ? .all : target.wires
         switch tool {
         case "claude":
@@ -146,10 +149,12 @@ enum Recipe {
             return wires.contains(.chat) ? nil
                 : "\(name) needs chat completions at /v1/chat/completions, which \(target.name) does not answer."
         case "copilot":
-            if !target.key.isEmpty && !benchmark {
+            if !target.key.isEmpty && !benchmark && !door {
                 return "\(name) reads a provider's key only from its own file, and \(appName) keeps the key in the Keychain alone."
             }
             return wires.isDisjoint(with: [.chat, .responses]) ? "\(name) needs chat completions or OpenAI's Responses API." : nil
+        case "hermes" where door:
+            return hermesManaged ? "\(name) has settings on this Mac that an administrator keeps, and Block Internet needs a place among them." : nil
         default:
             return "\(name) can be set up only by changing its own settings files, which \(appName) leaves alone."
         }
@@ -160,7 +165,7 @@ enum Recipe {
     /// the engine's models can do, as far as it says (see `ModelProfile`); a model without one is known by its family alone.
     /// `codex` is Codex's own instructions, for the catalog that tells Codex of the engine's models (see `CodexCatalog`).
     static func plan(_ launch: EngineRun.Launch, target: Target, context: Int?, models: [(id: String, limit: Int?)],
-                     folder: URL, environment: [String: String], benchmark: Bool = false, profiles: [ModelProfile] = [],
+                     folder: URL, environment: [String: String], benchmark: Bool = false, door: URL? = nil, profiles: [ModelProfile] = [],
                      codex instructions: String? = nil, theirs: () -> [OrderedJSON] = { [] }) throws -> EngineRun.Plan {
         let model = launch.model
         let key = target.key.isEmpty ? noKey : target.key
@@ -175,6 +180,7 @@ enum Recipe {
             return try claude(launch, target: target, context: context, environment: environment, folder: folder)
         case "codex":
             // Codex's provider for this run only, by `-c`: its own config.toml stays as it is.
+            let provider = target.provider
             var arguments = ["-c", "model_provider=" + toml(provider),
                              "-c", "model_providers.\(provider).name=" + toml(target.name),
                              "-c", "model_providers.\(provider).base_url=" + toml(target.openAI),
@@ -185,7 +191,7 @@ enum Recipe {
             // engine's address. Without Codex's instructions there is none, and Codex starts on its fallback, as before.
             if let instructions {
                 let all = models.map { profile($0.id, limit: $0.limit) }.filter { $0.id != model } + [chosen]
-                let file = folder.appendingPathComponent("codex-models-\(digest(target.base)).json")
+                let file = folder.appendingPathComponent(files(at: target.base)[0])
                 let catalog = CodexCatalog.catalog(all, first: model, engine: target.name, instructions: instructions)
                 try write(try JSONSerialization.data(withJSONObject: catalog, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]), to: file)
                 arguments += ["-c", "model_catalog_json=" + toml(file.path)]
@@ -193,6 +199,7 @@ enum Recipe {
             arguments += ["-m", model] + launch.words
             return EngineRun.Plan(program: "codex", arguments: arguments, environment: [keyVariable: key])
         case "opencode":
+            let provider = target.provider
             // OpenCode reads a configuration of this run from the variable, over its own files. The chat may
             // have one already, with the app's browser and the person's own rules in it, so the provider is added to
             // that, and the rest stays as it was written: OpenCode reads its permission rules in order, the last that
@@ -279,7 +286,9 @@ enum Recipe {
             }
             let wire = target.wires.contains(.responses) ? "responses" : "completions"
             var described: [String: Any] = ["name": provider, "type": "openai", "baseUrl": target.openAI, "wireApi": wire]
-            var file = folder.appendingPathComponent("copilot-providers-\(digest(target.base)).json")
+            var file = folder.appendingPathComponent(files(at: target.base)[1])
+            // A chat's key opens its own door alone, and the file goes with that.
+            if door != nil, !target.key.isEmpty { described["bearerToken"] = target.key }
             if benchmark {
                 // A benchmark run's key is its token, which opens the benchmark's proxy alone and only while it runs. It
                 // goes in the file, as oMLX's launcher writes it, in the run's own Copilot folder, which the run alone reads.
@@ -296,9 +305,27 @@ enum Recipe {
             let removed = environment.keys.filter { $0.hasPrefix("COPILOT_PROVIDER_") || $0 == "COPILOT_MODEL" }.sorted()
             return EngineRun.Plan(program: "copilot", arguments: ["--model", provider + "/" + model] + launch.words,
                                   environment: ["COPILOT_PROVIDERS_CONFIG": file.path], removed: removed)
+        case "hermes":
+            // Hermes Agent takes an administrator's settings over the person's from the folder that this names, and keeps them out of what it
+            // saves: so its own config.yaml stays as it is. As oMLX's launcher writes it there. JSON is YAML too.
+            guard let door else { throw EngineRun.Refusal(refusal(launch.tool, target: target) ?? "") }
+            var chosenModel: [String: Any] = ["provider": "omlx", "default": model]
+            if let context { chosenModel["context_length"] = context; chosenModel["max_tokens"] = output(context, chosen) }
+            let managed: [String: Any] = ["model": chosenModel, "providers": ["omlx": ["name": target.name, "base_url": target.openAI, "api_key": key,
+                                                                                         "api_mode": "chat_completions", "default_model": model]]]
+            try write(try JSONSerialization.data(withJSONObject: managed, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]), to: door.appendingPathComponent("config.yaml"))
+            return EngineRun.Plan(program: "hermes", arguments: launch.words.last == "acp" ? ["acp"] : ["chat", "--tui", "-m", model] + launch.words,
+                                  environment: ["HERMES_MANAGED_DIR": door.path])
         default:
             throw EngineRun.Refusal(refusal(launch.tool, target: target) ?? "\(launch.tool) can't be set up for \(target.name).")
         }
+    }
+
+    /// The files of the app's own that name an engine by its address: Codex's list of models, and Copilot CLI's providers.
+    static func files(at base: String) -> [String] { ["codex-models-\(digest(base)).json", "copilot-providers-\(digest(base)).json"] }
+    /// Whether somebody keeps Hermes Agent's settings on this Mac for everybody: those are not to be put aside.
+    static var hermesManaged: Bool {
+        !(env["HERMES_MANAGED_DIR"] ?? "").isEmpty || fm.fileExists(atPath: "/etc/hermes")
     }
 
     /// Claude Code through its environment, as oMLX sets it up, with every tier on the chosen model unless the launch

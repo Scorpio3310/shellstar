@@ -95,6 +95,8 @@ extension Engine {
 struct OMLXEngine: Engine {
     /// Where `omlx-cli` is.
     let cli: String
+    /// The settings to go by in the place of oMLX's own: those of a chat's door (`EngineDoor`).
+    var door: LocalSettings? = nil
     var kind: EngineKind { .omlx }
     var name: String { kind.name }
     var capabilities: EngineCapabilities { [.details, .loadUnload, .memory, .busy, .livePace, .history, .loadTiming, .start, .tiers] }
@@ -106,18 +108,19 @@ struct OMLXEngine: Engine {
         env["SHELLSTAR_OMLX_CLI"] ?? store.config["OMLX_CLI"] ?? "/Applications/oMLX.app/Contents/MacOS/omlx-cli"
     }
     func present() -> Bool { fm.isExecutableFile(atPath: cli) }
-    func catalog(for tool: String) async -> Catalog { await Catalog.fetch(tool) }
+    private var settings: LocalSettings? { door ?? (try? LocalSettings.load()) }
+    func catalog(for tool: String) async -> Catalog { await Catalog.fetch(tool, settings: settings) }
     func health() async -> Catalog.State { await Catalog.health() }
     func change(_ change: Catalog.Change, _ id: String) async -> Outcome { await Catalog.change(change, id) }
     func activity() async -> Int? { await Catalog.activity() }
     func pace() async -> [String: Pace]? { await Catalog.pace() }
     func speeds() -> [String: Speed] { Usage.speeds() }
     func recent() -> [String: Speed] { Usage.recent() }
-    func port() -> Int? { (try? LocalSettings.load())?.port }
+    func port() -> Int? { settings?.port }
     /// For a harness that `omlx-cli` does not set up: oMLX's address and key, from its settings as `omlx-cli` reads
     /// them. Nil when those cannot be read. The harnesses it does set up never get here (see `EngineRun.refusal`).
     var target: Recipe.Target? {
-        guard let settings = try? LocalSettings.load() else { return nil }
+        guard let settings else { return nil }
         return Recipe.Target(base: settings.address, name: name, key: settings.token)
     }
 }

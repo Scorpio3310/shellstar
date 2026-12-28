@@ -85,6 +85,8 @@ SEARCH_LACKS=""
 INSTRUCTION_WORDS=()
 # The harness's own words for a chat on pipes, from the app: they come first after "--".
 PIPE_WORDS=()
+# The chat's own way to its engine, from the app, where it has one (network_words).
+DOOR=""
 # The port for the harness's own server, from the app. Also only for a chat on pipes.
 HARNESS_PORT=""
 # With one of these set, as a shell file for work may do, Claude Code goes to that cloud provider with the chat, whatever
@@ -550,6 +552,9 @@ set_launcher() {  # TOOL → LAUNCHER
   local i
   LAUNCHER=("${RUNNER[@]}")
   [ "$ENGINE" = omlx ] || return 0
+  # A chat with a door of its own (EngineDoor in the app) is started there by the app's helper: omlx-cli would write the door's
+  # address, which goes with the chat, into the harness's own files.
+  if [ -n "$DOOR" ]; then LAUNCHER=("$HELPER" --run omlx); return 0; fi
   for ((i=0; i<${#OWN_IDS[@]}; i++)); do
     if [ "${OWN_IDS[i]}" = "$1" ]; then LAUNCHER=("$HELPER" --run omlx); return 0; fi
   done
@@ -899,7 +904,9 @@ browser_path() {
 # The chat's own proxy, through which the app watches what the chat's programs send and get. The person's shell
 # files ran after the app set the proxy variables, and may have set their own: the app's go back on just before the
 # harness starts, and only for it (see network_proxy). Only a proxy on this Mac's loopback address is taken.
-network_words() {  # → NET_PROXY NET_NO_PROXY
+network_words() {  # → NET_PROXY NET_NO_PROXY DOOR
+  # The chat's own way to its engine, where it has one. The helper reads it, and takes it from what the harness gets.
+  if ((EMBEDDED)); then DOOR=${SHELLSTAR_DOOR:-}; else DOOR=""; unset SHELLSTAR_DOOR SHELLSTAR_DOOR_FOLDER; fi
   NET_PROXY=""; NET_NO_PROXY=""
   if [[ ${SHELLSTAR_NET_PROXY:-} =~ ^http://127\.0\.0\.1:[0-9]{1,5}$ && ${SHELLSTAR_NET_NO_PROXY:-} != *[[:space:][:cntrl:]]* ]]; then
     NET_PROXY=$SHELLSTAR_NET_PROXY; NET_NO_PROXY=$SHELLSTAR_NET_NO_PROXY

@@ -58,7 +58,7 @@ extension PickerState {
             // A chat from the app's last run may still wait for what the Keychain says of it.
             await self.networks.ready()
             let runs = chat.madeOn ?? self.runs(chat)
-            if let problem = await self.startProblem(chat.tool, self.network.next(chat.id), runs, self.modelNames(chat), for: chat) { return problem }
+            if let problem = await self.startProblem(chat.tool, self.network.next(chat.id), runs, self.modelNames(chat), for: chat, going: chat.conversation?.fresh == false ? chat.conversationID : nil) { return problem }
             // Its project went to an engine elsewhere while it rested, or nobody noted where it ran, as in an earlier version. The message is
             // given back, and nothing was sent.
             if let session = chat.conversationID, let talk = chat.conversation, !talk.fresh {

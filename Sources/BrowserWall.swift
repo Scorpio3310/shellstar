@@ -42,7 +42,8 @@ import WebKit
         self.barred = barred
         (names, whole) = sites == nil ? LocalNames.patterns : ([], true)
         others = sites == nil ? Self.others(LocalNames.book()) : []
-        (identifier, source) = Self.made(sites, near, names, others, allowed, barred)
+        engines = EngineDoor.ports.withLock { $0 }
+        (identifier, source) = Self.made(sites, near, names, others, allowed, barred, engines)
     }
     private(set) var identifier: String
     private var source: String
@@ -50,13 +51,16 @@ import WebKit
     private var names: [String], whole: Bool
     /// What of them the files say otherwise about.
     private var others: [Other]
+    /// The ports of this Mac at which engines listen. They have the internet, and the chat has a way of its own to its model (`EngineDoor`).
+    private var engines: Set<Int>
     /// Goes up as the names change, and the rules with them.
     private(set) var edition = 0
-    private static func made(_ sites: Set<String>?, _ near: Bool, _ names: [String], _ others: [Other], _ allowed: Set<String>, _ barred: Set<String>) -> (String, String) {
-        if let sites { return ("sites-" + Recipe.digest(sites.sorted().joined(separator: "\n")).prefix(16), rules(sites)) }
+    private static func made(_ sites: Set<String>?, _ near: Bool, _ names: [String], _ others: [Other], _ allowed: Set<String>, _ barred: Set<String>, _ engines: Set<Int>) -> (String, String) {
+        let ports = engines.sorted().map { ":\($0)" }
+        if let sites { return ("sites-" + Recipe.digest((sites.sorted() + ports).joined(separator: "\n")).prefix(16), rules(sites, engines: engines)) }
         // The names are in the identifier: WebKit keeps compiled rules by it, also past the app's end.
-        let all = names + others.map { ($0.open ? "+" : "-") + $0.pattern } + allowed.sorted().map { "=" + $0 } + barred.sorted().map { "!" + $0 }, added = all.isEmpty ? "" : "-" + Recipe.digest(all.joined(separator: "\n")).prefix(16)
-        return ((near ? identifier + "-and-network" : identifier) + added, rules(near: near, names: names, others: others, allowed: allowed, barred: barred))
+        let all = names + others.map { ($0.open ? "+" : "-") + $0.pattern } + allowed.sorted().map { "=" + $0 } + barred.sorted().map { "!" + $0 } + ports, added = all.isEmpty ? "" : "-" + Recipe.digest(all.joined(separator: "\n")).prefix(16)
+        return ((near ? identifier + "-and-network" : identifier) + added, rules(near: near, names: names, others: others, allowed: allowed, barred: barred, engines: engines))
     }
     /// A name, or a domain, that the pattern of a domain covers and that leads somewhere else than that domain: `192.0.2.1 old.test`
     /// in `/etc/hosts` beside `/etc/resolver/test`. macOS goes by the line for the very name, then by the longest domain.
@@ -83,9 +87,10 @@ import WebKit
         guard sites == nil else { return }
         let now = LocalNames.patterns, others = Self.others(LocalNames.book())
         whole = now.whole
-        guard now.names != names || others != self.others else { return }
-        (names, self.others) = (now.names, others)
-        (identifier, source) = Self.made(nil, near, names, others, allowed, barred)
+        let engines = EngineDoor.ports.withLock { $0 }
+        guard now.names != names || others != self.others || engines != self.engines else { return }
+        (names, self.others, self.engines) = (now.names, others, engines)
+        (identifier, source) = Self.made(nil, near, names, others, allowed, barred, engines)
         (list, making) = (nil, nil)
         edition += 1
     }
@@ -115,7 +120,7 @@ import WebKit
     /// Whether a page or a part of one may load behind this wall.
     func allows(_ url: URL) -> Bool {
         if let sites { return Self.bar(url, sites) == nil }
-        return (Self.allows(url, near: near) && !crowded(url) || Self.passes(url, allowed)) && Self.site(url, barred) == nil
+        return !EngineDoor.serves(url) && (Self.allows(url, near: near) && !crowded(url) || Self.passes(url, allowed)) && Self.site(url, barred) == nil
     }
     /// The blocked site that an address is on or under. Nil for one that goes by a number.
     nonisolated static func site(_ url: URL, _ barred: Set<String>) -> String? {
@@ -147,9 +152,12 @@ import WebKit
         case site(String)
         /// It is on the internet, and goes by a number or by what only a look-up takes for a name.
         case unnamed
+        /// The model's server, which could read such a site for the chat.
+        case engine
     }
     nonisolated static func bar(_ url: URL, _ sites: Set<String>) -> Bar? {
         guard !sites.isEmpty, ["http", "https", "ws", "wss"].contains(url.scheme?.lowercased() ?? ""), let host = url.host(percentEncoded: false) else { return nil }
+        if EngineDoor.serves(url) { return .engine }
         switch NetSite.host(host) {
         case .name(let name):
             return NetRules(sites: sites).covering(name).map(Bar.site)
@@ -160,13 +168,22 @@ import WebKit
     /// The same for WebKit, which has an address with its host in small letters, and a number written in the one way. The
     /// names are a list's own (`NetSite.listed`): letters, digits, dots, hyphens and underscores. An address of this Mac or its
     /// network is matched up to the slash after its port, so that one in front of an @ is no way past.
-    nonisolated static func rules(_ sites: Set<String>) -> String {
+    nonisolated static func rules(_ sites: Set<String>, engines: Set<Int> = []) -> String {
         let number = #"[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+"#
         let barred = named(sites) + ["", "[^/]*@"].flatMap { ["^[a-z]+://\($0)\(number)[:/]", #"^[a-z]+://\#($0)\\["#] }
         let passed = ([#"127\\.[0-9]+\\.[0-9]+\\.[0-9]+"#, #"\\[::1\\]"#] + nearby).flatMap { ["^[a-z]+://\($0)/", "^[a-z]+://\($0):[0-9]+/"] }
         let lines = barred.map { #"{"trigger":{"url-filter":"\#($0)"},"action":{"type":"block"}}"# }
             + passed.map { #"{"trigger":{"url-filter":"\#($0)"},"action":{"type":"ignore-previous-rules"}}"# }
+            + shut(engines)
         return "[" + lines.joined(separator: ",\n") + "]"
+    }
+
+    /// The engines' ports by every way this Mac is called.
+    private nonisolated static func shut(_ engines: Set<Int>, names: [String] = []) -> [String] {
+        guard !engines.isEmpty else { return [] }
+        let own = NetSockets.ownAddresses().filter { ChatNetwork.numeric($0) }.sorted().map { $0.contains(":") ? #"\\["# + $0 + #"\\]"# : $0.replacingOccurrences(of: ".", with: #"\\."#) }
+        let hosts = [#"localhost"#, #"[a-z0-9._-]+\\.localhost"#, #"127\\.[0-9]+\\.[0-9]+\\.[0-9]+"#, #"0\\.0\\.0\\.0"#, #"\\[::1?\\]"#] + own + names
+        return engines.sorted().flatMap { port in hosts.flatMap { host in ["", "[^/]*@"].map { #"{"trigger":{"url-filter":"^[a-z]+://\#($0)\#(host):\#(port)/"},"action":{"type":"block"}}"# } } }
     }
 
     /// The sites with every name under them.
@@ -210,7 +227,7 @@ import WebKit
     /// `names`: those this Mac answers for. `others`: what of them leads elsewhere after all, or here.
     /// `allowed`: the names let through beside. `barred`: the sites the person blocked, which come last, as the last rule that matches
     /// counts.
-    nonisolated static func rules(near: Bool, names: [String] = [], others: [Other] = [], allowed: Set<String> = [], barred: Set<String> = []) -> String {
+    nonisolated static func rules(near: Bool, names: [String] = [], others: [Other] = [], allowed: Set<String> = [], barred: Set<String> = [], engines: Set<Int> = []) -> String {
         var hosts = [#"localhost"#, #"[a-z0-9._-]+\\.localhost"#, #"127\\.[0-9]+\\.[0-9]+\\.[0-9]+"#, #"\\[::1\\]"#] + names
         if near { hosts += nearby + [#"[a-z0-9_-]+\\.local\\.?"#] }
         #if TESTING
@@ -226,6 +243,7 @@ import WebKit
                 ["https", "wss"].flatMap { ["^\($0)://\(name)/", "^\($0)://\(name):443/"] }.map { #"{"trigger":{"url-filter":"\#($0)"},"action":{"type":"ignore-previous-rules"}}"# }
             }
             + named(barred).map { #"{"trigger":{"url-filter":"\#($0)"},"action":{"type":"block"}}"# }
+            + shut(engines, names: names)
             // A new window is refused by the tab, which can say so; what it would load is under the rules above.
             + [#"{"trigger":{"url-filter":".*","resource-type":["popup"]},"action":{"type":"ignore-previous-rules"}}"#]
         return "[" + lines.joined(separator: ",\n") + "]"
@@ -280,6 +298,7 @@ import WebKit
         return switch bar {
         case .site(let site): "\(shown) did not open. " + (shown.hasSuffix("//" + site) || shown == site ? "It" : site) + " is blocked for this chat, on its Network page."
         case .unnamed: "\(shown) did not open. While sites are blocked for this chat, its browser opens the others by name, not by number."
+        case .engine: "\(shown) did not open. It is the model's server, which has the internet, and this chat is kept off it or off some sites. The chat's model works all the same."
         }
     }
     nonisolated static func agent(_ sites: Set<String>) -> String {
@@ -315,7 +334,7 @@ extension BrowserHub {
     /// Whether Block Internet keeps the address out of the chat's browser.
     func barred(_ chat: UUID, _ url: URL) -> Bool {
         guard offline.contains(chat) else { return bar(chat, url) != nil }
-        return !BrowserWall.allows(url, near: near.contains(chat)) && !BrowserWall.passes(url, hosts(chat)) || blockedHere(chat, url) != nil
+        return EngineDoor.serves(url) || !BrowserWall.allows(url, near: near.contains(chat)) && !BrowserWall.passes(url, hosts(chat)) || blockedHere(chat, url) != nil
     }
     /// The site that keeps an address out which Block Internet leaves open: a name of this Mac's or its network's that the person blocked.
     func blockedHere(_ chat: UUID, _ url: URL) -> BrowserWall.Bar? {
@@ -339,6 +358,7 @@ extension BrowserHub {
     /// Which of the two keeps an address out, for the agent and for the pane.
     func barring(_ chat: UUID, _ url: URL) -> Refusal.Reason { offline.contains(chat) && blockedHere(chat, url) == nil ? .internet : .site }
     func barredWords(_ chat: UUID, _ url: URL) -> String {
+        if EngineDoor.serves(url) { return BrowserWall.refused(url, .engine) }
         if let bar = offline.contains(chat) ? blockedHere(chat, url) : bar(chat, url) { return BrowserWall.refused(url, bar) }
         return BrowserWall.refused(url, near: near.contains(chat), allowed: hosts(chat))
     }

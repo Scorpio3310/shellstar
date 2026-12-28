@@ -35,7 +35,9 @@ import Foundation
             if let tool = report.tool { network?.called(tool, chat: id, at: NetworkHub.moment(started)) }
         }
         keys = { id in
-            guard let engine = chats().first(where: { $0.id == id })?.engine else { return nil }
+            guard let chat = chats().first(where: { $0.id == id }), let engine = chat.engine else { return nil }
+            // One with a door of its own has the key to that, and never the engine's.
+            if let door = chat.door { return HookAsk.Answer(key: door.token, server: (engine as? EndpointEngine)?.settings.account) }
             // A chat may have started before the Keychain had answered.
             if let endpoint = engine as? EndpointEngine {
                 let server = endpoint.settings.account

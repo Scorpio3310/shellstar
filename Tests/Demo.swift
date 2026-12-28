@@ -396,7 +396,9 @@ if !Listed.real {
                 sleep 3
                 echo \(program.newest) > "$kept"
                 echo "Successfully updated from $now to version \(program.newest)" ;;
-            *) echo "This is the demo's stand-in for \(program.title)."; exit 64 ;;
+            *)  # A chat in the network's sandbox is started by the app's helper and not by omlx-cli: the pretend chat runs there too.
+                [ -z "$SHELLSTAR_DOOR" ] || exec "\(Bundle.main.executablePath!)" launch \(program.name) --model "${ANTHROPIC_MODEL:-demo}" -- "$@"
+                echo "This is the demo's stand-in for \(program.title)."; exit 64 ;;
             esac
 
             """, file)

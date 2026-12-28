@@ -1,4 +1,5 @@
 import AppKit
+import Synchronization
 
 /// Where New Chat, Continue and Resume open a chat.
 enum ChatPlace: String, CaseIterable {
@@ -69,6 +70,8 @@ enum ChatEnvironment {
         "SHELLSTAR_NET_PROXY", "SHELLSTAR_NET_NO_PROXY", HarnessPort.variable,
         // And OpenCode's configuration of the Chat view from this app, for its own chats on pipes.
         OpenCodeRules.ownVariable, OpenCodeRules.asksVariable,
+        // And the way to its engine from this app, or none.
+        EngineDoor.variable, EngineDoor.folderVariable,
     ])
     // And Block Internet's profile and Quiet's switches, which a chat gets only when they are on for it.
     .union(NetworkQuiet.foreign)
@@ -125,6 +128,8 @@ struct ChatSetup: Sendable {
     var instructions: @Sendable (String, String, [String: String]) -> [String: String] = {
         InstructionWiring.environment(tool: $0, path: $1, base: $2)
     }
+    /// What gives a chat in the network's sandbox its own way to its engine: see `EngineDoor.open`.
+    var door: @Sendable ((any Engine)?, String, @escaping @Sendable () -> Bool) throws -> EngineDoor? = { try EngineDoor.open($0, tool: $1, blocked: $2) }
     /// What oMLX said of a model's window, for OpenCode's limit of a reply there (see `OpenCodeLimit`).
     var window: @Sendable (String) -> OpenCodeLimit.Window? = { OpenCodeLimit.window(of: $0) }
     /// Where OpenCode finds what it searches with in a chat that can't fetch it (see `OpenCodeSearch.word`).
@@ -132,6 +137,21 @@ struct ChatSetup: Sendable {
     /// Whether the chats of a folder are to be kept to it (Keep to This Folder), asked only of a launch that does not say
     /// (see `Fence.Word`).
     var kept: @Sendable (String) -> Bool = { Store().fence(for: $0).on }
+}
+
+private extension Fence.Word {
+    var keeps: Bool { if case .kept = self { true } else { false } }
+}
+
+/// Which chat a run belongs to, once its proxy has been told: that is after the run was made.
+private final class ChatOf: Sendable {
+    private struct Weak: Sendable { weak var network: ChatNetwork? }
+    private let state = Mutex(Weak())
+    var network: ChatNetwork? {
+        get { state.withLock { $0.network } }
+        set { state.withLock { $0.network = newValue } }
+    }
+    var id: UUID? { network?.chat }
 }
 
 /// Everything that is needed to start one chat, checked before anything runs.
@@ -149,6 +169,8 @@ struct ChatLaunch: Equatable, Sendable {
     var browserPass: HermesBrowser.Pass? = nil
     /// The chat's own proxy, listening already. The chat keeps it while it runs.
     var network: ChatNetwork? = nil
+    /// The chat's own way to its engine, open already. The chat keeps it while it runs.
+    var door: EngineDoor? = nil
     /// The words of a move from the Chat view that the harness starts with (see `moveWordsVariable`).
     var moveWords: [String] = []
     /// Whether the harness is to run in the fence of Keep to This Folder.
@@ -203,8 +225,13 @@ struct ChatLaunch: Equatable, Sendable {
         if let port { values[HarnessPort.variable] = String(port) }
         values[engineVariable] = engine?.kind.rawValue
         values[EndpointYes.variable] = (engine as? EndpointEngine).flatMap { $0.settings.allowed ? $0.settings.origin : nil }
-        // What of this Mac's ports the chat always reaches: that one, and its engine's.
-        let place = engine.flatMap(NetEngine.of), own = Set([port, place.flatMap { ChatNetwork.here($0.host) ? $0.port : nil }].compactMap { $0 })
+        // One that is held in the network's sandbox reaches its model by a door of its own, and the engine not at all.
+        let watch = setup.network(), told = switches.blocked, whose = ChatOf()
+        let encloses = switches.enclosed || fence.keeps && Fence.harnesses[tool]?.offline == true
+        let door = try encloses ? setup.door(engine, tool, { whose.id.flatMap { id in watch?.blocked(id) } ?? told }) : nil
+        if let door { values.merge(door.environment) { $1 } }
+        // What of this Mac's ports the chat always reaches: that one, and its engine's or its door's.
+        let place = engine.flatMap(NetEngine.of), own = Set([port, door?.port ?? place.flatMap { ChatNetwork.here($0.host) ? $0.port : nil }].compactMap { $0 })
         let home = values["HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? homeURL.path
         var said = words, kept = false
         if case .kept(var ask) = fence {
@@ -253,19 +280,20 @@ struct ChatLaunch: Equatable, Sendable {
         // One that can't fetch ripgrep, or put it where it looks for it.
         if tool == "opencode", switches.blocked || kept { values[OpenCodeSearch.variable] = setup.search() }
         // On oMLX, whose launcher starts OpenCode with a limit that leaves a small window no room. The recipe names it elsewhere.
-        if tool == "opencode", engine?.kind == .omlx,
+        if tool == "opencode", engine?.kind == .omlx, door == nil,
            let content = OpenCodeLimit.content(model: model, window: setup.window(model), existing: values[BrowserWiring.opencodeVariable],
                                                project: OpenCodeLimit.project(path), files: OpenCodeRules.files(folder: path, environment: values)) {
             values[BrowserWiring.opencodeVariable] = content
         }
         values.merge(fenced) { $1 }
         // Last: the chat's proxy. The launcher script puts its variables back just before the harness starts.
-        let network = NetworkWiring.make(setup.network(), tool: tool, folder: path, model: model, engine: engine,
+        let network = NetworkWiring.make(watch, tool: tool, folder: path, model: model, engine: engine, door: door,
                                          sealed: kept && Fence.harnesses[tool]?.offline == true, kept: kept, own: own, home: home, run: run)
         if let network { values.merge(network.environment()) { $1 } }
+        whose.network = network
         let begins = values["HOME"].flatMap { $0.hasPrefix("/") && folder($0) ? $0 : nil } ?? "/"
         return ChatLaunch(executable: setup.shell.path, arguments: setup.shell.arguments(command),
-                          environment: ChatEnvironment.list(values), directory: path, start: begins, browserPass: pass, network: network,
+                          environment: ChatEnvironment.list(values), directory: path, start: begins, browserPass: pass, network: network, door: door,
                           moveWords: words)
     }
     /// A harness's own update command, in the shell a chat starts in: that shell's `PATH` is where the

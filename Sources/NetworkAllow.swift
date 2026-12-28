@@ -106,7 +106,7 @@ extension NetworkWords {
     static let ownProxy = "It would go through a proxy of your own, where nobody here sees which site it reaches."
     static let statistics = "The harness’s own statistics or updates. No chat needs them."
     static func gateway(_ harness: String) -> String {
-        "Single sites can’t be allowed for \(harness): one program runs the tools of all its chats, and the app can’t tell them apart. Block Internet works, for all of them."
+        "Single sites can’t be allowed for \(harness): one program runs the tools of all its chats, and the app can’t tell them apart." + (NetworkBlock.unheld.keys.contains { Harness.named($0).name == harness } ? "" : " Block Internet works, for all of them.")
     }
 }
 

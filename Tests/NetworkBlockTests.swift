@@ -586,9 +586,15 @@ extension Tests {
         await picker.settled()
         guard picker.terminals.chats.count == 2, let claw = picker.terminals.chats.last else { fatalError("FAILED: an OpenClaw chat opens") }
         check(await until { screen(claw).contains("RAN:new:openclaw:-:open:loud") }, "An OpenClaw chat runs")
+        // Its gateway asks the engine by itself, so Block Internet would not hold there: it isn't switched, and the chat goes on.
         hub.change(claw.id, blocked: true, quiet: false)
         await picker.settled()
-        check(await until { screen(claw).contains("RAN:new:openclaw:-:blocked:loud") } && picker.terminals.chats.count == 2 && hub.blocked.contains(claw.id)
+        check(!claw.over && !hub.blocked.contains(claw.id) && picker.notice == (NetworkBlock.unheld["openclaw"] ?? "-") + " The chat goes on as it was.", "Block Internet says of OpenClaw that it can't hold it: \(picker.notice)")
+        let refused = await picker.startProblem("openclaw", NetSwitches(blocked: true), picker.engine)
+        check(refused?.hasPrefix("OpenClaw can’t be kept off the internet") == true, "and a chat that is to start blocked doesn't: \(refused ?? "it starts")")
+        hub.change(claw.id, blocked: false, quiet: true)
+        await picker.settled()
+        check(await until { screen(claw).contains("RAN:new:openclaw:-:open:quiet") } && picker.terminals.chats.count == 2 && hub.quiet.contains(claw.id)
               && picker.notice == "OpenClaw can't go on with the same conversation, so this is a new chat in the same project.",
               "OpenClaw has no way to go on with a chat, so a new chat starts in its place, in the same project, and the window says so")
 
@@ -603,8 +609,11 @@ extension Tests {
         hub.policy = NetworkPolicy()
         // Which conversation it is, as Claude Code says it: with a second chat in the folder nothing is guessed.
         third.note(session: "4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a75")
-        third.view.send(txt: "\n")
-        check(await until { third.over }, "The chat ends")
+        // Its way to its model falls while it runs: the chat is ended and says so, and can go on with a new one.
+        let door = third.door
+        check(door != nil && picker.terminals.chats.first?.door == nil, "A blocked chat has a door while it runs, and one with the internet none")
+        door?.breakDown()
+        check(await until { third.over } && picker.notice == EngineDoor.fallen && third.door == nil, "A chat whose door falls stands still: \(picker.notice)")
         picker.resume(in: third)
         await picker.settled()
         check(await until { screen(third).contains("RAN:resume:claude:4b3a2918-0f7e-4d6c-9b5a-1e2d3c4b5a75:blocked:quiet") }, "An ended chat that goes on runs as it ran: \(screen(third).suffix(300))")

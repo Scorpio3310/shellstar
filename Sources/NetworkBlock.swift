@@ -246,6 +246,11 @@ enum NetworkBlock {
         return nil
     }
 
+    /// The harnesses that can't be held, and why: Block Internet is not to be had there.
+    static let unheld: [String: String] = [
+        "openclaw": "OpenClaw can’t be kept off the internet: its gateway asks the model’s server directly, and that server has the internet.",
+    ]
+
     // MARK: Web search
 
     /// What a harness starts without while its chat's internet is blocked, by its own switch: Claude Code has its web search answered by the

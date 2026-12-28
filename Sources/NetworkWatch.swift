@@ -32,10 +32,11 @@ enum NetworkWiring {
 
     /// A chat's proxy and the variables that send the chat's programs to it. Nil without a setup, or when no
     /// proxy could be started.
-    static func make(_ setup: Setup?, tool: String, folder: String, model: String, engine: (any Engine)?, sealed: Bool = false, kept: Bool = false, own: Set<Int> = [],
+    static func make(_ setup: Setup?, tool: String, folder: String, model: String, engine: (any Engine)?, door: EngineDoor? = nil, sealed: Bool = false, kept: Bool = false, own: Set<Int> = [],
                      home: String = homeURL.path, run: UUID = UUID()) -> ChatNetwork? {
         guard let setup else { return nil }
-        let place = engine.flatMap(NetEngine.of)
+        // A chat with a door of its own finds its model there, and what goes there is the model's.
+        let place = engine.flatMap(NetEngine.of).map { place in door.map { NetEngine(host: "127.0.0.1", port: $0.port, name: place.name) } ?? place }
         // As its sandbox has them from this start on.
         let open = LocalServices.shut(tool: tool, home: home, own: own), closed = LocalServices.shut(tool: tool, home: home, own: own, closed: true)
         do {

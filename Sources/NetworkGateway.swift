@@ -62,6 +62,7 @@ enum NetworkGateway {
     /// What of the harness's work Block Internet's words and the list of connections leave out.
     static func gap(_ tool: String) -> String? {
         guard harnesses.contains(tool) else { return nil }
+        if NetworkBlock.unheld[tool] != nil { return "\(Harness.named(tool).name) runs its tools in a gateway of its own, whose connections may be missing in this list." }
         return "\(Harness.named(tool).name) runs its tools in a gateway of its own. With Block Internet that is kept off the internet too, "
             + "but its connections may be missing in this list."
     }

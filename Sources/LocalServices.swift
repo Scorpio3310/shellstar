@@ -60,11 +60,11 @@ enum HarnessPort {
 /// Shut without a word here: every Unix socket but the ones the profile names, and with them Docker's, tmux's, an editor's, the
 /// agents for ssh's and gpg's keys, Codex's shared server and Hermes's gateway; programs with set-user-ID, such as crontab and at,
 /// which macOS starts for nobody in a sandbox; and launchd's `submit`. Left open, as local work needs them: databases, a
-/// build's daemon that already runs, a browser opened for remote control, and the engines. The guide says so.
+/// build's daemon that already runs, a browser opened for remote control, and a server of the person's own. The guide says so.
 enum LocalServices {
     /// What is shut, and why, for the person whose command was refused.
     enum Kind: String, CaseIterable, Sendable, Codable {
-        case docker, ssh, jupyter, editor, openclaw, hermes, harness, login, names, proxy
+        case docker, ssh, jupyter, editor, openclaw, hermes, harness, login, names, proxy, engine
 
         var name: String {
             switch self {
@@ -78,6 +78,7 @@ enum LocalServices {
             case .login: "Login items"
             case .names: "This Mac’s name server"
             case .proxy: "Your own proxy"
+            case .engine: "The model’s server"
             }
         }
         /// In the row's details on the Network page, for a chat that is held in one way or another.
@@ -93,6 +94,8 @@ enum LocalServices {
             case .login: ("No login item can be added", "what it starts")
             case .names: ("The name server on this Mac is shut", "a question that it hands on")
             case .proxy: ("Your own proxy on this Mac is shut", "what goes through it")
+            // The model itself is reached by the chat's own way (`EngineDoor`).
+            case .engine: ("The model’s server is shut but for the model itself", "what it looks up")
             }
             return shut + " while " + why.rawValue + ": " + doer + " would " + (why == .folder ? "not be." : why == .sites ? "reach them." : "reach it.")
                 + (self == .jupyter ? " One that this chat starts works." : "")
@@ -129,6 +132,8 @@ enum LocalServices {
         }
         return ["; The person's services that run commands, by the files with their keys and by their sockets.",
                 docker(tag: tag)]
+            // oMLX's key, which opens all that it does. The chat has a key of its own (`EngineDoor`).
+            + [try file(LocalSettings.location().file.path, usual: #"/\.omlx/settings\.json$"#, .engine)]
             // Its token, and what it runs with it. An OpenClaw chat needs both.
             + (tool == "openclaw" ? [] : [try file(NetworkGateway.settings(environment: environment, user: home), usual: #"/\.openclaw/openclaw\.json$"#, .openclaw)])
             // The key of Hermes Agent's HTTP server, for who has turned it on.
@@ -145,10 +150,10 @@ enum LocalServices {
     static func editor(tag: String?) -> String { "(deny file-read-data " + mark(tag, .editor) + #"(regex #"/\.claude/ide/[^/]*\.lock$"))"# }
     /// The ports a chat that is held does not reach, blocked or kept to its folder: SSH to this very Mac, Docker's where somebody
     /// has opened one, OpenClaw's gateway but for its own chats, and the servers of other harnesses: the app's, and OpenCode's
-    /// usual one, at which the person's own may listen. `own`: the ports of the chat's harness and of its engine, which are not shut.
+    /// usual one, at which the person's own may listen. `own`: the ports of the chat's harness and of its way to its engine, which are not shut.
     ///
     /// `closed`: the internet is, or some of it. Then what would ask the internet for the chat is shut as well: the name servers
-    /// on this Mac, which hand a question on to others, and the person's own proxy.
+    /// on this Mac, which hand a question on to others, the person's own proxy, and the engines, which have the internet themselves.
     ///
     /// The one list for a chat: its sandbox has it, and so has its proxy, which is outside and could reach them for it.
     static func shut(tool: String, home: String, own: Set<Int> = [], closed: Bool = false, environment: [String: String] = env) -> [Int: Kind] {
@@ -156,6 +161,7 @@ enum LocalServices {
         if closed {
             if let proxy = NetUpstream.current(), ChatNetwork.mine(proxy.host) || ChatNetwork.loopback(proxy.host) { ports[proxy.port] = .proxy }
             for port in nameServers() { ports[port] = .names }
+            for port in EngineDoor.ports.withLock({ $0 }) { ports[port] = .engine }
         }
         for port in HarnessPort.pool { ports[port] = .harness }
         for port in HarnessPort.others.withLock({ $0 }) { ports[port] = .harness }

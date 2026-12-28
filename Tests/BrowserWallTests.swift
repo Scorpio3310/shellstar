@@ -62,6 +62,7 @@ extension Tests {
         hub.policy.enabled = true
         hub.wall = BrowserWall(folder: temp.appendingPathComponent("wall rules"))
         try await wallHolds(hub, project, server, outside)
+        try await wallEngine(hub, project, server)
         try await wallRefuses(hub, project, server, outside)
         try await wallGoesUp(hub, project, server, outside)
         try await wallMissing(project, server, temp)
@@ -329,6 +330,40 @@ extension Tests {
     }
     private static func send(_ hub: BrowserHub, _ chat: OpenChat, _ command: BrowserCommand, _ arguments: BrowserArguments = .init()) async -> BrowserReply {
         await hub.perform(BrowserRequest(id: 1, command: command, arguments: arguments, client: "claude-code"), for: chat)
+    }
+    /// The engine beside a chat in the sandbox: neither the agent nor a page of this Mac, which opens there, gets to any of its addresses.
+    private static func wallEngine(_ hub: BrowserHub, _ project: URL, _ server: EngineServer) async throws {
+        let engine = try StubServer(), known = EngineDoor.ports.withLock { $0 }
+        defer { engine.stop(); EngineDoor.ports.withLock { $0 = known } }
+        let there = ["127.0.0.1", "localhost"].map { "http://\($0):\(engine.port)" }
+        server.put("/engine", title: "Engine", there.map { at in
+            """
+            <img src="\(at)/img"><script src="\(at)/script"></script><link rel="stylesheet" href="\(at)/css"><iframe src="\(at)/frame"></iframe>
+            <script>fetch('\(at)/v1/web/fetch', {method: 'POST', mode: 'no-cors', body: '{}'}).catch(() => {}); navigator.sendBeacon('\(at)/beacon', 'x');
+            new WebSocket('\(at)/socket'.replace('http', 'ws')); new EventSource('\(at)/events')</script>
+            """
+        }.joined())
+        func asked() -> Set<String> { Set(engine.asked.withLock { $0 }.compactMap { $0.split(separator: " ").dropFirst().first.map(String.init) }) }
+        let free = wallChat(project), kept = wallChat(project), all: Set = ["/img", "/script", "/css", "/frame", "/v1/web/fetch", "/beacon", "/socket", "/events"]
+        _ = await send(hub, free, .open, .init(url: server.url("/engine").absoluteString))
+        let reached = await until(.seconds(12)) { all.isSubset(of: asked()) }
+        check(reached, "A page beside an open chat reaches the engine as any server of this Mac: \(asked().sorted())")
+        hub.close(free.id)
+        try await Task.sleep(for: .seconds(1))
+        EngineDoor.ports.withLock { _ = $0.insert(engine.port) }
+        for sites in [false, true] {
+            engine.asked.withLock { $0 = [] }
+            if sites { (hub.offline, hub.shut) = ([], [kept.id: ["video.example"]]) } else { hub.offline = [kept.id] }
+            let opened = await send(hub, kept, .open, .init(url: server.url("/engine").absoluteString))
+            try await Task.sleep(for: .seconds(3))
+            check(opened.ok && asked().isEmpty, "Beside a chat with \(sites ? "a site blocked" : "Block Internet") the page opens and gets to none of the engine's addresses: \(asked().sorted()) \(opened.text.prefix(200))")
+            for at in there + ["http://[::1]:\(engine.port)"] {
+                let straight = await send(hub, kept, .open, .init(url: at + "/admin"))
+                check(!straight.ok && asked().isEmpty, "nor does the agent by opening one: \(at) \(straight.text.prefix(200))")
+            }
+        }
+        (hub.offline, hub.shut) = ([], [:])
+        hub.close(kept.id)
     }
     private static func wallChat(_ project: URL) -> OpenChat { OpenChat.still(folder: project.path, model: "m", tool: "codex", phase: .running) }
 

@@ -146,6 +146,9 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     /// The run's own proxy, which watches its connections. It stops when the run ends.
     var network: ChatNetwork? { shellNetwork ?? piped?.network }
     @ObservationIgnored private var shellNetwork: ChatNetwork?
+    /// The chat's own way to its engine while its programs run: see `EngineDoor`.
+    var door: EngineDoor? { shellDoor ?? piped?.door }
+    @ObservationIgnored private var shellDoor: EngineDoor?
     @ObservationIgnored private var leader: ProcessEntry?
     /// Keep to This Folder for the run that goes on, or the last one. Nil before any.
     var fence: ChatFence?
@@ -212,6 +215,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         moveWords = launch?.moveWords ?? []
         shellPass = launch?.browserPass
         shellNetwork = launch?.network
+        shellDoor = launch?.door
         view = OpenChat.makeView(font: font, folder: folder)
         adopt(view, theme: theme)
     }
@@ -482,6 +486,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
         moveWords = launch.moveWords
         shellPass = launch.browserPass
         shellNetwork = launch.network
+        shellDoor = launch.door
         self.mode = mode
         self.model = model
         self.tool = tool
@@ -576,6 +581,8 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
     private func endNetwork() {
         shellNetwork?.end()
         shellNetwork = nil
+        shellDoor?.leave()
+        shellDoor = nil
         fence?.end()
     }
 

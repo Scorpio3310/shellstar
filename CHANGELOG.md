@@ -25,6 +25,7 @@
 - **A new Mac without a model gets a suggestion.** The welcome page names one that fits its memory, with its maker, its size and the month it was suggested, and **Get It…** says how oMLX or Ollama gets it. Nothing is downloaded until you start it there.
 - **⌘K takes you anywhere.** Type a few letters of a project, a chat or a command and press Return. It finds earlier chats of all your projects too, and with nothing typed it brings you back to where you were. The model list is now at ⇧⌥⌘K, and ⌥⌘K still opens the model's panel.
 - **Order among old chats.** Right-click an earlier chat to rename it, pin it or hide it. The harness's own files stay as they are. **Show All** can list every project, by day and month.
+- **Change a site in Your Sites without removing it.** Click ⋯ beside it, or right-click it: block or allow it, give it another address, or make it the whole project's. Names of your own Mac, such as `shop.test`, can be in the list too.
 
 ### Mended
 
@@ -64,6 +65,8 @@
 - A name you gave a chat with `/rename` stays when it is closed, in every harness.
 - How long ago a chat was used goes on while the project's page is open. It stood still until something else changed.
 - Shellstar remembers 200 folders, no longer 15, and **Show All** has the chats in a project's worktrees too.
+- **With Block Internet on, only the model's own requests reach the model's server.** Until now a chat could reach the internet through it, as oMLX and Ollama have the internet themselves: Claude Code's web search did, and a command could. If you use Block Internet, please update. In a blocked chat that search is off now, and its agent is told why. In any other chat each search is a row on the Network page. OpenClaw can't be held like that: Block Internet can't be switched on there any more, and a chat of it that had it on starts only once you turn it off.
+- **The Network page says what is so.** "Nothing has left this Mac" stood there while the browser beside the chat was on the internet: now its sites are rows of their own, with **Block…**. An allowed site that you switched off in a Codex chat could still be reached, and now it can't. And switching an allowed site off, in any chat, takes only the permission back. Sites that this blocked before 1.0.4 stay blocked until you allow or remove them.
 
 ## 1.0.3
 

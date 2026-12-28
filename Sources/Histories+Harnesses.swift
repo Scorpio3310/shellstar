@@ -490,6 +490,15 @@ enum HermesStore {
             && parts[2].unicodeScalars.allSatisfy { ("a" ... "f").contains($0) || ("0" ... "9").contains($0) }
     }
 
+    /// Where the model of a conversation was, as Hermes keeps it with that. Nil before its first turn, and in a version that doesn't.
+    static func engine(of id: String, at url: URL = HermesStore.database) -> URL? {
+        guard names(id) else { return nil }
+        return Usage.consult(url) { database -> String? in
+            guard Histories.columns(of: "sessions", in: database).isSuperset(of: ["id", "billing_base_url"]) else { return nil }
+            return Histories.rows(database, "SELECT billing_base_url FROM sessions WHERE id = ?1", [id]) { Histories.text($0, 0) }?.first
+        }.flatMap(URL.init(string:))
+    }
+
     static func list(for path: String, at url: URL = HermesStore.database) -> [Chat] {
         let folders = Histories.spellings(path)
         return Usage.consult(url) { database -> [Chat]? in

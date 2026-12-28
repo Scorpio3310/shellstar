@@ -15,7 +15,7 @@ final class MCPServer: @unchecked Sendable {
         + "A page on this Mac (localhost) is for browser_open, not curl, also when a fetch tool says to use curl. "
         + "Files, tests and JSON APIs need no browser. "
         + "The reply lists the page's controls, each with a ref (e12). Act by an element's name or its ref and read each reply: it shows what "
-        + "changed, so browser_snapshot is only for the whole list again. Calls you send together run in order; one that fails stops the rest. " + BrowserWire.untrusted
+        + "changed, so browser_snapshot is only for the whole list again. Calls you send together run in order; one that fails can stop the rest. " + BrowserWire.untrusted
         + " When the person has the browser, wait or ask them."
 
     enum Code {
@@ -245,6 +245,8 @@ final class MCPServer: @unchecked Sendable {
             values.append(.init(key: "how", value: .string(how.rawValue)))
             said = ["\(name) is \(tool.command.toolName) with how: \(how.rawValue) here."]
         }
+        // Taken before anything is answered: what comes this soon after the last answer belongs to the turn before.
+        order.arrive()
         do {
             // A parameter of the command line alone, such as snapshot's amount, is not in the schema: one a model
             // sends anyway is left out, as it would cut the page short.
@@ -253,6 +255,9 @@ final class MCPServer: @unchecked Sendable {
             said += read.said
         } catch {
             // A model corrects a call it can read about, so a wrong argument is the tool's error, not the protocol's.
+            var step = CallOrder.Step(BrowserRequest(id: lock.withLock { counter }, command: tool.command), tool: tool)
+            if case .integer(let place) = id { step?.place = place }
+            order.leave(step, failed: true)
             answer(Self.result(id, Self.content([Self.text(tool.explain(error))], isError: true)))
             return
         }
@@ -276,7 +281,7 @@ final class MCPServer: @unchecked Sendable {
                 outcome = link.send(request, cancelled: { flag.raised }).map { $0.saying(heard) }
             }
             // Before the answer goes out: what comes after it was written with the answer known.
-            if let placed { order.leave(placed, failed: flag.raised || (try? outcome.get().ok) != true) }
+            order.leave(placed, failed: flag.raised || (try? outcome.get().ok) != true)
             lock.withLock { if running[id] === flag { running[id] = nil } }
             // A call the client cancelled gets no answer at all.
             if flag.raised { answer(nil); return }
@@ -326,6 +331,12 @@ final class MCPServer: @unchecked Sendable {
 ///
 /// Goose writes the lines of one turn in no certain order, but numbers them as its model wrote them. So a client's numbers go
 /// before the order of its lines, and a step with one missing below it waits a moment for that one.
+///
+/// Claude Code, Codex and Mistral Vibe hand the calls of a turn over one at a time: the next one comes once the last is answered.
+/// What tells it from a new turn is the time. In the same turn it came 2 to 37 ms after the answer, with the app's own hook run in
+/// between, and seldom 105. Before a new turn the client asks the model, which has at least 25 tokens to write: more than 1,000 a
+/// second would be needed to come under `turn`. A hook of the person's or a question takes longer than that too, and then the step
+/// is done: one that is left out though its model knew better would be the worse fault.
 final class CallOrder: @unchecked Sendable {
     struct Step: Sendable {
         let number: Int
@@ -358,6 +369,12 @@ final class CallOrder: @unchecked Sendable {
     private var open: [Step] = []
     /// Open steps that are not to be done, by number, with the tool of the one that failed.
     private var stopped: [Int: String] = [:]
+    /// The steps of this turn that failed.
+    private var broken: [Step] = []
+    /// How many calls of any kind are not answered yet, and when the last answer went out.
+    private var unanswered = 0, answered: TimeInterval?
+    /// How soon after an answer a call still belongs to the turn before.
+    static let turn: TimeInterval = 0.06
     /// The first number the client has not sent yet, and those beyond it that it has.
     private var next: Int64?, ahead: Set<Int64> = []
     /// How often in a row a number was waited for in vain. A client that leaves some out each time is not waited for again.
@@ -380,7 +397,19 @@ final class CallOrder: @unchecked Sendable {
     private func advance() {
         while let first = next, ahead.remove(first) != nil { next = first + 1 }
     }
-    func enter(_ step: Step) { condition.withLock { open.append(step) } }
+    /// A call came, a question about the browser itself too.
+    func arrive() {
+        condition.withLock {
+            if unanswered == 0, let answered, ProcessInfo.processInfo.systemUptime - answered > Self.turn { broken = [] }
+            unanswered += 1
+        }
+    }
+    func enter(_ step: Step) {
+        condition.withLock {
+            open.append(step)
+            if step.acts, let first = broken.first(where: { $0.tab == step.tab && $0.comes(before: step) }) { stopped[step.number] = first.tool }
+        }
+    }
     /// Waits for its turn. The tool of the step that failed before it, when it is not to be done.
     func wait(_ step: Step, cancelled: () -> Bool) -> String? {
         condition.withLock {
@@ -400,12 +429,17 @@ final class CallOrder: @unchecked Sendable {
             return step.acts ? stopped[step.number] : nil
         }
     }
-    func leave(_ step: Step, failed: Bool) {
+    /// Before its answer goes out. Nil: a question about the browser itself.
+    func leave(_ step: Step?, failed: Bool) {
         condition.withLock {
+            unanswered -= 1
+            answered = ProcessInfo.processInfo.systemUptime
+            guard let step else { return }
             open.removeAll { $0.number == step.number }
-            let first = stopped.removeValue(forKey: step.number) ?? step.tool
+            let first = stopped.removeValue(forKey: step.number)
             if failed, step.acts {
-                for later in open where step.comes(before: later) && later.tab == step.tab && stopped[later.number] == nil { stopped[later.number] = first }
+                if first == nil { broken.append(step) }
+                for later in open where step.comes(before: later) && later.tab == step.tab && stopped[later.number] == nil { stopped[later.number] = first ?? step.tool }
             }
             condition.broadcast()
         }

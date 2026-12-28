@@ -809,6 +809,8 @@ extension Tests {
             check(await until { session.answer(String(id)) != nil }, "The server answers call \(id) to \(name)")
             let result = session.answer(String(id))?["result"] as? [String: Any]
             let content = result?["content"] as? [[String: Any]] ?? []
+            // After a failure a client asks its model first: what comes at once would count as sent before it.
+            if result?["isError"] as? Bool == true { try? await Task.sleep(for: .milliseconds(90)) }
             return (result?["isError"] as? Bool, content.compactMap { $0["text"] as? String }.joined(separator: "\n"), content)
         }
         _ = await call(4, "browser_snapshot", #"{"amount":"5","all":"true","scope":null}"#)
@@ -1078,6 +1080,51 @@ extension Tests {
             waited.append((ContinuousClock.now - begun) / .milliseconds(1))
         }
         check(waited.allSatisfy { $0 < 400 } && took.get().filter { $0 == "Gap" }.count == 5, "Numbers left out hold nothing up for long: \(waited.map { Int($0) }) ms")
+        do {
+            // Claude Code, Codex and Mistral Vibe hand the calls of a turn over one at a time. How soon the next one comes tells the
+            // turn; on a busy Mac this check itself may be too slow for that, so it tries until it was quick enough.
+            app.respond { request in
+                note(request)
+                return .reply(request.arguments.ref == "Emial" ? .failure(request.id, .noElement, "Nothing on the page is called Emial.") : .success(request.id, "did \(request.command.rawValue)"))
+            }
+            func serial(_ first: Int, _ calls: [(String, String)], pause: Duration? = nil) async -> (steps: [String], answers: [String], longest: Double) {
+                took.set([])
+                var answers: [String] = [], longest = 0.0, last: ContinuousClock.Instant?
+                for (index, call) in calls.enumerated() {
+                    if let pause { try? await Task.sleep(for: pause) }
+                    if let last { longest = max(longest, (ContinuousClock.now - last) / .milliseconds(1)) }
+                    session.send(#"{"jsonrpc":"2.0","id":\#(first + index),"method":"tools/call","params":{"name":"\#(call.0)","arguments":\#(call.1)}}"#)
+                    let end = ContinuousClock.now + .seconds(5)
+                    while session.answer("\(first + index)") == nil, ContinuousClock.now < end { await Task.yield() }
+                    last = .now
+                    answers.append(session.answer("\(first + index)").map { "\($0)" } ?? "none")
+                }
+                return (took.get(), answers, longest)
+            }
+            var place = 10_000
+            let single = [("browser_click", #"{"ref":"Ada"}"#), ("browser_fill", #"{"ref":"Emial","text":"a"}"#), ("browser_status", "{}"),
+                       ("browser_click", #"{"ref":"Send"}"#), ("browser_text", "{}"), ("browser_press", #"{"key":"Enter"}"#)]
+            var ran = await serial(place, single)
+            for _ in 0 ..< 40 where ran.longest > 45 { place += 10; ran = await serial(place, single) }
+            check(ran.steps == ["Ada", "Emial", "status", "text"] && ran.answers[3].contains("Not done: browser_fill") && ran.answers[5].contains("Not done: browser_fill"),
+                  "One at a time too, a failed step leaves the rest of its turn undone, past what only reads: \(ran.steps), \(Int(ran.longest)) ms at most")
+            place += 10
+            ran = await serial(place, [("browser_fill", #"{"ref":"Emial","text":"a"}"#), ("browser_click", #"{"ref":"Send"}"#)], pause: .milliseconds(120))
+            check(ran.steps == ["Emial", "Send"], "In the next turn, after the model has read of it, the step is done: \(ran.steps)")
+            place += 10
+            let misread = [("browser_fill", #"{"ref":"Email","text":{"a":1}}"#), ("browser_click", #"{"ref":"Send"}"#)]
+            try await Task.sleep(for: .milliseconds(120))
+            ran = await serial(place, misread)
+            for _ in 0 ..< 40 where ran.longest > 45 { place += 10; try await Task.sleep(for: .milliseconds(120)); ran = await serial(place, misread) }
+            check(ran.steps.isEmpty && ran.answers[1].contains("Not done: browser_fill"), "A step with a wrong argument counts as one that failed: \(ran.steps) \(ran.answers)")
+            place += 10
+            let elsewhere = [("browser_click", #"{"ref":"t2:e4"}"#), ("browser_fill", #"{"ref":"Emial","text":"a"}"#), ("browser_click", #"{"ref":"t2:e5"}"#)]
+            try await Task.sleep(for: .milliseconds(120))
+            ran = await serial(place, elsewhere)
+            for _ in 0 ..< 40 where ran.longest > 45 { place += 10; try await Task.sleep(for: .milliseconds(120)); ran = await serial(place, elsewhere) }
+            check(ran.steps == ["t2:e4", "Emial", "t2:e5"], "What names another tab goes on: \(ran.steps)")
+            try await Task.sleep(for: .milliseconds(120))
+        }
         // One that fails stops those after it, a wait too. What only reads goes on, and so does the next turn.
         took.set([])
         app.respond { request in
@@ -1090,8 +1137,9 @@ extension Tests {
         check(said(9210) == ("Nothing on the page is called Emial.", true) && said(9213) == ("did text", false)
               && [9211, 9212, 9214].allSatisfy { said($0).error && said($0).text.hasPrefix("Not done: browser_fill, sent before it in the same turn, failed.") },
               "Each says so, with the step that failed: \(said(9211).text)")
+        try await Task.sleep(for: .milliseconds(90))
         let next = await call(9216, "browser_click", #"{"ref":"Send"}"#)
-        check(next.isError == false && took.get().last == "Send", "A step sent once the answer is there is done")
+        check(next.isError == false && took.get().last == "Send", "A step the model sends after it has read the answer is done")
         // Another tab's steps wait for nobody and are stopped by nobody; a question about the browser itself never waits.
         took.set([])
         app.respond { request in

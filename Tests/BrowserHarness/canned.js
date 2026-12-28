@@ -185,7 +185,8 @@ http.createServer((req, res) => {
       const { tools, turns } = read(url, body), next = decide(tools, turns, raw);
       fs.appendFileSync(LOG, JSON.stringify({ t: Date.now(), k, ...next.facts, calls: next.call ? next.call.tool.name : null, input: next.call ? JSON.stringify(next.call.input).slice(0, 300) : undefined, words: next.words && next.words.slice(0, 200) }) + '\n');
       if (process.env.BODIES) fs.writeFileSync(`${process.env.BODIES}/${String(k).padStart(4, '0')}.json`, raw);
-      answer(url, body, res, next, k);
+      // As a model does it takes a moment: a call that comes within 60 ms of an answer counts as sent before it (`CallOrder.turn`).
+      setTimeout(() => answer(url, body, res, next, k), 120);
     } catch (e) { fs.appendFileSync(LOG, JSON.stringify({ t: Date.now(), k, failed: e.stack }) + '\n'); res.writeHead(500); res.end(); }
   });
 }).listen(PORT, '127.0.0.1');

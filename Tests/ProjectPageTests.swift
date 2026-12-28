@@ -190,7 +190,6 @@ extension Tests {
             check(quiet == .nothing && quiet.isEmpty && quiet.button == nil, "Of a model that is \(how) its button in the field says so, and nothing stands here: \(quiet)")
         }
         check(HarnessNote.unfollowed("9.9").lowered == "opens in the terminal: the Chat view can't follow 9.9", "What is said of a harness goes on after its name")
-        check(PickerState.seconds(18) == "20 s" && PickerState.seconds(200) == "3 min", "A wait is said in steps of five seconds, or in minutes")
     }
 
     private static func pageRoom() {

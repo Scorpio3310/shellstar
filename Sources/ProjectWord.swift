@@ -107,10 +107,6 @@ extension HarnessNote {
 }
 
 extension PickerState {
-    /// A wait as a line names it: in steps of five seconds, or in minutes.
-    static func seconds(_ time: TimeInterval) -> String {
-        time < 55 ? "\(max(1, Int((time / 5).rounded(.up))) * 5) s" : "\(Int((time / 60).rounded())) min"
-    }
     /// Does what the button of a project's line says. `choose`: opens the panel of the harness or of the model.
     func act(on word: ProjectWord, choose: () -> Void) {
         switch word.act {

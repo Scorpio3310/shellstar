@@ -133,10 +133,12 @@ struct ChatQueuedTime: Equatable, Sendable {
     var answers: String?
     /// The harness has it and doesn't give it back.
     var fixed = false
+    /// The person pressed Stop: it goes nowhere by itself.
+    var stopped = false
     var choices: Bool { !fixed && (steps || stop != nil || answers != nil) }
 
     var help: String {
-        fixed ? "\(name) has it already, and it can’t be changed any more" : when == .step ? "\(name) reads it before its next step, and goes on with its task" : "It is sent once \(name) has finished"
+        stopped ? "You stopped \(name): it waits here for you to send it" : fixed ? "\(name) has it already, and it can’t be changed any more" : when == .step ? "\(name) reads it before its next step, and goes on with its task" : "It is sent once \(name) has finished"
     }
 }
 
@@ -149,6 +151,7 @@ extension ChatSessionController {
         time.words = time.when == .step ? short ? "After this step" : "Read after this step"
             : short ? "When it finishes" : (isCommand ? "Runs" : "Sent") + " when \(name) finishes"
         time.fixed = message.given != nil && capabilities.adding == .given
+        if halted != nil, jumping == nil, !time.fixed { (time.words, time.stopped) = ("Not sent after Stop", true) }
         time.steps = adds && !isCommand
         // While a card waits the message can answer it, and stopping is the card's.
         if transcript.pendingApproval != nil || transcript.pendingQuestion != nil {
@@ -168,9 +171,9 @@ extension ChatSessionController {
     /// How long a message can still be changed that the harness keeps itself from the moment it has it.
     static var graceful = Duration.seconds(3)
 
-    /// Whether a message written now can be read after the step under way: a turn runs, and the harness takes one in it.
+    /// Whether a message written now can be read after the step under way: a turn runs that isn't being stopped, and the harness takes one in it.
     var adds: Bool {
-        runningEngine != nil && held == nil && capabilities.adding != .none && ChatComposerAction.of(status, draft: "") == .stop
+        halted == nil && !cutting && runningEngine != nil && held == nil && capabilities.adding != .none && ChatComposerAction.of(status, draft: "") == .stop
     }
     /// Whether the step under way can be stopped for a message and nothing else: by the engine, or, where the whole turn stops
     /// for it, while no agent works beside it that would be stopped too.
@@ -275,8 +278,9 @@ extension ChatSessionController {
             self.afterTurn()
         }
     }
-    /// What waits goes on once nothing is on its way into a turn any more.
+    /// What waits goes on once nothing is on its way into a turn any more. After the person's Stop it waits for them.
     private func afterTurn() {
+        if wasStopped, transcript.openTurn == nil { for place in queued.indices where queued[place].given == nil { queued[place].kept = true } }
         guard transcript.openTurn == nil, !queued.isEmpty, !queued.allSatisfy(\.kept), !queued.contains(where: { $0.given != nil }) else { return }
         if line?.enter(self) == false { return }
         goOn()

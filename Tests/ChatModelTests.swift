@@ -133,7 +133,7 @@ actor FakeChatEngine: ChatEngine {
     }
     /// It hears a Stop, and its turn ends only when the check says so, as a harness's that ends its agents first.
     private var slow = false
-    func stopsLate() { slow = true }
+    func stopsLate(_ now: Bool = true) { slow = now }
     func interrupt() async {
         asked.append("interrupt")
         guard !slow else { return }

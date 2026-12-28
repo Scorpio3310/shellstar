@@ -1887,8 +1887,9 @@ extension ChatSessionController {
 
     /// A turn has ended. The queued messages go then as one, as the terminals send them; a turn the person stopped,
     /// or that the program's end cut short, gives them back to the composer instead, to be sent again or not.
-    /// They wait there while another chat goes first (see ChatTurns.swift).
-    func turnOver(_ stop: ChatTurn.Stop) {
+    /// They wait there while another chat goes first (see ChatTurns.swift). `pressed`: the person had pressed Stop, however the turn
+    /// ended then: it may have come to its end by itself in that moment, or with an error.
+    func turnOver(_ stop: ChatTurn.Stop, pressed: Bool = false) {
         // What waits is kept as it was when the app began to go, and is not sent on the way out.
         guard !leaving else { return }
         opening = false
@@ -1896,11 +1897,15 @@ extension ChatSessionController {
         givenBack(stop)
         // The app stopped it to start it again (`cut`), or it failed while nobody is there: the queue stays as it is.
         if cutting || stop != .endTurn && stop != .cancelled && jumping == nil && staysAfterFailure?() == true { holdsBack = true; return }
+        wasStopped = pressed && jumping == nil
         // A message sent with Send Now goes first, alone, whichever way the turn ended (see `sendNow`).
         if sendJumping() { return }
         // What was kept from before waits for the person's word, also after a turn.
         guard !queued.allSatisfy(\.kept) else { return }
-        if stop == .cancelled {
+        if stop == .cancelled || pressed {
+            // One that the harness begins the next turn with, or that is on its way there: it says so, or it stays here.
+            let has = stop == .cancelled ? [] : queued.filter { $0.given != nil }
+            queued.removeAll { $0.given != nil && stop != .cancelled }
             // What the person said to do instead of a refused call still goes: it is the answer to the refusal.
             let instead = queued.filter(\.instead)
             queued.removeAll(where: \.instead)
@@ -1909,7 +1914,7 @@ extension ChatSessionController {
             if queued.count == 1, draft.isEmpty { commands = [] }
             queued.removeAll { message in commands.contains { $0.id == message.id } }
             unqueue()
-            queued = instead + commands.map { var kept = $0; kept.kept = true; return kept }
+            queued = has + instead + commands.map { var kept = $0; kept.kept = true; return kept }
             guard !instead.isEmpty else { return }
         }
         // The next turn begins with one the harness has, and its end sends the rest.

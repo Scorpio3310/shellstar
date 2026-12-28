@@ -72,6 +72,8 @@ extension Tests {
         try await chatMidwayClaude()
         try await chatMidwayQueue()
         try await chatMidwayQueueEnds()
+        try await chatMidwayAfterStop()
+        try await chatMidwayClaudeStopped()
         try await chatMidwayOrder()
         try await chatMidwayField()
         try await chatMidwayQuit()
@@ -710,7 +712,92 @@ extension Tests {
         await engine.stop()
     }
 
+    /// Behind a Stop Claude Code takes nothing more: it would be the next turn, which begins as this one stops. One that it gives back as
+    /// the turn ended by itself waits for the person.
+    static func chatMidwayClaudeStopped() async throws {
+        let link = CommandLink(), engine = ClaudeStreamEngine(patience: .seconds(2)) { _, _ in link.claude }, watch = EventLog(engine.events)
+        try await engine.start(ChatStart(folder: "/p", model: "m", permission: .ask))
+        if let id = await link.request("initialize") { link.play(#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(id)","response":{"commands":[]}}}"#) }
+        link.play(#"{"type":"system","subtype":"init","session_id":"7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d","model":"m","permissionMode":"default","tools":[],"capabilities":["interrupt_cancel_queued_v1"]}"#)
+        _ = await watch.wait { $0.contains { if case .session(_, "m", _) = $0 { true } else { false } } }
+        func given() -> Int { link.written.count { $0["type"]?.string == "user" } }
+        func ends() -> Int { watch.all.count { if case .turnEnded = $0 { true } else { false } } }
+        func back() -> [String] { watch.all.compactMap { if case .unsaid(let id, true, nil) = $0 { id } else { nil } } }
+        for late in [false, true] {
+            let before = given(), over = ends()
+            try await engine.send(ChatUserMessage(text: "Go"))
+            guard case .waits(let one, true) = try await engine.add(ChatUserMessage(text: "Also the tax"), stopping: false) else { return check(false, "claude: it takes one") }
+            await engine.interrupt()
+            let refused = try await engine.add(ChatUserMessage(text: "No, the other one"), stopping: false)
+            check(refused == .refused && given() == before + 2, "claude: after Stop nothing more goes into the turn: \(refused) \(given() - before)")
+            guard let id = link.written.last(where: { $0["request"]?["subtype"]?.string == "interrupt" })?["request_id"]?.string else { return check(false, "claude: it hears the Stop") }
+            let answer = #"{"type":"control_response","response":{"subtype":"success","request_id":"\#(id)","response":{"cancelled":["\#(one)"]}}}"#
+            if !late { link.play(answer) }
+            link.play(#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","num_turns":2}"#)
+            _ = await commandSoon { ends() == over + 1 }
+            if late { link.play(answer) }
+            let said = await commandSoon { back().last == one }
+            check(said, "claude: one that it gives back as the turn ended by itself is said to wait (\(late ? "after" : "before") the end): \(back()) \(one)")
+        }
+        await engine.stop()
+    }
+
     // MARK: The queue
+
+    /// After the person's Stop nothing goes by itself, also what is written while the harness still stops, and however the turn ends then.
+    static func chatMidwayAfterStop() async throws {
+        for (harness, stays, end) in [("claude", true, ChatTurn.Stop.cancelled), ("claude", true, .endTurn), ("claude", true, .error("Interrupted")), ("vibe", false, .cancelled), ("vibe", false, .endTurn), ("vibe", false, .error(nil))] {
+            let fake = FakeChatEngine(harness: harness, adding: .kept, stays: stays), chat = ChatSessionController(harness: harness, folder: "/Users/person/midway", model: "m") { _ in fake }
+            await fake.stopsLate()
+            try await chat.send("Go")
+            _ = await commandSoon { chat.status == .working }
+            chat.draft = "Also the tax"
+            try await chat.enter()
+            _ = await commandSoon { chat.queued.first?.given?.isEmpty == false }
+            await chat.stop()
+            let sending = { chat.draft = "No, the other one"; return chat.sending }()
+            try await chat.enter()
+            try await Task.sleep(for: .milliseconds(60))
+            let asked = await fake.asked.filter { $0.hasPrefix("add") }.count, rows = chat.queued.map { chat.time(of: $0)?.words }
+            check(asked == 1 && sending == .queue && rows == ["Not sent after Stop", "Not sent after Stop"], "\(harness), \(end): what is written after Stop isn't given to the turn, and says so: \(asked) \(String(describing: sending)) \(rows)")
+            await fake.say(.turnEnded(end, usage: nil))
+            _ = await commandSoon { chat.status == .idle }
+            // Claude Code may begin the next turn with one it had, unless it says that it gave it back.
+            if stays, end != .cancelled {
+                check(chat.queued.map(\.text) == ["Also the tax"] && chat.draft == "No, the other one", "\(harness), \(end): one that the harness may go on with stays in sight: \(chat.queued.map(\.text)) \(chat.draft)")
+                await fake.say(.unsaid(id: "added-1", kept: true, why: nil))
+                _ = await commandSoon { chat.queued.first?.kept == true }
+            }
+            try await Task.sleep(for: .milliseconds(80))
+            let sent = await fake.asked.filter { $0.hasPrefix("send") }, whole = chat.queued.map(\.text) + [chat.draft]
+            check(sent == ["send Go"] && whole == (stays && end != .cancelled ? ["Also the tax", "No, the other one"] : ["Also the tax\n\nNo, the other one"]) && (chat.queued.isEmpty || chat.resting),
+                  "\(harness), \(end): nothing goes by itself after Stop, and every message is in one place: \(sent) \(whole)")
+            await chat.end()
+        }
+        // Stop This Step and Send, and another written while the step still stops: that one goes once, after the first.
+        let fake = FakeChatEngine(harness: "claude", adding: .kept, stays: true), chat = ChatSessionController(harness: "claude", folder: "/Users/person/midway", model: "m") { _ in fake }
+        await fake.stopsLate()
+        try await chat.send("Go")
+        _ = await commandSoon { chat.status == .working }
+        chat.draft = "Not that one"
+        try await chat.enter()
+        _ = await commandSoon { chat.queued.first?.given?.isEmpty == false }
+        try await chat.stopStep(chat.queued[0].id)
+        chat.draft = "And the total"
+        try await chat.enter()
+        try await Task.sleep(for: .milliseconds(60))
+        let rows = chat.queued.map { chat.time(of: $0)?.words }
+        await fake.say(.turnEnded(.cancelled, usage: nil))
+        _ = await commandSoon { await fake.asked.last?.hasPrefix("send Not that one") == true }
+        try await Task.sleep(for: .milliseconds(60))
+        let next = await fake.asked.filter { $0.hasPrefix("send") || $0.hasPrefix("add") }
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { chat.queued.isEmpty && chat.status == .working }
+        let all = await fake.asked.filter { $0.hasPrefix("send") || $0.hasPrefix("add") }
+        check(rows == ["Sent when Claude Code finishes"] && next == ["send Go", "add Not that one", "send " + ChatMidway.told("Not that one", stopping: true)] && all == next + ["send And the total"] && chat.queued.isEmpty && chat.draft.isEmpty,
+              "One written while a step is stopped for another goes once, after it: \(rows) \(all)")
+        await chat.end()
+    }
 
     /// Return while a turn runs, and what the person does with the message until it is read.
     static func chatMidwayQueue() async throws {

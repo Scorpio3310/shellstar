@@ -214,6 +214,8 @@ final class ChatSessionController {
     @ObservationIgnored var tellsAlone = false
     /// The app stops the turn that runs to start it again: nothing of the queue goes, and nothing comes back to the composer.
     @ObservationIgnored private(set) var cutting = false
+    /// The person's Stop ended the last turn, or came as it ended: nothing of the queue goes by itself then.
+    @ObservationIgnored var wasStopped = false
     /// The queue was kept at the last turn's end, and waits for the app to have the chat go on.
     @ObservationIgnored var holdsBack = false
     /// The line of a time away before there is a turn to put it under (`note(away:)`).
@@ -1727,7 +1729,8 @@ final class ChatSessionController {
             for (id, note) in checks.notes(after: event, in: transcript) { transcript.apply(.notice(id: id, note)) }
         }
         if unanswered != nil, !replaying, Self.replies(event) || Self.ends(event) { unanswered = nil }
-        if halted != nil, transcript.openTurn == nil { halted = nil }
+        let pressed = halted != nil
+        if pressed, transcript.openTurn == nil { halted = nil }
         if underway != nil, !replaying, Self.ends(event) || { if case .user = event { true } else { false } }() { underway = nil }
         // The line over the conversation is about the wait for the next reply: it goes once the reply begins.
         if notice != nil, !replaying, transcript.openTurn != nil, Self.replies(event) { notice = nil }
@@ -1751,6 +1754,7 @@ final class ChatSessionController {
         case .crew:
             awaited = transcript.openTurn?.id
         case .turnStarted where !replaying:
+            wasStopped = false
             undo.began()
             // The lock is looked at again with each turn.
             keeping.proves()
@@ -1767,7 +1771,7 @@ final class ChatSessionController {
                 }
                 keeping.proves()
                 if let turn = transcript.turns.last?.id { noteKeptOut(turn) }
-                turnOver(stop)
+                turnOver(stop, pressed: pressed)
             }
         case .ended:
             over(run)

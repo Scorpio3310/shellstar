@@ -305,11 +305,14 @@ actor ClaudeStreamEngine: ChatEngine {
 
     /// The messages given for the turn that runs which Claude Code hasn't said back: it does that as the model reads them.
     private var added: [String: ChatUserMessage] = [:]
+    /// The ones that the person's Stop took back in the turn that is open.
+    private var withdrawn: [String] = []
 
     /// The same as `steer`, but the message comes into the chat as the model reads it. A turn that ends before that is followed by one
     /// that begins with it. A Claude Code whose interrupt doesn't give back what it hasn't read has it at once, as before.
     func add(_ message: ChatUserMessage, stopping now: Bool) async throws -> ChatAdded {
-        guard !now else { return .refused }
+        // Behind an interrupt it would be the next turn, which begins as this one stops.
+        guard !now, !interrupted else { return .refused }
         guard abilities.contains("interrupt_cancel_queued_v1"), !rests else { return try await steer(message) ? .went : .refused }
         guard running, turn != nil else { return .refused }
         let uuid = try put(message)
@@ -667,8 +670,12 @@ actor ClaudeStreamEngine: ChatEngine {
         for entry in answer?["cancelled"]?.array ?? [] {
             guard let uuid = entry.string ?? entry["uuid"]?.string, let index = sent.firstIndex(where: { $0.uuid == uuid }) else { continue }
             let message = sent.remove(at: index)
-            // It waits in the composer, which has it back with the turn's end.
-            if added.removeValue(forKey: uuid) != nil { continue }
+            // It waits in the composer, which has it back with the turn's end. A turn that ended by itself as the person pressed Stop
+            // left it to Claude Code, which has it no more.
+            if added.removeValue(forKey: uuid) != nil {
+                if turn == nil { say(.unsaid(id: uuid, kept: true, why: nil)) } else { withdrawn.append(uuid) }
+                continue
+            }
             if message.uuid == turn {
                 // It would have begun this turn, which now has no result to end it.
                 asked = [:]
@@ -1366,6 +1373,8 @@ actor ClaudeStreamEngine: ChatEngine {
         held = nil
         rests = false
         say(.turnEnded(stop, usage: usage))
+        if stop != .cancelled { for id in withdrawn { say(.unsaid(id: id, kept: true, why: nil)) } }
+        withdrawn = []
         // Nothing of this turn waits any longer, but a subagent that works on in the background does: its question goes to
         // the person again, in a turn of its own, where the card of the ended one is gone. What is left is answered with
         // no, as Claude Code waits for an answer to everything it asks.

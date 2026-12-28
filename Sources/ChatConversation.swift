@@ -1321,6 +1321,8 @@ struct ChatQueuedMessage: Equatable, Identifiable, Sendable {
     var why: String?
     /// The harness had it as the app went, and nothing says whether the model read it.
     var doubted = false
+    /// The id under which the harness may have begun with it after all: it waits no more once the harness says so.
+    var had: String?
     /// The model may have it, or didn't take it twice: only the person's own Send gives it again, never another message's.
     var unsure: Bool { kept && (doubted || why != nil) }
     /// The turn is stopped for it, and it says so to the model.

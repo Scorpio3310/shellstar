@@ -122,10 +122,13 @@ actor FakeChatEngine: ChatEngine {
         return .waits(id: "added-\(adds)", stays: stays)
     }
     func takeBack(_ id: String) async -> Bool {
-        guard adding == .kept, let place = added.firstIndex(where: { $0.id == id }) else { return false }
+        guard adding == .kept, !clings, let place = added.firstIndex(where: { $0.id == id }) else { return false }
         asked.append("back " + added.remove(at: place).message.text)
         return true
     }
+    /// It has begun with what waits and hasn't said so yet, as Claude Code behind a slow hook: nothing comes back.
+    private var clings = false
+    func cling() { clings = true }
     /// The model reads what waits.
     func read() {
         for one in added { continuation.yield(.user(id: one.id, one.message)) }

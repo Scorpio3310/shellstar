@@ -179,6 +179,8 @@ extension ChatSessionController {
 
     /// How long a message can still be changed that the harness keeps itself from the moment it has it.
     static var graceful = Duration.seconds(3)
+    /// How long a harness has to begin the next turn with one that it had as the last one ended.
+    static var patient = Duration.seconds(10)
 
     /// Whether a message written now can be read after the step under way: a turn runs that isn't being stopped, and the harness takes one in it.
     var adds: Bool {
@@ -249,7 +251,7 @@ extension ChatSessionController {
     }
     /// The engine has said a message of the person's: one that waited is with the model now.
     func read(_ id: String) {
-        guard let message = queued.first(where: { $0.given == id }) else { return }
+        guard let message = queued.first(where: { $0.given == id || $0.had == id }) else { return }
         reached(message.id)
     }
     private func reached(_ id: UUID) {
@@ -275,14 +277,19 @@ extension ChatSessionController {
         // One that was never given is as any other for the turn's end now.
         for id in queued.filter({ $0.when == .step && $0.given == nil }).map(\.id) { ends(id) }
         guard queued.contains(where: \.stays) else { return }
-        // It has gone by, or the harness doesn't begin with it after all.
+        // It has gone by, or the harness doesn't begin with it after all. One that the harness doesn't give back it may have begun with, as
+        // behind a slow hook: that one isn't given twice, and waits for the person.
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(10))
+            try? await Task.sleep(for: Self.patient)
             guard let self, self.transcript.openTurn == nil, let engine = self.runningEngine else { return }
             for message in self.queued where message.stays {
-                if let id = message.given { _ = await engine.takeBack(id) }
+                guard let id = message.given else { continue }
+                let back = await engine.takeBack(id)
                 guard self.transcript.openTurn == nil else { return }
-                self.change(message.id) { ($0.given, $0.stays, $0.when) = (nil, false, .end) }
+                self.change(message.id) {
+                    ($0.given, $0.stays, $0.when) = (nil, false, .end)
+                    if !back { ($0.kept, $0.doubted, $0.had) = (true, true, id) }
+                }
             }
             self.afterTurn()
         }

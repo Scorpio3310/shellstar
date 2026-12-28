@@ -75,6 +75,7 @@ extension Tests {
         try await chatMidwayQueueEnds()
         try await chatMidwayAfterStop()
         try await chatMidwayUnsure()
+        try await chatMidwayLate()
         try await chatMidwayClaudeStopped()
         try await chatMidwayOrder()
         try await chatMidwayField()
@@ -850,6 +851,49 @@ extension Tests {
                   "At the turn's end \(stops ? "by Stop the other comes back into the field" : "the other goes alone"), and that one waits on: \(went) \(rows(one)) \(one.draft)")
             await one.end()
             check(rows(one) == ["Also the tax kept"], "also as the program ends: \(rows(one))")
+        }
+    }
+
+    /// One that the harness had as the turn ended, and of which it says nothing for long: given back it goes, and else it waits for the person,
+    /// until the harness says it after all.
+    static func chatMidwayLate() async throws {
+        let was = ChatSessionController.patient
+        defer { ChatSessionController.patient = was }
+        ChatSessionController.patient = .milliseconds(150)
+        // The turn came to its end by itself as the person pressed Stop: given back, it waits for them.
+        let late = FakeChatEngine(harness: "claude", adding: .kept, stays: true), stopped = ChatSessionController(harness: "claude", folder: "/Users/person/midway", model: "m") { _ in late }
+        await late.stopsLate()
+        try await stopped.send("Go")
+        _ = await commandSoon { stopped.status == .working }
+        stopped.draft = "Also the tax"
+        try await stopped.enter()
+        _ = await commandSoon { stopped.queued.first?.given?.isEmpty == false }
+        await stopped.stop()
+        await late.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { stopped.queued.first?.given == nil }
+        try await Task.sleep(for: .milliseconds(80))
+        let gone = await late.asked.filter { $0.hasPrefix("send") }
+        check(gone == ["send Go"] && stopped.queued.map(\.kept) == [true] && stopped.resting, "After Stop one that the harness gives back late isn't sent by itself: \(gone) \(stopped.queued.map(\.text))")
+        await stopped.end()
+        for clings in [false, true] {
+            let fake = FakeChatEngine(harness: "claude", adding: .kept, stays: true), chat = ChatSessionController(harness: "claude", folder: "/Users/person/midway", model: "m") { _ in fake }
+            try await chat.send("Go")
+            _ = await commandSoon { chat.status == .working }
+            chat.draft = "Also the tax"
+            try await chat.enter()
+            _ = await commandSoon { chat.queued.first?.given?.isEmpty == false }
+            if clings { await fake.cling() }
+            await fake.say(.turnEnded(.endTurn, usage: nil))
+            _ = await commandSoon { clings ? chat.queued.first?.kept == true : chat.queued.isEmpty }
+            try await Task.sleep(for: .milliseconds(80))
+            let sent = await fake.asked.filter { $0.hasPrefix("send") }, waits = chat.queued.map(\.doubted)
+            check(sent == ["send Go"] + (clings ? [] : ["send Also the tax"]) && waits == (clings ? [true] : []), "One the harness \(clings ? "doesn't give back isn't sent twice, and waits" : "gives back goes as the next"): \(sent) \(waits)")
+            if clings {
+                await fake.read()
+                let read = await commandSoon { chat.queued.isEmpty && users(chat.transcript).last == "Also the tax" }
+                check(read, "Said after all, it waits no more: \(chat.queued.map(\.text)) \(users(chat.transcript))")
+            }
+            await chat.end()
         }
     }
 

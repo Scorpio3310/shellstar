@@ -25,6 +25,8 @@ struct ScrollKeys: NSViewRepresentable {
         /// Whether the key was one of these, and scrolled.
         func take(_ key: UInt16, _ flags: NSEvent.ModifierFlags = [], held: Bool = false) -> Bool {
             guard (window?.firstResponder as? NSTextView)?.isEditable != true, let scroll = enclosingScrollView, let content = scroll.documentView else { return false }
+            // In lines that can be answered the arrows choose one, with the system's keyboard navigation on.
+            if [125, 126].contains(key), flags.isDisjoint(with: [.command, .option, .control]), (window?.firstResponder as? ChatDiffTextView)?.steers == true { return false }
             let room = scroll.contentView.bounds.height, far = content.frame.height
             let step: CGFloat? = switch (key, flags.intersection([.command, .option, .control, .shift])) {
             case (125, []): 51

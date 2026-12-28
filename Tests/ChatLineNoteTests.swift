@@ -14,6 +14,7 @@ extension Tests {
         try await chatNoteAnswers(root)
         try await chatNoteBack(root)
         try chatNoteKept(root)
+        try await chatNoteRooms()
         try await chatNoteChips(root)
     }
 
@@ -571,6 +572,163 @@ extension Tests {
             window.contentView?.displayIfNeeded()
             CATransaction.flush()
         }
+    }
+
+    /// The box of a diff with room under its lines: everything stands where the line is, a click opens the field and nothing else does.
+    @MainActor static func chatNoteRooms() async throws {
+        let line = ChatDiffBox.Measures(ChatType.standard.code).line
+        let rooms = ChatDiffRooms([2: 40, 7: 25, 4: 0])
+        check((0 ... 9).map { rooms.top($0, 10) } == [0, 10, 20, 70, 80, 90, 100, 110, 145, 155] && rooms.total == 65, "Rows begin under the rooms before them: \((0 ... 9).map { rooms.top($0, 10) })")
+        check([0, 9, 10, 29, 30, 69, 70, 119, 120, 144, 145].map { rooms.row(at: $0, 10) } == [0, 0, 1, 2, nil, nil, 3, 7, nil, nil, 8] && [30, 69, 120, 144].map { rooms.near($0, 10) } == [2, 2, 7, 7], "and what is in a room is no row")
+
+        let diff = DiffModel(path: "/p/src/cart.ts", hunks: [part((0 ..< 14).map { $0 == 5 ? "+" + String(repeating: "long ", count: 60) : ["+", "-", " "][$0 % 3] + "\tlet value\($0) = \($0)" }.joined(separator: "\n"), old: 10, new: 10)])
+        let content = ChatDiffText.Content(lines: ChatDiffLine.lines(diff).lines, path: diff.path, numbered: true)
+        let box = ChatDiffBox(), window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 400), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 400))
+        window.contentView?.addSubview(box)
+        defer { window.contentView = nil; window.close() }
+        var wrote: [ClosedRange<Int>] = [], left = 0
+        func show(_ rooms: [Int: CGFloat], open: ClosedRange<Int>? = nil, answers: Bool = true) {
+            box.show(content, answers ? ChatDiffAnswers(rooms: ChatDiffRooms(rooms), said: [2: "Why?"], name: "Claude Code", open: open, write: { wrote.append($0) }, leave: { left += 1 }) : nil)
+            box.frame = NSRect(origin: .zero, size: box.fitting(420))
+            box.layoutSubtreeIfNeeded()
+        }
+        func tops() -> [CGFloat] {
+            guard let layout = box.text.layoutManager, let words = box.text.textStorage?.string as NSString? else { return [] }
+            var tops: [CGFloat] = [], at = 0
+            while at < words.length { tops.append(layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: at), effectiveRange: nil).minY); at = NSMaxRange(words.lineRange(for: NSRange(location: at, length: 0))) }
+            return tops
+        }
+        show([:])
+        let flat = box.frame.height
+        check(tops() == (0 ..< 14).map { CGFloat($0) * line } && flat == 14 * line + 10, "Without notes the lines are as ever")
+        let clip = box.side.contentView
+        clip.scroll(to: NSPoint(x: 90, y: 0))
+        box.side.reflectScrolledClipView(clip)
+        check(clip.bounds.minX == 90, "It scrolls sideways: \(clip.bounds) of \(box.text.frame)")
+        for wanted in [[2: 40.0], [2: 40, 9: 32], [2: 56, 9: 32, 13: 20], [9: 32], [:], [0: 30]] as [[Int: CGFloat]] {
+            show(wanted)
+            let rooms = ChatDiffRooms(wanted), rows = (box.accessibilityChildren() ?? []).compactMap { ($0 as? NSAccessibilityElement)?.accessibilityFrame().height }
+            check(tops() == (0 ..< 14).map { rooms.top($0, line) } && box.frame.height == flat + rooms.total && rows.count == 14 && Set(rows) == [line], "With room under \(wanted.keys.sorted()) each line begins where its number does: \(tops())")
+            let grounds = (box.subviews[0].layer?.sublayers ?? []).map(\.frame).sorted { $0.minY < $1.minY }
+            check(grounds.allSatisfy { ground in rooms.all.allSatisfy { let top = rooms.top($0.row, line) + line; return ground.maxY <= top + 0.01 || ground.minY >= top + $0.height - 0.01 } }, "and no green or red is in a room")
+        }
+        check(clip.bounds.minX == 90, "The code stays where it was scrolled to sideways: \(clip.bounds.minX)")
+
+        // A selection across a room: the text is one, and its ground is of the lines.
+        show([2: 40])
+        box.text.selectAll(nil)
+        check(box.text.chosen == 0 ... 13 && box.text.string.contains("value2 = 2\n\tlet value3"), "A selection goes on across it")
+        box.text.setSelectedRange(NSRange(location: 0, length: 0))
+
+        // The pointer.
+        let was = ChatDiffTextView.patience
+        defer { ChatDiffTextView.patience = was }
+        ChatDiffTextView.patience = .milliseconds(60)
+        func event(_ row: Int, _ x: CGFloat, _ type: NSEvent.EventType = .leftMouseDown, clicks: Int = 1, flags: NSEvent.ModifierFlags = [], off: CGFloat = 0) -> NSEvent {
+            let place = box.convert(NSPoint(x: x, y: ChatDiffBox.pad + box.rooms.top(row, line) + line / 2 + off), to: nil)
+            return NSEvent.mouseEvent(with: type, location: place, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
+        }
+        /// What was opened: something, or nothing after a while.
+        func after(_ something: Bool = false) async -> [ClosedRange<Int>] {
+            defer { wrote = [] }
+            if something { _ = await commandSoon { !wrote.isEmpty } } else { try? await Task.sleep(for: .milliseconds(250)) }
+            return wrote
+        }
+        box.text.clicked(event(3, 200), had: false)
+        check(wrote.isEmpty, "A click on the code waits for a second one")
+        var got = await after(true)
+        check(got == [3 ... 3], "and opens the field on its line: \(got)")
+        box.text.clicked(event(3, 200), had: false)
+        box.text.clicked(event(3, 200, clicks: 2), had: false)
+        got = await after()
+        check(got.isEmpty && left == 0, "A double click selects a word, and opens nothing: \(got) \(left)")
+        box.text.clicked(event(3, 200), had: false)
+        _ = await after(true)
+        box.text.clicked(event(3, 200, clicks: 2), had: false)
+        check(left == 1, "Slower, it closes the field that the first click opened")
+        box.text.clicked(event(3, 200), had: true)
+        got = await after()
+        check(got.isEmpty, "A click that takes a selection away does only that")
+        for flags in [NSEvent.ModifierFlags.shift, .command, .option, .control] { box.text.clicked(event(3, 200, flags: flags), had: false) }
+        got = await after()
+        check(got.isEmpty, "nor does one with a key held")
+        box.text.clicked(event(2, 200, off: line), had: false)
+        got = await after()
+        check(got.isEmpty, "In the room under a line is no line")
+        let words = box.text.string as NSString, second = words.range(of: "value4"), fifth = words.range(of: "long")
+        box.text.setSelectedRange(NSRange(location: second.location, length: fifth.location - second.location + 3))
+        box.text.clicked(event(4, 200), had: false)
+        got = await after()
+        check(got.isEmpty && box.text.chosen == 4 ... 5, "What a drag selected stays selected")
+        guard let numbers = box.subviews.first(where: { $0 !== box.side && $0.frame.width == box.gutter }) else { return check(false, "The numbers are a view") }
+        numbers.mouseDown(with: event(4, 20))
+        numbers.mouseDown(with: event(8, box.gutter - 6))
+        check(wrote == [4 ... 5, 8 ... 8], "A click on a number opens it at once, for all of a selection it is in: \(wrote)")
+        wrote = []
+        box.mouseMoved(with: event(4, 300))
+        check(box.pointed == 4 && numbers.toolTip == "Write Claude Code a note on these 2 lines", "Under the pointer is the bubble: \(numbers.toolTip ?? "-")")
+        box.mouseMoved(with: event(8, 300))
+        check(box.pointed == 8 && numbers.toolTip == "Write Claude Code a note on this line", "and says what it does")
+        box.mouseExited(with: event(8, 300, .mouseMoved))
+        check(box.pointed == nil, "and goes with it")
+        for (menu, rows) in [(box.text.menu(for: event(5, 200, .rightMouseDown)), 4 ... 5), (numbers.menu(for: event(9, 20, .rightMouseDown)), 9 ... 9)] {
+            guard let item = menu?.items.first, item.title == "Write a Note…" else { check(false, "The menu begins with a note: \(menu?.items.map(\.title) ?? [])"); continue }
+            _ = item.target?.perform(item.action, with: item)
+            check(wrote == [rows], "The menu’s note is on \(rows): \(wrote)")
+            wrote = []
+        }
+
+        // The real click: AppKit follows it until the button is up.
+        box.text.setSelectedRange(NSRange(location: 0, length: 0))
+        nonisolated(unsafe) let up = event(10, 200, .leftMouseUp)
+        let ends = Task.detached { for _ in 0 ..< 40 { try? await Task.sleep(for: .milliseconds(50)); await MainActor.run { NSApp.postEvent(up, atStart: false) }; if Task.isCancelled { return } } }
+        NSApp.postEvent(up, atStart: false)
+        box.text.mouseDown(with: event(10, 200))
+        ends.cancel()
+        got = await after(true)
+        check(got == [10 ... 10], "as AppKit gives it to the view: \(got)")
+
+        // The keys, with the system's keyboard navigation on and off.
+        let navigates = ChatDiffTextView.navigates
+        defer { ChatDiffTextView.navigates = navigates }
+        func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) { if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: code) { box.text.keyDown(with: event) } }
+        ChatDiffTextView.navigates = { false }
+        check(!box.text.canBecomeKeyView && !box.text.steers, "With it off Tab goes past the code and the arrows scroll")
+        ChatDiffTextView.navigates = { true }
+        box.text.setSelectedRange(NSRange(location: 0, length: 0))
+        window.makeFirstResponder(box.text)
+        check(box.text.canBecomeKeyView, "With it on Tab stops there")
+        key(125)
+        let first = box.text.chosen
+        key(125)
+        key(125, .shift)
+        let some = box.text.chosen
+        key(49)
+        key(126)
+        key(126)
+        let back = box.text.chosen
+        check(first == 0 ... 0 && some == 1 ... 2 && wrote == [1 ... 2] && back == 0 ... 0 && box.pointed == 0, "↓ takes the first changed line, then the next, Shift one more, Space opens the field on them, ↑ goes back: \(String(describing: first)) \(String(describing: some)) \(wrote) \(String(describing: back))")
+        wrote = []
+
+        // VoiceOver.
+        let rows = (box.accessibilityChildren() ?? []).compactMap { $0 as? NSAccessibilityElement }
+        check(rows[2].accessibilityValue() as? String == "Line 11: \tlet value2 = 2, has a note: Why?" || (rows[2].accessibilityValue() as? String)?.hasSuffix(", has a note: Why?") == true, "A line says its note: \(rows[2].accessibilityValue() ?? "-")")
+        let action = rows[6].accessibilityCustomActions()?.first
+        check(action?.name == "Write a Note" && action?.handler?() == true && wrote == [6 ... 6], "and each can be answered by VoiceOver: \(wrote)")
+        wrote = []
+
+        // In the conversation nothing of this is there.
+        show([:], answers: false)
+        box.text.setSelectedRange(NSRange(location: 0, length: 0))
+        box.text.clicked(event(3, 200), had: false)
+        box.mouseMoved(with: event(4, 300))
+        numbers.mouseDown(with: event(4, 20))
+        got = await after()
+        let plain = (box.accessibilityChildren() ?? []).compactMap { ($0 as? NSAccessibilityElement)?.accessibilityCustomActions()?.count ?? 0 }
+        check(got.isEmpty && box.pointed == nil && !box.text.canBecomeKeyView && box.text.menu(for: event(3, 200, .rightMouseDown))?.items.first?.title != "Write a Note…" && plain.allSatisfy { $0 == 0 } && tops() == (0 ..< 14).map { CGFloat($0) * line },
+              "A diff in the conversation has no bubble, no click, no menu and no key for it: \(got) \(plain)")
     }
 
     // MARK: On the composer and in the bubble

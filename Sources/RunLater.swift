@@ -541,7 +541,9 @@ enum LaterFile {
         return (list, tasks.count == raw.tasks.count)
     }
 
-    static func write(_ list: LaterList, to file: URL) throws {
+    static func write(_ list: LaterList, to file: URL) throws { try put(list, to: file, name: name) }
+    /// Puts a file of the app's in its place whole, or leaves the one that is there. Only the person's own account can read it.
+    static func put(_ list: some Encodable, to file: URL, name: String) throws {
         let folder = file.deletingLastPathComponent()
         try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let encoder = JSONEncoder()

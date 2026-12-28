@@ -93,6 +93,7 @@ extension Tests {
             ("select", #"{"ref":"e7","value":"Slovenia"}"#, "Chose \"Slovenia\" in e7.", "Choosing Slovenia in Country", "Chose Slovenia in Country", ""),
             ("scroll", #"{"ref":"e20"}"#, "Scrolled e20 into view.", "Scrolling to Reviews", "Scrolled to Reviews", ""),
             ("wait", #"{"ref":"e20"}"#, "e20 is there (after 0.4 s).", "Waiting for Reviews", "Waited for Reviews", ""),
+            ("wait", #"{"text":"nothing"}"#, "The page shows the text \"nothing\" (after 0.4 s).", "Waiting for \u{201C}nothing\u{201D}", "Waited for \u{201C}nothing\u{201D}", ""),
             ("text", "{}", page("# Cart\nTotal €15.75"), "Reading the page’s text", "Read the page’s text", ""),
             ("console", "{}", page("error: user is undefined"), "Reading the page’s console", "Read the page’s console", ""),
             ("network", "{}", page("GET 200 /api/cart 12 ms"), "Reading the page’s requests", "Read the page’s requests", ""),

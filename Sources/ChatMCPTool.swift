@@ -198,7 +198,8 @@ enum ChatMCPTool {
             let what = text("text") ?? text("name") ?? text("role").map { kinds[$0.lowercased()] ?? "elements" }
             return said("Look for", "Looking for", "Looked for", what ?? "elements")
         case .wait:
-            if let what = text("text") ?? element() ?? page() { return said("Wait for", "Waiting for", "Waited for", what) }
+            // The page's words in quotation marks: "Wait for nothing" would be a sentence.
+            if let what = text("text").map({ "\u{201C}\($0)\u{201D}" }) ?? element() ?? page() { return said("Wait for", "Waiting for", "Waited for", what) }
             return said("Wait", "Waiting", "Waited", (input["timeout"] as? NSNumber).map { "up to \($0) s" })
         case .snapshot: return said("Read", "Reading", "Read", "the page’s controls")
         case .text: return said("Read", "Reading", "Read", "the page’s text")

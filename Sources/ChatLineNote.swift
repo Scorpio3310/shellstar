@@ -509,3 +509,135 @@ extension ChatLineNote {
         return ([ChatRevert.relative(path, folder: folder), unplaced(harness)].compactMap(\.self) + shown + ["", words]).joined(separator: "\n")
     }
 }
+
+// MARK: On the composer, and on its way
+
+/// The field that is open on lines in Review.
+struct ChatNoting: Equatable {
+    /// The note it will be, or the one that waits already and is written again.
+    var note: ChatLineNote
+    var again = false
+    /// What is in the field.
+    var words = ""
+    /// It is over the note's chip, and not in Review.
+    var chip = false
+}
+
+extension ChatLineNote {
+    static let full = "A message takes at most \(most) notes."
+    /// "2 notes go with your next message".
+    static func going(_ count: Int, short: Bool = false) -> String {
+        (count == 1 ? "1 note" : "\(count) notes") + (short ? "" : (count == 1 ? " goes" : " go") + " with your next message")
+    }
+    /// What the person wrote of a message whose notes are still beside it.
+    static func asked(_ text: String, _ files: [ChatAttachment]) -> String { (files.compactMap(\.note).map(\.words) + [text]).filter { !$0.isEmpty }.joined(separator: "\n\n") }
+    /// The same of a message as it went, wherever in it notes stand: without their places, which are those of that moment, and the lines.
+    static func asked(in said: String) -> String {
+        guard said.contains("[My note ") else { return said }
+        var lines = said.components(separatedBy: "\n")[...], words: [String] = []
+        while let first = lines.first {
+            if first.hasPrefix("[My note "), let note = read(&lines) { words.append(note.words) } else {
+                words.append(first)
+                lines = lines.dropFirst()
+            }
+        }
+        return words.joined(separator: "\n")
+    }
+
+    /// About how many bytes it takes in the kept list.
+    var size: Int { 200 + path.utf8.count + words.utf8.count + [now, was ?? Beside()].reduce(0) { $0 + 24 * ($1.above.count + $1.below.count) } + lines.reduce(0) { $0 + $1.text.utf8.count + 30 } }
+    /// The same note with no more of its lines than the model gets. Where they are can't be told by that.
+    var short: ChatLineNote {
+        var short = self
+        let texts = lines.prefix(Self.quotes), left = Self.shared(texts.map(\.text))
+        short.lines = sent ? Array(texts) : texts.map { Line(text: Self.plain(String($0.text.unicodeScalars.dropFirst(left))), removed: $0.removed) }
+        short.more = count - texts.count
+        (short.sent, short.now, short.was, short.part, short.row, short.place) = (true, Beside(), nil, nil, nil, removed ? .removed(after: nil) : .unsure)
+        return short
+    }
+    /// Whether the app could have written it.
+    var sound: Bool { !path.isEmpty && path.count < 4096 && !lines.isEmpty && lines.count <= 100_000 && (0 ... 10_000_000).contains(more) && !words.isEmpty && words.count <= KeptComposer.longest }
+}
+
+extension ChatSessionController {
+    /// The notes that wait on the composer, in the order they were written.
+    var notes: [ChatLineNote] { attachments.compactMap(\.note) }
+    /// What is on the composer with what is in an open field, as a note.
+    var noted: [ChatAttachment] {
+        guard var note = noting?.note, let words = (noting?.words).map(ChatLineNote.tidy), !words.isEmpty else { return attachments }
+        note.words = words
+        guard noting?.again == true else { return attachments + [ChatAttachment(note)] }
+        return attachments.map { $0.note?.id == note.id ? ChatAttachment(note) : $0 }
+    }
+
+    /// What goes of a message: its notes in front of its words, each with the place its lines have at this moment.
+    func outgoing(_ text: String, _ files: [ChatAttachment]) async -> (text: String, files: [ChatAttachment]) {
+        var files = files
+        if files.contains(where: { $0.kind == .note }), !ChatLineNote.lacks("look") {
+            let looked = await looked(files.compactMap(\.note))
+            files = files.filter { $0.kind != .note } + looked.map { ChatAttachment($0) }
+        }
+        let message = Self.outgoing(text, files, folder: folder)
+        return (message.text, message.attachments)
+    }
+    static func outgoing(_ text: String, _ files: [ChatAttachment], folder: String) -> ChatUserMessage {
+        ChatUserMessage(text: ChatLineNote.told(files.compactMap(\.note), text, folder: folder), attachments: files.filter { $0.kind != .note })
+    }
+    private func looked(_ notes: [ChatLineNote]) async -> [ChatLineNote] {
+        // A file that a command moved is named by where it is now.
+        let moved = Dictionary(allChanges.files.compactMap { file in file.file.oldPath.map { (ChatRevert.url($0, folder: folder).path, file.file.path) } }) { $1 }
+        return await ChatLineNote.looked(notes, folder: folder, moved: moved)
+    }
+    /// Looks up where the lines of the notes on the composer are now: the chips say what the model would get.
+    func lookUpNotes() async {
+        let mine = notes
+        guard !mine.isEmpty else { return }
+        for note in await looked(mine) {
+            guard let index = attachments.firstIndex(where: { $0.note?.id == note.id }), attachments[index].note?.place != note.place || attachments[index].note?.path != note.path else { continue }
+            attachments[index].note?.place = note.place
+            attachments[index].note?.path = note.path
+        }
+    }
+
+    // MARK: The field
+
+    /// Opens the field on lines of a part of a file. What is written in another one is a note first. Lines that have a note have that
+    /// one in it.
+    func note(on note: ChatLineNote) {
+        if let open = noting, !open.again, open.note.path == note.path, open.note.lines == note.lines, open.note.now == note.now { return }
+        guard keepNoting() else { return }
+        if let mine = notes.first(where: { $0.path == note.path && $0.lines == note.lines && $0.now == note.now }) { return write(mine.id) }
+        noting = ChatNoting(note: note)
+    }
+    /// Opens the field on a note that waits: in Review, or over its chip.
+    func write(_ note: UUID, chip: Bool = false) {
+        guard noting?.note.id != note, keepNoting(), let mine = notes.first(where: { $0.id == note }) else { return }
+        noting = ChatNoting(note: mine, again: true, words: mine.words, chip: chip)
+    }
+    /// The field goes if nothing was written in it since it opened: a second click wanted a word.
+    func leaveNoting() { if let open = noting, open.words == (open.again ? open.note.words : "") { noting = nil } }
+    /// Return in the field, and all that closes it but Escape: its words are a note, and without any it is none. False where the
+    /// message takes no more: the field keeps them.
+    @discardableResult func keepNoting() -> Bool {
+        guard let open = noting else { return true }
+        let words = ChatLineNote.tidy(open.words)
+        if open.again {
+            noting = nil
+            var note = open.note
+            note.words = words
+            if words.isEmpty { detach(ChatAttachment(note).id) } else if let index = attachments.firstIndex(where: { $0.note?.id == note.id }) { attachments[index].note?.words = words } else {
+                // Its message has gone meanwhile: what was written stays.
+                add([ChatAttachment(note)])
+            }
+            return true
+        }
+        guard !words.isEmpty else { noting = nil; return true }
+        guard notes.count < ChatLineNote.most else { attachmentNote = ChatLineNote.full; return false }
+        var note = open.note
+        note.words = words
+        noting = nil
+        add([ChatAttachment(note)])
+        Task { await lookUpNotes() }
+        return true
+    }
+}

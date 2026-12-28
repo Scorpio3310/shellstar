@@ -103,8 +103,9 @@ extension ChatSessionController {
         }
         editing = edit
         // The note of files taken back went with the message once; what it said is the harness's now.
-        draft = ChatUndo.parted(message.text).text
-        attachments = message.attachments
+        let parted = ChatUndo.parted(message.text)
+        draft = parted.text
+        attachments = parted.onLines.map { ChatAttachment($0) } + message.attachments
         guard rewinding.contains(.files) else { return }
         Task { [weak self] in
             guard let self, let engine = try? await self.ready(), self.editing?.message == id,

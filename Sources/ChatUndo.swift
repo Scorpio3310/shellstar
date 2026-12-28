@@ -658,7 +658,7 @@ final class ChatUndo {
     nonisolated static func prompt(_ turn: ChatTurn) -> String? {
         for item in turn.items where item.parent == nil {
             guard case .user(let message) = item.content else { continue }
-            return digest(parted(message.text).text)
+            return digest(parted(message.text).asked)
         }
         return nil
     }
@@ -906,6 +906,17 @@ final class ChatUndo {
         var notes: [String]
         /// The line that went with a message the model read while it worked (`ChatMidway`), as it was sent.
         var midway: String? = nil
+        /// The person's notes on lines in Review, which stood before the text (`ChatLineNote`).
+        var onLines: [ChatLineNote] = []
+
+        /// The message as it went, without the app's lines.
+        var whole: String { onLines.isEmpty ? text : ChatLineNote.told(onLines, text, folder: "") }
+        /// The words that the person wrote, those of the notes too: a turn is found again by them.
+        var asked: String { (onLines.map(\.words) + [text]).filter { !$0.isEmpty }.joined(separator: "\n\n") }
+        /// Those texts of the bubble that find looks through, in its order.
+        var searchable: [String] { onLines.map(\.words) + [text] }
+        /// The same where one line has to do: "cart.ts:39: Why not reuse lineTotal here? The rest is fine."
+        var brief: String { (onLines.map { $0.title + ": " + $0.words } + [text]).filter { !$0.isEmpty }.joined(separator: " ") }
     }
     /// A message the person sent and the lines the app put after it, apart: those of the Review sheet too
     /// (`ChatRevert.told`), in the order they were put. `harness` is its name.
@@ -931,7 +942,10 @@ final class ChatUndo {
                 note = "\(harness) was told that \(number == 1 ? "1 file was" : "\(number) files were") undone"
             } else if let number = files("(I put your changes to ", [" back.)"]) {
                 note = "\(harness) was told that \(number == 1 ? "1 file was" : "\(number) files were") redone"
-            } else { return Parted(text: rest, notes: notes, midway: midway) }
+            } else {
+                let own = ChatLineNote.parted(rest)
+                return Parted(text: own.text, notes: notes, midway: midway, onLines: own.notes)
+            }
             rest = String(rest.dropLast(line.count)).trimmingCharacters(in: .whitespacesAndNewlines)
             notes.insert(note, at: 0)
         }

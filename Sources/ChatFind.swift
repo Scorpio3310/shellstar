@@ -65,7 +65,7 @@ enum ChatFinding {
     /// `folder`: the chat's, which the steps' rows leave out.
     static func texts(_ block: ChatBlock, folder: String = "") -> [String] {
         switch block {
-        case .user(_, let message): [ChatUndo.parted(message.text).text]
+        case .user(_, let message): ChatUndo.parted(message.text).searchable
         case .text(_, let text), .planned(_, let text): ChatMarkdown.segments(text.text).compactMap(\.searchable)
         case .approval(_, let approval): approval.plan.map { ChatMarkdown.segments($0).compactMap(\.searchable) } ?? []
         case .proposal(_, let plan, _): ChatMarkdown.segments(plan).compactMap(\.searchable)

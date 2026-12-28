@@ -146,6 +146,8 @@ final class ChatSessionController {
     }
     /// The files to send with it.
     var attachments: [ChatAttachment] = []
+    /// The field that is open on a line in Review (ChatLineNote.swift).
+    var noting: ChatNoting?
     /// A panel over the composer asked for from outside it, such as the model's from the small-context note: the
     /// composer opens it and puts the request away (`ChatComposer`).
     var requestedPanel: ChatPanel?
@@ -569,7 +571,7 @@ final class ChatSessionController {
         Self.remembered[key] = known
         return ChatCommand.menu(engine: known, harness: harness, can: capabilities)
     }
-    /// The last message the person sent in the conversation, for ↑ in an empty composer.
+    /// The last message the person sent in the conversation.
     var lastMessage: String? {
         for turn in turns.reversed() {
             for item in turn.items.reversed() where item.parent == nil {
@@ -577,6 +579,14 @@ final class ChatSessionController {
             }
         }
         return nil
+    }
+    /// ↑ in an empty composer: it is there again, to be sent as a new one. Its notes are chips again, and what the app put after it
+    /// isn't the person's. False where nothing was sent.
+    func writeLastAgain() -> Bool {
+        guard let last = lastMessage.map({ ChatUndo.parted($0) }) else { return false }
+        draft = last.text
+        attachments = last.onLines.map { ChatAttachment($0) }
+        return true
     }
     /// The engine, while its program runs: the panels ask it for what they show.
     var runningEngine: (any ChatEngine)? { phase == .running ? engine : nil }
@@ -965,7 +975,7 @@ final class ChatSessionController {
     /// Sends the person's message. A chat with nothing running starts its harness first. While another chat has the engine
     /// the message goes into the queue instead, and by itself once it is the chat's turn (see `mayGo`).
     func send(_ text: String, attachments: [ChatAttachment] = []) async throws {
-        underway = ChatUserMessage(text: text, attachments: attachments)
+        underway = Self.outgoing(text, attachments, folder: folder)
         do { try await go(text, attachments: attachments) } catch {
             underway = nil
             throw error
@@ -980,11 +990,12 @@ final class ChatSessionController {
         let files = untold, servers = endedServers
         do {
             // What comes from elsewhere is copied in first, so that the picture before the turn has it: it is not the turn's work.
-            let given = Self.seen(await filled(try await brought(attachments)), by: sight)
-            try await pictured(text) {
+            let one = await outgoing(text, attachments), given = Self.seen(await filled(try await brought(one.files)), by: sight)
+            if underway != nil { underway = ChatUserMessage(text: one.text, attachments: one.files) }
+            try await pictured(ChatUndo.parted(one.text).asked) {
                 // What was undone until now: an undo made while the picture is taken is told with the next message.
                 let undone = undo.untold
-                var words = ChatUndo.told(ChatRevert.told(text, files: files), undone: undone.undone, redone: undone.redone)
+                var words = ChatUndo.told(ChatRevert.told(one.text, files: files), undone: undone.undone, redone: undone.redone)
                 if let servers { words = EndedServers.told(words, servers.ports, for: servers.what) }
                 try await engine.send(ChatUserMessage(text: words, attachments: given))
                 undo.told(undone.ids)
@@ -999,7 +1010,7 @@ final class ChatSessionController {
         unanswered = ChatUserMessage(text: text, attachments: attachments)
         // The program was lost as the message went to it.
         if self.engine == nil, unfollowed != nil { giveBack() }
-        if transcript.title == nil { heard(.prompted(text)) }
+        if transcript.title == nil { heard(.prompted(ChatLineNote.asked(text, attachments))) }
     }
     /// Undo's picture of the project goes before what may begin a turn, and holds it up for a second at the most.
     private func pictured(_ text: String, _ go: () async throws -> Void) async throws {

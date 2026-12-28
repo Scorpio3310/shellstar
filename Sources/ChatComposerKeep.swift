@@ -8,8 +8,10 @@ extension ChatSessionController {
     /// written again that is a message of the conversation, so it is what the composer held before, and after that the
     /// new words, if they are any.
     var unsent: (text: String, files: [ChatAttachment]) {
+        // Words in a field that is open on a line are the draft's too: a quit keeps them.
+        let attachments = noted
         guard let edit = editing else { return (draft, attachments) }
-        let changed = draft != ChatRevert.parted(edit.text).text
+        let was = ChatUndo.parted(edit.text), changed = draft != was.text || attachments.compactMap(\.note).map(\.words) != was.onLines.map(\.words)
         return ([edit.held, changed ? draft : ""].filter { !$0.isEmpty }.joined(separator: "\n\n"),
                 edit.heldFiles + (changed ? attachments.filter { file in !edit.heldFiles.contains { $0.id == file.id } } : []))
     }
@@ -28,15 +30,15 @@ extension ChatSessionController {
             let first = left.step ? began.lastIndex { $0.map { $0 <= left.written.addingTimeInterval(1) } ?? false } ?? began.firstIndex { $0 != nil }
                 : began.firstIndex { $0.map { $0 >= left.written.addingTimeInterval(-1) } ?? false }
             guard let first else { return false }
-            let count = times(message.text, turns[first...]) - (left.step ? left.said : 0) - found[message.text, default: 0]
+            let words = message.asked, count = times(words, turns[first...]) - (left.step ? left.said : 0) - found[words, default: 0]
             guard count > 0 else { return false }
-            found[message.text, default: 0] += 1
+            found[words, default: 0] += 1
             return true
         }
         for place in queued.indices {
             guard let left = queued[place].left else { continue }
             // Records without times can't tell this one from the same words before it.
-            let undated = !began.contains { $0 != nil } && times(queued[place].text, turns.suffix(1)) > 0
+            let undated = !began.contains { $0 != nil } && times(queued[place].asked, turns.suffix(1)) > 0
             queued[place].doubted = undated || !read && left.given
         }
     }
@@ -47,7 +49,7 @@ extension ChatSessionController {
         let message = queued.remove(at: index)
         if message.returned { checker?.withdrawn() }
         draft = [ChatMidway.plain(message.text), draft.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }.joined(separator: "\n\n")
-        attachments = message.attachments + attachments.filter { file in !message.attachments.contains { $0.path == file.path } }
+        attachments = message.attachments + attachments.filter { file in !message.attachments.contains { $0.id == file.id } }
     }
 
     /// Puts a queued message at `place` among them.
@@ -81,7 +83,8 @@ extension ChatSessionController {
             do {
                 // What the project's check sends back is no answer of the person's.
                 if !message.returned, try await reply(message) { return }
-                if try await engine.steer(ChatUserMessage(text: message.text, attachments: Self.seen(try await brought(message.attachments), by: sight))) {
+                let one = await outgoing(message.text, message.attachments)
+                if try await engine.steer(ChatUserMessage(text: one.text, attachments: Self.seen(try await brought(one.files), by: sight))) {
                     wrote(message.text)
                     return
                 }
@@ -163,6 +166,8 @@ struct KeptComposer: Codable, Equatable, Sendable {
             /// How often the turn that ran had the same words already.
             var said = 0
         }
+        /// The notes on lines in Review. A list of their own, which an app from before there were any reads past.
+        var notes: [ChatLineNote]? = nil
     }
     var draft: Message
     var queued: [Message] = []
@@ -184,29 +189,32 @@ struct KeptComposer: Codable, Equatable, Sendable {
         guard let conversation else { return nil }
         // A question that waits ends with the app: what the person wrote on its card goes on in the composer.
         let held = conversation.unsent, text = ([held.text] + conversation.answerWords).filter { !$0.isEmpty }.joined(separator: "\n\n")
-        let draft = Message(Self.prefix(text, bytes: Self.budget), held.files)
-        var room = Self.budget - draft.text.utf8.count, queued: [Message] = []
+        var draft = Message(Self.prefix(text, bytes: Self.budget), held.files), room = Self.budget - draft.text.utf8.count, queued: [Message] = []
+        draft.fit(&room)
         // A failure that the project's check was to send back goes with the check, which a quit ends.
         var waiting = conversation.queued.filter { !$0.returned }
         // What the model has read in the turn that runs is in the records, unless its harness never wrote it down.
         waiting.insert(contentsOf: conversation.readNow.values.sorted { $0.at < $1.at }.map { read in
             var read = read
-            read.left = Message.Left(written: read.at, step: true, given: true, said: max(0, ChatMidway.times(read.text, in: conversation.transcript.turns.suffix(1)) - 1))
+            read.left = Message.Left(written: read.at, step: true, given: true, said: max(0, ChatMidway.times(read.asked, in: conversation.transcript.turns.suffix(1)) - 1))
             return read
         }, at: 0)
         // One that is on its way as the next message is neither in the queue nor in the records yet.
         if let next = conversation.jumping { waiting.insert(next, at: 0) }
         if let sent = conversation.underway {
-            var sent = ChatQueuedMessage(text: sent.text, attachments: sent.attachments)
+            // Its notes are in its words by now, or still beside them.
+            let own = ChatLineNote.parted(sent.text)
+            var sent = ChatQueuedMessage(text: own.text, attachments: sent.attachments + own.notes.map { ChatAttachment($0) })
             sent.left = Message.Left(written: conversation.underwayAt, step: false, given: true)
             waiting.insert(sent, at: 0)
         }
         for message in waiting.prefix(Self.most) {
             var kept = Message(message.text, message.attachments)
             kept.left = message.left ?? Message.Left(written: message.at, step: message.when == .step, given: message.given != nil || message.why != nil,
-                                                     said: ChatMidway.times(message.text, in: conversation.transcript.turns.suffix(1)))
-            guard kept.text.utf8.count <= room else { continue }
+                                                     said: ChatMidway.times(message.asked, in: conversation.transcript.turns.suffix(1)))
+            guard kept.text.utf8.count + (kept.notes ?? []).reduce(0, { $0 + $1.short.size }) <= room else { continue }
             room -= kept.text.utf8.count
+            kept.fit(&room)
             queued.append(kept)
         }
         let reverted = conversation.reverted.sorted().prefix(Self.mostReverted), untold = conversation.untold.prefix(Self.mostReverted)
@@ -272,15 +280,28 @@ extension KeptComposer.File {
 extension KeptComposer.Message {
     init(_ text: String, _ attachments: [ChatAttachment]) {
         self.text = String(text.prefix(KeptComposer.longest))
-        files = attachments.prefix(50).map { file in
+        let own = attachments.compactMap(\.note).prefix(ChatLineNote.most)
+        notes = own.isEmpty ? nil : Array(own)
+        files = attachments.filter { $0.kind != .note }.prefix(50).map { file in
             KeptComposer.File(path: file.path, image: file.kind == .image, name: file.name, element: file.element.map {
                 KeptComposer.Element(line: $0.line, label: $0.label, host: $0.host, ref: $0.ref, selector: $0.selector, page: $0.page)
             })
         }.filter(\.sound)
     }
-    var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty }
+    var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty && (notes ?? []).isEmpty }
     var sound: Bool {
-        text.count <= KeptComposer.longest && files.count <= 50 && files.allSatisfy(\.sound) && (left?.said ?? 0) >= 0
+        text.count <= KeptComposer.longest && files.count <= 50 && files.allSatisfy(\.sound) && (left?.said ?? 0) >= 0 && (notes ?? []).count <= ChatLineNote.most && (notes ?? []).allSatisfy(\.sound)
+    }
+    /// The notes in the room that is left: each whole, or without the lines that only find its place again where those are too much.
+    fileprivate mutating func fit(_ room: inout Int) {
+        guard let all = notes else { return }
+        var kept: [ChatLineNote] = []
+        for note in all {
+            guard let one = [note, note.short].first(where: { $0.size <= room }) else { continue }
+            room -= one.size
+            kept.append(one)
+        }
+        notes = kept.isEmpty ? nil : kept
     }
     /// The files that are still there, and the elements pointed at (without their pictures when those are gone).
     var attachments: [ChatAttachment] {
@@ -292,7 +313,7 @@ extension KeptComposer.Message {
                     page: element.page))
             }
             return there ? ChatAttachment(path: file.path, kind: file.image ? .image : .file, name: file.name) : nil
-        }
+        } + (notes ?? []).map { ChatAttachment($0) }
     }
 }
 

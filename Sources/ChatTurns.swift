@@ -377,7 +377,7 @@ extension ChatSessionController: ChatInLine {
             queued.insert(message, at: 0)
         }
         // Its row in the sidebar is called by what it was asked, while it waits too.
-        if !command, transcript.title == nil { heard(.prompted(text)) }
+        if !command, transcript.title == nil { heard(.prompted(ChatLineNote.asked(text, attachments))) }
         return false
     }
 

@@ -108,7 +108,7 @@ extension PickerState {
     var laterChat: OpenChat? { terminals.shown ?? (laterTask == nil ? draft : nil) }
     /// Run Later is offered for a new chat's first message, in a project.
     func canRunLater(_ chat: OpenChat) -> Bool {
-        guard let conversation = chat.conversation, conversation.fresh, !conversation.model.isEmpty, !conversation.busy, conversation.queued.isEmpty, conversation.editing == nil,
+        guard let conversation = chat.conversation, conversation.fresh, !conversation.model.isEmpty, !conversation.busy, conversation.queued.isEmpty, conversation.editing == nil, conversation.notes.isEmpty,
               !LooseChats.is(chat.folder), chat.mode != .update else { return false }
         return !conversation.draft.allSatisfy(\.isWhitespace)
     }

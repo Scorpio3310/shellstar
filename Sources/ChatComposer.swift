@@ -184,9 +184,7 @@ struct ChatComposer: View {
                         conversation.edit(last.item.id)
                         return .handled
                     }
-                    guard let last = conversation.lastMessage else { return .ignored }
-                    conversation.draft = last
-                    return .handled
+                    return conversation.writeLastAgain() ? .handled : .ignored
                 }
                 .onKeyPress(.downArrow, phases: [.down, .repeat]) { _ in
                     guard !ChatComposerKeys.composing(), let count = self.menu?.rows.count ?? self.mentions?.rows.count else { return .ignored }
@@ -996,9 +994,10 @@ enum ChatComposerKeys {
         }
     }
 
-    /// A queued message in a line: its words, or the files it carries.
+    /// A queued message in a line: its words, or the files it carries. Notes are words of the message's too.
     static func line(_ message: ChatQueuedMessage) -> String {
-        if !message.text.isEmpty { return message.text.split(whereSeparator: \.isNewline).joined(separator: " ") }
+        let notes = message.attachments.count { $0.kind == .note }
+        if !message.text.isEmpty { return (notes == 0 ? "" : notes == 1 ? "1 note · " : "\(notes) notes · ") + message.text.split(whereSeparator: \.isNewline).joined(separator: " ") }
         return message.attachments.map(\.title).joined(separator: ", ")
     }
 }

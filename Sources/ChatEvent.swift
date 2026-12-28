@@ -78,10 +78,10 @@ struct ChatUsage: Equatable, Sendable {
     }
 }
 
-/// A file or picture sent with a message, or an element of the browser's page the person pointed at. How each engine
-/// sends it: `ChatInputPart` (ChatAttachment.swift).
+/// A file or picture sent with a message, an element of the browser's page the person pointed at, or a note on a line in
+/// Review. How each engine sends it: `ChatInputPart` (ChatAttachment.swift).
 struct ChatAttachment: Equatable, Sendable, Identifiable {
-    enum Kind: Equatable, Sendable { case image, file, element }
+    enum Kind: Equatable, Sendable { case image, file, element, note }
     /// The file that goes. A picture's may be a smaller copy of the person's (see `ChatAttachments.prepare`); an
     /// element's is its picture, cut from the page, or empty when there is none.
     var path: String
@@ -91,6 +91,8 @@ struct ChatAttachment: Equatable, Sendable, Identifiable {
     var name: String? = nil
     /// The element pointed at, for `.element`.
     var element: ChatElement? = nil
+    /// The note, for `.note`. It is one only until its message goes, in the words of which it is then (`ChatLineNote.told`).
+    var note: ChatLineNote? = nil
     /// The model can't see pictures: this one goes as its path, in words.
     var blind = false
     /// What is in the file, where the harness is handed that in the message's words (`ChatFileWords`). Only on its way there.
@@ -98,9 +100,12 @@ struct ChatAttachment: Equatable, Sendable, Identifiable {
     /// How long that was, which stays.
     var length = ContextLength()
 
-    var id: String { element.map { "element:\($0.line):" + path } ?? path }
-    /// "shot.png", "Pasted Image", `button "Sign In"`.
-    var title: String { element?.label ?? name ?? (path as NSString).lastPathComponent }
+    var id: String { note.map { "note:" + $0.id.uuidString } ?? element.map { "element:\($0.line):" + path } ?? path }
+    /// "shot.png", "Pasted Image", `button "Sign In"`, "cart.ts:39".
+    var title: String { note?.title ?? element?.label ?? name ?? (path as NSString).lastPathComponent }
+}
+extension ChatAttachment {
+    init(_ note: ChatLineNote) { self.init(path: "", kind: .note, note: note) }
 }
 
 /// An element of the browser's page that the person pointed at in the Chat view: the line Point at Element types into

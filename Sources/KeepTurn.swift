@@ -50,7 +50,7 @@ extension OwnDesk {
         for item in turn.items where item.parent == nil {
             guard case .user(let message) = item.content else { continue }
             if CheckMessage.isOne(message.text) { return nil }
-            let words = ChatUndo.parted(message.text).text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let words = ChatUndo.parted(message.text).whole.trimmingCharacters(in: .whitespacesAndNewlines)
             return words.isEmpty ? nil : words
         }
         return nil

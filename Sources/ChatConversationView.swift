@@ -560,10 +560,12 @@ struct ChatUserBubble: View {
         let parted = ChatUndo.parted(message.text, harness: conversation.map { Harness.named($0.harness).name } ?? "The harness")
         let said = parted.text
         // With the line that went along with one the model read while it worked: as it was sent.
-        let whole = parted.midway.map { [said, $0].filter { !$0.isEmpty }.joined(separator: "\n\n") } ?? said
+        let whole = parted.midway.map { [parted.whole, $0].filter { !$0.isEmpty }.joined(separator: "\n\n") } ?? parted.whole
         let long = Self.long(said)
         // A match of find inside it opens it.
         let open = opened || !long || (mark.map { !ChatFinding.ranges(of: $0.query, in: said).isEmpty } ?? false)
+        // Matches in the notes come before those in the words.
+        let before = mark.map { mark in parted.onLines.reduce(0) { $0 + ChatFinding.ranges(of: mark.query, in: $1.words).count } } ?? 0
         let editable = conversation?.editable(id) ?? false, editing = !id.isEmpty && edited == id
         let keepable = conversation != nil && !said.isEmpty && !CheckMessage.isOne(message.text)
         HStack(alignment: .bottom, spacing: 6) {
@@ -582,16 +584,18 @@ struct ChatUserBubble: View {
             .padding(.bottom, 4)
             VStack(alignment: .trailing, spacing: 6) {
                 if !message.attachments.isEmpty { ChatSentAttachments(attachments: message.attachments) }
-                if !said.isEmpty {
-                    VStack(alignment: .trailing, spacing: 4) {
-                        Text(ChatFinding.marked(said, mark))
-                            .font(type.wordsFont).lineSpacing(3)
-                            .textSelection(.enabled)
-                            .lineLimit(open ? nil : 10)
-                            .overlay { ChatBubbleMenu().accessibilityHidden(true) }
-                        if long {
-                            Button(open ? "Show Less" : "Show More") { scroll.fold(opens: !open) { opened.toggle() } }
-                                .buttonStyle(.link).font(type.metaFont)
+                if !said.isEmpty || !parted.onLines.isEmpty {
+                    ChatNotedWords(notes: parted.onLines, folder: folder, mark: mark, rest: !said.isEmpty) {
+                        VStack(alignment: .trailing, spacing: 4) {
+                            Text(ChatFinding.marked(said, mark, first: before))
+                                .font(type.wordsFont).lineSpacing(3)
+                                .textSelection(.enabled)
+                                .lineLimit(open ? nil : 10)
+                                .overlay { ChatBubbleMenu().accessibilityHidden(true) }
+                            if long {
+                                Button(open ? "Show Less" : "Show More") { scroll.fold(opens: !open) { opened.toggle() } }
+                                    .buttonStyle(.link).font(type.metaFont)
+                            }
                         }
                     }
                     .padding(.horizontal, 13).padding(.vertical, 8)

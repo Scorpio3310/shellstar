@@ -10,6 +10,11 @@ extension Tests {
         chatNoteReadBack()
         chatNotePlaces()
         try await chatNoteFiles(root)
+        try await chatNoteWays(root)
+        try await chatNoteAnswers(root)
+        try await chatNoteBack(root)
+        try chatNoteKept(root)
+        try await chatNoteChips(root)
     }
 
     nonisolated static let noteFolder = "/Users/person/shop"
@@ -236,5 +241,378 @@ extension Tests {
         check(many.map(\.place) == (0 ..< 50).map { .lines($0 * 1_199 + 1, $0 * 1_199 + 1) } && took < .seconds(30), "Fifty notes on a file of 60,000 lines: \(took)")
         print("notes: fifty looked up in 60,000 lines in \(took)")
         try? fm.removeItem(at: folder)
+    }
+}
+
+// MARK: The ways it goes
+
+extension Tests {
+    /// A made-up project with the file as the change left it, and a chat in it.
+    @MainActor final class NoteShop {
+        let folder: String, file: String
+        /// The file: other lines, what the change left, and more.
+        static let left = (1 ... 35).map { "// line \($0)" } + cart.lines.filter { $0.kind != .removed }.map(\.text) + ["  return round(item.price * item.count);", "}"]
+
+        init(_ root: URL, _ name: String) throws {
+            folder = root.appendingPathComponent("notes-" + name).path
+            file = folder + "/src/cart.ts"
+            try fm.createDirectory(atPath: folder + "/src", withIntermediateDirectories: true)
+            try lay()
+        }
+        /// The file with so many lines more at its start.
+        func lay(_ over: Int = 0, _ lines: [String] = left) throws {
+            try ((0 ..< over).map { "// new \($0)" } + lines).joined(separator: "\n").appending("\n").write(toFile: file, atomically: true, encoding: .utf8)
+        }
+        func note(_ rows: ClosedRange<Int>, _ words: String) -> ChatAttachment { ChatAttachment(Tests.note(rows, words, path: file)) }
+        /// The change as a turn that is over, for Review.
+        func turn() -> ChatTurn {
+            var chat = ChatTranscript(session: ChatSession(harness: "claude", folder: folder, model: "m", permission: .ask))
+            chat.apply(.turnStarted(id: "turn"))
+            chat.apply(.user(id: "asked", ChatUserMessage(text: "Tidy the cart")))
+            chat.apply(.toolStarted(id: "edit", name: "Edit", kind: .edit, title: file))
+            chat.apply(.toolUpdated(id: "edit", ChatToolUpdate(diffs: [DiffModel(path: file, hunks: [cart])])))
+            chat.apply(.toolFinished(id: "edit", output: "", failed: false))
+            chat.apply(.turnEnded(.endTurn, usage: nil))
+            return chat.turns[0]
+        }
+        static func head(_ line: String) -> String { "[My note on src/cart.ts, \(line)]\n    `const total = items.reduce((sum, i) => sum + i.price * i.count, 0);`\n" }
+    }
+
+    /// Sent, added to the turn that runs, waiting for its end, instead of a step, and waiting for the engine: always as words, with the
+    /// place of that moment.
+    @MainActor static func chatNoteWays(_ root: URL) async throws {
+        let was = ChatSessionController.graceful
+        defer { ChatSessionController.graceful = was }
+        ChatSessionController.graceful = .milliseconds(150)
+        let shop = try NoteShop(root, "ways"), picture = shop.folder + "/a.png"
+        fm.createFile(atPath: picture, contents: Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
+        func chat(_ fake: FakeChatEngine, _ harness: String = "claude") -> ChatSessionController { ChatSessionController(harness: harness, folder: shop.folder, model: "m") { _ in fake } }
+        func last(_ chat: ChatSessionController) -> ChatUserMessage? { chat.turns.flatMap(\.items).reversed().lazy.compactMap { if case .user(let message) = $0.content { message } else { nil } }.first }
+
+        // At rest, with everything that can be with it.
+        var fake = FakeChatEngine(), talk = chat(fake)
+        talk.attachments = [shop.note(9 ... 9, "Why not reuse lineTotal here?"), ChatAttachment(path: picture, kind: .image), shop.note(7 ... 7, "Put it back."),
+                            ChatAttachment(path: "", kind: .element, element: ChatElement(line: "[Browser: button \"Pay\" · localhost:5173/]", label: "button \"Pay\"", host: "localhost:5173"))]
+        talk.draft = "The rest is fine."
+        talk.untold = ["src/x.ts"]
+        await talk.lookUpNotes()
+        check(talk.notes.map(\.title) == ["cart.ts:39", "cart.ts, removed line"], "The chips say where the lines are: \(talk.notes.map(\.title))")
+        // Somebody adds two lines over it, and Return comes right after.
+        try shop.lay(2)
+        try await talk.enter()
+        _ = await commandSoon { talk.status == .working }
+        let whole = NoteShop.head("line 41") + "  Why not reuse lineTotal here?\n\n[My note on a line removed from src/cart.ts, after line 40]\n    `if (total < 0) return 0;`\n  Put it back.\n\nThe rest is fine.\n\n(I reverted your changes to src/x.ts in the Review sheet.)"
+        var asked = await fake.asked
+        check(asked.last == "send " + whole, "Notes go before the words and the app’s line after them, with the numbers of that moment: \(asked.last ?? "-")")
+        check(last(talk)?.attachments.map(\.kind) == [.image, .element] && talk.attachments.isEmpty && talk.draft.isEmpty, "What else is with it goes as ever: \(last(talk)?.attachments.map(\.title) ?? [])")
+        check(ChatLineNote.asked("The rest is fine.", [shop.note(9 ... 9, "Why?"), ChatAttachment(path: picture, kind: .image)]) == "Why?\n\nThe rest is fine.", "A chat is called by the person’s words alone")
+        await talk.end()
+
+        // Alone, and it is no command.
+        fake = FakeChatEngine(); talk = chat(fake)
+        talk.attachments = [shop.note(9 ... 9, "Why?")]
+        check(talk.sending == .send, "A note alone can be sent")
+        try await talk.enter()
+        _ = await commandSoon { talk.status == .working }
+        asked = await fake.asked
+        check(asked.last == "send " + NoteShop.head("line 41") + "  Why?", "and is all that goes: \(asked.last ?? "-")")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { talk.status == .idle }
+        (talk.draft, talk.attachments) = ("/compact", [shop.note(9 ... 9, "Why?")])
+        try await talk.enter()
+        _ = await commandSoon { talk.status == .working }
+        asked = await fake.asked
+        check(asked.last?.hasSuffix("  Why?\n\n/compact") == true, "A command beside a note is words")
+
+        // For the turn's end: the file is another one by then.
+        talk.attachments = [shop.note(9 ... 9, "And this?")]
+        talk.queue()
+        check(ChatComposerKeys.line(talk.queued[0]).hasPrefix("cart.ts"), "Its row says what waits by the chips’ names: \(ChatComposerKeys.line(talk.queued[0]))")
+        var said = talk.queued[0]
+        said.text = "And say\nwhy."
+        let alone = ChatComposerKeys.line(said)
+        said.attachments.append(shop.note(7 ... 7, "Put it back"))
+        check(alone == "1 note · And say why." && ChatComposerKeys.line(said) == "2 notes · And say why.", "Beside words it says that notes go with them: \(alone)")
+        try shop.lay(5)
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { await fake.asked.last?.contains("And this?") == true }
+        asked = await fake.asked
+        check(asked.last == "send " + NoteShop.head("line 44") + "  And this?", "A note that waited for the turn’s end has the number the line has then: \(asked.last ?? "-")")
+        // Stopped before it was read: it is a chip again.
+        talk.attachments = [shop.note(9 ... 9, "Later")]
+        talk.queue()
+        await talk.stop()
+        _ = await commandSoon { talk.queued.isEmpty && !talk.attachments.isEmpty }
+        check(talk.notes.map(\.words) == ["Later"] && talk.draft.isEmpty, "What a stop gives back is a chip again: \(talk.notes.map(\.words)) \(talk.draft)")
+        await talk.end()
+
+        // Into the turn, after its step.
+        for takes in [ChatTakes.kept, .given] {
+            try shop.lay()
+            fake = FakeChatEngine(harness: "vibe", adding: takes, stopsStep: true); talk = chat(fake, "vibe")
+            try await talk.send("Go")
+            _ = await commandSoon { talk.status == .working }
+            (talk.draft, talk.attachments) = ("Now", [shop.note(9 ... 9, "Why?")])
+            try await talk.enter()
+            if takes == .given { try shop.lay(3) }
+            _ = await commandSoon { talk.queued.first?.given?.isEmpty == false }
+            let told = await fake.toBeRead
+            check(told == [ChatMidway.told(NoteShop.head(takes == .given ? "line 42" : "line 39") + "  Why?\n\nNow")], "\(takes): the model reads it after the step, as words, with the line for that at the end: \(told)")
+            if takes == .kept {
+                await talk.takeToField(talk.queued[0].id)
+                check(talk.notes.map(\.words) == ["Why?"] && talk.draft == "Now", "Taken back it is chips and words again")
+                // Two notes have no file, and are two.
+                talk.queue()
+                talk.attachments = [shop.note(9 ... 9, "Another")]
+                talk.editQueued(talk.queued[0].id)
+                check(talk.notes.map(\.words) == ["Why?", "Another"], "and none takes another’s place: \(talk.notes.map(\.words))")
+                talk.queue()
+                try await talk.stopStep(talk.queued[0].id)
+                let stopped = await fake.asked
+                check(stopped.last == "add! " + ChatMidway.told(NoteShop.head("line 39") + "  Why?\n\n" + NoteShop.head("line 39") + "  Another\n\nNow", stopping: true), "A step is stopped for notes as for words: \(stopped.last ?? "-")")
+            }
+            await fake.read()
+            _ = await commandSoon { talk.queued.isEmpty }
+            check(last(talk)?.attachments.isEmpty == true && ChatUndo.parted(last(talk)?.text ?? "").midway != nil && ChatUndo.parted(last(talk)?.text ?? "").onLines.first?.words == "Why?", "It is in the chat as notes and words, and has no files: so Hermes Agent gets it by /steer")
+            await talk.end()
+        }
+
+        // While another chat has the engine.
+        try shop.lay()
+        fake = FakeChatEngine(); talk = chat(fake)
+        let line = ChatTurns(), own = UUID(), other = UUID(), engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .ready) }), work = NoteLine()
+        work.facts = [ChatTurns.Fact(id: own, name: "shop", folder: shop.folder, engine: engine), ChatTurns.Fact(id: other, name: "other", folder: "/p/other", engine: engine, state: .working)]
+        line.facts = { work.facts }
+        line.step = .seconds(3600)
+        talk.line = ChatLinePlace(turns: line, chat: own)
+        talk.attachments = [shop.note(9 ... 9, "Why?")]
+        try await talk.enter()
+        _ = await commandSoon { talk.held != nil }
+        check(talk.held != nil && talk.queued.count == 1 && talk.queued[0].attachments.map(\.kind) == [.note], "It waits for the engine as a message with a note")
+        try shop.lay(1)
+        work.facts[1].state = .resting
+        line.look()
+        _ = await commandSoon { await fake.asked.last?.hasPrefix("send") == true }
+        asked = await fake.asked
+        check(asked.last == "send " + NoteShop.head("line 40") + "  Why?", "and goes with the number of the moment it goes: \(asked.last ?? "-")")
+        await talk.end()
+    }
+    @MainActor private final class NoteLine { var facts: [ChatTurns.Fact] = [] }
+
+    /// A card that waits is answered with notes as with any words.
+    @MainActor static func chatNoteAnswers(_ root: URL) async throws {
+        let shop = try NoteShop(root, "answers"), told = NoteShop.head("line 39") + "  Not like this"
+        for harness in ["claude", "codex"] {
+            let fake = FakeChatEngine(harness: harness), talk = ChatSessionController(harness: harness, folder: shop.folder, model: "m") { _ in fake }
+            try await talk.send("Go")
+            _ = await commandSoon { talk.status == .working }
+            await fake.say(.approval(id: "a1", ChatApproval(tool: nil, kind: .execute, summary: "Run it", options: [.once, .deny])))
+            _ = await commandSoon { talk.pendingApproval != nil }
+            talk.attachments = [shop.note(9 ... 9, "Not like this")]
+            check(talk.sending == .deny && talk.sending?.word == "Deny with This" && talk.note.hasPrefix("cart.ts"), "\(harness): a card that asks is denied with a note: \(talk.note)")
+            try await talk.enter()
+            _ = await commandSoon { talk.pendingApproval == nil }
+            var asked = await fake.asked
+            check(talk.feedback["a1"] == "cart.ts:39: Not like this", "\(harness): the card says it in one line: \(talk.feedback["a1"] ?? "-")")
+            if harness == "claude" { check(asked.last == "respond a1 deny: " + told, "Claude Code hears it with the refusal: \(asked.last ?? "-")") } else {
+                check(asked.last == "respond a1 deny" && talk.queued.map { $0.attachments.map(\.kind) } == [[.note]] && talk.queued[0].text.isEmpty, "Codex hears it as the next message, a note until then: \(asked.last ?? "-")")
+                try shop.lay(1)
+                await fake.say(.turnEnded(.endTurn, usage: nil))
+                _ = await commandSoon { await fake.asked.last?.hasPrefix("send") == true }
+                asked = await fake.asked
+                check(asked.last == "send " + NoteShop.head("line 40") + "  Not like this", "with the number of then: \(asked.last ?? "-")")
+                try shop.lay()
+            }
+            await talk.end()
+        }
+        for takes in [true, false] {
+            let fake = FakeChatEngine(takesWords: takes), talk = ChatSessionController(harness: "claude", folder: shop.folder, model: "m") { _ in fake }
+            try await talk.send("Go")
+            _ = await commandSoon { talk.status == .working }
+            await fake.say(.question(id: "q", ChatQuestion(parts: [.init(header: "Way", text: "Which way?", choices: [.init(label: "A"), .init(label: "B")])])))
+            _ = await commandSoon { talk.pendingQuestion != nil }
+            (talk.draft, talk.attachments) = ("Neither.", [shop.note(9 ... 9, "Not like this")])
+            check(talk.sending == .answer, "A question is answered with it")
+            try await talk.enter()
+            _ = await commandSoon { let last = await fake.asked.last ?? ""; return last.hasPrefix(takes ? "say q" : "send [My") }
+            let asked = await fake.asked
+            check(asked.last == (takes ? "say q [] " : "send ") + told + "\n\nNeither.", "\(takes ? "as its answer" : "or by the next message, where the harness takes no words"): \(asked.last ?? "-")")
+            await talk.end()
+        }
+    }
+
+    // MARK: Again
+
+    /// Edit, ↑ and Try Again have chips and words apart; find, Undo and the rest of the app take the person's words for what they are.
+    @MainActor static func chatNoteBack(_ root: URL) async throws {
+        let shop = try NoteShop(root, "back"), told = NoteShop.head("line 39") + "  Why not reuse lineTotal here?\n\nThe rest is fine."
+        let fake = FakeChatEngine(), talk = ChatSessionController(harness: "claude", folder: shop.folder, model: "m") { _ in fake }
+        let sent = ChatUserMessage(text: told + "\n\n(I undid your changes to a.ts. It is as it was before that message.)")
+        func turn(_ message: ChatUserMessage, _ id: String = "t") -> ChatTurn { ChatTurn(id: id, items: [ChatItem(id: id + "-user", content: .user(message)), ChatItem(id: id + "-reply", content: .assistant(ChatText(text: "Done.", streaming: false)))], stop: .endTurn) }
+        talk.load(ChatHistory(turns: [turn(sent)]))
+        talk.draft = "held"
+        talk.edit("t-user")
+        check(talk.draft == "The rest is fine." && talk.notes.map(\.words) == ["Why not reuse lineTotal here?"], "Edit gives the notes back as chips and the words to the field: \(talk.draft) \(talk.notes.map(\.words))")
+        check(talk.unsent.text == "held" && talk.unsent.files.isEmpty, "Unchanged, they are the conversation’s and not kept")
+        talk.attachments[0].note?.words = "Better"
+        check(talk.unsent.files.compactMap(\.note).map(\.words) == ["Better"], "A note that was changed is")
+        try shop.lay(4)
+        await talk.lookUpNotes()
+        check(talk.notes.map(\.title) == ["cart.ts:43"], "Looked up anew: \(talk.notes.map(\.title))")
+        talk.cancelEdit()
+        check(talk.draft == "held" && talk.notes.isEmpty, "Cancel leaves the message as it was")
+        talk.draft = ""
+        check(talk.writeLastAgain() && talk.draft == "The rest is fine." && talk.notes.count == 1, "↑ does the same, without the app’s line: \(talk.draft)")
+        let again = talk.prompt(of: "t")
+        check(again?.attachments.compactMap(\.note).map(\.words) == ["Why not reuse lineTotal here?"] && again?.text.hasPrefix("The rest is fine.") == true, "Try Again looks its notes up anew too")
+
+        // In the bubble, in find, and for Undo.
+        let parted = ChatUndo.parted(sent.text, harness: "Claude Code")
+        check(parted.text == "The rest is fine." && parted.whole == told && parted.notes.count == 1 && parted.onLines.map(\.title) == ["cart.ts:39"] && parted.asked == "Why not reuse lineTotal here?\n\nThe rest is fine.", "A message is taken apart: \(parted)")
+        check(ChatFinding.texts(.user(ChatItem(id: "a", content: .user(sent)), sent)) == ["Why not reuse lineTotal here?", "The rest is fine."], "⌘F looks through the notes’ words, and not through what the bubble doesn’t show")
+        check(ChatFinding.matches([.user(ChatItem(id: "a", content: .user(sent)), sent)], "re").count == 3, "and counts what is there")
+        let one = ChatUndo.prompt(turn(sent)), same = ChatUndo.prompt(turn(ChatUserMessage(text: told))), moved = ChatUndo.prompt(turn(ChatUserMessage(text: told.replacingOccurrences(of: "line 39", with: "line 47")))), other = ChatUndo.prompt(turn(ChatUserMessage(text: told.replacingOccurrences(of: "Why not", with: "Why"))))
+        check(one != nil && one == same && one == moved && one != other, "A turn is found again by the person’s words, the notes’ too")
+        check(ChatMidway.plain(ChatMidway.told(told)) == told, "Words without the line of a message that didn’t go keep the notes")
+        check(KeepTurn.words(turn(sent)) == told, "A task that is kept of it says what the notes are on")
+        check(ChatCopy.conversation([turn(sent)]).contains("> [My note on src/cart.ts, line 39]"), "Copy has what the model got")
+        await talk.end()
+    }
+
+    // MARK: Kept
+
+    static func chatNoteKept(_ root: URL) throws {
+        do {
+            let shop = try NoteShop(root, "kept"), talk = ChatSessionController(harness: "claude", folder: shop.folder, model: "m") { _ in FakeChatEngine() }
+            func again(_ kept: KeptComposer?) throws -> ChatSessionController {
+                let new = ChatSessionController(harness: "claude", folder: shop.folder, model: "m") { _ in FakeChatEngine() }
+                let read = try JSONDecoder().decode(KeptComposer.self, from: JSONEncoder().encode(kept))
+                check(read.sound, "What is kept is sound")
+                read.restore(into: new)
+                return new
+            }
+            talk.attachments = [shop.note(9 ... 9, "First"), shop.note(3 ... 7, "Second")]
+            talk.draft = "And"
+            talk.queued = [ChatQueuedMessage(text: "", attachments: [shop.note(10 ... 10, "Queued")])]
+            var back = try again(KeptComposer(talk))
+            check(back.notes == talk.notes && back.draft == "And" && back.queued.map { $0.attachments.compactMap(\.note).map(\.words) } == [["Queued"]], "Notes are kept with the draft and with what waits, with all that finds their lines again")
+            let written = String(decoding: try JSONEncoder().encode(KeptComposer(talk)), as: UTF8.self)
+            check(written.contains("reduce") && !written.contains("orderTotal") && !written.contains("lineTotal(item"), "and no line of the file but the ones they are on")
+            // What is in an open field.
+            talk.noting = ChatNoting(note: Tests.note(11 ... 11, "", path: shop.file), words: " Third ")
+            back = try again(KeptComposer(talk))
+            check(back.notes.map(\.words) == ["First", "Second", "Third"], "Words in an open field are kept as a note: \(back.notes.map(\.words))")
+            talk.noting = ChatNoting(note: talk.notes[0], again: true, words: "First, better")
+            check(try again(KeptComposer(talk)).notes.map(\.words) == ["First, better", "Second"], "also those of one that is changed")
+            talk.noting = nil
+
+            // One that waited as the app went may have reached the model: the records have it with the number of that moment and with the line
+            // itself, and it is found by what the person wrote.
+            func waits(_ text: String, _ words: String...) -> ChatQueuedMessage { ChatQueuedMessage(text: text, attachments: words.map { shop.note(9 ... 9, $0) }) }
+            func went(_ text: String, _ words: String...) -> String { ChatLineNote.told(words.map { note(9 ... 9, $0, .lines(52, 52), path: "src/cart.ts") }, text, folder: shop.folder) }
+            let alone = went("", "Why?"), both = went("The rest is fine.", "Why?", "Put it\n\nback") + "\n\n" + ChatMidway.line
+            check([ChatMidway.times(waits("", "Why?").asked, in: alone), ChatMidway.times(waits("The rest is fine.", "Why?", "Put it\n\nback").asked, in: both), ChatMidway.times(waits("", "Why?").asked, in: "First\n\n" + alone + "\n\nLast")] == [1, 1, 1],
+                  "What the model has read with notes is found in the records")
+            check([ChatMidway.times(waits("", "Why not?").asked, in: alone), ChatMidway.times(waits("", "const total").asked, in: alone), ChatMidway.times(waits("src/cart.ts, line 52", "Why?").asked, in: alone)] == [0, 0, 0],
+                  "and not by the line or by its place")
+            func sifted(_ one: ChatQueuedMessage) -> [String] {
+                let new = ChatSessionController(harness: "claude", folder: shop.folder, model: "m") { _ in FakeChatEngine() }
+                var turn = ChatTurn(id: "t", items: [ChatItem(id: "u", content: .user(ChatUserMessage(text: "Go"))), ChatItem(id: "v", content: .user(ChatUserMessage(text: both)))], stop: .endTurn)
+                turn.began = .now - 60
+                new.load(ChatHistory(turns: [turn]))
+                var kept = one
+                (kept.kept, kept.left) = (true, .init(written: .now - 30, step: true, given: true))
+                new.queued = [kept]
+                new.sift(read: true)
+                return new.queued.map(\.asked)
+            }
+            check(sifted(waits("The rest is fine.", "Why?", "Put it\n\nback")).isEmpty, "After a quit it isn’t offered again")
+            check(sifted(waits("The rest is fine.", "Another")) == ["Another\n\nThe rest is fine."], "and one that never went is")
+            talk.queued = [waits("", "Queued")]
+
+            // Very many lines are not kept whole, and nothing of the person's words is lost for them.
+            var large = Tests.note(9 ... 9, "All of it", path: shop.file)
+            large.lines = (0 ..< 9_000).map { .init(text: "    let value\($0) = \(String(repeating: "x", count: 40))") }
+            talk.attachments = [ChatAttachment(large), shop.note(9 ... 9, "And this")]
+            let cut = KeptComposer(talk), bytes = try JSONEncoder().encode(cut).count
+            back = try again(cut)
+            check(back.notes.map(\.words) == ["All of it", "And this"] && back.notes[0].count == 9_000 && back.notes[0].lines.count == 10 && bytes < 2 * KeptComposer.budget && back.notes[0].quoted(shop.folder) == large.quoted(shop.folder), "Of 9,000 lines ten are kept, and how many there were: \(bytes) bytes")
+
+            // An older app's, and what an older app reads of ours.
+            let old = try JSONDecoder().decode(KeptComposer.self, from: Data(#"{"draft":{"text":"Hi","files":[]},"queued":[]}"#.utf8))
+            check(old.sound && old.draft.text == "Hi" && old.draft.attachments.isEmpty, "A draft from 1.0.3 is read")
+            struct Older: Codable { struct Message: Codable { var text: String; var files: [KeptComposer.File] }; var draft: Message; var queued: [Message] }
+            talk.attachments = [shop.note(9 ... 9, "First"), ChatAttachment(path: shop.file, kind: .file)]
+            let read = try JSONDecoder().decode(Older.self, from: JSONEncoder().encode(KeptComposer(talk)))
+            check(read.draft.text == "And" && read.draft.files.map(\.path) == [shop.file], "and an app from before there were notes reads the words and the files")
+            for spoiled in [#"{"text":"Hi","files":[],"notes":[{"id":"6E1C1D5E-0000-4000-8000-000000000000","path":"","lines":[],"more":0,"sent":false,"now":{"above":[],"below":[]},"place":{"gone":{}},"words":"x"}]}"#] {
+                check(try !JSONDecoder().decode(KeptComposer.Message.self, from: Data(spoiled.utf8)).sound, "One that the app can’t have written is not")
+            }
+        }
+    }
+}
+
+// MARK: In the diff
+
+extension Tests {
+    @MainActor private static func inside<Kind: NSView>(_ view: NSView, _ kind: Kind.Type) -> [Kind] { ((view as? Kind).map { [$0] } ?? []) + view.subviews.flatMap { inside($0, kind) } }
+    @MainActor private static func window(_ view: some View, _ size: CGSize) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        window.contentView = NSHostingView(rootView: view)
+        window.contentView?.wantsLayer = true
+        return window
+    }
+    @MainActor private static func rest(_ window: NSWindow, _ times: Int = 12) async throws {
+        for _ in 0 ..< times {
+            try await Task.sleep(for: .milliseconds(12))
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.contentView?.displayIfNeeded()
+            CATransaction.flush()
+        }
+    }
+
+    // MARK: On the composer and in the bubble
+
+    @MainActor static func chatNoteChips(_ root: URL) async throws {
+        let shop = try NoteShop(root, "chips"), talk = ChatSessionController(harness: "claude", folder: shop.folder, model: "m") { _ in FakeChatEngine() }
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        talk.attachments = [shop.note(9 ... 9, "Why not reuse lineTotal here?"), shop.note(7 ... 7, "Put it back.")]
+        let tray = window(ChatAttachmentTray(conversation: talk).frame(width: 560), CGSize(width: 560, height: 120))
+        defer { tray.contentView = nil; tray.close() }
+        try await rest(tray)
+        _ = await commandSoon { talk.notes.first?.place == .lines(39, 39) }
+        try await rest(tray)
+        func chips() -> [String] { elements(tray).filter { $0.role == "AXButton" && $0.text.hasPrefix("Note on") }.map(\.text) }
+        check(chips() == ["Note on cart.ts, line 39: Why not reuse lineTotal here?", "Note on cart.ts, removed line: Put it back."], "Each note is a chip, with the place it was looked up at: \(chips())")
+        // The file is changed elsewhere, and the person comes back to the app; then the line goes.
+        try shop.lay(3)
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        _ = await commandSoon { talk.notes.first?.place == .lines(42, 42) }
+        check(talk.notes.map(\.title) == ["cart.ts:42", "cart.ts, removed line"], "Back from an editor the chip has the new number: \(talk.notes.map(\.title))")
+        try shop.lay(0, NoteShop.left.filter { !$0.contains("reduce") })
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        _ = await commandSoon { talk.notes.first?.place == .gone }
+        try await rest(tray)
+        let help = talk.notes.first?.details(shop.folder, harness: "Claude Code") ?? ""
+        check(talk.notes.first?.title == "cart.ts, line gone" && chips().first?.hasPrefix("Note on cart.ts, line gone") == true && help == "src/cart.ts\nThis line isn’t in the file any more. Claude Code gets its text without a number.\n  const total = items.reduce((sum, i) => sum + i.price * i.count, 0);\n\nWhy not reuse lineTotal here?", "A line that has gone is said on the chip: \(talk.notes.first?.title ?? "-") \(help)")
+        check(elements(tray).first { $0.text.contains("lineTotal") }?.press() == true && talk.noting?.chip == true && talk.noting?.words == "Why not reuse lineTotal here?", "A click on it opens its field, also where Review has the line no more")
+        talk.noting = nil
+        check(elements(tray).first { $0.text == "Remove cart.ts, removed line" }?.press() == true && talk.notes.count == 1, "× takes it off")
+
+        let told = NoteShop.head("line 39") + "  Why not reuse lineTotal here?\n\n[My note on a line removed from src/cart.ts, after line 38]\n    `if (total < 0) return 0;`\n  This guarded against refunds. Put it back.\n\nThe rest is fine."
+        try shop.lay()
+        func bubble(_ text: String) async throws -> (texts: [String], width: CGFloat) {
+            let window = window(ChatUserBubble(message: ChatUserMessage(text: text), folder: shop.folder, id: "u", conversation: talk).environment(\.chatLinks, ChatLinks(folder: shop.folder, editor: nil)).frame(width: 640), CGSize(width: 640, height: 400))
+            defer { window.contentView = nil; window.close() }
+            try await rest(window)
+            let all = elements(window)
+            return (all.map(\.text), all.first { $0.text.contains("The rest is fine.") }?.frame.width ?? 0)
+        }
+        let shown = try await bubble(told)
+        check(["Note on cart.ts, line 39", "Why not reuse lineTotal here?", "Note on cart.ts, removed line", "This guarded against refunds. Put it back.", "The rest is fine."].allSatisfy { words in shown.texts.contains { $0 == words } } && !shown.texts.contains { $0.contains("[My note") }, "In the bubble each note stands under its place, and nothing raw: \(shown.texts)")
+        await talk.end()
     }
 }

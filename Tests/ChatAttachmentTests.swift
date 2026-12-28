@@ -951,8 +951,10 @@ extension Tests {
         let element = ChatElement(line: #"[Browser: button "Sign In" [t1:e7] · #signin · localhost:5173/login]"#, label: #"button "Sign In""#, host: "localhost:5173")
         /// What a model is told: the words, how many pictures it is shown, and the files that are named to it.
         struct Told: Equatable { var words = "", pictures = 0, files: [String] = [] }
+        let note = ChatLineNote(path: "/p/cart.ts", lines: [.init(text: "let a = 1")], place: .lines(3, 3), words: "Why?")
         func samples(_ kind: ChatAttachment.Kind) -> [(name: String, attachment: ChatAttachment, told: Told)] {
             switch kind {
+            case .note: [("a note on a line", ChatAttachment(note), Told(words: "[My note on /p/cart.ts, line 3]\n    `let a = 1`\n  Why?\n\nLook"))]
             case .image:
                 [("a picture", ChatAttachment(path: picture, kind: .image), Told(words: "Look", pictures: 1)),
                  ("a picture the model can't see", ChatAttachment(path: picture, kind: .image, blind: true), Told(words: "Look\n[Image: \(picture)]"))]
@@ -1023,7 +1025,7 @@ extension Tests {
                 return told
             }),
         ]
-        for kind in [ChatAttachment.Kind.image, .file, .element] {
+        for kind in [ChatAttachment.Kind.image, .file, .element, .note] {
             for sample in samples(kind) {
                 for engine in engines {
                     let told = try await engine.told(ChatUserMessage(text: "Look", attachments: [sample.attachment]))

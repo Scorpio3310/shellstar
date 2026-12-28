@@ -4,7 +4,8 @@ import ImageIO
 import UniformTypeIdentifiers
 import CryptoKit
 
-// What the person sends with a message in the Chat view: pictures, other files and elements of the browser's page.
+// What the person sends with a message in the Chat view: pictures, other files, elements of the browser's page and notes on
+// lines in Review (ChatLineNote.swift).
 // Pictures are made ready as they are added (`ChatAttachments.prepare`): a kind every model reads, no larger than a
 // model is sent. Each engine writes a message's `parts` in its program's own words.
 
@@ -39,10 +40,12 @@ extension ChatUserMessage {
             words.append(pictured && attachment.blind ? ChatElement.line(element.line, picture: attachment.path) : element.line)
             if pictured, !attachment.blind { rest.append(.image(path: attachment.path)) }
         }
+        // Notes are in the text by now (`ChatSessionController.outgoing`). One that isn't goes all the same.
+        let text = ChatLineNote.told(attachments.compactMap(\.note), text, folder: "")
         if !text.isEmpty { words.append(text) }
         for attachment in attachments {
             switch attachment.kind {
-            case .element: continue
+            case .element, .note: continue
             case .image where attachment.blind: words.append("[Image: \(attachment.path)]")
             case .image: rest.append(.image(path: attachment.path))
             case .file where attachment.words != nil: continue
@@ -428,12 +431,14 @@ extension ChatSessionController {
         var refused = refused, added: [ChatAttachment] = []
         defer {
             // VoiceOver says what a paste or a drop added, which shows only as chips, and what could not be.
-            let said = [added.isEmpty ? nil : ChatAttachmentWords.added(added), attachmentNote].compactMap { $0 }
+            let said = [added.isEmpty ? nil : ChatAttachmentWords.added(added), added.contains { $0.kind == .note } ? ChatLineNote.going(notes.count) : nil, attachmentNote].compactMap { $0 }
             if !said.isEmpty { AccessibilityNotification.Announcement(said.joined(separator: ". ")).post() }
         }
         for attachment in new where !attachments.contains(where: { $0.id == attachment.id }) {
             let pictures = attachments.filter { $0.kind == .image || ($0.kind == .element && !$0.path.isEmpty) }.count
-            if attachment.kind != .file, !(attachment.kind == .element && attachment.path.isEmpty), pictures >= ChatAttachments.mostPictures {
+            if attachment.kind == .note {
+                guard attachments.count(where: { $0.kind == .note }) < ChatLineNote.most else { refused.append(ChatLineNote.full); break }
+            } else if attachment.kind != .file, !(attachment.kind == .element && attachment.path.isEmpty), pictures >= ChatAttachments.mostPictures {
                 refused.append("A message takes at most \(ChatAttachments.mostPictures) pictures.")
                 break
             }
@@ -480,7 +485,7 @@ extension ChatSessionController {
     static func seen(_ attachments: [ChatAttachment], by vision: ChatVision) -> [ChatAttachment] {
         attachments.map { attachment in
             var seen = attachment
-            seen.blind = vision == .blind && attachment.kind != .file
+            seen.blind = vision == .blind && attachment.kind != .file && attachment.kind != .note
             return seen
         }
     }

@@ -62,7 +62,7 @@ enum ChatMidway {
         text.split(separator: "\n").last.map { $0 == line || orStopped && $0 == stopped } ?? false
     }
     /// The person's words of a message that didn't go after all.
-    static func plain(_ text: String) -> String { isOne(text, orStopped: true) ? ChatUndo.parted(text).text : text }
+    static func plain(_ text: String) -> String { isOne(text, orStopped: true) ? ChatUndo.parted(text).whole : text }
     /// A message as the person wrote it, that Hermes Agent keeps between two lines of its own.
     static func bare(_ text: String) -> String {
         let end = "\n[/OUT-OF-BAND USER MESSAGE]"
@@ -72,11 +72,11 @@ enum ChatMidway {
     /// How often words that waited stand in a message of the person's as the records have it: they are the message, or a part of one that
     /// several went in as.
     static func times(_ words: String, in said: String) -> Int {
-        let words = plain(words).trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = ChatLineNote.asked(in: plain(words)).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return 0 }
         var parts = [""]
         for line in bare(said).split(separator: "\n", omittingEmptySubsequences: false) { if tells(line) { parts.append("") } else { parts[parts.count - 1] += line + "\n" } }
-        return parts.count { ("\n\n" + $0.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n").contains("\n\n" + words + "\n\n") }
+        return parts.count { ("\n\n" + ChatLineNote.asked(in: $0).trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n").contains("\n\n" + words + "\n\n") }
     }
     static func times(_ words: String, in turns: ArraySlice<ChatTurn>) -> Int {
         turns.reduce(0) { all, turn in all + turn.items.reduce(0) { if $1.parent == nil, case .user(let message) = $1.content { $0 + times(words, in: message.text) } else { $0 } } }
@@ -191,9 +191,9 @@ extension ChatSessionController {
         change(message.id) { $0.given = "" }
         var became = ChatAdded.refused
         do {
-            let files = Self.seen(await filled(try await brought(message.attachments)), by: sight)
+            let one = await outgoing(message.text, message.attachments), files = Self.seen(await filled(try await brought(one.files)), by: sight)
             // Claude Code says of such a message itself what it is.
-            let words = harness == "claude" ? message.text : ChatMidway.told(message.text, stopping: stopping)
+            let words = harness == "claude" ? one.text : ChatMidway.told(one.text, stopping: stopping)
             if transcript.openTurn != nil { became = try await engine.add(ChatUserMessage(text: words, attachments: files), stopping: stopping) }
         } catch { note(chatWords(error)) }
         switch became {

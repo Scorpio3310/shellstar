@@ -1324,6 +1324,8 @@ struct ChatQueuedMessage: Equatable, Identifiable, Sendable {
     var stopped = false
     /// The app's own: a failure of the project's check that goes back (`CheckMessage`).
     var returned: Bool { CheckMessage.isOne(text) }
+    /// What the person wrote, on lines in Review too: by that it is found in the records.
+    var asked: String { ChatLineNote.asked(text, attachments) }
 }
 
 /// The key that answers a card's button, if any (see `ChatApprovalWords.key`).
@@ -1766,8 +1768,8 @@ extension ChatSessionController {
         }
         guard let asked = questioned, let engine = runningEngine else { return false }
         let ticked = form(of: asked.id, asked.question).ticked
-        let files = Self.seen(try await brought(message.attachments), by: sight)
-        if try await !engine.answer(asked.id, saying: ChatUserMessage(text: message.text, attachments: files), with: ticked) {
+        let one = await outgoing(message.text, message.attachments), files = Self.seen(try await brought(one.files), by: sight)
+        if try await !engine.answer(asked.id, saying: ChatUserMessage(text: one.text, attachments: files), with: ticked) {
             var next = message
             next.text = ChatAnswers.said(message.text, with: ChatAnswers.chosen(asked.question.parts.map(\.text), ticked))
             jumping = next
@@ -1781,7 +1783,7 @@ extension ChatSessionController {
     /// What could not go is in the composer again, before what is written there since.
     private func giveBack(_ text: String, _ files: [ChatAttachment]) {
         draft = [text, draft].filter { !$0.isEmpty }.joined(separator: "\n\n")
-        attachments = files + attachments.filter { file in !files.contains { $0.path == file.path } }
+        attachments = files + attachments.filter { file in !files.contains { $0.id == file.id } }
     }
     /// What the composer holds, as a note on the card it answers: its words, or its files' names.
     var note: String {
@@ -1828,12 +1830,13 @@ extension ChatSessionController {
         }
     }
     /// A refusal has no place for files: a message with some goes into the turn beside it where the harness takes one there,
-    /// and else as the next, once the turn has ended.
+    /// and else as the next, once the turn has ended. Notes on lines are words, and go as such.
     private func refuse(_ id: String, _ approval: ChatApproval, with message: ChatQueuedMessage) async throws {
-        var words = message.text, after: ChatQueuedMessage?
-        if !message.attachments.isEmpty {
-            let files = Self.seen(try await brought(message.attachments), by: sight)
-            if let engine = runningEngine, try await engine.steer(ChatUserMessage(text: message.text, attachments: files)) {
+        let one = await outgoing(message.text, message.attachments)
+        var words = one.text, after: ChatQueuedMessage?
+        if !one.files.isEmpty {
+            let files = Self.seen(try await brought(one.files), by: sight)
+            if let engine = runningEngine, try await engine.steer(ChatUserMessage(text: one.text, attachments: files)) {
                 wrote(message.text)
                 (words, after) = (Self.beside, nil)
             } else {
@@ -1845,7 +1848,7 @@ extension ChatSessionController {
         } else if let deny = ChatApprovalWords.answers(approval, harness: harness).deny {
             // Words that only name the message are for a harness that hears them with the refusal, and never a message.
             if words == Self.beside { try await respond(id, .deny, saying: words) } else {
-                try await answer(id, choosing: deny.id, option: .deny, saying: words, own: !approval.choices.isEmpty)
+                try await answer(id, choosing: deny.id, option: .deny, saying: words, own: !approval.choices.isEmpty, of: message)
             }
         }
         if words == Self.beside { feedback[id] = nil }
@@ -1944,7 +1947,7 @@ extension ChatSessionController {
         let words = feedback.trimmingCharacters(in: .whitespacesAndNewlines)
         if option == .deny, !words.isEmpty {
             try await respond(id, .deny, saying: words)
-            self.feedback[id] = words
+            self.feedback[id] = ChatUndo.parted(words).brief
         } else if option == .deny {
             try await deny(id)
         } else {
@@ -1954,14 +1957,15 @@ extension ChatSessionController {
 
     /// The person's answer on an approval's card: one of its choices, with the words they wrote for a refusal. A harness
     /// that takes words with a refusal hears them as its reason; another hears them as the next message, once its turn
-    /// has ended. `own`: the choice is one of the harness's own (`ChatApproval.choices`).
-    func answer(_ id: String, choosing choice: String, option: ChatApproval.Option, saying words: String = "", own: Bool) async throws {
+    /// has ended. `own`: the choice is one of the harness's own (`ChatApproval.choices`). `message`: what the words are of, with its
+    /// notes still apart.
+    func answer(_ id: String, choosing choice: String, option: ChatApproval.Option, saying words: String = "", own: Bool, of message: ChatQueuedMessage? = nil) async throws {
         let words = option == .deny ? words.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         if own {
             try await approve(id, choosing: choice)
         } else if !words.isEmpty {
             if try await respond(id, .deny, saying: words) {
-                feedback[id] = words
+                feedback[id] = ChatUndo.parted(words).brief
                 return
             }
         } else if option == .deny {
@@ -1970,12 +1974,13 @@ extension ChatSessionController {
             try await approve(id, option)
         }
         guard !words.isEmpty else { return }
-        feedback[id] = words
+        feedback[id] = ChatUndo.parted(words).brief
+        let next = ChatQueuedMessage(text: message?.text ?? words, attachments: message?.attachments ?? [], instead: true)
         if transcript.openTurn == nil {
             line?.pass()
-            try await send(words)
+            try await send(next.text, attachments: next.attachments)
         } else {
-            queued.append(ChatQueuedMessage(text: words, instead: true))
+            queued.append(next)
         }
     }
 

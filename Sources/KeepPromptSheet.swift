@@ -347,7 +347,7 @@ struct KeepablePrompt: Equatable {
     /// For the Chat menu: what is in the field, more than a name behind a slash, else the last message that has words.
     @MainActor init?(_ conversation: ChatSessionController) {
         if ChatSlashMenu.query(conversation.draft.trimmingCharacters(in: .whitespacesAndNewlines)) == nil, let words = KeptPrompt.words(of: conversation.draft) {
-            (self.words, files, unsent) = (words, conversation.attachments.count, true)
+            (self.words, files, unsent) = (words, conversation.attachments.count { $0.kind != .note }, true)
             return
         }
         for message in conversation.messages.reversed() {

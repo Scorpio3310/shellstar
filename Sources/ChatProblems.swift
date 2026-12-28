@@ -200,7 +200,11 @@ extension ChatSessionController {
     func prompt(of turn: String) -> ChatUserMessage? {
         guard let found = turns.first(where: { $0.id == turn }) else { return nil }
         for item in found.items where item.parent == nil {
-            if case .user(let message) = item.content { return message }
+            guard case .user(var message) = item.content else { continue }
+            // Its notes are looked up anew: the lines may be elsewhere by now.
+            let own = ChatLineNote.parted(message.text)
+            (message.text, message.attachments) = (own.text, own.notes.map { ChatAttachment($0) } + message.attachments)
+            return message
         }
         return nil
     }

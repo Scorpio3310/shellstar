@@ -29,6 +29,7 @@
 - **Order among old chats.** Right-click an earlier chat to rename it, pin it or hide it. The harness's own files stay as they are. **Show All** can list every project, by day and month.
 - **Change a site in Your Sites without removing it.** Click ⋯ beside it, or right-click it: block or allow it, give it another address, or make it the whole project's. Names of your own Mac, such as `shop.test`, can be in the list too.
 - **Keep a good message and use it again.** Right-click it, choose **Keep as a Prompt…** and give it a name. `/name` then writes its words into the field of any chat, whatever the harness, for you to change and send: nothing goes by itself. Write `___` where something is to be filled in. Each one is a text file of yours.
+- **Go On Without Me…** lets the chat you have open work on while you're away. One sheet says what it goes on with, whether it may work in its folder without asking, and when it stops. The Mac stays awake, it waits for an engine that goes away, questions wait for you, and a line in the chat says afterwards how long it was on its own and why it stopped.
 
 ### Mended
 

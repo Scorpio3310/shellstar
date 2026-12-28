@@ -12,9 +12,9 @@ extension Tests {
         let chat: ChatSessionController
         private var number = 0
 
-        init(_ root: URL, _ name: String) throws {
+        init(_ root: URL, _ name: String, limits: UndoLimits = UndoLimits()) throws {
             bench = try UndoBench(root, name)
-            var limits = UndoLimits()
+            var limits = limits
             limits.message = .seconds(120)
             keeper = UndoKeeper(bench.base.appendingPathComponent("Undo"), limits: limits, tools: bench.tools)
             let engine = engine
@@ -27,8 +27,8 @@ extension Tests {
                 try? await Task.sleep(for: .milliseconds(5))
             }
         }
-        /// A turn: what the harness edits, each written and said, and what its command does.
-        @discardableResult func turn(_ edits: [DiffModel] = [], _ command: () throws -> Void = {}) async throws -> String {
+        /// A turn: what the harness edits, each written and said, what a subagent of it does, and what its command does.
+        @discardableResult func turn(_ edits: [DiffModel] = [], agent: [DiffModel] = [], _ command: () throws -> Void = {}) async throws -> String {
             number += 1
             let before = chat.turns.count
             try await chat.send("Change \(number)")
@@ -36,6 +36,12 @@ extension Tests {
             for (index, edit) in edits.enumerated() {
                 let id = "edit-\(number)-\(index)"
                 await engine.say(.toolStarted(id: id, name: "Edit", kind: .edit, title: edit.path), .toolUpdated(id: id, ChatToolUpdate(diffs: [edit])), .toolFinished(id: id, output: "", failed: false))
+            }
+            for (index, edit) in agent.enumerated() {
+                let id = "agent-\(number)-\(index)"
+                for event in [ChatEvent.toolStarted(id: id, name: "Edit", kind: .edit, title: edit.path), .toolUpdated(id: id, ChatToolUpdate(diffs: [edit])), .toolFinished(id: id, output: "", failed: false)] {
+                    await engine.say(.child(of: "agent-\(number)", event))
+                }
             }
             await engine.say(.toolStarted(id: "run-\(number)", name: "Bash", kind: .execute, title: "make"), .toolFinished(id: "run-\(number)", output: "", failed: false))
             try await until { chat.items.contains { $0.id == "run-\(number)" } }
@@ -63,11 +69,14 @@ extension Tests {
         func same(_ turn: String) -> Bool { let card = card(turn), all = sum(); return card.count == all.0 && card.added == all.1 && card.removed == all.2 }
         /// What the strip over the composer has, by name.
         var strip: [String] { ChatChangesStrip.files(of: chat).map { ChatRevert.relative($0.path, folder: bench.project) } }
-        /// The chat as the next start has it, once its turns are looked up.
-        func again() async throws -> ChatSessionController {
+        /// The chat as the next start has it, once its turns are looked up. `records`: of its turns only what the harness's records
+        /// have, in which no subagent's steps are.
+        func again(records: Bool = false) async throws -> ChatSessionController {
             let again = ChatSessionController(harness: "claude", folder: bench.project, model: "m", session: chat.session, copies: UndoKeeper(keeper.base, limits: keeper.limits, tools: bench.tools)) { _ in FakeChatEngine() }
             again.reverted = chat.reverted
-            again.load(ChatHistory(turns: chat.turns))
+            again.load(ChatHistory(turns: records ? chat.turns.map { turn in
+                ChatTurn(id: "kept-" + turn.id, items: turn.items.filter { $0.parent == nil }, stop: turn.stop, usage: turn.usage, diffs: turn.diffs, began: turn.began, ended: turn.ended)
+            } : chat.turns))
             try await until { again.undo.known }
             return again
         }
@@ -152,6 +161,7 @@ extension Tests {
         try await undoReviewStripBlind(root)
         try await undoReviewSaidAgain(root)
         try await undoReviewTerminal(root)
+        try await undoReviewAgents(root)
         try await undoReviewGlance(root)
         try await undoReviewGlanceGives(root)
         if env["SHELLSTAR_TEST_LARGE"] != nil { try await undoReviewGlanceCost(root) }
@@ -627,6 +637,68 @@ extension Tests {
         let numbers = try await through(many, "again-199")
         print("MEASURED 200 turns of ten steps said again, taken in: \(ContinuousClock.now - began)")
         check(many.undo.turns.count == 40 && many.undo.turns["again-199"]?.count == 1 && numbers == [40], "again: of two hundred turns every one has what it had: \(many.undo.turns.count), \(numbers)")
+    }
+
+    /// What a subagent edited is said once: neither the harness's records nor its program say it again. What the pictures don't have
+    /// of it either, a file outside the project or one that git ignores, stands in the lists all the same once the chat comes back.
+    @MainActor private static func undoReviewAgents(_ root: URL) async throws {
+        func made(_ path: String, _ text: String) throws -> DiffModel {
+            try fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try text.write(toFile: path, atomically: false, encoding: .utf8)
+            return .writing(text, path: path)
+        }
+        func total(_ chat: ChatSessionController) -> (Int, Int, Int) { (chat.standing.count, chat.allChanges.added, chat.allChanges.removed) }
+        let it = try ReviewBench(root, "review agents"), bench = it.bench, chat = it.chat
+        try bench.repository()
+        for name in ["a.txt", "b.txt"] { try bench.write(name, "1\n") }
+        try bench.write(".gitignore", "*.log\n")
+        await it.keeper.store(bench.project).warm()
+        let out = bench.base.appendingPathComponent("outside/agent.txt").path, own = bench.base.appendingPathComponent("outside/own.txt").path, passing = bench.base.appendingPathComponent("outside/passing.txt").path
+        let edit = DiffModel.replacing("1\n", with: "2\n", path: bench.path("a.txt"), line: 1)
+        // The first turn's subagent writes nothing that the pictures have.
+        let first = try await it.turn(agent: [try made(out, "x\ny\n"), try made(bench.path("agent.log"), "one\n"), try made(passing, "gone\n")]) { try fm.removeItem(atPath: passing) }
+        let second = try await it.turn([edit, try made(own, "o\n")], agent: [.replacing("1\n", with: "2\n3\n", path: bench.path("b.txt"), line: 1), .replacing("o\n", with: "o\np\n", path: own, line: 1)]) {
+            try bench.write("a.txt", "2\n")
+            try bench.write("b.txt", "2\n3\n")
+        }
+        let names = [out, bench.path("agent.log"), bench.path("a.txt"), own, bench.path("b.txt")]
+        check(chat.standing.map(\.path).sorted() == names.sorted(), "agents: while the chat is open the lists have what its subagents edited: \(it.names)")
+        let sum = total(chat), again = try await it.again(records: true)
+        check(again.standing.map(\.path).sorted() == names.sorted() && total(again) == sum, "agents: and after a new start as well, though the records have nothing of it: \(total(again)) and \(sum), \(again.standing.map { ChatRevert.relative($0.path, folder: bench.project) })")
+        await again.undo.read()
+        check(total(again) == sum && again.allChanges.outside == [out, own], "agents: with the same numbers once the lines are read, and the ones outside apart: \(total(again))")
+        let there = again.standing.first { $0.path == out }
+        check(there?.created == true && there?.words == DiffModel.unkept && there?.hunks.isEmpty == true && there?.stays != nil, "agents: a file made by one is new still, and Review says that its lines weren't kept: \(there?.words ?? "nothing")")
+        // The cards, also that of a turn of which the records say no edit at all.
+        func card(_ turn: String) -> ChatTurnChanges {
+            let id = "kept-" + turn, said = again.turns.first { $0.id == id }.map { ChatChanges.of($0, in: bench.project) } ?? []
+            return again.undo.card(id, files: said, said: again.said(id), busy: false, taken: again.taken)
+        }
+        func shows(_ turn: String) -> Bool {
+            ChatBlock.placed(again.turns, folder: bench.project, reverted: again.reverted, undoable: again.undo.carded, emptied: again.emptied).contains { if case .changes("kept-" + turn, _) = $0.block { true } else { false } }
+        }
+        check(shows(first) && card(first).count == 2 && card(first).added == 3 && card(first).rows.map(\.badge) == [ChatFileBadge.outsideWords, nil], "agents: the turn's card is there with them: \(card(first).rows)")
+        check(card(second).count == 3 && (card(first).added + card(second).added, card(first).removed + card(second).removed) == (sum.1, sum.2), "agents: and the cards have the numbers of the list: \(card(second).rows)")
+        // Taken back while the chat was open, it stays taken back.
+        check(await chat.takeBack([it.file("agent.log")!]).isEmpty && !bench.there("agent.log"), "agents: an ignored file goes back by its lines")
+        let back = try await it.again(records: true)
+        check(!back.standing.contains { $0.path.hasSuffix("agent.log") } && total(back) == total(chat), "agents: and isn't there again after a new start: \(total(back)) and \(total(chat))")
+
+        // A folder with too many files for pictures: what the harness said is all there is.
+        var limits = UndoLimits()
+        limits.files = 3
+        let large = try ReviewBench(root, "review agents large", limits: limits)
+        for name in ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"] { try large.bench.write(name, "1\n") }
+        for name in ["a.txt", "b.txt"] {
+            try large.bench.write(name, "2\n")
+            try await large.turn(agent: [.replacing("1\n", with: "2\n", path: large.bench.path(name), line: 1)])
+        }
+        let later = try await large.again(records: true)
+        try await large.until { later.blind != nil }
+        check(large.names == ["a.txt", "b.txt"] && later.standing.map(\.path) == large.chat.standing.map(\.path) && total(later) == total(large.chat) && later.blind == .files(3),
+              "agents: in a folder too large for copies too: \(large.names) \(total(later)) \(String(describing: later.blind))")
+        large.chat.undo.arrange(large.chat.turns)
+        check(large.chat.undo.unmoved.isEmpty && large.chat.blind == .files(3), "agents: where a turn without copies is never taken for one that changed nothing: \(large.chat.undo.unmoved)")
     }
 
     /// A turn made in the terminal has no pictures, and the strip says so; one that changed nothing had them, and is known for it

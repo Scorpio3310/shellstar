@@ -18,10 +18,14 @@ struct ChatTaken: Equatable {
     private(set) var turns: [UUID: Turn] = [:]
     /// The files of which parts are kept by what the harness said: in them that goes on, for every turn.
     private(set) var said = Set<String>()
+    /// The parts taken back by what the harness said: the file and the digest of the part's lines, whichever of several alike it was.
+    private(set) var parts = Set<String>()
 
     init(_ reverted: Set<String> = []) {
         for mark in reverted {
             guard mark.hasPrefix(Self.sign) else {
+                let own = mark.hasPrefix(Self.beside) ? mark.dropFirst() : Substring(mark)
+                parts.insert(String(own.hasSuffix("\u{1}*") ? own : own[..<(own.lastIndex(of: "#") ?? own.endIndex)]))
                 if !mark.hasPrefix(Self.beside), let path = mark.split(separator: "\u{1}", omittingEmptySubsequences: false).first { said.insert(String(path)) }
                 continue
             }
@@ -36,7 +40,7 @@ struct ChatTaken: Equatable {
             turns[id, default: Turn()].parts[path] = (old.count + 1, old.added + numbers[0], old.removed + numbers[1])
         }
     }
-    static func == (a: Self, b: Self) -> Bool { a.turns == b.turns && a.said == b.said }
+    static func == (a: Self, b: Self) -> Bool { a.turns == b.turns && a.said == b.said && a.parts == b.parts }
 
     /// The whole file of a turn is back as it was.
     func whole(_ turn: UUID, _ path: UndoPath) -> Bool { turns[turn].map { $0.all || $0.files.contains(path) } ?? false }
@@ -153,14 +157,14 @@ extension ChatUndo {
     func blind(_ turn: ChatTurn) -> UndoReason? {
         guard turns[turn.id] == nil, !ending.contains(turn.id), !unchanged(turn.id), Self.ran(turn) else { return nil }
         if let kept = without[turn.id] { return kept.before.isEmpty ? kept.missing : nil }
-        if let reason = unpictured(turn.id) ?? off { return reason }
+        if let reason = unpictured(turn.id) ?? gaps[turn.id] ?? off { return reason }
         guard keeps else { return .off }
         guard !turn.open, looking == 0, let ended = turn.ended ?? turn.began else { return nil }
         if Date().timeIntervalSince(ended) > age { return .gone }
         return since.map { (turn.began ?? ended) > $0 } == true ? .unseen : nil
     }
     /// One name for a file, however the harness writes it, on a disk that may take capitals and small letters for the same.
-    static func key(_ path: String, folder: String) -> UndoPath { UndoPath(ChatRevert.relative(path, folder: folder)).folded }
+    nonisolated static func key(_ path: String, folder: String) -> UndoPath { UndoPath(ChatRevert.relative(path, folder: folder)).folded }
 
     /// Every file that a turn with pictures changed and that is not back as it was: by an undo, or in Review.
     func left(_ turn: UndoTurn, _ taken: ChatTaken) -> [UndoFile] {
@@ -178,6 +182,7 @@ extension ChatUndo {
     /// What a turn changed: `said` is what the harness said of it. For each file its name among the files, the change, what its
     /// parts are taken back by, and its place in the pictures. `seen` counts the parts that the harness said.
     func changes(of turn: ChatTurn, said: [DiffModel], taken: ChatTaken, seen: inout [String: Int]) -> [(key: UndoPath, file: DiffModel, marks: [String], step: ChatChangedFile.Step?)] {
+        let said = whole(said, of: turn.id, taken: taken)
         let kept = turns[turn.id] ?? without[turn.id]
         var all: [(key: UndoPath, file: DiffModel, marks: [String], step: ChatChangedFile.Step?)] = [], had = Set<UndoPath>()
         /// The files that the harness said, by name.
@@ -224,8 +229,8 @@ extension ChatUndo {
             let name = Self.key(file.path, folder: folder)
             guard !had.contains(name), !undone.contains(name), !gone.contains(file.path) else { continue }
             var file = file
-            if file.binary { (file.hunks, file.words, file.stays) = ([], UndoLines.binary, "It is not text, and there is no copy of it as it was.") } else if file.hunks.isEmpty, file.created { file.words = UndoLines.empty }
-            all.append((name, file, file.binary ? [] : keys[file.path] ?? [], nil))
+            if file.binary { (file.hunks, file.words, file.stays) = ([], UndoLines.binary, "It is not text, and there is no copy of it as it was.") } else if file.hunks.isEmpty, file.created, file.words == nil { file.words = UndoLines.empty }
+            all.append((name, file, file.binary || file.words == DiffModel.unkept ? [] : keys[file.path] ?? [], nil))
         }
         // As the turn's card has them: what the harness said first, in its order, then the others by name. When a command
         // wrote a file nobody knows.
@@ -270,6 +275,23 @@ extension DiffModel {
     /// Of a file that a command of the turn that runs has changed.
     static let later = "Its lines show once the turn is over."
     static let waits = "It can be put back once the turn is over."
+    /// Of a file that only the app remembers the harness's word for (`ChatUndo.spoken`), and of one it says less of than it did.
+    static let unkept = "Only how many lines changed was kept, and not which."
+    static let unkeptPart = "Only some of the changed lines were kept."
+    static let unkeptStays = "The lines weren’t all kept, so it can’t be put back here."
+}
+
+extension UndoSaid {
+    init(_ file: DiffModel) {
+        path = file.path
+        old = file.oldPath
+        made = file.created && !file.deleted ? true : nil
+        gone = file.deleted ? true : nil
+        parts = file.hunks.map { hunk in
+            Part(digest: String(ChatRevert.key("", hunk).dropFirst().prefix(while: { $0 != "#" })), added: hunk.lines.count { $0.kind == .added }, removed: hunk.lines.count { $0.kind == .removed })
+        }
+    }
+    var lines: Int { parts.reduce(0) { $0 + $1.added + $1.removed } }
 }
 
 extension ChatSessionController {
@@ -348,7 +370,11 @@ extension ChatSessionController {
     }
     /// The turns whose cards have nothing left to say, as all they changed was taken back in Review.
     var emptied: Set<String> {
-        let taken = taken, gone = undo.vanished
+        let taken = taken, gone = undo.vanished.union(undo.spoken.keys.filter { id in
+            undo.turns[id] == nil && undo.without[id] == nil && turns.first { $0.id == id }.map { turn in
+                undo.whole(ChatRevert.remaining(ChatChanges.of(turn, in: folder), reverted: reverted), of: id, taken: taken).isEmpty
+            } == true
+        })
         guard !taken.turns.isEmpty || !taken.said.isEmpty else { return gone }
         return emptied(taken).union(taken.said.isEmpty ? [] : saidBack(taken)).union(gone)
     }

@@ -193,7 +193,7 @@ extension Tests {
               && NetworkWords.block(on: true, wait: nil, place: nil, allowed: 1, shares: true, harness: "claude") == "This Mac, its model and the site you allowed.",
               "Under Block Internet stands what it means for the harness, or why it can't help")
         check(NetworkWords.skip(on: true, wait: nil, blocked: false, harness: "codex", name: "Codex") == "Codex is asked. Codex still checks GitHub."
-              && NetworkWords.skip(on: false, wait: nil, blocked: false, harness: "pi", name: "Pi") == "Pi is asked. Commands still go out."
+              && NetworkWords.skip(on: false, wait: nil, blocked: false, harness: "pi", name: "Pi") == "Asks Pi to leave them out. Commands still go out." && NetworkWords.skip(on: true, wait: nil, blocked: false, harness: "a harness without a gap", name: "Pi") == "Pi is asked. Commands still go out."
               && NetworkWords.skip(on: false, wait: nil, blocked: true, harness: "pi", name: "Pi") == "Not needed while the internet is blocked.",
               "Under Skip Statistics and Updates stands that it is asked for, and what stays")
         let shut = NetSwitches(blocked: true, quiet: true), open = NetSwitches(quiet: true)

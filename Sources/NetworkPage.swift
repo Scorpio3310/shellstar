@@ -157,7 +157,8 @@ struct NetworkAnswer: Equatable {
     static func skip(on: Bool, wait: NetworkWait?, blocked: Bool, harness: String, name: String) -> String {
         if let wait { return waits(wait) }
         if blocked { return "Not needed while the internet is blocked." }
-        guard on, let gap = NetworkHub.quietGaps[harness] else { return "\(name) is asked. Commands still go out." }
+        guard on else { return "Asks \(name) to leave them out. Commands still go out." }
+        guard let gap = NetworkHub.quietGaps[harness] else { return "\(name) is asked. Commands still go out." }
         return "\(name) is asked. " + gap
     }
     /// Whether Skip Statistics and Updates has nothing to do: the internet is blocked, and stays so.

@@ -35,6 +35,11 @@ struct AwayFacts: Equatable, Sendable {
     /// The programs of the chat that run outside its folder and would stay there.
     var loose: [String] = []
     var blocked = false
+    /// What Block Internet leaves in reach of this chat, as its Network page says it: the sites and the network that were allowed, too.
+    var reach = "Only this Mac and the model on it."
+    /// Why the block is not as it was asked for: it waits for the reply's end, or nobody knows yet whether the person wants it. And that it is
+    /// open until then.
+    var pending: String?, open = false
     /// The harness has no internet in a chat that is kept to its folder: Codex.
     var offline = false
     /// Where the model runs, when that is not on this Mac.
@@ -103,9 +108,10 @@ struct AwayFacts: Equatable, Sendable {
     }
     func net(_ limits: AwayLimits) -> Net {
         if let host { return .leaves("Your code goes to \(host), as in this chat.") }
-        if blocked { return .holds("The internet is blocked, as in this chat") }
+        if let pending { return .leaves(pending) }
+        if blocked { return .holds("The internet is blocked, as in this chat. " + reach) }
         if offline, kept || limits.unasked { return .holds("The internet is shut for \(harness) in this folder") }
-        return .choice(limits.blocked ? "Only this Mac stays in reach." : limits.unasked ? "What it can read in \(project ?? "its folder") it can also send away." : "As in this chat now.")
+        return .choice(limits.blocked ? reach : limits.unasked ? "What it can read in \(project ?? "its folder") it can also send away." : "As in this chat now.")
     }
     /// What is really switched on by the two switches as they stand.
     func means(_ limits: AwayLimits) -> AwayLimits {
@@ -160,7 +166,7 @@ struct AwayFacts: Equatable, Sendable {
     /// What is switched on counts from a start of the harness, and that has not been yet.
     func starts(_ limits: AwayLimits) -> Bool {
         let means = means(limits)
-        return means.unasked && !kept || means.blocked && !blocked
+        return means.unasked && !kept || means.blocked && (!blocked || open)
     }
     func begins(_ limits: AwayLimits) -> String? {
         guard starts(limits) else { return nil }

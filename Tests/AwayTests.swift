@@ -94,8 +94,10 @@ extension Tests {
         let loose = awayFacts { $0.loose = ["vite"] }
         check(loose.asking(both) == ("vite runs outside this folder, so it would still ask.", true) && loose.refusal(both) == loose.asking(both).words && loose.refusal(asks) == nil, "A program from before keeps it from going on, unless it asks anyway")
 
-        check(awayFacts().net(both) == .choice("Only this Mac stays in reach.") && awayFacts().net(open) == .choice("What it can read in coffee-store it can also send away.") && awayFacts().net(none) == .choice("As in this chat now."), "Block the internet says what it means")
-        check(awayFacts { $0.blocked = true }.net(both) == .holds("The internet is blocked, as in this chat") && awayFacts { $0.blocked = true }.means(none).blocked, "What is blocked already stays so")
+        check(awayFacts().net(both) == .choice("Only this Mac and the model on it.") && awayFacts().net(open) == .choice("What it can read in coffee-store it can also send away.") && awayFacts().net(none) == .choice("As in this chat now."), "Block the internet says what it means")
+        check(awayFacts { $0.blocked = true }.net(both) == .holds("The internet is blocked, as in this chat. Only this Mac and the model on it.") && awayFacts { $0.blocked = true }.means(none).blocked, "What is blocked already stays so")
+        let waits = awayFacts { $0.blocked = true; $0.open = true; $0.pending = "Still open. Blocks when the reply ends." }
+        check(waits.net(both) == .leaves("Still open. Blocks when the reply ends.") && waits.means(none).blocked && waits.starts(none), "A block that waits for the reply's end is not said to hold")
         check(awayFacts { $0.offline = true; $0.harness = "Codex" }.net(both) == .holds("The internet is shut for Codex in this folder"), "Codex has none in its folder")
         let far = awayFacts { $0.host = "api.example.com" }
         check(far.net(both) == .leaves("Your code goes to api.example.com, as in this chat.") && !far.means(both).blocked && !far.starts(asks), "With a model elsewhere nothing is promised")

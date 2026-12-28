@@ -181,6 +181,12 @@ extension Tests {
         check(picker.awayRefusal(chat) == nil && picker.enabled(.goOnAlone), "With words in the composer it can: \(picker.awayRefusal(chat) ?? "-")")
         let facts = picker.awayFacts(chat, answers: true, lid: true)
         check(!facts.opens && facts.goesOn(AwayLimits()) == "It begins with what you wrote: “Add the CSV export”" && facts.starts(AwayLimits(unasked: true)) && facts.mode == "Ask First", "The sheet opens with Don't ask off, and says what it begins with: \(facts.goesOn(AwayLimits()))")
+        // The sites and the network that were allowed stay in reach, and are said: the same words as on the Network page.
+        picker.network.arrange(chat.id, allowing: true) { $0.allow("api.example.com", SitePass([NetAllowance(host: "api.example.com", commands: true)!], shares: false), given: false) }
+        let reach = picker.awayFacts(chat, answers: true)
+        check(reach.net(AwayLimits()) == .choice("Only this Mac, its model and the site you allowed."), "An allowed site is in what stays in reach: \(reach.net(AwayLimits()))")
+        picker.network.takeBack(chat.id, "api.example.com")
+        check(picker.awayFacts(chat, answers: true).net(AwayLimits()) == .choice("Only this Mac and the model on it."), "and without one it is this Mac alone: \(picker.awayFacts(chat, answers: true).net(AwayLimits()))")
         picker.perform(.goOnAlone)
         check(picker.leavingAlone == chat.id && !picker.enabled(.goOnAlone), "The menu opens the sheet")
         picker.leavingAlone = nil

@@ -102,6 +102,12 @@ extension PickerState {
         facts.unfenceable = keeping ? nil : unfenceable(chat)
         facts.loose = (keeping ? unkept(chat) : loose).map { ChatMarks.shown($0.name) }
         facts.blocked = wanted.blocked
+        let passed = stands(chat).filter(\.allowed), wait = wanted.blocked && !network.switches(of: chat.id).blocked ? network.waiting[chat.id] : nil
+        // Block Internet shuts the local network with it, unless that was switched on again beside it.
+        facts.reach = NetworkWords.block(on: true, wait: nil, place: nil, allowed: passed.count, shares: passed.contains(where: \.shares), lan: wanted.blocked && network.lan(chat.id) == true, harness: chat.tool)
+        facts.open = wait != nil
+        facts.pending = wait.map { NetworkWords.block(on: false, wait: $0, place: nil, allowed: 0, harness: chat.tool) }
+            ?? (wanted.blocked ? network.untold[chat.id].map { NetworkWords.untold(networks.reading, new: $0.new, locked: networks.locked) } : nil)
         facts.offline = Fence.harnesses[chat.tool]?.offline == true
         facts.host = modelElsewhere(chat)
         facts.lid = lid

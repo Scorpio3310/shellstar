@@ -65,8 +65,9 @@ import AppKit
         /// them may not in the last.
         case open
     }
-    /// Until when the column moves for a bar that comes over it or goes, or for another width (see `bar`).
-    @ObservationIgnored private var barring: ContinuousClock.Instant?
+    /// The column moves for a bar that comes over it or goes, or for another width, and how many times it has (see `bar`).
+    @ObservationIgnored private var bars = false
+    @ObservationIgnored private var barred = 0
     /// How wide what shows was when it was last looked at.
     @ObservationIgnored private var width: CGFloat = 0
     /// The column was moved up while it was laid out: by SwiftUI, unless a wheel says that it was the person's.
@@ -212,8 +213,17 @@ import AppKit
     /// says of the new inset before some of these moves and after others. None of them is the person's scroll. Nor are those
     /// AppKit makes as the column gets another width, when the browser or the Network page opens beside it and the window
     /// grows for it: it was moved up by the toolbar's height then, and its last lines were left behind the composer.
-    func bar() { barring = .now + .milliseconds(500) }
-    private var bars: Bool { barring.map { .now < $0 } ?? false }
+    /// The time for that begins once the layout is through, and ends between two of them: on a busy Mac one alone takes longer.
+    func bar() {
+        bars = true
+        barred += 1
+        let count = barred
+        DispatchQueue.main.async {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) { [weak self] in
+                MainActor.assumeIsolated { if let self, count == self.barred { self.bars = false } }
+            }
+        }
+    }
     /// Find takes the column to this row, into the middle of what shows, as soon as the row is among the column's. In one
     /// go: the rows on the way are not built. `part`: about where in the row the match is, from its top to its end.
     func find(_ row: String, part: CGFloat = 0.5) {
@@ -428,7 +438,7 @@ import AppKit
         doubted = false
         finding = nil
         wanted = nil
-        barring = nil
+        bars = false
     }
 
     /// The column was moved. It goes the rest of the way to its end once no hand is on it.

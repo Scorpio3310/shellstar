@@ -745,6 +745,17 @@ extension Tests {
             for _ in 0 ..< 15 { try await open.rest(20) }
             check(abs(open.end.gap) <= 1, "Moved by AppKit while a pane \(now ? "opens" : "closes"), the column goes back to its end: \(open.end.gap) under it")
         }
+        // On a busy Mac the layout for another width takes long, and what it moves comes late.
+        for width in [900.0, 780, 1110] {
+            open.window.setContentSize(CGSize(width: width, height: 640))
+            open.window.contentView?.layoutSubtreeIfNeeded()
+            usleep(600_000)
+            try await open.rest(1)
+            open.column.contentView.setBoundsOrigin(NSPoint(x: 0, y: open.end.offset - 4))
+            for _ in 0 ..< 15 { try await open.rest(20) }
+            let pinned = open.views(ChatScrollWatch.Finder.self).first?.scroll?.pinned == true
+            check(abs(open.end.gap) <= 1 && pinned, "In a window that is \(Int(width)) wide now it stands at its end, without the button to the latest: \(open.end.gap) under it")
+        }
         // Afterwards a move is the person's again, and so is one with the wheel in the middle of it.
         for _ in 0 ..< 30 { try await open.rest(20) }
         try await open.go(open.end.offset - 300, rest: 30)

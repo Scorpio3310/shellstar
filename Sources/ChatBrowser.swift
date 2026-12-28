@@ -258,7 +258,8 @@ struct ChatBrowser: View {
                 Button("Cancel") { state.show(.projects) }.keyboardShortcut(.cancelAction)
                 let highlighted = made.rows.first { $0.id == state.highlightedChat }?.chat
                 Button("Resume") {
-                    if let highlighted { state.resume(highlighted) }
+                    // The one that is highlighted at the press: Return may have the action of an earlier drawing.
+                    if let chat = state.shelf.made(state).rows.first(where: { $0.id == state.highlightedChat })?.chat, state.blocker(chat) == nil { state.resume(chat) }
                 }.keyboardShortcut(.defaultAction)
                     .disabled(highlighted.map { state.blocker($0) != nil } ?? true)
                     .help(highlighted.map { state.blocker($0) ?? "Go on with it in \(state.harness($0.harness).name)" } ?? "")

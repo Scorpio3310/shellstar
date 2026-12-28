@@ -1319,10 +1319,14 @@ struct BrowserCustomSize: View {
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { done(nil) }.keyboardShortcut(.cancelAction)
-                Button("Set Size") { done(size) }.keyboardShortcut(.defaultAction).disabled(size == nil)
+                // What is in the fields at the press: its key may have the action of an earlier drawing.
+                Button("Set Size", action: set).keyboardShortcut(.defaultAction).disabled(size == nil)
             }
         }
         .padding(14)
         .frame(width: 240)
+        // A field of numbers keeps Return to itself, and says here that it was pressed.
+        .onSubmit(set)
     }
+    private func set() { if let size = Self.size(width: width, height: height) { done(size) } }
 }

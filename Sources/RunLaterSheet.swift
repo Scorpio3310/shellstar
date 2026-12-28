@@ -76,6 +76,10 @@ struct RunLaterSheet: View {
     var lid = BenchMac.lid
     /// The pictures stand still at a time of their own.
     var at: Date?
+    /// The moment that the last drawing stands for. A key may have the button's action from an earlier one, so that reads the hour at the
+    /// press and brings nothing along.
+    @State private var drawn = Drawn()
+    private final class Drawn { var now = Date() }
 
     static let width: CGFloat = 620
 
@@ -92,7 +96,8 @@ struct RunLaterSheet: View {
     private var idle: Bool { !later.running && list.armed == nil }
 
     private func content(_ now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        drawn.now = now
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Run Later").font(.title2.bold())
                 Spacer()
@@ -191,14 +196,14 @@ struct RunLaterSheet: View {
         Spacer()
         if idle, !list.waiting.isEmpty {
             // The date on the button is the one it starts at, whatever the clock says once it is pressed.
-            let date = list.settings.hour.flatMap { LaterSettings.next($0, after: now, calendar: clock.calendar) }
             Button("Close") { actions.close() }.keyboardShortcut(.cancelAction)
-            Button(LaterWords.start(later.starting, at: date, clock: clock)) { later.start(at: date) }
+            Button(LaterWords.start(later.starting, at: date(now), clock: clock)) { later.start(at: date(drawn.now)) }
                 .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(later.starting == 0)
         } else {
             Button("Done") { actions.close() }.buttonStyle(.borderedProminent).closesSheet { actions.close() }
         }
     }
+    private func date(_ now: Date) -> Date? { list.settings.hour.flatMap { LaterSettings.next($0, after: now, calendar: clock.calendar) } }
     private func act(_ task: LaterTask, _ action: LaterResult.Action) {
         if action == .runAgain { later.runAgain(task.id) } else { actions.act(task, action) }
     }

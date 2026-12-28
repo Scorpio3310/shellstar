@@ -1178,7 +1178,8 @@ struct ChatPlanCard: View {
             }
             if let start {
                 let key = ChatApprovalWords.planKey(start, first: keys, feedback: words, finding: conversation.find.shown)
-                let button = Button("Start") { answer(start) }
+                // The mode that stands beside it at the press: ⌘↩ may have the action of an earlier drawing.
+                let button = Button("Start") { if let start = conversation.starts[id] ?? ChatApprovalWords.start(approval) { answer(start) } }
                     .help(ChatApprovalWords.planHelp(start, harness: conversation.harness) + key.hint)
                     .modifier(ChatCardShortcut(key: key))
                 if words.isEmpty, conversation.sending == nil { button.buttonStyle(.borderedProminent) } else { button }

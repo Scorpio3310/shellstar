@@ -149,6 +149,8 @@ struct CheckSheet: View {
                 Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
                 Button("Save") { if let check = editor.check { save(check) } }
                     .keyboardShortcut("s", modifiers: .command).buttonStyle(.borderedProminent).disabled(editor.check == nil)
+                    // Blue is what Return does, too.
+                    .background { Button("") { if let check = editor.check { save(check) } }.keyboardShortcut(.defaultAction).disabled(editor.check == nil).opacity(0).allowsHitTesting(false).accessibilityHidden(true) }
             }
             .padding(16)
         }

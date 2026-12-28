@@ -17,6 +17,7 @@ extension Tests {
         await awayEnds()
         await awayBegins()
         try await awayWindow(root.appendingPathComponent("window"))
+        try await returnKeys(root.appendingPathComponent("keys"))
     }
 
     // MARK: Hours

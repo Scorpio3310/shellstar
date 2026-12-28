@@ -357,6 +357,25 @@ extension Tests {
         }
         check(wrong.isEmpty, "\(lines.count) commands without a pause: what is made and gone is no change, a file changed in place isn't new, and a moved one is one row" + wrong.joined())
 
+        // The next command takes the file away once macOS has answered, and before anybody looks whether it is there. Also where macOS has lost it.
+        for lost in [false, true] {
+            let between = OutsideBench(try await OutsideBench.world(root, "between-\(lost)"))
+            between.begin("t")
+            between.watch.macOS = { since, places in
+                let events = lost ? nil : await OutsideEvents.since(since, at: places)
+                try? await Task.sleep(for: .milliseconds(200))
+                try? await between.shell("rm ../site/t.txt; mv ../site/u.txt ../site/v.txt")
+                return events
+            }
+            try await between.run("echo x > ../site/t.txt; echo y > ../site/u.txt")
+            between.watch.macOS = { lost ? nil : await OutsideEvents.since($0, at: $1) }
+            let next = ["rm ../site/t.txt", "mv ../site/u.txt ../site/v.txt"].map { between.say($0) }
+            try await between.answered()
+            next.forEach(between.over)
+            try await between.end()
+            check(between.list() == "+site/v.txt" && between.missing["t"] == false, "One that goes just as it is looked for is made and gone as well\(lost ? ", without macOS's word" : ""): \(between.list())")
+        }
+
         // The words of five commands come together, long after the first ones have written.
         let burst = ["echo x >> ../home/.zshrc", "mkdir -p ../home/.config/tool && echo x > ../home/.config/tool/a", "echo x > ../lib/f1.txt", "mkdir -p ../home/Documents && echo x > ../home/Documents/c.txt", "cd ../lib && make b"]
         var lists: [String] = []

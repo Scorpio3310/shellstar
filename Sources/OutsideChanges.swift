@@ -217,6 +217,10 @@ struct OutsideCommand: Sendable {
         for place in places.all {
             guard let info = Self.info(place) else {
                 if empty.contains(place), places.taken.contains(place) || !listed.contains(place) { whole = false }
+                // What it writes by its own words and is gone again it had made.
+                if empty.contains(place), places.written.contains(place) {
+                    events.append(.init(path: place, flags: kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved, id: .max, number: nil))
+                }
                 for path in there.keys where Fence.within(path, place) { add(path, nil) }
                 continue
             }
@@ -325,8 +329,9 @@ struct OutsideCommand: Sendable {
                 if empty.contains(path), places.taken.contains(path) { add(path, .deleted) }
                 continue
             }
-            guard one.all & (removed | moved) != 0, one.numbers.isEmpty || !followed.isSuperset(of: one.numbers.keys) else { continue }
-            // Made and taken away again. macOS says so of a file that is new for some seconds too: then the command's words decide, which only
+            guard one.numbers.isEmpty || !followed.isSuperset(of: one.numbers.keys) else { continue }
+            // Made and taken away again. Of the second macOS may have said nothing yet, where the next command does it just now.
+            // It says that one was made also of a file that is new for some seconds: then the command's words decide, which only
             // took it away. Whether an earlier command of the turn had made it is told there.
             // They don't where another part of the command, such as `make` in `make && rm a.o`, may have made it and nothing was there before.
             let own = empty.contains(path) && places.named.contains { $0 != path && Fence.within(path, $0) }
@@ -334,6 +339,7 @@ struct OutsideCommand: Sendable {
                 if places.way(to: path) != nil { answer.made.insert(path) }
                 continue
             }
+            guard one.all & (removed | moved) != 0 else { continue }
             // Nothing says when it went but the number: before the word that the command began, it may have been the person.
             add(path, .deleted, sure: one.last > self.said || places.way(to: path) == .file)
         }

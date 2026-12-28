@@ -447,7 +447,10 @@ extension Tests {
         check(made?.ending.status == 0, "The checks have a database of Hermes Agent's")
         func says(_ id: String, _ blocked: Bool) -> String? { EngineDoor.crosses(HermesStore.engine(of: id, at: database), blocked: blocked, store: store) }
         check(says(id, true) == nil && says(old, false) == nil && says("local-0000000000000000", true) == nil && says("local-0000000000000000", false) == nil, "A conversation goes on as it began, and one without a turn either way")
-        check(says(old, true)?.contains("began without Block Internet. Start a new chat for it") == true && says(id, false)?.contains("began with Block Internet. Start a new chat") == true, "The other way it says why not, and what to do")
+        let shut = says(old, true) ?? "", open = says(id, false) ?? ""
+        check(shut.hasSuffix("can't be reached with Block Internet on. Start a new chat for it.") && open.hasSuffix("is there only with Block Internet on. Start a new chat, or switch Block Internet on here to go on."), "The other way it says why not, and what to do: \(shut) \(open)")
+        // A conversation that 1.0.3 kept off the internet has the engine's own address as well: there were no doors yet.
+        check(!["without Block Internet", "Internet off"].contains { shut.contains($0) }, "It says nothing of how a conversation from before 1.0.4 began, and has nobody take the block off: \(shut)")
     }
 
     /// Every harness is started at the door by the app's own launcher, on oMLX too, and nothing of it is written into the harness's own files.

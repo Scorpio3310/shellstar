@@ -226,9 +226,11 @@ final class EngineDoor: Sendable, Equatable {
         guard let port = began?.port else { return nil }
         let door = place(store).map { $0.port == port } ?? false
         guard door != blocked else { return nil }
-        let why = "Hermes Agent goes on with a conversation only on the way to its model that it began with, and this one began "
-        return blocked ? why + "without Block Internet. Start a new chat for it, or switch Block Internet off here to go on."
-            : why + "with Block Internet. Start a new chat, or switch Block Internet on here to go on."
+        // One from before 1.0.4 may well have run with Block Internet: it asked the engine itself then. So nothing is said of how it began,
+        // and nobody is led to take the block off.
+        let why = "Hermes Agent goes on with a conversation only at the address that its model had when it began, and this one's "
+        return blocked ? why + "can't be reached with Block Internet on. Start a new chat for it."
+            : why + "is there only with Block Internet on. Start a new chat, or switch Block Internet on here to go on."
     }
     /// A listener at this very port. Nil when somebody has it.
     private static func listen(_ port: Int) -> (fd: Int32, port: Int)? {

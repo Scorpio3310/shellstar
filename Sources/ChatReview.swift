@@ -502,7 +502,7 @@ struct ChatReviewSheet: View {
                         }
                         // What changed and has no copy is no file of the list. It is named all the same.
                         ForEach([ChatTurnChanges.aside(conversation.asides.filter { !$0.file }), conversation.blind.map(ChatChangesStrip.blind),
-                                 conversation.allChanges.ignored ? Self.ignored : nil].compactMap(\.self), id: \.self) { aside in
+                                 UndoPassed.words(conversation.undo.passes) ?? (conversation.allChanges.ignored ? Self.ignored : nil)].compactMap(\.self), id: \.self) { aside in
                             Text(aside).font(.callout).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
                                 .padding(.horizontal, 12).padding(.bottom, 12)
                         }
@@ -516,7 +516,10 @@ struct ChatReviewSheet: View {
         .background(ChatColumn.page)
         // Of very many files the names come first.
         .onAppear { if files.count > Self.many { folded = Set(files.map(\.path)) } }
-        .task(id: conversation.undo.carded) { await conversation.undo.read() }
+        .task(id: conversation.undo.carded) {
+            await conversation.undo.read()
+            await conversation.undo.pass(conversation.allChanges.files.map(\.file))
+        }
         .environment(\.chatLinks, ChatLinks(folder: conversation.folder, editor: state.editor))
         .confirmationDialog(asking.map(title) ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
                             presenting: asking) { asked in

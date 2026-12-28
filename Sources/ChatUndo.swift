@@ -381,6 +381,14 @@ final class ChatUndo {
         }
         return new
     }
+    /// What changed while the chat's turns ran and is in no picture, as git ignores it: counted as Review opens.
+    private(set) var passes: [UndoPassed] = []
+    func pass(_ known: [DiffModel]) async {
+        let times = (kept + lost + calm + bare).map { turn in UndoMoment(turn.began).ns ... max(UndoMoment(turn.began).ns, UndoMoment(turn.ended).ns) }
+        let names = Set(known.map { Self.key($0.path, folder: folder) })
+        guard keeper.keeps, !times.isEmpty else { return }
+        passes = await store.passed(in: times, but: names)
+    }
     /// What the harness said that a turn changed, to be written down. Nil when it said nothing.
     private nonisolated static func said(_ turn: ChatTurn, in folder: String) -> [UndoSaid]? {
         let all = ChatChanges.of(turn, in: folder).prefix(UndoSaid.most).map(UndoSaid.init)

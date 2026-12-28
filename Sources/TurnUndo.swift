@@ -312,6 +312,30 @@ struct UndoSaid: Codable, Equatable, Sendable {
     static let most = 500
 }
 
+/// Files that no picture has, as git ignores them or as they are in a folder that tools fill, and that changed while turns ran: how
+/// many, and where.
+struct UndoPassed: Equatable, Sendable {
+    /// The folder, from the project's; empty for that one itself.
+    var place: String
+    var count: Int
+    /// There is more in it than was looked at.
+    var more = false
+    /// The folder is in no repository: it is left out for its name alone.
+    var tools = false
+
+    /// "Not counted: 1,204 files that git ignores, in .next and node_modules."
+    static func words(_ all: [UndoPassed]) -> String? {
+        let count = all.reduce(0) { $0 + $1.count }
+        guard count > 0 else { return nil }
+        let places = all.filter { $0.count > 0 }.sorted { ($1.count, $0.place) < ($0.count, $1.place) }.map { $0.place.isEmpty ? "the project’s own folder" : $0.place }
+        let number = (all.contains(where: \.more) ? "at least " : "") + (count == 1 ? "1 file" : count.formatted(.number.locale(Locale(identifier: "en_US"))) + " files")
+        let which = all.allSatisfy(\.tools) ? "in folders that tools fill, " : "that git ignores, in "
+        var named = Array(places.prefix(3))
+        if places.count > 3 { named.append("\(places.count - 3) other \(places.count == 4 ? "place" : "places")") }
+        return "Not counted: \(number) \(which)\(ChatRevert.list(named))."
+    }
+}
+
 /// What the head of the project's repository was on.
 struct UndoHead: Codable, Equatable, Sendable {
     /// Nil when no branch is checked out.
@@ -1002,6 +1026,53 @@ actor TurnUndo {
             var info = stat()
             return lstat(top, &info) == 0 && UndoMoment(info.st_ctimespec).ns < then
         }.map(\.path)
+    }
+
+    /// Of the files that no picture has, those that last changed in one of these times, by the system's own clock: from the first
+    /// moment to the last of each, in nanoseconds. `but` are files that are known by the harness's word, by their names in the project.
+    /// Nothing is written down of them, so this is of now: what came and went isn't in it.
+    func passed(in times: [ClosedRange<Int64>], but said: Set<UndoPath>) -> [UndoPassed] {
+        // After a new start nobody has asked yet whether this folder is a repository.
+        if data == nil, there { try? held { () throws(UndoReason) in _ = try opened(); try settle(.now + limits.undo) } }
+        guard !times.isEmpty, there, let last = try? opened().last, let notes = lastNotes ?? self.notes(of: last), let disk = try? UndoFolder(top) else { return [] }
+        var turn = UndoTurn(harness: "", turn: "", began: .distantPast, ended: .distantPast)
+        turn.prefix = prefix
+        let sorted = times.sorted { $0.lowerBound < $1.lowerBound }, shown = turn
+        func fits(_ moment: Int64) -> Bool { sorted.prefix { $0.lowerBound <= moment }.contains { $0.upperBound >= moment } }
+        var counts: [UndoPath: Int] = [:], more = Set<UndoPath>(), left = limits.repository * 3
+        func count(_ path: UndoPath, _ moment: Int64, _ place: UndoPath) { if fits(moment), !said.contains(UndoPath(shown.shown(path)).folded) { counts[place, default: 0] += 1 } }
+        let apart = Set(notes.marks.map(\.path)), bare = Set(notes.bare), home = prefix ?? UndoNotes.top
+        for path in notes.apart where !apart.contains(path) {
+            guard let info = disk.look(path) else { continue }
+            // Named is the outermost folder that has nothing else in it: `.next`, not each of the folders in there.
+            let above = path.folders.first(where: bare.contains)
+            guard UndoFolder.kind(info) == .folder else { count(path, UndoMoment(info.st_ctimespec).ns, above ?? path.parent ?? home); continue }
+            let named = above ?? path
+            var todo = [path]
+            while let folder = todo.popLast() {
+                guard left > 0, let listed = try? disk.list(folder) else { more.insert(named); continue }
+                left -= listed.count + 1
+                for entry in listed where !UndoPath.git(entry.name) {
+                    if entry.kind == .folder { todo.append(folder.adding(entry.name)) } else { count(folder.adding(entry.name), entry.touched, named) }
+                }
+            }
+        }
+        // Of a folder with thousands of such names none is written down.
+        if !notes.crowded.isEmpty, let files = try? scene(last).files {
+            for folder in notes.crowded {
+                let here = folder == UndoNotes.top ? nil : folder
+                for entry in (try? disk.list(here)) ?? [] where entry.kind != .folder {
+                    let path = here?.adding(entry.name) ?? UndoPath(entry.name)
+                    if files[path] == nil, !apart.contains(path) { count(path, entry.touched, folder) }
+                }
+            }
+        }
+        var all = Set(counts.keys).union(more).sorted().map { UndoPassed(place: $0 == home ? "" : shown.shown($0), count: counts[$0] ?? 0, more: more.contains($0), tools: data == nil) }
+        for mark in notes.marks where mark.why == .repository && mark.picture != nil {
+            let name = shown.shown(mark.path), inside = Set(said.compactMap { $0.from(UndoPath(name).folded) })
+            all += child(mark.path).assumeIsolated { $0.passed(in: times, but: inside) }.map { UndoPassed(place: $0.place.isEmpty ? name : name + "/" + $0.place, count: $0.count, more: $0.more, tools: $0.tools) }
+        }
+        return all
     }
 
     /// One more picture for a turn that has ended: what has been written since, as by the check that ran after it,

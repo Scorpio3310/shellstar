@@ -165,6 +165,7 @@ extension Tests {
         try await undoReviewAfter(root)
         try await undoReviewUncopied(root)
         try await undoReviewInner(root)
+        try await undoReviewPassed(root)
         try await undoReviewGlance(root)
         try await undoReviewGlanceGives(root)
         if env["SHELLSTAR_TEST_LARGE"] != nil { try await undoReviewGlanceCost(root) }
@@ -702,6 +703,53 @@ extension Tests {
               "agents: in a folder too large for copies too: \(large.names) \(total(later)) \(String(describing: later.blind))")
         large.chat.undo.arrange(large.chat.turns)
         check(large.chat.undo.unmoved.isEmpty && large.chat.blind == .files(3), "agents: where a turn without copies is never taken for one that changed nothing: \(large.chat.undo.unmoved)")
+    }
+
+    /// What git ignores doesn't count, and Review says how much of it changed while the chat's turns ran, and where: each file once.
+    @MainActor private static func undoReviewPassed(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review passed"), bench = it.bench, chat = it.chat
+        try bench.repository()
+        try bench.write(".gitignore", "build/\n*.log\n.next/\n")
+        try bench.write("a.txt", "1\n")
+        for number in 0 ..< 5 { try bench.write("build/\(number).js", "1\n") }
+        try bench.write("web/a.txt", "1\n")
+        try bench.write("web/.gitignore", "cache/\n")
+        try bench.write("web/cache/there.txt", "1\n")
+        try bench.git(["init", "-q", "web"])
+        await it.keeper.store(bench.project).warm()
+        try await Task.sleep(for: .milliseconds(50))
+        // In folders that were there before the turn, and in new ones; one of them written by the harness.
+        try await it.turn([.writing("own\n", path: bench.path("build/own.js"))]) {
+            try bench.write("build/own.js", "own\n")
+            try bench.write("a.txt", "2\n")
+            for number in 0 ..< 3 { try bench.write("build/\(number).js", "2\n") }
+            for number in 0 ..< 4 { try bench.write(".next/server/\(number).js", "1\n") }
+            try bench.write("debug.log", "x\n")
+            try bench.write("web/cache/new.txt", "1\n")
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        try bench.write("build/4.js", "the person's\n")
+        try await Task.sleep(for: .milliseconds(50))
+        try await it.turn { try bench.write("build/0.js", "3\n") }
+        await chat.undo.pass(chat.allChanges.files.map(\.file))
+        let places = Dictionary(uniqueKeysWithValues: chat.undo.passes.filter { $0.count > 0 }.map { ($0.place, $0.count) })
+        check(places == ["build": 3, ".next": 4, "": 1, "web/cache": 1], "passed: each ignored file counts once, however many turns wrote it, without the harness's own and the person's: \(places)")
+        check(it.names == ["build/own.js", "a.txt"], "passed: and none of them is in the lists: \(it.names)")
+        check(UndoPassed.words(chat.undo.passes) == "Not counted: 9 files that git ignores, in .next, build, the project’s own folder and 1 other place.", "passed: Review says so: \(UndoPassed.words(chat.undo.passes) ?? "nothing")")
+        let again = try await it.again()
+        await again.undo.pass(again.allChanges.files.map(\.file))
+        check(again.undo.passes == chat.undo.passes, "passed: and says the same after a new start: \(again.undo.passes)")
+        check(UndoPassed.words([]) == nil && UndoPassed.words([UndoPassed(place: "", count: 1)]) == "Not counted: 1 file that git ignores, in the project’s own folder."
+              && UndoPassed.words([UndoPassed(place: "node_modules", count: 1_204, more: true, tools: true)]) == "Not counted: at least 1,204 files in folders that tools fill, node_modules.", "passed: in few words")
+        // A folder with more than is looked through.
+        var limits = UndoLimits()
+        limits.repository = 4
+        let large = try UndoBench(root, "passed large", limits: limits)
+        try large.write("a.txt", "1\n")
+        for folder in 0 ..< 4 { for number in 0 ..< 10 { try large.write("node_modules/p\(folder)/\(number).js", "1\n") } }
+        await large.store.warm()
+        let all = await large.store.passed(in: [0 ... .max], but: [])
+        check(all.count == 1 && all[0].more && all[0].tools && all[0].count > 0 && all[0].count < 40, "passed: of a folder too large to go through it says at least: \(all)")
     }
 
     /// A folder with repositories in it: what commands change there counts file by file, the same in the strip, on the card and in

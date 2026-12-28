@@ -210,10 +210,12 @@ extension PickerState {
     }
 }
 
-/// The first thing under the field: where the chat works, with what is not committed there. A click opens the choice.
+/// At the end of the tray: where the chat works, with what is not committed there. A click opens the choice.
 struct ProjectPlaceMenu: View {
     let state: PickerState
     let repository: Repository
+    /// Without the name of the branch that is to be made, where the other places need the room: its help has it.
+    var short = false
 
     /// The sign of a worktree everywhere, and that of a branch.
     static let tree = "square.on.square", branch = "arrow.triangle.branch"
@@ -248,7 +250,7 @@ struct ProjectPlaceMenu: View {
                 }
             }
         } label: {
-            label(place, trees)
+            label
         }
         .menuStyle(.button).buttonStyle(ProjectChoiceStyle()).menuIndicator(.hidden).fixedSize()
         .help(help(place))
@@ -258,33 +260,43 @@ struct ProjectPlaceMenu: View {
     private func chosen(_ this: ProjectPlace, _ now: ProjectPlace) -> Binding<Bool> {
         Binding(get: { this == now }, set: { if $0 { state.place = this; state.drafts.focus = state.path } })
     }
-    /// "main · 2 changes", the new worktree's name in the accent colour, or the one that was chosen.
-    private func label(_ place: ProjectPlace, _ trees: [ProjectTree]) -> some View {
-        HStack(spacing: 5) {
-            switch place {
-            case .here:
-                Image(systemName: Self.branch).imageScale(.small)
-                Text(repository.branch).lineLimit(1).truncationMode(.middle).frame(maxWidth: Self.widest).fixedSize()
-                if let changes = repository.changes, changes > 0 { count(changes) }
-            case .new:
-                Image(systemName: Self.tree).imageScale(.small).foregroundStyle(ChatInk.chosen)
-                Text("New worktree").foregroundStyle(ChatInk.chosen)
-                Text(state.branchToCome ?? "").foregroundStyle(.primary).lineLimit(1).truncationMode(.middle).frame(maxWidth: Self.widest).fixedSize()
-                Text("from \(repository.branch)").lineLimit(1).truncationMode(.middle).frame(maxWidth: Self.widest).fixedSize()
-            case .tree(let path):
-                let tree = trees.first { $0.path == path }
-                Image(systemName: Self.tree).imageScale(.small)
-                Text(tree?.name ?? (path as NSString).lastPathComponent).foregroundStyle(.primary).lineLimit(1).truncationMode(.middle).frame(maxWidth: Self.widest).fixedSize()
-                if let changes = tree?.changes, changes > 0 { count(changes) }
-            }
-            Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .semibold))
+    /// What the button says: a name that gives way in its middle where it is long, and what stands whole beside it.
+    struct Said: Equatable {
+        var symbol: String
+        /// Before the name, in the blue of what was chosen otherwise than usual.
+        var new: String?
+        var name: String?
+        /// As one word with the name, "main · 2 changes".
+        var after: String?
+        var width: CGFloat {
+            typealias Room = ProjectTrayRoom
+            return Room.around + (new.map(Room.wide) ?? 0) + (new != nil && name != nil ? Room.gap : 0) + (name.map { min(Room.wide($0), ProjectPlaceMenu.widest) } ?? 0) + (after.map { Room.gap - 1.5 + Room.wide($0) } ?? 0)
         }
-        .font(.system(size: ProjectLineType.size)).foregroundStyle(ChatInk.secondary)
-        .padding(.horizontal, 6).padding(.vertical, 3).contentShape(Rectangle())
+    }
+    /// "main · 2 changes", the new worktree with its name, or the one that was chosen.
+    static func said(_ state: PickerState, _ repository: Repository, short: Bool = false) -> Said {
+        func count(_ changes: Int?) -> String? { changes.flatMap { $0 > 0 ? "· " + Self.changes($0) : nil } }
+        switch state.place {
+        case .here: return Said(symbol: branch, name: repository.branch, after: count(repository.changes))
+        case .new: return Said(symbol: tree, new: "New worktree", name: short ? nil : state.branchToCome)
+        case .tree(let path):
+            let chosen = state.drafts.trees[state.path]?.first { $0.path == path }
+            return Said(symbol: tree, name: chosen?.name ?? (path as NSString).lastPathComponent, after: count(chosen?.changes))
+        }
+    }
+    private var label: some View {
+        let said = Self.said(state, repository, short: short)
+        return HStack(spacing: ProjectTrayRoom.gap) {
+            Image(systemName: said.symbol).imageScale(.small).foregroundStyle(said.new == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(ChatInk.chosen)).frame(width: ProjectTrayRoom.sign)
+            if let new = said.new { Text(new).foregroundStyle(ChatInk.chosen).fixedSize() }
+            if let name = said.name { Text(name).lineLimit(1).truncationMode(.middle).frame(maxWidth: Self.widest).fixedSize() }
+            // The name alone gives way.
+            if let after = said.after { Text(after).fixedSize().padding(.leading, -1.5) }
+        }
+        .font(.system(size: ProjectLineType.size)).foregroundStyle(.primary)
+        .padding(.horizontal, ProjectTrayRoom.edge).frame(height: ProjectTrayRoom.tall).contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
-    /// As one word with the branch, "main · 2 changes", though the branch alone gives way.
-    private func count(_ changes: Int) -> some View { Text("· " + Self.changes(changes)).padding(.leading, -1.5) }
     static let widest: CGFloat = 170, mostBranches = 40
 
     private static func origin(_ state: PickerState) -> String { ((SidebarWorktree.of(state.path)?.origin ?? state.path) as NSString).lastPathComponent }
@@ -298,7 +310,7 @@ struct ProjectPlaceMenu: View {
     private func help(_ place: ProjectPlace) -> String {
         switch place {
         case .here: "Where the chat works"
-        case .new: "The worktree is made when you send the message. Changes that are not committed stay in this folder"
+        case .new: "\(state.branchToCome ?? "The worktree") is made from \(repository.branch) when you send the message. Changes that are not committed stay in this folder"
         case .tree(let path): shortened(path)
         }
     }

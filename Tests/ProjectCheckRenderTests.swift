@@ -40,9 +40,10 @@ extension Tests {
         try draw("failed", page([card(files, ChatCheckLine(run: failed, open: true))]))
         let states = [run(.running, began: Date(timeIntervalSinceNow: -12.4)), run(.late), run(.missing("npm")), run(.stopped(.message))]
         try draw("line-states", page(states.map { alone($0) }))
-        let rows = [nil, check, ProjectCheck(command: "npm test", tries: 3), ProjectCheck(command: "npm test", on: false)] as [ProjectCheck?]
-        try draw("project-row", VStack(alignment: .leading, spacing: 0) { ForEach(rows.indices, id: \.self) { ProjectSettingRow(row: .check(rows[$0])) {} } }
-            .padding(.vertical, 6).frame(width: 400).background(ChatColumn.page, in: RoundedRectangle(cornerRadius: 16, style: .continuous)))
+        let rows = [ProjectSetting.check(nil), .check(check), .check(ProjectCheck(command: "npm test", on: false))]
+            + [ProjectCheckWord.State.running, .passed, .failed].map { ProjectSetting.check(check, word: ProjectCheckWord(command: "npm test", state: $0, chat: UUID())) }
+        try draw("project-row", VStack(alignment: .leading, spacing: 2) { ForEach(rows.indices, id: \.self) { ProjectTrayLabel(row: rows[$0], text: rows[$0].text) } }
+            .padding(8).frame(width: 400, alignment: .leading).background(ChatColumn.inset, in: RoundedRectangle(cornerRadius: 16, style: .continuous)))
         func banner(_ banner: ChatChecker.Banner?) -> AnyView { AnyView(banner.map { ChatCheckBanner(banner: $0) }) }
         let fixing = ChatChecker.Banner(title: "Fixing until npm test passes", text: "Try 2 of 3", action: .stop)
         try draw("fixing-by-itself", page([card([changed[0]], ChatCheckLine(run: failed, acts: false)), AnyView(ChatSentBackLine(tries: (2, 3))),

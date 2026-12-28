@@ -138,7 +138,7 @@ extension Tests {
         check(state.outsideRequest == nil && state.catalog.state == .localOnly && vault.now.writes == 0 && stub.asked.withLock { $0 }.isEmpty, "A no stays one: nothing is asked again, sent or kept")
         // The way back to the question: at the page's field, on a chat's card, and in Settings.
         let word = ProjectWord.of(state)
-        check(word.text == "The endpoint's address isn't confirmed" && word.button == "Allow…" && word.inLine, "The page's field says it, with the button that helps: \(word)")
+        check(word.text == "The endpoint's address isn't confirmed" && word.button == "Allow…" && word.tone == .warning, "The page's field says it, with the button that helps: \(word)")
         state.act(on: word) {}
         check(state.outsideRequest == question, "Allow… asks again, also after a no")
         let stuck = OpenChat.still(folder: project.path, model: "served-model", tool: "claude", phase: .running, engine: state.engine)

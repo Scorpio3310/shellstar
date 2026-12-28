@@ -1,133 +1,126 @@
 import SwiftUI
 
-// What a project gives each of its chats, and one sets once: Instructions, Keep to This Folder, Network, Check After Each
-// Turn and Launch Options. They stand in a popover of the project's page, one line each with what is set, and a click on a line
-// opens its sheet over the window.
+// What a project gives each of its chats, and one sets once: Keep to This Folder, Network, Instructions, Check After Each Turn
+// and Launch Options. Each has its place in the tray under the field of the project's page (ProjectTray.swift), which says in
+// words what is set.
 
-/// A line of the popover.
+/// What the tray says of one of them.
 struct ProjectSetting: Equatable, Identifiable {
-    enum Kind: String, Equatable { case instructions, fence, network, check, options }
+    enum Kind: String, Equatable { case fence, network, instructions, check, options }
+    /// How a check went the last time, which stands in its sign's place.
+    enum Sign: Equatable { case running, passed, failed }
     var kind: Kind
+    /// What the setting is called: over its popover or in its window, and by VoiceOver.
     var title: String
     var symbol: String
-    var value: String
-    /// The value is a command.
-    var command = false
-    /// A second line: what stands in the way, or what else there is to know.
+    var sign: Sign?
+    /// What is so, in the tray's words.
+    var text: String
+    /// The same where there is less room.
+    var short: String?
+    /// Something is set: in the page's ink. What is off is quiet.
+    var set = false
+    /// What stands in the way, or what else there is to know.
     var note: String?
+    /// It doesn't hold, or it failed: in orange.
     var warns = false
-    /// Nothing to open: the harness can't.
-    var fixed = false
     var help = ""
     var id: Kind { kind }
 
-    /// The lines for the selected project. The chats without a project have no folder of the person's for instructions and
-    /// a check to be about.
-    @MainActor static func all(_ state: PickerState) -> [ProjectSetting] {
-        let loose = LooseChats.is(state.path)
-        let fence = fence(name: state.harness.name, availability: Fence.availability(state.tool), setting: state.fence(for: state.path),
-                          terminal: state.chatPlace == .terminal)
-        let known = state.networks.of(state.path)
-        let network = network(known.network, doubted: known.doubted, blocked: known.network.blocked ?? state.network.newChat.blocked, terminal: state.chatPlace == .terminal)
-        return [loose ? nil : instructions(state), fence, loose ? nil : network, loose ? nil : check(state.check(for: state.path)), options(state)].compactMap { $0 }
+    /// The tooltip: what there is to know first, and then what it is. The help of the instructions says itself whom they miss.
+    var tip: String { kind == .instructions ? help : Self.sentences([note, help]) }
+    /// VoiceOver says a note after the words, as it can't point at a tooltip.
+    var value: String { Self.sentences([text, note]) }
+    static func sentences(_ parts: [String?]) -> String {
+        let parts = parts.compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.enumerated().map { $0.offset < parts.count - 1 && !".?!".contains($0.element.last ?? ".") ? $0.element + "." : $0.element }.joined(separator: " ")
     }
 
-    @MainActor private static func instructions(_ state: PickerState) -> ProjectSetting {
-        let line = state.instructions.summary(state.path).map { InstructionsRow.line($0) }
-        return ProjectSetting(kind: .instructions, title: "Instructions", symbol: "doc.text", value: line?.text ?? "", note: line?.note,
-                              warns: line?.sign == .misses, help: line?.help ?? "")
+    /// For the selected project, in the tray's order: what a chat can reach, and then what it works with. The chats without a
+    /// project have no folder of the person's for instructions and a check to be about.
+    @MainActor static func all(_ state: PickerState) -> [ProjectSetting] {
+        let path = state.path, loose = LooseChats.is(path), terminal = state.chatPlace == .terminal
+        let fence = fence(name: state.harness.name, availability: Fence.availability(state.tool), setting: state.fence(for: path), terminal: terminal)
+        if loose { return [fence, options(state.optionsText, name: state.harness.name)] }
+        let known = state.networks.of(path)
+        return [fence, network(known.network, doubted: known.doubted, blocked: known.network.blocked ?? state.network.newChat.blocked, terminal: terminal),
+                instructions(state.instructions.summary(path)), check(state.check(for: path), word: state.checkWord), options(state.optionsText, name: state.harness.name)]
     }
+
+    private static let inTerminal = "Chats that open in Terminal can’t be kept to a folder"
     /// `name`: the harness's. `terminal`: new chats open in Terminal.
     static func fence(name: String, availability: Fence.Availability, setting: Fence.Setting, terminal: Bool = false) -> ProjectSetting {
-        var row = ProjectSetting(kind: .fence, title: "Keep to This Folder", symbol: Fence.lockSymbol,
-                                 value: setting.choice == .off ? "Off" : setting.choice == .keep ? "On" : "On · doesn’t ask",
+        var row = ProjectSetting(kind: .fence, title: "Keep to This Folder", symbol: setting.on ? Fence.lockSymbol : Fence.lockSymbol + ".open",
+                                 text: setting.choice == .off ? "Files anywhere" : setting.choice == .keep ? "This folder only" : "This folder only, doesn’t ask", set: setting.on,
                                  help: setting.on ? "Chats change files only in this folder and in temporary folders" : "Chats can read and change whatever you can")
         switch availability {
-        case .gateway(let why):
-            (row.value, row.note, row.fixed, row.help) = ("Not available", "\(name) runs its tools outside the chat", true, why)
-        case .pending(let why):
-            (row.value, row.note, row.fixed, row.help) = ("Not available", why, true, "\(name) cannot be kept to a folder")
+        case .gateway(let why), .pending(let why):
+            // A lock would say what isn't so. With the project's yes no chat of this harness starts here: that is in the way.
+            (row.symbol, row.text, row.set, row.help) = (Fence.lockSymbol + ".open", "Folder can’t be kept", false, why)
+            if setting.on { (row.note, row.warns) = (terminal ? inTerminal : "\(name) starts no chat here while Keep to This Folder is on", true) }
         case .firstStart(let what): if setting.on { (row.note, row.warns) = (what, true) }
-        case .available: if setting.on, terminal { (row.note, row.warns) = ("Chats that open in Terminal can’t be kept to a folder", true) }
+        case .available: if setting.on, terminal { (row.note, row.warns) = (inTerminal, true) }
         }
         return row
     }
     /// `blocked`: new chats start with Block Internet, by the project's word or by Settings'.
     @MainActor static func network(_ network: ProjectNetwork, doubted: Bool = false, blocked: Bool, terminal: Bool = false) -> ProjectSetting {
-        let off = network.off.count
+        let off = network.off.sorted(), stands = network.list.map { SiteStand($0, always: true, keeping: .kept) }
         var row = ProjectSetting(kind: .network, title: "Network", symbol: "arrow.up.arrow.down.circle",
-                                 value: blocked ? "Blocked" : off == 0 ? "Open" : off == 1 ? "1 site blocked" : "\(off) sites blocked",
-                                 help: blocked ? "New chats reach only this Mac and the model on it" : "What new chats can reach")
+                                 text: blocked ? "Internet blocked" : off.isEmpty ? "Internet allowed" : off.count == 1 ? "1 site blocked" : "\(off.count) sites blocked", set: blocked || !off.isEmpty,
+                                 help: blocked || off.isEmpty ? NetworkWords.project(blocked: blocked, lan: network.lan == true, allowed: stands.count(where: \.allowed), shares: stands.contains(where: \.shares))
+                                     : "New chats can’t reach " + InstructionsRow.list(off.count > 3 ? off.prefix(2) + ["\(off.count - 2) more"] : off))
         if doubted { (row.note, row.warns) = (NetworkWords.doubt.title, true) }
-        else if terminal, blocked || off > 0 { (row.note, row.warns) = ("Chats that open in Terminal can’t be kept off the internet or a site", true) }
+        else if terminal, blocked || !off.isEmpty { (row.note, row.warns) = ("Chats that open in Terminal can’t be kept off the internet or a site", true) }
         return row
     }
-    /// Off is a check that was removed.
-    static func check(_ check: ProjectCheck?) -> ProjectSetting {
+    /// Nil before the folder was read: then nothing is said of what is in it.
+    static func instructions(_ summary: InstructionsEditor.Summary?) -> ProjectSetting {
+        var row = ProjectSetting(kind: .instructions, title: "Instructions", symbol: "doc.text", text: "Instructions")
+        guard let summary else { return row }
+        let line = InstructionsRow.line(summary), count = lines(summary)
+        row.text = count > 0 ? (count == 1 ? "1 line" : "\(count) lines") + " of instructions" : summary.files.aboveOnly ? "Instructions from above" : "No instructions"
+        row.short = count > 0 ? (count == 1 ? "1 line" : "\(count) lines") : nil
+        row.set = count > 0 || summary.files.aboveOnly
+        row.warns = line.sign == .misses
+        if row.warns { row.note = line.note }
+        row.help = line.empty ? line.help : sentences([line.text, line.help])
+        return row
+    }
+    /// How many lines a chat is given: the project's and the person's own. A CLAUDE.md that only names AGENTS.md, or is that same
+    /// file by a link, adds none.
+    static func lines(_ summary: InstructionsEditor.Summary) -> Int {
+        let files = summary.files, claude = files.agents == nil ? files.claudeText : files.claudeText == files.agentsText ? "" : files.claudeText.split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { line in let word = line.trimmingCharacters(in: .whitespaces); return !(word.hasPrefix("@") && word.hasSuffix("AGENTS.md")) }.joined(separator: "\n")
+        return [files.agentsText, claude, summary.personal].map(ProjectInstructions.lines).reduce(0, +)
+    }
+    /// Off is a check that was removed. `word`: how it went the last time, until a file changes again.
+    static func check(_ check: ProjectCheck?, word: ProjectCheckWord? = nil) -> ProjectSetting {
         let runs = check?.on == true
-        return ProjectSetting(kind: .check, title: CheckSheet.title, symbol: "checkmark.seal", value: check.map { $0.on ? $0.command : "Off" } ?? "None", command: runs,
-                              note: runs && check.map { $0.tries > 0 } == true ? "Sends failures back by itself" : nil,
-                              help: runs ? "Runs this command after each turn that changed files" : "A command, such as npm test, that says after each turn whether the project still works")
+        var row = ProjectSetting(kind: .check, title: CheckSheet.title, symbol: "checkmark.seal", text: check.map { $0.on ? $0.command : "Check off" } ?? "No check", set: runs,
+                                 note: runs && check.map { $0.tries > 0 } == true ? "Sends failures back by itself" : nil,
+                                 help: runs ? "Runs this command after each turn that changed files" : "A command, such as npm test, that says after each turn whether the project still works")
+        if runs, let word {
+            row.text = word.text
+            (row.sign, row.warns) = switch word.state { case .running: (.running, false); case .passed: (.passed, false); case .failed: (.failed, true) }
+        }
+        return row
     }
-    @MainActor private static func options(_ state: PickerState) -> ProjectSetting {
-        let text = state.optionsText
-        return ProjectSetting(kind: .options, title: "Launch Options", symbol: "slider.horizontal.3", value: text.isEmpty ? "None" : text, command: !text.isEmpty,
-                              help: text.isEmpty ? "Extra arguments for \(state.harness.name) in this project, such as a permission mode"
-                                  : "\(state.harness.name) starts in this project with: \(text)")
+    /// `name`: the harness's, whose options they are.
+    static func options(_ text: String, name: String) -> ProjectSetting {
+        let count = options(text)
+        return ProjectSetting(kind: .options, title: "Launch Options", symbol: "slider.horizontal.3", text: count == 0 ? "No launch options" : count == 1 ? "1 launch option" : "\(count) launch options",
+                              short: count == 0 ? "No options" : count == 1 ? "1 option" : "\(count) options", set: count > 0,
+                              help: count == 0 ? "Extra arguments for \(name) in this project, such as a permission mode" : "\(name) starts in this project with: \(text)")
+    }
+    /// How many options a line has: its words that begin with a dash, or all of them where none does.
+    static func options(_ text: String) -> Int {
+        let words = (try? LaunchOptions.words(text)) ?? text.split(separator: " ").map(String.init), named = words.count { $0.hasPrefix("-") && $0 != "-" && $0 != "--" }
+        return named > 0 ? named : words.count
     }
 }
 
-/// The popover under Project Settings….
-struct ProjectSettingsPanel: View {
-    let state: PickerState
-    /// Closes the popover, then opens the line's sheet: a sheet can't hang on a popover that closes.
-    let open: (ProjectSetting.Kind) -> Void
-
-    var body: some View {
-        let rows = ProjectSetting.all(state)
-        VStack(alignment: .leading, spacing: 0) {
-            Text("In every chat of \(state.selected?.name ?? "this project")").font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-                .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 5).accessibilityAddTraits(.isHeader)
-            ForEach(rows) { row in
-                if row.id != rows.first?.id { Rectangle().fill(ChatColumn.line).frame(height: 1).padding(.horizontal, 14) }
-                ProjectSettingRow(row: row) { open(row.kind) }
-            }
-        }
-        .padding(.bottom, 6).frame(width: 400)
-        .task(id: state.path) { state.refreshInstructions(state.path) }
-    }
-}
-
-struct ProjectSettingRow: View {
-    let row: ProjectSetting
-    let open: () -> Void
-    @State private var over = false
-
-    var body: some View {
-        Button(action: open) {
-            HStack(alignment: .firstTextBaseline, spacing: 9) {
-                Image(systemName: row.symbol).foregroundStyle(ChatInk.secondary).frame(width: 18).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(row.title).fixedSize()
-                        Spacer(minLength: 8)
-                        Text(row.value).font(row.command ? .system(size: 12.5, design: .monospaced) : .system(size: 13))
-                            .foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.middle)
-                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary).opacity(row.fixed ? 0 : 1)
-                    }
-                    if let note = row.note {
-                        Text(note).font(.system(size: 11.5)).foregroundStyle(row.warns ? ChatInk.warning : ChatInk.secondary)
-                            .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            .font(.system(size: 13)).padding(.horizontal, 8).padding(.vertical, 7)
-            .background(over && !row.fixed ? ChatColumn.well : .clear, in: RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous))
-            .padding(.horizontal, 6).contentShape(Rectangle())
-        }
-        .buttonStyle(ProjectRowStyle()).disabled(row.fixed)
-        .onHover { over = $0 }
-        .help(row.help)
-        .accessibilityLabel(row.title).accessibilityValue([row.value, row.note].compactMap { $0 }.joined(separator: ". "))
-    }
+extension InstructionFiles {
+    /// None in the folder itself, and some in one above it in the same repository.
+    var aboveOnly: Bool { !empty && agents == nil && claude == nil }
 }

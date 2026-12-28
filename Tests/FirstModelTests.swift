@@ -417,7 +417,7 @@ extension Tests {
         let said = state.firstModel!, word = ProjectWord.of(state)
         check(word.text == "oMLX has no model yet." && word.rest == "Middle-27B by Example fits this Mac's 32 GB: 17.5 GB from Hugging Face, suggested in \(FirstModel.dated)." && word.rest == said.sentence,
               "Under a project's field it stands in one sentence: \(word.text) \(word.rest)")
-        check(word.button == "Get It…" && word.act == .firstModel && word.spoken == "Get Middle-27B" && word.tone == .warning && !word.inLine, "with the same button, in the place for what is wrong")
+        check(word.button == "Get It…" && word.act == .firstModel && word.spoken == "Get Middle-27B" && word.tone == .warning, "with the same button, in the place for what is wrong")
         state.act(on: word) {}
         check(state.firstModels.asked?.model == said.model, "which says how to get it")
         state.firstModels.asked = nil

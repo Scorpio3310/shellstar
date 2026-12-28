@@ -651,7 +651,7 @@ extension Tests {
         check(await soon { shown.has(line) }, "The page has the line: \(shown.elements.map(\.text).filter { $0.contains("Claude Code") })")
         check(shown.button("Keep Chats…")?.enabled == true && shown.elements.first { $0.text == line }?.help == "Claude Code deletes a chat 30 days after its last use, the next time it runs.", "with its button, and what it goes by")
         let texts = shown.elements.map(\.text)
-        check((texts.firstIndex(of: "Project Settings…") ?? 99) < (texts.firstIndex(of: line) ?? 0) && (texts.firstIndex(of: line) ?? 99) < (texts.firstIndex(of: "Keep Chats…") ?? 0), "VoiceOver reads it after the line under the field, whole, and then the button")
+        check((texts.firstIndex(of: "Launch Options") ?? 99) < (texts.firstIndex(of: line) ?? 0) && (texts.firstIndex(of: line) ?? 99) < (texts.firstIndex(of: "Keep Chats…") ?? 0), "VoiceOver reads it after the tray under the field, whole, and then the button")
         // The page's own reading of the chats may come last, and it finds none here.
         func first() async -> CGFloat? {
             var height: CGFloat?

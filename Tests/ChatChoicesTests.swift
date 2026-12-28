@@ -207,7 +207,7 @@ extension Tests {
         await state.list(far, for: state.tool)
         await choose("far-30B")
         let word = ProjectWord.of(state)
-        check(word.text == "On another computer: what you write leaves this Mac" && word.sign == .symbol("network") && word.inLine && word.help == "Runs at 192.168.1.20: every prompt, file and reply of a chat goes there",
+        check(word.text == "On another computer: what you write leaves this Mac" && word.sign == .symbol("network") && word.tone == .quiet && word.help == "Runs at 192.168.1.20: every prompt, file and reply of a chat goes there",
               "An engine on another computer is said before anything is written: \(word)")
         panels.open = nil
 
@@ -216,7 +216,7 @@ extension Tests {
         for chat in [away, near] { state.terminals.add(chat); state.network.set(chat.id, NetSwitches()) }
         check(state.network.modelNow?(away.id) == .elsewhere("192.168.1.20") && state.network.modelNow?(near.id) == .here && state.network.modelNow?(UUID()) == nil, "The network's page asks the chat's own engine")
         for chat in [away, near] { state.terminals.close(chat) }
-        check(ProjectWord.leaves(state) != nil, "It stands in the line whatever else is said under it")
+        check(ProjectWord.leaves(state) != nil, "It stands under the tray whatever else is said there")
         state.take(.omlx, model: "only-omlx")
         await state.settled()
         check(ProjectWord.leaves(state) == nil, "and not for a model on this Mac")

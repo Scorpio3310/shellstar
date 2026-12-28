@@ -137,8 +137,12 @@ extension Tests {
               && PickerState.sitesRefused("openclaw")?.contains("can’t be blocked") == true && PickerState.sitesRefused("openclaw")?.contains("Block Internet") == false,
               "Where it can't hold it says so")
         let row = { ProjectSetting.network($0, doubted: $1, blocked: $2, terminal: $3) }, two = ProjectNetwork(sites: [off, OwnSite(name: "a.example"), on])
-        check(row(ProjectNetwork(), false, false, true).value == "Open" && row(ProjectNetwork(), false, false, true).note == nil && row(two, false, false, false).value == "2 sites blocked" && row(two, false, true, false).value == "Blocked"
-              && row(two, true, false, false).warns && row(two, false, false, true).note == "Chats that open in Terminal can’t be kept off the internet or a site", "The project's line")
+        check(row(ProjectNetwork(), false, false, true).text == "Internet allowed" && row(ProjectNetwork(), false, false, true).note == nil && !row(ProjectNetwork(), false, false, true).set && row(two, false, false, false).text == "2 sites blocked" && row(two, false, false, false).set
+              && row(ProjectNetwork(sites: [off]), false, false, false).text == "1 site blocked" && row(two, false, true, false).text == "Internet blocked" && row(two, true, false, false).warns && row(two, true, false, false).note == NetworkWords.doubt.title
+              && row(two, false, false, true).note == "Chats that open in Terminal can’t be kept off the internet or a site" && row(two, false, false, true).warns, "The project's place in the tray")
+        check(row(two, false, false, false).help.contains("a.example") && row(two, false, false, false).help.contains(off.name) && !row(two, false, false, false).help.contains(on.name), "It names under the pointer what is blocked: \(row(two, false, false, false).help)")
+        let four = ProjectNetwork(sites: ["a", "b", "c", "d"].map { OwnSite(name: $0 + ".example") })
+        check(row(four, false, false, false).help == "New chats can’t reach a.example, b.example and 2 more", "and of many the first two: \(row(four, false, false, false).help)")
     }
 
     /// Change Address…: what the new one gets, what becomes of the old one, and what the field says of both.

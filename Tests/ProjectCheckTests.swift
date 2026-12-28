@@ -924,9 +924,9 @@ extension Tests {
         state.closeCheck()
         check(state.checkEditor == nil, "The sheet is gone")
         let line = ProjectSetting.all(state).first { $0.kind == .check }
-        check(line?.value == saved.command && line?.command == true && line?.note == nil && ProjectSetting.all(state).map(\.kind) == [.instructions, .fence, .network, .check, .options], "The project's settings have it: \(String(describing: line))")
-        check(ProjectSetting.check(nil).value == "None" && ProjectSetting.check(ProjectCheck(command: "x", on: false, tries: 3)).value == "Off" && ProjectSetting.check(ProjectCheck(command: "x", on: false, tries: 3)).note == nil
-              && ProjectSetting.check(ProjectCheck(command: "x", tries: 3)).note == "Sends failures back by itself", "And say whether failures go back")
+        check(line?.text == saved.command && line?.set == true && line?.note == nil && ProjectSetting.all(state).map(\.kind) == [.fence, .network, .instructions, .check, .options], "The tray of the project's page has it, in its place: \(String(describing: line))")
+        check(ProjectSetting.check(nil).text == "No check" && !ProjectSetting.check(nil).set && ProjectSetting.check(ProjectCheck(command: "x", on: false, tries: 3)).text == "Check off" && ProjectSetting.check(ProjectCheck(command: "x", on: false, tries: 3)).note == nil
+              && !ProjectSetting.check(ProjectCheck(command: "x", on: false, tries: 3)).set && ProjectSetting.check(ProjectCheck(command: "x", tries: 3)).tip.contains("Sends failures back by itself"), "And says whether failures go back")
 
         let chat = state.openInChat(in: project.path, model: model, tool: "claude", engine: state.engine, switches: NetSwitches())
         guard let conversation = chat.conversation, let checker = conversation.checker else { return check(false, "A chat in the Chat view has its checker") }
@@ -945,6 +945,8 @@ extension Tests {
         check(state.can(.runCheck), "Run Check")
         state.perform(.runCheck)
         check(await until(.seconds(120)) { !checker.running && checker.runs[turn]?.state == .passed } && checker.runs[turn]?.words == "3 passed", "It runs in the line of the newest turn: \(String(describing: checker.runs[turn]))")
+        let place = ProjectSetting.all(state).first { $0.kind == .check }
+        check(place?.text == saved.command + " passed" && place?.sign == .passed && state.checkWord.flatMap(state.checked) === chat, "The tray of the project's page says how it went, and knows the chat it ran in: \(String(describing: place))")
 
         // The commit sheet says what came of it, for as long as it is about these files.
         check(state.gitChat(chat).check() == GitCheck(command: saved.command, result: .passed), "It passed: \(String(describing: state.gitChat(chat).check()))")

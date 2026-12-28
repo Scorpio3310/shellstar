@@ -19,18 +19,15 @@ extension Tests {
         let sites = (folder as NSString).deletingLastPathComponent
         defer { state.fences = [:] }
 
-        // Its line under Project Settings….
+        // Its place in the tray, in every state, and the popover behind it.
         let gateway = Fence.availability("hermes")
-        let rows = VStack(spacing: 0) {
-            ProjectSettingRow(row: .fence(name: "Claude Code", availability: .available, setting: .init(.off))) {}
-            ProjectSettingRow(row: .fence(name: "Claude Code", availability: .available, setting: .init(.keep))) {}
-            ProjectSettingRow(row: .fence(name: "Claude Code", availability: .available, setting: .init(.keepUnasked))) {}
-            ProjectSettingRow(row: .fence(name: "Hermes Agent", availability: gateway, setting: .init(.off))) {}
-            ProjectSettingRow(row: .fence(name: "Claude Code", availability: .available, setting: .init(.keep), terminal: true)) {}
-            ProjectSettingRow(row: .fence(name: "Claude Code", availability: .firstStart("Start Goose once with this off first. It sets up its own files at its first start."), setting: .init(.keep))) {}
-        }
-        try draw("project-row", rows.padding(.vertical, 6)
-            .background(ChatColumn.page, in: RoundedRectangle(cornerRadius: 16, style: .continuous)))
+        let rows: [ProjectSetting] = [
+            .fence(name: "Claude Code", availability: .available, setting: .init(.off)), .fence(name: "Claude Code", availability: .available, setting: .init(.keep)),
+            .fence(name: "Claude Code", availability: .available, setting: .init(.keepUnasked)), .fence(name: "Hermes Agent", availability: gateway, setting: .init(.off)),
+            .fence(name: "Claude Code", availability: .available, setting: .init(.keep), terminal: true),
+            .fence(name: "Goose", availability: .firstStart("Start Goose once with this off first. It sets up its own files at its first start."), setting: .init(.keep))]
+        try draw("project-row", VStack(alignment: .leading, spacing: 2) { ForEach(rows.indices, id: \.self) { ProjectTrayLabel(row: rows[$0], text: rows[$0].text) } }
+            .padding(8).background(ChatColumn.inset, in: RoundedRectangle(cornerRadius: 16, style: .continuous)))
 
         // The sheet: as approved, for Codex, and for a project that is the home folder.
         func sheet(_ path: String? = nil, tool: String = "claude") -> some View {

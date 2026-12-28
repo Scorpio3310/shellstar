@@ -3,7 +3,7 @@ import AppKit
 
 // Keep to This Folder's switch in a chat's mode menu, the line in the Chat view that says
 // what the fence kept the chat out of, and the card for a chat that did not start. The sheet that edits the setting is in
-// FenceSheet.swift, its line on the project's page in ProjectSettings.swift, and Check Setup's row in CheckSetup.swift.
+// FenceSheet.swift, its place on the project's page in ProjectTray.swift, and Check Setup's row in CheckSetup.swift.
 
 /// What is said of a kept chat's programs that its fence does not hold.
 enum FenceWords {

@@ -411,7 +411,7 @@ struct Tests {
         _ = NSApplication.shared
         var services = inert
         // The first project is in a repository with three changes. The others are plain folders.
-        let pagesOnly = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"] == "page"
+        let pagesOnly = ["page", "tray"].contains(ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"])
         services.repository = { $0.hasSuffix("/shellstar") || pagesOnly && $0.hasSuffix("/coffee-store") ? Repository(branch: "main") : nil }
         services.changes = { _ in 3 }
         // Where a worktree of the first project would go. Nothing of it is on the disk.
@@ -446,7 +446,7 @@ struct Tests {
         /// =projectcheck draws only those of a project's own check after a turn.
         /// =gitwork draws only those of that group.
         /// =firstmodel draws only the pages of a Mac that has no model yet.
-        /// =loosechats draws only those of that group, and =page only a project's page in its states.
+        /// =loosechats draws only those of that group, =page only a project's page in its states, and =tray the tray under its field.
         /// =benchown draws only those of that group.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
         // The folder of the chats without a project, for as long as the pictures are drawn: what the ones of those chats
@@ -986,6 +986,10 @@ struct Tests {
             }
             if only == "page" {
                 try renderProjectPage(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
+            if only == "tray" {
+                try renderProjectTray(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
             if only == "firstmodel" {

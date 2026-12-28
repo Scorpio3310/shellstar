@@ -21,16 +21,16 @@ struct InstructionGlyph: View {
     }
 }
 
-/// The line under Project Settings… on the project's page: which file the harnesses read, how long it is, and a sign when
-/// some of them miss it.
+/// What there is to know of a project's instructions, for their place on its page (`ProjectSetting.instructions`): which file the
+/// harnesses read, how long it is, and a sign when some of them miss it.
 enum InstructionsRow {
-    /// What the row says, with the sign before it and the help over it.
+    /// What is said, with its sign and its help.
     struct Line: Equatable {
         var text: String
         var sign: InstructionState?
         var help: String
         var empty: Bool
-        /// A line under the row's title, for a sign: who misses the instructions, or who is given them.
+        /// For a sign: who misses the instructions, or who is given them.
         var note: String?
     }
 

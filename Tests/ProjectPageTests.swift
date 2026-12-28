@@ -3,7 +3,8 @@ import Foundation
 import SwiftUI
 import Synchronization
 
-/// A project's page: the panels of the harness and of the model, the one line under the field, the chat that is written there
+/// A project's page: the panels of the harness and of the model, the one line under the tray (the tray itself is in
+/// ProjectTrayTests.swift), the chat that is written there
 /// before it begins, and the list of chats. SHELLSTAR_TEST_ONLY=page runs these alone, and SHELLSTAR_RENDER_ONLY=page draws
 /// the page in its states.
 extension Tests {
@@ -23,6 +24,7 @@ extension Tests {
         try await pageChats(root)
         try await pagePlace(root)
         try await pageStands(root)
+        try await projectTray(root)
         try await keptAway(root)
     }
 
@@ -153,7 +155,7 @@ extension Tests {
         check(HarnessPanel.holds(mac.path("shop")) == "The next new chat in shop begins with it too.", "The harness's panel says that the choice is the project's")
     }
 
-    // MARK: The line under the field
+    // MARK: The line under the tray
 
     private static func pageWords() throws {
         let store = Store(fm.temporaryDirectory.appendingPathComponent("shellstar-page-words-" + UUID().uuidString))
@@ -183,10 +185,10 @@ extension Tests {
         check(tight.text == "Claude Code needs 48K, small-4B has 32K" && tight.act == .choose && tight.tone == .warning, "One that is too small says who needs what")
         let cloud = word(.ready, [big, far], chosen: "far:cloud")
         check(cloud.text == "In the cloud: what you write leaves this Mac" && cloud.tone == .quiet && cloud.button == nil, "A model in the cloud is said each time, and not as a warning")
-        let asleep = word(.ready, [big, cold], chosen: "cold-30B")
-        check(asleep.text.hasPrefix("Loads first") && asleep.act == .load && asleep.sign == .asleep, "One that is not loaded says that it loads first, with Load Now")
-        let ready = word(.ready, [big], chosen: "big-30B")
-        check(ready.text == "Model loaded" && ready.inLine && ready.sign == .ready && ready.button == nil && ready.tone == .quiet, "And one that is loaded says no more than that")
+        for (chosen, how) in [("cold-30B", "not loaded"), ("big-30B", "loaded")] {
+            let quiet = word(.ready, [big, cold], chosen: chosen)
+            check(quiet == .nothing && quiet.isEmpty && quiet.button == nil, "Of a model that is \(how) its button in the field says so, and nothing stands here: \(quiet)")
+        }
         check(HarnessNote.unfollowed("9.9").lowered == "opens in the terminal: the Chat view can't follow 9.9", "What is said of a harness goes on after its name")
         check(PickerState.seconds(18) == "20 s" && PickerState.seconds(200) == "3 min", "A wait is said in steps of five seconds, or in minutes")
     }
@@ -664,7 +666,7 @@ extension Tests {
         state.settleDraft()
         check(state.draft?.folder == folder && state.draft?.conversation?.hint("Claude Code") == "Ask anything" && ChatOpening.title(folder) == "New chat" && ChatOpening.title("/tmp/shop") == "New chat in shop",
               "The page of the chats without a project asks for a question, not for a task")
-        check(ProjectSetting.all(state).map(\.kind) == [.fence, .options], "Its settings have no instructions: there is no project for them to be about")
+        check(ProjectSetting.all(state).map(\.kind) == [.fence, .options], "Its tray has no instructions, no check and no network of a project: there is none for them to be about")
         check(!ProjectPage.lists(state, folder), "Without a chat there is no heading over nothing")
         // No model is chosen there yet: Return asks for one, and goes on with what was written.
         try fm.removeItem(atPath: folder)
@@ -983,7 +985,6 @@ extension Tests {
         try alone("Harness-More", HarnessPanel(state: state, panels: state.drafts.panels))
         state.drafts.panels.more = false
         try alone("Model", ModelPanel(state: state, chat: nil, conversation: state.draft?.conversation, panels: state.drafts.panels))
-        try alone("Settings", ProjectSettingsPanel(state: state) { _ in })
         state.chats = []
     }
 }

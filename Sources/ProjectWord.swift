@@ -1,17 +1,16 @@
 import SwiftUI
 
-/// How a project's next chat would begin, under the field of its page. What is wrong comes first, the worst of it, with the
-/// button that helps. How the model or the engine is stands in the line with where the chat works; anything else that is
-/// wrong has a line of its own below (`inLine`).
+/// The one line under the tray of a project's page: what is in the way of its next chat, the worst of it, with the button that
+/// helps. How the model is, in memory or not and for how long it loads, its own button in the field says, and nothing here does.
 struct ProjectWord: Equatable {
     enum Tone: Equatable { case warning, quiet }
     enum Sign: Equatable {
-        /// A green dot, a grey one, or a spinner.
-        case ready, asleep, busy
+        /// A spinner.
+        case busy
         case symbol(String)
     }
     enum Act: Equatable {
-        case start, reload, allow, useOllama, source, firstModel, choose, install, load, overrides, note(HarnessNote)
+        case start, reload, allow, useOllama, source, firstModel, choose, install, overrides, note(HarnessNote)
     }
     var text: String
     var sign: Sign
@@ -23,7 +22,10 @@ struct ProjectWord: Equatable {
     var rest = ""
     /// What VoiceOver calls the button, where its title doesn't say enough.
     var spoken: String?
-    var inLine: Bool { tone == .quiet || act == .start || act == .reload || act == .allow }
+
+    /// The chat can begin, and there is nothing to know first.
+    static let nothing = ProjectWord(text: "", sign: .symbol(""))
+    var isEmpty: Bool { text.isEmpty }
 
     private static func warning(_ text: String, _ button: String? = nil, _ act: Act? = nil, help: String = "") -> ProjectWord {
         ProjectWord(text: text, sign: .symbol("exclamationmark.triangle.fill"), tone: .warning, button: button, act: act, help: help)
@@ -73,20 +75,15 @@ struct ProjectWord: Equatable {
             return warning("\(harness.name) " + note.lowered, note.button, .note(note), help: state.harnessNoteHelp(note))
         }
         if let leaves = leaves(state) { return leaves }
-        if state.loading(model) { return ProjectWord(text: "", sign: .busy, help: ModelStatus.help(state, model)) }
-        if state.unloading(model) { return ProjectWord(text: "Unloading…", sign: .busy) }
-        if model.loaded { return ProjectWord(text: "Model loaded", sign: .ready, help: ModelStatus.help(state, model)) }
-        // An engine that loads a model by itself, once it is asked for it, and one of one model, which has it ready.
-        guard state.loadable else {
-            return ProjectWord(text: model.served ? model.availability : "Loads first", sign: model.served ? .ready : .asleep, help: ModelStatus.help(state, model))
+        // Of the model's memory only what no loading changes. One that is there, or on its way, has shown that it fits.
+        if state.loadable, !model.loaded, !state.loading(model), !state.unloading(model), !catalog.fits(model) {
+            return warning("\(model.id) is too large for this Mac's memory", "Choose…", .choose, help: state.explanation(model))
         }
-        if !catalog.fits(model) { return warning("\(model.id) is too large for this Mac's memory", "Choose…", .choose, help: state.explanation(model)) }
-        let wait = catalog.loadTime(model).flatMap { $0 >= 1 ? ", about \(PickerState.seconds($0))" : nil } ?? ""
-        return ProjectWord(text: "Loads first" + wait, sign: .asleep, button: "Load Now", act: .load, help: ModelStatus.help(state, model))
+        return nothing
     }
 
     /// That what is written goes to another computer: where the engine passes the model's requests on to, or where the engine
-    /// itself is. Nil for a model on this Mac. It stands in the line also where something else is said below.
+    /// itself is. Nil for a model on this Mac. It is said also where something is in the way.
     @MainActor static func leaves(_ state: PickerState) -> ProjectWord? {
         guard let model = state.chosen else { return nil }
         if let host = model.remote {
@@ -125,14 +122,13 @@ extension PickerState {
         case .source, nil: break
         case .choose: choose()
         case .install: showInstall(harness)
-        case .load: if let chosen { toggleLoaded(chosen.id) }
         case .overrides: if let first = claudeOverrides.first { revealClaudeSettings(first) }
         case .note(let note): act(on: note)
         }
     }
 }
 
-/// The line as it stands under the field, with its button.
+/// The line as it stands under the tray, with its button.
 struct ProjectWordView: View {
     let state: PickerState
     let word: ProjectWord
@@ -142,12 +138,7 @@ struct ProjectWordView: View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 sign
-                // The estimate counts down, so the line is drawn again every second.
-                if let model = state.chosen, word.text.isEmpty {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in Text(state.progress(model, at: context.date)).monospacedDigit() }
-                } else {
-                    words.lineLimit(word.rest.isEmpty ? 3 : nil).fixedSize(horizontal: false, vertical: true)
-                }
+                words.lineLimit(word.rest.isEmpty ? 3 : nil).fixedSize(horizontal: false, vertical: true)
             }
             .foregroundStyle(word.tone == .warning ? ChatInk.warning : ChatInk.secondary)
             .help(word.help)
@@ -157,7 +148,6 @@ struct ProjectWordView: View {
                 Button(button) { state.act(on: word, choose: choose) }
                     .controlSize(.small).fixedSize().padding(.vertical, -3)
                     .accessibilityLabel(word.spoken ?? button)
-                    .disabled(word.act == .load && state.chosen.map(state.canChange) != true)
             }
         }
         .foregroundStyle(.primary)
@@ -168,19 +158,14 @@ struct ProjectWordView: View {
     @ViewBuilder private var sign: some View { ProjectSignView(sign: word.sign) }
 }
 
-/// The dot, the spinner or the symbol before a word under the field.
+/// The spinner or the symbol before a word under the field.
 struct ProjectSignView: View {
     let sign: ProjectWord.Sign
     var body: some View {
         switch sign {
-        case .ready: dot(.green)
-        case .asleep: dot(Color.secondary.opacity(0.6))
         case .busy: ProgressView().controlSize(.mini).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
         case .symbol(let name): Image(systemName: name).font(.system(size: 11)).accessibilityHidden(true)
         }
-    }
-    private func dot(_ colour: Color) -> some View {
-        Circle().fill(colour).frame(width: 7, height: 7).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }.accessibilityHidden(true)
     }
 }
 
@@ -212,31 +197,7 @@ extension PickerState {
     }
 }
 
-struct ProjectCheckView: View {
-    let state: PickerState
-    let word: ProjectCheckWord
-    /// A long command keeps its end, which says how it went.
-    static let widest: CGFloat = 220
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Button(action: show) {
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    switch word.state {
-                    case .running: ProjectSignView(sign: .busy)
-                    case .passed: Image(systemName: "checkmark").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.green)
-                    case .failed: Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(ChatInk.warning)
-                    }
-                    Text(word.text).lineLimit(1).truncationMode(.head).frame(maxWidth: Self.widest).fixedSize()
-                        .foregroundStyle(word.state == .failed ? ChatInk.warning : ChatInk.secondary)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            if word.state == .failed { Button("Show", action: show).controlSize(.small).fixedSize().padding(.vertical, -3) }
-        }
-        .help("Shows the chat after whose turn it ran")
-        .accessibilityElement(children: .combine)
-    }
-    private func show() { if let chat = state.terminals.chats.first(where: { $0.id == word.chat }) { state.show(chat, focus: true) } }
+extension PickerState {
+    /// The chat after whose turn a project's check ran, while it is open.
+    func checked(_ word: ProjectCheckWord) -> OpenChat? { terminals.chats.first { $0.id == word.chat } }
 }

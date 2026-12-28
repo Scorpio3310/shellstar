@@ -34,16 +34,17 @@ extension PickerState {
     }
 }
 
-/// A project's page, where its next chat begins: what it is, the field the first message is written in, one line under it
-/// that says where the chat works and what it runs on, and the project's chats. It stands in the middle of the window, a
+/// A project's page, where its next chat begins: what it is, the field the first message is written in, on a tray that says what
+/// the chat is given and where it works (ProjectTray.swift), one line under it for what is in the way, and the project's chats. It stands in the middle of the window, a
 /// little above its middle, and nothing that comes or goes moves it. The project's name and its path are in the window's title.
 struct ProjectPage: View {
     let state: PickerState
     let project: Project
-    /// The popover of the project's settings.
-    @State private var setting = false
+    /// The popover of the tray that is open.
+    @State private var setting: ProjectSetting.Kind?
     /// The sheet of Keep to This Folder.
     @State private var keeping = false
+    /// The sheet of the project's Network.
     @State private var networking = false
     /// The sheet of Keep Chats…
     @State private var saving = false
@@ -65,6 +66,11 @@ struct ProjectPage: View {
     /// when words wrap in the field or when a line comes under it.
     static func over(_ height: CGFloat) -> CGFloat { max(least, min((height * 0.26).rounded(), (height - whole).rounded())) }
 
+    /// How wide the field and its tray are in a page of `width`. A Mac that always shows its scroll bars has less room by one.
+    static func across(_ width: CGFloat, bars: NSScroller.Style = NSScroller.preferredScrollerStyle) -> CGFloat {
+        min(Self.width, width - ChatColumn.margin * 2 - (bars == .legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0))
+    }
+
     /// Whether the shown project has chats to list, open or earlier ones.
     static func lists(_ state: PickerState, _ path: String) -> Bool {
         !state.chats.isEmpty || state.sidebar.first { $0.project.path == path }?.chats.isEmpty == false
@@ -76,7 +82,7 @@ struct ProjectPage: View {
         GeometryReader { room in
             ScrollView {
                 VStack(spacing: 0) {
-                    if state.available(project.path) { opening } else {
+                    if state.available(project.path) { opening(Self.across(room.size.width)) } else {
                         ProjectGone(state: state, project: project).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 30)
                     }
                     chats
@@ -95,7 +101,7 @@ struct ProjectPage: View {
         .environment(\.chatType, .beside(terminal: state.terminals.fontSize))
         // The chat that is written here is the project's as it is now: its harness, its model and its engine.
         .onChange(of: Basis(state), initial: true) { state.settleDraft() }
-        .onChange(of: project.path) { state.drafts.choosing = false; setting = false; state.worktreeFault = "" }
+        .onChange(of: project.path) { state.drafts.choosing = false; setting = nil; state.worktreeFault = "" }
         .task(id: project.path) {
             let path = project.path
             state.refreshInstructions(path)
@@ -118,7 +124,11 @@ struct ProjectPage: View {
                 try? await Task.sleep(for: .seconds(600))
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await state.lookAtKeeping() } }
+        // The tray says how long the instructions are, and they may have been written in an editor meanwhile.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            state.refreshInstructions(project.path)
+            Task { await state.lookAtKeeping() }
+        }
     }
 
     /// What the page's chat is made of.
@@ -137,66 +147,51 @@ struct ProjectPage: View {
         @MainActor init(_ state: PickerState) { (path, branch, chats, round, saysFolder) = (state.path, state.repository?.branch, state.terminals.chats.count, state.places.round, state.place.saysFolder) }
     }
 
-    @ViewBuilder private var opening: some View {
+    /// `width`: the field's and the tray's.
+    @ViewBuilder private func opening(_ width: CGFloat) -> some View {
         let field = ProjectField(loose: loose, terminal: state.opensInTerminal, choosing: Binding { state.drafts.choosing } set: { state.drafts.choosing = $0 }) { if let draft = state.draft { state.begin(draft) } }
         VStack(spacing: 18) {
             ChatOpening.Title(folder: project.path)
             VStack(alignment: .leading, spacing: 12) {
-                if !state.takesWords || state.draft == nil {
-                    ProjectTerminalField(state: state, field: field)
-                } else if let draft = state.draft, let conversation = draft.conversation {
-                    ChatComposer(state: state, chat: draft, conversation: conversation, page: field, high: true)
-                        // The person asks for it, also before the field is there: then the field hears of it once it is.
-                        .onChange(of: state.drafts.focus, initial: true) { _, wanted in
-                            guard wanted == project.path else { return }
-                            (state.drafts.focus, state.drafts.passing) = (nil, nil)
-                            Task { ChatAttachments.focus(conversation) }
-                        }
-                        // The panel gives the keyboard back.
-                        .onChange(of: state.drafts.choosing) { _, open in if !open, state.screen == .projects, !state.searching { ChatAttachments.focus(conversation) } }
-                        // Another project's page, in the same place.
-                        .onChange(of: project.path) { if state.asksForKeyboard(project.path) { ChatAttachments.focus(conversation) } }
-                    // Under the field, which stays where it is.
-                    if conversation.folderTrust != nil { ChatFolderTrustCard(conversation: conversation) }
+                ProjectTray(state: state, width: width, open: $setting, show: open) {
+                    if !state.takesWords || state.draft == nil {
+                        ProjectTerminalField(state: state, field: field)
+                    } else if let draft = state.draft, let conversation = draft.conversation {
+                        ChatComposer(state: state, chat: draft, conversation: conversation, page: field, high: true)
+                            // The person asks for it, also before the field is there: then the field hears of it once it is.
+                            .onChange(of: state.drafts.focus, initial: true) { _, wanted in
+                                guard wanted == project.path else { return }
+                                (state.drafts.focus, state.drafts.passing) = (nil, nil)
+                                Task { ChatAttachments.focus(conversation) }
+                            }
+                            // The panel gives the keyboard back.
+                            .onChange(of: state.drafts.choosing) { _, open in if !open, state.screen == .projects, !state.searching { ChatAttachments.focus(conversation) } }
+                            // Another project's page, in the same place.
+                            .onChange(of: project.path) { if state.asksForKeyboard(project.path) { ChatAttachments.focus(conversation) } }
+                    }
                 }
+                .zIndex(1)
+                // Under the field, which stays where it is.
+                if state.takesWords, let conversation = state.draft?.conversation, conversation.folderTrust != nil { ChatFolderTrustCard(conversation: conversation) }
             }
         }
         // Over the line and the chats under it: the lists of commands and files hang down from the field.
         .zIndex(1)
-        line.padding(.top, 12)
         // A note has its place in the room over the chats, so that they stay where they are.
-        notes.padding(.top, 8).padding(.bottom, 10).frame(minHeight: 38, alignment: .top)
-    }
-
-    /// Where the next chat works, how its model is, how the project's check went, and the way to what each chat is given.
-    private var line: some View {
-        let word = ProjectWord.of(state)
-        return ProjectLine {
-            if !loose, let repository = state.repository { ProjectPlaceMenu(state: state, repository: repository) }
-            if let said = word.inLine ? word : ProjectWord.leaves(state) { ProjectWordView(state: state, word: said) { choose() } }
-            if let check = state.checkWord { ProjectCheckView(state: state, word: check) }
-            // What these chats write is in a folder of the app's that nobody would look for.
-            if loose {
-                Button("Show in Finder") { state.revealLoose() }.buttonStyle(.plain).fixedSize().help(shortened(LooseChats.folder))
-            }
-            Button(loose ? "Settings…" : "Project Settings…") { setting = true }
-                .buttonStyle(.plain).fixedSize()
-                .panel(isPresented: $setting, arrowEdge: .bottom) { ProjectSettingsPanel(state: state, open: open) }
-                .help(loose ? "Keep to This Folder and Launch Options" : "Instructions, Keep to This Folder, Network, Check After Each Turn and Launch Options")
-        }
-        // As tall with the place's menu as without it.
-        .font(.system(size: ProjectLineType.size)).foregroundStyle(ChatInk.secondary).frame(minHeight: 21)
+        notes.padding(.top, 10).padding(.bottom, 10).frame(minHeight: 40, alignment: .top)
     }
 
     /// Opens the panel where what is wrong is chosen: the harness's or the model's.
     private func choose() { state.drafts.panel = state.harness.unavailable.isEmpty ? .model : .harness }
 
-    /// What there is to say besides, a line each, and none without it: what would keep the chat from beginning, what became of
-    /// its worktree, what the app says of the last step, a chat that Claude Code is about to delete, an update of the harness, and a merge that git was stopped in.
+    /// What there is to say, a line each, and none without it: what would keep the chat from beginning, with what helps, and that
+    /// what is written leaves this Mac; what became of its worktree, what the app says of the last step, a chat that Claude Code is about to delete, an update of the harness, and a merge that git was stopped in.
     @ViewBuilder private var notes: some View {
         let word = ProjectWord.of(state)
         VStack(spacing: 7) {
-            if !word.inLine { ProjectWordView(state: state, word: word) { choose() } }
+            if !word.isEmpty { ProjectWordView(state: state, word: word) { choose() } }
+            // Also where something is in the way: it is to be known before anything is written.
+            if word.tone == .warning || word.sign == .busy, let leaves = ProjectWord.leaves(state) { ProjectWordView(state: state, word: leaves) {} }
             if state.worktreeBusy {
                 HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("git is checking out the files…") }.accessibilityElement(children: .combine)
             } else if !state.worktreeFault.isEmpty {
@@ -219,9 +214,9 @@ struct ProjectPage: View {
         .font(.system(size: ProjectLineType.size)).foregroundStyle(ChatInk.secondary).padding(.horizontal, Self.inset)
     }
 
-    /// Opens a setting's sheet over the window, once the popover is on its way out.
+    /// Opens a setting's own window over this one, once the popover is on its way out: a sheet can't hang on a popover that closes.
     private func open(_ kind: ProjectSetting.Kind) {
-        setting = false
+        setting = nil
         switch kind {
         case .instructions: state.showInstructions()
         case .options: state.show(.options)
@@ -247,50 +242,8 @@ struct ProjectPage: View {
     }
 }
 
-/// The size of the words under the field.
+/// The size of the words on the tray and under it.
 enum ProjectLineType { static let size: CGFloat = 12 }
-
-/// The line under the field: its items beside each other in the middle, and in as many rows as they need in a narrow window.
-struct ProjectLine<Items: View>: View {
-    @ViewBuilder let items: Items
-    var body: some View { CentredRows(gap: 14, between: 5) { items } }
-}
-
-/// Lays its views out in rows, each row in the middle. One wider than a row has a row to itself, and what it needs in height.
-struct CentredRows: Layout {
-    var gap: CGFloat
-    var between: CGFloat
-
-    private func rows(_ views: Subviews, _ width: CGFloat) -> [(items: [(index: Int, size: CGSize)], size: CGSize)] {
-        var rows: [(items: [(index: Int, size: CGSize)], size: CGSize)] = []
-        for index in views.indices {
-            var size = views[index].sizeThatFits(.unspecified)
-            if size.width > width { size = views[index].sizeThatFits(ProposedViewSize(width: width, height: nil)) }
-            if size.width == 0 { continue }
-            if let last = rows.last, last.size.width + gap + size.width <= width {
-                rows[rows.count - 1].items.append((index, size))
-                rows[rows.count - 1].size = CGSize(width: last.size.width + gap + size.width, height: max(last.size.height, size.height))
-            } else { rows.append(([(index, size)], size)) }
-        }
-        return rows
-    }
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? .infinity, rows = rows(subviews, width)
-        return CGSize(width: width.isFinite ? width : rows.map(\.size.width).max() ?? 0,
-                      height: rows.map(\.size.height).reduce(0, +) + between * CGFloat(max(0, rows.count - 1)))
-    }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
-        for row in rows(subviews, bounds.width) {
-            var x = bounds.midX - row.size.width / 2
-            for item in row.items {
-                subviews[item.index].place(at: CGPoint(x: x, y: y + (row.size.height - item.size.height) / 2), proposal: ProposedViewSize(item.size))
-                x += item.size.width + gap
-            }
-            y += row.size.height + between
-        }
-    }
-}
 
 /// The field where a new chat opens in a terminal, or its harness has no Chat view: nothing is written here, and the
 /// button at its end opens the terminal, where the first message is written.

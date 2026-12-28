@@ -66,6 +66,14 @@ enum ChatFileWords {
         }
         return []
     }
+    /// The last line of the files that follow a message's line, after an empty one, or that line where none do.
+    static func end(of lines: [String], after line: Int) -> Int {
+        var at = line + 1
+        if at < lines.count, lines[at].isEmpty { at += 1 }
+        let first = at
+        while at < lines.count, let (_, count) = head(lines[at]), at + count < lines.count { at += 1 + count }
+        return at > first ? at - 1 : line
+    }
     private static func head(_ line: String) -> (path: String, lines: Int)? {
         guard line.hasPrefix("[File: /"), line.hasSuffix("]") else { return nil }
         let inside = String(line.dropFirst(7).dropLast())

@@ -135,17 +135,14 @@ enum AcpHistory {
             let text = ChatMidway.bare(text.trimmingCharacters(in: .whitespacesAndNewlines))
             guard !text.isEmpty else { return }
             // One that was read within a turn stays in it, whatever the records say of the prompt it took the place of.
-            if open, ChatMidway.isOne(text, orStopped: true) {
-                stop = .endTurn
-                events.append(.user(id: next(), ChatUserMessage.restored(text)))
-                return
+            if open, ChatMidway.isOne(text, orStopped: true) { stop = .endTurn } else {
+                close()
+                goesOn = false
+                turns += 1
+                events.append(.turnStarted(id: "\(tag)-turn-\(turns)"))
+                open = true
             }
-            close()
-            goesOn = false
-            turns += 1
-            events.append(.turnStarted(id: "\(tag)-turn-\(turns)"))
-            open = true
-            events.append(.user(id: next(), ChatUserMessage.restored(text)))
+            for one in ChatMidway.apart(text) { events.append(.user(id: next(), ChatUserMessage.restored(one))) }
         }
         mutating func text(_ text: String?) {
             guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, began() else { return }

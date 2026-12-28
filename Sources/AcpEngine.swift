@@ -1963,7 +1963,9 @@ actor AcpEngine: ChatEngine {
         // or a file. Text without an id is a message of its own, as Copilot says one it stopped and the next.
         let agentID = update["messageId"]?.string
         let same = agentID != nil ? agentID == replayed?.agent : piece.text.isEmpty && replayed?.agent == nil
-        if var said = replayed, turn != nil, same {
+        // Several that went in together are pieces of one message too, and each is the person's own.
+        let next = same && !piece.text.isEmpty && replayed.map { ChatMidway.isOne($0.message.text, orStopped: true) } == true
+        if var said = replayed, turn != nil, same, !next {
             said.message.text += piece.text
             said.message.attachments += piece.attachments
             replayed = said
@@ -1971,11 +1973,14 @@ actor AcpEngine: ChatEngine {
             return
         }
         // One that was read within a turn stays in it.
-        if turn != nil, !ChatMidway.isOne(piece.text, orStopped: true) { close(.endTurn) }
+        if turn != nil, !next, !ChatMidway.isOne(piece.text, orStopped: true) { close(.endTurn) }
         if turn == nil { open() }
-        messages += 1
-        replayed = ("\(tag)-\(messages)", piece, agentID)
-        emit(.user(id: "\(tag)-\(messages)", Self.restored(piece)))
+        for text in ChatMidway.apart(piece.text) {
+            messages += 1
+            piece.text = text
+            replayed = ("\(tag)-\(messages)", piece, agentID)
+            emit(.user(id: "\(tag)-\(messages)", Self.restored(piece)))
+        }
     }
 
     /// What a call is given, as the agent says it. Mistral Vibe says a subagent's name only in the title of the call that starts it,

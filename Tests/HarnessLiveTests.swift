@@ -843,6 +843,13 @@ extension Tests {
         run.say("read after the step", began && ended && time == "Read after this step" && own(chat).count == 1 && chat.turns.last?.stop == .endTurn && first == [waits(5, "one > \(way(1))"), "a command done", "Say hello now"]
                 && run.file(way(1)) != nil && asked.contains("Say hello now") && (run.harness == "claude" || asked.contains(ChatMidway.line)) && run.all(chat).contains("Hello"), "began \(began) ended \(ended) “\(time)” \(how(chat))")
 
+        do { try await chat.send(waits(5, "both > \(way(4))")) } catch { print("LIVE midway: \(error)") }
+        let both = await until(patience, chat) { runs(way(4), chat) }, together = ["Say hello first", "Say hello second"]
+        for words in together { await write(chat, words) }
+        let through = await until(patience, chat) { !chat.busy && chat.queued.isEmpty && chat.turns.last?.stop != nil }
+        func messages(_ turn: ChatTurn?) -> [String] { users(turn).filter { !$0.hasPrefix("a command") } }
+        run.say("two read after one step", both && through && messages(own(chat).last) == [waits(5, "both > \(way(4))")] + together, how(chat))
+
         if chat.capabilities.adding == .kept {
             do { try await chat.send(waits(5, "two > \(way(2))")) } catch { print("LIVE midway: \(error)") }
             let began = await until(patience, chat) { runs(way(2), chat) }, before = run.asked
@@ -882,8 +889,17 @@ extension Tests {
             again.load(ChatHistory.read(harness: "claude", folder: run.project, session: id, claude: run.claudeHome.map { $0.appendingPathComponent("projects") } ?? Sessions.root, pictures: nil))
         }
         let bye = await run.turn(again, "Say hello again")
-        run.say("said again", bye.ended && users(own(again).first).filter { !$0.hasPrefix("a command") } == [waits(5, "one > \(way(1))"), "Say hello now"], how(again))
+        run.say("said again", bye.ended && messages(own(again).first) == [waits(5, "one > \(way(1))"), "Say hello now"] && messages(own(again).dropFirst().first) == [waits(5, "both > \(way(4))")] + together, how(again))
         await run.end(again)
+        // And as the app reads the records before the harness has started. The checks' program leads one of the places away from the run's.
+        var places = AcpHistory.Places()
+        places.hermes = homeURL.appendingPathComponent(".hermes/state.db")
+        let read = chat.session.flatMap { id in
+            run.harness == "hermes" ? AcpHistory.read(harness: run.harness, session: id, folder: run.project, places: places)
+                : ChatHistory.read(harness: run.harness, folder: run.project, session: id, claude: run.claudeHome.map { $0.appendingPathComponent("projects") } ?? Sessions.root,
+                                   codex: run.codexHome ?? CodexStore.root, pictures: nil)
+        }?.turns.filter { !users($0).isEmpty } ?? []
+        run.say("read from the records", messages(read.first) == [waits(5, "one > \(way(1))"), "Say hello now"] && messages(read.dropFirst().first) == [waits(5, "both > \(way(4))")] + together, "\(read.map { users($0) })")
     }
 
     /// Messages for the turn with a model that answers at once: its next step may begin as the cancel that makes room for one is on its way.

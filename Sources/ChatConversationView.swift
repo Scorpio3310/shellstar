@@ -559,8 +559,6 @@ struct ChatUserBubble: View {
         // quietly.
         let parted = ChatUndo.parted(message.text, harness: conversation.map { Harness.named($0.harness).name } ?? "The harness")
         let said = parted.text
-        // With the line that went along with one the model read while it worked: as it was sent.
-        let whole = parted.midway.map { [parted.whole, $0].filter { !$0.isEmpty }.joined(separator: "\n\n") } ?? parted.whole
         let long = Self.long(said)
         // A match of find inside it opens it.
         let open = opened || !long || (mark.map { !ChatFinding.ranges(of: $0.query, in: said).isEmpty } ?? false)
@@ -575,7 +573,7 @@ struct ChatUserBubble: View {
                     Text(ChatTimes.short(time)).font(type.metaFont).foregroundStyle(ChatInk.secondary).padding(.trailing, 4)
                         .help(time.formatted(date: .complete, time: .shortened))
                 }
-                ChatCopyButton(text: whole, label: "Copy Message")
+                ChatCopyButton(text: parted.whole, label: "Copy Message")
                 if editable {
                     ChatIconButton(symbol: "pencil", label: "Edit Message") { conversation?.edit(id) }
                 }
@@ -619,7 +617,7 @@ struct ChatUserBubble: View {
         }
         .onHover { hovering = $0 }
         .contextMenu {
-            Button("Copy Message") { ChatCopy.put(whole) }
+            Button("Copy Message") { ChatCopy.put(parted.whole) }
             if editable { Button("Edit Message") { conversation?.edit(id) } }
             if keepable { Button(KeepablePrompt.title) { if let prompt = KeepablePrompt(message) { keep(prompt) } } }
             if let conversation {
@@ -631,7 +629,7 @@ struct ChatUserBubble: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Your message")
         .accessibilityActions {
-            Button("Copy Message") { ChatCopy.put(whole) }
+            Button("Copy Message") { ChatCopy.put(parted.whole) }
             if editable { Button("Edit Message") { conversation?.edit(id) } }
             if keepable { Button(KeepablePrompt.title) { if let prompt = KeepablePrompt(message) { keep(prompt) } } }
         }

@@ -60,6 +60,7 @@ extension Tests {
     /// Part of SHELLSTAR_TEST_ONLY=chatcommands, and alone SHELLSTAR_TEST_ONLY=midway.
     static func chatMidway() async throws {
         chatMidwayLine()
+        chatMidwayTogether()
         try await chatMidwayBetween()
         try await chatMidwayBetweenTurns()
         try await chatMidwayOwnWays()
@@ -100,6 +101,46 @@ extension Tests {
     }
 
     /// An agent without a way of its own: the prompt is cancelled once a step is over, and the message goes in its place, in the same turn.
+    /// Several that were read after one step, which a harness keeps as one message.
+    static func chatMidwayTogether() {
+        let one = ChatMidway.told("Also the tax"), two = ChatMidway.told("At the end\n\nsay the sum"), stopped = ChatMidway.told("Not that one", stopping: true), bare = ChatMidway.told("")
+        let note = ChatLineNote(path: "/p/cart.ts", lines: [.init(text: "let a = 1")], place: .lines(3, 3), words: "Why?"), noted = ChatMidway.told(ChatLineNote.told([note], "The rest is fine", folder: "/p"))
+        let read = ChatFileWords.section("/p/a.txt", "beans\n\n" + ChatMidway.line), filed = one + "\n[Image: /p/x.png]\n\n" + read + "\n" + ChatFileWords.section("/p/b.txt", nil)
+        for gap in ["\n\n", "\n"] {
+            for all in [[one, two], [two, stopped, one], [bare, one], [noted, one, noted], [filed, one, filed], [filed, bare]] {
+                let got = ChatMidway.apart(all.joined(separator: gap))
+                check(got == all, "Several read after one step are each a message of its own: \(got)")
+            }
+        }
+        // Whatever the person writes stays one message.
+        for text in ["Go", one, filed, noted, "What is this?\n\n" + ChatMidway.line + "\n\nIt stood in my chat.", "It said:\n" + ChatMidway.line + "\nWhy?\n\n" + ChatMidway.line,
+                     "Is \u{201C}" + ChatMidway.line + "\u{201D} yours?\n\n" + ChatMidway.line, one + "\n\nAnd more"] {
+            check(ChatMidway.apart(text) == [text], "What only has the line in it is one message: \(ChatMidway.apart(text))")
+        }
+        check(ChatMidway.isOne(filed) && ChatMidway.isOne(one + "\n\n" + two) && !ChatMidway.isOne(one + "\n\nAnd more") && !ChatMidway.isOne(stopped) && ChatMidway.isOne(stopped, orStopped: true),
+              "One with files behind the line was read within its turn as well")
+        // From the records, and from there in everything that has the words.
+        for gap in ["\n\n", "\n"] {
+            var built = AcpHistory.Builder("vibe"), chat = ChatTranscript(session: ChatSession(harness: "vibe", folder: "/p", model: "m", permission: .ask))
+            built.prompt("Go")
+            built.call("a", name: "bash", input: ["command": "npm test"])
+            built.result("a", output: "ok", failed: false)
+            built.prompt([noted, two].joined(separator: gap))
+            built.text("Done.")
+            built.prompt("Next")
+            for event in built.end() { chat.apply(event) }
+            let messages: [String] = chat.turns[0].items.compactMap { if case .user(let message) = $0.content { message.text } else { nil } }
+            let parts = messages.map { ChatUndo.parted($0) }, told = parts.map { $0.midway != nil }
+            check(chat.turns.count == 2 && parts.map(\.text) == ["Go", "The rest is fine", "At the end\n\nsay the sum"] && parts.map(\.onLines.count) == [0, 1, 0] && parts[1].onLines.first?.words == "Why?" && told == [false, true, true],
+                  "Two in one record are two bubbles of the turn, each with its notes: \(chat.turns.count) \(parts)")
+            var texts: [String] = ChatBlock.of(chat.turns).flatMap { ChatFinding.texts($0) }
+            texts += parts.map(\.whole)
+            texts += messages.compactMap { KeptPrompt.words(of: $0) }
+            texts.append(ChatCopy.conversation(chat.turns))
+            check(!texts.contains { $0.contains("Sent while") } && texts.contains("At the end\n\nsay the sum"), "The app's line is in no find, no copy and no kept prompt: \(texts)")
+        }
+    }
+
     static func chatMidwayBetween() async throws {
         for harness in ["vibe", "copilot", "omp"] {
             let agent = StepAgent(harness), engine = AcpEngine(harness: harness, grace: .milliseconds(600)) { _, _ in agent.program.agent }, watch = AcpWatch(engine)
@@ -526,6 +567,22 @@ extension Tests {
         check(chat.turns.count == 2 && !users(chat).contains("") && users(chat).filter { !$0.hasPrefix("“") } == ["Go", "Also the tax", "Then the notes"] && chat.turns[0].items.contains { if case .user(let message) = $0.content { ChatMidway.isOne(message.text) } else { false } },
               "Said again, it stands in the turn it was read in, and empty messages are none: \(chat.turns.count) \(users(chat))")
         await engine.stop()
+        // Several read after one step: in one text, as Mistral Vibe says them, or each a piece of the same message.
+        for whole in [true, false] {
+            let agent = StepAgent("vibe", other: { program, method, _ in
+                guard method == "session/load" else { return false }
+                func user(_ id: String, _ text: String) { program.update(#"{"sessionUpdate":"user_message_chunk","messageId":"\#(id)","content":{"type":"text","text":\#(AcpJSON.string(text).text)}}"#) }
+                user("1", "Go"); program.words("One.")
+                if whole { user("2", ChatMidway.told("Also the tax") + "\n\n" + ChatMidway.told("And the notes")) } else { user("2", ChatMidway.told("Also the tax")); user("2", ChatMidway.told("And the notes")) }
+                program.words("Two."); user("3", "Then "); user("3", "the sum"); program.words("Three.")
+                return false
+            })
+            let engine = AcpEngine(harness: "vibe", grace: .milliseconds(600)) { _, _ in agent.program.agent }, watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask, resume: "ses_1"))
+            let chat = await watch.wait { users($0).last == "“Three.”" }
+            check(chat.turns.count == 2 && users(chat).filter { !$0.hasPrefix("“") } == ["Go", "Also the tax", "And the notes", "Then the sum"], "Said again, each stands in the turn by itself, \(whole ? "from one text" : "from two pieces"): \(chat.turns.count) \(users(chat))")
+            await engine.stop()
+        }
     }
 
     /// Pi's `steer`, and `clear_queue`, which gives back what waits.

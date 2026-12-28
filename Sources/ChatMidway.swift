@@ -56,10 +56,34 @@ enum ChatMidway {
     /// A message for the turn, with the line that a step was stopped for it in place of the other.
     static func stopping(_ text: String) -> String { text.hasSuffix(line) ? text.dropLast(line.count) + stopped : text }
     static func tells(_ line: Substring) -> Bool { known.contains { $0 == line } }
-    /// Whether a message was read within a turn: it ends with the line. `orStopped`: one that a step was stopped for is too, where only
-    /// the step was.
+    /// Whether a message was read within a turn: it ends with the line, but for its files. `orStopped`: one that a step was stopped for is
+    /// too, where only the step was.
     static func isOne(_ text: String, orStopped: Bool = false) -> Bool {
-        text.split(separator: "\n").last.map { $0 == line || orStopped && $0 == stopped } ?? false
+        (read(text).last?.line ?? text.split(separator: "\n").last).map { $0 == line || orStopped && $0 == stopped } ?? false
+    }
+    /// The messages that went in together after one step: a harness may keep them as one, under one another. Only the app's own line parts
+    /// them, and only where each of them has it: else it is one message, whatever stands in it.
+    static func apart(_ text: String) -> [String] {
+        let all = read(text)
+        return all.count > 1 ? all.map(\.text) : [text]
+    }
+    /// Each message with its line, as `told` puts it: by itself, after an empty one. None where words are left that have no line.
+    private static func read(_ text: String) -> [(text: String, line: Substring)] {
+        guard known.contains(where: text.contains) else { return [] }
+        let lines = text.components(separatedBy: "\n")
+        var all: [(text: String, line: Substring)] = [], from = 0, at = 0
+        while at < lines.count {
+            defer { at += 1 }
+            guard tells(lines[at][...]), at == from || lines[at - 1].isEmpty else { continue }
+            let line = lines[at][...]
+            // Its pictures and files, which went behind its words (`ChatUserMessage.parts`).
+            while at + 1 < lines.count, lines[at + 1].hasPrefix("[Image: /"), lines[at + 1].hasSuffix("]") { at += 1 }
+            at = ChatFileWords.end(of: lines, after: at)
+            all.append((lines[from ... at].joined(separator: "\n"), line))
+            while at + 1 < lines.count, lines[at + 1].isEmpty { at += 1 }
+            from = at + 1
+        }
+        return from == lines.count ? all : []
     }
     /// The person's words of a message that didn't go after all.
     static func plain(_ text: String) -> String { isOne(text, orStopped: true) ? ChatUndo.parted(text).whole : text }

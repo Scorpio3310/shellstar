@@ -353,8 +353,8 @@ enum ChatCopy {
         for turn in turns {
             for item in turn.items where item.parent == nil {
                 switch item.content {
-                case .user(let message) where !message.text.isEmpty:
-                    parts.append("**You:**\n\n" + message.text.split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n"))
+                case .user(let message) where !ChatMidway.plain(message.text).isEmpty:
+                    parts.append("**You:**\n\n" + ChatMidway.plain(message.text).split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n"))
                 case .assistant(let text) where !text.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
                     parts.append(text.text.trimmingCharacters(in: .whitespacesAndNewlines))
                 default:

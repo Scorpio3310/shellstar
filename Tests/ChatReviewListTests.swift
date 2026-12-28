@@ -167,6 +167,7 @@ extension Tests {
         try await undoReviewTurns(root)
         try await undoReviewOwners(root)
         try await undoReviewCut(root)
+        try await undoReviewUnasked(root)
         try await undoReviewCompany(root)
         try await undoReviewAtWork(root)
         try await undoReviewMany(root)
@@ -328,6 +329,37 @@ extension Tests {
             if index == 0 { check(await chat.takeBack([it.file(name)!]).isEmpty, "company: a file goes back") } else { try chat.revert([0], of: it.file(name)!) }
             check(bench.read(name) == "1\n2\n" && it.keeper.company.ended(other) == ["Add codes"], "company: the other chat's turn knows who put \(name) back")
         }
+    }
+    /// A turn that no message began goes on from an older picture: what the person wrote since is none of its work.
+    @MainActor private static func undoReviewUnasked(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review unasked"), bench = it.bench, chat = it.chat
+        for name in ["a.txt", "mine.txt"] { try bench.write(name, "1\n") }
+        await it.keeper.store(bench.project).warm()
+        func alone(_ id: String, _ work: () throws -> Void) async throws {
+            // Some disks write down a moment that is a little old already.
+            try await Task.sleep(for: .milliseconds(400))
+            await it.engine.say(.turnStarted(id: id), .toolStarted(id: "run-" + id, name: "Bash", kind: .execute, title: "make"), .toolFinished(id: "run-" + id, output: "", failed: false))
+            try await it.until { chat.busy && chat.turns.last?.id == id }
+            try work()
+            await it.engine.say(.turnEnded(.endTurn, usage: nil))
+            try await it.until { !chat.busy }
+            _ = await chat.undo.result(of: id)
+        }
+        try await it.turn { try bench.write("a.txt", "2\n") }
+        try bench.write("mine.txt", "mine\n")
+        try bench.write("letter.txt", "mine\n")
+        try await alone("alone") { try bench.write("made.txt", "x\n") }
+        check(chat.undo.turns["alone"]?.files.map(\.shown) == ["made.txt"] && it.names == ["a.txt", "made.txt"], "unasked: what was written before it began isn't its own: \(it.names)")
+        let again = try await it.again()
+        check(again.standing.count == 2, "unasked: nor after a new start: \(again.standing.map(\.path))")
+        // With something left at work by the turn before, whose it is isn't known: it is said, and doesn't count.
+        chat.undo.leaves = { _ in ["watch.py"] }
+        let before = try await it.turn { try bench.write("a.txt", "3\n") }
+        guard await it.comes({ chat.undo.writing != nil }) else { return check(false, "unasked: a program is left at work") }
+        try bench.write("watched.txt", "x\n")
+        try await alone("second") { try bench.write("more.txt", "x\n") }
+        check(await it.comes { chat.undo.later[before] != nil } && chat.allChanges.maybe.map(\.path) == [bench.path("watched.txt")] && it.names == ["a.txt", "made.txt", "more.txt"],
+              "unasked: what a program left at work may have written stands apart: \(chat.allChanges.maybe.map(\.path)) \(it.names)")
     }
     /// The app went in the middle of a turn, and the person wrote on until it was opened again: the turn's last picture has that too.
     @MainActor private static func undoReviewCut(_ root: URL) async throws {

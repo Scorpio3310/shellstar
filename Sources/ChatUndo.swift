@@ -295,6 +295,13 @@ final class ChatUndo {
         let ticket = store.mark(chat, turn, name: name())
         unasked = (ticket, turn)
         keeper.company.began(ticket.id, folder: store.folder, chat: chat, name: name())
+        // What changed until now is none of its work, and what the turn before it left at work may have done it.
+        if let (turn, kept, _) = unfollow() {
+            store.schedule { [weak self, chat, now = Date()] store in
+                let files = store.later(kept, chat: chat, until: now) ?? []
+                Task { @MainActor in self?.came(files, after: turn, kept) }
+            }
+        }
     }
     /// A step of the turn that runs has ended that may have changed files without saying which: the folder is looked at, now or
     /// once the last look is long enough ago. `turn` is the turn, by then.

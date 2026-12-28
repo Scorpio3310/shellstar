@@ -430,6 +430,8 @@ struct UndoTurn: Codable, Equatable, Identifiable, Sendable {
     var missing: UndoReason?
     /// What had changed since that picture before the message went: the person's work, and none of the turn's.
     var prior: [UndoPath]?
+    /// No message began it, so its first picture is an older one: what had changed before this moment is none of its work.
+    var from: Date?
     /// The app was gone before the turn's end, and the picture after it is of the next start: what the person changed until
     /// then is in it too.
     var cut: Bool?
@@ -631,6 +633,8 @@ actor TurnUndo {
         var missing: UndoReason?
         /// When the message went, where that was before its picture.
         var went: UndoMoment?
+        /// When a turn began that no message began.
+        var from: Date?
     }
     private var starts: [UUID: Start] = [:]
     /// The turns under way as they are written down beside the copies, for the next start should the app go before they
@@ -708,11 +712,13 @@ actor TurnUndo {
     /// A turn of `chat` began that no message began. It goes on from the last picture there is by now: one that is taken
     /// from here on, as before another chat's message, may have some of what this turn does in it.
     nonisolated func mark(_ chat: String, _ turn: UndoTurn? = nil, name: String = "") -> UndoTicket {
-        let ticket = UndoTicket(chat: chat)
-        schedule { store in
+        let ticket = UndoTicket(chat: chat), from = Date()
+        var turn = turn
+        turn?.from = from
+        schedule { [turn] store in
             store.begun[ticket.chat, default: 0] += 1
             let book = try? store.opened()
-            let start = Start(picture: book?.last, head: book?.head, missing: book?.last == nil ? .late : nil)
+            let start = Start(picture: book?.last, head: book?.head, missing: book?.last == nil ? .late : nil, from: from)
             store.starts[ticket.id] = start
             ticket.settle(start.picture.map { .taken(picture: $0, head: start.head) } ?? .refused(.late))
             store.note(ticket, start, turn, name)
@@ -788,7 +794,9 @@ actor TurnUndo {
                 var turn = UndoTurn(harness: "", turn: "", began: .distantPast, ended: .distantPast)
                 (turn.before, turn.after, turn.prefix) = (before, picture, prefix)
                 guard let ground else { return .busy }
-                try sum(&turn, ground, try scene(picture), most: .max, inner: .look)
+                let now = try scene(picture)
+                if let from = start.from { turn.prior = try prior(from: ground, to: now, UndoMoment(from)) }
+                try sum(&turn, ground, now, most: .max, inner: .look)
                 return .seen(turn)
             }
         } catch {
@@ -926,6 +934,7 @@ actor TurnUndo {
         }
         if let why = start.missing, why.lasts || why == .off { return .failure(why) }
         var turn = turn, last: String?
+        turn.from = start.from
         do throws(UndoReason) {
             return .success(try held { () throws(UndoReason) -> UndoTurn? in
                 let after = try take(.end)
@@ -1020,7 +1029,7 @@ actor TurnUndo {
         turn.headAfter = book?.head
         turn.prefix = prefix
         guard turn.before != after else { return false }
-        let before = try scene(turn.before), after = try scene(after)
+        let before = try scene(turn.before), after = try scene(after), went = went ?? turn.from.map { UndoMoment($0) }
         if let went {
             let prior = try self.prior(from: before, to: after, went)
             turn.prior = prior.isEmpty ? nil : prior
@@ -1031,8 +1040,9 @@ actor TurnUndo {
 
     /// What has changed since the end of the chat's last turn, for one that left something at work: up to now, or up to the message
     /// `next`, whose turn it is not. It is written down with the turn and is no part of it: the person may have changed it, and an
-    /// undo leaves it. Nil when that is not known. What another chat's turn changed meanwhile is that one's.
-    func later(_ id: UUID, chat: String, next: UndoTicket? = nil) -> [UndoFile]? {
+    /// undo leaves it. Nil when that is not known. What another chat's turn changed meanwhile is that one's. `until`: a turn that no
+    /// message began has begun then, and what changed after it may be its work.
+    func later(_ id: UUID, chat: String, next: UndoTicket? = nil, until: Date? = nil) -> [UndoFile]? {
         guard let end = ends[chat], end.turn == id else { return nil }
         ends[chat] = nil
         do throws(UndoReason) {
@@ -1045,6 +1055,10 @@ actor TurnUndo {
                 var turn = UndoTurn(harness: "", turn: "", began: .distantPast, ended: .distantPast)
                 (turn.before, turn.after, turn.prefix) = (end.picture, now, prefix)
                 if end.picture != now { try sum(&turn, try scene(end.picture), try scene(now), most: .max, inner: .look) }
+                if let until, end.picture != now {
+                    let old = Set(try prior(from: scene(end.picture), to: scene(now), UndoMoment(until)))
+                    turn.files.removeAll { !old.contains($0.path) }
+                }
                 let others = Set((book?.turns ?? []).filter { $0.id != id && $0.ended > end.at }.flatMap { $0.files + ($0.inner ?? []).flatMap(\.files) }.map(\.path))
                 let files = Array((turn.files + (turn.inner ?? []).flatMap(\.files)).filter { !others.contains($0.path) }.prefix(limits.shown))
                 guard !files.isEmpty else { return [] }

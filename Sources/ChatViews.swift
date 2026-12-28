@@ -85,7 +85,7 @@ struct ChatDetail: View {
         let hub = browsers ?? state.browsers, connections = network ?? state.network
         // The Network tab is beside the terminal, never over it: Expand Browser is the browser's.
         BrowserSplitView(open: NetworkTab.open(chat.id, network: connections, browsers: hub),
-                         full: hub.expanded.contains(chat.id) && !connections.tabs.contains(chat.id), dragged: { state.paneDrag = $0 }) {
+                         full: hub.expanded.contains(chat.id) && connections.covers[chat.id] == nil, dragged: { state.paneDrag = $0 }) {
             terminal
         } pane: {
             // A pane of its own for each chat: what one chat's page said is not shown beside another.
@@ -97,10 +97,20 @@ struct ChatDetail: View {
             if asks { hub.expanded.remove(chat.id) }
         }
     }
+    /// A click on an agent's row in the chat's frame shows what the agent does, beside the chat. The row in view is marked.
+    private var agentLinks: AgentLinks? {
+        guard AgentRecords.harnesses.contains(chat.tool) else { return nil }
+        let hub = browsers ?? state.browsers, connections = network ?? state.network, desk = state.agentDesk
+        let shown = connections.covers[chat.id] == .agents ? desk.chosen[chat.id] : nil
+        return AgentLinks(shown: shown) { [chat] agent in
+            desk.chosen[chat.id] = agent.id
+            SidePane(chat: chat.id, network: connections, browsers: hub, agents: true).show(.agents)
+        }
+    }
     /// Set aside under an expanded browser, the terminal is not where the keyboard goes: the page is. Nil: the terminal.
     private var elsewhere: (@MainActor () -> Void)? {
         let hub = browsers ?? state.browsers, id = chat.id
-        guard hub.policy.enabled, hub.shown.contains(id), hub.expanded.contains(id), !(network ?? state.network).tabs.contains(id) else { return nil }
+        guard hub.policy.enabled, hub.shown.contains(id), hub.expanded.contains(id), (network ?? state.network).covers[id] == nil else { return nil }
         return { hub.focusPage(id) }
     }
     /// Whether the terminal side shows a bar for the person under the terminal.
@@ -140,6 +150,7 @@ struct ChatDetail: View {
                 // A column of its own for each conversation: one shown in another's place does not begin scrolled to
                 // where that one was, past its own end with nothing in view (QA round 3, M10).
                 ChatConversationView(state: state, chat: chat, conversation: conversation)
+                    .environment(\.agentLinks, agentLinks)
                     .id(ObjectIdentifier(conversation))
                     .task(id: conversation.asleep) { if conversation.asleep { chat.wakeInChat() } }
             } else if chat.moving == .terminal {

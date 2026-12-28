@@ -251,6 +251,8 @@ final class PickerState {
     let firstModels = FirstModelDesk()
     /// What the chats send and get over the network. See `NetworkHub`.
     let network = NetworkHub()
+    /// Which agent each chat's page of agents shows.
+    let agentDesk = AgentDesk()
     /// The branch and the changes of the folders the chats work in, for the bar over the chat that is shown.
     let places = ChatPlaces()
     /// Search Inside Chats: what the sidebar's search finds in what was said. See ChatSearchWindow.swift. The checks give
@@ -4443,7 +4445,7 @@ final class PickerState {
     }
     /// Another tab comes to the front. The keyboard goes with it only if it was in the browser.
     private func switchTab(_ chat: OpenChat, by offset: Int) {
-        network.tabs.remove(chat.id)
+        network.uncover(chat.id)
         browsers.shown.insert(chat.id)
         browsers.stepTab(chat.id, by: offset)
     }

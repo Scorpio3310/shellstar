@@ -17,6 +17,7 @@ extension Tests {
         chatAgentRowHeights()
         try await chatCardRows()
         try await agentWork()
+        try await agentsPage(Store(fm.temporaryDirectory.appendingPathComponent("agents-page-" + UUID().uuidString)))
     }
 
     /// In the frame a row is as tall whatever its agent does, in a narrow column and in a wide one, so that nothing under it moves

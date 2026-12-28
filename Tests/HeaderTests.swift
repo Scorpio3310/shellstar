@@ -130,7 +130,7 @@ extension Tests {
         // A third page takes the names earlier, and nothing else changes.
         let three: [SidePane.Page] = [.browser, .network, .network], room = SidePanePicker.width(false, three) - SidePanePicker.width(false)
         let last = { (pages: [SidePane.Page]) in Array(stride(from: CGFloat(600), through: 200, by: -1)).last { !HeaderPlan.part($0, pages).pages.compact } ?? 0 }
-        check(abs(last(three) - last(SidePane.Page.allCases) - room) <= 1 && last(SidePane.Page.allCases) <= BrowserSplit.pane, "With another page the names go as much earlier as it is wide: at \(last(three)) points, and with two at \(last(SidePane.Page.allCases))")
+        check(abs(last(three) - last(SidePane.always) - room) <= 1 && last(SidePane.always) <= BrowserSplit.pane, "With another page the names go as much earlier as it is wide: at \(last(three)) points, and with two at \(last(SidePane.always))")
         check(plan(400 + 360, .beside(400)).pages?.parted == true && plan(400 + 360, .beside(400)).title >= HeaderPlan.shortest && !plan(400 + 360, .beside(400)).compact,
               "Beside the narrowest chat there is Chat | Terminal in words is whole, and some of the name")
         // The engine stopped, in the narrowest chat beside a pane: with every fact there is no room for a name.
@@ -256,8 +256,8 @@ extension Tests {
                                 fetch: { _, _ in Catalog(state: .ready) }, services: inert)
         let chat = OpenChat.still(folder: "/p", model: large, tool: "pi", phase: .running), id = chat.id
         let pane = SidePane(chat: id, network: network, browsers: browsers)
-        check(pane.page == nil && SidePane.Page.allCases == [.browser, .network] && SidePane.Page.network.symbol == NetworkStatus.symbol
-              && SidePane.Page.allCases.allSatisfy { NSImage(systemSymbolName: $0.symbol, accessibilityDescription: nil) != nil },
+        check(pane.page == nil && SidePane.always == [.browser, .network] && SidePane.Page.network.symbol == NetworkStatus.symbol
+              && SidePane.always.allSatisfy { NSImage(systemSymbolName: $0.symbol, accessibilityDescription: nil) != nil },
               "The side pane is closed at first, and has the browser and the network, each with its sign")
         pane.press(.browser, state)
         check(pane.page == .browser && browsers.shown == [id], "With the pane closed a press opens it at the page that was pressed: the browser")
@@ -393,7 +393,7 @@ extension Tests {
         check(window.title == SidebarWords.title(chat) && window.titleVisibility == .hidden && window.subtitle == name
               && title()?.value == "\(window.title), \(name)" && title()?.help == "Pi in ~/Sites/" + name,
               "The window is named after the chat, as its row in the sidebar is; the bar draws the name itself, a button with the folder under it, and says the harness and the path")
-        check(inView() && paneButton(found)?.text == "Show Side Pane" && SidePane.Page.allCases.allSatisfy { paneSign(found, $0) == nil } && !["Keep Mac Awake", "Open Terminal Menu"].contains(where: labels().contains)
+        check(inView() && paneButton(found)?.text == "Show Side Pane" && SidePane.always.allSatisfy { paneSign(found, $0) == nil } && !["Keep Mac Awake", "Open Terminal Menu"].contains(where: labels().contains)
               && HeaderFact.allCases.allSatisfy { fact($0) == nil } && capsule() == nil && part("oMLX status") == nil
               && button("Start oMLX") == nil && button("Reload") == nil,
               "On an ordinary day the bar has the name, Chat | Terminal and the side pane's button, and nothing else: \(barSays(window))")
@@ -887,7 +887,7 @@ extension Tests {
         let closed = place(.tools)
         check(barInView(window) && place(.pages) == nil && closed != nil && surfaceItem(window) != nil, "With the pane closed the bar ends with Chat | Terminal and the button: \(barSays(window))")
         var out: [String] = []
-        for page in SidePane.Page.allCases {
+        for page in SidePane.always {
             pane.show(page)
             for (width, share) in [(LauncherLayout.browsing.width, 0.45), (LauncherLayout.browsing.width, 0.3), (LauncherLayout.browsing.width, 0.6), (1700, 0.5), (1100, 0.45), (LauncherLayout.browsing.width, 0.45)] {
                 UserDefaults.standard.set(share, forKey: BrowserSplit.key)

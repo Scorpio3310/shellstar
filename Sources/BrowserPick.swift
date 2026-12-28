@@ -34,7 +34,7 @@ extension PickerState {
     func togglePointing() {
         guard pointEnabled, let chat = terminals.shown else { return }
         // The page comes to the front, from behind the chat's connections.
-        if !pointing { network.tabs.remove(chat.id) }
+        if !pointing { network.uncover(chat.id) }
         browsers.point(chat, !pointing)
     }
 }

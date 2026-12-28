@@ -14,7 +14,7 @@ extension PickerState {
     /// Whether the chat that is shown has its browser beside it, in front: not behind the chat's connections.
     var browserShown: Bool {
         guard let chat = terminals.shown else { return false }
-        return browsers.policy.enabled && browsers.shown.contains(chat.id) && !network.tabs.contains(chat.id)
+        return browsers.policy.enabled && browsers.shown.contains(chat.id) && network.covers[chat.id] == nil
     }
     /// The browser is for chats in the window, and only while it is on in Settings.
     var canToggleBrowser: Bool { terminals.shown != nil && browsers.policy.enabled }

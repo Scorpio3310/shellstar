@@ -349,8 +349,18 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     var problem: String?
     /// What may be watched and kept, and how new chats start.
     var policy = NetworkPolicy()
-    /// The chats whose pane beside the terminal shows the Network tab rather than the browser. See `NetworkTab`.
-    var tabs: Set<UUID> = []
+    /// What each chat's pane shows in the browser's place: its connections, or its agents. Without one it is the browser's.
+    var covers: [UUID: SidePane.Page] = [:]
+    /// The chats whose pane beside the terminal shows the Network tab. See `NetworkTab`.
+    var tabs: Set<UUID> {
+        get { Set(covers.lazy.filter { $0.value == .network }.map(\.key)) }
+        set {
+            for chat in tabs.subtracting(newValue) { covers[chat] = nil }
+            for chat in newValue.subtracting(tabs) { covers[chat] = .network }
+        }
+    }
+    /// Brings the browser to the front of a chat's pane.
+    func uncover(_ chat: UUID) { if covers[chat] != nil { covers[chat] = nil } }
     /// The page each chat's pane had in view as it was last closed: its button opens it there again.
     var lastPages: [UUID: SidePane.Page] = [:]
     /// The chats that run without a proxy of their own, whose connections the app does not see: started while Watch
@@ -497,7 +507,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
         older.remove(chat)
         own[chat] = nil
         revived.remove(chat)
-        tabs.remove(chat)
+        covers[chat] = nil
         unwatched.remove(chat)
     }
 }

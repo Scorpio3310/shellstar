@@ -174,6 +174,23 @@ enum Command: Int, CaseIterable {
     }
 }
 
+/// The View menu's Show Agents and Hide Agents, for the chat that is shown: what its agents do, in the pane beside it. Off in a chat
+/// without agents.
+@MainActor final class AgentsMenu: NSObject, NSMenuItemValidation {
+    private let state: @MainActor () -> PickerState?
+    init(state: @escaping @MainActor () -> PickerState?) { self.state = state }
+
+    @objc func toggleAgents(_ sender: NSMenuItem) {
+        guard let state = state(), state.agentsEnabled else { return }
+        state.toggleAgents()
+    }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        let state = state()
+        item.title = state?.agentsTitle ?? "Show Agents"
+        return state?.agentsEnabled == true
+    }
+}
+
 /// The View menu's Expand Browser and Show Chat Beside Browser, for the chat that is shown: its browser takes the
 /// chat's whole area, or shares it with the terminal again.
 @MainActor final class BrowserExpandMenu: NSObject, NSMenuItemValidation {
@@ -375,6 +392,11 @@ enum MainMenu {
         let network = view.addItem(withTitle: "Show Network", action: #selector(NetworkMenu.toggleNetwork(_:)), keyEquivalent: "")
         network.target = networking
         network.representedObject = networking
+        // What the chat's agents do, in the same place.
+        let working = AgentsMenu(state: browser)
+        let agents = view.addItem(withTitle: "Show Agents", action: #selector(AgentsMenu.toggleAgents(_:)), keyEquivalent: "")
+        agents.target = working
+        agents.representedObject = working
         standard("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control], to: view)
         view.addItem(.separator())
         // The text of the built-in terminal.

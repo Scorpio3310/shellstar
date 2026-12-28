@@ -519,7 +519,7 @@ extension Tests {
         launcher.contentView?.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(250))
         let bar = elements(launcher), items = (launcher.toolbar?.items ?? []).map { [$0.label, $0.paletteLabel, $0.itemIdentifier.rawValue].joined(separator: " ") }
-        let signs = SidePane.Page.allCases.map { paneSign(bar, $0)?.value ?? "none" }
+        let signs = SidePane.always.map { paneSign(bar, $0)?.value ?? "none" }
         check(state.browserShown && signs[0].hasPrefix("In view") && signs[1].hasPrefix("Behind") && launcher.toolbar?.items.last == ToolbarMarker.item(launcher, .tools)
               && bar.filter { $0.text == "Browser" && ["AXButton", "AXCheckBox"].contains($0.role) }.count == 1 && !items.contains { $0.contains("Expand") || $0.contains("Beside") },
               "With the browser shown, the bar has the side pane's two pages, of which the browser is in view, and its button last, and Expand Browser is not among them: \(signs), \(items)")

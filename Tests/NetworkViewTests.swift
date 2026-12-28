@@ -882,8 +882,8 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         func tells() -> String { side().map { HeaderRoom.wide ? $0.value : $0.help } ?? "no button" }
         /// Which page the bar says is in view. Nil: the pane is closed.
         func says(_ page: SidePane.Page?) -> Bool {
-            guard let page else { return side()?.text == "Show Side Pane" && SidePane.Page.allCases.allSatisfy { sign($0) == nil } }
-            return side()?.text == "Hide Side Pane" && SidePane.Page.allCases.allSatisfy { sign($0)?.value.hasPrefix("In view") == ($0 == page) }
+            guard let page else { return side()?.text == "Show Side Pane" && SidePane.always.allSatisfy { sign($0) == nil } }
+            return side()?.text == "Hide Side Pane" && SidePane.always.allSatisfy { sign($0)?.value.hasPrefix("In view") == ($0 == page) }
         }
         check(says(nil) && tells() == "Show the browser beside the chat (⌃⌘I). Online · 5 hosts. ↑ 332 KB ↓ 11.5 MB so far.",
               "While a chat is shown the bar has a button for the pane beside it, whose tooltip says how the chat is doing with the network: \(tells())")
@@ -918,7 +918,7 @@ func wide(_ count: Int64) -> String { NetPlaceRow.steady("curl · \(count) times
         try await settled()
         found = elements(window)
         check(says(.browser) && sign(.browser)?.help.hasPrefix("The browser is in view (⌥⌘B hides it).") == true && inView(), "It says that the browser is in view and what hides it, and every item stays in view")
-        check(found.filter { SidePane.Page.allCases.map(\.rawValue).contains($0.text) && ["AXButton", "AXCheckBox", "AXRadioButton"].contains($0.role) }.count == 2, "Each page has one place, in the bar and nowhere else")
+        check(found.filter { SidePane.always.map(\.rawValue).contains($0.text) && ["AXButton", "AXCheckBox", "AXRadioButton"].contains($0.role) }.count == 2, "Each page has one place, in the bar and nowhere else")
         /// How far the middle of the pane's first line is under the bar.
         func under(_ element: Element?) -> CGFloat { element.map { window.convertToScreen(window.contentLayoutRect).maxY - $0.frame.midY } ?? -1 }
         let address = under(found.first { $0.role == "AXButton" && $0.text == "Back" })

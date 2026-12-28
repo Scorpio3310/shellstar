@@ -129,7 +129,7 @@ struct HeaderPlan: Equatable {
 
     /// The pane's part of the bar, for a pane as wide as `width`: from its edge to the last item's end. The pages begin as far
     /// after the edge as Chat | Terminal ends before it. Their names go first.
-    static func part(_ width: CGFloat, _ shown: [SidePane.Page] = SidePane.Page.allCases) -> (pages: Pages, taken: CGFloat) {
+    static func part(_ width: CGFloat, _ shown: [SidePane.Page] = SidePane.always) -> (pages: Pages, taken: CGFloat) {
         func space(_ compact: Bool) -> CGFloat {
             width - HeaderRoom.margin - (apart - BrowserSplit.line) / 2 - SidePanePicker.width(compact, shown) - close * 2 - button
         }
@@ -141,7 +141,7 @@ struct HeaderPlan: Equatable {
     /// `capsule`: the engine's, 0 without one, and the least it can do with. `offered`: the chat has Chat | Terminal.
     /// `waits`: with the clock of a move. `pane`: how much of the bar is the side pane's.
     static func of(room: CGFloat, wanted: CGFloat, facts: [HeaderFact], capsule: (whole: CGFloat, least: CGFloat) = (0, 0), offered: Bool,
-                   waits: Bool = false, pane: SidePaneShare = .closed, pages shown: [SidePane.Page] = SidePane.Page.allCases) -> HeaderPlan {
+                   waits: Bool = false, pane: SidePaneShare = .closed, pages shown: [SidePane.Page] = SidePane.always) -> HeaderPlan {
         func plan(_ pages: Pages?, _ end: CGFloat) -> HeaderPlan {
             var plan = of(room: room, wanted: wanted, facts: facts, capsule: capsule, offered: offered, waits: waits, end: end, after: pages?.parted == true ? apart : between)
             plan.pages = pages
@@ -205,7 +205,7 @@ struct HeaderToolbar: ToolbarContent {
         let facts = HeaderFact.all(leaves: state.promptsLeave(chat), blocked: blocked, awake: chat.wakeful, networkOpen: networkOpen)
         let engine = ChatHeader.Facts(state)
         let plan = HeaderPlan.of(room: room, wanted: HeaderTitle<EmptyView>.width(name, line), facts: facts,
-                                 capsule: capsule ? (EngineCapsule.width(engine), EngineCapsule.least(engine)) : (0, 0), offered: ChatSurfacePicker.offered(chat), waits: chat.movesLater, pane: pane, pages: state.sidePane?.pages ?? SidePane.Page.allCases)
+                                 capsule: capsule ? (EngineCapsule.width(engine), EngineCapsule.least(engine)) : (0, 0), offered: ChatSurfacePicker.offered(chat), waits: chat.movesLater, pane: pane, pages: state.sidePane?.pages ?? SidePane.always)
         ToolbarItem(placement: .navigation) {
             HeaderTitle(name: name, line: line, help: HeaderMenu.place(chat), width: plan.title) {
                 HeaderMenu(state: state, chat: chat, review: review)

@@ -296,7 +296,7 @@ extension PickerState {
     /// brings the browser in front of the Network page.
     func devServer(_ chat: OpenChat, _ url: URL, _ source: DevServerSource) -> Bool {
         guard browsers.devServer(chat, url: url, source: source) else { return false }
-        if source == .link { network.tabs.remove(chat.id) }
+        if source == .link { network.uncover(chat.id) }
         return true
     }
 }

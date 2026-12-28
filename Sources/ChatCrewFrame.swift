@@ -51,6 +51,7 @@ struct ChatCrewFrame: View {
     let steps: [ChatSteps.Step]
     @Environment(\.chatScroll) private var scroll
     @Environment(\.chatType) private var type
+    @Environment(\.agentLinks) private var links
     /// Somebody is at the frame: with the pointer, the keyboard or VoiceOver.
     @State private var over = false
     @FocusState private var key: String?
@@ -169,6 +170,11 @@ struct ChatCrewFrame: View {
     // MARK: An agent
 
     private func row(_ agent: ChatAgent) -> some View {
+        if let links {
+            return ChatAgentRow(agent: agent, open: false, opens: true, away: true, shown: links.shown == agent.id, marks: marks(agent), emptied: hold.ended(agent), here: ChatCrewHere(key: $key, voice: $voice)) {
+                links.open(agent)
+            } stop: { end(agent) }
+        }
         let id = "agent:" + agent.id, opens = agent.says?.contains(where: { !$0.isWhitespace }) == true && !agent.live, open = opens && conversation.folds.shows(id, standard: false)
         return ChatAgentRow(agent: agent, open: open, opens: opens, marks: marks(agent), emptied: hold.ended(agent), here: ChatCrewHere(key: $key, voice: $voice)) {
             scroll.fold(opens: !open) { conversation.folds.flip(id) }
@@ -209,6 +215,9 @@ struct ChatAgentRow: View {
     let agent: ChatAgent
     let open: Bool
     let opens: Bool
+    /// A click shows the agent beside the chat, and doesn't open its report here. `shown`: it is the one in view there.
+    var away = false
+    var shown = false
     var marks: [String] = []
     /// It had a Stop when somebody came to the frame, and has ended since.
     var emptied = false
@@ -221,6 +230,7 @@ struct ChatAgentRow: View {
     private var traits: AccessibilityTraits {
         var traits: AccessibilityTraits = agent.live ? .updatesFrequently : []
         if !opens { _ = traits.insert(.isStaticText) }
+        if shown { _ = traits.insert(.isSelected) }
         return traits
     }
 
@@ -237,6 +247,7 @@ struct ChatAgentRow: View {
                 .padding(.leading, ChatStep.indent).padding(.top, 4).padding(.bottom, 8)
             }
         }
+        .background { if shown { RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.quinary).padding(.horizontal, -7) } }
         .font(type.stepFont).foregroundStyle(ChatInk.secondary)
         .onHover { over = $0 }
         .help(agent.task.count > ChatAgentWords.brief(agent.task).count ? String(agent.task.prefix(600)) : "")
@@ -244,7 +255,7 @@ struct ChatAgentRow: View {
 
     private var said: some View {
         let label = ChatAgentWords.spoken(agent) + marks.map { ", " + $0 }.joined()
-        let value = opens ? open ? "Expanded" : "Collapsed" : "", hint = opens ? open ? "Hides its report" : "Shows its report" : ""
+        let value = opens && !away ? open ? "Expanded" : "Collapsed" : "", hint = away ? "Shows what it does, beside the chat" : opens ? open ? "Hides its report" : "Shows its report" : ""
         return Button(action: toggle) { words }.buttonStyle(.plain).allowsHitTesting(opens)
             .accessibilityLabel(label).accessibilityValue(value).accessibilityHint(hint)
             .accessibilityAddTraits(traits).accessibilityRemoveTraits(opens ? [] : .isButton)

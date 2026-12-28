@@ -1,12 +1,15 @@
 import SwiftUI
 
-/// The pane beside a chat: which of its two pages it shows, and how it opens, closes and turns to the other. The button at
-/// the bar's end and the capsule over the pane, the View menu's items, and a site's question all go by the same two sets.
+/// The pane beside a chat: which of its pages it shows, and how it opens, closes and turns to another. The button at the bar's end
+/// and the capsule over the pane, the View menu's items, a site's question and an agent's row all go by the same two: which panes are
+/// open, and what covers the browser there.
 @MainActor struct SidePane {
     enum Page: String, CaseIterable {
-        case browser = "Browser", network = "Network"
-        var symbol: String { self == .browser ? "globe" : NetworkStatus.symbol }
+        case browser = "Browser", network = "Network", agents = "Agents"
+        var symbol: String { switch self { case .browser: "globe"; case .network: NetworkStatus.symbol; case .agents: "person.2" } }
     }
+    /// The pages that every chat's pane has. A chat with agents has theirs too.
+    nonisolated static let always: [Page] = [.browser, .network]
     static let title = "Side Pane"
     /// The sidebar's sign, turned to the right.
     static let symbol = "sidebar.right"
@@ -14,23 +17,28 @@ import SwiftUI
 
     let chat: UUID
     let network: NetworkHub, browsers: BrowserHub
+    /// The chat has agents, or had, and what they do can be shown (`AgentDesk.has`).
+    var agents = false
 
     /// The page in view. Nil while the pane is closed.
-    var page: Page? { !NetworkTab.open(chat, network: network, browsers: browsers) ? nil : network.tabs.contains(chat) ? .network : .browser }
+    var page: Page? { !NetworkTab.open(chat, network: network, browsers: browsers) ? nil : network.covers[chat].flatMap { $0 != .agents || agents ? $0 : nil } ?? .browser }
     /// The page the button opens: the one last in view in this chat, and the browser before there was one. With the browser
     /// off in Settings, the network.
     var next: Page { let last = network.lastPages[chat] ?? .browser; return has(last) ? last : .network }
     /// The pages this chat's pane has, in their order. One that can't be shown now is among them, switched off (`has`).
-    var pages: [Page] { Page.allCases }
+    var pages: [Page] { agents ? Page.allCases : Self.always }
     /// Whether the pane can show a page: the browser can be off in Settings.
-    func has(_ page: Page) -> Bool { page == .network || browsers.policy.enabled }
+    func has(_ page: Page) -> Bool { switch page { case .browser: browsers.policy.enabled; case .network: true; case .agents: agents } }
 
     func show(_ page: Page) {
         switch page {
         case .network: NetworkTab.show(chat, true, network: network, browsers: browsers)
+        case .agents:
+            guard has(.agents) else { return }
+            NetworkTab.show(chat, true, .agents, network: network, browsers: browsers)
         case .browser:
             guard has(.browser) else { return }
-            network.tabs.remove(chat)
+            network.uncover(chat)
             browsers.shown.insert(chat)
         }
     }
@@ -67,11 +75,13 @@ import SwiftUI
             return press + " \(harness)’s browser is at \(browsers.title(chat, browsers.groups[chat]?.front ?? ""))."
         case .network:
             return (shown ? "The chat’s connections are in view. " : "Show the chat’s connections. ") + NetworkStatus(network, chat: chat).help
+        case .agents:
+            return shown ? "What the chat’s agents do is in view." : "Show what the chat’s agents do."
         }
     }
     /// The button's. While the pane is closed it says how the chat stands with the network, which nothing else in the bar does.
     var help: String {
-        page != nil ? "Hide the side pane (⌃⌘I)." : "Show the \(next == .browser ? "browser" : "chat’s connections") beside the chat (⌃⌘I). " + NetworkStatus(network, chat: chat).help
+        page != nil ? "Hide the side pane (⌃⌘I)." : "Show the \(next == .browser ? "browser" : next == .agents ? "chat’s agents" : "chat’s connections") beside the chat (⌃⌘I). " + NetworkStatus(network, chat: chat).help
     }
 }
 
@@ -123,7 +133,7 @@ struct SidePaneButton: View {
     nonisolated static let width: CGFloat = 36
 
     var body: some View {
-        let pane = SidePane(chat: chat.id, network: networkStandIn ?? state.network, browsers: browserStandIn ?? state.browsers), open = pane.page != nil
+        let pane = SidePane(chat: chat.id, network: networkStandIn ?? state.network, browsers: browserStandIn ?? state.browsers, agents: AgentDesk.has(chat)), open = pane.page != nil
         Button { pane.toggle(state) } label: {
             // The bar reads the label's words, and nothing else that is said of the button.
             Label(open ? "Hide Side Pane" : "Show Side Pane", systemImage: SidePane.symbol).labelStyle(.iconOnly)
@@ -136,8 +146,8 @@ struct SidePaneButton: View {
     }
 }
 
-/// The pane's two pages, over the pane: the globe for its browser and the network's arrows for the chat's connections, each
-/// with its name where there is room. The page in view is the chosen one. A dot in the agent's colour on the browser while the
+/// The pane's pages, over the pane: the globe for its browser, the network's arrows for the chat's connections and, in a chat that has
+/// them, its agents, each with its name where there is room. The page in view is the chosen one. A dot in the agent's colour on the browser while the
 /// agent works in it behind the connections.
 struct SidePanePicker: View {
     let state: PickerState
@@ -150,14 +160,14 @@ struct SidePanePicker: View {
     /// A sign's place, and the space between it and its name.
     nonisolated static let side: CGFloat = 17, step: CGFloat = 5
     /// What it takes of the bar with these pages, the same whichever of them is chosen.
-    static func width(_ compact: Bool, _ pages: [SidePane.Page] = SidePane.Page.allCases) -> CGFloat {
+    static func width(_ compact: Bool, _ pages: [SidePane.Page] = SidePane.always) -> CGFloat {
         let parts = pages.map { page in side + (compact ? 12 : 20 + step + HeaderText.width(page.rawValue, Self.name)) }
         return parts.reduce(8, +) + 2 * CGFloat(max(0, pages.count - 1))
     }
     private static let name = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .semibold)
 
     var body: some View {
-        let pane = SidePane(chat: chat.id, network: networkStandIn ?? state.network, browsers: browserStandIn ?? state.browsers)
+        let pane = SidePane(chat: chat.id, network: networkStandIn ?? state.network, browsers: browserStandIn ?? state.browsers, agents: AgentDesk.has(chat))
         HStack(spacing: 2) {
             ForEach(pane.pages, id: \.self) { part($0, pane) }
         }

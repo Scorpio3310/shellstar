@@ -460,6 +460,8 @@ struct Tests {
         if only == "crew" { try renderCrew(Store(store.dir.appendingPathComponent("crew-pictures"))); return }
         // SHELLSTAR_RENDER_ONLY=tables draws Markdown tables in the column, into build/tables.
         if only == "tables" { try renderTables(); return }
+        // SHELLSTAR_RENDER_ONLY=agents draws the page of a chat's agents beside it, into build/agents.
+        if only == "agents" { try renderAgents(Store(store.dir.appendingPathComponent("agents-pictures"))); return }
         if only == "runs" { try renderRuns(Store(store.dir.appendingPathComponent("runs-pictures"))); return }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
                                 chats: { _ in pageRecords.get() ?? sample }, fetch: { _, _ in fatalError("Unexpected request during render") },

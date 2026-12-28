@@ -10,6 +10,7 @@ extension Tests {
         try await partsScroll(temp)
         try await partsNames(temp)
         try await partsChoose(temp)
+        try await partsDepends(temp)
     }
 
     /// A shell with a list at the left and a main part, each of which scrolls by itself.
@@ -137,5 +138,22 @@ extension Tests {
         check(reply.ok && reply.text.contains("\"Country\" = \"Croatia\""), "And chosen from the list that is open then: \(reply.text)")
         reply = await bench.send(.fill, BrowserArguments(ref: "Size", text: "Huge"))
         check(!reply.ok && reply.text.contains("Its options: \"Small\", \"Large\"."), "So are radio buttons: \(reply.text)")
+    }
+
+    /// A field that hangs on another is waited for, for a moment, and one that stays shut still ends the form.
+    static func partsDepends(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/depends", title: "Depends", """
+            <label>Country <select id=c><option>Choose…<option>Slovenia<option>Italy</select></label> <label>Region <select id=r disabled><option>Choose a country first</select></label>
+            <label>City <select id=t><option>Choose…</select></label> <label>Code <input id=k disabled></label> <label>Note <input id=n></label>
+            <script>const r=document.getElementById('r'),t=document.getElementById('t');document.getElementById('c').onchange=()=>setTimeout(()=>{r.disabled=false;r.innerHTML='<option>Choose…<option>Gorenjska'},400);
+            r.onchange=()=>setTimeout(()=>{t.innerHTML='<option>Choose…<option>Kranj'},300)</script>
+            """)
+        await bench.open("/depends")
+        var reply = await bench.send(.fill, BrowserArguments(fields: [.init(name: "Country", value: "Slovenia"), .init(name: "Region", value: "Gorenjska"), .init(name: "City", value: "Kranj"), .init(name: "Note", value: "by the lake")]))
+        check(reply.ok && reply.text.hasPrefix("Filled 4 fields."), "A field that is ready only once another was filled is waited for: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(fields: [.init(name: "Country", value: "Italy"), .init(name: "Code", value: "1")]))
+        check(!reply.ok && reply.text.hasPrefix("Filled: Country.") && reply.text.contains("is disabled"), "One that stays shut ends the form as before: \(reply.text)")
     }
 }

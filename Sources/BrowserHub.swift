@@ -1316,7 +1316,7 @@ struct BrowserDoing: Sendable, Equatable {
             throw Stop(.failed, "\(ref) is on the page but not visible, so it cannot be \(acting). It may be in a closed menu, tab or dialog: open that first, then take a new snapshot.")
         }
         guard target.enabled else {
-            throw Stop(.failed, "\(ref) is disabled. The page may want something else first, such as a required field: take a new snapshot to see.")
+            throw Stop(.failed, "\(ref) is disabled. The page may want something else first, such as a required field: take a new snapshot to see.", passing: true)
         }
         guard covering, target.covered else { return }
         var text = "\(ref) is covered by something else, so a click would land on that instead."
@@ -1382,10 +1382,21 @@ struct BrowserDoing: Sendable, Equatable {
         let places = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         ready.sort { places[$0.ref] ?? .max < places[$1.ref] ?? .max }
         var filled: [String] = [], facts: [String] = [], chosen = false
+        // A field that hangs on one before it, as a region does on its country, is disabled for a moment, or has no options yet,
+        // while the page fetches them.
+        func putting(_ field: BrowserField, _ ref: String) async throws -> Put {
+            let clock = ContinuousClock(), end = clock.now + Self.dependent
+            while true {
+                do { return try await put(field.value, into: ref, tab, say) } catch let stop as Stop where stop.passing && !filled.isEmpty && clock.now < end {
+                    try await Task.sleep(for: .milliseconds(100))
+                    try go()
+                }
+            }
+        }
         func fill(_ field: BrowserField, _ ref: String) async throws {
             try go()
             do {
-                let put = try await put(field.value, into: ref, tab, say)
+                let put = try await putting(field, ref)
                 try go()
                 filled.append(name(field))
                 facts += put.odd
@@ -1427,6 +1438,8 @@ struct BrowserDoing: Sendable, Equatable {
         return Outcome(reply)
     }
     static let mostFields = 60
+    /// How long a form's field may take to be ready once another was filled.
+    static let dependent: Duration = .milliseconds(1500)
     /// The empty fields, the boxes that are off and the options nobody chose, among those that were filled and up to the form's button. A model that
     /// fills a form in one call leaves out what is no text, such as the terms, and sees it only when the page refuses.
     /// They are named, never ticked: whether one is wanted is the agent's to say.
@@ -1644,7 +1657,7 @@ struct BrowserDoing: Sendable, Equatable {
     private func pick(_ value: String, in ref: String, _ target: PageTarget, _ tab: Record) async throws -> Put {
         let page = tab.page
         guard target.enabled else {
-            throw Stop(.failed, "\(ref) is disabled. The page may want something else first: take a new snapshot to see.")
+            throw Stop(.failed, "\(ref) is disabled. The page may want something else first: take a new snapshot to see.", passing: true)
         }
         guard target.tag.lowercased() == "select" else {
             throw Stop(.failed, "\(ref) is not a select element. If it is a list that opens, click it, take a snapshot, then click the option you want.")
@@ -1660,7 +1673,7 @@ struct BrowserDoing: Sendable, Equatable {
             let named = words.range(of: "Its options: ").map { "Its options: " + words[$0.upperBound...] }
             let options = named.map { "\n" + BrowserPolicy.untrusted(Self.clip($0, 1200), source: Self.display(page.url)) }
             throw Stop(.noElement, "\(ref) has no option with the value or label \(Self.quoted(value))."
-                       + (options ?? " Choose one by its label or value as a snapshot shows the select, or click it and take a snapshot."))
+                       + (options ?? " Choose one by its label or value as a snapshot shows the select, or click it and take a snapshot."), passing: true)
         }
         let element = recalled(tab, ref)
         let same = label.lowercased() == value.lowercased()
@@ -2797,10 +2810,13 @@ extension BrowserHub {
         let text: String
         /// The step list has it already, such as a blocked site.
         var logged = false
-        init(_ failure: BrowserFailure, _ text: String, logged: Bool = false) {
+        /// It may be otherwise in a moment, such as a field that waits for what was chosen before it.
+        var passing = false
+        init(_ failure: BrowserFailure, _ text: String, logged: Bool = false, passing: Bool = false) {
             self.failure = failure
             self.text = text
             self.logged = logged
+            self.passing = passing
         }
     }
     /// A command waiting for its chat's browser, or running in it.

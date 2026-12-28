@@ -35,10 +35,10 @@ extension Tests {
     }
 
     private static func trayInstructions() {
-        func said(_ change: (inout InstructionsEditor.Summary) -> Void) -> ProjectSetting {
+        func said(_ change: (inout InstructionsEditor.Summary) -> Void, tool: String = "claude") -> ProjectSetting {
             var summary = InstructionsEditor.Summary(files: InstructionFiles(folder: "/tmp/shop"))
             change(&summary)
-            return .instructions(summary)
+            return .instructions(summary, tool: tool)
         }
         func agents(_ text: String) -> (inout InstructionsEditor.Summary) -> Void { { ($0.files.agents, $0.files.agentsText, $0.files.agentsBytes, $0.files.anyAgents) = ("/tmp/shop/AGENTS.md", text, text.utf8.count, true) } }
         func claude(_ text: String) -> (inout InstructionsEditor.Summary) -> Void { { ($0.files.claude, $0.files.claudeText, $0.files.claudeChain, $0.files.claudeHere, $0.files.anyClaude) = ("/tmp/shop/CLAUDE.md", text, text, true, true) } }
@@ -52,8 +52,9 @@ extension Tests {
         check(said { $0.personal = "Mine\nToo\n" }.text == "2 lines of instructions", "The person's own alone count too")
         check(said { agents("One\nTwo\n")(&$0); claude("@AGENTS.md\n")(&$0) }.text == "2 lines of instructions" && said { agents("One\nTwo\n")(&$0); claude("One\nTwo\n")(&$0) }.text == "2 lines of instructions"
               && said { agents("One\nTwo\n")(&$0); claude("@AGENTS.md\n\nMore\n")(&$0) }.text == "3 lines of instructions", "A CLAUDE.md that only names AGENTS.md, or is the same file, adds none, and what it has besides counts")
-        let missed = said(claude("One\nTwo\n"))
-        check(missed.text == "2 lines of instructions" && missed.warns && missed.note?.contains("read CLAUDE.md") == true && missed.tip.contains("CLAUDE.md · 2 lines") && missed.tip.contains("Codex"), "Where a harness doesn't get them it is orange, and says which: \(missed.tip)")
+        let missed = said(claude("One\nTwo\n"), tool: "codex"), got = said(claude("One\nTwo\n"), tool: "claude")
+        check(missed.text == "2 lines of instructions" && missed.warns && missed.note?.contains("read CLAUDE.md") == true && missed.tip.contains("CLAUDE.md · 2 lines") && missed.tip.contains("Codex"), "Where the project's harness doesn't get them it is orange, and says who misses them: \(missed.tip)")
+        check(got.text == "2 lines of instructions" && got.set && !got.warns && got.note == nil && got.tip.contains("Codex") && got.tip.contains("Mistral Vibe"), "Where only others don't, it stays in the page's ink, and its help names them: \(got.tip)")
         let given = said { claude("One\n")(&$0); $0.readsClaude = true }
         check(!given.tip.contains("Codex") && given.tip.contains("Mistral Vibe"), "Given to every harness that can, only those that can't are named: \(given.tip)")
         check(missed.tip.components(separatedBy: "Codex").count == 2, "Whom they miss is said once")
@@ -252,6 +253,17 @@ extension Tests {
         state.pickHarness("claude")
         await state.settled()
 
+        // The instructions go by the project's harness.
+        try "One\nTwo\n".write(toFile: shop + "/CLAUDE.md", atomically: true, encoding: .utf8)
+        state.refreshInstructions(shop)
+        func orange() -> Bool? { ProjectSetting.all(state).first { $0.kind == .instructions }?.warns }
+        let claude = orange()
+        state.pickHarness("codex")
+        await state.settled()
+        check(claude == false && orange() == true, "With CLAUDE.md alone the tray is orange for Codex, and not for Claude Code: \(String(describing: claude)), \(String(describing: orange()))")
+        state.pickHarness("claude")
+        await state.settled()
+
         // Network.
         await state.networks.ready()
         state.networks.save(shop) { $0.set("shop-api.test", on: true); $0.set("youtube.com", on: false) }
@@ -364,7 +376,7 @@ extension Tests {
         try one("Terminal", 750, rows { $0[.fence] = fence(.keep, terminal: true); $0[.check] = checked(.running) })
         try one("Hermes", 750, rows { $0[.fence] = fence(.off, Fence.availability("hermes"), name: "Hermes Agent"); $0[.network] = .network(blocked, doubted: true, blocked: false)
             var missed = InstructionsEditor.Summary(files: InstructionFiles(folder: shop)); (missed.files.claude, missed.files.claudeText, missed.files.claudeHere, missed.files.anyClaude) = (shop + "/CLAUDE.md", "One\nTwo", true, true)
-            $0[.instructions] = .instructions(missed) })
+            $0[.instructions] = .instructions(missed, tool: "codex") })
         try go(shop)
         try one("Git", 750, all)
         state.drafts.places[shop] = .new(name: "fix-total-two-codes", spare: "chat")

@@ -565,7 +565,7 @@ The last of the five places under the field of the project's page, **No launch o
 
 ### Instructions
 
-**Instructions**, under the field of the project's page, are what every agent should know about the project: how to build and test it, its rules. Write it once, and every harness that can read it has it when a chat starts there. Their place there says how many lines a chat is given and turns orange where a harness doesn't get them. The pointer on it names the file and the harness, and a click opens the sheet. **Instructions…** in the context popover opens the same sheet for a chat's project.
+**Instructions**, under the field of the project's page, are what every agent should know about the project: how to build and test it, its rules. Write it once, and every harness that can read it has it when a chat starts there. Their place there says how many lines a chat is given and turns orange where the project's harness doesn't get them. The pointer on it names the file and every harness that misses it, and a click opens the sheet. **Instructions…** in the context popover opens the same sheet for a chat's project.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/instructions-dark.png">

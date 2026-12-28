@@ -44,7 +44,7 @@ struct ProjectSetting: Equatable, Identifiable {
         if loose { return [fence, options(state.optionsText, name: state.harness.name)] }
         let known = state.networks.of(path)
         return [fence, network(known.network, doubted: known.doubted, blocked: known.network.blocked ?? state.network.newChat.blocked, terminal: terminal),
-                instructions(state.instructions.summary(path)), check(state.check(for: path), word: state.checkWord), options(state.optionsText, name: state.harness.name)]
+                instructions(state.instructions.summary(path), tool: state.tool), check(state.check(for: path), word: state.checkWord), options(state.optionsText, name: state.harness.name)]
     }
 
     private static let inTerminal = "Chats that open in Terminal can’t be kept to a folder"
@@ -74,15 +74,16 @@ struct ProjectSetting: Equatable, Identifiable {
         else if terminal, blocked || !off.isEmpty { (row.note, row.warns) = ("Chats that open in Terminal can’t be kept off the internet or a site", true) }
         return row
     }
-    /// Nil before the folder was read: then nothing is said of what is in it.
-    static func instructions(_ summary: InstructionsEditor.Summary?) -> ProjectSetting {
+    /// Nil before the folder was read: then nothing is said of what is in it. `tool`: the project's harness. It is orange only where
+    /// that one doesn't get them: a CLAUDE.md alone always misses some other, and nothing is wrong for who works with Claude Code.
+    static func instructions(_ summary: InstructionsEditor.Summary?, tool: String = Harness.standard) -> ProjectSetting {
         var row = ProjectSetting(kind: .instructions, title: "Instructions", symbol: "doc.text", text: "Instructions")
         guard let summary else { return row }
         let line = InstructionsRow.line(summary), count = lines(summary)
         row.text = count > 0 ? (count == 1 ? "1 line" : "\(count) lines") + " of instructions" : summary.files.aboveOnly ? "Instructions from above" : "No instructions"
         row.short = count > 0 ? (count == 1 ? "1 line" : "\(count) lines") : nil
         row.set = count > 0 || summary.files.aboveOnly
-        row.warns = line.sign == .misses
+        row.warns = ProjectInstructions.reading(tool, summary.files, readsClaude: summary.readsClaude).state == .misses
         if row.warns { row.note = line.note }
         row.help = line.empty ? line.help : sentences([line.text, line.help])
         return row

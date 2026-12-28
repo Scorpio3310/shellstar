@@ -593,12 +593,17 @@ enum CodexHistory {
         var model: String?
         /// The open turn, by its id.
         var turn: String?
+        /// The same by Codex's own word for it. Such a turn goes on until Codex writes down its end or another's beginning, whatever
+        /// the person says in it.
+        var named: String?
         /// The open turn has the person's words, or more than those.
         var prompted = false, busy = false
-        /// The open turn's words from the person.
-        var said: String?
+        /// The person's last words in the open turn, and whether they came as a finished item.
+        var said: (text: String, item: Bool)?
         var replied = false
         var turns = 0, made = 0
+        /// The turns so far, by Codex's ids.
+        var begun: Set<String> = []
         /// The tool calls, by their ids, with their names.
         var calls: [String: String] = [:]
         /// The calls that Codex described as finished items, as the app-server does: what went back to the model of
@@ -648,12 +653,14 @@ enum CodexHistory {
             switch payload["type"]?.string {
             case "task_started", "turn_started":
                 // A turn that only has the person's words so far began with them.
-                if turn == nil || busy { begin(payload["turn_id"]?.string) }
+                let id = payload["turn_id"]?.string
+                if turn == nil || busy || named != nil && named != id { begin(id) }
+                named = id ?? turn
             case "user_message":
                 // A picture from a file as its path, one pasted as its bytes in a data URL.
                 let paths = (payload["local_images"]?.array ?? []).compactMap(\.string)
                 prompt(ChatUserMessage.restored(payload["message"]?.string ?? "",
-                                                pictures: paths + (payload["images"]?.array ?? []).compactMap { kept($0.string) }))
+                                                pictures: paths + (payload["images"]?.array ?? []).compactMap { kept($0.string) }), item: false, of: payload["turn_id"]?.string)
             case "item_completed":
                 // Codex 0.179 says the person's words only as a finished item of the turn, and its commands and changes
                 // as the app-server does, with what each did.
@@ -669,7 +676,7 @@ enum CodexHistory {
                         default: nil
                         }
                     }
-                    prompt(ChatUserMessage.restored(texts: texts, pictures: pictures))
+                    prompt(ChatUserMessage.restored(texts: texts, pictures: pictures), item: true, of: payload["turn_id"]?.string)
                 case "CommandExecution": if !waiting, turn != nil || item["id"]?.string.map(outliving.contains) == true { ran(item) }
                 case "FileChange": if !waiting, turn != nil { changed(item) }
                 case "McpToolCall": if !waiting, turn != nil { used(item) }
@@ -715,18 +722,22 @@ enum CodexHistory {
             return ChatAttachments.keep(data, in: pictures)
         }
 
-        /// The person's words, which begin a turn unless the open one has nothing yet. A Codex that says them twice, as an
-        /// event and as an item, shows them once.
-        mutating func prompt(_ message: ChatUserMessage) {
+        /// The person's words, which begin a turn unless the open one has nothing yet, or took them in while it ran. A Codex that says
+        /// them twice, as an event and as an item, shows them once.
+        mutating func prompt(_ message: ChatUserMessage, item: Bool, of id: String?) {
             let text = message.text
             // The app's own word to the model, that the person stopped subagents.
             guard !CodexAppServerEngine.isNote(text) else { return }
-            if prompted, !busy, said == text { return }
-            if turn == nil || prompted || busy { begin(nil) }
+            if prompted, !busy, let said, said.text == text, said.item != item { return }
+            let more = prompted || busy, joins = more && named != nil && (id == nil || id == named)
+            if turn == nil || more && !joins {
+                begin(id)
+                named = id
+            }
             waiting = false
-            events.append(.user(id: "\(turn ?? "turn")-prompt", message))
-            prompted = true
-            said = text
+            events.append(.user(id: joins ? next("message") : "\(turn ?? "turn")-prompt", message))
+            (prompted, busy, replied) = (true, false, false)
+            said = (text, item)
         }
 
         mutating func item(_ payload: CodexAppServer.JSON) {
@@ -977,8 +988,9 @@ enum CodexHistory {
         mutating func begin(_ id: String?) {
             close(replied ? .endTurn : .cancelled)
             turns += 1
-            let id = id ?? "turn-\(turns)"
+            let id = id.flatMap { begun.insert($0).inserted ? $0 : nil } ?? "turn-\(turns)"
             turn = id
+            named = nil
             prompted = false
             busy = false
             replied = false
@@ -989,7 +1001,7 @@ enum CodexHistory {
             guard turn != nil else { return }
             events += times.said()
             events.append(.turnEnded(stop, usage: nil))
-            turn = nil
+            (turn, named) = (nil, nil)
             replied = false
         }
 

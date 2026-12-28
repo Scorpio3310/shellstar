@@ -1235,5 +1235,51 @@ extension Tests {
             ].map { Substring($0) }) { past.apply(event) }
             check(past.turns.last?.stop == stop, "Codex: and so after the app has been quit, and one that failed reads as failed: \(String(describing: past.turns.last?.stop))")
         }
+        codexTakesIn()
+    }
+
+    /// Messages that a turn took in while it ran, read back from its records: 0.179.0 writes each into the turn, which it ends once (VM, 2026-12-28).
+    @MainActor private static func codexTakesIn() {
+        func line(_ second: Int, _ type: String, _ payload: [String: Any]) -> Substring {
+            Substring(String(decoding: try! JSONSerialization.data(withJSONObject: ["timestamp": String(format: "2026-12-28T09:00:%02d.000Z", second), "type": type, "payload": payload]), as: UTF8.self))
+        }
+        func begins(_ second: Int, _ turn: String) -> Substring { line(second, "event_msg", ["type": "task_started", "turn_id": turn]) }
+        func ends(_ second: Int, _ turn: String) -> Substring { line(second, "event_msg", ["type": "task_complete", "turn_id": turn]) }
+        func asks(_ second: Int, _ turn: String, _ text: String) -> Substring {
+            line(second, "event_msg", ["type": "item_completed", "turn_id": turn, "item": ["type": "UserMessage", "id": "u\(second)", "content": [["type": "text", "text": text]]]])
+        }
+        func says(_ second: Int, _ text: String) -> Substring { line(second, "response_item", ["type": "message", "role": "assistant", "id": "m\(second)", "content": [["type": "output_text", "text": text]]]) }
+        func runs(_ second: Int, _ command: String) -> [Substring] {
+            [line(second, "response_item", ["type": "function_call", "name": "exec_command", "call_id": "c\(second)", "arguments": #"{"cmd":"\#(command)"}"#]),
+             line(second, "response_item", ["type": "function_call_output", "call_id": "c\(second)", "output": "Chunk ID: 1\nWall time: 1.0 seconds\nProcess exited with code 0\nOutput:\n"])]
+        }
+        func read(_ lines: [Substring]) -> [ChatTurn] {
+            var past = ChatTranscript(session: ChatSession(harness: "codex", folder: codexProject, model: codexModel, permission: .auto))
+            for event in CodexHistory.events(lines) { past.apply(event) }
+            return past.turns
+        }
+        func shape(_ turns: [ChatTurn]) -> [[String]] {
+            turns.map { turn in turn.items.map { item in
+                switch item.content {
+                case .user(let message): "> " + message.text
+                case .assistant(let text): text.text
+                case .tool(let call): "$ " + call.title
+                default: "?"
+                }
+            } + [turn.stop == .endTurn ? "whole" : turn.stop == .cancelled ? "stopped" : "\(String(describing: turn.stop))"] }
+        }
+        let whole = [begins(0, "t"), asks(0, "t", "Wait")] + runs(5, "sleep 5") + [asks(6, "t", "And then?")] + runs(9, "sleep 3") + [asks(10, "t", "Go on"), asks(11, "t", "Go on"), says(17, "Both."), ends(17, "t")]
+        let turns = read(whole), got = shape(turns)
+        check(got == [["> Wait", "$ sleep 5", "> And then?", "$ sleep 3", "> Go on", "> Go on", "Both.", "whole"]], "Codex: a turn that took messages in is one after the app has been quit, and was not stopped: \(got)")
+        let took = turns.first.flatMap { turn in turn.began.flatMap { began in turn.ended?.timeIntervalSince(began) } }
+        check(took == 17, "And its time is all of it: \(String(describing: took))")
+        // What a version before kept of such a turn, as one that was stopped, with the reply.
+        let kept = KeptTurn.turns([KeptTurn(prompt: "Wait", reply: "Both.", stop: "cancelled")]), again = shape(ChatSessionController.carried(kept, into: turns).turns)
+        check(again.count == 1 && again.joined().count { $0 == "Both." } == 1, "The reply stands once: \(again)")
+        let cut = shape(read([begins(0, "t"), asks(0, "t", "Wait")] + runs(5, "sleep 5") + [asks(6, "t", "And then?"), begins(20, "next"), asks(20, "next", "Again"), says(21, "Here."), ends(21, "next")]))
+        check(cut == [["> Wait", "$ sleep 5", "> And then?", "stopped"], ["> Again", "Here.", "whole"]], "One whose end Codex never wrote down was stopped, and the next begins with its own words: \(cut)")
+        let twice = shape(read([begins(0, "t"), line(0, "event_msg", ["type": "user_message", "message": "Wait"]), asks(0, "t", "Wait"), says(1, "Yes."),
+                                line(2, "event_msg", ["type": "user_message", "message": "More"]), asks(2, "t", "More"), says(3, "Done."), ends(3, "t")]))
+        check(twice == [["> Wait", "Yes.", "> More", "Done.", "whole"]], "Words that are written down as an event and as an item stand once: \(twice)")
     }
 }

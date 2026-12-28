@@ -70,6 +70,7 @@
 - **The time beside a running command is its own.** It was the turn's, and counted how long you took to allow the command.
 - **A command you never allowed no longer reads as one that ran.** After a quit with its question open the chat said "Ran … Stopped". Now it says "Not run".
 - **A step that Stop ended reads "Stopped",** not "Failed" in red, also where its harness says so only after the turn is over, and after a new start.
+- **A Codex turn that took in a message stays one turn after a new start.** It read "Stopped" before each such message, though nothing was stopped, with the wrong time, and sometimes had its reply twice.
 - **Out of full screen the window is as wide as before.** One that had grown for the browser beside a chat came back narrow, with the sidebar hidden.
 - **The folded line of a turn counts the steps that failed as the rows under it do.** Five of six failed in the browser, and it said one. There a step now counts as put right only by the same one on the same element.
 - **Under "3 steps failed" stands why,** also in the browser: it was the last line of the page's list.

@@ -213,10 +213,10 @@ extension Tests {
               "The time left is in minutes and seconds, rounded up, never below 0:00")
         check(Card.title(harness: "Pi", tab: "t4") == "In t4, Pi wants to open" && Card.title(harness: "Pi", tab: nil) == "Pi wants to open",
               "It names the tab only while the chat has two or more")
-        let scopes = Card.scopes(harness: "Pi", site: "www.24ur.com", project: "Quantifly")
+        let scopes = Card.scopes(harness: "Pi", site: "www.24ur.com", project: "Coffee Store")
         check(scopes.map(\.answer) == [.once, .always, .anySite]
-              && scopes.map(\.title) == ["Only this time", "Always for www.24ur.com in Quantifly", "Any site, until this chat closes"]
-              && scopes[1].help.contains("in Quantifly without asking") && scopes[2].help.contains("until this chat closes")
+              && scopes.map(\.title) == ["Only this time", "Always for www.24ur.com in Coffee Store", "Any site, until this chat closes"]
+              && scopes[1].help.contains("in Coffee Store without asking") && scopes[2].help.contains("until this chat closes")
               && scopes[2].help.contains("Ask Again") && scopes[2].help.contains("Open Any Site Without Asking"),
               "Three scopes: this time, the site in the project, any site in the chat, each saying what it does")
         let narrowest = BrowserSplit.pane - 2 * BrowserPane.cardMargin
@@ -235,7 +235,7 @@ extension Tests {
             let window = siteOffscreen(stage, CGSize(width: width, height: height))
             try await settle(window)
             let found = elements(window), texts = Set(found.map(\.text))
-            let words = ["In t4, Pi wants to open", "www.24ur.com", url.absoluteString, "Only this time", "Always for www.24ur.com in Quantifly",
+            let words = ["In t4, Pi wants to open", "www.24ur.com", url.absoluteString, "Only this time", "Always for www.24ur.com in Coffee Store",
                          "Any site, until this chat closes", "Don't Allow", "Allow", "Unanswered, it counts as Don't Allow in 1:52"]
             check(words.allSatisfy(texts.contains), "The dialog has its words, \(Int(width)) points wide" + siteFailures(words.filter { !texts.contains($0) }))
             check(found.contains { $0.text == "Pi wants to open www.24ur.com" } && found.contains { $0.text == url.absoluteString && $0.help == url.absoluteString },
@@ -332,7 +332,7 @@ extension Tests {
         @State private var scope = BrowserApproval.Answer.once
 
         var body: some View {
-            BrowserSiteQuestionCard(approval: approval, harness: "Pi", tab: "t4", project: "Quantifly", scope: $scope,
+            BrowserSiteQuestionCard(approval: approval, harness: "Pi", tab: "t4", project: "Coffee Store", scope: $scope,
                                     allow: { answers.update { $0.append(scope) } }, deny: { answers.update { $0.append(.deny) } }, now: now)
         }
     }

@@ -188,7 +188,7 @@ The button at the end of the toolbar opens a browser beside the chat (⌥⌘B). 
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/network-dark.png">
-  <img src="docs/images/network-light.png" alt="A Claude Code chat with 2 steps that failed, beside its Network page: Only registry.npmjs.org can be reached. Block Internet is on, Your Sites has the one site that is allowed, under Stopped are zod.dev and github.com, each with Allow…, and the model's server, which is shut but for the model itself, and under Went Out is what npm view fetched" width="840">
+  <img src="docs/images/network-light.png" alt="A Claude Code chat with 2 steps that failed, beside its Network page: Only registry.npmjs.org can be reached. Block Internet is on, Your Sites has the one site that is allowed, under Stopped are zod.dev and github.com, each with Allow…, and under Went Out is what npm view fetched" width="840">
 </picture></p>
 
 ### Harness Benchmark

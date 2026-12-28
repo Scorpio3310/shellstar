@@ -17,6 +17,7 @@ extension Tests {
         try claudeMemoryLinks(root)
         try claudeTranscript(root)
         try codexRollout(root)
+        try contextAlong(root)
         try contextSessions(root)
         contextNews(root)
         contextPanels()
@@ -344,6 +345,59 @@ extension Tests {
     }
 
     // MARK: Codex's rollout
+
+    /// What goes along with the first message is the message's: a file that is named in it, by its text, and a picture, whose size nobody says, by
+    /// leaving the system prompt unsure. In the records of Claude Code 2.1.353, as it wrote them, and of Codex.
+    static func contextAlong(_ root: URL) throws {
+        func claude(_ name: String, _ input: Int, _ records: [[String: Any]]) throws -> ContextReport? {
+            let url = root.appendingPathComponent("along-\(name).jsonl")
+            let reply: [String: Any] = ["type": "assistant", "isSidechain": false, "timestamp": "2026-12-28T09:00:00.000Z",
+                                        "message": ["id": "msg_1", "model": "m", "role": "assistant", "content": [["type": "text", "text": "Nothing."]],
+                                                    "usage": ["input_tokens": input, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 3]]]
+            try contextLines(records + [reply]).write(to: url, atomically: true, encoding: .utf8)
+            return ContextReading.claude(transcript: url, folder: "/p", window: 131_072, memory: { _ in [] })
+        }
+        func said(_ content: Any, meta: Bool = false) -> [String: Any] {
+            ["type": "user", "isSidechain": false, "isMeta": meta, "message": ["role": "user", "content": content]]
+        }
+        func along(_ what: [String: Any]) -> [String: Any] { ["type": "attachment", "isSidechain": false, "attachment": what] }
+        func start(_ report: ContextReport?) -> ContextPanel.Start? { ContextPanel.make(report, contextFacts()).start }
+        let notes = along(["type": "skill_listing", "content": String(repeating: "- a skill\n", count: 400)])
+        let plain = try claude("plain", 12_010, [said("What is odd here?"), notes])
+        check(plain?.doubt == nil && abs((plain?.tokens(.other) ?? 0) - 12_000) < 20 && start(plain) != nil, "Without anything along, what came before it is the system prompt's, Claude Code's own notes with it: \(plain?.tokens(.other) ?? 0)")
+
+        let numbers = contextNumbers(150), listed = numbers.split(separator: "\n", omittingEmptySubsequences: false).enumerated().map { "\($0.offset + 1)\t\($0.element)" }.joined(separator: "\n")
+        let size = ContextReport.tokens(characters: ContextMeasure.length(listed))
+        let file = try claude("file", 12_010 + size, [
+            said("What is odd in @numbers.csv ?"),
+            along(["type": "file", "filename": "/p/numbers.csv", "displayPath": "numbers.csv",
+                   "content": ["type": "text", "file": ["filePath": "/p/numbers.csv", "content": numbers, "numLines": 150, "startLine": 1, "totalLines": 150]]]), notes])
+        check(size > 1_000 && abs((file?.tokens(.other) ?? 0) - 12_000) < 20 && (file?.categories.first { $0.kind == .messages }?.items.first { $0.name == ContextReport.user }?.tokens ?? 0) >= size,
+              "A file that the first message names is the message's, as long as its text: \(file?.tokens(.other) ?? 0), \(size)")
+        let folder = try claude("folder", 12_010, [said("What is odd in @sub ?"), along(["type": "directory", "path": "/p/sub", "content": "a.txt", "displayPath": "sub"])])
+        check(folder?.doubt == nil && start(folder) != nil, "and a folder by its list")
+
+        let picture: [String: Any] = ["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="]]
+        let pictures = [
+            try claude("picture", 13_500, [said("What is odd in @pic.png ?"), along(["type": "file", "filename": "/p/pic.png", "content": ["type": "image", "file": ["base64": "iVBORw0KGgo=", "type": "image/png"]]])]),
+            try claude("pasted", 13_500, [said([["type": "text", "text": "What is odd here?"], picture]), said([["type": "text", "text": "[Image: source: /p/pic.png]"]], meta: true)]),
+            try claude("resource", 13_500, [said("What is odd in @docs:shop://cart ?"), along(["type": "mcp_resource", "server": "docs", "uri": "shop://cart"])]),
+        ]
+        check(pictures.allSatisfy { $0?.total == 13_500 && $0?.doubt == .opening && $0?.unsure?.range.contains(12_000) == true && start($0) == nil },
+              "A picture with the first message is not taken for the system prompt, and nothing is said of what came before it: \(pictures.map { "\(String(describing: $0?.doubt))" })")
+
+        let url = root.appendingPathComponent("rollout-2026-12-28T09-00-00-01a27400-0000-7000-8000-000000000009.jsonl")
+        try contextLines([
+            ["type": "response_item", "payload": ["type": "message", "role": "user", "content": [["type": "input_text", "text": "What is odd here?"], ["type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgo="]]]],
+            ["type": "response_item", "payload": ["type": "message", "role": "assistant", "content": [["type": "output_text", "text": "Nothing."]]]],
+            ["type": "event_msg", "timestamp": "2026-12-28T09:00:00.000Z",
+             "payload": ["type": "token_count", "info": ["last_token_usage": ["input_tokens": 10_000, "output_tokens": 3, "total_tokens": 10_003], "model_context_window": 124_518]]],
+        ]).write(to: url, atomically: true, encoding: .utf8)
+        let codex = ContextReading.codex(rollout: url, window: 131_072)
+        let later = ContextReport.total(12_000, window: 131_072, at: Date()).flatMap { codex?.grown(to: $0, since: ContextWeight(results: 6_000)) }
+        check(codex?.total == 10_003 && codex?.doubt == .opening && start(codex) == nil && later?.total == 12_000 && later?.unsure == codex?.unsure && later?.doubt == .opening && start(later) == nil,
+              "Nor with Codex, also while the turn goes on: \(String(describing: codex?.doubt)), \(String(describing: later?.doubt))")
+    }
 
     static func codexRollout(_ root: URL) throws {
         let url = root.appendingPathComponent("rollout-2026-12-20T09-00-00-01a27400-0000-7000-8000-000000000001.jsonl")

@@ -387,6 +387,8 @@ struct ContextTally: Sendable {
     private var answered = true, wrote = false
     /// How often the person wrote since the conversation began.
     private var asks = 0
+    /// Something went along with the person's messages whose size nobody says: a picture, or a file that is no text.
+    private var blind = false
     /// Codex: nothing has been asked of the model since the conversation was compacted. What it counts until then is its own estimate, without the tools.
     private var uncounted = false
     /// Codex: the newest reply as it was when its tokens were noted, before what its calls gave back (`token_usage_record`).
@@ -453,13 +455,16 @@ struct ContextTally: Sendable {
     // MARK: The records
 
     private static let claudeKinds = [#""type":"user""#, #""type":"assistant""#, "compact_boundary"].map { Data($0.utf8) }
+    /// What the person named with @ in a message has a record of its own, among those of Claude Code's own notes.
+    private static let attached = Data(#""type":"attachment""#.utf8), named = ["file", "directory", "mcp_resource"].map { Data(#""type":"\#($0)""#.utf8) }
     private static let codexKinds = [#""type":"response_item""#, #""type":"token_count""#, #""type":"token_usage_record""#, #""type":"compacted""#,
                                      #""type":"session_meta""#].map { Data($0.utf8) }
 
     private mutating func take(_ line: Data) {
         // Most records are of no interest, and some are large: only those that may be are decoded.
         let kinds = harness == .claude ? Self.claudeKinds : Self.codexKinds
-        guard kinds.contains(where: { line.range(of: $0) != nil }),
+        guard kinds.contains(where: { line.range(of: $0) != nil })
+                || harness == .claude && line.range(of: Self.attached) != nil && Self.named.contains(where: { line.range(of: $0) != nil }),
               let record = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
         switch harness {
         case .claude: claude(record)
@@ -476,7 +481,7 @@ struct ContextTally: Sendable {
         ledger.restart()
         uncounted = true
         (said, thought, unsent, turnThought, pastThought) = (0, 0, 0, 0, 0)
-        (answered, wrote) = (true, false)
+        (answered, wrote, blind) = (true, false, false)
         noted = nil
         reply = nil
         replying = false
@@ -488,9 +493,9 @@ struct ContextTally: Sendable {
         turnThought += thought
         (said, thought, unsent, answered) = (0, 0, 0, false)
     }
-    /// The person writes: another turn.
-    private mutating func asked() {
-        asks += 1
+    /// The person writes: another turn. `note`: what Claude Code says in the person's place, as of a picture.
+    private mutating func asked(note: Bool = false) {
+        if !note { asks += 1 }
         pastThought += turnThought + thought
         (said, thought, unsent, turnThought) = (0, 0, 0, 0)
         (answered, wrote) = (true, true)
@@ -498,7 +503,7 @@ struct ContextTally: Sendable {
     private func count(_ context: Int, prompt: Int, memory: Int = 0, reasoning: Int? = nil) -> ContextLedger.Count {
         let tokens = ContextReport.tokens
         return .init(context: context, prompt: prompt, text: tokens(messages + results + memory - said - unsent), reply: tokens(said), thought: tokens(thought),
-                     turn: tokens(turnThought), past: tokens(pastThought), said: reasoning, fresh: wrote, begins: asks == 1)
+                     turn: tokens(turnThought), past: tokens(pastThought), said: reasoning, fresh: wrote, blind: blind, begins: asks == 1)
     }
 
     /// One record of Claude Code's transcript. A helper's records (`isSidechain`) are not the conversation's, nor are
@@ -511,14 +516,26 @@ struct ContextTally: Sendable {
             if record["subtype"] as? String == "compact_boundary" { compacted() }
         case "user":
             replying = false
-            let content = (record["message"] as? [String: Any])?["content"]
-            if let text = content as? String { asked(); said(user: ContextMeasure.length(text)) }
+            let content = (record["message"] as? [String: Any])?["content"], note = record["isMeta"] as? Bool == true
+            if let text = content as? String { asked(note: note); said(user: ContextMeasure.length(text)) }
             for block in content as? [[String: Any]] ?? [] {
                 switch block["type"] as? String {
-                case "text": asked(); said(user: Self.characters(block["text"]))
+                case "text": asked(note: note); said(user: Self.characters(block["text"]))
+                case "image", "document": blind = true
                 case "tool_result": answered = true; results += Self.characters(block["content"])
                 default: break
                 }
+            }
+        case "attachment":
+            guard let sent = record["attachment"] as? [String: Any] else { return }
+            switch sent["type"] as? String {
+            case "file":
+                let content = sent["content"] as? [String: Any], file = content?["file"] as? [String: Any]
+                guard content?["type"] as? String == "text", let text = file?["content"] as? String else { blind = true; return }
+                said(user: ContextMeasure.length(Self.numbered(text, from: (file?["startLine"] as? NSNumber)?.intValue ?? 1)))
+            case "directory": said(user: Self.characters(sent["content"]))
+            case "mcp_resource": blind = true
+            default: break
             }
         case "assistant":
             guard let message = record["message"] as? [String: Any], let model = message["model"] as? String,
@@ -593,6 +610,10 @@ struct ContextTally: Sendable {
         default: break
         }
     }
+    /// A file's text as Claude Code gives it to the model: each line with its number.
+    private static func numbered(_ text: String, from first: Int) -> String {
+        text.split(separator: "\n", omittingEmptySubsequences: false).enumerated().map { "\(first.asTokens + $0.offset)\t\($0.element)" }.joined(separator: "\n")
+    }
     /// What the file held of the conversation as Codex counted a request.
     private func taken(_ usage: [String: Any], total: Int) -> (Request, ContextLedger.Count) {
         let known = memoryCharacters, prompt = HookEvents.count(usage["input_tokens"]) ?? 0
@@ -604,7 +625,7 @@ struct ContextTally: Sendable {
         case "message":
             let role = item["role"] as? String
             guard role == "user" || role == "assistant" else { return }
-            let parts = (item["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }
+            let content = item["content"] as? [[String: Any]], parts = content?.compactMap { $0["text"] as? String }
             let text = parts?.joined() ?? (item["content"] as? String) ?? ""
             if role == "user", text.hasPrefix("# AGENTS.md instructions") || text.hasPrefix("<user_instructions>") {
                 memory += ContextMeasure.length(text)
@@ -616,6 +637,7 @@ struct ContextTally: Sendable {
                 return
             }
             if role == "user", text.hasPrefix("<environment_context>") { return }
+            if role == "user", content?.contains(where: { $0["type"] as? String == "input_image" }) == true { blind = true }
             if role == "user" { asked(); said(user: ContextMeasure.length(text)) } else { writes(); said(assistant: ContextMeasure.length(text)) }
         case "reasoning":
             writes()

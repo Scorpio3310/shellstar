@@ -229,6 +229,8 @@ extension ContextReport {
         next.categories = Self.arranged(parts)
         next.source = source == .claudeCode ? .grown : source
         next.countedAt = source == .claudeCode ? measuredAt : nil
+        // Where it wasn't sure of the system prompt, it is no surer now.
+        (next.unsure, next.doubt) = (unsure, doubt)
         if let point = compactsAt { next = next.compacting(at: point, exact: true) }
         return next
     }

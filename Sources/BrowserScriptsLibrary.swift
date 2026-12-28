@@ -411,6 +411,18 @@ extension PageScripts {
         if ((role === 'combobox' || role === 'textbox' || role === 'searchbox') && !fromContent) return textFor(el);
         return '';
       }
+      // A control that opens a list of options the page draws itself: a button that says so, or a combobox nobody types in.
+      const opensList = el => attr(el, 'aria-haspopup') === 'listbox' && !editable(el) && el.localName !== 'select' ||
+        roleAttr(el) === 'combobox' && el.localName !== 'input' && el.localName !== 'select' && !el.isContentEditable && !el.querySelector('input');
+      // The name and the value as the model reads them. Such a control is often labelled by its label and itself, `Country
+      // Slovenia`: what is chosen is its value, and the name stays the same whatever is.
+      function calledOf(el, role) {
+        let [name, fromContent] = nameOf(el, role), value = valueOf(el, role, fromContent);
+        if (!opensList(el)) return [name, fromContent, value];
+        if (!value && !fromContent) value = textFor(el);
+        if (value && name.length > value.length && fold(name).endsWith(' ' + fold(value))) name = clean(name.slice(0, name.length - value.length));
+        return [name, fromContent, value];
+      }
       const disabled = el => el.matches(':disabled') || !!el.closest('[aria-disabled="true"]');
       function invalid(el) {
         const v = el.getAttribute('aria-invalid');
@@ -495,10 +507,9 @@ extension PageScripts {
         const control = kind === 'proxy' ? el.control : el;
         let role = roleOf(control);
         if (kind === 'pointer' && !WIDGETS.has(role) && !CONTAINERS.has(role)) role = 'button';
-        const [name, fromContent] = nameOf(control, role);
+        const [name, , value] = calledOf(control, role);
         if (kind === 'weak' && !force && (!name || name.length > NAME)) return null;
         const box = boxOf(el) || { left: 0, top: 0, width: 0, height: 0 };
-        const value = valueOf(control, role, fromContent);
         const note = control.localName === 'input' && NOTED.has(control.type) ? control.type : null;
         return {
           role, name: cut(name, NAME), value: value ? cut(value, VALUE) : null, states: statesOf(control, role), note,
@@ -877,8 +888,9 @@ extension PageScripts {
       function locate(a) {
         active = deepActive();
         const els = [], found = scan(topModal() || document.documentElement, { all: false, limit: 5000, dx: 0, dy: 0, els });
-        const all = found.out.map((item, i) => ({ item, el: els[i] })).filter(c => !CONTAINERS.has(c.item.role) && c.item.role !== 'iframe' &&
-          c.item.name && (!a.field || FIELDS.has(c.item.role)));
+        const fills = c => FIELDS.has(c.item.role) || opensList(c.el) || (c.el.localName === 'input' && c.el.type === 'file');
+        const all = found.out.map((item, i) => ({ item, el: els[i] })).filter(c => (!CONTAINERS.has(c.item.role) || c.el.localName === 'select') &&
+          c.item.role !== 'iframe' && c.item.name && (!a.field || fills(c)));
         // Each with what stands beside it and not beside the others of its name, listed here or not.
         const placed = c => {
           const twins = all.filter(t => t.item.role === c.item.role && t.item.name === c.item.name);
@@ -902,6 +914,11 @@ extension PageScripts {
         const fits = c => !role || role.includes(c.item.role);
         let hits = all.filter(c => fits(c) && label(c.item.name) === label(given));
         if (hits.length === 1) return one(hits[0]);
+        // Radio buttons by what stands over them, `Size`, as a form says it: one of them is chosen by its own name then.
+        if (a.field && !hits.length) {
+          const groups = radioGroups().filter(g => label(g.name) === label(given));
+          if (groups.length === 1) return { found: groupItem(groups[0]), count: 1, some: [] };
+        }
         // The kind of element said with the name: `the Save button`, `Email field`, `link Home`.
         let rest = wordsOf(given);
         if (rest[0] === 'the') rest.shift();
@@ -937,6 +954,63 @@ extension PageScripts {
         const close = all.map(c => ({ c, score: wordsOf(c.item.name).filter(w => wanted.has(w)).length })).filter(s => s.score)
           .sort((p, q) => q.score - p.score).slice(0, 5).map(s => s.c);
         return { found: null, count: 0, some: give(close) };
+      }
+
+      // The radio buttons of the page that belong together, with the name of each group: its legend or label, else the name
+      // that its buttons share.
+      const RADIOS = 'input[type=radio],[role=radio]';
+      function radioGroups() {
+        const root = topModal() || document, out = [], met = new Set();
+        for (const el of root.querySelectorAll('fieldset,[role=radiogroup],[role=group]')) {
+          const legend = el.localName === 'fieldset' ? el.querySelector('legend') : null;
+          const name = labelledBy(el) || attr(el, 'aria-label') || (legend ? textFor(legend) : '');
+          if (!name || !el.querySelector(RADIOS) || el.querySelector('fieldset,[role=radiogroup]') || !shows(el)) continue;
+          out.push({ el, name });
+          for (const r of el.querySelectorAll('input[type=radio]')) met.add(r.name);
+        }
+        for (const first of root.querySelectorAll('input[type=radio][name]')) {
+          if (met.has(first.name)) continue;
+          met.add(first.name);
+          const all = Array.from(root.querySelectorAll('input[type=radio]')).filter(r => r.name === first.name);
+          let el = first;
+          while (el && !all.every(r => el.contains(r))) el = up(el);
+          if (el && all.length > 1 && el.localName !== 'body' && el.localName !== 'html') out.push({ el, name: first.name });
+        }
+        return out;
+      }
+      const groupAt = el => radioGroups().find(g => g.el === el) || null;
+      function groupItem(group) {
+        const box = boxOf(group.el) || { left: 0, top: 0, width: 0, height: 0 }, [dx, dy] = offsetOf(group.el);
+        const on = Array.from(group.el.querySelectorAll(RADIOS)).find(r => r.checked || r.getAttribute('aria-checked') === 'true');
+        return {
+          ref: refFor(group.el), role: 'radiogroup', name: cut(group.name, NAME), value: on ? cut(nameOf(on, 'radio')[0], VALUE) : null, states: [], note: null,
+          x: Math.round(box.left + dx), y: Math.round(box.top + dy), width: Math.round(box.width), height: Math.round(box.height)
+        };
+      }
+      // One option by its label or value: of a group of radio buttons, or of the list that a control of the page has opened.
+      function option(a) {
+        const el = controlOf(resolve(a.ref)), w = fold(a.value == null ? '' : a.value), group = groupAt(el);
+        let items;
+        if (group) items = Array.from(el.querySelectorAll(RADIOS));
+        else {
+          const home = el.getRootNode(), ids = ((el.getAttribute('aria-controls') || '') + ' ' + (el.getAttribute('aria-owns') || '')).trim().split(/\s+/);
+          let lists = ids.map(id => id && home.getElementById ? home.getElementById(id) : null).filter(l => l && shows(l));
+          // The list is often drawn at the page's end, and nothing at the control says which it is: the one that shows.
+          if (!lists.length) lists = Array.from(document.querySelectorAll('[role=listbox]')).filter(l => shows(l) && !l.contains(el)).slice(-1);
+          items = lists.flatMap(l => Array.from(l.querySelectorAll('[role=option]'))).filter(i => shows(i));
+          if (!items.length) throw fail('noElement', `${a.ref} has opened no list of options.`);
+        }
+        const named = i => nameOf(i, group ? 'radio' : 'option')[0] || clean(i.textContent || '');
+        let hit = items.find(i => fold(named(i)) === w) || items.find(i => fold(i.getAttribute('data-value') || (group && i.value) || '') === w);
+        if (!hit && w) { const near = items.filter(i => fold(named(i)).includes(w)); if (near.length === 1) hit = near[0]; }
+        if (!hit) {
+          const names = items.slice(0, 15).map(i => '"' + cut(named(i), 60) + '"').join(', ');
+          throw fail('noElement', `${a.ref} has no option "${a.value}". Its options: ${names}${items.length > 15 ? ', …' : ''}.`);
+        }
+        if (disabled(hit)) throw fail('unsupported', `The option "${named(hit)}" is disabled.`);
+        const item = itemFor(hit);
+        item.ref = refFor(hit);
+        return item;
       }
 
       // A few words for what is in the way of a click.
@@ -995,7 +1069,7 @@ extension PageScripts {
             if (!ours) { covered = true; cover = hit ? sketch(hit) : null; }
           }
         }
-        const role = roleOf(control);
+        const group = control === el && !disabled(control) && el.querySelector(RADIOS) ? groupAt(el) : null, role = group ? 'radiogroup' : roleOf(control);
         // A row of a long table that no list has shown yet, before anything is done in it.
         const line = rowAt(el), row = line && (past.has(line) || listed.has(line)) && !known.has(line) ? rowOf(el) : null;
         // The box and its rounding, for the outline the agent's pointer draws round what it acts on.
@@ -1007,7 +1081,7 @@ extension PageScripts {
         return {
           x: round(x), y: round(y), visible, enabled: !disabled(control), editable: editable(control), covered,
           tag: control.localName, type: control.localName === 'input' ? control.type : '', secret: hidesText(control), role,
-          name: cut(nameOf(control, role)[0], NAME), cover, width: round(w), height: round(h), radius, row
+          name: cut(group ? group.name : calledOf(control, role)[0], NAME), opens: opensList(control) ? (control.getAttribute('aria-expanded') === 'true' ? 'open' : 'closed') : null, cover, width: round(w), height: round(h), radius, row
         };
       }
 
@@ -1565,7 +1639,7 @@ extension PageScripts {
         return { element: item, text, selector: selector || null, url: location.href, title: cut(clean(document.title || ''), 100) };
       }
 
-      const api = { snapshot, find, target, setValue, holds, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, wide, locate, scroller, scrolled: () => held(false), shift };
+      const api = { snapshot, find, target, setValue, holds, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, wide, locate, option, scroller, scrolled: () => held(false), shift };
       const tidy = (key, value) => typeof value === 'string' && value.toWellFormed ? value.toWellFormed() : value;
       // `base`: the last ref the tab's pages have given. A page that has given none yet goes on from it, so that a ref
       // names one element for as long as the tab lives, and an old one is known as old. Every answer says how far it got.

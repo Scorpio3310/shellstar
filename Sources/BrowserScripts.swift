@@ -219,6 +219,8 @@ struct PageTarget: Codable, Sendable, Equatable {
     var role = ""
     /// The accessible name, for the step list and the reply: `Clicked "Add to cart"`.
     var name = ""
+    /// A control that opens a list of options the page draws itself: `closed`, or `open`. Nil for any other.
+    var opens: String? = nil
     /// What would get the click instead, when `covered`: `dialog "Sign in" [e31]`, `div#cookies "We use cookies…"`.
     var cover: String? = nil
     /// The size of its box around the middle, in the viewport, for the outline the agent's pointer draws round it.
@@ -229,7 +231,7 @@ struct PageTarget: Codable, Sendable, Equatable {
     /// The row of a long table it stands in, when no list has shown that row yet.
     var row: PageRow? = nil
 
-    enum CodingKeys: String, CodingKey { case x, y, visible, enabled, editable, covered, tag, type, secret, role, name, cover, width, height, radius, row }
+    enum CodingKeys: String, CodingKey { case x, y, visible, enabled, editable, covered, tag, type, secret, role, name, opens, cover, width, height, radius, row }
 }
 
 /// The page library: JavaScript installed in every frame of every page, in a world of its own that the
@@ -287,6 +289,10 @@ struct PageTarget: Codable, Sendable, Equatable {
     static func notices(_ tab: BrowserTab) async throws -> PageNotices { try await notices(evaluator(tab)) }
     /// The element a name stands for, as a snapshot names it: `field`: only among what can be filled in.
     static func locate(_ tab: BrowserTab, name: String, field: Bool) async throws -> PageMatch { try await locate(evaluator(tab), name: name, field: field) }
+    /// An option by its label or value: of a group of radio buttons, or of the list that a control of the page has opened.
+    static func option(_ tab: BrowserTab, ref: String, value: String) async throws -> PageElement {
+        try await call(evaluator(tab), "option", Arguments(ref: ref, value: value), as: PageElement.self)
+    }
     /// What a scroll that way moves: the part of the page around an element, or what a wheel over the page's middle moves.
     /// Nil for an element that is not in view.
     static func scroller(_ tab: BrowserTab, ref: String?, way: CGVector) async throws -> PageScroller? {
@@ -521,6 +527,7 @@ extension PageTarget {
         secret = try c.decodeIfPresent(Bool.self, forKey: .secret) ?? false
         role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        opens = try c.decodeIfPresent(String.self, forKey: .opens)
         cover = try c.decodeIfPresent(String.self, forKey: .cover)
         width = try c.decodeIfPresent(Double.self, forKey: .width) ?? 0
         height = try c.decodeIfPresent(Double.self, forKey: .height) ?? 0

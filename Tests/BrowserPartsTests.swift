@@ -8,6 +8,8 @@ extension Tests {
     static func browserParts(_ temp: URL) async throws {
         try await partsPast(temp)
         try await partsScroll(temp)
+        try await partsNames(temp)
+        try await partsChoose(temp)
     }
 
     /// A shell with a list at the left and a main part, each of which scrolls by itself.
@@ -76,5 +78,64 @@ extension Tests {
         for _ in 0 ..< 6 { reply = await bench.send(.scroll, BrowserArguments(direction: "down")).text }
         let end = await top("m")
         check(end > 1500 && (reply.contains("That is its end.") || reply.contains("is at its end already")), "The main part scrolls to its end, and only there is it said to be at it: \(end) \(reply)")
+    }
+
+    /// Controls as Radix, Headless UI and MUI draw them, a select of several, a file, and radio buttons under a legend and without.
+    private static let partsControls = """
+        <style>.pop{position:absolute;background:#fff;border:1px solid #999;width:200px}.pop div{padding:6px}</style>
+        <label id=l1>Country</label> <button id=s1 type=button role=combobox aria-expanded=false aria-labelledby="l1 v1" aria-haspopup=listbox><span id=v1>Select…</span></button>
+        <p><span id=l2>Plan</span> <span id=s2 role=combobox tabindex=0 aria-haspopup=listbox aria-expanded=false aria-labelledby="l2 s2">Free</span></p>
+        <p>Team <button id=s3 type=button aria-haspopup=listbox aria-expanded=false aria-label=Team>Core</button></p>
+        <p><label>First name <input name=first></label></p>
+        <p><label>Tags <select multiple name=tags size=3><option>Red<option>Green<option>Blue</select></label></p>
+        <p><label>Picture <input type=file></label></p>
+        <fieldset><legend>Size</legend><label><input type=radio name=size value=s> Small</label> <label><input type=radio name=size value=l> Large</label></fieldset>
+        <div><label><input type=radio name=pace value=1> Slow</label> <label><input type=radio name=pace value=2> Quick</label></div>
+        <button id=save>Save</button><div id=note>Click this text</div><p id=o role=status></p>
+        <script>const o=document.getElementById('o');function wire(id,opts,val,when){const s=document.getElementById(id);let p=null;
+        const close=()=>{p.remove();p=null;s.setAttribute('aria-expanded',false)},open=()=>{if(p)return close();p=document.createElement('div');p.className='pop';p.setAttribute('role','listbox');
+        opts.forEach(t=>{const d=document.createElement('div');d.setAttribute('role','option');d.textContent=t;d.onclick=()=>{(val||s).textContent=t;o.textContent=id+'='+t;close()};p.append(d)});document.body.append(p);s.setAttribute('aria-expanded',true)};s.addEventListener(when,open)}
+        wire('s1',['Slovenia','Croatia','Italy'],document.getElementById('v1'),'click');wire('s2',['Free','Pro','Pro Plus'],null,'mousedown');wire('s3',['Core','Web'],null,'click');document.getElementById('note').onclick=()=>o.textContent='text clicked'</script>
+        """
+
+    /// What the list of the page shows under a name is never said not to be there.
+    static func partsNames(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/controls", title: "Controls", partsControls)
+        let opened = await bench.open("/controls")
+        check(opened.contains("combobox \"Country\" = \"Select…\"") && opened.contains("combobox \"Plan\" = \"Free\"") && opened.contains("button \"Team\" = \"Core\""),
+              "A drawn select has its label for its name, and what is chosen for its value: \(opened)")
+        var reply = await bench.send(.fill, BrowserArguments(ref: "Tags", text: "Green"))
+        check(reply.ok && reply.text.contains("Chose \"Green\""), "A select of several is filled by its name: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Picture", text: "a.png"))
+        check(!reply.ok && reply.text.contains("chooses a file") && !reply.text.contains("Nothing on the page"), "A file field says what it is: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Save", text: "yes"))
+        check(!reply.ok && reply.text.hasPrefix("\"Save\" is no field that can be filled. Click it with browser_click:") && reply.text.contains("button \"Save\""), "And a button that it is none: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: "Click this text"))
+        check(!reply.ok && reply.text.hasPrefix("\"Click this text\" is text on the page, not a control, so nothing was done."), "Text is said to be text: \(reply.text)")
+        reply = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(reply.text, "text \"Click this text\" [")))
+        check(reply.ok && reply.text.contains("text clicked"), "And is clicked by the ref that came with that: \(reply.text)")
+    }
+
+    /// A list that the page draws itself is filled like a select, alone and in a form, and so are radio buttons by their legend.
+    static func partsChoose(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/controls", title: "Controls", partsControls)
+        await bench.open("/controls")
+        var reply = await bench.send(.fill, BrowserArguments(fields: [.init(name: "Country", value: "Slovenia"), .init(name: "Plan", value: "Pro"), .init(name: "Team", value: "Web"), .init(name: "First name", value: "Ada"), .init(name: "Size", value: "Large"), .init(name: "pace", value: "Quick")]))
+        check(reply.ok && reply.text.hasPrefix("Filled 6 fields."), "A form with drawn selects and radio buttons is filled in one call: \(reply.text)")
+        let list = await bench.send(.snapshot).text
+        check(list.contains("\"Country\" = \"Slovenia\"") && list.contains("\"Plan\" = \"Pro\"") && list.contains("\"Team\" = \"Web\"") && list.contains("radio \"Large\"") && !list.contains("listbox \"Slovenia"), "Each has what it was given, and no list stays open: \(list)")
+        check(list.components(separatedBy: "\n").filter { $0.contains("radio") && $0.contains("checked") }.count == 2, "One radio button of each group is on: \(list)")
+        reply = await bench.send(.select, BrowserArguments(ref: "Country", value: "Italy"))
+        check(reply.ok && reply.text.hasPrefix("Chose \"Italy\" in"), "The tool for selects takes one too: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Country", text: "Austria"))
+        check(!reply.ok && reply.text.contains("has no option called \"Austria\", and its list is open now.") && reply.text.contains("\"Slovenia\", \"Croatia\", \"Italy\""), "An option it has not is answered with those it has: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Country", text: "Croatia"))
+        check(reply.ok && reply.text.contains("\"Country\" = \"Croatia\""), "And chosen from the list that is open then: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Size", text: "Huge"))
+        check(!reply.ok && reply.text.contains("Its options: \"Small\", \"Large\"."), "So are radio buttons: \(reply.text)")
     }
 }

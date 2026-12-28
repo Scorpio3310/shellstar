@@ -1286,6 +1286,15 @@ struct BrowserDoing: Sendable, Equatable {
         }
         let selector = name.range(of: #"^[#.\[]|[>=]|^//"#, options: .regularExpression) != nil
         let start = "Nothing on the page is called \(what)" + (selector ? ". CSS selectors are not taken: give a name as the page shows it, or a ref." : ".")
+        // What the list of the page shows under that name is not denied: it says what it is, and what to do with it.
+        if field, let other = (try? await tab.page.locate(name, field: false))?.found {
+            learn(tab, [other])
+            throw Stop(.noElement, "\(what) is no field that can be filled. Click it with \(say.tool(.click)):\n" + BrowserPolicy.untrusted(other.placedLine, source: Self.display(tab.page.url)))
+        }
+        if !field, let texts = try? await tab.page.find(role: nil, name: nil, text: name, limit: 3).filter({ $0.plain == true && $0.name.lowercased() == name.lowercased() }), texts.count == 1 {
+            remember(tab, texts)
+            throw Stop(.noElement, "\(what) is text on the page, not a control, so nothing was done. To act there all the same, use its ref:\n" + BrowserPolicy.untrusted(texts[0].placedLine, source: Self.display(tab.page.url)))
+        }
         if !match.some.isEmpty {
             throw Stop(.noElement, start + " These come near:\n" + BrowserPolicy.untrusted(list, source: Self.display(tab.page.url)))
         }
@@ -1453,7 +1462,8 @@ struct BrowserDoing: Sendable, Equatable {
         let point = CGPoint(x: target.x, y: target.y)
         let element = recalled(tab, ref)
         var kind = ""
-        if target.tag.lowercased() == "input" { kind = await probe(page, at: point)?.type ?? "" }
+        // A field the page has hidden behind a label of its own is not what is under the point.
+        if target.tag.lowercased() == "input" { kind = target.type.isEmpty ? await probe(page, at: point)?.type ?? "" : target.type }
         switch kind {
         case "file":
             throw Stop(.failed, "\(ref) chooses a file, and the browser cannot upload files. Ask the person to choose it: they can take over the browser.")
@@ -1469,6 +1479,7 @@ struct BrowserDoing: Sendable, Equatable {
         default: break
         }
         if target.tag.lowercased() == "select" { return try await pick(text, in: ref, target, tab) }
+        if target.role == "radiogroup" || target.opens != nil { return try await choose(text, from: ref, target, tab, say) }
         // A switch or a box a page draws itself says what it is by its role.
         if ["checkbox", "switch", "radio"].contains(target.role), let on = Self.flag(text) {
             return try await turn(on, ref, target, kind: target.role, tab, say)
@@ -1624,7 +1635,8 @@ struct BrowserDoing: Sendable, Equatable {
             throw Stop(.badRequest, "\(say.tool(.select)) needs a select, by its name or ref, and the value or label of the option to choose.")
         }
         let mark = mark(tab)
-        let put = try await pick(value, in: ref, try await aim(ref, tab), tab)
+        let target = try await aim(ref, tab)
+        let put = target.role == "radiogroup" || target.opens != nil ? try await choose(value, from: ref, target, tab, say) : try await pick(value, in: ref, target, tab)
         let text = await finish(tab, mark, settle: Self.long, done: put.done, effect: true, facts: put.facts, say: say)
         return Outcome(text, step: put.step)
     }
@@ -1654,6 +1666,40 @@ struct BrowserDoing: Sendable, Equatable {
         let same = label.lowercased() == value.lowercased()
         return Put(done: same ? "Chose \(Self.quoted(value)) in \(ref)." : "Chose an option in \(ref).", facts: same ? [] : ["Chosen: " + Self.quoted(label, 120)],
                    step: "Chose \(Self.quoted(Self.clip(label, 40)))" + (element.map { " in " + Self.called($0, $0.ref) } ?? ""), chosen: true)
+    }
+    /// One of a group of radio buttons, or an option of a list that the page draws itself, which is opened first with a
+    /// click, as a person does it.
+    private func choose(_ value: String, from ref: String, _ target: PageTarget, _ tab: Record, _ say: Speech) async throws -> Put {
+        let page = tab.page, element = recalled(tab, ref), group = target.role == "radiogroup"
+        try await obstacle(target, ref, tab, say, acting: group ? "chosen from" : "opened", covering: !group)
+        if target.opens == "closed" {
+            page.mark(target)
+            await page.click(at: CGPoint(x: target.x, y: target.y))
+            await page.settle(timeout: Self.short)
+        }
+        let option: PageElement
+        do { option = try await page.option(ref, value: value) } catch BrowserError.noElement(let words) {
+            let options = words.range(of: "Its options: ").map { "\n" + BrowserPolicy.untrusted(Self.clip("Its options: " + words[$0.upperBound...], 1200), source: Self.display(page.url)) }
+            throw Stop(.noElement, options.map { "\(ref) has no option called \(Self.quoted(value))\(group ? "" : ", and its list is open now")." + $0 }
+                       ?? "\(ref) was clicked and opened no list of options that could be read. See what the page shows now with \(say.tool(.snapshot)).")
+        }
+        remember(tab, [option])
+        let there = try await aim(option.ref, tab)
+        var put: Put
+        if group {
+            put = try await turn(true, option.ref, there, kind: "radio", tab, say)
+        } else {
+            try await obstacle(there, option.ref, tab, say, acting: "chosen")
+            page.mark(there)
+            await page.click(at: CGPoint(x: there.x, y: there.y))
+            await page.settle(timeout: Self.short)
+            put = Put(done: "", step: "", chosen: true)
+        }
+        let same = option.name.lowercased() == value.trimmingCharacters(in: .whitespaces).lowercased()
+        put.done = same ? "Chose \(Self.quoted(value)) in \(ref)." : "Chose an option in \(ref)."
+        put.facts = same ? [] : ["Chosen: " + Self.quoted(option.name, 120)]
+        put.step = "Chose \(Self.quoted(Self.clip(option.name, 40))) in " + Self.called(element, ref)
+        return put
     }
     private func scroll(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
         let page = tab.page
@@ -2630,6 +2676,8 @@ extension BrowserHub {
         func notices() async throws -> PageNotices
         func wide() async throws -> PageWidth
         func locate(_ name: String, field: Bool) async throws -> PageMatch
+        /// An option of a group of radio buttons, or of the list a control of the page has opened.
+        func option(_ ref: String, value: String) async throws -> PageElement
         /// What a scroll that way moves, with an element the part of the page around it. Nil when that is not in view.
         func scroller(_ ref: String?, way: CGVector) async throws -> PageScroller?
         /// Where it is scrolled to now.
@@ -2705,6 +2753,7 @@ extension BrowserHub {
         func notices() async throws -> PageNotices { try await PageScripts.notices(tab) }
         func wide() async throws -> PageWidth { try await PageScripts.wide(tab) }
         func locate(_ name: String, field: Bool) async throws -> PageMatch { try await PageScripts.locate(tab, name: name, field: field) }
+        func option(_ ref: String, value: String) async throws -> PageElement { try await PageScripts.option(tab, ref: ref, value: value) }
         func scroller(_ ref: String?, way: CGVector) async throws -> PageScroller? { try await PageScripts.scroller(tab, ref: ref, way: way) }
         func scrolled() async throws -> PageScroller? { try await PageScripts.scrolled(tab) }
         func shift(by delta: CGVector) async throws -> PageScroller? {
@@ -2720,6 +2769,7 @@ extension BrowserHub.Page {
     var restless: Bool { false }
     var idle: Bool { true }
     var unusedKey: Bool { false }
+    func option(_ ref: String, value: String) async throws -> PageElement { throw BrowserError.noElement(ref) }
     func scroller(_ ref: String?, way: CGVector) async throws -> PageScroller? { nil }
     func scrolled() async throws -> PageScroller? { nil }
     func shift(by delta: CGVector) async throws -> PageScroller? { nil }

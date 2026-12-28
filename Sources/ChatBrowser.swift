@@ -114,7 +114,7 @@ struct ChatBrowser: View {
                         } description: {
                             Text(!state.chatSearch.isEmpty ? "Try another title, model, branch or harness."
                                  : "Chats started in this folder appear here, whichever harness they ran in. "
-                                 + "Claude Code removes its own after 30 days unless you change cleanupPeriodDays.")
+                                 + ClaudeKeeping.sentence(state.keeper.state ?? .standard))
                         }
                     }
                 }

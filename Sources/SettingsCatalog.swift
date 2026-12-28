@@ -171,6 +171,7 @@ enum SettingsCatalog {
                     detail: "Where a new chat here begins: in the Chat view or its terminal.",
                     help: "Chat View begins a new chat as a conversation, with the harness's hooks, the browser and Network as in its terminal. Every harness but OpenClaw has a Chat view; OpenClaw begins in its terminal. Hold ⌥ as you start a chat to begin it in the other place. Chat | Terminal in the toolbar moves it later. Continue and Resume open a chat in its terminal, unless the conversation was in the Chat view: then they open it there.",
                     keywords: ["Chat View", "conversation", "terminal", "default", "option", "new chat"]),
+        ClaudeKeeping.row,
     ]
     private static let between: [SettingText] = [
         SettingText(id: "restore-chats", pane: .general, section: "Startup", title: "Reopen Chats After Quitting",

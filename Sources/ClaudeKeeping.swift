@@ -444,6 +444,10 @@ extension ClaudeKeeping {
             : "\(lower.count) projects have values of their own, the lowest \(number(least.days, "day")): " + deletes
     }
     static func size(_ bytes: Int64) -> String { "The chats take \(bytes.formatted(.byteCount(style: .file).locale(Locale(identifier: "en_US")))) now." }
+    /// The row in Settings › Chats. Its line is `sentence`, of the settings as they are now.
+    static let row = SettingText(id: "claude-chats", pane: .chats, section: "Chats", title: "Keep Claude Code's Chats", detail: sentence(.standard),
+                                 help: "Claude Code deletes a chat once it hasn't been used for a number of days, the next time it runs, in every project. Keep Chats… shows the one line it adds to Claude Code's own settings to keep them for ten years, and in which file. Nothing is written before you press Keep Chats there.",
+                                 keywords: ["30 days", "delete", "transcript", "cleanupPeriodDays", "history", "remove", "clean up", "retention", "old chats"])
     static let kept = "Claude Code keeps its chats for 10 years now."
 }
 

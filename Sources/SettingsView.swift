@@ -396,6 +396,7 @@ struct SettingsRow: View {
                 }
                 .labelsHidden().pickerStyle(.menu).fixedSize()
             }
+        case ClaudeKeeping.row.id: KeepChatsRow(state: state, text: text)
         case AsterSettings.shows, AsterSettings.agents, AsterSettings.moves:
             AsterSettingLine(state: state, text: text)
         case "stuck-chats":

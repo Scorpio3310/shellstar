@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Keep Chats: which chat Claude Code deletes first and when, the words for it, and the one line in its settings that keeps them.
 /// Everything is in made-up folders with dated files and a clock of its own; the account's ~/.claude is never looked at.
-/// SHELLSTAR_TEST_ONLY=keeping runs these alone, and SHELLSTAR_RENDER_ONLY=keeping draws the line and the sheet.
+/// SHELLSTAR_TEST_ONLY=keeping runs these alone, and SHELLSTAR_RENDER_ONLY=keeping draws the line, the sheet and the row.
 extension Tests {
     static func claudeKeeping(_ root: URL) async throws {
         let base = root.appendingPathComponent("keeping")
@@ -16,6 +16,7 @@ extension Tests {
         try await keepingLooks(base.appendingPathComponent("looks"))
         try await keepingPage(base.appendingPathComponent("page"))
         try await keepingSheet(base.appendingPathComponent("sheet"))
+        try await keepingSettings(base.appendingPathComponent("settings"))
     }
 
     // MARK: A Mac of its own
@@ -652,6 +653,47 @@ extension Tests {
         await page.end()
     }
 
+    private static func keepingSettings(_ root: URL) async throws {
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        for word in ["30 days", "delete", "transcript", "cleanupPeriodDays", "keep chats"] {
+            check(SettingsCatalog.search(word).contains { $0.pane == .chats && $0.rows.contains { $0.id == "claude-chats" } }, "The search in Settings finds the row by \(word)")
+        }
+        let page = try await PageMac(root, "settings-row", projects: ["shop"]), state = page.state
+        let cases: [(String, (KeepingMac) throws -> Void, String, [String])] = [
+            ("nothing", { _ in }, "Claude Code deletes a chat 30 days after its last use.", ["Keep Chats…"]),
+            ("a value", { try $0.put(#"{"cleanupPeriodDays":3650}"#, $0.settings) }, "Claude Code deletes a chat 3650 days after its last use.", ["Show File"]),
+            ("managed", { try $0.put(#"{"cleanupPeriodDays":14}"#, $0.managed) }, "Your organization has Claude Code delete a chat 14 days after its last use.", []),
+            ("broken", { try $0.put("{", $0.settings) }, "Claude Code can't use its settings file, and deletes nothing until it can.", ["Show File"])]
+        for (name, make, words, buttons) in cases {
+            let mac = try KeepingMac(root.appendingPathComponent("settings-" + name))
+            try make(mac)
+            let before = KeepingFile(mac.settings)
+            state.keeper.source = mac.source
+            let row = KeepingWindow(Form { SettingsRow(state: state, text: SettingsCatalog.row("claude-chats")) }.formStyle(.grouped), CGSize(width: 620, height: 140))
+            check(await soon { row.has(words) && row.buttons == buttons } && row.has("Keep Claude Code's Chats"), "Settings, \(name): \(words) \(row.buttons)")
+            row.end()
+            let list = KeepingWindow(ChatBrowser(state: state), CGSize(width: 560, height: 420))
+            check(await soon { list.elements.contains { $0.text == "Chats started in this folder appear here, whichever harness they ran in. " + words } }, "The empty list of Show All says the same")
+            list.end()
+            check(KeepingFile(mac.settings) == before, "and neither writes anything")
+        }
+        // A project with a number of its own: the row says it where that is lower than what holds, and the organization's goes before it.
+        for (name, own, theirs, more) in [("standard", 14, nil, true), ("standard", 60, nil, false), ("set", 60, "settings", true), ("managed", 5, "managed", false)] as [(String, Int, String?, Bool)] {
+            let mac = try KeepingMac(root.appendingPathComponent("own-\(name)-\(own)"))
+            if let theirs { try mac.put(#"{"cleanupPeriodDays":90}"#, theirs == "managed" ? mac.managed : mac.settings) }
+            try mac.put("{\"cleanupPeriodDays\":\(own)}", URL(fileURLWithPath: page.path("shop") + "/.claude/settings.json"))
+            state.keeper.source = mac.source
+            await state.lookAtKeeping()
+            let words = ClaudeKeeping.sentence(ClaudeKeeping.state(mac.places)) + (more ? " shop has a value of its own, \(own) days: a chat begun there deletes older ones, in every project." : "")
+            let row = KeepingWindow(Form { SettingsRow(state: state, text: SettingsCatalog.row("claude-chats")) }.formStyle(.grouped), CGSize(width: 620, height: 160))
+            check(await soon { row.has(words) }, "Settings, with \(own) days in a project, \(name): \(words)")
+            try? await Task.sleep(for: .milliseconds(150))
+            check(row.has(words), "and it stays so")
+            row.end()
+        }
+        await page.end()
+    }
 
     // MARK: The pictures
 
@@ -690,5 +732,11 @@ extension Tests {
         try draw("sheet", sheet())
         try draw("sheet-own", sheet(own: ClaudeKeeping.own([("studio-site", 14)])))
         for (name, written) in [("read-only", .readOnly), ("broken", .broken), ("changed", .changed), ("there", .there(90)), ("unfit", .unfit)] as [(String, ClaudeKeeping.Written)] { try draw("sheet-" + name, sheet(written)) }
+        let text = SettingsCatalog.row("claude-chats")
+        for (name, now) in [("standard", .standard), ("set", .set(days: 3650)), ("managed", .managed(days: 14)), ("paused", .paused)] as [(String, ClaudeKeeping.State)] {
+            state.keeper.say(now, nil, now: KeepingMac.now)
+            if name == "standard" { try draw("row-own", width: 560, KeepChatsRow(state: state, text: text, own: ClaudeKeeping.own([("studio-site", 14)], still: false)).padding(14).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))) }
+            try draw("row-" + name, width: 560, KeepChatsRow(state: state, text: text).padding(14).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous)))
+        }
     }
 }

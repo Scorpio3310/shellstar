@@ -165,3 +165,47 @@ extension ClaudeKeeping {
         }
     }
 }
+
+/// Settings › Chats › Keep Claude Code's Chats: what Claude Code does with its chats now, read from its settings, and the way to the
+/// sheet, or to the file where somebody has decided already.
+struct KeepChatsRow: View {
+    let state: PickerState
+    let text: SettingText
+    @State private var asking = false
+    /// A project that deletes sooner than the number says, which would else be no more than half the truth.
+    @State private var own: String?
+
+    /// `own` is for the pictures.
+    init(state: PickerState, text: SettingText, own: String? = nil) {
+        (self.state, self.text) = (state, text)
+        _own = State(initialValue: own)
+    }
+
+    var body: some View {
+        SettingLine(text: Self.said(text, state.keeper.state, own)) {
+            switch state.keeper.state {
+            case nil, .standard?: Button("Keep Chats…") { asking = true }.disabled(state.keeper.state == nil)
+            case .set?, .paused?: Button("Show File") { state.showClaudeSettings() }
+            case .managed?: EmptyView()
+            }
+        }
+        .sheet(isPresented: $asking) { KeepChatsSheet(state: state) }
+        .task(id: state.keeper.state) { await look() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await look() } }
+    }
+    private func look() async {
+        await state.lookAtKeeping()
+        guard state.keeper.source.looks else { return }
+        // An organization's number goes before a project's, and with a broken file nothing is deleted.
+        own = switch state.keeper.state {
+        case .standard?: await state.ownKeeping(than: ClaudeKeeping.standard, still: false)
+        case .set(let days)?: await state.ownKeeping(than: days, still: false)
+        default: nil
+        }
+    }
+    static func said(_ text: SettingText, _ state: ClaudeKeeping.State?, _ own: String? = nil) -> SettingText {
+        var text = text
+        if let state { text.detail = ([ClaudeKeeping.sentence(state)] + (own.map { [$0] } ?? [])).joined(separator: " ") }
+        return text
+    }
+}

@@ -278,7 +278,8 @@ extension Tests {
         check((try? await PageScripts.contains(tab, text: "for you only")) == true, "What is waited for is looked for in all of it")
     }
 
-    /// What a scroll goes past, or can't read, is said: several screens in one go, a dialog in front, a frame of another site.
+    /// What a scroll goes past, or can't read, is said: several screens in one go, a dialog in front, a frame of another site. And a
+    /// row that is used again for another is given whole.
     static func scrollGaps(_ temp: URL) async throws {
         let bench = try AnswersBench(temp)
         defer { bench.end() }
@@ -310,6 +311,41 @@ extension Tests {
         reply = await bench.send(.scroll, BrowserArguments(to: "end"))
         let came = reply.text.components(separatedBy: "Came into view:").last ?? ""
         check(came.components(separatedBy: "/foreign: not readable]").count == 2 && !came.contains("tiny") && scrollNumbers(came) == Array(1 ... 30), "A frame of another site is named where it comes into view, once: \(came.components(separatedBy: "\n").filter { $0.contains("[frame") })")
+
+        // Rows that are used again. By their text alone, as React and Angular do, and by a new one, as Vue does.
+        func state(_ n: Int) -> String { ["Pending", "Shipped"][n % 2] }
+        func pairs(_ text: String) -> [Int: String] {
+            let lines = text.components(separatedBy: "\n")
+            return Dictionary(lines.indices.dropLast().compactMap { at in lines[at].hasPrefix("Order ") ? Int(lines[at].dropFirst(6)).map { ($0, lines[at + 1]) } : nil }, uniquingKeysWith: { $1 })
+        }
+        for (way, put) in [("the same text", "e.firstChild.data = s"), ("a new text", "e.textContent = s")] {
+            bench.server.put("/next", title: "Next", scrollStyle + "<h1>Next</h1><button onclick=\"next()\">Next page</button><div id=rows>" + (1 ... 16).map { "<div style=\"display:flex;gap:20px;height:44px\"><div>Order \($0)</div><div>\(state($0))</div></div>" }.joined() + "</div><div style=\"height:1200px\"></div><script>"
+                + "let first = 1; const next = () => { first += 16; [...rows.children].forEach((r, i) => { const e = r.firstChild, s = 'Order ' + (first + i); \(put) }) }</script>")
+            await bench.open("/next")
+            _ = await bench.send(.scroll, BrowserArguments(to: "end"))
+            _ = await bench.send(.scroll, BrowserArguments(to: "top"))
+            _ = await bench.send(.click, BrowserArguments(ref: "Next page"))
+            var got = pairs(await bench.send(.scroll, BrowserArguments(to: "end")).text)
+            check(got == Dictionary(uniqueKeysWithValues: (17 ... 32).map { ($0, state($0)) }), "The next page in the same rows is given row by row, with \(way): \(got.sorted { $0.key < $1.key }.prefix(4))")
+            bench.server.put("/reuse", title: "Reuse", scrollStyle + "<h1>Reuse</h1><div id=box style=\"height:400px;overflow:auto\"><div id=all style=\"position:relative;height:4800px\"></div></div><script>"
+                + "const rows = []; for (let i = 0; i < 24; i++) { const r = document.createElement('div'); r.style.cssText = 'position:absolute;top:0;left:0;height:48px;display:flex;gap:20px'; r.innerHTML = '<div>-</div><div>-</div>'; all.append(r); rows.push(r) }"
+                + "const draw = () => { const from = Math.max(0, Math.floor(box.scrollTop / 48) - 6); for (let n = from; n < Math.min(100, from + 24); n++) { const r = rows[n % 24]; r.style.transform = 'translateY(' + n * 48 + 'px)';"
+                + " [[r.children[0], 'Order ' + n], [r.children[1], ['Pending', 'Shipped'][n % 2]]].forEach(([e, s]) => { if (e.textContent !== s) { \(put) } }) } }; draw(); box.addEventListener('scroll', draw)</script>")
+            let opened = await bench.open("/reuse")
+            got = pairs(opened)
+            for _ in 0 ..< 4 {
+                reply = await bench.send(.scroll, BrowserArguments(to: "end"))
+                got.merge(pairs(reply.text)) { $1 }
+                if !reply.text.contains("to go on") { break }
+            }
+            check(got == Dictionary(uniqueKeysWithValues: (0 ..< 100).map { ($0, state($0)) }), "Rows used again as a list scrolls are given whole, with \(way): \(got.count), wrong \(got.filter { $1 != state($0) }.sorted { $0.key < $1.key }.prefix(4))")
+        }
+        // A header that stands still is no such row, though its clock goes on.
+        bench.server.put("/clock", title: "Clock", scrollStyle + "<header style=\"position:sticky;top:0;background:white\"><div>Always there</div><div id=c>0 s</div></header><h1>Clock</h1>" + (1 ... 60).map(paragraph).joined()
+            + "<script>let n = 0; setInterval(() => { c.firstChild.data = ++n + ' s' }, 90)</script>")
+        await bench.open("/clock")
+        reply = await bench.send(.scroll, BrowserArguments(to: "end"))
+        check(reply.text.components(separatedBy: "Always there").count <= 2 && scrollNumbers(reply.text).count > 20, "A header with a clock isn't given again and again: \(reply.text.components(separatedBy: "Always there").count - 1)")
     }
 
     /// The ceilings of what one reading brings hold for text made to break them, and no line of a page passes for one of the app's.

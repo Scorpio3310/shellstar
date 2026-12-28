@@ -1512,21 +1512,43 @@ extension PageScripts {
       // passed by unread.
       // A paragraph longer than a whole reply, as a text file or a log in one <pre>, is given in pieces, by lines where it has some:
       // `begun` has what of it was given so far, by its first piece of text. What is added to such a text later is given alone.
-      // `given`: a text as it was then, and how much of it was seen.
-      let given = new WeakMap(), begun = new WeakMap();
+      // `given`: a text as it was then, and how much of it was seen. `spoken`: what an element said that has nothing but that text.
+      let given = new WeakMap(), begun = new WeakMap(), spoken = new WeakMap();
       const BREAK = '\ufdd2';
       // The parts of the page that a reply has said scroll by themselves.
       let offered = new WeakSet();
       // Whether one has said that it leaves out what can't be seen.
       let hinted = false;
       function viewed(a) {
-        if (a.forget) { given = new WeakMap(); begun = new WeakMap(); offered = new WeakSet(); hinted = false; return { lines: [], more: false }; }
+        if (a.forget) { given = new WeakMap(); spoken = new WeakMap(); begun = new WeakMap(); offered = new WeakSet(); hinted = false; return { lines: [], more: false }; }
         const had = new Set(a.known || []);
         const mover = scrolling && live(scrolling) ? scrolling : document.scrollingElement || document.documentElement, now = held(false);
         const at = a.across ? now.left : now.top, screen = a.across ? now.width : now.height;
         const limit = Math.max(1, (a.limit | 0) || 6000), out = [], boxes = [];
         let size = 0, more = false, hid = false, run = '', nodes = [], probing = false, unread = false;
-        const has = p => { const g = given.get(p.node); return !!g && g.data === p.node.data && g.upTo >= p.upTo; };
+        const rows = new Set(), has = p => { const g = given.get(p.node); return !!g && g.data === p.node.data && g.upTo >= p.upTo; };
+        // A list that uses its rows again, or a table that shows its next page in them, writes other words into the same places and leaves
+        // the ones that are the same: such a row is another row, and nothing of it was given.
+        const renew = el => {
+          let row = null;
+          for (let n = el, i = 0; n && i < 7 && n !== mover && n.localName !== 'body' && n.getBoundingClientRect().height <= now.height / 3; n = up(n), i++) {
+            row = n;
+            if (n.matches('tr,[role=row],li,[role=listitem],article')) break;
+          }
+          if (!row || rows.has(row)) return;
+          rows.add(row);
+          const walk = row.ownerDocument.createTreeWalker(row, 4), words = [];
+          for (let t; (t = walk.nextNode());) if (t.data.trim() && words.push(t) > 80) return;
+          const other = t => {
+            const g = given.get(t), p = t.parentElement;
+            if (g) return g.data !== t.data && !(begun.has(t) && t.data.startsWith(g.data));
+            return !!p && p.childNodes.length === 1 && spoken.has(p) && spoken.get(p) !== t.data;
+          };
+          if (!words.some(other)) return;
+          // What stands still while the page goes by, as a header with a clock, is no row of a list.
+          for (let n = row; n && n !== mover; n = up(n)) if (/^(fixed|sticky)$/.test(styleOf(n).position)) return;
+          for (const t of words) { given.delete(t); begun.delete(t); }
+        };
         // A part in view that scrolls by itself, and has more than is in view of it.
         const offer = (el, inner, clip) => {
           if (probing || a.peek || boxes.length > 2 || offered.has(el) || inner.clientHeight < 60 || inner.scrollHeight - inner.clientHeight < 40) return;
@@ -1575,6 +1597,7 @@ extension PageScripts {
           const mine = nodes, text = tidy(run, false), first = mine.find(p => !p.blank);
           run = ''; nodes = [];
           if (more || !text || !first || !mine.some(p => !p.blank && seen(p))) return;
+          if (!a.peek && !a.glimpse) renew(up(first.node));
           if (!a.peek && mine.every(p => p.blank || has(p))) return;
           const flat = text.replace(/\n/g, ' '), long = text.length > WHOLE;
           if (a.peek) {
@@ -1606,7 +1629,11 @@ extension PageScripts {
             if (left) { out.push(...left.split('\n')); size += left.length + 1; }
           }
           if (from || first.pre) begun.set(first.node, text);
-          for (const p of mine) if (!p.blank) given.set(p.node, { data: p.node.data, upTo: p.upTo });
+          for (const p of mine) if (!p.blank) {
+            given.set(p.node, { data: p.node.data, upTo: p.upTo });
+            const at = p.node.parentElement;
+            if (at && at.childNodes.length === 1) spoken.set(at, p.node.data);
+          }
         };
         // `clip`: the part of the viewport that is left inside the boxes that cut off what they hold. `dy`: where a frame starts.
         const visit = (node, clip, c) => {

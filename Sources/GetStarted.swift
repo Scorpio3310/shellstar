@@ -214,8 +214,14 @@ struct GetStarted: View {
                         row(item)
                     }
                 }
-                // Why there is no model to use, and what to do about it.
-                if state.requirements.contains(where: { $0.kind == .models && !$0.met }) { TierIssue(text: state.catalog.need) }
+                // Why there is no model to use, and what to do about it: a first one that fits this Mac, else the sentence for that.
+                if let said = state.firstModel {
+                    FirstModelRow(state: state, said: said)
+                } else if state.catalog.state == .empty, state.catalog.issue.isEmpty {
+                    // In the lines of a suggestion: the row above has the warning, and nothing moves when one takes its place.
+                    let need = FirstModel.lines(state.catalog.need)
+                    Self.titled(need.first, need.second, "info.circle").accessibilityElement(children: .combine)
+                } else if state.requirements.contains(where: { $0.kind == .models && !$0.met }) { TierIssue(text: state.catalog.need) }
                 // Neither engine is there: what one is, and that either will do.
                 if state.engine.kind == .omlx, !state.ollamaThere, state.requirements.contains(where: { $0.remedy == .download }) {
                     Label {
@@ -326,10 +332,10 @@ struct GetStarted: View {
     }
 
     /// A row with a line under its title, as in Settings.
-    private func titled(_ title: String, _ detail: String, _ symbol: String) -> some View {
+    static func titled(_ title: String, _ detail: String, _ symbol: String) -> some View {
         Label {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
+                Text(title).fixedSize(horizontal: false, vertical: true)
                 Text(detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         } icon: {
@@ -359,7 +365,7 @@ struct GetStarted: View {
                 }
             }
         } label: {
-            titled("Notifications", "When a chat waits for you, finishes or stops while you are elsewhere.", "bell")
+            Self.titled("Notifications", "When a chat waits for you, finishes or stops while you are elsewhere.", "bell")
         }
         .accessibilityValue(status.on ? "On" : status.remedy == .allow ? "Not allowed yet" : status.text)
     }
@@ -370,7 +376,7 @@ struct GetStarted: View {
             Toggle("Check for Updates Automatically", isOn: Binding(get: { state.updates.automatic }, set: state.setAutomaticUpdates))
                 .labelsHidden().toggleStyle(.switch)
         } label: {
-            titled("Check for Updates Automatically", "Once a day, asks GitHub if a newer \(appName) is out.", "arrow.down.circle")
+            Self.titled("Check for Updates Automatically", "Once a day, asks GitHub if a newer \(appName) is out.", "arrow.down.circle")
         }
         .help("Once a day, asks GitHub whether a newer version of \(appName) has been released. The request names the repository and \(appName)'s version, and nothing else. Nothing is installed until you choose Install and Relaunch.")
     }

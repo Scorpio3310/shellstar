@@ -10,6 +10,7 @@ extension Tests {
         firstModelWords()
         try await firstModelShows(temp)
         try await firstModelAsksNobody(temp)
+        try await firstModelPage(temp)
     }
     private static func day(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 12) -> Date {
         Calendar(identifier: .gregorian).date(from: DateComponents(year: year, month: month, day: day, hour: hour))!
@@ -321,4 +322,117 @@ extension Tests {
         let pulls = try app.filter { let text = try String(contentsOf: $0, encoding: .utf8); return ["/api/pull", "hf/download", "huggingface.co/api", "registry.ollama.ai"].contains { text.contains($0) } }.map(\.lastPathComponent)
         check(app.count > 100 && pulls.isEmpty, "No source of the app has an engine download a model, or asks where models are kept: \(pulls)")
     }
+}
+
+// MARK: The welcome page
+
+extension Tests {
+    /// Every element of a window as VoiceOver has it: what it is called, and how it is pressed.
+    @MainActor private static func spoken(_ window: NSWindow) -> [(node: FirstModelAccessibility, words: String)] {
+        func walk(_ object: NSObject, _ depth: Int = 0) -> [(node: FirstModelAccessibility, words: String)] {
+            guard depth < 60 else { return [] }
+            let node = unsafeBitCast(object, to: FirstModelAccessibility.self)
+            func says(_ selector: Selector) -> Bool { object.responds(to: selector) }
+            let children = says(#selector(FirstModelAccessibility.accessibilityChildren)) ? (node.accessibilityChildren?() ?? []).compactMap { $0 as? NSObject } : []
+            let label = says(#selector(FirstModelAccessibility.accessibilityLabel)) ? node.accessibilityLabel?() ?? "" : ""
+            let value = says(#selector(FirstModelAccessibility.accessibilityValue)) ? node.accessibilityValue?() as? String ?? "" : ""
+            return [(node, (label.isEmpty ? value : label).replacingOccurrences(of: "\u{A0}", with: " "))] + children.flatMap { walk($0, depth + 1) }
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+        return walk(window)
+    }
+    @MainActor private static func listening<Result: Sendable>(_ work: @MainActor () async throws -> Result) async rethrows -> Result {
+        func asked(_ on: Bool) { _ = NSApp.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: NSNumber(value: on), with: "AXEnhancedUserInterface") }
+        asked(true)
+        defer { asked(false) }
+        return try await work()
+    }
+    @MainActor private static func window(_ root: some View, _ size: CGSize = CGSize(width: 760, height: 1000)) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: root)
+        return window
+    }
+    private static func soon(_ done: @MainActor () -> Bool) async -> Bool {
+        for _ in 0 ..< 200 {
+            if await done() { return true }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        return await done()
+    }
+
+    @MainActor static func firstModelPage(_ temp: URL) async throws {
+        let empty = Catalog(state: .empty), root = temp.appendingPathComponent("first-model")
+        let answers = Shared<[EngineKind: Catalog]>([.omlx: empty, .ollama: empty])
+        let (state, _) = firstWindow(Store(root.appendingPathComponent("page-welcome")), answers)
+        let page = window(GetStarted(state: state))
+        defer { page.close() }
+        try await listening {
+            @MainActor func words() -> [String] { spoken(page).map(\.words) }
+            @MainActor func has(_ text: String) -> Bool { words().contains { $0.contains(text) } }
+            await answered(state)
+            let said = state.firstModel!
+            check(await soon { has(said.title) && has("Get Middle-27B") }, "The welcome page has the suggestion, and a button that says what it gets: \(words().filter { !$0.isEmpty })")
+            check(words().contains { $0.contains(said.title) && $0.contains(said.detail) }, "Its two lines are one element for VoiceOver")
+            check(!has("lists no chat model"), "and today's sentence isn't there beside it")
+            check(said.title.keptGB == "Middle-27B by Example fits this Mac's 32\u{A0}GB." && said.detail.keptGB.hasPrefix("17.5\u{A0}GB from"), "No line ends between a number and its GB")
+            let button = spoken(page).first { $0.words == "Get Middle-27B" }
+            let pressed = button?.node.accessibilityPerformPress?() ?? false
+            check(await soon { state.firstModels.asked != nil }, "The button asks how to get it: pressed \(pressed)")
+            check(state.firstModels.asked?.words.contains(said.copied) == true, "with the name in the words")
+            state.firstModels.asked = nil
+
+            // A Mac without a row, one with too little memory, and an app whose table is too old.
+            state.firstModels.table = Array(rows.prefix(1))
+            state.weighFirstModel()
+            state.catalog = Catalog(state: .checking)
+            state.catalog = empty
+            let need = FirstModel.lines(state.catalog.need)
+            check(await soon { has(need.first) && has(need.second) } && !has("Middle-27B") && !has("Get "), "Without a row for this Mac the page has today's sentence, whole: \(words().filter { $0.contains("model") })")
+            state.firstModels.table = rows
+            state.firstModels.memory = 8
+            state.catalog = Catalog(state: .checking)
+            state.catalog = empty
+            check(await soon { has("8 GB of memory is too little") && has("choose Custom Endpoint") } && !words().contains { $0.hasPrefix("Get ") }, "With too little memory it says so, without a button")
+            // A model is there: the line has gone.
+            state.firstModels.memory = 32
+            answers.set([.omlx: Catalog(state: .ready, models: [listed("mine")]), .ollama: empty])
+            await answered(state)
+            check(await soon { has("1 available") } && !has("fits this Mac") && !has("Get "), "Once the engine lists one, the row says that and the suggestion has gone")
+        }
+    }
+
+    /// The welcome page and a project's page with no model yet, on Macs of every size: SHELLSTAR_RENDER_ONLY=firstmodel draws these alone.
+    static func renderFirstModel(_ store: Store, _ suffix: String, render: (AnyView, String, CGSize) throws -> Void) throws {
+        let empty = Catalog(state: .empty), folder = store.dir.appendingPathComponent("coffee-store")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (name, memory, chip, engine) in [("16", 16, "Apple M4", EngineKind.omlx), ("32", 32, "Apple M4 Pro", .omlx), ("32-M4", 32, "Apple M4", .omlx), ("64", 64, "Apple M4 Max", .omlx), ("8", 8, "Apple M2", .omlx),
+                                             ("16-Ollama", 16, "Apple M4", .ollama), ("96", 96, "Apple M5 Ultra", .omlx), ("None", 16, "Apple M4", .omlx)] {
+            let own = Store(store.dir.appendingPathComponent("\(suffix)-\(name)"))
+            if engine == .ollama { try own.setEngine(.ollama) }
+            let (state, _) = firstWindow(own, Shared([.omlx: empty, .ollama: empty]))
+            (state.firstModels.memory, state.firstModels.chip, state.firstModels.table) = (memory, chip, FirstModel.table.filter { name != "None" || !$0.macs.contains(memory) })
+            state.reload()
+            Task { await state.refresh() }
+            func wait() { let end = Date(timeIntervalSinceNow: 5); while Date() < end, state.catalog.state != .empty || state.firstModels.bare == nil { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03)) } }
+            wait()
+            let sizes = [("", LauncherLayout.standard), ("-Small", LauncherLayout.minimum)]
+            for (compact, size) in sizes where compact.isEmpty || ["16", "32-M4", "8", "None"].contains(name) {
+                try render(AnyView(PickerView(state: state)), "Welcome-\(suffix)-NoModel-\(name)\(compact)", size)
+            }
+            state.projects = [Project(path: folder.path)]
+            state.path = folder.path
+            for (compact, size) in sizes where compact.isEmpty || ["16", "16-Ollama", "8"].contains(name) {
+                try render(AnyView(PickerView(state: state)), "Page-NoModel-\(name)\(compact)-\(suffix)", size)
+            }
+        }
+    }
+}
+
+/// What the checks ask of an element of the accessibility tree that SwiftUI builds.
+@objc private protocol FirstModelAccessibility {
+    @objc optional func accessibilityChildren() -> [Any]?
+    @objc optional func accessibilityLabel() -> String?
+    @objc optional func accessibilityValue() -> Any?
+    @objc optional func accessibilityPerformPress() -> Bool
 }

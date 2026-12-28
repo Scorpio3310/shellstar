@@ -203,3 +203,41 @@ extension PickerState {
         if let app = said.app { firstModels.start(app) }
     }
 }
+
+extension String {
+    /// As it is drawn: a line never ends between a number and its GB.
+    var keptGB: String { replacingOccurrences(of: " GB", with: "\u{A0}GB") }
+}
+
+/// The row under Models on the welcome page: one model that fits this Mac, or that none does.
+struct FirstModelRow: View {
+    let state: PickerState
+    let said: FirstModel.Said
+
+    var body: some View {
+        LabeledContent {
+            if said.model != nil {
+                Button("Get It…") { state.getFirstModel() }
+                    .fixedSize().accessibilityLabel(said.spoken)
+                    .help("Says how \(state.engine.name) gets it. Nothing is downloaded before you start it there.")
+            }
+        } label: {
+            GetStarted.titled(said.title.keptGB, said.detail.keptGB, said.symbol).accessibilityElement(children: .combine)
+        }
+    }
+}
+
+/// How the engine gets the model, with what it needs for that on the clipboard after the first button. Shellstar downloads nothing.
+struct FirstModelNote: ViewModifier {
+    let state: PickerState
+
+    func body(content: Content) -> some View {
+        content.alert(state.firstModels.asked?.heading ?? "Get a model", isPresented: Binding(
+            get: { state.firstModels.asked != nil && state.screen == .projects },
+            set: { if !$0 { state.firstModels.asked = nil } }), presenting: state.firstModels.asked) { said in
+            Button(said.take) { state.copyFirstModel(said) }.keyboardShortcut(.defaultAction)
+            if let page = said.page { Button("Model Page") { state.firstModels.open(page) } }
+            Button("Cancel", role: .cancel) { state.firstModels.asked = nil }
+        } message: { Text($0.words) }
+    }
+}

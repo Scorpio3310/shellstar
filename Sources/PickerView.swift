@@ -134,6 +134,7 @@ struct PickerView: View {
         .modifier(GatewayConfirmation(state: state))
         .modifier(UnloadOthersConfirmation(state: state))
         .modifier(InstallNote(state: state))
+        .modifier(FirstModelNote(state: state))
         .modifier(UpdateConfirmation(state: state))
         .gitDesk(state.git)
         .dropDestination(for: URL.self) { urls, _ in state.open(urls) }

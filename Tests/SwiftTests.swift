@@ -438,6 +438,7 @@ struct Tests {
         /// project with no model.
         /// =projectcheck draws only those of a project's own check after a turn.
         /// =gitwork draws only those of that group.
+        /// =firstmodel draws only the pages of a Mac that has no model yet.
         /// =loosechats draws only those of that group, and =page only a project's page in its states.
         /// =benchown draws only those of that group.
         let only = ProcessInfo.processInfo.environment["SHELLSTAR_RENDER_ONLY"]
@@ -968,6 +969,10 @@ struct Tests {
                 try renderProjectPage(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "firstmodel" {
+                try renderFirstModel(Store(store.dir.appendingPathComponent("first-model-pictures")), suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "loosechats" {
                 try renderLooseChats(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -1073,6 +1078,7 @@ struct Tests {
             try renderBenchMatrix(state, suffix) { try render($0, $1, $2, appearance) }
             try renderBenchSee(state, suffix) { try render($0, $1, $2, appearance) }
             try renderLooseChats(state, suffix) { try render($0, $1, $2, appearance) }
+            try renderFirstModel(Store(store.dir.appendingPathComponent("first-model-pictures")), suffix) { try render($0, $1, $2, appearance) }
 
             try firstStart()
         }

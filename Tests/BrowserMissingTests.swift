@@ -55,7 +55,7 @@ extension Tests {
         server.put("/import", title: "Import", #"<link rel="stylesheet" href="/own.css"><p>Import</p>"#)
         server.put("/own.css", .init(type: "text/css", body: #"@import url("https://fonts.invalid/css"); p { color: #234 }"#))
         server.put("/face", title: "Face", #"<style>@font-face { font-family: M; src: url(https://files.invalid/m.woff2) } p { font-family: M }</style><p>Face</p>"#)
-        server.put("/streams", title: "Streams", "<p>Streams</p><script>fetch('/late')</script>")
+        server.put("/streams", title: "Streams", "<p>Streams</p><script>new WebSocket('ws://' + location.host + '/socket'); fetch('/late')</script>")
         server.put("/late", .init(type: "text/plain", body: "done", delay: 8))
         server.put("/whole", title: "Whole", "<p>Whole</p>")
         server.put("/two", title: "Two", #"<img src="http://plain.invalid/a.png"><script src="https://cdn.invalid:8443/a.js"></script><img src="https://pictures.invalid/a.png"><p>Two</p>"#)
@@ -83,6 +83,7 @@ extension Tests {
         await go("/streams")
         let late = await until { visits.contains { $0.url.path == "/late" } }, waited = ContinuousClock.now - asked
         check(late && waited < .seconds(7) && visits.contains { $0.url.path == "/late" && $0.stopped == nil }, "A request that is still open is told of: \(waited), \(visits.map(\.url.path))")
+        check(await until { server.asked("/socket") } && !visits.contains { $0.url.path == "/socket" }, "Of a WebSocket WebKit tells nothing, as the guide says: \(server.asked("/socket")), \(visits.map(\.url.path))")
         visits = []
         _ = await hub.enter("https://outside.invalid/", in: chat)
         check(await until { visits.contains { $0.url.host() == "outside.invalid" && $0.stopped == .internet } } && !visits.contains { $0.url.host() == "outside.invalid" && $0.stopped == nil }, "A page that is not opened was kept out as well: \(visits)")

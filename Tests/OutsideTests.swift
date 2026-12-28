@@ -15,6 +15,7 @@ extension Tests {
         try await outsideAgents(root)
         try await outsideMissing(root)
         try await outsideOthers(root)
+        try await outsideFast(root)
         try await outsideMany(root)
         try await outsideAfter(root)
         try await outsideFar(root)
@@ -625,6 +626,25 @@ extension Tests {
         let script = OutsidePlaces.of("python3 tools/many.py ../notes/out.txt", rules)
         check(!OutsidePlaces.of("rm " + names.prefix(OutsidePlaces.most).joined(separator: " "), rules).more && !OutsidePlaces.of("git -C ../lib add " + names.joined(separator: " "), rules).more
               && !script.more && script.named == [bench.place + "/notes/out.txt"], "But not for what lies in a folder that is asked about, or stands in a script's text, which takes no place from the command's own names: \(script.named.count)")
+    }
+
+    /// A command that exchanges very many files, as going to another branch does.
+    @MainActor static func outsideFast(_ root: URL) async throws {
+        let place = TurnUndo.real(root.path) + "/fast"
+        try fm.createDirectory(atPath: place + "/lib", withIntermediateDirectories: true)
+        var command = OutsideCommand(line: "git -C ../lib switch other", said: 0, began: Date(), from: (0, Date())), events: [OutsideEvents.Event] = []
+        command.places = OutsidePlaces(named: [place + "/lib"])
+        for index in 0 ..< 2_000 {
+            let path = place + "/lib/new\(index)"
+            var info = stat()
+            guard fm.createFile(atPath: path, contents: nil), lstat(path, &info) == 0 else { throw UndoFault("no file could be made") }
+            events.append(.init(path: path, flags: kFSEventStreamEventFlagItemCreated, id: 1, number: UInt64(info.st_ino)))
+        }
+        for index in 0 ..< 10_000 { events.append(.init(path: place + "/lib/old\(index)", flags: kFSEventStreamEventFlagItemRemoved, id: 1, number: UInt64.max - UInt64(index))) }
+        command.ended = Date()
+        var answer = OutsideCommand.Answer()
+        let time = ContinuousClock().measure { answer = command.changes(events, OutsideRules(project: place + "/shop")) { _ in false } }
+        check(answer.files.count == 12_000 && time < .seconds(8), "Two thousand new files and ten thousand gone ones are told apart in good time: \(answer.files.count) in \(time)")
     }
 
     #if !ALONE

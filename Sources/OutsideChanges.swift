@@ -272,10 +272,14 @@ struct OutsideCommand: Sendable {
             guard let info = Self.info(path) else { gone.insert(path); continue }
             if !Self.isFolder(info) { now[path] = info } else if one.all & moved != 0, Self.date(info.st_ctimespec) >= earliest { folders.append((path, UInt64(info.st_ino))) }
         }
+        // The names that are gone, by the number of what was moved from there: looking through all of them for each new file would take minutes
+        // where a command exchanges some ten thousand.
+        var names: [UInt64: [String]] = [:]
+        for path in gone { for (number, flags) in said[path]?.numbers ?? [:] where flags & moved != 0 { names[number, default: []].append(path) } }
         /// Where a file, or a folder, lay before by its number. One that the command itself had made is none.
         func source(_ number: UInt64, of path: String) -> String? {
-            gone.filter { other in
-                guard other != path, let flags = said[other]?.numbers[number], flags & moved != 0 else { return false }
+            (names[number] ?? []).filter { other in
+                guard other != path, gone.contains(other), let flags = said[other]?.numbers[number] else { return false }
                 return flags & made == 0 || before(other) != nil || OutsidePlaces.has(other, in: places.taken)
             }.min()
         }

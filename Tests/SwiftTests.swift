@@ -2001,7 +2001,7 @@ struct Tests {
         check(projectMenu.prefix(4) == ["Harness…", "Model and Engine…", "Browse Models…", "Load Model"] && shortcut("Load Model") == "⌘L"
               && shortcut("Harness…") == "⌃⌘K" && shortcut("Model and Engine…") == "⌥⌘K" && shortcut("Open in Editor") == "", "The field's two panels come first, then Load Model follows Browse Models, with Command-L: \(projectMenu.prefix(4))")
         let chatMenu = menus.bar.items.first { $0.title == "Chat" }?.submenu?.items.map(\.title) ?? []
-        check(chatMenu == ["Run Later", "", "Commit…", "Merge Back…", "Remove Worktree…", "", "Run Check", "Keep as Benchmark Task…", "Keep Last Message as a Prompt…", "", "Go On in a Project…"], "The Chat menu has what comes of a chat: a new one onto the list for the night, its changes home, a check of them, or the chat into a project: \(chatMenu)")
+        check(chatMenu == ["Run Later", "Go On Without Me…", "", "Commit…", "Merge Back…", "Remove Worktree…", "", "Run Check", "Keep as Benchmark Task…", "Keep Last Message as a Prompt…", "", "Go On in a Project…"], "The Chat menu has what comes of a chat: a new one onto the list for the night, its changes home, a check of them, or the chat into a project: \(chatMenu)")
         let fileMenu = menus.bar.items.first { $0.title == "File" }?.submenu?.items.map(\.title) ?? []
         check(fileMenu.prefix(2) == ["New Chat", "New Chat in a New Worktree"] && shortcut("New Chat in a New Worktree") == "⌥⌘N"
               && projectMenu.prefix(5).last == "Launch Options…" && shortcut("Launch Options…") == "",

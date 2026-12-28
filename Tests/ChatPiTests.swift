@@ -596,6 +596,11 @@ extension Tests {
               "pi: commands, answers and a dismissed dialog are one line of JSON each")
 
         let folder = "/Users/someone/proj"
+        for tool in ["shellstar_browser_click", "mcp__shellstar-browser__browser_fill"] {
+            let approval = ChatApproval(tool: "c", kind: PiRpc.asked(tool), summary: ChatMCPTool.step(tool, input: ["ref": "Buy", "text": "a"]) ?? "", options: [.once, .deny])
+            check(ChatApprovalWords.headline(approval) == "Allow this?" && approval.summary.hasSuffix(" in the browser"), "pi: a step in the browser is asked about as in every harness: \(ChatApprovalWords.headline(approval)) \(approval.summary)")
+        }
+        check(PiRpc.asked("web_fetch") == .fetch && PiRpc.asked("bash") == .execute, "pi: what fetches a page is asked about as that")
         check(PiRpc.kind("bash") == .execute && PiRpc.kind("read") == .read && PiRpc.kind("edit") == .edit && PiRpc.kind("write") == .edit
               && PiRpc.kind("grep") == .search && PiRpc.kind("find") == .search && PiRpc.kind("ls") == .search
               && PiRpc.kind("web_fetch") == .fetch && PiRpc.kind("mcp__github__search_code") == .search && PiRpc.kind("todo") == .other,

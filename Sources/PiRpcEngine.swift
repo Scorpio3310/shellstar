@@ -1064,7 +1064,7 @@ actor PiRpcEngine: ChatEngine {
             return
         }
         let (summary, detail) = PiRpc.describe(tool, input: input, folder: folder)
-        let approval = ChatApproval(tool: call, kind: PiRpc.kind(tool), summary: step ?? summary, detail: detail,
+        let approval = ChatApproval(tool: call, kind: PiRpc.asked(tool), summary: step ?? summary, detail: detail,
                                     options: ChatApprovalChoice.options(PiChat.choices), choices: PiChat.choices)
         asking += 1
         let id = unique("approval:" + call)

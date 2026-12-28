@@ -41,7 +41,8 @@
 - **An agent finds what a list in a page has scrolled past.** Where a part of the page scrolls by itself, all above its edge was gone for the agent, and a scroll there jumped over rows. Now it finds them, scrolls by what is in view and knows when it is at the end.
 - **What an agent types stands in the page as it wrote it.** macOS made curly quotes and long dashes of it, which breaks code. And text added to a field goes to its end, no longer into the middle. Your own typing is as before.
 - **A page's Copy button leaves your clipboard alone when the agent presses it.** The agent reads the text in place of that. Only in a frame of another site does the page still copy as ever.
-- **A click that opens a new tab tells the agent what is there,** and an address with a port no browser opens, such as 6000, says so and no longer shows an empty page.
+- **A click that opens a new tab tells the agent what is there,** and an address with a port no browser opens, such as 6000, says so and no longer shows an empty page, also when a link leads there.
+- **Pi asks about a step in the browser as every other harness does.** Over a click stood "Fetch this page?". Now it is "Allow this?", with what the step does under it.
 - **In Copilot CLI you see what a command prints while it runs.** Until now it came once the command had ended.
 - **A Mistral Vibe chat that you open again has the model's thoughts,** as it had them live.
 - **What Copilot CLI's agents say is no longer mixed into the chat.** Their words, thoughts and commands stood among the main reply's as if it had said them. Now each agent has its row in the frame, with what it does and its report, and a question says which agent asks.

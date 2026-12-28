@@ -104,6 +104,10 @@ enum PiRpc {
         return .other
     }
 
+    /// What the question about a call is headed by. A step in the app's browser fetches no page: it is asked about as in
+    /// every other harness, "Allow this?", over the step's own words.
+    static func asked(_ tool: String) -> ChatToolCall.Kind { ChatMCPTool.step(tool, input: [:]) == nil ? kind(tool) : .other }
+
     /// One line about a call: the command, the file, the pattern and where.
     static func title(_ tool: String, input: PiJSON?, folder: String) -> String {
         func field(_ key: String) -> String? { input?[key]?.string.flatMap { $0.isEmpty ? nil : $0 } }

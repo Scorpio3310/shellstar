@@ -278,6 +278,23 @@ extension Tests {
         check((try? await PageScripts.contains(tab, text: "for you only")) == true, "What is waited for is looked for in all of it")
     }
 
+    /// What a scroll by several screens goes past is said.
+    static func scrollGaps(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        func paragraph(_ n: Int) -> String { "<p>What the keeper of the harbour wrote down that day, on two lines or so and in his own words, which end with number\(n).</p>" }
+        // Three screens in one go.
+        bench.server.put("/still", title: "Still", scrollStyle + "<h1>Still</h1>" + (1 ... 60).map(paragraph).joined())
+        await bench.open("/still")
+        var reply = await bench.send(.scroll, BrowserArguments(amount: 3)), all = scrollNumbers(reply.text), calls = 0
+        check(reply.text.contains("It went past text that is not here: scroll up for it, by 1 screen at a time.") && Set(1 ... (all.max() ?? 1)).subtracting(all).count > 3,
+              "A scroll by three screens says that it went past text: \(all) \(reply.text.prefix(300))")
+        repeat { reply = await bench.send(.scroll, BrowserArguments(direction: "up")); all += scrollNumbers(reply.text); calls += 1 } while !reply.text.contains("top of the page") && !reply.text.contains("at its beginning") && calls < 12
+        check(all.sorted() == Array(1 ... (all.max() ?? 1)), "And the way it names brings it: \(all.sorted())")
+        reply = await bench.send(.scroll, BrowserArguments(amount: 2))
+        check(!reply.text.contains("went past text"), "Not where all of it was given before: \(reply.text.prefix(300))")
+    }
+
     /// The ceilings of what one reading brings hold for text made to break them, and no line of a page passes for one of the app's.
     static func scrollCeilings(_ temp: URL) async throws {
         let bench = try AnswersBench(temp)

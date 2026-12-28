@@ -240,6 +240,8 @@ struct PageLook: Sendable, Equatable {
     var glimpse = false
     /// The reply with what was given never went out: all of it is new again.
     var forget = false
+    /// Several screens in one go: what is further than a screen from `from` stays passed by, and `far` says whether it was given before.
+    var passing = false
 }
 
 /// The text that is in view and was not given before.
@@ -249,7 +251,8 @@ struct PageViewed: Codable, Sendable, Equatable {
     var more = false
     /// Where the scroll was as this was read.
     var at: Double?
-    /// The page had gone further than a screen since it was read last, and has gone back: nothing was read yet.
+    /// The page had gone further than a screen since it was read last, and has gone back: nothing was read yet. With `passing`: a text
+    /// that was in no reply lies between.
     var far: Bool?
     /// The parts in view that scroll by themselves and have more, each said once a page: what is in view of them is all that is here.
     var boxes: [Box]?
@@ -454,7 +457,7 @@ struct PageTarget: Codable, Sendable, Equatable {
     /// The text that came into view and was in no reply yet.
     static func viewed(_ tab: BrowserTab, _ look: PageLook) async throws -> PageViewed {
         try await call(evaluator(tab), "viewed", Arguments(limit: look.limit, from: look.from, back: look.back, across: look.across, empty: look.empty, known: look.known,
-                                                           peek: look.peek, glimpse: look.glimpse, forget: look.forget), as: PageViewed.self)
+                                                           peek: look.peek, glimpse: look.glimpse, forget: look.forget, passing: look.passing), as: PageViewed.self)
     }
     /// Whether the page is wider than its screen, and what makes it so.
     static func wide(_ tab: BrowserTab) async throws -> PageWidth { try await wide(evaluator(tab)) }
@@ -569,6 +572,7 @@ struct PageTarget: Codable, Sendable, Equatable {
         var peek: Bool? = nil
         var glimpse: Bool? = nil
         var forget: Bool? = nil
+        var passing: Bool? = nil
     }
     private struct Request: Encodable {
         let method: String

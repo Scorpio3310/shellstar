@@ -2113,7 +2113,8 @@ struct BrowserDoing: Sendable, Equatable {
                     await page.settle(timeout: Self.short)
                     // Of several screens in one go, or of pixels, what lay between is passed by, as was asked for.
                     let one = screens == 1 && pixels == nil, had = owed.lines + first.lines
-                    let came = try await look(tab, PageLook(limit: Self.room(had), empty: had.isEmpty, from: one ? first.at : nil, across: !vertical))
+                    let next = PageLook(limit: Self.room(had), empty: had.isEmpty, from: first.at, across: !vertical, passing: !one)
+                    let came = one ? try await look(tab, next) : try await self.read(tab, next)
                     let there = (try? await page.scrolled()) ?? after
                     done = Self.scrolled(before, there, way, direction, amount, ref)
                     if !there.more(way), page.loading || page.restless { done += " It is still loading more: scroll again in a moment." }
@@ -2123,7 +2124,7 @@ struct BrowserDoing: Sendable, Equatable {
                         tab.hinted = page.generation
                         done += " To go on in one call, scroll with to: end, or with to: and a word you look for."
                     }
-                    if came.far == true { done += Self.passed(say) }
+                    if came.far == true { done += one ? Self.passed(say) : Self.between(back) }
                     if came.more { done += " There is more in view than one reply takes: scroll again to go on." }
                     read = had + came.lines
                 }
@@ -2241,6 +2242,8 @@ struct BrowserDoing: Sendable, Equatable {
         }.joined()
     }
     nonisolated static func unseen(_ say: Speech) -> String { " Text that can't be seen on the page is left out here: \(say.tool(.text)) has it, marked as not visible." }
+    /// What a scroll by several screens or by pixels went by. `back`: it went up or to the left.
+    nonisolated static func between(_ back: Bool) -> String { " It went past text that is not here: scroll \(back ? "down" : "up") for it, by 1 screen at a time." }
     nonisolated static func passed(_ say: Speech) -> String {
         " The page moved on by itself: some of its text was passed by and is not here. Read it with \(say.tool(.text)) and find."
     }

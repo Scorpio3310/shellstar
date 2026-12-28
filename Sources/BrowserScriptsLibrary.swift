@@ -1663,6 +1663,8 @@ extension PageScripts {
         // It is read by scrolling in it, and needs no word.
         if (now.own && !a.peek) offered.add(isPage(mover) ? hostFrame(mover.ownerDocument) : mover);
         const root = now.own ? mover : topModal() || document.body || document.documentElement;
+        // Several screens in one go, as was asked for: whether a text that nobody was given lies between.
+        let passed = false;
         // Further than a screen from the last place read: back, if a text that nobody was given lies between the two. A page that snaps to
         // its sections may leave a strip that no scrolling shows.
         if (typeof a.from === 'number' && Math.abs(at - a.from) > screen + 2) {
@@ -1670,7 +1672,8 @@ extension PageScripts {
           probing = true;
           if (!a.across) { visit(root, by > 0 ? { dy: 0, top: box.top + screen - by, bottom: box.top } : { dy: 0, top: box.top + screen, bottom: box.top - by }, {}); flush(); }
           probing = false;
-          if (a.across || unread) {
+          if (a.passing) passed = unread;
+          else if (a.across || unread) {
             mover.scrollTo({ [a.across ? 'left' : 'top']: a.from + Math.sign(by) * screen * (a.back || 0.85), behavior: 'instant' });
             return { lines: [], more: false, at: a.from, far: true };
           }
@@ -1681,7 +1684,7 @@ extension PageScripts {
         if (first) hinted = true;
         // A line that reads as one of the app's own, with the ref of a control.
         const own = /^\s*(?:[-+~] )+.*\[(?:t\d+:)?e\d+\]/;
-        return { lines: a.peek ? out : out.map(l => own.test(l) ? '\\' + l : l), more, at, far: false, boxes, hid: first };
+        return { lines: a.peek ? out : out.map(l => own.test(l) ? '\\' + l : l), more, at, far: passed, boxes, hid: first };
       }
       // The parts of the text with some words: a line that has them under its heading, or all that stands under a heading
       // that has them. The words as they are, else lines that have each of them.

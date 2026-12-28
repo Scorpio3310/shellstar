@@ -8,6 +8,8 @@
 - **The agent waits less for its own pointer.** Where nobody can see the page, as behind another window or on another desktop, the pointer is there at once, and from field to field in a form it takes half the time. While you watch, it glides to each click as before.
 - **The Software Update window shows at a glance what is new.** Each change is a row that opens with a click, all that was mended is one, and Aster greets every version in its own way.
 - **Tables in the Chat view are easier to read.** Each has a frame, its header small and grey, and a line between rows; columns are as wide as their words need, a cell of several lines has more room round it, and code looks as in the text. Select across cells and copy them into a spreadsheet or a letter as a table, or take the whole one with **Copy Table** at its corner. ⌘F finds words in tables too, and a table that is too wide goes sideways.
+- **An agent can point, double-click and right-click in a page.** What shows only under the pointer, as a menu or a row's buttons, was out of its reach. A right click opens the page's own menu and none of macOS's.
+- **An agent fills in more of a form in one step:** lists the page draws itself, radio buttons, lists where several may be chosen, and a field that waits for another, as a region does for its country. A date goes in as people write it, or the agent is told which form the field wants.
 
 ### Mended
 
@@ -15,6 +17,10 @@
 - **Steps an agent takes in one go are done in the order it wrote them.** Sent together they could reach the page in any order, the button before the fields. Now one waits for the other, and one that fails stops those after it.
 - **An agent no longer opens a menu over your windows.** A list to choose from in a page is a menu of macOS's, which stayed open until you closed it. Now the agent is told how to choose in it without one.
 - **Stop ends Mistral Vibe's subagents on a slow model too.** When an agent waited for the model's first answer for more than about five seconds, as it often does with a model on your Mac, the chat took it for finished: it said done while the agents worked on, **Stop** left them running with their commands, and their changes were missing in **Undo**. Now the chat is at work until they are through, and Stop ends them. An agent that waits says "Waiting for the model", and for how long, where it said "Starting" or "How it gets on is not known here".
+- **An agent finds what a list in a page has scrolled past.** Where a part of the page scrolls by itself, all above its edge was gone for the agent, and a scroll there jumped over rows. Now it finds them, scrolls by what is in view and knows when it is at the end.
+- **What an agent types stands in the page as it wrote it.** macOS made curly quotes and long dashes of it, which breaks code. And text added to a field goes to its end, no longer into the middle. Your own typing is as before.
+- **A page's Copy button leaves your clipboard alone when the agent presses it.** The agent reads the text in place of that. Only in a frame of another site does the page still copy as ever.
+- **A click that opens a new tab tells the agent what is there,** and an address with a port no browser opens, such as 6000, says so and no longer shows an empty page.
 - A bar in a table's cell, as in `a \| b`, no longer cuts the cell in two.
 
 ## 1.0.3

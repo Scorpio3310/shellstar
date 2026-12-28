@@ -235,6 +235,12 @@ extension BrowserHub {
         func focused() async throws -> PageElement? { try await inner.focused().map(named) }
         func notices() async throws -> PageNotices { try await inner.notices() }
         func wide() async throws -> PageWidth { try await inner.wide() }
+        func scroller(_ ref: String?, way: CGVector) async throws -> PageScroller? { try await inner.scroller(ref.map(own), way: way) }
+        func scrolled() async throws -> PageScroller? { try await inner.scrolled() }
+        func shift(by delta: CGVector) async throws -> PageScroller? {
+            try await Turn.gate()
+            return try await inner.shift(by: delta)
+        }
         func locate(_ name: String, field: Bool) async throws -> PageMatch {
             var match = try await inner.locate(name, field: field)
             match.found = match.found.map(named)

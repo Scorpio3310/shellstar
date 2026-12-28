@@ -1261,6 +1261,62 @@ extension PageScripts {
         return { x: round(rect.left + rect.width / 2 + dx), y: round(rect.top + rect.height / 2 + dy), width: round(rect.width), height: round(rect.height) };
       }
 
+      // The part of the page that a scroll moves, kept until the next one is asked for. With a ref, the nearest part around
+      // that element that scrolls the way that is asked for. Without, what a wheel over the middle of the page moves; and
+      // where that and the page itself have no more that way, the largest part in view that has.
+      let scrolling = null;
+      function room(el, dx, dy) {
+        const down = dy > 0 ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : el.scrollTop > 0;
+        const right = dx > 0 ? el.scrollLeft + el.clientWidth < el.scrollWidth - 1 : el.scrollLeft > 0;
+        return (dy !== 0 && down) || (dx !== 0 && right);
+      }
+      function sways(el, dy) {
+        const style = styleOf(el);
+        if (!style || el.localName === 'textarea' || el.localName === 'select') return false;
+        return dy !== 0 ? scrolls(style.overflowY) && el.scrollHeight > el.clientHeight + 1 : scrolls(style.overflowX) && el.scrollWidth > el.clientWidth + 1;
+      }
+      function scroller(a) {
+        const dx = a.x || 0, dy = a.y || 0, page = document.scrollingElement || document.documentElement;
+        scrolling = null;
+        if (a.ref) {
+          let el = resolve(a.ref);
+          // One that is out of view is brought into view first, which is what a direction beside its ref asks for then.
+          const r = boxOf(el), [ox, oy] = offsetOf(el), x = r ? r.left + r.width / 2 + ox : -1, y = r ? r.top + r.height / 2 + oy : -1;
+          const hit = x >= 0 && y >= 0 && x < innerWidth && y < innerHeight ? deepHit(x, y) : null;
+          if (!hit || !within(hit, el) && !within(el, hit)) return null;
+          for (; el; el = up(el) || (el.ownerDocument !== document ? hostFrame(el.ownerDocument) : null)) {
+            if (el === page || !isPage(el) && sways(el, dy)) { scrolling = el; break; }
+          }
+          return held(false);
+        }
+        let under = null;
+        for (let el = deepHit(innerWidth / 2, innerHeight / 2); el && !under; el = up(el)) if (!isPage(el) && sways(el, dy) && room(el, dx, dy)) under = el;
+        if (under || room(page, dx, dy)) { scrolling = under || page; return held(true); }
+        let most = 0;
+        for (const el of document.querySelectorAll('*')) {
+          if (isPage(el) || !sways(el, dy) || !room(el, dx, dy)) continue;
+          const r = el.getBoundingClientRect(), w = Math.min(r.right, innerWidth) - Math.max(r.left, 0), h = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
+          if (w > 40 && h > 40 && w * h > most && shows(el) && !blocked(el, true)) { most = w * h; scrolling = el; }
+        }
+        if (!scrolling) scrolling = page;
+        return held(scrolling === page);
+      }
+      // Where it is scrolled to. `wheel`: a wheel over the middle of the page moves it.
+      function held(wheel) {
+        const el = scrolling && scrolling.isConnected ? scrolling : document.scrollingElement || document.documentElement;
+        const own = el !== (document.scrollingElement || document.documentElement), r = own ? el.getBoundingClientRect() : { left: 0, top: 0, width: innerWidth, height: innerHeight };
+        const [dx, dy] = own ? offsetOf(el) : [0, 0];
+        return {
+          own, wheel: !!wheel, x: round(r.left + dx + r.width / 2), y: round(r.top + dy + r.height / 2), left: el.scrollLeft, top: el.scrollTop,
+          full: el.scrollHeight, across: el.scrollWidth, height: own ? el.clientHeight : innerHeight, width: own ? el.clientWidth : innerWidth
+        };
+      }
+      function shift(a) {
+        const el = scrolling && scrolling.isConnected ? scrolling : document.scrollingElement || document.documentElement;
+        el.scrollBy({ left: a.x || 0, top: a.y || 0, behavior: 'instant' });
+        return held(false);
+      }
+
       // What the page tells the person without a control, for the replies to actions: live regions (status, alert,
       // log, aria-live), the message tied to an invalid field, an open dialog's text without its controls. And what
       // says that it is still busy: aria-busy, a progress bar. Through shadow roots and readable frames.
@@ -1509,7 +1565,7 @@ extension PageScripts {
         return { element: item, text, selector: selector || null, url: location.href, title: cut(clean(document.title || ''), 100) };
       }
 
-      const api = { snapshot, find, target, setValue, holds, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, wide, locate };
+      const api = { snapshot, find, target, setValue, holds, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, wide, locate, scroller, scrolled: () => held(false), shift };
       const tidy = (key, value) => typeof value === 'string' && value.toWellFormed ? value.toWellFormed() : value;
       // `base`: the last ref the tab's pages have given. A page that has given none yet goes on from it, so that a ref
       // names one element for as long as the tab lives, and an old one is known as old. Every answer says how far it got.

@@ -1658,7 +1658,16 @@ struct BrowserDoing: Sendable, Equatable {
     private func scroll(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
         let page = tab.page
         let mark = mark(tab)
-        if let ref = try await place(arguments.ref, tab, say) {
+        let ref = try await place(arguments.ref, tab, say), given = Self.word(arguments.direction)?.lowercased()
+        let direction = given ?? "down"
+        guard ["up", "down", "left", "right"].contains(direction) else {
+            throw Stop(.badRequest, "direction is up, down, left or right. To bring an element into view, give its ref instead.")
+        }
+        let vertical = direction == "up" || direction == "down", back = direction == "up" || direction == "left"
+        let way = CGVector(dx: vertical ? 0 : back ? -1 : 1, dy: vertical ? back ? -1 : 1 : 0)
+        // With a direction, the part of the page that holds the element. One that is out of view is brought into view first.
+        let scroller = ref == nil || given != nil ? try? await page.scroller(ref, way: way) : nil
+        if let ref, scroller == nil {
             let target = try await aim(ref, tab)
             guard target.visible else {
                 throw Stop(.failed, "\(ref) is on the page but not visible, so it cannot be scrolled to. It may be in a closed menu, tab or dialog.")
@@ -1669,37 +1678,56 @@ struct BrowserDoing: Sendable, Equatable {
             let text = await finish(tab, mark, settle: Self.short, done: "Scrolled \(ref) into view.", say: say)
             return Outcome(text, step: "Scrolled to " + Self.called(element, ref))
         }
-        let direction = Self.word(arguments.direction)?.lowercased() ?? "down"
-        guard ["up", "down", "left", "right"].contains(direction) else {
-            throw Stop(.badRequest, "direction is up, down, left or right. To bring an element into view, give its ref instead.")
-        }
         let screens = Self.clamp(arguments.amount, standard: 1, 1 ... 20)
-        let size = page.viewport
+        let part = scroller.flatMap { $0.own ? $0 : nil }
+        let size = part.map { CGSize(width: $0.width, height: $0.height) } ?? page.viewport
         // A hundred screens and more is no number of screens: other tools scroll by pixels.
         let pixels = arguments.amount.flatMap { $0 >= 100 ? min($0, 100_000) : nil }
-        let along = pixels.map(Double.init) ?? (direction == "up" || direction == "down" ? size.height : size.width) * 0.85 * Double(screens)
-        let delta: CGVector = switch direction {
-        case "up": CGVector(dx: 0, dy: -along)
-        case "down": CGVector(dx: 0, dy: along)
-        case "left": CGVector(dx: -along, dy: 0)
-        default: CGVector(dx: along, dy: 0)
-        }
-        let before = await position(page)
-        await page.scroll(by: delta, at: nil)
-        let after = await position(page)
+        // A screen of a part is what is in view of that part: by the page's height a short list would jump over rows.
+        let along = pixels.map(Double.init) ?? (vertical ? size.height : size.width) * 0.85 * Double(screens)
+        let delta = CGVector(dx: way.dx * along, dy: way.dy * along)
         let amount = pixels.map { "\($0) pixels (amount is in screens)" } ?? (screens == 1 ? "1 screen" : "\(screens) screens")
-        var done = "Scrolled \(direction) \(amount)."
-        if let before, let after {
-            let vertical = direction == "up" || direction == "down"
-            let moved = vertical ? abs(after.y - before.y) >= 1 : abs(after.x - before.x) >= 1
-            if !moved {
-                done = "The page itself did not move. It may be at its end already, or what scrolls is a part of the page: scroll with the ref of something inside that part."
-            } else if vertical {
-                done += " " + after.place
+        let done: String
+        if let before = scroller {
+            var after: PageScroller?
+            if before.wheel {
+                await page.scroll(by: delta, at: nil)
+                after = try? await page.scrolled()
+            } else {
+                await page.point(at: CGPoint(x: before.x, y: before.y))
+                after = try await page.shift(by: delta)
+            }
+            done = Self.scrolled(before, after ?? before, way, direction, amount, ref)
+        } else {
+            let before = await position(page)
+            await page.scroll(by: delta, at: nil)
+            let after = await position(page)
+            if let before, let after, vertical ? abs(after.y - before.y) < 1 : abs(after.x - before.x) < 1 {
+                done = "The page itself did not move. It may be at its end already, or what scrolls is a part of the page: scroll with a direction and the ref of something inside that part."
+            } else {
+                done = "Scrolled \(direction) \(amount)." + (vertical ? after.map { " " + $0.place } ?? "" : "")
             }
         }
         let text = await finish(tab, mark, settle: Self.short, done: done, say: say)
         return Outcome(text, step: "Scrolled \(direction)")
+    }
+    /// What a scroll came to, in words: what moved, how far, and whether there is more that way. `ref`: the element whose
+    /// part of the page was to move.
+    nonisolated static func scrolled(_ before: PageScroller, _ after: PageScroller, _ way: CGVector, _ direction: String, _ amount: String, _ ref: String?) -> String {
+        let moved = abs(after.top - before.top) >= 1 || abs(after.left - before.left) >= 1, more = after.more(way), vertical = way.dy != 0
+        let part = ref.map { "the part of the page that holds \($0)" } ?? "a part of the page"
+        guard moved else {
+            if more { return "The page did not move, though it has more \(direction == "up" ? "above" : direction == "down" ? "below" : "to the \(direction)"): it may keep the wheel to itself." }
+            if before.own { return "\(part.prefix(1).uppercased() + part.dropFirst()) is at its \(direction == "up" || direction == "left" ? "beginning" : "end") already: there is nothing further \(direction)." }
+            return "The page is at its \(direction == "up" || direction == "left" ? "beginning" : "end") already: nothing on it scrolls further \(direction)."
+        }
+        guard after.own else {
+            return "Scrolled \(direction) \(amount)." + (vertical ? " " + Position(x: after.left, y: after.top, width: after.across, height: after.full, viewWidth: after.width, viewHeight: after.height).place : "")
+        }
+        let start = "Scrolled \(part) \(direction) \(amount)\(ref == nil ? ", not the page itself" : ""). "
+        guard more else { return start + "That is its \(direction == "up" || direction == "left" ? "beginning" : "end")." }
+        let share = vertical ? after.top / max(1, after.full - after.height) : after.left / max(1, after.across - after.width)
+        return start + "Now about \(Int((min(max(share, 0), 1) * 100).rounded()))% of the way, and there is more \(direction == "up" ? "above" : direction == "down" ? "below" : "to the \(direction)")."
     }
 
     private func pause(_ arguments: BrowserArguments) async throws -> Outcome {
@@ -2216,6 +2244,7 @@ struct BrowserDoing: Sendable, Equatable {
         headed.folds = snapshot.folds.map { fold in
             PageFold(at: fold.at, text: snapshot.context.prefix(fold.text).count { $0.hasPrefix("#") }, rows: fold.rows, acts: fold.acts)
         }
+        for index in snapshot.boxes.indices { headed.boxes[index].text = snapshot.context.prefix(snapshot.boxes[index].text).count { $0.hasPrefix("#") } }
         let outline = headed.render().components(separatedBy: "\n")
         if !heads.isEmpty, size(outline) <= budget { return (outline, rows + [.text]) }
         var bare = snapshot
@@ -2242,9 +2271,9 @@ struct BrowserDoing: Sendable, Equatable {
             switch self {
             case .rows: "The table is long: its rows are listed as text, and not all of them. To act in a row, listed or not, use \(say.tool(.click)) with the button's name and a word of the row as ref, for example Delete #17."
             case .text: "The page has more text than is listed. Read the part you need with \(say.tool(.text)) and find, a word or a heading of it."
+            case .part: "A part of the page draws only what is in view of it. For more, use \(say.tool(.scroll)) with a direction and the ref of something in that part."
             case .controls(let count): "\(count) more lines are not listed: take a \(say.tool(.snapshot)), or look for one thing with \(say.tool(.find))."
             }
-        for index in snapshot.boxes.indices { headed.boxes[index].text = snapshot.context.prefix(snapshot.boxes[index].text).count { $0.hasPrefix("#") } }
         }
     }
     /// e2 before e10.
@@ -2271,7 +2300,6 @@ struct BrowserDoing: Sendable, Equatable {
         }
         tab.console = box
         return fresh
-            case .part: "A part of the page draws only what is in view of it. For more, use \(say.tool(.scroll)) with a direction and the ref of something in that part."
     }
     private func refused(_ tab: Record, since mark: Mark) -> Refusal? {
         refusals[tab.chat]?.last { $0.serial > mark.serial && $0.tab == tab.name }
@@ -2602,6 +2630,12 @@ extension BrowserHub {
         func notices() async throws -> PageNotices
         func wide() async throws -> PageWidth
         func locate(_ name: String, field: Bool) async throws -> PageMatch
+        /// What a scroll that way moves, with an element the part of the page around it. Nil when that is not in view.
+        func scroller(_ ref: String?, way: CGVector) async throws -> PageScroller?
+        /// Where it is scrolled to now.
+        func scrolled() async throws -> PageScroller?
+        /// Scrolls it, where a wheel over the page's middle does not.
+        func shift(by delta: CGVector) async throws -> PageScroller?
     }
 
     /// A tab as the engine and the page library make it.
@@ -2671,6 +2705,13 @@ extension BrowserHub {
         func notices() async throws -> PageNotices { try await PageScripts.notices(tab) }
         func wide() async throws -> PageWidth { try await PageScripts.wide(tab) }
         func locate(_ name: String, field: Bool) async throws -> PageMatch { try await PageScripts.locate(tab, name: name, field: field) }
+        func scroller(_ ref: String?, way: CGVector) async throws -> PageScroller? { try await PageScripts.scroller(tab, ref: ref, way: way) }
+        func scrolled() async throws -> PageScroller? { try await PageScripts.scrolled(tab) }
+        func shift(by delta: CGVector) async throws -> PageScroller? {
+            tab.stepped()
+            defer { tab.stepped() }
+            return try await PageScripts.shift(tab, by: delta)
+        }
     }
 }
 
@@ -2679,6 +2720,9 @@ extension BrowserHub.Page {
     var restless: Bool { false }
     var idle: Bool { true }
     var unusedKey: Bool { false }
+    func scroller(_ ref: String?, way: CGVector) async throws -> PageScroller? { nil }
+    func scrolled() async throws -> PageScroller? { nil }
+    func shift(by delta: CGVector) async throws -> PageScroller? { nil }
     func holds(_ ref: String, text: String) async throws -> Bool {
         var element = try await focused()
         if element?.ref != ref { element = try await snapshot(scope: ref, all: false, limit: 5).elements.first { $0.ref == ref } }

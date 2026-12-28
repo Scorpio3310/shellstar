@@ -61,6 +61,42 @@ struct PageFold: Codable, Sendable, Equatable {
     var line: String { "… \(rows) more rows of this table" + (acts.map { $0.isEmpty ? "" : ". In each row: " + $0.joined(separator: ", ") } ?? "") }
 }
 
+/// A part of the page that scrolls by itself, with more above or below than is in view.
+struct PageBox: Codable, Sendable, Equatable {
+    /// How many elements, and how many lines of text, come before its end.
+    var at: Int
+    var text: Int
+    var above: Bool
+    var below: Bool
+    /// It has drawn only what is in view, as a long list does: the rest is not on the page yet.
+    var partly = false
+    var line: String {
+        "… this part \(partly ? "draws only what is in view" : "scrolls by itself"): more \(above && below ? "above and below" : above ? "above" : "below")"
+    }
+}
+
+/// What a scroll moves: the page, or a part of it that scrolls by itself, and where that is scrolled to.
+struct PageScroller: Codable, Sendable, Equatable {
+    /// A part of the page, not the page itself.
+    var own: Bool
+    /// A wheel over the middle of the page moves it. Else it is moved by script.
+    var wheel: Bool
+    /// Its middle, in the viewport.
+    var x: Double
+    var y: Double
+    var left: Double
+    var top: Double
+    /// All it holds, and what of it is in view.
+    var full: Double
+    var across: Double
+    var height: Double
+    var width: Double
+    /// Whether it has more that way.
+    func more(_ way: CGVector) -> Bool {
+        way.dy > 0 ? top + height < full - 2 : way.dy < 0 ? top > 1 : way.dx > 0 ? left + width < across - 2 : left > 1
+    }
+}
+
 struct PageSnapshot: Codable, Sendable, Equatable {
     var url: String
     var title: String
@@ -76,6 +112,7 @@ struct PageSnapshot: Codable, Sendable, Equatable {
     /// Text was left out of `context`, as the page has too much of it.
     var left = false
     var folds: [PageFold] = []
+    var boxes: [PageBox] = []
     /// Refs given before whose elements are on the page still, past what is listed here.
     var beyond: [String] = []
     /// The lines of `context`, by their place, that were on the page before, past what was listed then.
@@ -115,7 +152,6 @@ struct PageSnapshot: Codable, Sendable, Equatable {
     }
 }
 
-    var boxes: [PageBox] = []
 /// What a page tells the person without a control, and what says that it is still busy.
 struct PageNotices: Codable, Sendable, Equatable {
     /// Text of live regions (status, alert, log, aria-live), the message tied to an invalid field, and an open
@@ -251,6 +287,17 @@ struct PageTarget: Codable, Sendable, Equatable {
     static func notices(_ tab: BrowserTab) async throws -> PageNotices { try await notices(evaluator(tab)) }
     /// The element a name stands for, as a snapshot names it: `field`: only among what can be filled in.
     static func locate(_ tab: BrowserTab, name: String, field: Bool) async throws -> PageMatch { try await locate(evaluator(tab), name: name, field: field) }
+    /// What a scroll that way moves: the part of the page around an element, or what a wheel over the page's middle moves.
+    /// Nil for an element that is not in view.
+    static func scroller(_ tab: BrowserTab, ref: String?, way: CGVector) async throws -> PageScroller? {
+        try await answer(evaluator(tab), "scroller", Arguments(ref: ref, x: Double(way.dx), y: Double(way.dy)), as: PageScroller.self)
+    }
+    /// Where that is scrolled to now.
+    static func scrolled(_ tab: BrowserTab) async throws -> PageScroller { try await call(evaluator(tab), "scrolled", Arguments(), as: PageScroller.self) }
+    /// Scrolls it by script.
+    static func shift(_ tab: BrowserTab, by delta: CGVector) async throws -> PageScroller {
+        try await call(evaluator(tab), "shift", Arguments(x: Double(delta.dx), y: Double(delta.dy)), as: PageScroller.self)
+    }
     /// Whether the page is wider than its screen, and what makes it so.
     static func wide(_ tab: BrowserTab) async throws -> PageWidth { try await wide(evaluator(tab)) }
 
@@ -451,6 +498,7 @@ extension PageSnapshot {
         omitted = try c.decodeIfPresent(Int.self, forKey: .omitted) ?? 0
         left = try c.decodeIfPresent(Bool.self, forKey: .left) ?? false
         folds = try c.decodeIfPresent([PageFold].self, forKey: .folds) ?? []
+        boxes = try c.decodeIfPresent([PageBox].self, forKey: .boxes) ?? []
         beyond = try c.decodeIfPresent([String].self, forKey: .beyond) ?? []
         aged = try c.decodeIfPresent([Int].self, forKey: .aged) ?? []
     }
@@ -486,4 +534,3 @@ extension PageTarget {
         return CGRect(x: x - width / 2, y: y - height / 2, width: width, height: height)
     }
 }
-        boxes = try c.decodeIfPresent([PageBox].self, forKey: .boxes) ?? []

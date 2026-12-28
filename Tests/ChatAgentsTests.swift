@@ -157,6 +157,8 @@ extension Tests {
         let odd = reasons.filter { ChatAgentWords.under(agent("c", .failed, says: $0.key)) != "Failed: " + $0.value }
         check(odd.isEmpty, "Agents: why one failed is said in the words an engine has for people: \(odd.keys.map { ChatAgentWords.under(agent("c", .failed, says: $0)) })")
         check(ChatAgentWords.working([agent("a"), agent("b", .stopped), agent("c", .done)]) == "1 agent at work, 1 done, 1 stopped", "Agents: one that was stopped is counted")
+        check(ChatAgentWords.working([agent("a", .stopped), agent("b", .stopped)]) == "2 agents stopped" && ChatAgentWords.working([agent("a", .left)]) == "1 agent still at work when the turn ended" && ChatAgentWords.working([agent("a", .begun)]) == "1 agent started",
+              "Agents: where each was stopped or left at work, that is said: \(ChatAgentWords.working([agent("a", .stopped), agent("b", .stopped)]))")
     }
 
     static func chatAgentsShown() {

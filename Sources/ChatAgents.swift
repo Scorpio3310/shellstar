@@ -219,6 +219,8 @@ enum ChatAgentWords {
         let roll = ChatAgents.roll(agents)
         let stopped = agents.count { $0.state == .stopped }
         if roll != ChatCrew() { return roll.words + (stopped > 0 ? ", \(stopped) stopped" : "") }
+        // Every one was stopped, or left at work.
+        if !agents.isEmpty, !agents.contains(where: { $0.live || $0.state == .begun }) { return over(agents).words }
         return count(agents.count) + (agents.contains { $0.state == .begun } ? " started" : " starting")
     }
     /// After Stop, until they have ended: "Stopping 2 agents".

@@ -1302,6 +1302,8 @@ actor CodexAppServerEngine: ChatEngine {
         emit(.agent(ChatAgent(id: agent.thread, call: call, by: agent.parent == thread ? nil : agent.parent, task: agent.task, state: state, step: agent.step, waits: agent.waits,
                               began: agent.since, ended: agent.over, asks: asks && !agent.state.ended, says: words, stops: true)))
     }
+    /// The subagent of a thread as the one that asks: what another one started stands under the same call.
+    private func asker(_ thread: String) -> ChatAsker { crew.agent(thread) == nil ? .unknown : .agent(thread) }
     /// A subagent asks, or has its answer.
     private func asks(_ thread: String) { if let agent = crew.agent(thread) { show(agent) } }
     /// What a subagent has begun to do.
@@ -1912,12 +1914,13 @@ actor CodexAppServerEngine: ChatEngine {
             if child { childAsks("", thread: asked.threadId, turn: asked.turnId, made: []) } else { join(asked.turnId) }
             let key = "question:" + asked.itemId + (questions.keys.contains("question:" + asked.itemId) ? ":" + id.description : "")
             given.insert(key)
-            let shown = ChatQuestion(parts: asked.questions.map { question in
+            var shown = ChatQuestion(parts: asked.questions.map { question in
                 ChatQuestion.Part(header: question.header.flatMap { $0.isEmpty ? nil : $0 }, text: question.question,
                                   choices: (question.options ?? []).map { ChatQuestion.Choice(label: $0.label, detail: $0.description) })
             })
+            if child { shown.asker = asker(asked.threadId) }
             questions[key] = Question(request: id, turn: asked.turnId, ids: asked.questions.map(\.id), shown: shown, child: child, thread: asked.threadId)
-            emit(.question(id: key, shown))
+            if child { nested(asked.threadId) { emit(.question(id: key, shown)) } } else { emit(.question(id: key, shown)) }
             if child { asks(asked.threadId) }
         case .elicitation(let asked) where asked.approvesTool:
             approve(asked, id)
@@ -1979,6 +1982,7 @@ actor CodexAppServerEngine: ChatEngine {
         var shown = shown
         if child {
             childAsks(tool, thread: thread, turn: turn, made: made)
+            shown.asker = asker(thread)
             shown.detail = Self.lines(ChatApprovalWords.asked, shown.detail)
         } else if !turn.isEmpty {
             join(turn)

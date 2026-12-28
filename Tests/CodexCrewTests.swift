@@ -181,9 +181,14 @@ private final class CodexStage: Sendable {
         say("turn/completed", #"{"threadId":"\#(thread)","turn":{"id":"\#(turn)","items":[],"status":"\#(status)"\#(error)}}"#)
     }
     /// Asks whether a command of the thread's may run.
-    func ask(_ command: String, in thread: String) {
+    func ask(_ command: String, in thread: String, as id: Int = 900) {
         let turn = state.withLock { $0.turns[thread] ?? "" }
-        continuation.yield(.line(Data(#"{"id":900,"method":"item/commandExecution/requestApproval","params":{"threadId":"\#(thread)","turnId":"\#(turn)","itemId":"\#(command)","command":"make \#(command)","cwd":"/Users/person/project","startedAtMs":1}}"#.utf8)))
+        continuation.yield(.line(Data(#"{"id":\#(id),"method":"item/commandExecution/requestApproval","params":{"threadId":"\#(thread)","turnId":"\#(turn)","itemId":"\#(command)","command":"make \#(command)","cwd":"/Users/person/project","startedAtMs":1}}"#.utf8)))
+    }
+    /// Asks the person something.
+    func question(_ words: String, in thread: String) {
+        let turn = state.withLock { $0.turns[thread] ?? "" }
+        continuation.yield(.line(Data(#"{"id":950,"method":"item/tool/requestUserInput","params":{"threadId":"\#(thread)","turnId":"\#(turn)","itemId":"question-1","questions":[{"id":"colour","header":"Colour","question":"\#(words)","isOther":true,"isSecret":false,"options":[{"label":"Violet","description":""}]}]}}"#.utf8)))
     }
     func edit(_ path: String, in thread: String) {
         let turn = state.withLock { $0.turns[thread] ?? "" }
@@ -212,6 +217,26 @@ extension Tests {
         try await codexCrewBefore()
         try await codexCrewTold()
         try await codexCrewLetsGo()
+        try await codexCrewAsks()
+    }
+
+    /// One and another that it started ask together, and stand under the same call: each question says whose it is.
+    static func codexCrewAsks() async throws {
+        let stage = try CodexStage(), (engine, watch) = try await staged(stage)
+        stage.spawn("lead", "Lead the others")
+        stage.spawn("inner", "Check the codes", by: "lead")
+        await watch.wait { $0.agents.all.count == 2 }
+        for (command, thread) in [("one", "inner"), ("two", "lead")] { stage.run(command, in: thread) }
+        stage.ask("one", in: "inner")
+        stage.ask("two", in: "lead", as: 901)
+        stage.question("Which colour?", in: "inner")
+        let chat = await watch.wait { chat in chat.pendingQuestion != nil && chat.agents.all.allSatisfy(\.asks) }
+        var askers: [String: ChatAsker?] = [:]
+        for item in chat.turns.flatMap(\.items) { if case .approval(let approval) = item.content { askers[approval.tool ?? "-"] = approval.asker } }
+        check(askers == ["one": .agent("inner"), "two": .agent("lead")], "Codex' subagents: two that ask together, each by itself: \(askers)")
+        let question = chat.pendingQuestion
+        check(question?.question.asker == .agent("inner") && question.flatMap { chat.item($0.id)?.parent } == "spawn-lead", "Codex' subagents: a question of one's isn't the main conversation's: \(question.map { "\($0.question.asker.map { "\($0)" } ?? "nobody") under \(chat.item($0.id)?.parent ?? "nothing")" } ?? "none")")
+        await engine.stop()
     }
 
     /// The main agent waits for its subagents by its own call, which an interrupted one doesn't end: only a closed thread does.

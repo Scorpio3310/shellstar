@@ -30,6 +30,15 @@ enum NetworkWiring {
     static var active: Setup? { state.withLock { $0 } }
     static func activate(_ setup: Setup?) { state.withLock { $0 = setup } }
 
+    /// What of this Mac's ports a chat's proxy shuts, with the internet closed or open: as the chat's sandbox has them from this start on, and
+    /// the engines' as the app knows them at each request. One that was started since has the internet as well.
+    static func ports(tool: String, home: String, own: Set<Int>) -> @Sendable (_ closed: Bool) -> [Int: LocalServices.Kind] {
+        let open = LocalServices.shut(tool: tool, home: home, own: own), closed = LocalServices.shut(tool: tool, home: home, own: own, closed: true)
+        return { asked in
+            guard asked else { return open }
+            return closed.merging(EngineDoor.ports.withLock { $0 }.subtracting(own).map { ($0, .engine) }) { old, _ in old }
+        }
+    }
     /// A chat's proxy and the variables that send the chat's programs to it. Nil without a setup, or when no
     /// proxy could be started.
     static func make(_ setup: Setup?, tool: String, folder: String, model: String, engine: (any Engine)?, door: EngineDoor? = nil, sealed: Bool = false, kept: Bool = false, own: Set<Int> = [],
@@ -37,11 +46,9 @@ enum NetworkWiring {
         guard let setup else { return nil }
         // A chat with a door of its own finds its model there, and what goes there is the model's.
         let place = engine.flatMap(NetEngine.of).map { place in door.map { NetEngine(host: "127.0.0.1", port: $0.port, name: place.name) } ?? place }
-        // As its sandbox has them from this start on.
-        let open = LocalServices.shut(tool: tool, home: home, own: own), closed = LocalServices.shut(tool: tool, home: home, own: own, closed: true)
         do {
             return try ChatNetwork(ChatNetwork.Setup(tool: tool, folder: folder, model: model, engine: place, upstream: setup.upstream(),
-                                                     report: setup.report, blocked: setup.blocked, sealed: sealed, kept: kept, shut: { $0 ? closed : open }, allowed: setup.allowed, rules: setup.rules, held: setup.held,
+                                                     report: setup.report, blocked: setup.blocked, sealed: sealed, kept: kept, shut: ports(tool: tool, home: home, own: own), allowed: setup.allowed, rules: setup.rules, held: setup.held,
                                                      began: setup.began, ended: setup.ended, apart: setup.apart), run: run)
         } catch {
             setup.trouble("\(appName) could not start a chat's proxy, so that chat's connections are not watched.")

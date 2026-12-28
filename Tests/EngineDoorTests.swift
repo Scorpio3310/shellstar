@@ -423,6 +423,11 @@ extension Tests {
         }
         let model = await curl(door.address + "/v1/models", "-H", "Authorization: Bearer " + door.token), fetch = await curl(door.address + "/v1/web/fetch", "-d", "{}", "-H", "Authorization: Bearer " + door.token)
         check(model.text == "ENGINE" && fetch.text.contains("for the model's answers only") && engine.asked.withLock { $0 } == ["GET /v1/models | Authorization: Bearer the-engines-key"], "By the door it reaches the model and nothing else: \(fetch)")
+        // One that starts later: the sandbox can't be told, the proxy is.
+        let shut = NetworkWiring.ports(tool: "claude", home: root.path, own: [door.port]), late = 47_999
+        let before = (shut(true)[late], shut(true)[engine.port])
+        EngineDoor.ports.withLock { $0.formUnion([late, door.port]) }
+        check(before == (nil, .engine) && shut(true)[late] == .engine && shut(false)[late] == nil && shut(true)[door.port] == nil, "An engine that is found later is shut to the chat's proxy from then on, and never the chat's own door")
         // With the app's own proxy, which is outside of the sandbox.
         check(LocalServices.shut(tool: "claude", home: root.path, closed: true)[engine.port] == .engine && LocalServices.shut(tool: "claude", home: root.path)[engine.port] == nil, "The chat's proxy has the same list, and a chat with the whole internet has the engines")
         let lines = try LocalServices.lines(tool: "claude", home: root.path).joined(separator: "\n")

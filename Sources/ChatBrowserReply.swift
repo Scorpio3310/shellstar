@@ -32,8 +32,7 @@ enum ChatBrowserReply {
             lines.first { $0.hasPrefix(start) && $0.count > start.count }.map { String($0.dropFirst(start.count)) }
         }
         if call.status == .failed {
-            guard let why = lines.first(where: { $0.contains(where: \.isLetter) }) else { return nil }
-            return cut(named(why, call.names))
+            return why(lines, call)
         }
         if let at = lines.firstIndex(where: { $0.hasPrefix("The page") && $0.hasSuffix("opened a dialog:") }), at + 1 < lines.count,
            let asked = lines[at + 1].firstMatch(of: /^(?:alert|confirm|prompt|beforeunload) "(.*)"$/) {
@@ -60,6 +59,27 @@ enum ChatBrowserReply {
             return lines.first { $0.hasPrefix("Nothing on the page is wider") }.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ".")) }
         default: return nil
         }
+    }
+
+    private static func why(_ lines: [String], _ call: ChatToolCall) -> String? {
+        lines.first { $0.contains(where: \.isLetter) }.map { cut(named($0, call.names)) }
+    }
+    /// Why a step failed, in the first sentence of the reply alone, for a line that stands for several: what comes after it tells the
+    /// model what to do. A name in quotes may have a full stop of its own.
+    static func reason(_ call: ChatToolCall) -> String? {
+        guard call.status == .failed, let said = why(call.output.prefix(12_000).split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) }), call) else { return nil }
+        var quoted = false, end = said.endIndex
+        for at in said.indices {
+            switch said[at] {
+            case "\"": quoted.toggle()
+            case "“": quoted = true
+            case "”": quoted = false
+            case "." where !quoted && said[said.index(after: at)...].hasPrefix(" "): end = at
+            default: break
+            }
+            if end != said.endIndex { break }
+        }
+        return said[..<end].trimmingCharacters(in: CharacterSet(charactersIn: " .:"))
     }
 
     /// The refs in a sentence for the model by what they are called: "e6 is not on the page" is about nothing a person sees.

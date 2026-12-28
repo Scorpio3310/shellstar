@@ -8,18 +8,25 @@ extension Tests {
         chatStepUnasked()
         chatStepStopped()
         chatStepsFolded()
+        chatStepReason()
         windowReturns()
     }
 
-    /// A turn's work under one line says how many of its steps failed, as the rows under it do. (Six in a browser, five failed: it said one.)
+    /// A turn's work under one line says how many of its steps failed, as the rows under it do. (Six in a browser, five failed: it said
+    /// one. Eight, three failed and the last went well: it said none.)
     @MainActor private static func chatStepsFolded() {
-        func work(_ failed: [Bool], refused: Set<Int> = []) -> (line: ChatWork?, rows: Int) {
+        /// Clicks on these by name or ref, "!" before one that fails. Any other command with its arguments: "open url localhost".
+        func work(_ steps: [String], names: [String: String] = [:], refused: Set<Int> = [], tool: String = "click") -> (line: ChatWork?, rows: Int) {
             var chat = ChatTranscript(session: ChatSession(id: "s", harness: "claude", folder: "/p", model: large, permission: .ask))
             chat.apply(.turnStarted(id: "turn"))
             chat.apply(.user(id: "user", ChatUserMessage(text: "Try the mouse")))
-            for (at, broke) in failed.enumerated() {
-                chat.apply(.toolStarted(id: "b\(at)", name: "mcp__shellstar-browser__browser_click", kind: .other, title: "e\(at)"))
-                chat.apply(.toolFinished(id: "b\(at)", output: broke ? "e\(at) is not on the page." : "Clicked.", failed: broke))
+            for (at, step) in steps.enumerated() {
+                let broke = step.hasPrefix("!"), words = step.drop { $0 == "!" }.split(separator: "|").map(String.init)
+                let input = words.count == 1 ? ["ref": words[0]] : [words[1]: words[2]].merging(words.count > 4 ? [words[3]: words[4]] : [:]) { first, _ in first }
+                chat.apply(.toolStarted(id: "b\(at)", name: "mcp__shellstar-browser__browser_" + (words.count == 1 ? tool : words[0]), kind: .other, title: "step"))
+                chat.apply(.toolInput(id: "b\(at)", String(decoding: (try? JSONSerialization.data(withJSONObject: input)) ?? Data(), as: UTF8.self)))
+                chat.name("b\(at)", names)
+                chat.apply(.toolFinished(id: "b\(at)", output: broke ? "It is not on the page." : "Done.", failed: broke))
                 if refused.contains(at) { chat.apply(.toolUpdated(id: "b\(at)", ChatToolUpdate(denied: true))) }
             }
             chat.apply(.text(id: "text", "Steps done."))
@@ -30,19 +37,51 @@ extension Tests {
             let items = chat.turns[0].items.filter { if case .tool = $0.content { true } else { false } }
             let rows = ChatRuns.rows(items, ChatRuns.Look(folds: ChatFolds())).reduce(0) { sum, row in
                 switch row.kind {
-                case .line(let line): sum + line.failed
+                case .line(let line): sum + (line.sort == .failed ? line.steps.count : line.failed)
                 case .step(let step): sum + (step.call.status == .failed && !step.call.denied ? 1 : 0)
                 default: sum
                 }
             }
             return (found, rows)
         }
-        let six = work([true, true, true, true, false, true])
+        let six = work(["!e6", "!Delete file", "!click|ref|e4|how|hover", "!Edit", "Rename me", "!e7"])
         check(six.line?.steps == 6 && six.line?.failed == 5 && six.rows == 5, "Five of six failed, over the rows and in them: \(six.line?.failed ?? -1), \(six.rows)")
-        let right = work([true, true, false, false, false])
-        check(right.line?.steps == 5 && right.line?.failed == 0 && right.rows == 2, "Where later steps put each right, the line leaves them out: \(right.line?.failed ?? -1), \(right.rows)")
-        let none = work([false, true, false, false, false], refused: [1])
+        let eight = work(["Home", "!Nobody1", "!Nobody2", "About", "!Nobody3", "Prices", "Team", "Contact"])
+        check(eight.line?.steps == 8 && eight.line?.failed == 3 && eight.rows == 3, "A click on something else puts nothing right: \(eight.line?.failed ?? -1), \(eight.rows)")
+        let right = work(["!Save", "!e7", "Save", "e12", "Home"], names: ["e7": "Send", "e12": "Send"])
+        check(right.line?.steps == 5 && right.line?.failed == 0 && right.rows == 2, "Where later steps put each right, on the same element, the line leaves them out: \(right.line?.failed ?? -1), \(right.rows)")
+        let one = work(["!Save", "e8", "Home", "About", "Prices"], names: ["e8": "Save, beside Ann"])
+        check(one.line?.failed == 0, "A name that several have is put right by one of them: \(one.line?.failed ?? -1)")
+        let other = work(["!e8", "e9", "Home", "About", "Prices"], names: ["e8": "Save, beside Ann", "e9": "Save, beside Bob"])
+        check(other.line?.failed == 1, "and one of them not by another: \(other.line?.failed ?? -1)")
+        let kinds = work(["!click|ref|Row|how|double", "Row", "Home", "About", "press|key|Enter"])
+        check(kinds.line?.failed == 1, "A click is no double-click: \(kinds.line?.failed ?? -1)")
+        let sites = work(["!open|url|localhost:3000", "open|url|localhost:8080", "Home", "About", "Prices"])
+        check(sites.line?.failed == 1, "and another page is not the one that didn't open: \(sites.line?.failed ?? -1)")
+        let pages = work(["!open|url|localhost:3000", "open|url|localhost:3000", "!type|ref|Email|text|a", "type|ref|Email|text|b", "Home"])
+        check(pages.line?.failed == 0, "The same page, and the same field whatever is typed: \(pages.line?.failed ?? -1)")
+        let none = work(["Home", "!Save", "About", "Prices", "Team"], refused: [1])
         check(none.line?.failed == 0 && none.line?.denied == 1, "One the person refused is no failure: \(none.line?.failed ?? -1)")
+    }
+
+    /// Under several steps that failed stands why the last one did: in the browser what it said first, not the last line of the page's list.
+    @MainActor private static func chatStepReason() {
+        func why(_ output: String, name: String = "mcp__shellstar-browser__browser_click", names: [String: String] = [:]) -> String? {
+            var call = ChatToolCall(name: name, kind: .other, title: "step", input: #"{"ref":"Nobody3"}"#, inputState: .whole, status: .failed)
+            call.output = output
+            call.names = names
+            return ChatToolWords.why(call)
+        }
+        let list = "\nPage: Start — http://localhost:3000/\n- button \"Save\" [e6]\n- link \"Slow page\" [e7]"
+        for (output, names, says) in [("Nothing on the page is called \"Nobody3\". The page as it is now:" + list, [:], "Nothing on the page is called \"Nobody3\""),
+                                      ("Nothing on the page is called \"Mr. Nobody. Jr\". These come near:" + list, [:], "Nothing on the page is called \"Mr. Nobody. Jr\""),
+                                      ("e6 is not on the page. Use a ref from the page as it is now:" + list, ["e6": "St. Ives"], "“St. Ives” is not on the page"),
+                                      ("2 elements fit \"Save\", so nothing was done. Use the ref of the one you mean:" + list, [:], "2 elements fit \"Save\", so nothing was done"),
+                                      ("The page didn't load in 10.5 seconds", [:], "The page didn't load in 10.5 seconds")] as [(String, [String: String], String)] {
+            let got = why(output, names: names)
+            check(got == says, "The browser's first sentence is the reason: \(got ?? "nothing")")
+        }
+        check(why("Collecting…\nNo such table", name: "mcp__db__query") == "No such table", "Of any other tool it is the last line")
     }
 
     /// Out of full screen a window that had grown for a pane is as wide as before.

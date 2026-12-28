@@ -448,13 +448,16 @@ struct ChatFolds: Equatable, Sendable {
         if open, let first = steps.first { flipped.insert(sort.rawValue + ":" + first) }
     }
 
-    /// The failures that no later call of their kind put right, the last first.
+    /// The failures that no later call of their kind put right, the last first. A step in the browser is put right only by the same
+    /// on the same element or page: to the harness they are all of one kind, and a click on something else puts nothing right.
     static func failures(_ group: [ChatItem]) -> [(id: String, output: String)] {
-        var right: [ChatToolCall.Kind] = [], failures: [(id: String, output: String)] = []
-        for item in group.reversed() where item.parent == nil {
+        guard let first = group.firstIndex(where: { if $0.parent == nil, case .tool(let call) = $0.content { broke(call) } else { false } }) else { return [] }
+        func deeds(_ call: ChatToolCall) -> [String] { ChatMCPTool.deeds(call) ?? [call.kind.rawValue] }
+        var right: Set<String> = [], failures: [(id: String, output: String)] = []
+        for item in group[first...].reversed() where item.parent == nil {
             guard case .tool(let call) = item.content else { continue }
-            if call.status == .done { right.append(call.kind) }
-            if broke(call), !right.contains(call.kind) { failures.append((item.id, call.output)) }
+            if call.status == .done { right.formUnion(deeds(call)) }
+            if broke(call), !right.contains(deeds(call)[0]) { failures.append((item.id, call.output)) }
         }
         return failures
     }
@@ -577,7 +580,7 @@ enum ChatToolWords {
         }
     }
 
-    /// Why a call failed, for the line under its row: the last thing that it printed. Of tests, whose count stands in the
+    /// Why a call failed, for the line under its row: the last thing that it printed, or what the browser said first. Of tests, whose count stands in the
     /// row, the name of one that failed. Nil for a call that went well or was refused, and for tests that name none.
     /// `plan`: the one that shows over the composer. A list that the harness did not take is in it all the same, as the app reads
     /// the call itself.
@@ -588,6 +591,8 @@ enum ChatToolWords {
             let shown = plan != nil && (try? JSONDecoder().decode(AcpJSON.self, from: Data(call.input.utf8))).flatMap { AcpHarness.todos(tool: call.name, input: $0) } == plan
             return listFault(call) + (shown ? " The plan below shows it all the same." : "")
         }
+        // The browser says why first, and then what the page has: its last line is one of the page's.
+        if ChatMCPTool.alone(call), let said = ChatBrowserReply.reason(call) { return ChatMarks.shown(said) }
         let lines = String(decoding: call.output.utf8.suffix(4_000), as: UTF8.self).replacing(/\u{1B}\[[0-9;?]*[A-Za-z]/, with: "").split(whereSeparator: \.isNewline)
         let said = fell(call) != nil ? lines.last { failing($0) } : lines.last { $0.contains { $0.isLetter || $0.isNumber } }
         return said.flatMap { line in

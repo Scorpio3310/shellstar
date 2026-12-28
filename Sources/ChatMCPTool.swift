@@ -81,6 +81,34 @@ enum ChatMCPTool {
         return ChatShellWords.steps(ChatShellWords.bare(call.title, tool: call.name), folder: folder) ?? []
     }
 
+    /// What a call does in the browser and to what, to know whether a later one is the same again: the action, and the element by its
+    /// name or the page by its address, without what is typed or chosen there. The first is the call's own. The other, where there is
+    /// one, is the same without what stands beside its element: a name that several have is said again as one of them. Nil for any
+    /// call that is no step in the browser.
+    static func deeds(_ call: ChatToolCall) -> [String]? {
+        let steps = steps(call)
+        guard !steps.isEmpty else { return nil }
+        func deed(_ short: Bool) -> String {
+            steps.map { command, input in
+                func element(_ ref: String) -> String {
+                    guard BrowserHub.isRef(ref) else { return ref }
+                    let name = call.names[key(ref)] ?? told(call.output, key(ref)) ?? key(ref)
+                    return short ? name.range(of: ", beside ").map { String(name[..<$0.lowerBound]) } ?? name : name
+                }
+                var parts = [command.rawValue]
+                if let fields = input["fields"] as? [String: Any], !fields.isEmpty { parts += fields.keys.map(element).sorted() }
+                for name in ["ref", "scope"] { if let ref = input[name] as? String { parts.append(element(ref)) } }
+                // What is typed, or chosen from a list, is no part of where.
+                let other = ["how", "url", "x", "y", "key", "name", "role", "find", "to", "action", "expression", "site", "device", "width", "height"]
+                    + (command == .wait || command == .find ? ["text"] : []) + (command == .tabs ? ["tab"] : [])
+                for name in other { if let value = input[name] { parts.append(name + " \(value)") } }
+                return parts.map { $0.lowercased().trimmingCharacters(in: .whitespaces) }.joined(separator: "\n")
+            }.joined(separator: "\n\n")
+        }
+        let own = deed(false), short = deed(true)
+        return own == short ? [own] : [own, short]
+    }
+
     /// Whether a call is one step in the browser and nothing besides. Only then is what it gave back the browser's own word: in a
     /// longer command anything before the step can print what looks like it, and name another element than was clicked.
     static func alone(_ call: ChatToolCall) -> Bool {

@@ -62,7 +62,8 @@
 - **A command you never allowed no longer reads as one that ran.** After a quit with its question open the chat said "Ran … Stopped". Now it says "Not run".
 - **A step that Stop ended reads "Stopped",** not "Failed" in red, also where its harness says so only after the turn is over, and after a new start.
 - **Out of full screen the window is as wide as before.** One that had grown for the browser beside a chat came back narrow, with the sidebar hidden.
-- **The folded line of a turn counts the steps that failed as the rows under it do.** Five of six failed in the browser, and it said one.
+- **The folded line of a turn counts the steps that failed as the rows under it do.** Five of six failed in the browser, and it said one. There a step now counts as put right only by the same one on the same element.
+- **Under "3 steps failed" stands why,** also in the browser: it was the last line of the page's list.
 - **The match chosen with ⌘F can be seen where text was selected.** The selection hid it.
 - A bar in a table's cell, as in `a \| b`, no longer cuts the cell in two, `<br>` breaks its line, and `:-:` sets a column to the middle.
 - A name you gave a chat with `/rename` stays when it is closed, in every harness.

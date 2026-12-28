@@ -48,6 +48,16 @@ extension Tests {
                                         (stopped(.command("curl"), nil, host: "example.com", port: 80), NetworkWords.onlySecure), (stopped(.command("ssh"), nil, host: "github.com", port: 22), NetworkWords.onlySecure),
                                         (stopped(.command("curl"), nil, host: "127.1"), NetworkWords.onlySecure), (stopped(.command("curl"), nil, host: "example.com"), NetworkWords.ownProxy)]
         for (flow, words) in why { check(hub.offer(flow) == nil && hub.unoffered(flow) == words, "Where it can't be, the row says why: \(flow.host ?? "") → \(hub.unoffered(flow) ?? "nothing")") }
+        // A device that Local Network keeps out: what is said leads to its switch, and not to a name or a secure connection.
+        for (host, port) in [("192.168.1.50", 8080), ("nas.local", 443), ("nas.local", 80)] {
+            var device = stopped(.command("curl"), nil, host: host, port: port)
+            device.stopped = .lan
+            let off = hub.unoffered(device)
+            hub.setLAN(chat, true)
+            let on = hub.unoffered(device)
+            hub.setLAN(chat, false)
+            check(off == NetworkWords.lanOff && on == nil && hub.offer(device) == nil, "\(host):\(port) was stopped by Local Network, and its row says so until that is on: \(off ?? "nothing"), \(on ?? "nothing")")
+        }
         hub.refuses = { $0 == "ollama.com" }
         let cloud = NetAllowance(host: "ollama.com", commands: true)!
         hub.allow(chat, [cloud])

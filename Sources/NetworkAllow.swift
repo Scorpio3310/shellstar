@@ -96,6 +96,7 @@ extension NetAllowance {
 extension NetworkWords {
     static let onlySecure = "Only a secure connection to a site can be allowed."
     static let onlyNamed = "Only a site with a name can be allowed, not a number."
+    static let lanOff = "It is a device on your network, and Local Network is off. Its switch is above."
     static let cloud = "A cloud model runs there. Choose it for the chat with Block Internet off."
     static func under(_ above: String) -> String { "You blocked \(NetName.cut(above)), with everything under it." }
     static let ownProxy = "It would go through a proxy of your own, where nobody here sees which site it reaches."
@@ -115,7 +116,10 @@ extension NetworkHub {
     }
     /// Why not, in a sentence. Nil when it is offered, and for one that nothing of this stopped.
     func unoffered(_ flow: NetFlow) -> String? {
-        guard flow.outcome == .blocked, flow.service == nil, blocked.contains(flow.chat), offer(flow) == nil else { return nil }
+        guard flow.outcome == .blocked, flow.service == nil else { return nil }
+        // No site's rule stopped a device. Once its switch is on there is nothing left to say.
+        if flow.stopped == .lan { return lan(flow.chat) == true ? nil : NetworkWords.lanOff }
+        guard blocked.contains(flow.chat), offer(flow) == nil else { return nil }
         let host = flow.host ?? "", site = NetAllowance(host: host, commands: true)?.site
         if flow.allowance.map({ lets(flow.chat, $0) }) == true { return nil }
         if let why = allowsNone?(flow.chat) { return why }

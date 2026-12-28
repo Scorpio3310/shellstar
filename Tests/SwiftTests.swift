@@ -1291,6 +1291,8 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=chatcommands runs the checks of the composer's / menu alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcommands" { try await chatCommands(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "midway" { try await chatMidway(); return }
+        // SHELLSTAR_TEST_ONLY=notes runs the checks of notes on lines in Review alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "notes" { try await chatNotes(temp); return }
         // SHELLSTAR_TEST_ONLY=attach runs the checks of what goes with a message in the Chat view alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "attach" { try await chatAttachments(temp); return }
         // SHELLSTAR_TEST_ONLY=chatonce runs the checks of what a chat does once, with everything it was given, alone.
@@ -2165,6 +2167,7 @@ struct Tests {
         try await contextReports(temp)
         try await chatModel(temp)
         try await chatDiffs(temp)
+        try await chatNotes(temp)
         try await chatCodex()
         try await chatCommands(temp)
         try await acp()

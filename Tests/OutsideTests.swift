@@ -265,6 +265,9 @@ extension Tests {
         let two: [(UndoFile.Kind, UndoFile.Kind, UndoFile.Kind?)] = [(.new, .deleted, nil), (.new, .changed, .new), (.changed, .deleted, .deleted), (.deleted, .new, .changed), (.changed, .changed, .changed)]
         check(two.allSatisfy { OutsideWatch.joined(file("/a", $0), file("/a", $1))?.kind == $2 } && OutsideWatch.joined(file("/a", .new, sure: false), file("/a", .changed))?.sure == true,
               "What two commands of a turn did to one file is one change")
+        let doubt: [(UndoFile.Kind, UndoFile.Kind, UndoFile.Kind, Bool)] = [(.changed, .deleted, .deleted, false), (.deleted, .new, .changed, false), (.changed, .changed, .changed, true), (.new, .changed, .new, true), (.deleted, .deleted, .deleted, true)]
+        let told = doubt.map { OutsideWatch.joined(file("/a", $0.0), file("/a", $0.1, sure: false)) }
+        check(zip(told, doubt).allSatisfy { $0?.kind == $1.2 && $0?.sure == $1.3 }, "Where the first is the chat's for certain and the second may be the person's, what only the second did is not the chat's for certain: \(told.map { $0?.sure ?? false })")
         bench.begin("gone")
         try await bench.run("echo a > ../notes/gone.txt; echo b > ../notes/stays.txt")
         try await bench.answered()

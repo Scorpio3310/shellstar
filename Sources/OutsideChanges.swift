@@ -606,7 +606,8 @@ final class OutsideCompany: Sendable {
             // One that the turn had made itself is new under its other name, and none at all once it is gone.
             if let old = file.old {
                 let first = all.removeValue(forKey: old)
-                file.sure = file.sure || first?.sure == true
+                // The chat's for certain under its new name too, where it had made it. Of any other one the move may be the person's.
+                file.sure = file.sure || first?.sure == true && first?.kind == .new
                 if first?.kind == .new || first == nil && made[turn]?.contains(old) == true { (file.kind, file.old) = (.new, nil) } else if let origin = first?.old { file.old = origin }
                 // And back where it was.
                 if file.old == file.path { file.old = nil }
@@ -628,7 +629,6 @@ final class OutsideCompany: Sendable {
     static func joined(_ first: UndoOutside?, _ second: UndoOutside) -> UndoOutside? {
         guard let first else { return second }
         var both = second
-        both.sure = first.sure || second.sure
         both.old = second.old ?? first.old
         switch (first.kind, second.kind) {
         case (.new, .deleted): return nil
@@ -636,6 +636,8 @@ final class OutsideCompany: Sendable {
         case (.deleted, .new): both.kind = .changed
         default: break
         }
+        // The first is the chat's for certain, and the second made something else of it: then that may be anybody's.
+        both.sure = second.sure || first.sure && both.kind == first.kind
         return both
     }
     /// The turn is over, or the program has gone.

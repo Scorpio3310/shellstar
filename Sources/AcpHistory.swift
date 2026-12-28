@@ -89,12 +89,14 @@ enum AcpHistory {
     /// a line that names the command's shell.
     static func stopped(_ output: String) -> Bool {
         let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.hasPrefix("[Operation Cancelled]") || text.hasSuffix("[aborted]") || text == "client interrupt" { return true }
+        if text.hasPrefix("[Operation Cancelled]") || text.hasSuffix("[aborted]") || text == "client interrupt" || text == toolAborted { return true }
         if let last = text.split(separator: "\n").last, last.wholeMatch(of: /Command interrupted by the user \(shell ID: \w+\)\.?/) != nil { return true }
         guard !text.isEmpty, text.count <= 200 else { return false }
         return text.firstMatch(of: /(?i)\b(cancell?ed|interrupted)\b/) != nil
     }
 
+    /// What OpenCode 1 says of any other tool that was stopped while it ran, a server's among them (1.19.6).
+    static let toolAborted = "Tool execution aborted"
     /// What OpenCode 1 puts at the end of a stopped command's output, whose call it says is completed.
     static func aborted(_ output: String) -> Bool { output.hasSuffix("<shell_metadata>\nUser aborted the command\n</shell_metadata>") }
 

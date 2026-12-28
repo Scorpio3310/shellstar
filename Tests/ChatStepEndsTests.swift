@@ -6,6 +6,7 @@ extension Tests {
     @MainActor static func chatStepEnds() {
         chatStepBegins()
         chatStepUnasked()
+        chatStepStopped()
     }
 
     // MARK: Its time begins as it does
@@ -114,4 +115,38 @@ extension Tests {
     }
 
     // MARK: Failed after the person's Stop
+
+    @MainActor private static func chatStepStopped() {
+        func says(_ harness: String, _ events: (inout ChatTranscript) -> Void) -> ChatToolSummary? {
+            var chat = ChatTranscript(session: ChatSession(id: "s", harness: harness, folder: "/p", model: large, permission: .ask))
+            chat.apply(.turnStarted(id: "turn"))
+            chat.apply(.user(id: "user", ChatUserMessage(text: "Wait")))
+            chat.apply(.toolStarted(id: "wait", name: "shellstar-browser_browser_wait", kind: .other, title: "nothing"))
+            chat.apply(.toolUpdated(id: "wait", ChatToolUpdate(status: .running)))
+            events(&chat)
+            guard case .tool(let call)? = chat.item("wait")?.content else { return nil }
+            return ChatToolSummary.of(call)
+        }
+        let stopped = ChatToolSummary(text: "Stopped", tone: .plain), words = "Tab t2. Nothing came."
+        for harness in ["opencode", "claude", "codex", "vibe", "hermes"] {
+            let before = says(harness) { $0.stop(); $0.apply(.toolFinished(id: "wait", output: words, failed: true)); $0.apply(.turnEnded(.cancelled, usage: nil)) }
+            let after = says(harness) { $0.stop(); $0.apply(.turnEnded(.cancelled, usage: nil)); $0.apply(.toolFinished(id: "wait", output: words, failed: true)) }
+            let told = says(harness) { $0.stop(); $0.apply(.turnEnded(.cancelled, usage: nil)); $0.apply(.toolUpdated(id: "wait", ChatToolUpdate(status: .failed))) }
+            check(before == stopped, "\(harness): a step that fails between Stop and the turn's end was stopped: \(before?.text ?? "nothing")")
+            check(after == stopped && told == stopped, "\(harness): and one whose failure is said after the turn's end: \(after?.text ?? "nothing"), \(told?.text ?? "nothing")")
+        }
+        let first = says("opencode") { $0.apply(.toolFinished(id: "wait", output: words, failed: true)); $0.stop(); $0.apply(.turnEnded(.cancelled, usage: nil)) }
+        check(first?.text == "Failed" && first?.tone == .bad, "One that had failed before the person pressed Stop has failed: \(first?.text ?? "nothing")")
+        let twice = says("opencode") {
+            $0.apply(.toolFinished(id: "wait", output: words, failed: true)); $0.stop()
+            $0.apply(.toolFinished(id: "wait", output: words, failed: true)); $0.apply(.turnEnded(.cancelled, usage: nil))
+            $0.apply(.toolFinished(id: "wait", output: words, failed: true))
+        }
+        check(twice?.text == "Failed", "Also when it is said again while the turn ends, and after: \(twice?.text ?? "nothing")")
+        let unasked = says("opencode") { $0.apply(.turnEnded(.endTurn, usage: nil)); $0.apply(.toolFinished(id: "wait", output: words, failed: true)) }
+        check(unasked?.text == "Failed", "Nobody stopped a turn that ended by itself: \(unasked?.text ?? "nothing")")
+        // The same after a new start. OpenCode 1.19.6 writes this for a tool of a server's that was stopped as it ran, and no more.
+        check(AcpHistory.stopped("Tool execution aborted") && !AcpHistory.stopped("The build aborted: 3 errors") && !AcpHistory.stopped("Tool execution aborted by rule 7"),
+              "OpenCode's words for a stopped tool are known in its records")
+    }
 }

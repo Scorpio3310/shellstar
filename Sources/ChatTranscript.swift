@@ -196,11 +196,13 @@ struct ChatTranscript: Equatable, Sendable {
                 }
             }
         case .toolUpdated(let id, let update):
+            let halted = update.status == .failed && halts(id)
             var made = ChatToolCall(name: "", kind: update.kind ?? .other, title: update.title ?? "")
             made.change(update)
             put(id, parent: parent, .tool(made)) { content in
                 content.changeTool { $0.change(update) }
             }
+            if halted { halt(id) }
         case .toolOutputDelta(let id, let text):
             retrying = false
             put(id, parent: parent, .tool(ChatToolCall(name: "", kind: .other, title: "", inputState: .incomplete, status: .running))) { content in
@@ -211,6 +213,7 @@ struct ChatTranscript: Equatable, Sendable {
             }
         case .toolFinished(let id, let output, let failed):
             if failed { left(id) }
+            let halted = failed && halts(id)
             var made = ChatToolCall(name: "", kind: .other, title: "", inputState: .incomplete, status: failed ? .failed : .done)
             made.output = output ?? ""
             made.trimOutput()
@@ -223,11 +226,7 @@ struct ChatTranscript: Equatable, Sendable {
                 }
             }
             if failed { refused(id) }
-            // Most harnesses give a call that the person's Stop ended back as one that failed: it was stopped. Hermes Agent
-            // may tell of the call itself only then.
-            if failed, stopping {
-                change(id) { $0.changeTool { if $0.status == .failed, !$0.denied { $0.status = .cancelled } } }
-            }
+            if halted { halt(id) }
 
         case .plan(let id, let todos):
             put(id, parent: parent, .plan(todos)) { content in
@@ -325,6 +324,15 @@ struct ChatTranscript: Equatable, Sendable {
 
     /// The person stops the turn: what fails in it from now on is what that ended.
     mutating func stop() { stopping = openTurn != nil }
+
+    /// Whether a failure said of the call now comes of the person's Stop: most harnesses give a call that it ended back as one that
+    /// failed, before the turn's end or only after it, and Hermes Agent may tell of the call itself only then. One that had failed
+    /// before has failed.
+    private func halts(_ tool: String) -> Bool {
+        guard let place = places[tool], case .tool(let call) = turns[place.turn].items[place.item].content else { return stopping }
+        return call.status != .failed && (stopping || turns[place.turn].stop == .cancelled && call.status == .cancelled)
+    }
+    private mutating func halt(_ tool: String) { change(tool) { $0.changeTool { if $0.status == .failed, !$0.denied { $0.status = .cancelled } } } }
 
     /// A call that waited for an answer nobody gave never ran, whatever the harness makes of it. One that goes on after all, as
     /// when a rule of the harness's lets it through, has run (`ChatToolCall.change`).

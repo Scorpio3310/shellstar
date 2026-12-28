@@ -248,7 +248,7 @@ struct ChatLaunch: Equatable, Sendable {
             }
         }
         // After the hooks': OpenCode's inline configuration then has their plugin and the instructions.
-        values.merge(setup.instructions(tool, path, values)) { $1 }
+        values.merge(setup.instructions(tool, path, switches.blocked ? values.merging([NetworkBlock.toldVariable: "1"]) { $1 } : values)) { $1 }
         if tool == "opencode" { values.merge(OpenCodePackage.environment(folder: path, base: values)) { $1 } }
         // One that can't fetch ripgrep, or put it where it looks for it.
         if tool == "opencode", switches.blocked || kept { values[OpenCodeSearch.variable] = setup.search() }

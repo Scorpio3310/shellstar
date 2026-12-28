@@ -115,10 +115,9 @@ enum NetworkBlock {
     static func environment(tool: String, switches: NetSwitches, sockets: [String], folder: String? = nil, home: String = homeURL.path,
                             temporary: String? = nil, own: Set<Int> = [], tag: String? = nil) throws -> [String: String] {
         var result: [String: String] = [:]
-        if switches.quiet {
-            result.merge(NetworkQuiet.values[tool] ?? [:]) { $1 }
-            if let words = NetworkQuiet.words[tool], !words.isEmpty { result[NetworkQuiet.wordsVariable] = words.joined(separator: "\n") }
-        }
+        if switches.quiet { result.merge(NetworkQuiet.values[tool] ?? [:]) { $1 } }
+        let words = (switches.quiet ? NetworkQuiet.words[tool] ?? [] : []) + (switches.blocked ? self.words[tool] ?? [] : [])
+        if !words.isEmpty { result[NetworkQuiet.wordsVariable] = words.joined(separator: "\n") }
         if switches.enclosed {
             let realm = try NetworkGateway.realm(tool, home: home), temporary = try temporaryFolder(in: temporary)
             // A project that holds the home folder, or the places of keys and settings in it, holds other programs' sockets too.
@@ -246,6 +245,18 @@ enum NetworkBlock {
         tried.withLock { $0 = .held }
         return nil
     }
+
+    // MARK: Web search
+
+    /// What a harness starts without while its chat's internet is blocked, by its own switch: Claude Code has its web search answered by the
+    /// model's server, and some servers look things up on the internet for it, where no sandbox of the chat's holds them. A harness that
+    /// searches by itself is held like every other program. With the tool that oMLX's launcher and the app's recipe leave out by the same
+    /// words, as either adds them only where nobody has. The person's own words of the kind come beside these.
+    static let words: [String: [String]] = ["claude": ["--disallowedTools", "LSP,WebSearch"]]
+    /// What its model is told of that: else it only finds the tool gone.
+    static let said: [String: String] = ["claude": "Web search is off in this chat: the person switched on Block Internet, which keeps the chat to this Mac. Only they can change that, on the chat's Network page."]
+    /// Beside a chat's environment, for its instructions alone (`ProjectInstructions`): its internet is blocked.
+    static let toldVariable = "SHELLSTAR_BLOCK_TOLD"
 
     // MARK: What the switches leave out
 

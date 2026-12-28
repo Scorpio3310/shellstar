@@ -289,7 +289,9 @@ enum InstructionWiring {
         let owner = ProjectInstructions.owner(path)
         let files = InstructionFiles.scan(path)
         var personal = store.personalInstructions(owner), file = personal.isEmpty ? nil : store.personalFile(owner).path
-        // A chat that is kept to its folder is told what is closed to it, after the person's own words.
+        // One whose internet is blocked, what it starts without for that, after the person's own words.
+        if base[NetworkBlock.toldVariable] != nil, let said = NetworkBlock.said[tool] { personal = [personal, said].filter { !$0.isEmpty }.joined(separator: "\n\n") }
+        // A chat that is kept to its folder is told what is closed to it, after those.
         if let ask = Fence.Ask.of(base) {
             personal = [personal, Fence.words(ask)].filter { !$0.isEmpty }.joined(separator: "\n\n")
             // Two take them from a file, which has to have both. Without it they are told nothing of the fence.

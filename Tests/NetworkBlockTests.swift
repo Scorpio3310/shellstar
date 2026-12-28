@@ -393,6 +393,17 @@ extension Tests {
               && blocked["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == nil,
               "Block Internet gives the launcher the profile, with the chat's hook socket let through, and Quiet is not implied")
         check((try? NetworkBlock.environment(tool: "claude", switches: NetSwitches(), sockets: []))?.isEmpty == true, "Without either nothing is added")
+
+        // Claude Code's web search is the model's server's, and not the chat's: with the internet blocked it starts without, and its model hears why.
+        func words(_ environment: [String: String]) -> [String] { (environment[NetworkQuiet.wordsVariable] ?? "").split(separator: "\n").map(String.init) }
+        let sited = try environment("claude", NetSwitches(rules: NetRules(sites: ["video.example"])))
+        check(words(blocked) == ["--disallowedTools", "LSP,WebSearch"] && words(plain).isEmpty && words(quiet).isEmpty && words(sited).isEmpty, "With the internet blocked Claude Code starts without its web search, and only then: \(words(blocked))")
+        let both = try environment("codex", NetSwitches(blocked: true, quiet: true))
+        check(words(both) == NetworkQuiet.words["codex"], "A harness that searches by itself is held as it is, and Quiet's words stay: \(words(both))")
+        let told = InstructionWiring.environment(tool: "claude", path: project.path, base: [NetworkBlock.toldVariable: "1"], store: Store(root.appendingPathComponent("told")))
+        let untold = InstructionWiring.environment(tool: "claude", path: project.path, base: [:], store: Store(root.appendingPathComponent("told")))
+        check(told[InstructionWiring.wordsVariable] == "--append-system-prompt=" + (NetworkBlock.said["claude"] ?? "-") && untold.isEmpty && blocked[NetworkBlock.toldVariable] == nil
+              && blocked[InstructionWiring.wordsVariable]?.contains("Web search is off in this chat") == true && plain[InstructionWiring.wordsVariable] == nil, "Its model is told that web search is off and who can change it: \(told)")
     }
 
     // MARK: Tool calls

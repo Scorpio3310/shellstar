@@ -316,8 +316,11 @@ struct ChatAgentRow: View {
     }
     private func under(at now: Date?) -> some View {
         let trouble = halted == nil ? ChatAgentWords.trouble(agent) : nil
-        return Text(([halted != nil && agent.live ? "Stopping" : ChatAgentWords.under(agent, at: now)] + [trouble].compactMap { $0 } + marks).joined(separator: " · ")).font(type.metaFont).lineLimit(1).truncationMode(.tail)
-            .foregroundStyle(agent.asks || trouble != nil ? ChatInk.warning : agent.state == .failed ? ChatColumn.removed : ChatInk.secondary)
+        let does = halted != nil && agent.live ? "Stopping" : ChatAgentWords.under(agent, at: now)
+        // The trouble goes first: a long step would push it out of a narrow line.
+        let warns = Text(trouble.map { $0.prefix(1).uppercased() + $0.dropFirst() + " · " } ?? "").foregroundStyle(ChatInk.warning)
+        return Text("\(warns)\(([does] + marks).joined(separator: " · "))").font(type.metaFont).lineLimit(1).truncationMode(.tail)
+            .foregroundStyle(agent.asks ? ChatInk.warning : agent.state == .failed ? ChatColumn.removed : ChatInk.secondary)
             .contentTransition(.opacity).animation(ChatMotion.quick, value: agent.step)
     }
 

@@ -133,7 +133,7 @@ private enum CrewScene: String, CaseIterable {
             agents[11] = agent(11, .failed, since: 58, took: 9, says: "No answer from the model.")
         case .stops:
             agents = (0 ..< 3).map { agent($0, .working, since: 48 - Double($0)) }
-            (agents[0].halts, agents[0].step) = (true, nil)
+            (agents[0].halts, agents[0].step) = (true, "Stopping once the model has answered")
             agents[1].fails = 4
         case .done, .opened: agents = (0 ..< 3).map { agent($0, .done, since: 200 - Double($0), took: 40 + Double($0) * 16) }
         case .failed: agents = [agent(0, .done, since: 200, took: 72), agent(1, .done, since: 199, took: 35), agent(2, .failed, since: 198, took: 12, says: "The model refuses this request.")]

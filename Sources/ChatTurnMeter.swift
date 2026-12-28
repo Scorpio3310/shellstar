@@ -267,6 +267,12 @@ final class ChatTurnMeter {
     @ObservationIgnored private let scales: TokenScales
     /// Seconds the turn's requests waited for their first token, together.
     @ObservationIgnored private var waited: TimeInterval = 0
+    /// The model was loaded in the current wait, or the conversation compacted, and in one of the turn's: such a wait says nothing
+    /// of how fast a prompt is read. How long the current request waited, where it does, and the new tokens and waits of those alone.
+    @ObservationIgnored private var loads = false
+    @ObservationIgnored private var loaded = false
+    @ObservationIgnored private var readFor: TimeInterval?
+    @ObservationIgnored private var readings = (tokens: 0, seconds: 0.0)
     /// What the harness counted of the turn's requests: the current one, the one before it, and all but the current one.
     @ObservationIgnored private var told: ChatUsage?
     @ObservationIgnored private var earlier: ChatUsage?
@@ -303,7 +309,9 @@ final class ChatTurnMeter {
         case .toolFinished, .approvalResolved, .questionResolved, .crew(nil):
             close(at: now)
             if own { pace.rest() }
-            if turn != nil { asked = now }
+            if turn != nil { ask(at: now) }
+        case .compaction:
+            if own { loads = true }
         case .usage(let usage):
             // Said again as a request goes on, and once more after a compaction: the last word on each request counts.
             let request = ChatUsage(input: usage.input, cachedInput: usage.cachedInput, output: usage.output)
@@ -322,6 +330,7 @@ final class ChatTurnMeter {
         if engine != activity { engine = activity }
         if let reading = activity?.reading { reads.take(reading, at: now) } else { reads = ChatReadingEnd() }
         guard let activity, turn != nil else { return }
+        if activity.loading != nil, asked != nil { loads = true }
         if let reading = activity.reading {
             read = reading
             if let speed = reading.speed, speed > 0 { prefill = speed }
@@ -364,10 +373,15 @@ final class ChatTurnMeter {
     /// The seconds since the model was asked, while it has not begun to answer.
     func waiting(at now: Date) -> TimeInterval? { asked.map { now.timeIntervalSince($0) } }
 
+    /// The model is asked, and the wait for its first word begins.
+    private func ask(at now: Date) {
+        asked = now
+        loads = false
+    }
     private func begin(_ id: String, at now: Date) {
         turn = id
         began = now
-        asked = now
+        ask(at: now)
         firstToken = nil
         answering = nil
         wrote = nil
@@ -381,6 +395,9 @@ final class ChatTurnMeter {
         timed = (0, 0)
         if counted != nil { counted = nil }
         waited = 0
+        loaded = false
+        readFor = nil
+        readings = (0, 0)
         told = nil
         earlier = nil
         total = ChatUsage()
@@ -395,7 +412,11 @@ final class ChatTurnMeter {
         if answering == nil {
             answering = now
             settle()
-            if let asked { waited += max(0, now.timeIntervalSince(asked)) }
+            if let asked, case let wait = max(0, now.timeIntervalSince(asked)) {
+                waited += wait
+                readFor = loads ? nil : wait
+                if loads { loaded = true }
+            }
             if firstToken == nil, let began { firstToken = now.timeIntervalSince(began) }
         }
         wrote = now
@@ -418,6 +439,8 @@ final class ChatTurnMeter {
         func sum(_ a: Int?, _ b: Int?) -> Int? { a == nil && b == nil ? nil : (a ?? 0) + (b ?? 0) }
         total = ChatUsage(input: sum(total.input, told.input), cachedInput: sum(total.cachedInput, told.cachedInput),
                           output: sum(total.output, told.output))
+        if let readFor, let tokens = told.input { readings = (readings.tokens + tokens, readings.seconds + readFor) }
+        readFor = nil
         if let tokens = told.output, tokens > 0 {
             if request.seconds >= 0.25 { timed = (timed.tokens + tokens, timed.seconds + request.seconds) }
             // What a call takes around its input doesn't show, nor the input where the harness sends it whole.
@@ -456,8 +479,10 @@ final class ChatTurnMeter {
         let input = usage.input ?? 0, cached = usage.cachedInput ?? 0
         if input + cached > 0, usage.cachedInput != nil { result.cached = Double(cached) / Double(input + cached) }
         else if let held = read?.held { result.cached = held }
-        // The engine's own speed, else the new tokens of the turn's prompts over the waits for their first tokens.
-        result.prefill = prefill ?? (input > 0 && waited >= 0.5 ? Double(input) / waited : nil)
+        // The engine's own speed, else the new tokens of the turn's prompts over the waits for their first tokens: of those without
+        // a load, where there was one.
+        let fresh = loaded ? readings : (tokens: input, seconds: waited)
+        result.prefill = prefill ?? (fresh.tokens > 0 && fresh.seconds >= 0.5 ? Double(fresh.tokens) / fresh.seconds : nil)
         if !result.empty { figures[turn] = result }
         if let speed = result.generation { newest = Speed(generation: speed, prompt: result.prefill, about: result.about) }
     }

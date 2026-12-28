@@ -92,6 +92,40 @@ extension Tests {
         // Splash's row counts the whole prompt and says nothing of its cache.
         let splash = Data(#"{"active_models": {"models": [{"id": "s", "prefilling": [{"request_id": "a", "processed": 9000, "total": 12000, "speed": 800, "eta": 4, "elapsed": 3, "detail": null}]}]}}"#.utf8)
         check(share(splash, "s") == nil, "A row without the cache's count gives no share")
+        // MARK: The reading speed after a load
+        /// 40 seconds of loading and 4 of reading 4,000 tokens, then one more request of 2,000 tokens that are read in 2 seconds.
+        func loaded(_ load: Bool, more: Bool) -> ChatTurnFigures? {
+            let meter = ChatTurnMeter()
+            meter.take(.turnStarted(id: "l"), turn: "l", at: start)
+            if load { meter.heard(EngineTurnActivity(loading: .init(seconds: 30, left: 10)), at: start.addingTimeInterval(30)) }
+            meter.heard(EngineTurnActivity(), at: start.addingTimeInterval(42))
+            meter.take(.textDelta(id: "a", "One"), turn: "l", at: start.addingTimeInterval(44))
+            meter.take(.usage(ChatUsage(input: 4000, cachedInput: 0, output: 9)), turn: "l", at: start.addingTimeInterval(45))
+            guard more else { meter.take(.turnEnded(.endTurn, usage: nil), turn: nil, at: start.addingTimeInterval(45)); return meter.figures["l"] }
+            meter.take(.toolStarted(id: "c", name: "Read", kind: .read, title: "a"), turn: "l", at: start.addingTimeInterval(45))
+            meter.take(.toolFinished(id: "c", output: "x", failed: false), turn: "l", at: start.addingTimeInterval(46))
+            meter.take(.textDelta(id: "b", "Two"), turn: "l", at: start.addingTimeInterval(48))
+            meter.take(.usage(ChatUsage(input: 2000, cachedInput: 4000, output: 9)), turn: "l", at: start.addingTimeInterval(49))
+            meter.take(.turnEnded(.endTurn, usage: ChatUsage(input: 6000, cachedInput: 4000, output: 18)), turn: nil, at: start.addingTimeInterval(49))
+            return meter.figures["l"]
+        }
+        let once = loaded(true, more: false), twice = loaded(true, more: true), never = loaded(false, more: true)
+        check(once?.prefill == nil && once?.firstToken == 44 && once?.output == 9,
+              "A model that had to load did not read for all that time: no reading speed is said, \(once?.prefill ?? -1) tok/s")
+        check(twice?.prefill == 1000 && never?.prefill == 6000.0 / 46,
+              "The reading speed is of the requests whose wait had no load in it: \(twice?.prefill ?? -1) and \(never?.prefill ?? -1) tok/s")
+        func compacts(_ automatic: Bool) -> ChatTurnFigures? {
+            let meter = ChatTurnMeter()
+            meter.take(.turnStarted(id: "k"), turn: "k", at: start)
+            meter.take(.compaction(id: "z", ChatCompaction(automatic: automatic, before: nil, done: false)), turn: "k", at: start.addingTimeInterval(1))
+            meter.take(.compaction(id: "z", ChatCompaction(automatic: automatic, before: 90_000, done: true)), turn: "k", at: start.addingTimeInterval(101))
+            meter.take(.textDelta(id: "a", "One"), turn: "k", at: start.addingTimeInterval(106))
+            meter.take(.usage(ChatUsage(input: 5000, cachedInput: 0, output: 9)), turn: "k", at: start.addingTimeInterval(107))
+            meter.take(.turnEnded(.endTurn, usage: nil), turn: nil, at: start.addingTimeInterval(107))
+            return meter.figures["k"]
+        }
+        check(compacts(true).map { $0.prefill == nil || $0.prefill == 1000 } == true && compacts(false).map { $0.prefill == nil || $0.prefill == 1000 } == true,
+              "Nor does the time that compacting took count as reading: \(compacts(true)?.prefill ?? -1) tok/s")
         // Three requests, each reading 2,000 new tokens in 1 second and writing 50 in the next one: what each harness says of them.
         func turn(_ id: String, end: ChatUsage?) -> ChatTurnFigures? {
             let meter = ChatTurnMeter()

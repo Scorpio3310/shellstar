@@ -71,7 +71,7 @@
 - **The Network page says what is so.** "Nothing has left this Mac" stood there while the browser beside the chat was on the internet: now its sites are rows of their own, with **Block…**. An allowed site that you switched off in a Codex chat could still be reached, and now it can't. And switching an allowed site off, in any chat, takes only the permission back. Sites that this blocked before 1.0.4 stay blocked until you allow or remove them.
 - **The Network page keeps to who it was.** What a harness fetched by itself, such as Codex its plugins from github.com, could be put down to a command that ran a minute later. Now a row keeps the name it has from its own processes, and a site reached for two reasons has two rows. **Block** at a row that begins with www. blocks the whole site, as it does when you type it. After **Unblock** the row says that the site is let through, and a site blocked with the one above it says so.
 - **A copy of Shellstar that you built yourself no longer has macOS ask about the Keychain at every start of a chat.** The menu in Terminal and the app's helper now ask nothing. What another copy wrote there they leave alone, and the menu says that it can't be read.
-- **The cache's share under a reply was wrong on oMLX** in harnesses that don't count it themselves: it could say 150%.
+- **The cache's share and the reading speed under a reply were wrong at times:** the share on oMLX in harnesses that don't count it themselves, where it could say 150%, and the speed after the model had to load or the conversation was compacted.
 
 ## 1.0.3
 

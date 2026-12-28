@@ -161,6 +161,10 @@ struct PageNotices: Codable, Sendable, Equatable {
     var busy: [String] = []
     /// Text that a step wrote and that the lists leave out: one that says what a control is called, or the end of a long line.
     var texts: [String] = []
+    /// What changes by itself, as a clock or a countdown does, as it is now.
+    var movers: [PageMover] = []
+    /// Figures that changed a while after the mouse or the key: what came of it, or a clock. `proof` tells.
+    var doubt: [PageMover] = []
     /// What a step changed that no list shows: `body got class "dark"`, `img "Lamp" shows another picture`. Not what moves by itself.
     var looks: [String] = []
     /// What has the focus since the step: `textbox "Email"`.
@@ -171,6 +175,32 @@ struct PageNotices: Codable, Sendable, Equatable {
     var refused: [String] = []
     /// How many canvases it shows, whose pictures `pictures` compares.
     var canvases = 0
+}
+
+/// A text that changes by itself: what it says now, and the ref of the control it is in.
+struct PageMover: Codable, Sendable, Equatable {
+    var now: String
+    var ref: String?
+
+    /// Where it stands in a line of the page, whatever its figures were at that moment. A short one, such as a countdown's last figure,
+    /// only as a line of its own.
+    func place(in line: String) -> Range<String.Index>? {
+        let shape = NSRegularExpression.escapedPattern(for: now).replacingOccurrences(of: "[0-9]+", with: "[0-9]+", options: .regularExpression)
+        guard let there = line.range(of: now) ?? line.range(of: shape, options: .regularExpression) else { return nil }
+        return now.count > 2 || there == line.startIndex ..< line.endIndex ? there : nil
+    }
+}
+
+/// What the page tells the person at a moment: the texts of its live regions, and what says that it is busy (see `PageNotices`).
+struct PageWords: Codable, Sendable, Equatable {
+    var said: [String] = []
+    var busy: [String] = []
+}
+
+/// What was in doubt after a step, once it was watched for a moment.
+struct PageProof: Codable, Sendable, Equatable {
+    var texts: [String] = []
+    var movers: [PageMover] = []
 }
 
 /// What the canvases of a page show since a step.
@@ -341,6 +371,10 @@ struct PageTarget: Codable, Sendable, Equatable {
     static func notices(_ tab: BrowserTab) async throws -> PageNotices { try await notices(evaluator(tab)) }
     /// A step begins that has no element of its own, such as a key: `notices` tells what is seen since. `target` begins one too.
     static func watch(_ tab: BrowserTab) async throws { _ = try await call(evaluator(tab), "watch", Arguments(), as: Bool.self) }
+    /// What the page says just before a step. Nil when nothing in it changed since the last reply.
+    static func before(_ tab: BrowserTab) async throws -> PageWords? { try await answer(evaluator(tab), "before", Arguments(), as: PageWords.self) }
+    /// Watches what is in doubt after a step for up to 1.2 seconds: whether it goes on by itself.
+    static func proof(_ tab: BrowserTab) async throws -> PageProof { try await call(evaluator(tab), "proof", Arguments(), as: PageProof.self) }
     /// What the canvases show since the step. Slower than all else, and asked only when nothing else was seen.
     static func pictures(_ tab: BrowserTab) async throws -> PagePictures { try await call(evaluator(tab), "pictures", Arguments(), as: PagePictures.self) }
     /// The element a name stands for, as a snapshot names it: `field`: only among what can be filled in.

@@ -1523,11 +1523,18 @@ extension PageScripts {
       // that has the focus, what a canvas shows, and a form that the page itself would not send. A step begins just before the
       // mouse goes down or the key does (`target`, `watch`), and `notices` tells what was seen since.
       // What moves by itself is not the step's doing: what changed again and again since the last reply, when nobody did
-      // anything, or does so within the step, as an animation that a script draws.
+      // anything, or does so within the step, as an animation that a script draws. A text whose figures alone change, as a clock's,
+      // is told by the hub as what it is (`movers`); where it is not known yet whether it goes on, `proof` looks for a moment.
       const look = (() => {
         // What the lists show of an element, or what nobody sees.
         const LISTED = /^(aria-.*|on.*|value|disabled|checked|selected|href|tabindex|role|id|open|name|type|for|placeholder|title|alt|readonly|required|maxlength|autocomplete|nonce)$/;
         const MOST = 400, IDLE = 3000, OFTEN = 3;
+        // How soon after the mouse or a key a change is that step's own, how long a text is watched to see whether it goes on, and how
+        // long a page is so new that its clocks may only begin.
+        const AT_ONCE = 60, PROOF = 1200, NEW = 4000, SHADE = 6;
+        // The texts that change by themselves, and those that were watched and don't.
+        const movers = new Set(), steady = new WeakSet();
+        let struck = -1e9, stirred = false, doubt = [], pending = [];
         let watcher = null, seen = new Map(), texts = new Map(), moving = new Map(), told = 0, begun = false, refused = [], sent = false, place = [0, 0], held = null, aimed = null, drawn = [], roots = [];
         const moves = (el, key) => { const keys = moving.get(el); return !!keys && keys.has(key); };
         // A text that was written: what stood there before, and the nodes that have it now. The lists leave out a text that is a
@@ -1539,21 +1546,32 @@ extension PageScripts {
           if (!at) {
             if (texts.size >= 40) return;
             const before = m.type === 'characterData' ? m.oldValue || '' : Array.from(m.removedNodes, n => n.textContent || '').join(' ');
-            texts.set(el, at = { was: before.slice(0, 4000), nodes: new Set(), times: 0, after: 0 });
+            texts.set(el, at = { was: before.slice(0, 4000), nodes: new Set(), times: 0, after: 0, alike: true, born: false, late: false, last: clean(before.slice(0, 4000)) });
           }
           at.times++; at.after++;
           if (m.type === 'characterData') at.nodes.add(m.target); else for (const n of m.addedNodes) if (at.nodes.size < 40) at.nodes.add(n);
+          const now = present(at);
+          if (now !== at.last && (figures(now) !== figures(at.last) || !/\d/.test(now))) {
+            // A clock that is there and has said nothing yet.
+            if (/\d/.test(now) && !/\d/.test(at.last) && !at.born) at.born = true; else at.alike = false;
+          }
+          at.last = now;
+          if (performance.now() - struck > AT_ONCE) at.late = true;
         };
+        const figures = text => text.replace(/\d+/g, '0');
+        const present = at => clean(Array.from(at.nodes).filter(n => n.isConnected && !(n.nodeType === 1 && SKIP.has(n.localName))).map(n => n.textContent || '').join(' ').slice(0, 4000));
         // What such a text says now, or what it says at its end where only that is new. Empty when it is what it was.
         const written = (el, at) => {
           if (!shows(el) || blocked(el, true)) return '';
-          const now = clean(Array.from(at.nodes).filter(n => n.isConnected && !(n.nodeType === 1 && SKIP.has(n.localName))).map(n => n.textContent || '').join(' ').slice(0, 4000)), was = clean(at.was);
+          const now = present(at), was = clean(at.was);
           if (!now || now === was) return '';
           const grew = was && now.startsWith(was) ? now.slice(was.length).trim() : '';
           return grew && now.length > 100 ? '… ' + cut(grew, 140) : guard(cut(now, 140));
         };
         const take = list => {
-          if (told && performance.now() - told > IDLE) { stop(); return; }
+          if (told && list.length) stirred = true;
+          // From here on it is enough to know that something changed.
+          if (told && performance.now() - told > IDLE) { if (list.length) stop(); return; }
           for (const m of list) {
             if (m.type !== 'attributes') { wrote(m); continue; }
             const key = m.attributeName;
@@ -1565,20 +1583,35 @@ extension PageScripts {
           }
         };
         const stop = () => { if (watcher) watcher.disconnect(); watcher = null; };
+        const start = () => { if (watcher) return; watcher = new MutationObserver(take); heed(document); for (const root of roots) if (root.isConnected || root.nodeType === 9) heed(root); };
+        // A text that changes by itself, with the control it belongs to, if any.
+        const named = list => Array.from(list).filter(el => el.isConnected && shows(el) && !blocked(el, true)).slice(0, 8).map(el => {
+          let ref = null;
+          for (let n = el, i = 0; n && i < 6 && !ref; n = up(n), i++) if (n.nodeType === 1 && refs.has(n)) ref = refs.get(n);
+          return { now: clean((el.textContent || '').slice(0, 400)), ref };
+        }).filter(m => m.now);
+        const news = () => {
+          const said = [];
+          for (const [el, at] of texts) {
+            if (said.length >= 5 || !el.isConnected || at.times > OFTEN || moves(el, '#text') || movers.has(el)) continue;
+            const text = written(el, at);
+            if (text && !said.includes(text)) said.push(text);
+          }
+          return said;
+        };
+        for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick', 'contextmenu', 'keydown', 'keyup', 'input', 'change', 'submit'])
+          addEventListener(type, () => { struck = performance.now(); }, { capture: true, passive: true });
         const heed = root => { try { watcher.observe(root, { subtree: true, attributes: true, attributeOldValue: true, childList: true, characterData: true, characterDataOldValue: true }); } catch (e) {} };
         // A small copy of each canvas. It is read only when nothing else was seen, as that takes the longest.
         const copies = () => Array.from(document.getElementsByTagName('canvas')).filter(c => c.width && c.height && shows(c)).slice(0, 4).map(c => {
           try { const copy = new OffscreenCanvas(24, 24); copy.getContext('2d').drawImage(c, 0, 0, 24, 24); return [c, copy]; } catch (e) { return [c, null]; }
         });
-        // Its picture in short: null for one that cannot be read, or has nothing in it as WebGL's own has afterwards.
+        // Its picture: null for one that cannot be read, 0 for one with nothing in it, as WebGL's own has afterwards.
         const read = copy => {
-          try {
-            const data = copy.getContext('2d').getImageData(0, 0, 24, 24).data;
-            let sum = 0, any = 0;
-            for (let i = 0; i < data.length; i++) { sum = (sum * 31 + data[i]) | 0; any |= data[i]; }
-            return any ? sum : null;
-          } catch (e) { return null; }
+          try { const data = copy.getContext('2d').getImageData(0, 0, 24, 24).data; return data.some(v => v) ? data : 0; } catch (e) { return null; }
         };
+        // On macOS 27 two copies of one picture can be a shade apart, though nothing was drawn between them.
+        const apart = (a, b) => !a || !b ? a !== b : a.some((v, i) => Math.abs(v - b[i]) > SHADE);
         addEventListener('invalid', event => { if (begun && !told && refused.length < 3 && event.target instanceof Element) refused.push(event.target); }, true);
         addEventListener('submit', () => { sent = true; }, true);
         const what = el => {
@@ -1606,11 +1639,19 @@ extension PageScripts {
         return {
           begin(aim) {
             if (watcher) take(watcher.takeRecords());
+            if (told) {
+              const watched = Math.min(performance.now() - told, IDLE);
+              for (const el of movers) if (!el.isConnected || (watched > 1500 && !(texts.has(el) && texts.get(el).after))) movers.delete(el);
+              for (const [el, at] of texts) if (at.after > 2 || (at.alike && (at.after > 1 || (at.after && at.late && at.times > at.after)))) movers.add(el);
+            }
             if (told && performance.now() - told > 1000) moving = new Map();
             if (told) for (const [el, keys] of seen) for (const [key, at] of keys) if (at.after > 1) moving.set(el, (moving.get(el) || new Set()).add(key));
             if (told) for (const [el, at] of texts) if (at.after > 1) moving.set(el, (moving.get(el) || new Set()).add('#text'));
+            // Figures that changed once since then may be a clock's too.
+            pending = told ? Array.from(texts.keys()).filter(el => { const at = texts.get(el); return at.after === 1 && at.alike && !movers.has(el) && !steady.has(el); }) : [];
+            stirred = false; doubt = [];
             seen = new Map(); texts = new Map(); told = 0; begun = true; refused = []; sent = false; place = [scrollX, scrollY]; held = deepActive(); aimed = aim || null;
-            if (!watcher) { watcher = new MutationObserver(take); heed(document); for (const root of roots) if (root.isConnected || root.nodeType === 9) heed(root); }
+            start();
             const now = copies();
             // What changed since the last reply moves by itself.
             drawn = now.map(([c, copy]) => { const last = drawn.find(d => d.canvas === c); return { canvas: c, last: last ? last.after : null, before: copy, after: null }; });
@@ -1618,7 +1659,11 @@ extension PageScripts {
           // The shadow roots and frames met on the way through the page.
           meet(root) { if (!roots.includes(root) && roots.length < 40) { roots.push(root); if (watcher) heed(root); } },
           end() {
-            if (!begun) return { texts: [], looks: [], focus: null, scrolled: 0, refused: [], canvases: 0 };
+            // Before the first step too: what changes while nobody does anything is known by then.
+            if (!begun) {
+              start(); seen = new Map(); texts = new Map(); told = performance.now(); stirred = false;
+              return { texts: [], movers: named(movers), doubt: [], looks: [], focus: null, scrolled: 0, refused: [], canvases: 0 };
+            }
             if (watcher) take(watcher.takeRecords());
             const looks = [];
             for (const [el, keys] of seen) {
@@ -1634,17 +1679,17 @@ extension PageScripts {
               if (looks.length > 60) break;
             }
             looks.sort((a, b) => a[0] - b[0]);
-            const said = [];
-            for (const [el, at] of texts) {
-              if (said.length < 5 && el.isConnected && at.times <= OFTEN && !moves(el, '#text')) { const text = written(el, at); if (text && !said.includes(text)) said.push(text); }
-              at.after = 0;
-            }
+            const said = news();
+            // Figures that changed a while after the mouse or the key: the step's doing, or a clock's.
+            doubt = Array.from(texts).filter(([el, at]) => el.isConnected && at.alike && at.late && !movers.has(el) && !steady.has(el) && at.last !== clean(at.was) && (figures(at.last) === figures(clean(at.was)) || (at.born && performance.now() < NEW))).map(([el]) => el);
+            for (const el of pending) if (el.isConnected && !doubt.includes(el) && !movers.has(el) && !steady.has(el)) doubt.push(el);
+            for (const at of texts.values()) at.after = 0;
             for (const [el, keys] of seen) for (const at of keys.values()) at.after = 0;
-            told = performance.now();
+            told = performance.now(); stirred = false;
             const now = deepActive();
             for (const d of drawn) if (d.canvas.isConnected) { const again = copies().find(([c]) => c === d.canvas); d.after = again ? again[1] : null; }
             return {
-              texts: said, looks: looks.length > 4 ? looks.slice(0, 3).map(l => l[1]).concat(`${looks.length - 3} more`) : looks.map(l => l[1]),
+              texts: said, movers: named(movers), doubt: named(doubt), looks: looks.length > 4 ? looks.slice(0, 3).map(l => l[1]).concat(`${looks.length - 3} more`) : looks.map(l => l[1]),
               focus: now && now !== held && !WHOLE_PAGE(now) ? what(now) : null, scrolled: Math.round(scrollY - place[1]),
               refused: sent ? [] : refused.map(el => what(el) + ': ' + cut(clean(el.validationMessage || 'not valid'), 120)), canvases: drawn.length
             };
@@ -1655,17 +1700,35 @@ extension PageScripts {
             let unread = false;
             for (const d of drawn) {
               const before = d.before && read(d.before), after = d.after && read(d.after), last = d.last && read(d.last);
-              if (before == null || after == null) { unread = true; continue; }
-              if (before !== after && (last == null || last === before)) other.push(what(d.canvas) + ' shows another picture');
+              if (before == null || after == null || (!before && !after)) { unread = true; continue; }
+              if (apart(before, after) && (last == null || !apart(last, before))) other.push(what(d.canvas) + (after ? ' shows another picture' : ' is empty now'));
             }
             return { other, unread };
+          },
+          // Whether the page changed since the last reply, when no step was under way.
+          stirred() { if (watcher) take(watcher.takeRecords()); const was = stirred; stirred = false; return was; },
+          // Whether figures that changed in the step go on by themselves: the next change shows it.
+          async proof() {
+            const list = doubt, end = performance.now() + PROOF;
+            doubt = []; pending = [];
+            const went = el => { const at = texts.get(el); return !!at && at.after > 0; };
+            while (list.length && performance.now() < end && !list.every(went)) {
+              await new Promise(done => setTimeout(done, 40));
+              if (watcher) take(watcher.takeRecords());
+            }
+            for (const el of list) if (went(el) && texts.get(el).alike) movers.add(el); else steady.add(el);
+            return { texts: news(), movers: named(movers) };
           }
         };
       })();
       function WHOLE_PAGE(el) { return el === document.body || el === document.documentElement; }
       function watch() { look.begin(); return true; }
       function pictures() { return look.pictures(); }
-      function notices() {
+      function proof() { return look.proof(); }
+      // What the page tells the person just before a step, where it changed since the last reply. Null where it didn't.
+      function before() { return look.stirred() ? heard() : null; }
+      function notices() { const now = heard(); return Object.assign(now, look.end()); }
+      function heard() {
         const said = [], busy = [];
         const add = (list, text, most) => {
           text = cut(clean(text || ''), 300);
@@ -1707,7 +1770,7 @@ extension PageScripts {
           }
         };
         walk(document, 0);
-        return Object.assign({ said, busy }, look.end());
+        return { said, busy };
       }
 
       // What makes the page wider than the screen, so that it scrolls sideways or is cut off: the page's width and the
@@ -1888,7 +1951,7 @@ extension PageScripts {
         return { element: item, text, selector: selector || null, url: location.href, title: cut(clean(document.title || ''), 100) };
       }
 
-      const api = { snapshot, find, target, setValue, holds, toEnd, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, watch, pictures, wide, locate, viewed, option, scroller, scrolled: () => held(false), shift };
+      const api = { snapshot, find, target, setValue, holds, toEnd, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, watch, before, proof, pictures, wide, locate, viewed, option, scroller, scrolled: () => held(false), shift };
       const tidy = (key, value) => typeof value === 'string' && value.toWellFormed ? value.toWellFormed() : value;
       // `base`: the last ref the tab's pages have given. A page that has given none yet goes on from it, so that a ref
       // names one element for as long as the tab lives, and an old one is known as old. Every answer says how far it got.

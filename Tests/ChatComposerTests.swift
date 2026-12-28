@@ -265,7 +265,7 @@ extension Tests {
         chat.dismissStuck()
         check(chat.stuck == nil && ChatDock.notice(state, chat, conversation) == nil, "Put away, it is gone for the turn")
         // The question goes into the turn where the harness takes it, and else after a stop, before what waits. What is written stays.
-        chat.stands(BrowserHub.Still(step: .init(at: "e5", name: "Place Order", role: "button"), tab: "t1", generation: 1, page: 0, times: 7))
+        chat.stands(BrowserHub.Still(step: .init(at: "e5", name: "Place Order", role: "button"), tab: "t1", times: 7))
         check(chat.stuck?.kind == .clicking && ChatDock.notice(state, chat, conversation) == .stuck, "A click again and again is told by the browser itself")
         conversation.draft = "Later: the colours"
         chat.askWhy()

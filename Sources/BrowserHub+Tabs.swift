@@ -213,6 +213,13 @@ extension BrowserHub {
         func requests(since time: ContinuousClock.Instant) -> [BrowserRequestLine] { inner.requests(since: time) }
         func watch() async { await inner.watch() }
         func pictures() async -> PagePictures { await inner.pictures() }
+        func before() async -> PageWords? { await inner.before() }
+        func proof() async -> PageProof? {
+            guard var proof = await inner.proof() else { return nil }
+            proof.movers = proof.movers.map(named)
+            return proof
+        }
+        private func named(_ mover: PageMover) -> PageMover { PageMover(now: mover.now, ref: mover.ref.map { prefix + $0 }) }
         func point(at point: CGPoint) async { await inner.point(at: point) }
         func rest() { inner.rest() }
         func say(_ words: String?) { inner.say(words) }
@@ -249,7 +256,11 @@ extension BrowserHub {
             try await inner.comes(text: text, ref: ref.map(own), within: limit)
         }
         func focused() async throws -> PageElement? { try await inner.focused().map(named) }
-        func notices() async throws -> PageNotices { try await inner.notices() }
+        func notices() async throws -> PageNotices {
+            var notices = try await inner.notices()
+            (notices.movers, notices.doubt) = (notices.movers.map(named), notices.doubt.map(named))
+            return notices
+        }
         func wide() async throws -> PageWidth { try await inner.wide() }
         func toEnd(_ ref: String) async throws -> Bool { try await inner.toEnd(own(ref)) }
         func option(_ ref: String, value: String) async throws -> PageElement { named(try await inner.option(own(ref), value: value)) }

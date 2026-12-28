@@ -42,6 +42,7 @@ extension Tests {
         try await answersText(temp)
         try await answersSeen(temp)
         try await answersCounted(temp)
+        try await answersItself(temp)
         try await answersAgain(temp)
         try await answersWidth(temp)
         try await answersParts(temp)
@@ -504,7 +505,7 @@ extension Tests {
         for _ in 1 ... 2 { texts.append(await click("Place Order")); _ = await bench.send(.snapshot) }
         check(texts.allSatisfy { !$0.contains(told) } && bench.chat.circles == nil, "Twice is no pattern: \(texts)")
         var text = await click("Place Order")
-        check(text.hasSuffix("</untrusted-content>\n\(told) 3 times in a row. Do not click it again. Find out why: read the errors with browser_console, or read the code of this button."),
+        check(text.hasSuffix("</untrusted-content>\n\(told) 3 times in a row. Do not click it again. Find out why: read the errors with browser_console, read the code of this button, or wait for it with browser_wait."),
               "From the third on it is told after the page's own words, with what to do next, also with a snapshot between the clicks: \(text)")
         text = await bench.send(.click, BrowserArguments(ref: "Place Order")).text
         check(text.contains("\(told) 4 times in a row"), "By its name it is the same click: \(text)")
@@ -534,9 +535,70 @@ extension Tests {
         check(bench.hub.still[bench.chat.id] == nil, "Another page has another button")
         for _ in 1 ... 3 { text = await bench.send(.press, BrowserArguments(key: "Enter")).text }
         check(text.contains("Pressing Enter changed nothing 3 times in a row. Do not press it again."), "A key is counted the same way: \(text)")
-        let away = BrowserHub.standing(.init(step: .init(at: order, name: "Buy", role: "link"), tab: "t1", generation: 1, page: 0, times: 3), local: false, console: "shellstar-browser console")
-        check(away == "\(told) 3 times in a row. Do not click it again. Find out why: read the errors with shellstar-browser console, or try another way.",
+        let away = BrowserHub.standing(.init(step: .init(at: order, name: "Buy", role: "link"), tab: "t1", times: 3), local: false, console: "shellstar-browser console", wait: "shellstar-browser wait")
+        check(away == "\(told) 3 times in a row. Do not click it again. Find out why: read the errors with shellstar-browser console, try another way, or wait for it with shellstar-browser wait.",
               "Of a site that is not the project's nobody has the code: \(away)")
+    }
+
+    /// What changes by itself is none of the click's doing, and hides no click that does nothing.
+    static func answersItself(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        func put(_ name: String, _ html: String) async -> String {
+            bench.server.put("/" + name, title: name, html)
+            return await bench.open("/" + name)
+        }
+        let nothing = "\nNo change seen on the page.\n", itself = "The page changes by itself: ", told = "This same click changed nothing"
+        for (name, clock) in [("clock", "<p id=t></p><script>setInterval(() => t.textContent = new Date().toLocaleTimeString(), 300)</script>"),
+                              ("line", "<p>In the shop it is <b id=t>-</b> now, and open.</p><script>setInterval(() => t.textContent = new Date().toISOString(), 250)</script>"),
+                              ("countdown", "<button id=t>Send again in 90 s</button><script>let n = 90; setInterval(() => t.firstChild.data = 'Send again in ' + (--n) + ' s', 400)</script>"),
+                              ("second", "<p id=t>12:00:00</p><script>let n = 0; setInterval(() => t.textContent = '12:00:' + String(++n % 60).padStart(2, '0'), 1000)</script>")] {
+            let page = await put(name, clock + "<p><button>Dead</button> <button onclick=\"m.textContent = 'Sent 1 of 3'\">Send</button></p><p id=m></p>")
+            var texts: [String] = []
+            for _ in 1 ... 3 { texts.append(await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(page, "button \"Dead\""))).text) }
+            check(texts.allSatisfy { $0.contains(nothing) && !$0.contains("New text") && !$0.contains("~ button") } && texts[2].contains(itself) && texts[2].contains(told + " 3 times in a row."),
+                  "\(name): what goes by itself is said to, and the clicks are counted: \(texts)")
+            let text = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(page, "button \"Send\""))).text
+            check(text.contains("New text: Sent 1 of 3") && !text.contains(itself) && !text.contains("No change"), "\(name): what a click brings is told all the same: \(text)")
+        }
+
+        // Late from the click before.
+        let late = await put("late", "<button onclick=\"setTimeout(() => o.textContent = (o.textContent + ' at last').trim(), 1500)\">Go</button><p id=o></p>"), go = AnswersBench.ref(late, "button \"Go\"")
+        var text = await bench.send(.click, BrowserArguments(ref: go)).text
+        check(text.contains(nothing), "It takes its time: \(text)")
+        try? await Task.sleep(for: .milliseconds(1700))
+        text = await bench.send(.click, BrowserArguments(ref: go)).text
+        check(text.contains(nothing + "Changed before this step, by itself or late from the one before:\nNew text: at last\n"), "What came of the first is not told as the second's: \(text)")
+        try? await Task.sleep(for: .milliseconds(1700))
+        text = await bench.send(.click, BrowserArguments(ref: go)).text
+        check(text.contains("New text: at last at last") && !text.contains(told), "and one that gets on, if late, is not called dead: \(text)")
+
+        // Figures that the click itself brings, at once or from the server.
+        let quantity = await put("quantity", "<button onclick=\"a.textContent = 'Bags: ' + (++n)\">More</button><p id=a>Bags: 2</p><button onclick=\"fetch('/api/list').then(() => setTimeout(() => b.textContent = 'Cups: ' + (++n), 90))\">Cups</button><p id=b>Cups: 2</p><script>let n = 2</script>")
+        bench.server.put("/api/list", title: "ok", "ok")
+        for (name, says) in [("More", "Bags: 3"), ("More", "Bags: 4"), ("Cups", "Cups: 5"), ("Cups", "Cups: 6"), ("Cups", "Cups: 7")] {
+            text = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(quantity, "button \"\(name)\""))).text
+            check(text.contains("New text: " + says) && !text.contains("No change") && !text.contains(itself), "\(name) brings \(says): \(text)")
+        }
+
+        // A form of which most changes at the first try.
+        let form = await put("require", "<form onsubmit=\"o.textContent = 'sent'; return false\"><p><label>Email <input type=email required></label></p><p><label>Age <input type=number min=18 value=12></label></p><button>Send</button></form><p id=o></p><script>addEventListener('invalid', e => e.preventDefault(), true)</script>")
+        text = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(form, "button \"Send\""))).text
+        check(text.contains("The form was not sent: ") && text.contains(#"textbox "Email": "#) && text.contains(#"spinbutton "Age": "#), "The first try too is told why: \(text)")
+
+        // The first drawing, and a canvas wiped clean.
+        let canvas = await put("canvas", "<button onclick=\"k.getContext('2d').fillRect(5, 5, 80, 50)\">Draw</button> <button onclick=\"k.getContext('2d').clearRect(0, 0, 100, 60)\">Wipe</button><p><canvas id=k width=100 height=60></canvas></p>")
+        for (name, says) in [("Draw", "canvas#k shows another picture"), ("Wipe", "canvas#k is empty now")] {
+            text = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(canvas, "button \"\(name)\""))).text
+            check(text.contains("The page looks different now: " + says), "\(name): \(text)")
+        }
+
+        // Two of which nothing comes, by turns.
+        let two = await put("two", "<button>Dead</button> <button>Also dead</button>")
+        var turns: [String] = []
+        for step in 0 ..< 10 { turns.append(await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(two, step % 2 == 0 ? "button \"Dead\"" : "button \"Also dead\""))).text) }
+        check(turns[..<4].allSatisfy { !$0.contains(told) } && turns[4].contains(told + " 3 times. Do not click it again.") && turns[9].contains(told + " 5 times."), "Each is counted: \(turns)")
+        check(bench.chat.circles?.kind == .clicking && bench.chat.circles?.count == 5, "and the person hears of it: \(String(describing: bench.chat.circles))")
     }
 
     /// The same failing call again is told so, also with a look at the page in between.

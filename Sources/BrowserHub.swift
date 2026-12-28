@@ -255,7 +255,7 @@ struct BrowserDoing: Sendable, Equatable {
         still[chat] = nil
     }
     /// The click or key of each chat's agent of which nothing was seen, with how often it was made in a row.
-    @ObservationIgnored private(set) var still: [UUID: Still] = [:]
+    @ObservationIgnored private(set) var still: [UUID: [Still]] = [:]
 
     /// Commands that change the page or what is in it. They wait while the person has the browser.
     static let changing: Set<BrowserCommand> = [.open, .back, .forward, .reload, .click, .fill, .type, .press, .select, .scroll, .eval, .clearData, .resize]
@@ -839,7 +839,7 @@ struct BrowserDoing: Sendable, Equatable {
             // Each of its steps waits while the person is asked whether to take over.
             let turn = changing && !opener ? Turn(hub: self, chat: chat.id, say: say) : nil
             let outcome = try await Turn.$current.withValue(turn) { try await execute(request, chat, record, say, since: since) }
-            if changing, !opener { chat.stands(still[chat.id]) }
+            if changing, !opener { chat.stands(still[chat.id]?.max { $0.times < $1.times }) }
             if let stop = turn?.stop { throw stop }
             let ran = outcome.record ?? record
             // The person took over while it ran: it may not have done all it was asked.
@@ -1184,7 +1184,7 @@ struct BrowserDoing: Sendable, Equatable {
         var snapshot = try await page.snapshot(scope: scope, all: arguments.all ?? false || scope == nil, limit: limit)
         remember(tab, snapshot.elements)
         // The whole list is what the agent now knows of the page: the next action's changes are against it, its text's too.
-        if scope == nil { tab.view = View(snapshot, generation: page.generation, said: tab.view?.said ?? []) }
+        if scope == nil { tab.view = View(snapshot, generation: page.generation, said: tab.view?.words ?? []) }
         // Without the text, a long page looks like one that has nothing but its links.
         let wordy = arguments.all != true && scope == nil && (snapshot.left || snapshot.context.reduce(0) { $0 + $1.count } > 400)
         if arguments.all != true { (snapshot.context, snapshot.anchors) = ([], []) }
@@ -1226,7 +1226,7 @@ struct BrowserDoing: Sendable, Equatable {
 
     private func click(_ arguments: BrowserArguments, _ chat: OpenChat, _ tab: Record, _ say: Speech) async throws -> Outcome {
         let page = tab.page
-        let mark = mark(tab)
+        let mark = await ready(tab)
         let given = Self.word(arguments.how)?.lowercased()
         guard let how = given == nil || given == "click" ? .plain : given.flatMap(BrowserClick.init) else {
             throw Stop(.badRequest, "how is double, right or hover. Leave it out for a click.")
@@ -1687,7 +1687,7 @@ struct BrowserDoing: Sendable, Equatable {
         if Self.unfolds(key), (try? await page.evaluate(Self.onSelect, arguments: [:], in: PageScripts.world)) as? Bool == true {
             throw Stop(.failed, "The focus is on a select, where \(key) opens a menu of the system's, so it was not pressed. Choose in it with \(say.tool(.fill)): give its name, and the option you want as text.")
         }
-        let mark = mark(tab)
+        let mark = await ready(tab)
         let awaiting = await expectable(arguments.waitFor, page)
         await page.watch()
         do {
@@ -2233,6 +2233,18 @@ struct BrowserDoing: Sendable, Equatable {
     func mark(_ tab: Record) -> Mark {
         Mark(generation: tab.page.generation, url: tab.page.url, title: tab.page.title, time: Date(), serial: serial)
     }
+    /// The same for a click or a key, with the page as it is at this moment, where it is not as the agent last saw it. What changed
+    /// by itself, as a clock does, or came late from the step before, is none of this step's doing.
+    private func ready(_ tab: Record) async -> Mark {
+        var mark = mark(tab)
+        let page = tab.page
+        guard let old = tab.view, old.generation == page.generation, let words = await page.before(),
+              let snapshot = try? await page.snapshot(scope: nil, all: true, limit: 200), page.generation == old.generation else { return mark }
+        remember(tab, snapshot.elements)
+        let view = View(snapshot, generation: old.generation, said: words.said)
+        mark.before = Before(view: view, news: Self.news(snapshot, view, since: old))
+        return mark
+    }
     /// The one short reply after a changing command: what was done, then between the markers what the page shows
     /// now. That is the controls that changed since the agent's last view of it, or the whole page when another one
     /// loaded (`whole`), with what the page says and its new console errors, so that the agent need not take a
@@ -2267,9 +2279,9 @@ struct BrowserDoing: Sendable, Equatable {
         page.rest()
         var facts = facts
         let earlier = tab.view
-        var seen = report ? await survey(tab, whole: whole) : nil
+        var seen = report ? await survey(tab, whole: whole, before: mark.before) : nil
         if effect, !came, let first = seen, page.generation == mark.generation {
-            seen = await again(tab, first, since: begun, against: earlier, acted: acted, settle: settle ?? Self.long)
+            seen = await again(tab, first, since: begun, against: earlier, before: mark.before, acted: acted, settle: settle ?? Self.long)
         }
         let went = page.url.map { $0 != mark.url || page.title != mark.title } ?? false
         if let url = page.url, seen?.whole != true, went {
@@ -2283,9 +2295,12 @@ struct BrowserDoing: Sendable, Equatable {
         // What a click or a key brought besides a change of the page: what the page copied, and the page of a tab it opened.
         let copied = step == nil ? nil : tab.tab.takeCopied(), made = step == nil ? nil : await opened(by: tab, since: mark, say)
         if let seen {
+            // Also where so much changed that the page is listed anew, as when each field of a short form is marked.
+            if watched ?? effect, page.generation == mark.generation, !seen.notices.refused.isEmpty {
+                facts.append("The form was not sent: " + seen.notices.refused.map { Self.clip(Self.line($0), 180) }.joined(separator: "; "))
+            }
             // A scroll that read says what came into view: that is what was seen of it.
             if !seen.whole, !read {
-                if !seen.notices.refused.isEmpty { facts.append("The form was not sent: " + seen.notices.refused.map { Self.clip(Self.line($0), 180) }.joined(separator: "; ")) }
                 let sent = asked(tab, mark, all: seen.quiet)
                 var seldom = watched ?? effect ? seen.notices : PageNotices()
                 if seen.quiet, sent.isEmpty, seldom.looks.isEmpty, seldom.texts.isEmpty, seldom.canvases > 0 {
@@ -2297,11 +2312,13 @@ struct BrowserDoing: Sendable, Equatable {
                     facts.append(words)
                     nothing = words == Self.nothingSeen
                 }
+                if nothing, !seen.notices.movers.isEmpty { facts.append("The page changes by itself: " + seen.notices.movers.prefix(2).map { Self.clip(Self.line($0.now), 60) }.joined(separator: "; ")) }
             }
             // Of the page it went through the agent has the text here: a new list of all of it would be as long again. After one
             // screen it gets that list, for the controls.
             let stays = read && brief && page.generation == mark.generation
             facts += read ? Self.beside(seen, brief: brief, stays: stays) : seen.lines
+            if !seen.earlier.isEmpty { facts += ["Changed before this step, by itself or late from the one before:"] + seen.earlier }
             if !(stays && seen.whole) { after += seen.left.map { $0.words(say) } }
         }
         after += kept
@@ -2338,7 +2355,7 @@ struct BrowserDoing: Sendable, Equatable {
         }
         // A page still at work has not said its last word.
         let working = !busy.isEmpty || (!came && (page.loading || page.restless))
-        if let step, step.counted, !working || !nothing, let words = count(step, tab, nothing: nothing, say: say) { lines.append(words) }
+        if let step, step.counted, !working || !nothing, let words = count(step, tab, nothing: nothing, movers: seen?.notices.movers ?? [], say: say) { lines.append(words) }
         if working {
             lines.append("The page is still \(busy.isEmpty && page.loading ? "loading" : "working"): wait for what you expect with \(say.tool(.wait)) before you act on it.")
         }
@@ -2360,38 +2377,45 @@ struct BrowserDoing: Sendable, Equatable {
         /// It is to bring something each time. Not the pointer alone, or a key that only moves.
         var counted = true
     }
-    /// The same step again and again, with nothing seen of it.
+    /// The same step again and again, with nothing seen of it, on a page that stays as it is.
     struct Still: Equatable, Sendable {
         let step: Step
         let tab: String
-        let generation: Int
         /// The page as the lists had it after the last one: when it is another by now, something came of it after all.
-        let page: Int
+        var view: View? = nil
         /// The chat's turn: in the next one the person may have asked for the same.
         var turn = 0
         var times = 1
+        /// Others of which nothing came were done in between.
+        var apart = false
     }
     /// From how many times on the agent is told. Its answer is the same each time, so a small model goes on: after six, a 4B model
     /// clicked once more in 5 of 16 tries, and in none with these words, which name the next step.
     nonisolated static let stillTold = 3
-    /// Counts the step where nothing was seen of it, or forgets the one before. What the agent is told, from the third time on.
-    private func count(_ step: Step, _ tab: Record, nothing: Bool, say: Speech) -> String? {
+    /// Counts the step where nothing was seen of it, or forgets those of its page. What the agent is told, from the third time on.
+    /// `movers`: what changes on the page by itself, which makes it no other page.
+    private func count(_ step: Step, _ tab: Record, nothing: Bool, movers: [PageMover], say: Speech) -> String? {
+        let turn = chats?().first { $0.id == tab.chat }?.turnsOver ?? 0, all = (still[tab.chat] ?? []).filter { $0.turn == turn }
+        let others = all.filter { $0.tab != tab.name }
         guard nothing, let view = tab.view else {
-            still[tab.chat] = nil
+            still[tab.chat] = others.isEmpty ? nil : others
             return nil
         }
-        var next = Still(step: step, tab: tab.name, generation: view.generation, page: view.print, turn: chats?().first { $0.id == tab.chat }?.turnsOver ?? 0)
-        if let last = still[tab.chat], last.step.at == step.at, last.step.key == step.key, (last.tab, last.generation, last.page, last.turn) == (next.tab, next.generation, next.page, next.turn) {
-            next.times = last.times + 1
+        var next = Still(step: step, tab: tab.name, view: view, turn: turn)
+        var mine = all.filter { $0.tab == tab.name && $0.view.map { view.same(as: $0, but: movers) } == true }
+        if let at = mine.firstIndex(where: { ($0.step.at, $0.step.key) == (step.at, step.key) }) {
+            (next.times, next.apart) = (mine[at].times + 1, mine[at].apart || all.last != mine[at])
+            mine.remove(at: at)
         }
-        still[tab.chat] = next
-        return next.times >= Self.stillTold ? Self.standing(next, local: tab.page.url.map(Self.local) ?? false, console: say.tool(.console)) : nil
+        // The newest is the last.
+        still[tab.chat] = others + mine + [next]
+        return next.times >= Self.stillTold ? Self.standing(next, local: tab.page.url.map(Self.local) ?? false, console: say.tool(.console), wait: say.tool(.wait)) : nil
     }
-    nonisolated static func standing(_ still: Still, local: Bool, console: String) -> String {
+    nonisolated static func standing(_ still: Still, local: Bool, console: String, wait: String) -> String {
         let kind = ["button", "link", "checkbox", "radio", "switch", "tab", "menuitem", "option", "slider"].contains(still.step.role) ? still.step.role : "element"
-        let same = still.step.key.map { "Pressing \($0) changed nothing \(still.times) times in a row. Do not press it again." }
-            ?? "This same click changed nothing \(still.times) times in a row. Do not click it again."
-        return same + " Find out why: read the errors with \(console), or " + (local ? "read the code of this \(still.step.key == nil ? kind : "page")." : "try another way.")
+        let times = "\(still.times) times" + (still.apart ? "" : " in a row")
+        let same = still.step.key.map { "Pressing \($0) changed nothing \(times). Do not press it again." } ?? "This same click changed nothing \(times). Do not click it again."
+        return same + " Find out why: read the errors with \(console), " + (local ? "read the code of this \(still.step.key == nil ? kind : "page")" : "try another way") + ", or wait for it with \(wait)."
     }
     /// What a step did besides what the lists show: what the page sent, how it looks now, what has the focus, how far it scrolled. With
     /// changes in the lists (`quiet` is false) only what it sent. Nil when there is nothing to say of it: the lists or something
@@ -2456,7 +2480,7 @@ struct BrowserDoing: Sendable, Equatable {
     static let secondLook: Duration = .milliseconds(300), disabledLook: Duration = .milliseconds(600), busyLook: Duration = .milliseconds(1500)
     /// Looks at the page again where the first look came too early for a sign the app does not see, such as a message a
     /// server pushes. Always against the agent's view from before the step.
-    private func again(_ tab: Record, _ first: Survey, since begun: ContinuousClock.Instant, against earlier: View?, acted: String?,
+    private func again(_ tab: Record, _ first: Survey, since begun: ContinuousClock.Instant, against earlier: View?, before: Before?, acted: String?,
                        settle: Duration) async -> Survey? {
         let page = tab.page, clock = ContinuousClock(), generation = page.generation
         // What said that it was busy before the step, such as a bar that shows a figure, has nothing to do with it.
@@ -2473,7 +2497,7 @@ struct BrowserDoing: Sendable, Equatable {
             await page.settle(timeout: settle)
             // Another page came of it after all: that one is listed whole.
             if page.generation == generation { tab.view = earlier }
-            guard let next = await survey(tab, whole: false) else { return last }
+            guard let next = await survey(tab, whole: false, before: before) else { return last }
             last = next
             if page.generation != generation { break }
         }
@@ -2561,45 +2585,31 @@ struct BrowserDoing: Sendable, Equatable {
     /// that went, or the whole page when another document loaded, there was no view yet, `whole` asks for it, or
     /// most of it changed. Then what the page says that the last view did not: live regions, a field's error, a
     /// dialog. It becomes the agent's view. Nil when the page cannot be read.
-    func survey(_ tab: Record, whole forced: Bool) async -> Survey? {
+    /// `before`: the page just before the step, where it had changed since the agent's last view.
+    func survey(_ tab: Record, whole forced: Bool, before: Before? = nil) async -> Survey? {
         let page = tab.page
         guard page.url != nil, let snapshot = try? await page.snapshot(scope: nil, all: true, limit: 200) else { return nil }
-        let notices = (try? await page.notices()) ?? PageNotices()
+        var notices = (try? await page.notices()) ?? PageNotices()
         remember(tab, snapshot.elements)
-        let old = tab.view.flatMap { $0.generation == page.generation ? $0 : nil }
-        var now = View(snapshot, generation: page.generation, said: Set(notices.said))
+        let old = tab.view.flatMap { $0.generation == page.generation ? $0 : nil }, before = before.flatMap { $0.view.generation == page.generation ? $0 : nil }
+        var now = View(snapshot, generation: page.generation, said: notices.said)
         now.busy = notices.busy.map(Self.unnumbered)
         tab.view = now
-        let unseen = notices.said.filter { !(old?.said.contains($0) ?? false) }
+        var unseen = notices.said.filter { !(old?.said.contains($0) ?? false) }
         var elements: [String: PageElement] = [:]
         for element in snapshot.elements { elements[element.ref] = element }
-        var lines: [String] = []
+        var lines: [String] = [], earlier: [String] = []
         var drawn = true, quiet = false
         if let old, !forced {
-            var changes: [String] = []
-            for element in snapshot.elements {
-                guard let line = now.lines[element.ref] else { continue }
-                if let before = old.lines[element.ref] {
-                    if before != line { changes.append("~ " + line.dropFirst(2)) }
-                } else if element.old != true {
-                    // One that the list had no room for before is no news when it moves up.
-                    changes.append("+ " + Self.steady(element).placedLine.dropFirst(2))
-                }
-            }
-            let beyond = Set(snapshot.beyond)
-            let gone = old.order.filter { now.lines[$0] == nil && !beyond.contains($0) }.sorted { Self.order($0, $1) }
+            let news = Self.news(snapshot, now, since: before?.view ?? old)
+            // Nothing but figures that may be a clock's: a moment tells.
+            if !notices.doubt.isEmpty, news.but(notices.movers + notices.doubt).isEmpty, let proof = await page.proof() { (notices.texts, notices.movers) = (proof.texts, proof.movers) }
+            let own = news.but(notices.movers), prior = before?.news.but(notices.movers) ?? News()
             let size = now.lines.values.reduce(0) { $0 + $1.count + 1 }
-            if changes.reduce(0, { $0 + $1.count + 1 }) <= size * 6 / 10 {
+            if (own.controls + prior.controls).reduce(0, { $0 + $1.line.count + 3 }) <= size * 6 / 10 {
                 drawn = false
-                if !changes.isEmpty { lines = ["Changes on the page (+ new, ~ changed):"] + changes }
-                if !gone.isEmpty {
-                    lines.append("Gone: \(gone.count) control\(gone.count == 1 ? "" : "s") (" + gone.prefix(6).joined(separator: ", ") + (gone.count > 6 ? ", …" : "") + ")")
-                }
-                let text = Self.fresh(now.texts, before: old.texts, aged: Set(snapshot.aged), left: snapshot.left, said: notices.said)
-                lines += text.new.prefix(4).map { "New text: " + $0 }
-                if text.new.count > 4 { lines.append("New text: … \(text.new.count - 4) more lines") }
-                if text.new.isEmpty { lines += text.gone.prefix(2).map { "Text gone: " + $0 } }
-                quiet = lines.isEmpty && unseen.isEmpty
+                (lines, unseen, quiet) = (own.lines, own.said, own.isEmpty)
+                if let before { earlier = Self.standing(prior, now, since: before.view) }
             }
         }
         var left: [Left] = []
@@ -2617,7 +2627,36 @@ struct BrowserDoing: Sendable, Equatable {
             guard let old, old.lines[element.ref] != nil, !old.disabled.contains(element.ref) else { return false }
             return element.role == "button" && element.states.contains("disabled")
         }.map(\.ref)
-        return Survey(lines: lines, whole: drawn, busy: notices.busy, elements: elements, stopped: stopped, left: left, quiet: quiet, notices: notices)
+        return Survey(lines: lines, whole: drawn, busy: notices.busy, elements: elements, stopped: stopped, left: left, quiet: quiet, notices: notices, earlier: earlier)
+    }
+    /// What differs in `now`, which `snapshot` shows, from an earlier look at the same page.
+    nonisolated static func news(_ snapshot: PageSnapshot, _ now: View, since old: View) -> News {
+        var news = News()
+        for element in snapshot.elements {
+            guard let line = now.lines[element.ref] else { continue }
+            if let was = old.lines[element.ref] {
+                if was != line { news.controls.append(.init(ref: element.ref, line: String(line.dropFirst(2)), was: String(was.dropFirst(2)))) }
+            } else if element.old != true {
+                // One that the list had no room for before is no news when it moves up.
+                news.controls.append(.init(ref: element.ref, line: String(steady(element).placedLine.dropFirst(2)), was: nil))
+            }
+        }
+        let beyond = Set(snapshot.beyond)
+        news.gone = old.order.filter { now.lines[$0] == nil && !beyond.contains($0) }.sorted { order($0, $1) }
+        (news.texts, news.left) = fresh(now.texts, before: old.texts, aged: Set(snapshot.aged), left: snapshot.left, said: now.words)
+        news.said = now.words.filter { !old.said.contains($0) }
+        news.silent = old.words.filter { !now.said.contains($0) }
+        return news
+    }
+    /// Of what had changed before a step, what still stands after it: the agent has yet to hear of it, and of the refs in it.
+    nonisolated static func standing(_ news: News, _ now: View, since before: View) -> [String] {
+        var news = news
+        news.controls.removeAll { now.lines[$0.ref] != before.lines[$0.ref] }
+        news.gone.removeAll { now.lines[$0] != nil }
+        let texts = Set(now.texts)
+        news.texts.removeAll { !texts.contains($0) }
+        news.left = news.texts.isEmpty ? news.left.filter { !texts.contains($0) } : []
+        return news.lines + news.said.filter { now.said.contains($0) }.prefix(3).map { "Message: " + clip($0, 200) }
     }
     /// The lines of text that are new, and those that went, between two looks at a page. What a live region says comes
     /// as a message, not twice. `aged`: places in `now` of lines that were there before, past what was read then. `left`:
@@ -3045,6 +3084,10 @@ extension BrowserHub {
         func comes(text: String?, ref: String?, within limit: Duration) async throws -> Bool
         func focused() async throws -> PageElement?
         func notices() async throws -> PageNotices
+        /// What the page says just before a step, where something in it changed since the last look. Nil where nothing did.
+        func before() async -> PageWords?
+        /// What was in doubt after a step, once it was watched for a moment.
+        func proof() async -> PageProof?
         func wide() async throws -> PageWidth
         /// The text that came into view and was in no reply yet.
         func viewed(_ look: PageLook) async throws -> PageViewed
@@ -3130,6 +3173,8 @@ extension BrowserHub {
         }
         func focused() async throws -> PageElement? { try await PageScripts.focused(tab) }
         func notices() async throws -> PageNotices { try await PageScripts.notices(tab) }
+        func before() async -> PageWords? { (try? await PageScripts.before(tab)) ?? nil }
+        func proof() async -> PageProof? { try? await PageScripts.proof(tab) }
         func wide() async throws -> PageWidth { try await PageScripts.wide(tab) }
         func viewed(_ look: PageLook) async throws -> PageViewed { try await PageScripts.viewed(tab, look) }
         func locate(_ name: String, field: Bool) async throws -> PageMatch { try await PageScripts.locate(tab, name: name, field: field) }
@@ -3160,6 +3205,8 @@ extension BrowserHub.Page {
     func requests(since time: ContinuousClock.Instant) -> [BrowserRequestLine] { [] }
     func watch() async {}
     func pictures() async -> PagePictures { PagePictures() }
+    func before() async -> PageWords? { nil }
+    func proof() async -> PageProof? { nil }
     func holds(_ ref: String, text: String) async throws -> Bool {
         var element = try await focused()
         if element?.ref != ref { element = try await snapshot(scope: ref, all: false, limit: 5).elements.first { $0.ref == ref } }
@@ -3224,6 +3271,58 @@ extension BrowserHub {
         let began = ContinuousClock.now
         /// The newest refusal before the command.
         let serial: Int
+        /// The page just before a click or a key, where it had changed since the agent's last view of it.
+        var before: Before? = nil
+    }
+    /// The page just before a step, and what had changed by then: by itself, or late from the step before.
+    struct Before {
+        let view: View
+        let news: News
+    }
+    /// What differs between two looks at a page.
+    struct News {
+        struct Line { let ref: String, line: String, was: String? }
+        /// The controls that are new or changed, in page order.
+        var controls: [Line] = []
+        var gone: [String] = []
+        /// The text that is new, and that went.
+        var texts: [String] = [], left: [String] = []
+        /// What the page says to the person now, and said before.
+        var said: [String] = [], silent: [String] = []
+
+        /// Without what changes by itself: a line that is the one before but for what such a text says now.
+        func but(_ movers: [PageMover]) -> News {
+            guard !movers.isEmpty else { return self }
+            var news = self
+            func same(_ line: String, _ other: String, _ mover: PageMover) -> Bool {
+                guard let at = mover.place(in: line) else { return false }
+                let before = line[..<at.lowerBound], after = line[at.upperBound...]
+                return other.count >= before.count + after.count && other.hasPrefix(before) && other.hasSuffix(after)
+            }
+            func rid(_ lines: inout [String], _ old: inout [String]) {
+                lines.removeAll { line in
+                    // The first time a clock says anything there was nothing before it.
+                    guard let at = old.firstIndex(where: { other in movers.contains { same(line, other, $0) } })
+                    else { return movers.contains { $0.place(in: line) == line.startIndex ..< line.endIndex } }
+                    old.remove(at: at)
+                    return true
+                }
+            }
+            rid(&news.texts, &news.left)
+            rid(&news.said, &news.silent)
+            news.controls.removeAll { control in control.was.map { was in movers.contains { $0.ref == control.ref && same(control.line, was, $0) } } ?? false }
+            return news
+        }
+        var isEmpty: Bool { controls.isEmpty && gone.isEmpty && texts.isEmpty && left.isEmpty && said.isEmpty }
+        /// As a reply lists them.
+        var lines: [String] {
+            var lines = controls.isEmpty ? [] : ["Changes on the page (+ new, ~ changed):"] + controls.map { ($0.was == nil ? "+ " : "~ ") + $0.line }
+            if !gone.isEmpty { lines.append("Gone: \(gone.count) control\(gone.count == 1 ? "" : "s") (" + gone.prefix(6).joined(separator: ", ") + (gone.count > 6 ? ", …" : "") + ")") }
+            lines += texts.prefix(4).map { "New text: " + $0 }
+            if texts.count > 4 { lines.append("New text: … \(texts.count - 4) more lines") }
+            if texts.isEmpty { lines += left.prefix(2).map { "Text gone: " + $0 } }
+            return lines
+        }
     }
     /// A navigation that was not let through.
     struct Refusal {
@@ -3323,29 +3422,32 @@ extension BrowserHub {
     }
     /// The agent's last view of a page: each control's line by ref, as the replies compare them, and what the page
     /// said then.
-    struct View {
+    struct View: Equatable, Sendable {
         let generation: Int
         var lines: [String: String] = [:]
         /// The refs in page order.
         var order: [String] = []
         /// The text between the controls, headings too, in page order.
         var texts: [String] = []
+        /// What the page says to the person: its live regions, in page order.
+        var words: [String] = []
         var said: Set<String> = []
         /// The controls that were disabled.
         var disabled: Set<String> = []
         /// What said that the page is busy, without its figures.
         var busy: [String] = []
-        /// What the lists show, in a number: the same for the same.
-        var print: Int {
-            var hasher = Hasher()
-            for ref in order { hasher.combine(ref); hasher.combine(lines[ref]) }
-            hasher.combine(texts)
-            hasher.combine(said)
-            return hasher.finalize()
+        /// Whether the page is as it was, but for what changes on it by itself.
+        func same(as old: View, but movers: [PageMover]) -> Bool {
+            guard generation == old.generation, order == old.order else { return false }
+            let known = Set(old.texts), now = Set(texts)
+            return News(controls: order.compactMap { lines[$0] == old.lines[$0] ? nil : News.Line(ref: $0, line: lines[$0] ?? "", was: old.lines[$0] ?? "") },
+                        texts: texts.filter { !known.contains($0) }, left: old.texts.filter { !now.contains($0) },
+                        said: words.filter { !old.said.contains($0) }, silent: old.words.filter { !said.contains($0) }).but(movers).isEmpty
         }
-        init(_ snapshot: PageSnapshot, generation: Int, said: Set<String>) {
+        init(_ snapshot: PageSnapshot, generation: Int, said words: [String]) {
             self.generation = generation
-            self.said = said
+            self.words = words
+            said = Set(words)
             order = snapshot.elements.map(\.ref)
             texts = snapshot.context
             for element in snapshot.elements {
@@ -3403,6 +3505,8 @@ extension BrowserHub {
         var quiet = false
         /// What else was seen of the step, which no list shows.
         var notices = PageNotices()
+        /// What had changed before the step, and still stands.
+        var earlier: [String] = []
         /// What says that the page is still at work: the control that was acted on went disabled, or the page says
         /// it is busy. Empty when it is done.
         func working(on acted: String?) -> [String] {

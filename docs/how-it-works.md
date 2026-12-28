@@ -903,7 +903,7 @@ The chat that is open goes on while nobody is there. The values, the words and t
 
 **The engine.** A turn that ended because the engine did not answer (`TurnError.Cause.connection`), and for nothing else, is waited with: the engine is asked every ten seconds for up to 30 minutes of time awake, and then the work goes on, three times at most. A harness that tries its engine again by itself, in the middle of the turn (`ChatNote.retry` as the last of it), as Codex does for longer than ten minutes, has the same 30 minutes, and then its turn is stopped. The queue stays meanwhile (`staysAfterFailure`): each message would else be sent into nothing. Any other error is the end.
 
-**The hour** is a moment, whatever the time zone. A clock that is put forward past it ends it; one that is put back does not make it longer, as the time that has passed is counted by a clock nobody can set. A Mac that wakes after the hour sends nothing.
+**The hour** is a moment, whatever the time zone. A clock that is put forward past it ends it; one that is put back does not make it longer, as the time that has passed is counted by a clock nobody can set. A Mac that wakes after the hour sends nothing: each message asks for the hour as well as for the proofs (`AwayWatch.past`), as a turn may end before the next look.
 
 **The file.** `away.json` is written before anything is switched, and once a minute: after a crash the line says until when the app saw the chat at work, and what it asked. `AwayBook` reads it as the app starts and turns whatever was on into an end. What was added stays on until **Put Back**, which starts the chat once more with both as they were.
 

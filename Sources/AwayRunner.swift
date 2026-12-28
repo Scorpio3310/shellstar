@@ -201,17 +201,21 @@ final class AwayRunner: Identifiable {
     /// Before each message of the chat's, whoever sends it: first what is still to be switched on, then, once its program is there, both
     /// proofs. Why it must not go, else nil. The queue goes on by itself at a turn's end, and so comes through here too.
     func beforeStart() async {
-        guard on, chat.owes, fault == nil else { return }
+        guard on, chat.owes, fault == nil, !late else { return }
         if let end = await limit() { fault = end }
     }
     func beforeMessage() async -> String? {
         guard on else { return nil }
-        if fault == nil {
+        if fault == nil, !late {
             fault = await prove(Self.starting, asks: false)
             if fault == nil { hold() } else if fault == .person { fault = nil }
         }
+        // A turn that ends after the hour, or as the Mac wakes past it, has the queue go before anybody looks.
+        if on, fault == nil, late { return "The hour you set has passed, so nothing was sent." }
         return fault.map { Trouble.end($0).words(record.project) }
     }
+
+    private var late: Bool { AwayRule.gate.holds && watch.past(port.moment()) }
 
     /// Why a message of the app's own did not go: most often the program did not start for it.
     private var unsent: AwayEnd { .unsent(chat.sight(after: nil).over ? "\(names.harness) did not start" : "its message did not go") }
@@ -264,7 +268,7 @@ final class AwayRunner: Identifiable {
             case .end(let end): return await finish(end, seen: sight)
             case .resend:
                 before = chat.turns
-                guard await chat.say(.again) else { return await finish(fault ?? unsent) }
+                guard await chat.say(.again) else { if late, fault == nil { continue }; return await finish(fault ?? unsent) }
             case .restart:
                 // Interrupted first, so that the harness writes down where it was; then the start, the proofs, and only then the app's word.
                 between = true
@@ -278,8 +282,9 @@ final class AwayRunner: Identifiable {
                 }
                 if let end { return await finish(end) }
                 before = chat.turns
-                guard await chat.say(.goOn) else { return await finish(fault ?? unsent) }
+                let went = await chat.say(.goOn)
                 between = false
+                guard went else { if late, fault == nil { continue }; return await finish(fault ?? unsent) }
             }
         }
     }

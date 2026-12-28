@@ -421,6 +421,18 @@ extension Tests {
         check(gate.log.contains("limit") && said == "It could not be kept to coffee-store, so nothing was sent.", "The next message waits for the limits and their proof: \(gate.log), \(said ?? "-")")
         await gate.until { !gate.runner.on }
         check(gate.runner.record.end == .unkept("coffee-store"), "and the night ends there")
+        // The hour has come, and nobody has looked yet: a turn's end or the Mac's waking has the queue go just then.
+        for slept in [false, true] {
+            let late = AwayStage(); late.runs = true; late.owed = true
+            late.script = [(.working, 1e9, { _ in })]
+            guard await late.runner.begin() else { check(false, "A turn that runs goes on"); continue }
+            if slept { late.sleep(9 * 3_600) } else { late.date = late.runner.record.until + 1 }
+            await late.runner.beforeStart()
+            let said = await late.runner.beforeMessage()
+            check(said == "The hour you set has passed, so nothing was sent." && !late.log.contains("limit"), "After the hour nothing goes and nothing starts, whatever is proved: \(said ?? "-"), \(late.log)")
+            await late.until { !late.runner.on }
+            check(late.runner.record.end?.sample == (slept ? AwayEnd.slept(Date()) : .hour).sample, "and it ends as it should: \(String(describing: late.runner.record.end))")
+        }
         // A program of which macOS says neither that it is kept nor that it isn't: for two minutes, and not past the hour.
         for (left, end, words) in [(3_600.0, AwayEnd.unkept("coffee-store"), "It could not be kept to coffee-store, so nothing was sent."), (60, .hour, nil as String?)] {
             let mute = AwayStage(); mute.runs = true

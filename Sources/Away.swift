@@ -50,6 +50,8 @@ enum AwayRule: String, CaseIterable {
     case shown
     /// Back in the seconds of a start in the middle: the turn goes on, and nothing of the queue is left standing.
     case between
+    /// Nothing goes once the hour has come, whatever is proved.
+    case gate
     /// While it is on its own, the stricter of that one and the one from before is kept.
     case stricter
 
@@ -449,6 +451,9 @@ struct AwayWatch: Equatable, Sendable {
         guard now.date >= until else { return now.clock - began.clock >= length ? .time(minutes: Int((length / 60).rounded())) : nil }
         return from.map { $0 < until } == true ? .slept(now.date) : .hour
     }
+
+    /// Whether the hour has come. The next look says so, and with which words.
+    func past(_ now: LaterMoment) -> Bool { due(now, slept: nil) != nil }
 
     /// `waiting`: how many messages wait and go by themselves. `answers`: whether the engine does, where that was asked.
     mutating func look(_ seen: AwaySight, waiting: Int, answers: Bool?, mac now: LaterMac, at moment: LaterMoment) -> Step {

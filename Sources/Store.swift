@@ -285,6 +285,11 @@ private struct KeptChatEntry: Decodable {
     var chat: KeptChat?
     init(from decoder: any Decoder) throws { chat = try? KeptChat(from: decoder) }
 }
+/// The same of what was written on a project's page.
+private struct KeptDraftEntry: Decodable {
+    var draft: KeptDraft?
+    init(from decoder: any Decoder) throws { draft = try? KeptDraft(from: decoder) }
+}
 
 /// Keep v2's plain-text history. New data never goes into a project or oMLX.
 struct Store {
@@ -582,13 +587,28 @@ struct Store {
         }
         return Array(chats.prefix(Store.mostChats))
     }
-    /// What was being written on the projects' pages when the app quit. A file the app could not have written counts as
-    /// nothing.
+    /// The name under which a record that can't be read is put aside: `away-unread.json`.
+    static func unread(_ name: String) -> String { String(name.dropLast(5)) + "-unread.json" }
+    /// Puts such a record there, so that the next one doesn't take its place: the newest of them.
+    func putAside(_ name: String) {
+        let url = file(name), aside = file(Store.unread(name))
+        try? locked {
+            guard fm.fileExists(atPath: url.path) else { return }
+            try? fm.removeItem(at: aside)
+            try fm.moveItem(at: url, to: aside)
+        }
+    }
+    /// What was being written on the projects' pages when the app quit. An entry the app could not have written is passed over, and a
+    /// file that can't be read at all is put aside.
     func drafts() -> [KeptDraft] {
         let url = file(Store.drafts)
+        guard fm.fileExists(atPath: url.path) else { return [] }
         guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= Store.chatsRead,
-              let data = try? Data(contentsOf: url), let list = try? JSONDecoder().decode([KeptDraft].self, from: data) else { return [] }
-        return Array(list.filter(\.sound).prefix(KeptDraft.most))
+              let data = try? Data(contentsOf: url), let list = try? JSONDecoder().decode([KeptDraftEntry].self, from: data) else {
+            putAside(Store.drafts)
+            return []
+        }
+        return Array(list.compactMap(\.draft).filter(\.sound).prefix(KeptDraft.most))
     }
     /// Writes the list, within `chatsWritten` bytes: the longest go first until it fits.
     func keep(drafts list: [KeptDraft]) throws {

@@ -27,6 +27,8 @@ extension Tests {
         check(store.chatHomes() == [two, one] && !one.same(as: two), "Where each conversation ran is kept, by its harness and its name: \(store.chatHomes())")
         try? Data("no".utf8).write(to: store.file(ChatHome.file))
         check(store.chatHomes().isEmpty, "A record that can't be read says nothing")
+        try? store.record(chatHomes: [one])
+        check((try? String(contentsOf: store.file("chat-engines-unread.json"), encoding: .utf8)) == "no" && store.chatHomes() == [one], "and is put aside, so that the next one isn't written over it")
     }
 
     @MainActor private static func chatHomeWays(_ root: URL) async throws {

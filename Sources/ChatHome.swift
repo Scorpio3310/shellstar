@@ -34,12 +34,16 @@ private struct ChatHomeEntry: Decodable {
 }
 
 extension Store {
-    /// Newest first. An entry that isn't sound is passed over, and a file that can't be read has none.
+    /// Newest first. An entry that isn't sound is passed over, and a file that can't be read has none and is put aside.
     func chatHomes() -> [ChatHome] {
         let url = file(ChatHome.file), decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
+        guard fm.fileExists(atPath: url.path) else { return [] }
         guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= ChatHome.read, let data = try? Data(contentsOf: url),
-              let list = try? decoder.decode([ChatHomeEntry].self, from: data) else { return [] }
+              let list = try? decoder.decode([ChatHomeEntry].self, from: data) else {
+            putAside(ChatHome.file)
+            return []
+        }
         return list.compactMap(\.home).filter(\.sound).sorted { $0.time > $1.time }
     }
     func record(chatHomes: [ChatHome]) throws {

@@ -218,8 +218,18 @@ extension Tests {
         try store.setRestoresChats(false)
         check(store.drafts().isEmpty, "Turned off with the chats from last time, it is gone with them")
         try store.keep(drafts: [])
+        // An entry that is none costs no other.
+        try store.keep(drafts: [one])
+        let whole = try String(contentsOf: store.file(Store.drafts), encoding: .utf8)
+        guard let open = whole.firstIndex(of: "[") else { return check(false, "The file is a list") }
+        try Data((#"[{"folder":7},"# + whole[whole.index(after: open)...]).utf8).write(to: store.file(Store.drafts))
+        check(store.drafts() == [one], "An entry that makes no sense costs no other project its words: \(store.drafts().count)")
+        let aside = store.file("project-drafts-unread.json")
+        check(!fm.fileExists(atPath: aside.path), "and nothing is put aside for it")
         try Data("not a list".utf8).write(to: store.file(Store.drafts))
         check(store.drafts().isEmpty, "A file that can't be read counts as nothing")
+        try store.keep(drafts: [one])
+        check((try? String(contentsOf: aside, encoding: .utf8)) == "not a list" && store.drafts() == [one], "and is put aside, so that the next one isn't written over it")
     }
 
     // MARK: The chat that has not begun

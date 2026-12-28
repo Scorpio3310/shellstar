@@ -159,9 +159,13 @@ enum AwayFile {
     }
     private struct Whole: Encodable { var records: [AwayRecord] }
 
-    /// What makes no sense in it is left out. Nothing here starts anything.
+    /// What makes no sense in it is left out, and one that can't be read at all is put aside. Nothing here starts anything.
     static func read(_ file: URL) -> [AwayRecord] {
-        guard let data = try? Data(contentsOf: file), let raw = try? JSONDecoder().decode(Raw.self, from: data) else { return [] }
+        guard fm.fileExists(atPath: file.path) else { return [] }
+        guard let data = try? Data(contentsOf: file), let raw = try? JSONDecoder().decode(Raw.self, from: data) else {
+            Store(file.deletingLastPathComponent()).putAside(file.lastPathComponent)
+            return []
+        }
         var seen = Set<UUID>()
         return raw.records.compactMap(\.record).filter { $0.sound && seen.insert($0.id).inserted }.suffix(most).map {
             var record = $0

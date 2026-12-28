@@ -283,6 +283,8 @@ extension Tests {
         }
         try Data(#"{"records":[{"nonsense":1},"#.utf8).write(to: file)
         check(AwayFile.read(file).isEmpty, "Half a file is none")
+        let aside = root.appendingPathComponent("away-unread.json")
+        check((try? String(contentsOf: aside, encoding: .utf8))?.hasPrefix(#"{"records":[{"nonsense""#) == true && !fm.fileExists(atPath: file.path), "and is put aside, so that the next one isn't written over it")
         try AwayFile.write([awayRecord(nil) { $0.folder = "relative" }, done], to: file)
         check(AwayFile.read(file) == [done], "An entry that makes no sense costs no other")
     }

@@ -127,7 +127,7 @@ struct SidePaneButton: View {
         Button { pane.toggle(state) } label: {
             // The bar reads the label's words, and nothing else that is said of the button.
             Label(open ? "Hide Side Pane" : "Show Side Pane", systemImage: SidePane.symbol).labelStyle(.iconOnly)
-                .overlay(alignment: .topTrailing) { BrowserBusyDot(chat: chat, hub: pane.browsers, seen: open).offset(x: 4, y: -4) }
+                .overlay(alignment: .topTrailing) { BrowserBusyDot(chat: chat, hub: pane.browsers, seen: open).offset(x: 1, y: -1) }
         }
         // On macOS 26 a tooltip in the toolbar doesn't always reach VoiceOver, so its value says it.
         .accessibilityValue(HeaderRoom.wide ? pane.help : "")

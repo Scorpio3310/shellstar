@@ -16,6 +16,7 @@ extension Tests {
         headerMenus()
         try await headerWindow(temp)
         try await headerParted(temp)
+        try await headerLine()
     }
 
     // MARK: What the capsule says
@@ -95,15 +96,15 @@ extension Tests {
               "Then the name is cut, and Chat | Terminal keeps its words until not even a short name would be left")
         // The narrowest window beside the sidebar.
         let narrowest = HeaderRoom.room(detail: CGRect(x: SidebarRoom.sidebar.ideal, y: 0, width: SidebarRoom.toolbar, height: 0), HeaderRoom.Found())
-        check(plan(narrowest).title == 260 && !plan(narrowest, both).compact && plan(narrowest, both).title > 180 && plan(narrowest, capsule: 175).compact == HeaderRoom.wide,
-              "In the narrowest window Chat | Terminal is in words with both facts, and with the engine stopped too, but on macOS 26, which leaves more room between the items")
+        check(plan(narrowest).title == 260 && !plan(narrowest, both).compact && plan(narrowest, both).title > 180 && !plan(narrowest, capsule: 175).compact,
+              "In the narrowest window Chat | Terminal is in words with both facts, and with the engine stopped too")
         let hidden = HeaderRoom.room(detail: CGRect(x: 0, y: 0, width: LauncherLayout.minimum.width, height: 0), HeaderRoom.Found(start: 240))
         check(narrowest == SidebarRoom.toolbar - HeaderRoom.lead - HeaderRoom.margin && hidden == LauncherLayout.minimum.width - 240 - HeaderRoom.margin,
               "The room begins at the detail area, or with the sidebar hidden after what stands at the window's left edge")
         check(plan(900, wanted: 800, both).said == 2, "A very long name doesn't take the facts their words: it is cut")
         // The longest words there are, with every fact: all of it fits, and the capsule's words are the last to be cut.
         let crowd = plan(narrowest, HeaderFact.allCases, capsule: 345), fits: CGFloat = HeaderRoom.wide ? 215 : 230, alone = plan(narrowest, capsule: fits)
-        let taken = crowd.title + crowd.capsule + ChatSurfacePicker.compactWidth + SidePaneButton.width + HeaderFacts.width(HeaderFact.allCases, said: 0) + (HeaderPlan.gap + HeaderPlan.between) * 2
+        let taken = crowd.title + crowd.capsule + ChatSurfacePicker.compactWidth + HeaderPlan.button + HeaderFacts.width(HeaderFact.allCases, said: 0) + (HeaderPlan.gap + HeaderPlan.between) * 2
         check(crowd.compact && crowd.said == 0 && crowd.capsule < 345 && crowd.capsule >= 200 && crowd.title >= 44 && taken <= narrowest,
               "In the narrowest window the longest capsule, with every fact, takes no more than there is: \(taken) of \(narrowest) points, \(crowd)")
         check(alone.capsule == fits && alone.title >= HeaderPlan.least, "A capsule that fits keeps its words")
@@ -118,7 +119,7 @@ extension Tests {
             HeaderPlan.of(room: room, wanted: wanted, facts: facts, capsule: (capsule, min(capsule, 200)), offered: true, pane: pane)
         }
         /// What stands from the pane's edge to the last item's end.
-        func part(_ pages: HeaderPlan.Pages) -> CGFloat { (HeaderPlan.apart - 1) / 2 + HeaderPlan.close * 2 + SidePanePicker.width(pages.compact) + (pages.space ?? 0) + SidePaneButton.width }
+        func part(_ pages: HeaderPlan.Pages) -> CGFloat { (HeaderPlan.apart - 1) / 2 + HeaderPlan.close * 2 + SidePanePicker.width(pages.compact) + (pages.space ?? 0) + HeaderPlan.button }
         check(plan(900, .closed).pages == nil, "With the pane closed the bar has the button alone at its end")
         let wide = stride(from: BrowserSplit.pane, through: 900, by: 7).map { width in (width, plan(width + 500, .beside(width))) }
         check(wide.allSatisfy { width, plan in plan.pages?.parted == true && plan.pages?.compact == false && plan.pages.map { abs(part($0) - (width - HeaderRoom.margin)) <= 0.5 } == true },
@@ -819,12 +820,24 @@ extension Tests {
     static func paneSign(_ found: [Element], _ page: SidePane.Page) -> Element? {
         found.first { $0.text == page.rawValue && $0.role == "AXButton" && ["In view", "Behind", "Off"].contains(where: $0.value.hasPrefix) }
     }
-    /// Presses that button. The toolbar draws it with a control of its own, which acts a moment later.
-    static func pressPane(_ window: NSWindow) -> Bool {
-        let parts = ToolbarMarker.item(window, .tools)?.view.map { [$0] + $0.descendants } ?? []
-        if let control = parts.lazy.compactMap({ $0 as? NSControl }).first { control.performClick(nil); return true }
-        if paneButton(elements(window))?.press() == true { return true }
-        print("The side pane's button is none of these: \(parts.map { "\(type(of: $0))" })")
+    /// Presses that button, and says whether what it is for has happened. In a window that nobody sees the toolbar's own element
+    /// for it takes no press, so SwiftUI's inside it is pressed, and else it is clicked.
+    static func pressPane(_ window: NSWindow, _ done: () -> Bool) async throws -> Bool {
+        guard let item = ToolbarMarker.item(window, .tools)?.view else { return false }
+        func settled() async throws { for _ in 0 ..< 2 { try await settle(window); window.contentView?.superview?.layoutSubtreeIfNeeded() } }
+        for element in elements(window, from: item) where element.role == "AXButton" {
+            _ = element.press()
+            try await settled()
+            if done() { return true }
+        }
+        let place = item.convert(NSPoint(x: item.bounds.midX, y: item.bounds.midY), to: nil)
+        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(with: kind, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { continue }
+            if kind == .leftMouseDown { item.mouseDown(with: event) } else { item.mouseUp(with: event) }
+        }
+        try await settled()
+        if done() { return true }
+        print("The side pane's button did nothing: \(elements(window, from: item).map { "\($0.role) \($0.text) \(type(of: $0.object))" })")
         return false
     }
     /// The button that opens and closes the side pane.
@@ -888,6 +901,15 @@ extension Tests {
             }
         }
         check(out.isEmpty, "At every width the pages begin after the pane's edge as Chat | Terminal ends before it, and the button stays where it was" + out.map { " · " + $0 }.joined())
+        // The dot on the button: whole, within its round glass, which cuts off what is outside.
+        NetworkTab.show(chat.id, false, network: state.network, browsers: state.browsers)
+        _ = state.browsers.tab(for: chat)
+        state.browsers.step(chat.id, .click, "Clicked Pay", ok: true)
+        try await settled()
+        let dot: (count: Int, reach: CGFloat) = ToolbarMarker.item(window, .tools)?.view.map(violet) ?? (0, 0)
+        check(dot.count > 20 && dot.reach <= 17.5, "While the agent works in a browser that nobody sees, the button has a dot, whole within its glass: \(dot.count) pixels, up to \(dot.reach) points from its middle")
+        pane.show(.network)
+        try await settled()
         // While the divider is dragged the bar follows it at once.
         state.paneDrag = 0.35
         let dragged = BrowserSplit.widths(LauncherLayout.browsing.width - (place(.title)?.minX ?? 0) + HeaderRoom.lead, share: 0.35).pane
@@ -898,6 +920,7 @@ extension Tests {
         pane.show(.browser)
         state.browsers.expanded.insert(chat.id)
         try await settled()
+        check(divider(window) == nil, "With the browser over the chat there is no line")
         let over = (place(.surface), place(.pages), place(.tools))
         check(barInView(window) && over.0.map { $0.maxX < (over.1?.minX ?? 0) } == true && over.1.map { ($0.maxX ... $0.maxX + 24).contains(over.2?.minX ?? 0) } == true && over.2?.minX == closed?.minX,
               "With the browser over the chat, Chat | Terminal, the pages and the button stand one after another at the end: \(barSays(window))")
@@ -910,15 +933,52 @@ extension Tests {
         check(paneSign(found, .network)?.press() == true && pane.page == .network, "The other one comes to the front")
         try await settled()
         found = elements(window)
-        // A button that the toolbar draws itself acts a moment after it was pressed.
-        let first = pressPane(window)
+        let first = try await pressPane(window) { pane.page == nil }
         try await settled()
         found = elements(window)
         check(first == true && pane.page == nil && place(.tools)?.minX == closed?.minX && place(.pages) == nil && paneButton(found)?.text == "Show Side Pane", "The button closes the pane, and is where it was")
-        let second = pressPane(window)
+        let second = try await pressPane(window) { pane.page == .network }
         try await settled()
         check(second == true && pane.page == .network && place(.tools)?.minX == closed?.minX, "Pressed again, it opens the page that was in view")
         pane.toggle(state)
+    }
+    /// The line between the two goes on up through the bar's room to the window's edge, in one colour. Drawn without a bar, which a
+    /// window that nobody sees draws over all that is under it.
+    private static func headerLine() async throws {
+        let bar: CGFloat = 52, size = CGSize(width: 900, height: 300), share = UserDefaults.standard.object(forKey: BrowserSplit.key) as? Double ?? BrowserSplit.standard
+        for (look, full) in [(NSAppearance.Name.aqua, false), (.darkAqua, false), (.aqua, true)] {
+            let split = BrowserSplitView(open: true, full: full) { BrowserSurface.colour } pane: { BrowserSurface.colour }
+                .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: bar) }.frame(width: size.width, height: size.height).background(BrowserSurface.colour)
+            let view = NSHostingView(rootView: split), window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: look)
+            window.contentView = view
+            defer { window.contentView = nil; window.close() }
+            try await settle(window)
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { check(false, "The split view can be drawn"); continue }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let scale = CGFloat(rep.pixelsWide) / size.width, x = BrowserSplit.widths(size.width, share: share).terminal + 0.5
+            func light(_ x: CGFloat, _ y: CGFloat) -> CGFloat { rep.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB).map { ($0.redComponent + $0.greenComponent + $0.blueComponent) / 3 } ?? -1 }
+            let heights = [0, 8, 26, 44, 51, 52, 58, 200].map { CGFloat($0) + 0.5 }, there = heights.map { light(x, $0) }, beside = heights.map { light(x + 4, $0) }
+            let one = (there.max() ?? 1) - (there.min() ?? 0) < 0.005, apart = zip(there, beside).map { abs($0 - $1) }
+            check(one && (full ? apart.allSatisfy { $0 < 0.005 } : apart.allSatisfy { $0 > 0.02 }),
+                  (full ? "With the browser over the chat there is none" : "From the window's upper edge down there is one line between the chat and the pane, \(look == .aqua ? "light" : "dark")") + ": \(zip(there, beside).map { String(format: "%.2f %.2f", $0, $1) })")
+        }
+    }
+    /// How many pixels of a view have the agent's colour, and how far from its middle the farthest is.
+    private static func violet(_ view: NSView) -> (count: Int, reach: CGFloat) {
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return (0, 0) }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsWide) / view.bounds.width
+        var count = 0, reach: CGFloat = 0
+        for y in 0 ..< rep.pixelsHigh {
+            for x in 0 ..< rep.pixelsWide {
+                guard let colour = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), colour.alphaComponent > 0.5, colour.saturationComponent > 0.3 else { continue }
+                count += 1
+                reach = max(reach, hypot((CGFloat(x) + 0.5) / scale - view.bounds.midX, (CGFloat(y) + 0.5) / scale - view.bounds.midY))
+            }
+        }
+        return (count, reach)
     }
     /// The line between the chat and its pane, in the window.
     private static func divider(_ window: NSWindow) -> CGRect? {

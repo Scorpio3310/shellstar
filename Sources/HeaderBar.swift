@@ -123,16 +123,18 @@ struct HeaderPlan: Equatable {
 
     /// Between two items on glass with two of the system's spaces between them, which stand on both sides of the pane's edge;
     /// and beside an item that isn't on glass, whose place is never narrower than `small`.
-    static let apart: CGFloat = between * 2, close: CGFloat = 4, small: CGFloat = 36
+    static let apart: CGFloat = HeaderRoom.wide ? 24 : 16, close: CGFloat = HeaderRoom.wide ? 8 : 4, small: CGFloat = 36
+    /// What the side pane's button takes. Measured in both systems, as the gaps are.
+    static let button: CGFloat = SidePaneButton.width + (HeaderRoom.wide ? 4 : 0)
 
     /// The pane's part of the bar, for a pane as wide as `width`: from its edge to the last item's end. The pages begin as far
     /// after the edge as Chat | Terminal ends before it. Their names go first.
     static func part(_ width: CGFloat, _ shown: [SidePane.Page] = SidePane.Page.allCases) -> (pages: Pages, taken: CGFloat) {
         func space(_ compact: Bool) -> CGFloat {
-            width - HeaderRoom.margin - (apart - BrowserSplit.line) / 2 - SidePanePicker.width(compact, shown) - close * 2 - SidePaneButton.width
+            width - HeaderRoom.margin - (apart - BrowserSplit.line) / 2 - SidePanePicker.width(compact, shown) - close * 2 - button
         }
         let compact = space(false) < small, empty = max(space(compact), small).rounded()
-        return (Pages(compact: compact, parted: true, space: empty), SidePanePicker.width(compact, shown) + close * 2 + empty + SidePaneButton.width)
+        return (Pages(compact: compact, parted: true, space: empty), SidePanePicker.width(compact, shown) + close * 2 + empty + button)
     }
 
     /// `room`: from where the name starts to the last item's end. `wanted`: what the name and its line would take.
@@ -146,9 +148,9 @@ struct HeaderPlan: Equatable {
             return plan
         }
         /// The pages right before the button.
-        func row(_ compact: Bool) -> HeaderPlan { plan(Pages(compact: compact, parted: false), SidePanePicker.width(compact, shown) + between + SidePaneButton.width) }
+        func row(_ compact: Bool) -> HeaderPlan { plan(Pages(compact: compact, parted: false), SidePanePicker.width(compact, shown) + between + button) }
         switch pane {
-        case .closed: return plan(nil, SidePaneButton.width)
+        case .closed: return plan(nil, button)
         case .beside(let width):
             let part = part(width, shown), parted = plan(part.pages, part.taken)
             if parted.title >= min(shortest, wanted) { return parted }

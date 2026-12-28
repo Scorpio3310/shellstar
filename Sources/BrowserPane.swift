@@ -100,7 +100,7 @@ struct BrowserSplitView<Terminal: View, Pane: View>: View {
                 }
                 // Last, over both sides: the pointer finds it as wide on the pane's side as on the terminal's.
                 if open && !whole {
-                    divider(total, pane: widths.pane).padding(.leading, widths.terminal)
+                    divider(geometry.size, bar: geometry.safeAreaInsets.top, pane: widths.pane).padding(.leading, widths.terminal)
                 }
             }
             .frame(width: total, height: geometry.size.height, alignment: .topLeading)
@@ -109,10 +109,17 @@ struct BrowserSplitView<Terminal: View, Pane: View>: View {
         }
     }
 
-    private func divider(_ total: CGFloat, pane: CGFloat) -> some View {
+    /// `size`: of the area under the bar, and `bar`: how high the bar over it is.
+    private func divider(_ size: CGSize, bar: CGFloat, pane: CGFloat) -> some View {
+        let total = size.width
         let room = max(1, total - BrowserSplit.line)
         func clamped(_ share: Double) -> Double { Double(BrowserSplit.widths(total, share: share).pane / room) }
-        return Rectangle().fill(.separator).frame(width: BrowserSplit.line)
+        return Color.clear.frame(width: BrowserSplit.line)
+            // The line goes on up through the bar to the window's edge, as the sidebar's does, on the pane's ground all the way,
+            // so that it has one colour. What the pointer drags is under the bar.
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(.separator).background(BrowserSurface.colour, ignoresSafeAreaEdges: []).frame(width: BrowserSplit.line, height: size.height + bar)
+            }
             .overlay {
                 // Wider than the line, as a split view's divider is to the pointer.
                 Color.clear.frame(width: 9).contentShape(Rectangle())

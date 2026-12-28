@@ -254,7 +254,8 @@ extension Tests {
         check(greeting()?.moves == false && button("Cancel") != nil && button("Later") == nil && button(titles[0]) != nil, "Downloading, the bar takes the buttons' place, and the rows stay")
         check(shown.contains { $0.text.hasPrefix("Downloading… 1 KB of ") }, "It says how much has come: \(shown.filter { $0.text.hasPrefix("Downloading") }.map(\.text))")
         updates.progress = .downloading(received: 0, total: 31_457_280)
-        check(updates.progressLine == "Downloading… 31.5 MB", "And before anything has, only how much it is: \(updates.progressLine)")
+        let much = "31.5 MB".replacingOccurrences(of: ".", with: Locale.current.decimalSeparator ?? ".") // as this Mac's region writes it
+        check(updates.progressLine == "Downloading… \(much)", "And before anything has, only how much it is: \(updates.progressLine)")
         aster = (false, false)
         updates.progress = .failed("The download is damaged.")
         try await settle(window)

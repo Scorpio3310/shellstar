@@ -185,7 +185,7 @@ A local model sometimes goes in circles: it runs the same failing command again 
 - edits to one file failing 3 times: "Pi's edits to color.json failed 3 times";
 - the same call with the same input coming to the same 5 times, with nothing new done in between: "Codex repeated the same step 5 times". Tests that run after each edit are no circle, and each subagent is counted by itself;
 - the same look 10 times with a wait before each, as at a build that never ends: "Codex looked 10 times, and nothing changed";
-- the same click or key in the browser beside the chat 5 times, with nothing seen of it: "Clicked “Place Order” 7 times, and nothing changes". The agent itself is told from the third on;
+- the same click or key in the browser beside the chat 5 times, with nothing seen of it, or a form that isn't sent for the same reason each time: "Clicked “Place Order” 7 times, and nothing changes". The agent itself is told from the third on;
 - on oMLX, one reply of 8 minutes or more without a tool call: "Qwen3.8 has written one reply for 9 minutes", with its tokens when oMLX says them.
 
 A bar over the chat's terminal, or a notice over the composer in the Chat view, says what it found and offers:

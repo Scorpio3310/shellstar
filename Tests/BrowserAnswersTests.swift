@@ -607,6 +607,24 @@ extension Tests {
         text = await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(form, "button \"Send\""))).text
         check(text.contains("The form was not sent: ") && text.contains(#"textbox "Email": "#) && text.contains(#"spinbutton "Age": "#), "The first try too is told why: \(text)")
 
+        // The same refusal for the same reason is a circle, and another reason is another try.
+        let refused = await put("refused", "<form onsubmit=\"o.textContent = 'sent'; return false\"><label>Email <input type=email required></label><label>City <input required></label><button>Send</button></form><p id=o></p><script>addEventListener('invalid', e => e.preventDefault(), true)</script>")
+        func send() async -> String { await bench.send(.click, BrowserArguments(ref: AnswersBench.ref(refused, "button \"Send\""))).text }
+        func type(_ field: String, _ words: String) async { _ = await bench.send(.fill, BrowserArguments(ref: AnswersBench.ref(refused, "textbox \"\(field)\""), text: words)) }
+        var tries: [String] = []
+        for _ in 1 ... 5 { tries.append(await send()) }
+        let again = "This same click was refused", rest = " in a row, for the same reason. Do not click it again. Put right what the form says first."
+        check(tries.allSatisfy { $0.contains("The form was not sent: ") } && tries[..<2].allSatisfy { !$0.contains(again) } && tries[2].hasSuffix("\n\(again) 3 times" + rest) && tries[4].contains("\(again) 5 times" + rest),
+              "A form that is refused for the same reason each time is told from the third on: \(tries)")
+        check(bench.chat.circles?.kind == .clicking && bench.chat.circles?.count == 5 && bench.chat.circles?.name == "Send", "and the person hears of it at the fifth: \(String(describing: bench.chat.circles))")
+        await type("Email", "ada")
+        text = await send()
+        check(text.contains("The form was not sent: ") && !text.contains(again) && bench.chat.circles == nil, "Something filled in is another try: \(text)")
+        await type("Email", "ada@example.test")
+        await type("City", "Ljubljana")
+        text = await send()
+        check(text.contains("New text: sent") && !text.contains(again), "and one that gets through is told as ever: \(text)")
+
         // The first drawing, and a canvas wiped clean.
         let canvas = await put("canvas", "<button onclick=\"k.getContext('2d').fillRect(5, 5, 80, 50)\">Draw</button> <button onclick=\"k.getContext('2d').clearRect(0, 0, 100, 60)\">Wipe</button><p><canvas id=k width=100 height=60></canvas></p>")
         for (name, says) in [("Draw", "canvas#k shows another picture"), ("Wipe", "canvas#k is empty now")] {

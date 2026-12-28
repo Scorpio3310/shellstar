@@ -2575,7 +2575,7 @@ struct BrowserDoing: Sendable, Equatable {
             facts.append(Self.pageLine(title: page.title, url: url))
         }
         let written = absorb(tab)
-        var nothing = false
+        var nothing = false, refusal: String? = nil
         // What the page asked for and the app does not do for the agent, in the app's own words.
         var kept: [String] = []
         for refusal in written.lazy.filter({ $0.time >= mark.time }).compactMap(\.refusal) where !kept.contains(refusal) && kept.count < 2 { kept.append(refusal) }
@@ -2585,6 +2585,8 @@ struct BrowserDoing: Sendable, Equatable {
             // Also where so much changed that the page is listed anew, as when each field of a short form is marked.
             if watched ?? effect, page.generation == mark.generation, !seen.notices.refused.isEmpty {
                 facts.append("The form was not sent: " + seen.notices.refused.map { Self.clip(Self.line($0), 180) }.joined(separator: "; "))
+                // It got no further by that, also where the first try marked the fields, unless something else came of it.
+                if !went, copied == nil, made == nil, kept.isEmpty, asked(tab, mark, all: false).isEmpty { refusal = seen.notices.refused.joined(separator: "; ") }
             }
             // A scroll that read says what came into view: that is what was seen of it.
             if !seen.whole, !read {
@@ -2642,7 +2644,8 @@ struct BrowserDoing: Sendable, Equatable {
         }
         // A page still at work has not said its last word.
         let working = !busy.isEmpty || (!came && (page.loading || page.restless))
-        if let step, step.counted, !working || !nothing, let words = count(step, tab, nothing: nothing, movers: seen?.notices.movers ?? [], say: say) { lines.append(words) }
+        let idle = nothing || refusal != nil
+        if let step, step.counted, !working || !idle, let words = count(step, tab, nothing: idle, refusal: refusal, movers: seen?.notices.movers ?? [], say: say) { lines.append(words) }
         if working {
             lines.append("The page is still \(busy.isEmpty && page.loading ? "loading" : "working"): wait for what you expect with \(say.tool(.wait)) before you act on it.")
         }
@@ -2675,23 +2678,26 @@ struct BrowserDoing: Sendable, Equatable {
         var times = 1
         /// Others of which nothing came were done in between.
         var apart = false
+        /// Why the form was not sent, each time the same.
+        var refusal: String? = nil
     }
     /// From how many times on the agent is told. Its answer is the same each time, so a small model goes on: after six, a 4B model
     /// clicked once more in 5 of 16 tries, and in none with these words, which name the next step.
     nonisolated static let stillTold = 3
     /// Counts the step where nothing was seen of it, or forgets those of its page. What the agent is told, from the third time on.
-    /// `movers`: what changes on the page by itself, which makes it no other page.
-    private func count(_ step: Step, _ tab: Record, nothing: Bool, movers: [PageMover], say: Speech) -> String? {
+    /// `movers`: what changes on the page by itself, which makes it no other page. `refusal`: a form was not sent, and why: for another
+    /// reason than the last time it is another try.
+    private func count(_ step: Step, _ tab: Record, nothing: Bool, refusal: String?, movers: [PageMover], say: Speech) -> String? {
         let turn = chats?().first { $0.id == tab.chat }?.turnsOver ?? 0, all = (still[tab.chat] ?? []).filter { $0.turn == turn }
         let others = all.filter { $0.tab != tab.name }
         guard nothing, let view = tab.view else {
             still[tab.chat] = others.isEmpty ? nil : others
             return nil
         }
-        var next = Still(step: step, tab: tab.name, view: view, turn: turn)
+        var next = Still(step: step, tab: tab.name, view: view, turn: turn, refusal: refusal)
         var mine = all.filter { $0.tab == tab.name && $0.view.map { view.same(as: $0, but: movers) } == true }
         if let at = mine.firstIndex(where: { ($0.step.at, $0.step.key) == (step.at, step.key) }) {
-            (next.times, next.apart) = (mine[at].times + 1, mine[at].apart || all.last != mine[at])
+            if mine[at].refusal == refusal { (next.times, next.apart) = (mine[at].times + 1, mine[at].apart || all.last != mine[at]) }
             mine.remove(at: at)
         }
         // The newest is the last.
@@ -2701,6 +2707,10 @@ struct BrowserDoing: Sendable, Equatable {
     nonisolated static func standing(_ still: Still, local: Bool, console: String, wait: String) -> String {
         let kind = ["button", "link", "checkbox", "radio", "switch", "tab", "menuitem", "option", "slider"].contains(still.step.role) ? still.step.role : "element"
         let times = "\(still.times) times" + (still.apart ? "" : " in a row")
+        if still.refusal != nil {
+            return (still.step.key.map { "Pressing \($0) was refused \(times), for the same reason. Do not press it again." } ?? "This same click was refused \(times), for the same reason. Do not click it again.")
+                + " Put right what the form says first."
+        }
         let same = still.step.key.map { "Pressing \($0) changed nothing \(times). Do not press it again." } ?? "This same click changed nothing \(times). Do not click it again."
         return same + " Find out why: read the errors with \(console), " + (local ? "read the code of this \(still.step.key == nil ? kind : "page")" : "try another way") + ", or wait for it with \(wait)."
     }

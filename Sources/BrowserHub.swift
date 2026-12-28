@@ -2156,9 +2156,10 @@ struct BrowserDoing: Sendable, Equatable {
         if edge(goal) == nil, said.contains("did not show on the way") { return way + ", " + there + " did not show" }
         return said.contains("to go on") || said.contains("though it has more") ? way + ", on the way to " + there : "to " + there
     }
-    /// The most characters of text a scroll's reply has, about 1,500 tokens. What is beyond comes with the next one.
+    /// The most characters of text a scroll's reply has, about 1,500 tokens. What is beyond comes with the next one. Counted as the page
+    /// counts them: a letter with a thousand accents is one for Swift.
     nonisolated static let readBudget = 6000
-    nonisolated static func room(_ lines: [String]) -> Int { max(1, readBudget - lines.reduce(0) { $0 + $1.count + 1 }) }
+    nonisolated static func room(_ lines: [String]) -> Int { max(1, readBudget - lines.reduce(0) { $0 + $1.utf16.count + 1 }) }
     /// How long a scroll goes on at most, and how long each of its screens stays, so that the person can follow it.
     static let goesOn: Duration = .seconds(30), eachScreen: Duration = .milliseconds(150)
     nonisolated static func ends(_ goal: String) -> Bool { edge(goal) != nil }

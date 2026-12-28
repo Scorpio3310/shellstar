@@ -278,6 +278,21 @@ extension Tests {
         check((try? await PageScripts.contains(tab, text: "for you only")) == true, "What is waited for is looked for in all of it")
     }
 
+    /// The ceilings of what one reading brings hold for text made to break them.
+    static func scrollCeilings(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/accents", title: "Accents", scrollStyle + "<h1>Accents</h1>" + (1 ... 40).map { "<p>number\($0) a" + String(repeating: "\u{301}", count: 900) + "</p><div style=\"height:300px\"></div>" }.joined())
+        await bench.open("/accents")
+        var reply = await bench.send(.scroll, BrowserArguments(to: "end"))
+        check(reply.text.utf16.count < BrowserHub.readBudget + 1500 && reply.text.contains("to go on"), "Letters with a thousand accents don't make a reply longer: \(reply.text.utf16.count)")
+        bench.server.put("/much", title: "Much", scrollStyle + "<style>p{position:absolute;top:0;margin:0}</style><h1>Much</h1>" + (1 ... 300).map { "<p>number\($0) of what stands one above the other</p>" }.joined())
+        await bench.open("/much")
+        guard let tab = bench.hub.tabs[bench.chat.id] else { return check(false, "The page is open") }
+        let looked = try await PageScripts.viewed(tab, PageLook(limit: 2000, peek: true))
+        check(looked.more && looked.lines.joined().count < 2200 && looked.lines.count > 20, "A look for words in view has a ceiling too: \(looked.lines.count) lines, \(looked.lines.joined().count)")
+    }
+
     /// The mark of what no person sees holds: whatever the hidden words are, wherever they stand, and for all of what is hidden. And
     /// what they do see is there, also where the page keeps it from screen readers.
     static func scrollMarks(_ temp: URL) async throws {

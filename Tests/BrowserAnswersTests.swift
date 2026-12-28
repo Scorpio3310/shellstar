@@ -263,6 +263,7 @@ extension Tests {
         try await scrollWords(temp)
         try await scrollStopped(temp)
         try await scrollCloses(temp)
+        try await scrollCeilings(temp)
         try await scrollMarks(temp)
     }
 

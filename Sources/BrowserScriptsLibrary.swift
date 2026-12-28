@@ -1577,7 +1577,12 @@ extension PageScripts {
           if (more || !text || !first || !mine.some(p => !p.blank && seen(p))) return;
           if (!a.peek && mine.every(p => p.blank || has(p))) return;
           const flat = text.replace(/\n/g, ' '), long = text.length > WHOLE;
-          if (a.peek) { out.push(long ? clean(inView(mine)) : flat); return; }
+          if (a.peek) {
+            // So much at once is no page that anybody reads, and all of it goes to the app.
+            if (size > limit) { more = true; return; }
+            out.push(long ? clean(inView(mine)) : flat); size += out[out.length - 1].length;
+            return;
+          }
           // A scroll to some words in it: what is in view of it, which does not count as given.
           if (long && a.glimpse) {
             const now = tidy(inView(mine), first.pre);

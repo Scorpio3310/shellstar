@@ -76,6 +76,8 @@ enum ChatRuns {
         var failed = 0
         /// One of them still stands.
         var stands = false
+        /// Why the last of them failed. One that wasn't done because of another says only that, and the reason is the other's.
+        var why: String? { (steps.last { !ChatBrowserReply.undone($0.call) } ?? steps.last).flatMap { ChatToolWords.why($0.call) } }
     }
 
     /// Steps that stand together: from one that parts them, as an agent's frame does, to the next.
@@ -410,7 +412,7 @@ struct ChatRunLine: View {
     var body: some View {
         switch line.sort {
         case .run: steps
-        case .failed: several("failed", "xmark.circle", under: line.steps.last.flatMap { ChatToolWords.why($0.call) })
+        case .failed: several("failed", "xmark.circle", under: line.why)
         case .list: several("", "xmark.circle", words: line.steps.last.map { ChatToolWords.unlisted($0.call) + ", \(line.steps.count) times" },
                             under: line.steps.last.flatMap { ChatToolWords.why($0.call, plan: conversation.pinnedPlan?.todos) })
         case .stopped: several("stopped", "stop.circle")

@@ -25,6 +25,9 @@ enum BrowserWire {
     static let passVariable = "SHELLSTAR_BROWSER_PASS"
     /// The session that Hermes Agent says a command of its is of. The helper puts it on every request beside the pass.
     static let sessionVariable = "HERMES_SESSION_ID"
+    /// What the helper says of a step that wasn't done because one before it had failed. The app knows such a step by it.
+    static func undone(after failed: String) -> String { "Not done: \(failed)\(undone) Read its answer first, then send this again if it still fits." }
+    static let undone = ", sent before it in the same turn, failed."
     /// The socket file in the app's configuration folder.
     static let socketName = "browser.sock"
     /// No request or reply line is longer. A screenshot travels as a file path, not as bytes.

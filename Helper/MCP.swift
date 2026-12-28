@@ -283,7 +283,7 @@ final class MCPServer: @unchecked Sendable {
         Thread.detachNewThread { [self] in
             let outcome: Result<BrowserReply, LinkFailure>
             if let placed, let failed = order.wait(placed, cancelled: { flag.raised }) {
-                outcome = .success(.failure(request.id, .failed, CallOrder.words(failed)))
+                outcome = .success(.failure(request.id, .failed, BrowserWire.undone(after: failed)))
             } else {
                 outcome = link.send(request, cancelled: { flag.raised }).map { $0.saying(heard) }
             }
@@ -464,9 +464,6 @@ final class CallOrder: @unchecked Sendable {
             }
             condition.broadcast()
         }
-    }
-    static func words(_ failed: String) -> String {
-        "Not done: \(failed), sent before it in the same turn, failed. Read its answer first, then send this again if it still fits."
     }
 }
 

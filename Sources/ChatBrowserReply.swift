@@ -64,6 +64,10 @@ enum ChatBrowserReply {
     private static func why(_ lines: [String], _ call: ChatToolCall) -> String? {
         lines.first { $0.contains(where: \.isLetter) }.map { cut(named($0, call.names)) }
     }
+    /// A step that wasn't done because one before it had failed.
+    static func undone(_ call: ChatToolCall) -> Bool {
+        call.status == .failed && call.output.prefix(1_000).contains(BrowserWire.undone) && ChatMCPTool.alone(call)
+    }
     /// Why a step failed, in the first sentence of the reply alone, for a line that stands for several: what comes after it tells the
     /// model what to do. A name in quotes may have a full stop of its own.
     static func reason(_ call: ChatToolCall) -> String? {

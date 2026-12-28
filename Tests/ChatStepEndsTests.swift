@@ -110,6 +110,19 @@ extension Tests {
             let got = why(output, names: names)
             check(got == says, "The browser's first sentence is the reason: \(got ?? "nothing")")
         }
+        func under(_ outputs: [String]) -> String? {
+            var chat = ChatTranscript(session: ChatSession(id: "s", harness: "claude", folder: "/p", model: large, permission: .ask))
+            chat.apply(.turnStarted(id: "turn"))
+            for (at, output) in outputs.enumerated() {
+                chat.apply(.toolStarted(id: "b\(at)", name: "mcp__shellstar-browser__browser_click", kind: .other, title: "step"))
+                chat.apply(.toolInput(id: "b\(at)", "{\"ref\":\"Nobody\(at)\"}"))
+                chat.apply(.toolFinished(id: "b\(at)", output: output, failed: true))
+            }
+            return ChatRuns.rows(chat.turns[0].items, ChatRuns.Look(folds: ChatFolds())).lazy.compactMap { if case .line(let line) = $0.kind, line.sort == .failed { line.why } else { nil } }.first
+        }
+        let nobody = (0 ..< 3).map { "Nothing on the page is called \"Nobody\($0)\". The page as it is now:" + list }, undone = BrowserWire.undone(after: "browser_click")
+        check(under(nobody + [undone, undone]) == "Nothing on the page is called \"Nobody2\"", "A step that wasn't done because of another is no reason: \(under(nobody + [undone, undone]) ?? "nothing")")
+        check(under([undone, undone, undone]) == "Not done: browser_click, sent before it in the same turn, failed", "Where no other failed it says what it knows: \(under([undone, undone, undone]) ?? "nothing")")
         check(why("Collecting…\nNo such table", name: "mcp__db__query") == "No such table", "Of any other tool it is the last line")
     }
 

@@ -557,6 +557,8 @@ struct ChatUserBubble: View {
         // quietly.
         let parted = ChatUndo.parted(message.text, harness: conversation.map { Harness.named($0.harness).name } ?? "The harness")
         let said = parted.text
+        // With the line that went along with one the model read while it worked: as it was sent.
+        let whole = parted.midway.map { [said, $0].filter { !$0.isEmpty }.joined(separator: "\n\n") } ?? said
         let long = Self.long(said)
         // A match of find inside it opens it.
         let open = opened || !long || (mark.map { !ChatFinding.ranges(of: $0.query, in: said).isEmpty } ?? false)
@@ -568,7 +570,7 @@ struct ChatUserBubble: View {
                     Text(ChatTimes.short(time)).font(type.metaFont).foregroundStyle(ChatInk.secondary).padding(.trailing, 4)
                         .help(time.formatted(date: .complete, time: .shortened))
                 }
-                ChatCopyButton(text: said, label: "Copy Message")
+                ChatCopyButton(text: whole, label: "Copy Message")
                 if editable {
                     ChatIconButton(symbol: "pencil", label: "Edit Message") { conversation?.edit(id) }
                 }
@@ -601,6 +603,7 @@ struct ChatUserBubble: View {
                     }
                 }
                 ChatUndoTold(notes: parted.notes)
+                if let line = parted.midway { ChatMidwayNote(line: line) }
                 if editing {
                     Label("Editing", systemImage: "pencil").font(type.metaFont).foregroundStyle(.tint)
                 }
@@ -608,7 +611,7 @@ struct ChatUserBubble: View {
         }
         .onHover { hovering = $0 }
         .contextMenu {
-            Button("Copy Message") { ChatCopy.put(said) }
+            Button("Copy Message") { ChatCopy.put(whole) }
             if editable { Button("Edit Message") { conversation?.edit(id) } }
             if let conversation {
                 Divider()
@@ -619,9 +622,27 @@ struct ChatUserBubble: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Your message")
         .accessibilityActions {
-            Button("Copy Message") { ChatCopy.put(said) }
+            Button("Copy Message") { ChatCopy.put(whole) }
             if editable { Button("Edit Message") { conversation?.edit(id) } }
         }
+    }
+}
+
+/// Under a message that the model read while it worked: a click, or the pointer over it, has the line that went along with it.
+struct ChatMidwayNote: View {
+    let line: String
+    @State private var opened = false
+    @Environment(\.chatType) private var type
+
+    var body: some View {
+        Button { opened.toggle() } label: {
+            Text(opened ? line : ChatMidway.caption(line[...]))
+                .font(type.metaFont).foregroundStyle(ChatInk.secondary).multilineTextAlignment(.trailing)
+        }
+        .buttonStyle(.plain)
+        .help(opened ? "The model read this with your message" : line)
+        .accessibilityLabel(opened ? line : ChatMidway.caption(line[...]))
+        .accessibilityHint("Shows the line that went to the model with your message")
     }
 }
 

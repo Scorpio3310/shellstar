@@ -221,6 +221,40 @@ enum AcpHarness {
     /// sets the engine up as OpenAI's, and "goose" is the one its recipe names. Nil for a harness whose models say it.
     static func engineProviders(_ harness: String) -> [String]? { harness == "goose" ? ["openai", "goose"] : nil }
 
+    /// How the agent takes a message while a turn runs, seen in the VM on 27 December 2026 with Copilot CLI 1.0.129, Qwen Code
+    /// 0.30.3, Mistral Vibe 3.2.4 and 3.2.9, Oh My Pi 19.7.0, Goose 1.63.0, OpenCode 1.19.6 and 2.6.7, and Hermes Agent 1.0.4. In each of
+    /// these ways the model's next request has all that the one before had, and the message after it.
+    enum Adding: Equatable, Sendable {
+        /// A second prompt joins the turn (OpenCode). Both are answered at its end.
+        case joins
+        /// A request of its own for it, with the run's id (Goose), and a message of the person's said back as the model reads it.
+        case steers
+        /// A prompt that begins with /steer, answered at once (Hermes Agent). It takes words alone.
+        case command
+        /// The agent asks the app for what waits, after each step (Qwen Code).
+        case asks
+        /// It has no way: a second prompt is refused (Mistral Vibe) or cancels the turn (Copilot CLI, Oh My Pi). So the prompt is
+        /// cancelled once a step has ended, and the message goes in its place. What the step did stays, and the model reads the same
+        /// as if the agent had taken the message itself: Vibe's own terminal has it so.
+        case between
+    }
+    static func adding(_ harness: String, version: String = "") -> Adding {
+        switch harness {
+        // OpenCode 2 refuses a second prompt (2.6.7).
+        case "opencode": version.hasPrefix("1.") || version.isEmpty ? .joins : .between
+        case "goose": .steers
+        case "hermes": .command
+        case "qwen": .asks
+        default: .between
+        }
+    }
+    /// Goose's id of its run, where an update of the session says it: null once none goes on.
+    static func run(_ update: AcpJSON) -> AcpJSON? { update["_meta"]?["goose"]?["activeRunId"] }
+    /// Whether Goose says a message of the person's back that it was given while it worked.
+    static func steered(_ update: AcpJSON) -> Bool { update["_meta"]?["goose"]?["steer"]?.bool == true }
+    /// Hermes Agent's word that it has the message, which it says in the reply.
+    static func addedWords(_ harness: String, _ text: String) -> Bool { harness == "hermes" && text.hasPrefix("\u{23E9} Steer queued for the active turn: ") }
+
     /// Words an agent says in its reply that only say the turn was stopped, which the column says already: Copilot
     /// CLI's "Info: Operation cancelled by user", glued to the reply it cut short.
     static func stopWords(_ harness: String, _ text: String) -> Bool {

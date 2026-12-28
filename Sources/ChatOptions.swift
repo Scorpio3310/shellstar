@@ -167,10 +167,18 @@ struct ChatCapabilities: Equatable, Sendable {
     /// `ChatSessionController.compacts`).
     var compacts = true
 
+    /// Takes a message while a turn runs, which the model reads after the step under way (`ChatEngine.add`).
+    var adding = ChatTakes.kept
+    /// Stops the step under way for such a message, and leaves the turn and what works beside it (`ChatEngine.add`).
+    var stopsStep = false
+
     /// What the harness can do before its program has said, as the app knows each harness. An ACP agent says more of
     /// it as it starts (see `AcpEngine`).
     static func standard(_ harness: String) -> ChatCapabilities {
         var can = ChatCapabilities()
+        // How each has a message while a turn runs, as it was tried (`AcpHarness.Adding`).
+        can.adding = ["codex", "goose", "opencode", "hermes"].contains(harness) ? .given : .kept
+        can.stopsStep = AcpHarness.harnesses.contains(harness)
         switch harness {
         case "claude":
             can.rewind = true
@@ -217,7 +225,7 @@ struct ChatCapabilities: Equatable, Sendable {
             can.plan = false; can.sessionList = false
         case "openclaw":
             can.plan = false; can.todo = false; can.approvals = false; can.modelSwitch = false; can.diffs = false
-            can.exactContext = false; can.modes = false
+            can.exactContext = false; can.modes = false; can.adding = .none
         default:
             can.plan = false; can.todo = false
         }

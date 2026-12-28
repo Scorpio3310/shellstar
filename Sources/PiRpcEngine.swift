@@ -336,9 +336,55 @@ actor PiRpcEngine: ChatEngine {
         }
     }
 
+    /// The messages Pi has for the run that goes on, which it gives the model after the step under way, each on its own (its
+    /// `steer`). `said`: what Pi says it back as.
+    private var added: [(id: String, message: ChatUserMessage, fields: [String: PiJSON])] = []
+
+    func add(_ message: ChatUserMessage, stopping now: Bool) async throws -> ChatAdded {
+        guard !now, connection != nil, !ended, session != nil, running, let turn, turn != halted else { return .refused }
+        messages += 1
+        let id = "\(tag)-\(messages)", fields = try Self.prompt(message, folder: begun?.folder ?? "")
+        added.append((id, message, fields))
+        let answer = try? await request("steer", fields)
+        guard let place = added.firstIndex(where: { $0.id == id }) else { return .waits(id: id) }
+        // Refused, or an extension of the person's took it.
+        guard answer?["disposition"]?.string == "queued" else {
+            added.remove(at: place)
+            if answer?["disposition"]?.string == "handled" { emit(.user(id: id, message)); return .went }
+            return .refused
+        }
+        return .waits(id: id)
+    }
+
+    /// Pi gives back all that waits. The others go in again, in their order.
+    func takeBack(_ id: String) async -> Bool {
+        guard added.contains(where: { $0.id == id }), let given = try? await request("clear_queue") else { return false }
+        let back = (given["steering"]?.array ?? []).compactMap(\.string)
+        // One that Pi doesn't give back is with the model.
+        guard let place = added.firstIndex(where: { $0.id == id }), let text = added[place].fields["message"]?.string, back.contains(text) else {
+            await giveAgain(back)
+            return false
+        }
+        added.remove(at: place)
+        var left = back
+        if let one = left.firstIndex(of: text) { left.remove(at: one) }
+        await giveAgain(left)
+        return true
+    }
+    private func giveAgain(_ texts: [String]) async {
+        var texts = texts
+        for one in added {
+            guard let text = one.fields["message"]?.string, let place = texts.firstIndex(of: text) else { continue }
+            texts.remove(at: place)
+            _ = try? await request("steer", one.fields)
+        }
+    }
+
     func interrupt() async {
         guard connection != nil, !ended, let turn else { return }
         halted = turn
+        // Pi goes on with what it still has after an abort: it goes back to the chat instead.
+        if !added.isEmpty { write(PiRpc.command(nextRequest(), "clear_queue")) }
         // Pi stops only once the extension's dialog has its answer.
         cancelDialogs()
         write(PiRpc.command(nextRequest(), "abort"))
@@ -910,8 +956,15 @@ actor PiRpcEngine: ChatEngine {
     /// A message of the person's: the one the engine sent, which it has said, or one that came another way, as a
     /// follow-up an extension sent.
     private func said(_ message: PiJSON) {
+        let text = PiRpc.text(message["content"], separator: "\n") ?? ""
+        // One that was given while the run went on is with the model now.
+        if let place = added.firstIndex(where: { $0.fields["message"]?.string == text }), turn != nil {
+            let one = added.remove(at: place)
+            emit(.user(id: one.id, one.message))
+            return
+        }
         if echoes > 0 { echoes -= 1; return }
-        guard let text = PiRpc.text(message["content"], separator: "\n"), !text.isEmpty else { return }
+        guard !text.isEmpty else { return }
         if turn == nil { open() }
         messages += 1
         emit(.user(id: "\(tag)-\(messages)", ChatUserMessage(text: text)))
@@ -1057,6 +1110,9 @@ actor PiRpcEngine: ChatEngine {
 
     private func close(_ stop: ChatTurn.Stop) {
         guard turn != nil else { return }
+        // What the model hasn't read by the run's end goes back to the chat, and Pi keeps none of it for the next.
+        if !added.isEmpty, stop != .cancelled { write(PiRpc.command(nextRequest(), "clear_queue")) }
+        added = []
         turn = nil
         compactionTurn = false
         afterDialogs = false

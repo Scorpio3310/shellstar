@@ -504,6 +504,10 @@ extension Tests {
             if run.harness == "codex" { await liveOutlived(run); await liveUnallowed(run) }
             try run.finish(shape: nil, compared: false)
         }
+        if given["SHELLSTAR_LIVE_STEPS"] == "midway" {
+            await liveMidway(run)
+            try run.finish(shape: nil, compared: false)
+        }
         if given["SHELLSTAR_LIVE_STEPS"] == "agents" {
             if run.harness == "opencode" { await liveRefusedAgents(run) } else { await liveAgents(run) }
             try run.finish(shape: nil, compared: false)
@@ -745,6 +749,98 @@ extension Tests {
         let ran = await run.turn(second, "[agents cmd touch allowed.txt | cmd touch allowed-too.txt] Use subagents")
         run.say("what a rule allows", ran.ended && ran.asked == 0 && run.file("allowed.txt") != nil && run.file("allowed-too.txt") != nil, "asked \(ran.asked) \(rows(second))")
         await run.end(second)
+    }
+
+    /// Messages written while a turn runs: read after the step under way, taken back in time, written while the model writes, and with
+    /// the step stopped for one. And how the harness says such a turn again.
+    @MainActor private static func liveMidway(_ run: LiveRun) async {
+        // Not sleep: Qwen Code refuses a command that begins with it. A new home of OpenCode's stands still for a minute or two once,
+        // with a message and without.
+        let word = run.harness == "claude" ? "bash" : "cmd", patience = Duration.seconds(run.harness == "opencode" ? 240 : 90)
+        // The file's name goes to perl too, which is the program that can be seen where the harness starts it without a shell.
+        func waits(_ seconds: Int, _ words: String) -> String { "[\(word) perl -e 'sleep \(seconds)' \(words.split(separator: " ").last ?? ""); echo \(words)] Do it" }
+        // Of its own for each harness, as two may be tried at once.
+        func way(_ which: Int) -> String { "way-\(which)-\(run.harness).txt" }
+        // Oh My Pi runs a command within its own program, perl too: there it is what the chat shows that counts.
+        func runs(_ words: String, _ chat: ChatSessionController) -> Bool {
+            if run.harness == "omp" { return chat.turns.last?.items.contains { if case .tool(let call) = $0.content { call.kind == .execute && call.status == .running } else { false } } ?? false }
+            return ProcessTree.table().contains { ProcessTree.arguments(of: $0.pid).last?.contains(words) == true && $0.pid != getpid() }
+        }
+        // A command is one, also where the harness asks about it with a call of its own, as Hermes Agent does with perl -e.
+        func users(_ turn: ChatTurn?) -> [String] { (turn?.items ?? []).compactMap { item -> String? in
+            switch item.content {
+            case .user(let message): return ChatUndo.parted(message.text).text
+            case .tool(let call) where call.kind == .execute: return "a command \(call.status)"
+            default: return nil
+            }
+        }.reduce(into: []) { if $0.last != $1 || !$1.hasPrefix("a command") { $0.append($1) } } }
+        func how(_ chat: ChatSessionController) -> String { "\(chat.turns.map { users($0) }) waits \(chat.queued.map { "\($0.text) \($0.when) \($0.given ?? "-")" }) \(run.last(chat))" }
+        /// Allows what is asked, until `done`.
+        func until(_ limit: Duration, _ chat: ChatSessionController, _ done: () -> Bool) async -> Bool {
+            var allowed: Set<String> = []
+            return await run.until(limit) {
+                if let pending = chat.pendingApproval, allowed.insert(pending.id).inserted { Task { try? await chat.approve(pending.id, .once) } }
+                return done()
+            }
+        }
+        func write(_ chat: ChatSessionController, _ text: String) async {
+            chat.draft = text
+            await chat.asked { try await chat.enter() }
+        }
+        let chat = run.chat(permission: .bypass)
+
+        do { try await chat.send(waits(5, "one > \(way(1))")) } catch { print("LIVE midway: \(error)") }
+        let began = await until(patience, chat) { runs(way(1), chat) }
+        await write(chat, "Say hello now")
+        let time = chat.queued.first.flatMap { chat.time(of: $0) }?.words ?? "-", before = run.asked
+        let ended = await until(patience, chat) { !chat.busy && chat.queued.isEmpty && chat.turns.last?.stop != nil }
+        // What a harness says as it starts, in a turn of its own, is none of them: Hermes Agent, OpenCode.
+        func own(_ chat: ChatSessionController) -> [ChatTurn] { chat.turns.filter { !users($0).isEmpty } }
+        let asked = run.asked(after: before), first = users(own(chat).first)
+        run.say("read after the step", began && ended && time == "Read after this step" && own(chat).count == 1 && chat.turns.last?.stop == .endTurn && first == [waits(5, "one > \(way(1))"), "a command done", "Say hello now"]
+                && run.file(way(1)) != nil && asked.contains("Say hello now") && (run.harness == "claude" || asked.contains(ChatMidway.line)) && run.all(chat).contains("Hello"), "began \(began) ended \(ended) “\(time)” \(how(chat))")
+
+        if chat.capabilities.adding == .kept {
+            do { try await chat.send(waits(5, "two > \(way(2))")) } catch { print("LIVE midway: \(error)") }
+            let began = await until(patience, chat) { runs(way(2), chat) }, before = run.asked
+            await write(chat, "Never mind this one")
+            _ = await until(.seconds(5), chat) { chat.queued.first?.given?.isEmpty == false }
+            let given = chat.queued.first?.given != nil
+            if let one = chat.queued.first { await chat.takeToField(one.id) }
+            let back = chat.queued.isEmpty && chat.draft == "Never mind this one"
+            chat.draft = ""
+            let ended = await until(patience, chat) { !chat.busy && chat.turns.last?.stop != nil }
+            run.say("taken back", began && given && back && ended && chat.turns.last?.stop == .endTurn && !run.asked(after: before).contains("Never mind this one") && users(chat.turns.last).count == 2, "given \(given) back \(back) \(how(chat))")
+        }
+
+        let turns = chat.turns.count
+        do { try await chat.send("[slow] Write it") } catch { print("LIVE midway: \(error)") }
+        await run.words(chat, after: turns)
+        await write(chat, "Say hello after it")
+        let after = await until(patience, chat) { chat.queued.isEmpty && !chat.busy && chat.turns.flatMap { users($0) }.contains("Say hello after it") }
+        _ = await until(.seconds(3), chat) { false }
+        let times = chat.turns.flatMap { users($0) }.count { $0 == "Say hello after it" }
+        run.say("written while it writes", after && times == 1 && !chat.busy && run.last(chat).contains("stop endTurn") && run.all(chat).contains("Hello"), "\(times) times, \(how(chat))")
+
+        do { try await chat.send(waits(40, "three > \(way(3))")) } catch { print("LIVE midway: \(error)") }
+        let third = await until(patience, chat) { runs(way(3), chat) }
+        // Its other time first: one the harness keeps itself can't be stopped for any more.
+        chat.draft = "Say hello instead"
+        chat.queue()
+        let start = ContinuousClock.now, stops = chat.stopsStep
+        if let one = chat.queued.first { await chat.asked { try await chat.stopStep(one.id) } }
+        let said = await until(.seconds(30), chat) { chat.queued.isEmpty && !chat.busy && chat.turns.last?.stop == .endTurn && chat.turns.suffix(2).flatMap { users($0) }.contains("Say hello instead") }, took = ContinuousClock.now - start
+        run.say("a step stopped for it", third && stops && said && took < .seconds(20) && !runs(way(3), chat) && run.file(way(3)) == nil && !chat.turns.suffix(2).flatMap({ users($0) }).contains("a command failed") && run.all(chat).contains("Hello"), "began \(third) after \(took) runs \(runs(way(3), chat)) \(how(chat))")
+        await run.end(chat)
+
+        let again = run.chat(chat.session, permission: .bypass)
+        // Claude Code doesn't say it again: the app reads its records.
+        if run.harness == "claude", let id = chat.session {
+            again.load(ChatHistory.read(harness: "claude", folder: run.project, session: id, claude: run.claudeHome.map { $0.appendingPathComponent("projects") } ?? Sessions.root, pictures: nil))
+        }
+        let bye = await run.turn(again, "Say hello again")
+        run.say("said again", bye.ended && users(own(again).first).filter { !$0.hasPrefix("a command") } == [waits(5, "one > \(way(1))"), "Say hello now"], how(again))
+        await run.end(again)
     }
 
     /// Subagents that work on once the reply is over: the chat waits for them, a Stop ends all of them, those they started and

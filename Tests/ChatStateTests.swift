@@ -2213,7 +2213,7 @@ extension Tests {
         conversation.draft = "Fix the cart"
         let sending = Task { try await conversation.submit() }
         check(await until { conversation.queued.map(\.text) == ["Fix the cart"] } && conversation.draft.isEmpty
-              && ChatQueuedRow.header(1, harness: "OpenCode", starting: conversation.runningEngine == nil) == "1 queued · sent when OpenCode has started",
+              && ChatQueuedRow.starting(1, harness: "OpenCode") == "1 queued · sent when OpenCode has started",
               "While its program starts, a message sent waits in the queue, where it shows: \(conversation.queued.map(\.text))")
         conversation.draft = "Never mind"
         let second = Task { try await conversation.submit() }

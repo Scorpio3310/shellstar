@@ -671,11 +671,13 @@ final class ChatUndo {
     struct Parted: Equatable {
         var text: String
         var notes: [String]
+        /// The line that went with a message the model read while it worked (`ChatMidway`), as it was sent.
+        var midway: String? = nil
     }
     /// A message the person sent and the lines the app put after it, apart: those of the Review sheet too
     /// (`ChatRevert.told`), in the order they were put. `harness` is its name.
     nonisolated static func parted(_ text: String, harness: String = "The harness") -> Parted {
-        var rest = text, notes: [String] = []
+        var rest = text, notes: [String] = [], midway: String?
         while true {
             let revert = ChatRevert.parted(rest)
             if let note = revert.note { rest = revert.text; notes.insert(note, at: 0); continue }
@@ -685,13 +687,18 @@ final class ChatUndo {
                 return count(line.dropFirst(start.count).dropLast(end.count))
             }
             let note: String
+            if ChatMidway.tells(line) {
+                midway = String(line)
+                rest = String(rest.dropLast(line.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                continue
+            }
             if EndedServers.tells(line) {
                 note = "\(harness) was told that its servers ended"
             } else if let number = files("(I undid your changes to ", [". It is as it was before that message.)", ". They are as they were before that message.)"]) {
                 note = "\(harness) was told that \(number == 1 ? "1 file was" : "\(number) files were") undone"
             } else if let number = files("(I put your changes to ", [" back.)"]) {
                 note = "\(harness) was told that \(number == 1 ? "1 file was" : "\(number) files were") redone"
-            } else { return Parted(text: rest, notes: notes) }
+            } else { return Parted(text: rest, notes: notes, midway: midway) }
             rest = String(rest.dropLast(line.count)).trimmingCharacters(in: .whitespacesAndNewlines)
             notes.insert(note, at: 0)
         }

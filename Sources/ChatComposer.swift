@@ -95,9 +95,8 @@ struct ChatComposer: View {
                             .foregroundStyle(Color.primary)
                             .help(queued.count == 1 ? "Sends the message below" : "Sends the messages below, in their order")
                     }
-                } else {
-                    Text(ChatQueuedRow.header(queued.count, harness: chat.harness.name, starting: conversation.runningEngine == nil,
-                                              commands: queued.count { conversation.command(in: $0) != nil }))
+                } else if conversation.runningEngine == nil {
+                    Text(ChatQueuedRow.starting(queued.count, harness: chat.harness.name))
                 }
             }
             .font(.system(size: type.meta)).foregroundStyle(ChatInk.secondary)
@@ -106,12 +105,16 @@ struct ChatComposer: View {
                 // All that waits for the engine goes with its first message, as it would by itself.
                 let anyway: (() -> Void)? = held != nil && place == 0 ? { conversation.sendAnyway() } : nil
                 ChatQueuedRow(message: message, place: place, count: queued.count,
-                              edit: { conversation.editQueued(message.id); focused = true },
+                              edit: { Task { await conversation.takeToField(message.id); focused = true } },
                               command: conversation.command(in: message) != nil,
                               held: held != nil, anyway: anyway,
+                              time: conversation.time(of: message, short: (fieldWidth ?? 600) < 460),
+                              choose: { when in Task { await conversation.setWhen(message.id, when) } },
+                              stopStep: { Task { await conversation.asked { try await conversation.stopStep(message.id) } } },
+                              over: { conversation.choosing = $0 ? message.id : conversation.choosing == message.id ? nil : conversation.choosing },
                               sendNow: { sendNow(message.id) },
-                              move: { conversation.moveQueued(message.id, to: $0) },
-                              remove: { conversation.unqueue(message.id) })
+                              move: { place in Task { await conversation.place(message.id, at: place) } },
+                              remove: { Task { await conversation.takeOut(message.id) } })
             }
         }
         Rectangle().fill(ChatColumn.line).frame(height: 1).padding(.top, -4).accessibilityHidden(true)
@@ -492,7 +495,8 @@ struct ChatComposer: View {
     }
 
     private func sendNow(_ id: UUID) {
-        Task { await conversation.asked { try await conversation.sendNow(id) } }
+        // One that the engine has is taken back first: it would go twice.
+        Task { if await conversation.recall(id) { await conversation.asked { try await conversation.sendNow(id) } } }
     }
 
     private func attach() {
@@ -590,7 +594,7 @@ struct ChatComposerFoot: View, @MainActor Equatable {
                 if running { ChatStopButton(quiet: sending != nil) { chat.interrupt() } }
                 if sending != nil || !running {
                     ChatSendButton(sending: sending, name: chat.harness.name, short: page != nil || !room.word, later: later ? runLater : nil,
-                                   queue: sending?.answers == true ? { conversation.queue() } : nil, action: send)
+                                   queue: sending?.answers == true || sending == .add ? { conversation.queue() } : nil, action: send)
                 }
             }
             .layoutPriority(1)
@@ -654,15 +658,20 @@ struct ChatSendButton: View {
         }
         .onHover { over = $0 }
         .disabled(sending == nil)
-        .help((sending ?? .send).help(name) + (queue != nil ? ". Hold it to queue the message instead" : later == nil || sending == nil ? "" : ". Hold it for Run Later (⌥⌘Return)"))
+        .help((sending ?? .send).help(name) + (sending == .add ? ". Hold it to send it when \(name) finishes" : queue != nil ? ". Hold it to queue the message instead" : later == nil || sending == nil ? "" : ". Hold it for Run Later (⌥⌘Return)"))
         .accessibilityLabel(sending?.word ?? "Send")
         .accessibilityActions {
-            if let queue { Button("Queue", action: queue) } else if let later, sending != nil { Button("Run Later", action: later) }
+            if let queue { Button(sending == .add ? "Send When It Finishes" : "Queue", action: queue) } else if let later, sending != nil { Button("Run Later", action: later) }
         }
     }
     @ViewBuilder static func choices(_ word: String, answer: @escaping () -> Void, queue: @escaping () -> Void) -> some View {
-        Button(word, action: answer)
-        MenuButton(title: "Queue", note: "Goes once the turn has ended", action: queue)
+        if word == ChatComposerSend.add.word {
+            MenuButton(title: "Read After This Step", note: nil, action: answer)
+            MenuButton(title: "Send When It Finishes", note: nil, action: queue)
+        } else {
+            Button(word, action: answer)
+            MenuButton(title: "Queue", note: "Goes once the turn has ended", action: queue)
+        }
     }
     @ViewBuilder static func choices(send: @escaping () -> Void, later: @escaping () -> Void) -> some View {
         Button("Send", action: send)
@@ -702,19 +711,25 @@ struct ChatHeldLine: View {
     }
 }
 
-/// A message that waits for the turn to end, over the composer: its words, and Edit, Send Now and Remove, quiet until
-/// the pointer is over one. With more than one, a handle on the left drags it elsewhere in the queue.
+/// A message that waits, over the composer: its words, when it is read, and Edit and Remove, quiet until the pointer is over one.
+/// The words that say when are a menu of the other time. With more than one, a handle on the left drags it elsewhere.
 struct ChatQueuedRow: View {
     let message: ChatQueuedMessage
     let place: Int
     let count: Int
     let edit: () -> Void
-    /// It is a command, for which Send Now stops the turn.
+    /// It is a command, which the harness takes only once the turn has ended.
     var command = false
     /// It waits for the engine: it is the message that goes next, and stands out as the one to act on.
     var held = false
     /// Send Anyway, on the first message of those that wait for the engine.
     var anyway: (() -> Void)? = nil
+    /// When it is read, and what can be chosen instead. Nil for one that no turn is under way for.
+    var time: ChatQueuedTime? = nil
+    var choose: (ChatWhen) -> Void = { _ in }
+    var stopStep: () -> Void = {}
+    /// The pointer is over it, or no more.
+    var over: (Bool) -> Void = { _ in }
     let sendNow: () -> Void
     let move: (Int) -> Void
     let remove: () -> Void
@@ -728,21 +743,24 @@ struct ChatQueuedRow: View {
 
     /// The line over messages that were kept, which nothing sends by itself: "3 not sent yet".
     static func resting(_ count: Int) -> String { count == 1 ? "Not sent yet" : "\(count) not sent yet" }
-    /// The line over the queue: "2 queued · sent when Claude Code finishes". Commands alone say that they wait: the harness
-    /// takes none before.
-    static func header(_ count: Int, harness: String, starting: Bool = false, commands: Int = 0) -> String {
-        if commands == count, !starting { return count == 1 ? "Waits for the end of this turn" : "\(count) commands wait for the end of this turn" }
-        return "\(count) queued · sent when \(harness) " + (starting ? "has started" : "finishes")
-    }
+    /// The line over messages that wait for the harness to start. While a turn runs each says itself when it is read.
+    static func starting(_ count: Int, harness: String) -> String { "\(count) queued · sent when \(harness) has started" }
 
     var body: some View {
+        // Its menu says for how long the step it would stop has run: the row is made anew with each minute of that.
+        TimelineView(.periodic(from: time?.stop?.began ?? Date(timeIntervalSinceReferenceDate: 0), by: 60)) { row(at: $0.date) }
+            .offset(y: dragged)
+            .zIndex(dragged == 0 ? 0 : 1)
+    }
+    private func row(at now: Date) -> some View {
         let ground: AnyShapeStyle = dragged != 0 || hovered ? AnyShapeStyle(ChatColumn.well) : AnyShapeStyle(.clear)
         let words: String = ChatComposerKeys.line(message)
-        HStack(spacing: 6) {
+        return HStack(spacing: 6) {
             if count > 1 { handle }
             Text(words).lineLimit(1).truncationMode(.tail).foregroundStyle(held ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.primary))
             Spacer(minLength: 4)
-            buttons
+            if let time { timing(time, now) }
+            if time?.fixed != true { buttons }
         }
         .font(.system(size: type.step)).foregroundStyle(ChatInk.secondary)
         .frame(height: height)
@@ -750,15 +768,48 @@ struct ChatQueuedRow: View {
         .padding(.leading, 8).padding(.trailing, 2)
         .background(ground, in: RoundedRectangle(cornerRadius: ChatRadius.row, style: .continuous))
         .padding(.horizontal, -8)
-        .onHover { hovered = $0 }
-        .offset(y: dragged)
-        .zIndex(dragged == 0 ? 0 : 1)
-        .contextMenu { menu }
+        .onHover { hovered = $0; over($0) }
+        .contextMenu { if time?.fixed != true { menu(now) } }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Queued: " + words)
-        .accessibilityAction(named: "Edit", edit)
-        .accessibilityAction(named: anyway == nil ? "Send Now" : "Send Anyway", anyway ?? sendNow)
-        .accessibilityAction(named: "Remove", remove)
+        .accessibilityLabel("Queued: " + words + (time.map { ". " + $0.words } ?? ""))
+        .accessibilityActions {
+            if time?.fixed != true {
+                Button("Edit", action: edit)
+                if let anyway { Button("Send Anyway", action: anyway) } else if time == nil { Button("Send Now", action: sendNow) }
+                Button("Remove", action: remove)
+            }
+        }
+    }
+
+    /// When it is read: a menu of the other time, and of what stops something for it. Words alone where there is no choice.
+    @ViewBuilder private func timing(_ time: ChatQueuedTime, _ now: Date) -> some View {
+        if time.choices {
+            Menu { choices(time, now) } label: {
+                HStack(spacing: 4) {
+                    Text(time.words)
+                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).accessibilityHidden(true)
+                }
+                .font(.system(size: type.meta)).lineLimit(1).fixedSize().padding(.horizontal, 6).frame(height: 22)
+            }
+            .menuStyle(.button).buttonStyle(ChatActionStyle()).menuIndicator(.hidden).fixedSize()
+            .help(time.help)
+        } else {
+            Text(time.words).font(.system(size: type.meta)).lineLimit(1).fixedSize().padding(.horizontal, 6).help(time.help)
+        }
+    }
+    @ViewBuilder private func choices(_ time: ChatQueuedTime, _ now: Date) -> some View {
+        if let answers = time.answers { Button(answers, action: sendNow); Divider() }
+        if time.steps {
+            MenuSwitch(title: "After This Step", note: "\(time.name) reads it before its next step, and goes on", on: chosen(.step, time))
+            MenuSwitch(title: "When It Finishes", note: "It is sent as the next message", on: chosen(.end, time))
+        }
+        if let stop = time.stop {
+            if time.steps { Divider() }
+            MenuButton(title: "Stop This Step and Send", note: stop.words(at: now), action: stopStep)
+        }
+    }
+    private func chosen(_ when: ChatWhen, _ time: ChatQueuedTime) -> Binding<Bool> {
+        Binding(get: { time.when == when }, set: { _ in if time.when != when { choose(when) } })
     }
 
     /// Drags the message elsewhere in the queue.
@@ -778,7 +829,7 @@ struct ChatQueuedRow: View {
             .help("Drag to send it earlier or later")
     }
 
-    /// Edit, Send Now and Remove, each as large as a reply's actions.
+    /// Edit and Remove, and Send Now where nothing runs, each as large as a reply's actions.
     private var buttons: some View {
         HStack(spacing: 0) {
             if let anyway {
@@ -787,15 +838,16 @@ struct ChatQueuedRow: View {
                     .help("Sends it now, beside the chat that is at work. Both are slower then.")
             }
             ChatIconButton(symbol: "pencil", label: "Edit: take it back into the field", action: edit)
-            if anyway == nil { ChatIconButton(symbol: "arrow.up", label: command ? "Send Now: stop the turn and run it" : "Send Now", action: sendNow) }
+            // While a turn runs, what can be done with it is in the words that say when it is read.
+            if anyway == nil, time == nil { ChatIconButton(symbol: "arrow.up", label: "Send Now", action: sendNow) }
             ChatIconButton(symbol: "xmark", label: "Remove: don’t send it", action: remove)
         }
         .opacity(hovered || anyway != nil ? 1 : 0.75)
     }
 
-    @ViewBuilder private var menu: some View {
+    @ViewBuilder private func menu(_ now: Date) -> some View {
         Button("Edit", action: edit)
-        if let anyway { Button("Send Anyway", action: anyway) } else { Button("Send Now", action: sendNow) }
+        if let anyway { Button("Send Anyway", action: anyway) } else if let time { if time.choices { choices(time, now) } } else { Button("Send Now", action: sendNow) }
         Divider()
         Button("Move Up") { move(place - 1) }.disabled(place == 0)
         Button("Move Down") { move(place + 1) }.disabled(place >= count - 1)

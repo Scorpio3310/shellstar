@@ -173,6 +173,10 @@ final class ChatSessionController {
     @ObservationIgnored var endedServers: (ports: [Int], what: String)?
     /// Which of the turns can be undone, and what their cards say of it (ChatUndo.swift).
     @ObservationIgnored let undo: ChatUndo
+    /// The messages that are to be read after a step are on their way into the turn (ChatMidway.swift).
+    @ObservationIgnored var giving: Task<Void, Never>?
+    /// The message whose time the person is choosing: it stays here until they have.
+    @ObservationIgnored var choosing: UUID?
     /// A queued message the person chose to send now: it goes as soon as the turn it stopped has ended.
     var jumping: ChatQueuedMessage?
     /// A count of the messages the person sent themselves, from the composer or with Send Now: the column goes to its
@@ -1495,6 +1499,7 @@ final class ChatSessionController {
         }
         let event = named(answering(event, run: run))
         transcript.apply(event)
+        if case .user(let id, _) = event, !queued.isEmpty { read(id) }
         if !replaying {
             switch event {
             case .usage, .turnEnded(_, .some): if let context = transcript.usage?.context, context > 0 { counted(context, at: came) }

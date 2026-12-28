@@ -25,6 +25,8 @@ fs.mkdirSync(BODIES, { recursive: true });
 let count = 0;
 const log = (s) => fs.appendFileSync(LOG, new Date().toISOString() + ' ' + s + '\n');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// With SHELLSTAR_LIVE_THINKS, the milliseconds before each answer's first word: a local model reads before it writes.
+const THINKS = +(process.env.SHELLSTAR_LIVE_THINKS || 0);
 
 function texts(content) {
   if (typeof content === 'string') return [content];
@@ -195,7 +197,7 @@ http.createServer((req, res) => {
       ' msgs=' + ((body.messages || []).length) + ' prompt=' + JSON.stringify((s.prompt || '').slice(0, 80)));
     try { fs.writeFileSync(path.join(BODIES, String(k).padStart(4, '0') + url.replace(/[^a-zA-Z0-9]+/g, '_') + '.json'), JSON.stringify({ url: req.url, body }, null, 1)); } catch {}
     try {
-      if (req.method === 'POST' && url === '/v1/messages') await messages(body, res, k);
+      if (req.method === 'POST' && url === '/v1/messages') { await sleep(THINKS); await messages(body, res, k); }
       else if (req.method === 'POST' && url === '/v1/messages/count_tokens') {
         const input_tokens = await tally(body, true) || Math.max(1, Math.round(raw.length / 4));
         res.writeHead(200, { 'content-type': 'application/json' });

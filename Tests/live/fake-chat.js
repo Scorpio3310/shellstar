@@ -24,6 +24,8 @@ fs.mkdirSync(BODIES, { recursive: true });
 let count = 0;
 const log = (s) => fs.appendFileSync(LOG, new Date().toISOString() + ' ' + s + '\n');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// With SHELLSTAR_LIVE_THINKS, the milliseconds before each answer's first word: a local model reads before it writes.
+const THINKS = +(process.env.SHELLSTAR_LIVE_THINKS || 0);
 const textOf = (c) => typeof c === 'string' ? c : Array.isArray(c) ? c.map((p) => (p && (p.text || p.content)) || '').join(' ') : '';
 
 function scene(body) {
@@ -284,7 +286,7 @@ http.createServer((req, res) => {
     log('#' + k + ' ' + req.method + ' ' + req.url + ' model=' + (body.model || '-') + ' stream=' + !!body.stream + ' messages=' + s.count + ' results=' + s.results + ' tools=' + tools(body).map((t) => t.name).join(',') + ' prompt=' + JSON.stringify(s.prompt.slice(0, 80)));
     try { fs.writeFileSync(path.join(BODIES, String(k).padStart(4, '0') + url.replace(/[^a-zA-Z0-9]+/g, '_') + '.json'), JSON.stringify({ url: req.url, body }, null, 1)); } catch {}
     try {
-      if (req.method === 'POST' && /\/chat\/completions$/.test(url)) await completions(body, res, k);
+      if (req.method === 'POST' && /\/chat\/completions$/.test(url)) { await sleep(THINKS); await completions(body, res, k); }
       else if (req.method === 'GET' && /\/models$/.test(url)) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ object: 'list', data: [{ id: 'demo-model', object: 'model', owned_by: 'fake', created: 1 }, ...(process.env.FAKE_EYES ? [['demo-eyes', true], ['demo-blind', false]] : []).map(([id, vision]) => ({ id, object: 'model', owned_by: 'fake', created: 1, capabilities: { vision }, architecture: { input_modalities: vision ? ['text', 'image'] : ['text'] } }))] })); }
       // What oMLX's own program and the app ask of oMLX.
       else if (req.method === 'GET' && url === '/health') { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ status: 'healthy', default_model: 'demo-model' })); }

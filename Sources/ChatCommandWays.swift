@@ -31,7 +31,7 @@ extension ChatSessionController {
     /// Sends a message that waited, or does what it says where it is a command.
     func carryOut(_ message: ChatQueuedMessage) async throws {
         if let own = command(in: message) { try await carryOut(own.command, arguments: own.arguments) } else {
-            try await send(message.text, attachments: message.attachments)
+            try await send(message.stopped ? ChatMidway.told(message.text, stopping: true) : message.text, attachments: message.attachments)
         }
     }
 

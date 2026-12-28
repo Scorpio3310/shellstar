@@ -34,6 +34,7 @@ extension Tests {
         try await chatEarly(root)
         try await chatForms(root)
         try await chatSteer()
+        try await chatMidway()
         try await chatOwnWords()
         try await chatCommandWays(root)
         try await chatModelItems()
@@ -510,6 +511,30 @@ extension Tests {
         try render(window, "Queue-" + suffix, Self.chatViewSize)
         cart.queued = []
         terminals.close(claude)
+
+        // Messages while a turn runs, each with its own time, and one that the model has read on the way.
+        let (vibe, export) = chat("vibe", commands: [ChatCommand(name: "compact", description: "Compact the conversation", kind: .engine)])
+        state.show(vibe)
+        Task { try? await export.send("Rebuild the export so that it writes CSV and JSON, and test it.") }
+        spin { export.status == .working }
+        guard let engine = export.runningEngine as? FakeChatEngine else { return check(false, "The chat has its engine") }
+        Task {
+            await engine.say(.toolStarted(id: "csv", name: "bash", kind: .execute, title: "npm test -- csv"), .toolFinished(id: "csv", output: "12 passed", failed: false))
+            await engine.say(.user(id: "dates", ChatUserMessage(text: ChatMidway.told("Dates should be in ISO format, please."))))
+            await engine.say(.text(id: "text-2", "Dates go out as `2026-12-28` in both formats. I change the CSV first and then go on with JSON."))
+            await engine.say(.toolStarted(id: "all", name: "bash", kind: .execute, title: "npm test"), .toolUpdated(id: "all", ChatToolUpdate(status: .running)))
+        }
+        spin { export.transcript.item("all") != nil }
+        export.queued = [ChatQueuedMessage(text: "At the end send 2 subagents to check everything again", when: .step), ChatQueuedMessage(text: "Then write the release notes"), ChatQueuedMessage(text: "/compact")]
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        check(export.queued.map { export.time(of: $0)?.words } == ["Read after this step", "Sent when Mistral Vibe finishes", "Runs when Mistral Vibe finishes"], "Each message says when it is read · " + suffix)
+        try render(window, "Queue-Running-" + suffix, Self.chatViewSize)
+        export.queued.removeLast(2)
+        export.draft = "And keep the old file names"
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        try render(window, "Queue-Add-" + suffix, Self.chatViewSize)
+        export.queued = []
+        terminals.close(vibe)
 
         let skills = [ChatCommand(name: "greet", description: "Greets the person in the project’s style", kind: .skill, source: .project, path: "/p/greet"),
                       ChatCommand(name: "imagegen", description: "Make an image", kind: .skill, source: .system, path: "/s/imagegen")]

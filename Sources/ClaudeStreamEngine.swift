@@ -274,6 +274,12 @@ actor ClaudeStreamEngine: ChatEngine {
     }
 
     func send(_ message: ChatUserMessage) async throws {
+        let uuid = try put(message)
+        open(uuid)
+        item(.user(id: uuid, message))
+    }
+    /// Writes the message for Claude Code, under an id of its own, by which it says it back.
+    private func put(_ message: ChatUserMessage) throws -> String {
         guard running else { throw ChatEngineError.notRunning }
         var words = "", images: [ClaudeStreamImage] = [], files: [String] = []
         for part in message.parts {
@@ -294,8 +300,30 @@ actor ClaudeStreamEngine: ChatEngine {
         sent.append((uuid, text))
         if text.trimmingCharacters(in: .whitespaces).hasPrefix("/compact") { compactingByHand = true }
         if text.trimmingCharacters(in: .whitespaces).hasPrefix("/effort") { retold = true }
-        open(uuid)
-        item(.user(id: uuid, message))
+        return uuid
+    }
+
+    /// The messages given for the turn that runs which Claude Code hasn't said back: it does that as the model reads them.
+    private var added: [String: ChatUserMessage] = [:]
+
+    /// The same as `steer`, but the message comes into the chat as the model reads it. A turn that ends before that is followed by one
+    /// that begins with it. A Claude Code whose interrupt doesn't give back what it hasn't read has it at once, as before.
+    func add(_ message: ChatUserMessage, stopping now: Bool) async throws -> ChatAdded {
+        guard !now else { return .refused }
+        guard abilities.contains("interrupt_cancel_queued_v1"), !rests else { return try await steer(message) ? .went : .refused }
+        guard running, turn != nil else { return .refused }
+        let uuid = try put(message)
+        added[uuid] = message
+        return .waits(id: uuid, stays: true)
+    }
+    /// `cancel_async_message`: whether it was still waiting there.
+    func takeBack(_ id: String) async -> Bool {
+        guard added[id] != nil, running else { return false }
+        let answer = try? await request(.other("cancel_async_message", ["message_uuid": .string(id)]))
+        guard answer?["cancelled"]?.bool == true else { return false }
+        added[id] = nil
+        sent.removeAll { $0.uuid == id }
+        return true
     }
 
     /// Claude Code takes a message while a turn runs: it goes into the turn with the next tool result ("The user sent a
@@ -634,6 +662,8 @@ actor ClaudeStreamEngine: ChatEngine {
         for entry in answer?["cancelled"]?.array ?? [] {
             guard let uuid = entry.string ?? entry["uuid"]?.string, let index = sent.firstIndex(where: { $0.uuid == uuid }) else { continue }
             let message = sent.remove(at: index)
+            // It waits in the composer, which has it back with the turn's end.
+            if added.removeValue(forKey: uuid) != nil { continue }
             if message.uuid == turn {
                 // It would have begun this turn, which now has no result to end it.
                 asked = [:]
@@ -1009,6 +1039,11 @@ actor ClaudeStreamEngine: ChatEngine {
             // Claude Code echoes lines of its own too, as messages nobody sent: the output of the `/model` that a `set_model`
             // request runs, after a /compact the ones it keeps, and with the message after a Stop that the agents were killed.
             // They are not the person's. What the person wrote here is known by its id, whatever it says.
+            if let uuid = user.uuid, let waited = added.removeValue(forKey: uuid) {
+                _ = echoed(uuid, text)
+                open(uuid)
+                return item(.user(id: uuid, waited))
+            }
             guard !echoed(user.uuid, text), user.parentToolUseID == nil else { return }
             guard !user.harness else {
                 if ClaudeSender.stop(user.origin, text) { interrupted = true }

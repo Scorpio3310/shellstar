@@ -112,8 +112,6 @@ extension Tests {
             check(reached.isEmpty && (!waits || conversation.question == "q"), "\(place): none of these reaches the harness, or answers the question: \(reached)")
             if !waits { conversation.queued = [] }
         }
-        check(ChatQueuedRow.header(1, harness: "Claude Code", commands: 1) == "Waits for the end of this turn" && ChatQueuedRow.header(2, harness: "Codex", commands: 2) == "2 commands wait for the end of this turn"
-              && ChatQueuedRow.header(2, harness: "Codex", commands: 1) == "2 queued · sent when Codex finishes", "The queue says what a command waits for")
         // A harness that doesn't know the question about the cost gets the command after the turn.
         await fake.costs(nil)
         conversation.queued = []

@@ -1289,7 +1289,7 @@ struct ChatAnswers: Equatable, Sendable {
     }
 }
 
-/// A message the person sent while a turn ran. It goes once the turn has ended.
+/// A message the person sent while a turn ran. The model reads it after the step under way, or it goes once the turn has ended.
 struct ChatQueuedMessage: Equatable, Identifiable, Sendable {
     let id = UUID()
     var text: String
@@ -1300,6 +1300,15 @@ struct ChatQueuedMessage: Equatable, Identifiable, Sendable {
     /// It waited in a composer that a quit or a move to the terminal closed: it goes when the person says so, and not by
     /// itself (see `ChatSessionController.resting`).
     var kept = false
+    /// When it is read (ChatMidway.swift).
+    var when = ChatWhen.end
+    /// The engine has it for the turn that runs, under this id. Empty while it is on its way there.
+    var given: String? = nil
+    /// The harness begins the next turn with it, should this one end before it is read.
+    var stays = false
+    var written = ContinuousClock.now
+    /// The turn is stopped for it, and it says so to the model.
+    var stopped = false
     /// The app's own: a failure of the project's check that goes back (`CheckMessage`).
     var returned: Bool { CheckMessage.isOne(text) }
 }
@@ -1339,6 +1348,8 @@ enum ChatComposerAction: Equatable, Sendable {
 /// end, and while a card waits that can be refused they answer it.
 enum ChatComposerSend: Equatable, Sendable {
     case send, queue
+    /// The model reads it after the step under way.
+    case add
     /// Refuses the card, with the words as what to do instead.
     case deny
     /// Plans on, with the words as what to change.
@@ -1348,11 +1359,11 @@ enum ChatComposerSend: Equatable, Sendable {
 
     /// Nil with nothing to send. `card`: the approval that what is written answers (`ChatSessionController.answering`).
     /// `question`: it answers a question (`ChatSessionController.questioned`).
-    static func of(_ status: ChatSession.Status, draft: String, attachments: Int = 0, card: ChatApproval? = nil, question: Bool = false) -> ChatComposerSend? {
+    static func of(_ status: ChatSession.Status, draft: String, attachments: Int = 0, card: ChatApproval? = nil, question: Bool = false, adds: Bool = false) -> ChatComposerSend? {
         if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, attachments == 0 { return nil }
         if let card { return card.plan != nil ? .revise : .deny }
         if question { return .answer }
-        return ChatComposerAction.of(status, draft: draft, attachments: attachments) == .stop ? .queue : .send
+        return ChatComposerAction.of(status, draft: draft, attachments: attachments) == .stop ? adds ? .add : .queue : .send
     }
 
     /// What the button says beside its arrow, where it does something else than send. Nil for Send.
@@ -1360,6 +1371,7 @@ enum ChatComposerSend: Equatable, Sendable {
         switch self {
         case .send: nil
         case .queue: "Queue"
+        case .add: "Add"
         case .deny: "Deny with This"
         case .revise: "Keep Planning"
         case .answer: "Reply with This"
@@ -1372,6 +1384,7 @@ enum ChatComposerSend: Equatable, Sendable {
         switch self {
         case .send: "Send (Return)"
         case .queue: "Queue (Return): it is sent when \(name) finishes"
+        case .add: "Add to what \(name) does (Return): it reads this after its step, and goes on"
         case .deny: "Deny, and tell \(name) this instead (Return)"
         case .revise: "Keep planning, with this changed (Return)"
         case .answer: "Answer \(name) with this, in place of the choices (Return)"
@@ -1671,8 +1684,8 @@ extension ChatSessionController {
         }
     }
 
-    /// Return in the composer: sends the message, and while a turn runs queues it for when the turn has ended, as
-    /// Claude Code and Codex do in their terminals. While a card waits, what the composer holds answers it (see `reply`).
+    /// Return in the composer: sends the message, and while a turn runs adds it to what the model does: it is read after the step
+    /// under way, as in the terminals of most harnesses. While a card waits, what the composer holds answers it (see `reply`).
     func enter() async throws {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines), files = attachments
         if answering != nil || questioned != nil, !text.isEmpty || !files.isEmpty {
@@ -1685,7 +1698,7 @@ extension ChatSessionController {
             }
         } else if held != nil || ChatComposerAction.of(status, draft: draft, attachments: attachments.count) == .stop {
             // Behind what waits for the engine too: it would overtake it.
-            queue()
+            queue(adds ? .step : .end)
         } else {
             try await submit()
         }
@@ -1763,7 +1776,7 @@ extension ChatSessionController {
     /// goes before the answer.
     var sending: ChatComposerSend? {
         guard folderTrust == nil else { return nil }
-        let does = ChatComposerSend.of(status, draft: draft, attachments: attachments.count, card: answering?.approval, question: questioned != nil)
+        let does = ChatComposerSend.of(status, draft: draft, attachments: attachments.count, card: answering?.approval, question: questioned != nil, adds: adds)
         return does == .send && held != nil ? .queue : does
     }
 
@@ -1775,7 +1788,7 @@ extension ChatSessionController {
             return waiting.approval.plan != nil ? "Tell \(name) what to change in the plan…" : "Tell \(name) what to do instead…"
         }
         if questioned != nil { return "Answer in your own words…" }
-        if ChatComposerAction.of(status, draft: "") == .stop { return "Queue a message for \(name)…" }
+        if ChatComposerAction.of(status, draft: "") == .stop { return (adds ? "Add" : "Queue") + " a message for \(name)…" }
         guard loaded, said.isEmpty else { return "Reply to \(name)…" }
         return Self.opening(folder, fits)
     }
@@ -1829,13 +1842,17 @@ extension ChatSessionController {
     }
     static let beside = "What to do instead is in the message that comes with this."
 
-    /// Keeps the message for when the turn that runs has ended. Nothing to send keeps nothing.
-    func queue() {
+    /// Keeps the message for when the turn that runs has ended, or for the end of its step. Nothing to send keeps nothing.
+    func queue(_ when: ChatWhen = .end) {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return }
-        queued.append(ChatQueuedMessage(text: text, attachments: attachments))
+        var message = ChatQueuedMessage(text: text, attachments: attachments)
+        // A command is the harness's to run, and it takes none before the turn's end.
+        if when == .step, command(in: message) == nil { message.when = .step }
+        queued.append(message)
         draft = ""
         attachments = []
+        give()
     }
     /// Takes a queued message back: it is not sent.
     func unqueue(_ id: UUID) {
@@ -1850,6 +1867,7 @@ extension ChatSessionController {
     func turnOver(_ stop: ChatTurn.Stop) {
         opening = false
         line?.leave()
+        givenBack(stop)
         // A message sent with Send Now goes first, alone, whichever way the turn ended (see `sendNow`).
         if sendJumping() { return }
         // What was kept from before waits for the person's word, also after a turn.
@@ -1866,6 +1884,8 @@ extension ChatSessionController {
             queued = instead + commands.map { var kept = $0; kept.kept = true; return kept }
             guard !instead.isEmpty else { return }
         }
+        // The next turn begins with one the harness has, and its end sends the rest.
+        guard !queued.contains(where: { $0.given != nil }) else { return }
         // The answer to a card goes on at once, as the turn would have.
         if queued.contains(where: \.instead) { line?.pass() } else if line?.enter(self) == false { return }
         goOn()
@@ -1875,7 +1895,7 @@ extension ChatSessionController {
         guard !queued.isEmpty else { return }
         // A failure that the check was to send back is not the person's to go on with.
         if queued.contains(where: \.returned) { checker?.withdrawn() }
-        let words = queued.filter { !$0.returned }.map(\.text) + [draft.trimmingCharacters(in: .whitespacesAndNewlines)]
+        let words = queued.filter { !$0.returned }.map { ChatMidway.plain($0.text) } + [draft.trimmingCharacters(in: .whitespacesAndNewlines)]
         draft = words.filter { !$0.isEmpty }.joined(separator: "\n\n")
         attachments = queued.flatMap(\.attachments) + attachments.filter { file in !queued.contains { $0.attachments.contains(file) } }
         queued = []

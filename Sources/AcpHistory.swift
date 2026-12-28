@@ -89,7 +89,7 @@ enum AcpHistory {
     /// a line that names the command's shell.
     static func stopped(_ output: String) -> Bool {
         let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.hasPrefix("[Operation Cancelled]") || text.hasSuffix("[aborted]") { return true }
+        if text.hasPrefix("[Operation Cancelled]") || text.hasSuffix("[aborted]") || text == "client interrupt" { return true }
         if let last = text.split(separator: "\n").last, last.wholeMatch(of: /Command interrupted by the user \(shell ID: \w+\)\.?/) != nil { return true }
         guard !text.isEmpty, text.count <= 200 else { return false }
         return text.firstMatch(of: /(?i)\b(cancell?ed|interrupted)\b/) != nil
@@ -124,8 +124,14 @@ enum AcpHistory {
 
         /// A prompt someone wrote, which begins a turn.
         mutating func prompt(_ text: String) {
-            let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = ChatMidway.bare(text.trimmingCharacters(in: .whitespacesAndNewlines))
             guard !text.isEmpty else { return }
+            // One that was read within a turn stays in it, whatever the records say of the prompt it took the place of.
+            if open, ChatMidway.isOne(text, orStopped: true) {
+                stop = .endTurn
+                events.append(.user(id: next(), ChatUserMessage.restored(text)))
+                return
+            }
             close()
             goesOn = false
             turns += 1

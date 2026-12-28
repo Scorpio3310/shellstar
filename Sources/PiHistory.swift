@@ -57,8 +57,8 @@ struct PiReplay {
         let text = PiRpc.text(message["content"], separator: "\n") ?? ""
         let pictures = (message["content"]?.array ?? []).count { $0["type"]?.string == "image" }
         guard !text.isEmpty || pictures > 0 else { return }
-        if turn != nil { close() }
-        open()
+        if turn != nil, !ChatMidway.isOne(text) { close() }
+        if turn == nil { open() }
         messages += 1
         // Pi keeps a picture's bytes, not its file: the message says how many went with it, but for those of the
         // elements pointed at, whose chips stand for them.

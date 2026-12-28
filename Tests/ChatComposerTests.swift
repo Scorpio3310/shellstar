@@ -78,7 +78,7 @@ extension Tests {
         long.engine = Label.width(engine: "Custom Endpoint")
         long.name = Label.wide("Muse-Glimmer-1.5-30B")
         check(room(650, long) == .init(), "In a chat beside the sidebar the engine is said: \(room(650, long))")
-        let words = [ChatComposerSend.queue, .deny, .revise, .answer].compactMap(\.word)
+        let words = [ChatComposerSend.queue, .add, .deny, .revise, .answer].compactMap(\.word)
         let longest = words.map { ($0 as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: ChatMenuLabel.size)]).width }.max() ?? 0
         check(26 + 8 + longest + 7 + 26 <= ChatChoicesRoom.ending && 26 + 8 + 26 + 8 <= ChatChoicesRoom.least, "The room kept for Stop and Send holds the longest word: \(longest)")
     }
@@ -168,9 +168,9 @@ extension Tests {
         let sent = await chat.asked { try await chat.send("Go") }
         check(sent && chat.refusal == nil, "What the chat refused goes once it does what is asked next")
         _ = await soon { chat.status == .working }
-        check(chat.hint("Claude Code") == "Queue a message for Claude Code…", "While a turn runs the field says that a message waits for its end")
+        check(chat.hint("Claude Code") == "Add a message for Claude Code…", "While a turn runs the field says that a message is added to it")
         chat.draft = "More"
-        check(chat.sending == .queue, "and so does the button")
+        check(chat.sending == .add, "and so does the button")
         chat.draft = ""
 
         // The plan: closed until the person opens it, open until they close it, also once it is done.

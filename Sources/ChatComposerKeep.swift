@@ -19,7 +19,7 @@ extension ChatSessionController {
         guard let index = queued.firstIndex(where: { $0.id == id }) else { return }
         let message = queued.remove(at: index)
         if message.returned { checker?.withdrawn() }
-        draft = [message.text, draft.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        draft = [ChatMidway.plain(message.text), draft.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }.joined(separator: "\n\n")
         attachments = message.attachments + attachments.filter { file in !message.attachments.contains { $0.path == file.path } }
     }
 

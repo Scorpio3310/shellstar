@@ -150,6 +150,12 @@ protocol ChatEngine: AnyObject, Sendable {
     /// it went (the engine shows it as it shows a message sent); false when the harness can't take one mid-turn, or no
     /// turn runs, and the caller sends it its own way.
     func steer(_ message: ChatUserMessage) async throws -> Bool
+    /// Gives the person's message to the turn that runs, which goes on with it: the model reads it after the step under way.
+    /// `stopping`: that step is stopped for it, and nothing else, as subagents that work beside it. An engine that can't do the
+    /// one or the other says `refused`, and has done nothing.
+    func add(_ message: ChatUserMessage, stopping: Bool) async throws -> ChatAdded
+    /// Takes back a message that `add` said waits. False once the model has it, or the harness does and doesn't give it back.
+    func takeBack(_ id: String) async -> Bool
     /// Answers a question with a message the person wrote in the composer, in place of the question's choices: the model
     /// reads it as their answer, in the turn that waits for it. `ticked`: what they had chosen themselves in each part,
     /// which goes along. The engine shows the message as the person's, after the question. False when the harness takes no
@@ -213,6 +219,12 @@ extension ChatEngine {
     }
     /// An engine that says nothing of it takes no message mid-turn: Send Now stops the turn and sends it after.
     func steer(_ message: ChatUserMessage) async throws -> Bool { false }
+    /// An engine that says nothing of it takes a message for the turn as it takes one at once, or not at all.
+    func add(_ message: ChatUserMessage, stopping: Bool) async throws -> ChatAdded {
+        guard !stopping else { return .refused }
+        return try await steer(message) ? .went : .refused
+    }
+    func takeBack(_ id: String) async -> Bool { false }
     /// An engine that says nothing of it takes only what its questions offer.
     func answer(_ question: String, saying message: ChatUserMessage, with ticked: [[String]]) async throws -> Bool { false }
 }

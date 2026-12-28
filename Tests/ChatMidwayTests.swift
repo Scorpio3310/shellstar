@@ -1,0 +1,605 @@
+import Foundation
+import Synchronization
+
+// A message while a turn runs (ChatMidway.swift): each engine's way with it, and the queue's. What the made-up agents say is cut
+// from what the real ones said in the VM on 27 December 2026.
+
+/// A value that programs and checks share.
+private final class MidwayBox<Value: Sendable>: Sendable {
+    private let state: Mutex<Value>
+    init(_ value: Value) { state = Mutex(value) }
+    var value: Value { state.withLock { $0 } }
+    func set(_ value: Value) { state.withLock { $0 = value } }
+}
+
+/// An ACP agent that does what a check says, and writes down the prompts and cancels it had.
+private final class StepAgent: Sendable {
+    let program: MadeProgram
+    private struct Had { var prompts: [AcpJSON] = [], open: [AcpJSON] = [], cancels = 0 }
+    private let had = Mutex(Had())
+    var prompts: [AcpJSON] { had.withLock { $0.prompts } }
+    var cancels: Int { had.withLock { $0.cancels } }
+    var words: [String] { prompts.map { ($0["params"]?["prompt"]?.array ?? []).compactMap { $0["text"]?.string }.joined(separator: " | ") } }
+
+    /// `cancelled`: which cancel it hears. `takes`: what it does with a prompt after the first.
+    init(_ harness: String, cancelled: Int = 1, takes: @escaping @Sendable (StepAgent, AcpJSON) -> Void = { _, _ in }, other: @escaping @Sendable (MadeProgram, String, AcpJSON) -> Bool = { _, _, _ in false }) {
+        let owner = MidwayBox<StepAgent?>(nil)
+        program = MadeProgram.acp(AcpScript.asking(harness)) { program, method, said in
+            guard let agent = owner.value else { return false }
+            switch method {
+            case "session/prompt":
+                let count = agent.had.withLock { $0.prompts.append(said); $0.open.append(said); return $0.prompts.count }
+                if count > 1 { takes(agent, said) }
+                return true
+            case "session/cancel":
+                let open = agent.had.withLock { had -> [AcpJSON] in
+                    had.cancels += 1
+                    guard had.cancels == cancelled else { return [] }
+                    defer { had.open = [] }
+                    return had.open
+                }
+                for prompt in open { program.reply(prompt, #"{"stopReason":"cancelled"}"#) }
+                return true
+            default: return other(program, method, said)
+            }
+        }
+        owner.set(self)
+    }
+
+    func begin(_ id: String) { program.update(#"{"sessionUpdate":"tool_call","toolCallId":"\#(id)","title":"npm test","kind":"execute","status":"in_progress","rawInput":{"command":"npm test"}}"#) }
+    func end(_ id: String, _ status: String = "completed") { program.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"\#(id)","status":"\#(status)","content":[{"type":"content","content":{"type":"text","text":"ok"}}]}"#) }
+    func says(_ text: String, _ message: String) { program.update(#"{"sessionUpdate":"agent_message_chunk","messageId":"\#(message)","content":{"type":"text","text":"\#(text)"}}"#) }
+    private func answered(_ prompt: AcpJSON) { had.withLock { $0.open.removeAll { $0["id"] == prompt["id"] } } }
+    func over(_ prompt: AcpJSON) { answered(prompt); program.reply(prompt, #"{"stopReason":"end_turn"}"#) }
+    func over(_ prompt: Int) { over(prompts[prompt]) }
+    func refuse(_ prompt: AcpJSON, _ words: String) { answered(prompt); program.refuse(prompt, words) }
+}
+
+extension Tests {
+    /// Part of SHELLSTAR_TEST_ONLY=chatcommands, and alone SHELLSTAR_TEST_ONLY=midway.
+    static func chatMidway() async throws {
+        chatMidwayLine()
+        try await chatMidwayBetween()
+        try await chatMidwayBetweenTurns()
+        try await chatMidwayOwnWays()
+        try await chatMidwayAgain()
+        try await chatMidwayPi()
+        try await chatMidwayCodex()
+        try await chatMidwayClaude()
+        try await chatMidwayQueue()
+        try await chatMidwayQueueEnds()
+        await chatMidwayWords()
+    }
+
+    nonisolated private static func users(_ chat: ChatTranscript) -> [String] {
+        chat.turns.flatMap(\.items).compactMap { item in
+            switch item.content {
+            case .user(let message): ChatUndo.parted(message.text).text
+            case .tool: item.id
+            case .assistant(let text): "“" + text.text + "”"
+            default: nil
+            }
+        }
+    }
+    private static func message(_ text: String) -> ChatUserMessage { ChatUserMessage(text: ChatMidway.told(text)) }
+
+    static func chatMidwayLine() {
+        let told = ChatMidway.told("How far are you?"), parted = ChatUndo.parted(told)
+        check(told == "How far are you?\n\n" + ChatMidway.line && parted == .init(text: "How far are you?", notes: [], midway: ChatMidway.line) && ChatMidway.isOne(told),
+              "A message for the turn that runs goes with a line for the model, which the bubble has apart: \(parted)")
+        check(ChatMidway.told("", stopping: true) == ChatMidway.stopped && ChatUndo.parted(ChatMidway.stopped) == .init(text: "", notes: [], midway: ChatMidway.stopped),
+              "One of files alone has the line alone, and one a step was stopped for says that")
+        check(!ChatMidway.isOne("Go on") && !ChatMidway.isOne(ChatMidway.line + "\nand more") && ChatUndo.parted("(Sent while you were away.)").midway == nil, "Words that only look like it stay the person's")
+        check(ChatMidway.caption(ChatMidway.line[...]) == "Read while it worked" && ChatMidway.caption(ChatMidway.stopped[...]) == "Its step was stopped for this", "What the bubble says of each")
+    }
+
+    /// An agent without a way of its own: the prompt is cancelled once a step is over, and the message goes in its place, in the same turn.
+    static func chatMidwayBetween() async throws {
+        for harness in ["vibe", "copilot", "omp"] {
+            let agent = StepAgent(harness), engine = AcpEngine(harness: harness, grace: .milliseconds(600)) { _, _ in agent.program.agent }, watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+            let idle = try await engine.add(message("Nothing runs"), stopping: false)
+            check(idle == .refused && agent.prompts.isEmpty, "\(harness): with no turn running a message is left to be sent as one of its own")
+            try await engine.send(ChatUserMessage(text: "Go"))
+            agent.begin("a")
+            agent.begin("b")
+            await watch.wait { $0.item("b") != nil }
+            let became = try await engine.add(message("Also the tax"), stopping: false)
+            agent.end("a")
+            try await Task.sleep(for: AcpEngine.pause + .milliseconds(120))
+            check(agent.cancels == 0 && users(watch.chat) == ["Go", "a", "b"], "\(harness): while a call of the step is under way the message waits: \(became) \(agent.cancels) \(users(watch.chat))")
+            // The next call of a program that the model wrote begins as the one before ends.
+            agent.end("b")
+            agent.begin("c")
+            try await Task.sleep(for: AcpEngine.pause + .milliseconds(120))
+            check(agent.cancels == 0, "\(harness): a call that begins as the last one ends is of the same step")
+            agent.end("c")
+            var chat = await watch.wait { users($0).last == "Also the tax" }
+            check(agent.cancels == 1 && agent.words == ["Go", ChatMidway.told("Also the tax")] && chat.turns.count == 1 && chat.openTurn != nil && users(chat) == ["Go", "a", "b", "c", "Also the tax"],
+                  "\(harness): then the prompt is cancelled and the message goes in its place, in the same turn: \(agent.cancels) \(agent.words) \(users(chat))")
+            check(["a", "b", "c"].allSatisfy { id in if case .tool(let call)? = chat.item(id)?.content { call.status == .done } else { false } }, "\(harness): and what the step did stays done")
+            agent.program.words("Both are done.")
+            agent.over(1)
+            chat = await watch.wait { $0.openTurn == nil }
+            check(chat.turns.map(\.stop) == [.endTurn] && users(chat).last == "“Both are done.”" && chat.acpNotices.isEmpty, "\(harness): the turn goes on with it and ends once: \(chat.turns.map(\.stop)) \(users(chat))")
+            await engine.stop()
+        }
+    }
+
+    /// What can come between: it is taken back, the turn is stopped or ends, the cancel isn't heard at once, a step is stopped for it, and
+    /// Mistral Vibe's subagents work beside it.
+    static func chatMidwayBetweenTurns() async throws {
+        func begun(_ agent: StepAgent, _ harness: String = "vibe") async throws -> (AcpEngine, AcpWatch) {
+            let engine = AcpEngine(harness: harness, grace: .milliseconds(600)) { _, _ in agent.program.agent }, watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+            try await engine.send(ChatUserMessage(text: "Go"))
+            agent.begin("a")
+            await watch.wait { $0.item("a") != nil }
+            return (engine, watch)
+        }
+        func id(_ added: ChatAdded) -> String { if case .waits(let id, _) = added { id } else { "" } }
+
+        var agent = StepAgent("vibe"), (engine, watch) = try await begun(agent)
+        let first = try await engine.add(message("One"), stopping: false), second = try await engine.add(message("Two"), stopping: false)
+        let back = await engine.takeBack(id(first)), again = await engine.takeBack(id(first))
+        _ = try await engine.add(message("Three"), stopping: false)
+        agent.end("a")
+        var chat = await watch.wait { users($0).last == "Three" }
+        check(back && !again && agent.prompts.count == 2 && agent.words.last == ["Two", "Three"].map { ChatMidway.told($0) }.joined(separator: " | ") && users(chat) == ["Go", "a", "Two", "Three"],
+              "One that waits can be taken back, and the others go together, in their order: \(agent.words) \(users(chat))")
+        let late = await engine.takeBack(id(second))
+        check(!late, "and not once the model has it")
+        // The turn ends before the step after it: nothing is cancelled, and the chat has the message.
+        _ = try await engine.add(message("Four"), stopping: false)
+        agent.over(1)
+        chat = await watch.wait { $0.openTurn == nil }
+        try await Task.sleep(for: AcpEngine.pause + .milliseconds(100))
+        check(agent.cancels == 1 && agent.prompts.count == 2 && chat.turns.count == 1 && !users(chat).contains("Four"), "A turn that ends first leaves it to the chat: \(agent.cancels) \(users(chat))")
+        await engine.stop()
+
+        // Stop while it waits, and while the prompt is on its way out for it.
+        for passing in [false, true] {
+            agent = StepAgent("vibe", cancelled: passing ? 2 : 1)
+            (engine, watch) = try await begun(agent)
+            _ = try await engine.add(message("Later"), stopping: false)
+            if passing { agent.end("a"); _ = await commandSoon { agent.cancels == 1 } }
+            await engine.interrupt()
+            chat = await watch.wait { $0.openTurn == nil }
+            try await Task.sleep(for: AcpEngine.pause + .milliseconds(100))
+            check(chat.turns.map(\.stop) == [.cancelled] && agent.prompts.count == 1 && !users(chat).contains("Later"), "Stop ends the turn, and nothing goes after it (\(passing ? "with" : "without") a cancel under way): \(chat.turns.map(\.stop)) \(agent.words)")
+            await engine.stop()
+        }
+
+        // The first cancel fell between two requests, and nobody heard it.
+        agent = StepAgent("vibe", cancelled: 2)
+        (engine, watch) = try await begun(agent)
+        let waits = try await engine.add(message("Heard?"), stopping: false)
+        agent.end("a")
+        _ = await commandSoon { agent.cancels == 1 }
+        let kept = await engine.takeBack(id(waits))
+        chat = await watch.wait { users($0).last == "Heard?" }
+        check(!kept && agent.cancels == 2 && agent.prompts.count == 2 && chat.turns.count == 1, "A cancel that isn't heard is said again, and until then the message stays with the engine: \(agent.cancels) \(users(chat))")
+        await engine.stop()
+
+        // The step is stopped for it, and nothing else.
+        agent = StepAgent("goose")
+        (engine, watch) = try await begun(agent, "goose")
+        let now = try await engine.add(ChatUserMessage(text: ChatMidway.told("Not that one", stopping: true)), stopping: true)
+        chat = await watch.wait { users($0).last == "Not that one" }
+        check(now != .refused && agent.cancels == 1 && chat.turns.count == 1 && chat.openTurn != nil, "Stop This Step and Send cancels at once, and the turn goes on: \(agent.cancels) \(users(chat))")
+        func status(_ chat: ChatTranscript) -> ChatToolCall.Status? { if case .tool(let call)? = chat.item("a")?.content { call.status } else { nil } }
+        let unsaid = status(chat)
+        agent.end("a", "failed")
+        agent.begin("b")
+        await watch.wait { $0.item("b") != nil }
+        let next = try await engine.add(message("And the total"), stopping: false)
+        agent.end("b")
+        chat = await watch.wait { users($0).last == "And the total" }
+        check(unsaid == .cancelled && status(chat) == .cancelled && next != .refused, "The call it ended reads as stopped, whether the agent says nothing of it or that it failed, and the next step is over in its time: \(String(describing: unsaid)) \(String(describing: status(chat))) \(users(chat))")
+        await engine.stop()
+
+        // A turn that failed is over: its message is no answer to what waited.
+        agent = StepAgent("vibe", cancelled: 9)
+        (engine, watch) = try await begun(agent)
+        _ = try await engine.add(message("Still there?"), stopping: false)
+        agent.end("a")
+        _ = await commandSoon { agent.cancels == 1 }
+        agent.refuse(agent.prompts[0], "The model's server is gone")
+        chat = await watch.wait { $0.openTurn == nil }
+        check(agent.prompts.count == 1 && chat.turns.count == 1 && chat.turns[0].stop != .cancelled, "A prompt that failed ends its turn, and the message stays with the chat: \(chat.turns.map(\.stop))")
+        await engine.stop()
+    }
+
+    /// The agents with a way of their own.
+    static func chatMidwayOwnWays() async throws {
+        func begun(_ agent: StepAgent, _ harness: String) async throws -> (AcpEngine, AcpWatch) {
+            let engine = AcpEngine(harness: harness, grace: .milliseconds(600)) { _, _ in agent.program.agent }, watch = AcpWatch(engine)
+            try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+            try await engine.send(ChatUserMessage(text: "Go"))
+            return (engine, watch)
+        }
+        // OpenCode 1 takes a second prompt into the turn.
+        var agent = StepAgent("opencode"), (engine, watch) = try await begun(agent, "opencode")
+        agent.says("I look.", "m1")
+        agent.begin("a")
+        await watch.wait { $0.item("a") != nil }
+        _ = try await engine.add(message("Also the tax"), stopping: false)
+        try await Task.sleep(for: .milliseconds(80))
+        let before = users(watch.chat)
+        agent.end("a")
+        var chat = await watch.wait { users($0).last == "Also the tax" }
+        check(agent.prompts.count == 2 && agent.cancels == 0 && before == ["Go", "“I look.”", "a"], "opencode: the message goes as a second prompt, and shows once the step is over: \(agent.words) \(before) \(users(chat))")
+        agent.says("One.", "m2")
+        await watch.wait { users($0).last == "“One.”" }
+        _ = try await engine.add(message("And the total"), stopping: false)
+        agent.says(" More.", "m2")
+        agent.says("Two.", "m3")
+        chat = await watch.wait { users($0).last == "“Two.”" }
+        check(users(chat).suffix(3) == ["“One. More.”", "And the total", "“Two.”"], "opencode: one that came while it wrote stands before what it writes next: \(users(chat))")
+        agent.over(0); agent.over(1)
+        try await Task.sleep(for: .milliseconds(60))
+        let open = watch.chat.openTurn != nil
+        agent.over(2)
+        chat = await watch.wait { $0.openTurn == nil }
+        check(open && chat.turns.map(\.stop) == [.endTurn], "opencode: the turn is over once all its prompts are: \(open) \(chat.turns.map(\.stop))")
+        await engine.stop()
+        // OpenCode 2 refuses it. The turn goes on, and the message waits for the end of the step.
+        agent = StepAgent("opencode", takes: { agent, said in if agent.prompts.count == 2 { agent.refuse(said, "Session already has an active ACP prompt") } })
+        (engine, watch) = try await begun(agent, "opencode")
+        agent.begin("a")
+        await watch.wait { $0.item("a") != nil }
+        _ = try await engine.add(message("Also the tax"), stopping: false)
+        try await Task.sleep(for: .milliseconds(80))
+        let stands = watch.chat.openTurn != nil && watch.chat.acpNotices.isEmpty
+        agent.end("a")
+        chat = await watch.wait { users($0).last == "Also the tax" }
+        check(stands && agent.cancels == 1 && agent.prompts.count == 3 && chat.turns.count == 1, "opencode 2: a prompt that is refused leaves the turn as it is, and goes after the step: \(agent.cancels) \(agent.words) \(users(chat))")
+        await engine.stop()
+
+        // Goose has a request for it, with its run's id, and says the message back as the model reads it.
+        for refuses in [false, true] {
+            let box = MidwayBox<AcpJSON?>(nil)
+            agent = StepAgent("goose", other: { program, method, said in
+                guard method == "_goose/unstable/session/steer" else { return false }
+                box.set(said["params"])
+                if refuses { program.refuse(said, "Invalid params") } else { program.reply(said, #"{"runId":"run_1","messageId":"steer_1"}"#) }
+                return true
+            })
+            (engine, watch) = try await begun(agent, "goose")
+            agent.program.update(#"{"sessionUpdate":"session_info_update","_meta":{"goose":{"activeRunId":"run_1"}}}"#)
+            agent.begin("a")
+            await watch.wait { $0.item("a") != nil }
+            _ = try await engine.add(message("Also the tax"), stopping: false)
+            agent.end("a")
+            if !refuses {
+                try await Task.sleep(for: AcpEngine.pause + .milliseconds(100))
+                let quiet = users(watch.chat)
+                agent.program.update(#"{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"Also the tax"},"messageId":"steer_1","_meta":{"goose":{"messageId":"steer_1","steer":true}}}"#)
+                chat = await watch.wait { users($0).last == "Also the tax" }
+                check(box.value?["expectedRunId"]?.string == "run_1" && box.value?["prompt"]?.array?.first?["text"]?.string == ChatMidway.told("Also the tax") && quiet == ["Go", "a"] && agent.cancels == 0 && agent.prompts.count == 1,
+                      "goose: the message goes by its own request, and shows once Goose says it back: \(box.value?.text ?? "-") \(quiet)")
+            } else {
+                chat = await watch.wait { users($0).last == "Also the tax" }
+                check(agent.cancels == 1 && agent.prompts.count == 2 && chat.turns.count == 1, "goose: refused, it waits for the end of the step as with any other: \(agent.cancels) \(users(chat))")
+            }
+            await engine.stop()
+        }
+
+        // Hermes Agent has a command for it, which it answers at once.
+        agent = StepAgent("hermes", takes: { agent, said in
+            agent.program.words("\u{23E9} Steer queued for the active turn: Also the tax")
+            agent.over(said)
+        })
+        (engine, watch) = try await begun(agent, "hermes")
+        agent.program.words("I look.")
+        await watch.wait { users($0).last == "“I look.”" }
+        let early = try await engine.add(message("Also the tax"), stopping: false)
+        try await Task.sleep(for: .milliseconds(60))
+        let held = agent.prompts.count
+        agent.begin("a")
+        _ = await commandSoon { agent.prompts.count == 2 }
+        agent.end("a")
+        chat = await watch.wait { users($0).last == "Also the tax" }
+        check(early != .refused && held == 1 && agent.words.last == "/steer " + ChatMidway.told("Also the tax") && users(chat) == ["Go", "“I look.”", "a", "Also the tax"] && chat.openTurn != nil,
+              "hermes: the message goes as /steer once a call is under way, and what Hermes says of it isn't shown: \(held) \(agent.words) \(users(chat))")
+        await engine.stop()
+
+        // Qwen Code asks for it.
+        agent = StepAgent("qwen")
+        (engine, watch) = try await begun(agent, "qwen")
+        func drain(_ id: Int, _ more: String = "") { agent.program.say(#"{"jsonrpc":"2.0","id":\#(id),"method":"craft/drainMidTurnQueue","params":{"sessionId":"ses_1"\#(more)}}"#) }
+        drain(70)
+        _ = await commandSoon { agent.program.answer(to: 70) != nil }
+        agent.begin("a")
+        await watch.wait { $0.item("a") != nil }
+        _ = try await engine.add(message("Also the tax"), stopping: false)
+        agent.end("a")
+        try await Task.sleep(for: AcpEngine.pause + .milliseconds(100))
+        drain(71); drain(72); drain(73, #","waitForUserInput":true"#)
+        _ = await commandSoon { agent.program.answer(to: 73) != nil }
+        chat = await watch.wait { users($0).last == "Also the tax" }
+        check(agent.program.answer(to: 70)?["result"]?["messages"] == .array([]) && agent.program.answer(to: 71)?["result"]?["messages"] == .array([.string(ChatMidway.told("Also the tax"))]) && agent.program.answer(to: 72)?["result"]?["messages"] == .array([])
+              && agent.program.answer(to: 73)?["error"] != nil && agent.cancels == 0 && agent.prompts.count == 1 && chat.acpNotices.isEmpty,
+              "qwen: it is asked for what waits after each step, is told of nothing too, and has each message once: \(agent.program.answer(to: 70)?.text ?? "-") \(agent.program.answer(to: 71)?.text ?? "-")")
+        await engine.stop()
+    }
+
+    /// A conversation that the agent says again: a message read within a turn stays in it, by its line, and what Copilot in its Autopilot
+    /// told itself, in messages that say nothing, is no message.
+    static func chatMidwayAgain() async throws {
+        let agent = StepAgent("copilot", other: { program, method, said in
+            guard method == "session/load" else { return false }
+            func user(_ text: String) { program.update(#"{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":\#(AcpJSON.string(text).text)}}"#) }
+            user("Go"); program.words("One."); user(""); program.words(" Two."); user(""); user(ChatMidway.told("Also the tax")); program.words("Three."); user("Then the notes"); program.words("Four.")
+            return false
+        })
+        let engine = AcpEngine(harness: "copilot", grace: .milliseconds(600)) { _, _ in agent.program.agent }, watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask, resume: "ses_1"))
+        let chat = await watch.wait { users($0).last == "“Four.”" }
+        check(chat.turns.count == 2 && !users(chat).contains("") && users(chat).filter { !$0.hasPrefix("“") } == ["Go", "Also the tax", "Then the notes"] && chat.turns[0].items.contains { if case .user(let message) = $0.content { ChatMidway.isOne(message.text) } else { false } },
+              "Said again, it stands in the turn it was read in, and empty messages are none: \(chat.turns.count) \(users(chat))")
+        await engine.stop()
+    }
+
+    /// Pi's `steer`, and `clear_queue`, which gives back what waits.
+    static func chatMidwayPi() async throws {
+        let box = MidwayBox<[String]>([])
+        let program = MadeProgram.pi { program, type, said in
+            switch type {
+            case "steer": box.set(box.value + [said["message"]?.string ?? ""]); program.done(said, #"{"disposition":"queued"}"#); return true
+            case "clear_queue":
+                let all = box.value
+                box.set([])
+                program.done(said, #"{"steering":[\#(all.map { PiJSON.string($0).text }.joined(separator: ","))],"followUp":[]}"#)
+                return true
+            default: return false
+            }
+        }
+        let engine = PiRpcEngine(extensionFile: "/x/pi-chat.js", grace: .seconds(20)) { _, _ in program.program }, events = EventLog(engine.events)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .bypass))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        program.say(#"{"type":"agent_start"}"#)
+        program.say(#"{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Go"}]}}"#)
+        _ = await commandSoon { (try? await engine.add(message("First"), stopping: false)) != .refused }
+        guard case .waits(let second, _) = try await engine.add(message("Second"), stopping: false), case .waits = try await engine.add(message("Third"), stopping: false) else { return check(false, "pi: it takes them") }
+        let back = await engine.takeBack(second)
+        check(back && box.value == ["First", "Third"].map { ChatMidway.told($0) }, "pi: one is taken back, and the others go in again in their order: \(box.value)")
+        func shown() -> [String] { events.all.compactMap { if case .user(_, let message) = $0 { ChatUndo.parted(message.text).text } else { nil } } }
+        let quiet = shown()
+        program.say(#"{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":\#(PiJSON.string(ChatMidway.told("First")).text)}]}}"#)
+        let read = await commandSoon { shown() == ["Go", "First"] }
+        program.say(#"{"type":"agent_settled"}"#)
+        let over = await events.wait { $0.contains { if case .turnEnded(.endTurn, _) = $0 { true } else { false } } }, cleared = await commandSoon { box.value.isEmpty }
+        check(quiet == ["Go"] && read && over && cleared && shown() == ["Go", "First"], "pi: a message shows as the model reads it, and one that it hasn't read by the run's end is Pi's no more: \(shown()) \(over) \(cleared)")
+        await engine.stop()
+    }
+    /// Codex says the message back as the model reads it.
+    static func chatMidwayCodex() async throws {
+        let thread = "019b3c2e-8f41-7a52-9d0e-3c5a1f2b7e10"
+        func turn(_ status: String) -> String { #"{"id":"t-1","items":[],"status":"\#(status)","error":null,"startedAt":1797300010,"completedAt":null,"durationMs":null,"rootTurnId":null,"clientTurnId":null}"# }
+        func item(_ client: String, _ text: String) -> CodexScript.Step {
+            .server(#"{"method":"item/completed","params":{"threadId":"\#(thread)","turnId":"t-1","item":{"type":"userMessage","id":"u-\#(client)","clientId":"\#(client)","content":[{"type":"text","text":"\#(text)","text_elements":[]}]}}}"#)
+        }
+        let script = CodexScript(try CodexScript.handshake() + [
+            .app(#"{"id":3,"method":"turn/start","params":{}}"#), .server(#"{"id":3,"result":{"turn":\#(turn("inProgress"))}}"#),
+            .server(#"{"method":"turn/started","params":{"threadId":"\#(thread)","turn":\#(turn("inProgress"))}}"#), item("message-1", "Go"),
+            .app(#"{"id":4,"method":"turn/steer","params":{}}"#), .server(#"{"id":4,"result":{"turnId":"t-1"}}"#),
+            .app(#"{"id":5,"method":"turn/steer","params":{}}"#), .server(#"{"id":5,"error":{"code":-32600,"message":"cannot steer a review turn"}}"#),
+            .app(#"{"id":6,"method":"turn/steer","params":{}}"#), item("message-4", "And the total"), .server(#"{"id":6,"result":{"turnId":"t-1"}}"#), item("message-2", "Also the tax"),
+        ])
+        let engine = CodexAppServerEngine(messages: "message", patience: .seconds(2)) { _, _ in script.connection }, events = EventLog(engine.events)
+        try await engine.start(ChatStart(folder: "/p", model: "m", permission: .auto))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        _ = await events.wait { $0.contains { if case .turnStarted = $0 { true } else { false } } }
+        func shown() -> [String] { events.all.compactMap { if case .user(let id, let message) = $0 { id + " " + message.text } else { nil } } }
+        let first = try await engine.add(ChatUserMessage(text: "Also the tax"), stopping: false), quiet = shown()
+        let refused = try await engine.add(ChatUserMessage(text: "Not in a review"), stopping: false), taken = await engine.takeBack("message-2")
+        let third = try await engine.add(ChatUserMessage(text: "And the total"), stopping: false)
+        _ = await commandSoon { shown().count == 3 }
+        check(first == .waits(id: "message-2") && quiet == ["message-1 Go"] && refused == .refused && !taken && third == .waits(id: "message-4") && shown() == ["message-1 Go", "message-4 And the total", "message-2 Also the tax"],
+              "codex: a message shows once Codex says it back, and one it refuses is left to the chat: \(first) \(quiet) \(refused) \(third) \(shown())")
+        await engine.stop()
+    }
+
+    /// Claude Code echoes the message as the model reads it, gives it back when asked in time, and begins the next turn with one that the
+    /// turn left.
+    static func chatMidwayClaude() async throws {
+        let link = CommandLink(), engine = ClaudeStreamEngine(patience: .seconds(2)) { _, _ in link.claude }, watch = EventLog(engine.events)
+        try await engine.start(ChatStart(folder: "/p", model: "m", permission: .ask))
+        if let id = await link.request("initialize") { link.play(#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(id)","response":{"commands":[]}}}"#) }
+        link.play(#"{"type":"system","subtype":"init","session_id":"7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d","model":"m","permissionMode":"default","tools":[],"capabilities":["interrupt_cancel_queued_v1"]}"#)
+        _ = await watch.wait { $0.contains { if case .session(_, "m", _) = $0 { true } else { false } } }
+        try await engine.send(ChatUserMessage(text: "Go"))
+        func shown() -> [String] { watch.all.compactMap { if case .user(_, let message) = $0 { message.text } else { nil } } }
+        func echo(_ id: String, _ text: String) { link.play(#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"\#(text)"}]},"parent_tool_use_id":null,"uuid":"\#(id)","isReplay":true}"#) }
+        guard case .waits(let first, true) = try await engine.add(ChatUserMessage(text: "Also the tax"), stopping: false), case .waits(let second, _) = try await engine.add(ChatUserMessage(text: "And the total"), stopping: false) else { return check(false, "claude: it takes them, and keeps them past the turn") }
+        async let back = engine.takeBack(second)
+        if let id = await link.request("cancel_async_message") { link.play(#"{"type":"control_response","response":{"subtype":"success","request_id":"\#(id)","response":{"cancelled":true}}}"#) }
+        let given = await back, quiet = shown(), named = link.written.last { $0["request"]?["subtype"]?.string == "cancel_async_message" }?["request"]?["message_uuid"]?.string
+        echo(first, "Also the tax")
+        let read = await commandSoon { shown() == ["Go", "Also the tax"] }
+        check(given && named == second && quiet == ["Go"] && read, "claude: a message shows as Claude Code echoes it, and one is taken back by its id: \(given) \(named == second) \(quiet) \(shown())")
+        guard case .waits(let third, _) = try await engine.add(ChatUserMessage(text: "Then deploy"), stopping: false) else { return check(false, "claude: it takes another") }
+        link.play(#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","num_turns":2}"#)
+        _ = await watch.wait { $0.contains { if case .turnEnded = $0 { true } else { false } } }
+        echo(third, "Then deploy")
+        _ = await commandSoon { shown().last == "Then deploy" }
+        let starts = watch.all.compactMap { if case .turnStarted(let id) = $0 { id } else { nil } }
+        check(starts.count == 2 && starts.last == third && shown().last == "Then deploy", "claude: one the turn left begins the next: \(starts.count) \(shown())")
+        await engine.stop()
+    }
+
+    // MARK: The queue
+
+    /// Return while a turn runs, and what the person does with the message until it is read.
+    static func chatMidwayQueue() async throws {
+        let was = ChatSessionController.graceful
+        defer { ChatSessionController.graceful = was }
+        ChatSessionController.graceful = .milliseconds(150)
+        for takes in [ChatTakes.kept, .given] {
+            let fake = FakeChatEngine(harness: "vibe", adding: takes), chat = ChatSessionController(harness: "vibe", folder: "/Users/person/midway", model: "m") { _ in fake }
+            try await chat.send("Go")
+            _ = await commandSoon { chat.status == .working }
+            check(chat.adds && chat.hint("Mistral Vibe") == "Add a message for Mistral Vibe…", "While a turn runs the field says that a message is added to it")
+            chat.draft = "Also the tax"
+            check(chat.sending == .add && ChatComposerSend.add.word == "Add", "and the button that it adds: \(String(describing: chat.sending))")
+            try await chat.enter()
+            let at = await fake.asked
+            check(chat.queued.map(\.when) == [.step] && chat.draft.isEmpty && (takes == .kept || at.last == "send Go"), "Return leaves it over the composer until it is read, and a harness that keeps it has it a moment later: \(at)")
+            _ = await commandSoon { chat.queued.first?.given?.isEmpty == false }
+            let asked = await fake.asked, time = chat.time(of: chat.queued[0])
+            check(asked.last == "add " + ChatMidway.told("Also the tax") && chat.status == .working && time?.words == "Read after this step" && time?.fixed == (takes == .given), "The engine has it for the end of the step: \(asked) \(String(describing: time))")
+            if takes == .kept {
+                await chat.setWhen(chat.queued[0].id, .end)
+                check(chat.queued.map(\.when) == [.end] && chat.queued[0].given == nil && chat.time(of: chat.queued[0])?.words == "Sent when Mistral Vibe finishes", "The other time takes it back from the engine")
+                await chat.setWhen(chat.queued[0].id, .step)
+                _ = await commandSoon { chat.queued.first?.given?.isEmpty == false }
+                await chat.takeToField(chat.queued[0].id)
+                check(chat.queued.isEmpty && chat.draft == "Also the tax", "Edit takes it back into the field")
+                try await chat.enter()
+                chat.draft = "And the total"
+                try await chat.enter()
+                _ = await commandSoon { chat.queued.allSatisfy { $0.given?.isEmpty == false } }
+                await chat.takeOut(chat.queued[1].id)
+                let left = await fake.toBeRead
+                check(chat.queued.map(\.text) == ["Also the tax"] && left == [ChatMidway.told("Also the tax")], "Remove takes one out, of the engine too: \(left)")
+            } else {
+                await chat.takeToField(chat.queued[0].id)
+                await chat.setWhen(chat.queued[0].id, .end)
+                check(chat.queued.map(\.when) == [.step] && chat.draft.isEmpty, "One the harness keeps can't be changed once it has it")
+            }
+            await fake.read()
+            let read = await commandSoon { chat.queued.isEmpty }
+            check(read && chat.turns.count == 1 && users(chat.transcript).last == "Also the tax" && chat.status == .working, "Read, it stands in the turn and waits no more: \(users(chat.transcript))")
+            await fake.say(.turnEnded(.endTurn, usage: nil))
+            _ = await commandSoon { chat.status == .idle }
+            let went = await fake.asked.filter { $0.hasPrefix("send") }
+            check(went == ["send Go"], "and it isn't sent again as the turn ends")
+            await chat.end()
+        }
+    }
+
+    /// The turn's end, for what it left: messages for its step, ones for its end, commands, and one the harness goes on with itself.
+    static func chatMidwayQueueEnds() async throws {
+        func begun(_ takes: ChatTakes, stays: Bool = false, harness: String = "vibe", stopsStep: Bool = false) async throws -> (FakeChatEngine, ChatSessionController) {
+            let fake = FakeChatEngine(harness: harness, adding: takes, stays: stays, stopsStep: stopsStep), chat = ChatSessionController(harness: harness, folder: "/Users/person/midway", model: "m") { _ in fake }
+            try await chat.send("Go")
+            _ = await commandSoon { chat.status == .working }
+            return (fake, chat)
+        }
+        func write(_ chat: ChatSessionController, _ text: String, _ when: ChatWhen = .step) async throws {
+            chat.draft = text
+            if when == .step { try await chat.enter() } else { chat.queue() }
+            if when == .step, chat.command(in: ChatQueuedMessage(text: text)) == nil { _ = await commandSoon { chat.queued.last?.given?.isEmpty == false || chat.queued.last?.when == .end } }
+        }
+        func sent(_ fake: FakeChatEngine) async -> [String] { await fake.asked.filter { $0.hasPrefix("send ") || $0.hasPrefix("run ") || $0 == "interrupt" } }
+
+        // Not read by the turn's end: it goes as the next message, with what waited for that.
+        var (fake, chat) = try await begun(.kept)
+        try await write(chat, "Also the tax")
+        try await write(chat, "Then the notes", .end)
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { chat.queued.isEmpty }
+        var went = await sent(fake)
+        check(went == ["send Go", "send Also the tax\n\nThen the notes"], "What the model hasn't read goes as the turn ends, as the person wrote it: \(went)")
+        await chat.end()
+
+        // Stopped: both are in the composer again.
+        (fake, chat) = try await begun(.kept)
+        try await write(chat, "Also the tax")
+        try await write(chat, "Then the notes", .end)
+        await chat.stop()
+        _ = await commandSoon { chat.queued.isEmpty }
+        went = await sent(fake)
+        check(chat.draft == "Also the tax\n\nThen the notes" && went == ["send Go", "interrupt"], "Stop gives them back to the composer: \(chat.draft.debugDescription)")
+        await chat.end()
+
+        // The harness begins the next turn with it: it isn't sent twice, and what waits goes after that turn.
+        (fake, chat) = try await begun(.kept, stays: true, harness: "claude")
+        try await write(chat, "Also the tax")
+        try await write(chat, "Then the notes", .end)
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        try await Task.sleep(for: .milliseconds(80))
+        let still = chat.queued.map(\.text), quiet = await sent(fake)
+        await fake.say(.turnStarted(id: "next"))
+        await fake.read()
+        _ = await commandSoon { chat.queued.count == 1 }
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { chat.queued.isEmpty }
+        went = await sent(fake)
+        check(still == ["Also the tax", "Then the notes"] && quiet == ["send Go"] && went == ["send Go", "send Then the notes"], "One the harness goes on with isn't sent twice: \(still) \(quiet) \(went)")
+        await chat.end()
+
+        // A harness that takes none now, as Codex in a review: it waits for the end, and says so.
+        (fake, chat) = try await begun(.kept)
+        await fake.refuse()
+        try await write(chat, "Also the tax")
+        check(chat.queued.map(\.when) == [.end] && chat.time(of: chat.queued[0])?.words == "Sent when Mistral Vibe finishes" && chat.status == .working, "One the harness doesn't take now is sent when it finishes, and says so")
+        await fake.refuse(false)
+        // A command of the harness's own waits for the end, with no choice.
+        await fake.say(.commands([ChatCommand(name: "compact", description: "", kind: .engine)]))
+        _ = await commandSoon { chat.command(in: ChatQueuedMessage(text: "/compact")) != nil }
+        chat.draft = "/compact"
+        chat.queue(.step)
+        let command = chat.time(of: chat.queued[1])
+        check(chat.queued[1].when == .end && command?.words == "Runs when Mistral Vibe finishes" && command?.steps == false, "A command waits for the turn's end, and has no other time: \(String(describing: command))")
+        await chat.end()
+
+        // Not at all while the harness has no way that was tried.
+        (fake, chat) = try await begun(.none)
+        chat.draft = "Also the tax"
+        check(chat.sending == .queue && chat.hint("X") == "Queue a message for X…", "A harness that was tried and has no way queues, as before")
+        try await chat.enter()
+        check(chat.queued.map(\.when) == [.end] && chat.time(of: chat.queued[0])?.steps == false, "and offers no other time")
+        await chat.end()
+
+        // Stop This Step and Send: by the engine where it can, else the turn stops and the message begins the next.
+        (fake, chat) = try await begun(.kept, stopsStep: true)
+        try await write(chat, "Not that one")
+        try await chat.stopStep(chat.queued[0].id)
+        let all = await fake.asked
+        check(all.suffix(2) == ["back " + ChatMidway.told("Not that one"), "add! " + ChatMidway.told("Not that one", stopping: true)] && chat.queued.count == 1, "The engine stops the step alone: \(all)")
+        await chat.end()
+        (fake, chat) = try await begun(.kept)
+        try await write(chat, "Not that one")
+        try await chat.stopStep(chat.queued[0].id)
+        _ = await commandSoon { await sent(fake).count == 3 }
+        went = await sent(fake)
+        check(went == ["send Go", "interrupt", "send " + ChatMidway.told("Not that one", stopping: true)], "Elsewhere the turn stops for it: \(went)")
+        check(chat.stopsStep, "Without agents at work it can be chosen")
+        await fake.say(.agent(ChatAgent(id: "one", call: "one", task: "Check the shop", state: .working, began: Date())))
+        _ = await commandSoon { !chat.agents.all.isEmpty }
+        check(!chat.stopsStep && chat.time(of: ChatQueuedMessage(text: "x"))?.stop == nil, "and with agents that would stop too it can't")
+        await chat.end()
+    }
+
+    static func chatMidwayWords() async {
+        let kept = "[OUT-OF-BAND USER MESSAGE \u{2014} a direct message from the user]\n" + ChatMidway.told("Also the tax") + "\n[/OUT-OF-BAND USER MESSAGE]"
+        check(ChatMidway.bare(kept) == ChatMidway.told("Also the tax") && ChatMidway.bare("[OUT-OF-BAND USER MESSAGE]") == "[OUT-OF-BAND USER MESSAGE]", "Hermes Agent's own lines around it are left off: \(ChatMidway.bare(kept).debugDescription)")
+        // Read again from the records it stands in its turn, and the next message begins one.
+        var records = AcpHistory.Builder("vibe")
+        for text in ["Go", ChatMidway.told("Also the tax"), "Then the notes"] { records.prompt(text); records.text("Fine") }
+        var again = ChatTranscript(session: ChatSession(harness: "vibe", folder: "/p", model: "m", permission: .ask))
+        for event in records.events { again.apply(event) }
+        check(again.turns.map { $0.items.count } == [4, 2] && users(again) == ["Go", "“Fine”", "Also the tax", "“Fine”", "Then the notes", "“Fine”"], "The records' turns have it where it was read: \(users(again))")
+        var pi = PiReplay(tag: "p", folder: "/p", window: nil)
+        for text in ["Go", ChatMidway.told("Also the tax"), "Then the notes"] {
+            if let said = PiJSON.parse(#"{"role":"user","content":[{"type":"text","text":\#(PiJSON.string(text).text)}]}"#) { pi.take(said) }
+        }
+        check(pi.end().count { if case .turnStarted = $0 { true } else { false } } == 2, "and Pi's too")
+        var chat = ChatTranscript(session: ChatSession(harness: "vibe", folder: "/p", model: "m", permission: .ask))
+        let now = Date()
+        chat.apply(.turnStarted(id: "t"))
+        check(ChatSessionController.stopping(chat.openTurn, folder: "/p", began: { _ in nil }) == ChatStopping(ends: "Cuts the reply off here"), "Stop This Step and Send says what it ends: the reply")
+        chat.apply(.toolStarted(id: "a", name: "bash", kind: .execute, title: "npm test"))
+        chat.apply(.toolUpdated(id: "a", ChatToolUpdate(status: .running)))
+        check(ChatSessionController.stopping(chat.openTurn, folder: "/p", began: { _ in now.addingTimeInterval(-30) }).words(at: now) == "Ends npm test"
+              && ChatSessionController.stopping(chat.openTurn, folder: "/p", began: { _ in now.addingTimeInterval(-250) }).words(at: now) == "Ends npm test, which has run for 4 min", "a command, and for how long it has run")
+        chat.apply(.toolStarted(id: "b", name: "read_file", kind: .read, title: "a.ts"))
+        chat.apply(.toolUpdated(id: "b", ChatToolUpdate(status: .running)))
+        check(ChatSessionController.stopping(chat.openTurn, folder: "/p", began: { _ in nil }) == ChatStopping(ends: "Ends what it does now"), "or several things")
+        let takes = ["claude", "codex", "pi", "copilot", "qwen", "vibe", "omp", "goose", "opencode", "hermes", "openclaw"].map { ChatCapabilities.standard($0).adding }
+        check(takes == [.kept, .given, .kept, .kept, .kept, .kept, .kept, .given, .given, .given, .none], "Which harness gives a message back until it is read: \(takes)")
+        check(AcpHarness.adding("opencode", version: "1.19.6") == .joins && AcpHarness.adding("opencode", version: "2.6.7") == .between, "OpenCode 2 takes no second prompt")
+    }
+}

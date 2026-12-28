@@ -50,8 +50,12 @@ actor FakeChatEngine: ChatEngine {
     /// `restartsFor`: a mode it takes only as it starts, as Claude Code does the one that never asks.
     /// `standing`: what it says of its effort, as Claude Code does. Without it, it says nothing.
     init(harness: String = "claude", efforts: [String] = [], standing: ChatEffort.Standing = .init(), offeredAtStart: Bool = false, modes: [ChatModeOption] = [],
-         models: [ChatModelOption] = [], steers: Bool = false, takesWords: Bool = false, restartsFor: ChatPermission? = nil, saysLate: Bool = false, waits: Bool = false) {
+         models: [ChatModelOption] = [], steers: Bool = false, takesWords: Bool = false, restartsFor: ChatPermission? = nil, saysLate: Bool = false, waits: Bool = false,
+         adding: ChatTakes? = nil, stays: Bool = false, stopsStep: Bool = false) {
         self.takesWords = takesWords
+        self.adding = adding
+        self.stays = stays
+        self.stopsStep = stopsStep
         self.harness = harness
         self.saysLate = saysLate
         self.waits = waits
@@ -96,6 +100,36 @@ actor FakeChatEngine: ChatEngine {
         asked.append("steer \(message.text)")
         continuation.yield(.user(id: "steer-\(turns)", message))
         return true
+    }
+    /// How it takes a message for the end of a step (`ChatEngine.add`). Nil: as an engine that says nothing of it.
+    private let adding: ChatTakes?, stays: Bool, stopsStep: Bool
+    nonisolated var capabilities: ChatCapabilities {
+        var can = ChatCapabilities.standard(harness)
+        if let adding { (can.adding, can.stopsStep) = (adding, stopsStep) }
+        return can
+    }
+    private var added: [(id: String, message: ChatUserMessage)] = [], adds = 0
+    var toBeRead: [String] { added.map(\.message.text) }
+    func add(_ message: ChatUserMessage, stopping: Bool) async throws -> ChatAdded {
+        guard adding != nil else {
+            if stopping { return .refused }
+            return try await steer(message) ? .went : .refused
+        }
+        guard running, !refusing, adding != ChatTakes.none else { return .refused }
+        asked.append((stopping ? "add! " : "add ") + message.text)
+        adds += 1
+        added.append(("added-\(adds)", message))
+        return .waits(id: "added-\(adds)", stays: stays)
+    }
+    func takeBack(_ id: String) async -> Bool {
+        guard adding == .kept, let place = added.firstIndex(where: { $0.id == id }) else { return false }
+        asked.append("back " + added.remove(at: place).message.text)
+        return true
+    }
+    /// The model reads what waits.
+    func read() {
+        for one in added { continuation.yield(.user(id: one.id, one.message)) }
+        added = []
     }
     func interrupt() async {
         asked.append("interrupt")

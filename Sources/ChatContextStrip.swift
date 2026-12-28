@@ -62,7 +62,7 @@ enum ChatSummary {
         // The person's own messages, but for the harness's commands.
         let said = turns.flatMap { $0.items.filter { $0.parent == nil } }.compactMap { item -> String? in
             guard case .user(let message) = item.content else { return nil }
-            let text = line(message.text)
+            let text = line(ChatMidway.plain(message.text))
             return text.isEmpty || text.hasPrefix("/") ? nil : text
         }
         if !said.isEmpty {

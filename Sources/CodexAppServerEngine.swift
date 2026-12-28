@@ -111,6 +111,8 @@ actor CodexAppServerEngine: ChatEngine {
     private var starting: [CodexAppServer.RequestID: String] = [:]
     /// The message of each `turn/steer` that waits for its response.
     private var steering: [CodexAppServer.RequestID: (id: String, message: ChatUserMessage)] = [:]
+    /// The messages given for the turn that runs which Codex hasn't said back: it does that as the model reads them.
+    private var added: [String: ChatUserMessage] = [:]
     private var messages = 0
     /// The app's ids of its messages, and the server's items of them: both are in the transcript already.
     private var sent: Set<String> = [], own: Set<String> = []
@@ -416,6 +418,25 @@ actor CodexAppServerEngine: ChatEngine {
             return false
         }
         return true
+    }
+
+    /// The same as `steer`, but the message comes into the chat as the model reads it, after the step under way. Codex has no call
+    /// that gives it back.
+    func add(_ message: ChatUserMessage, stopping now: Bool) async throws -> ChatAdded {
+        guard !now, connection != nil, !ended, let thread else { return .refused }
+        guard let turn, sending.isEmpty else { return try await steer(message) ? .went : .refused }
+        messages += 1
+        let id = "\(tag)-\(messages)"
+        sent.insert(id)
+        added[id] = message
+        let reply = try? await request(.turnSteer(.init(threadId: thread, expectedTurnId: turn, input: Self.input(message), clientUserMessageId: id)))
+        if case .failed? = reply { added[id] = nil }
+        guard reply != nil, added[id] != nil || own.contains(id) else {
+            added[id] = nil
+            sent.remove(id)
+            return .refused
+        }
+        return .waits(id: id)
     }
 
     func interrupt() async {
@@ -1666,6 +1687,10 @@ actor CodexAppServerEngine: ChatEngine {
     /// The person's message as the server says it back. The app's own is in the transcript already, as it was sent.
     private func user(_ message: CodexAppServer.UserMessage, turn: String) {
         if let client = message.clientId, sent.contains(client) {
+            if let waited = added.removeValue(forKey: client) {
+                own.insert(client)
+                emit(.user(id: client, waited))
+            }
             own.insert(message.id)
             unsaid.remove(turn)
             return

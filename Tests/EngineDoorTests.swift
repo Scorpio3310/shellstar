@@ -21,8 +21,8 @@ extension Tests {
         try await doorWall()
     }
 
-    private static func judged(_ body: String, _ path: String = "/v1/chat/completions", online: Bool = false, away: (String) -> String? = { _ in nil }) -> EngineAsk {
-        EngineAsk.judge(Array(body.utf8), path: path, online: online, away: away)
+    private static func judged(_ body: String, _ path: String = "/v1/chat/completions", online: Bool = false, why: LocalServices.Why? = nil, away: (String) -> String? = { _ in nil }) -> EngineAsk {
+        EngineAsk.judge(Array(body.utf8), path: path, why: why ?? (online ? .sites : .internet), away: away)
     }
     private static func said(_ ask: EngineAsk) -> String? { if case .pass(let other?) = ask.verdict { String(decoding: other, as: UTF8.self) } else { nil } }
     private static func object(_ text: String?) -> [String: Any] { text.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:] }
@@ -74,6 +74,15 @@ extension Tests {
         check(judged(search, "/v1/messages", online: true).verdict == .pass(nil), "With the internet open but for some sites the engine may search")
         guard case .refuse(400, let past) = judged(#"{"tools":[{"type":"web_fetch_20250910"}]}"#, "/v1/messages", online: true).verdict else { return check(false, "It may not fetch") }
         check(past.contains("past the sites that the person blocked"), "but not fetch a page, which could be a blocked one: \(past)")
+
+        // Codex's search, by what holds the chat, and the reason that its model reads.
+        let asks = #"{"model":"m","instructions":"You are Codex.","input":[],"tools":[{"type":"function","name":"shell"},{"type":"web_search"}]}"#
+        let closed = judged(asks, "/v1/responses", why: .folder), told2 = object(said(closed))["instructions"] as? String ?? ""
+        check(closed.cut == ["web_search"] && told2.contains("Web search is off in this chat: the person keeps this chat to its folder") && !told2.contains("Block Internet"), "A chat whose folder closes the internet gets no search of the engine's: \(told2)")
+        check([LocalServices.Why.sites, .network].allSatisfy { judged(asks, "/v1/responses", why: $0).verdict == .pass(nil) }, "One with the internet does")
+        let fetch = #"{"model":"m","input":[],"tools":[{"type":"mcp"},{"type":"function","name":"b"}]}"#
+        let reasons = [LocalServices.Why.internet, .folder, .sites, .network].map { object(said(judged(fetch, "/v1/responses", why: $0)))["instructions"] as? String ?? "" }
+        check(Set(reasons).count == 4 && reasons.allSatisfy { $0.hasPrefix("Not available in this chat: mcp") && $0.hasSuffix("Don't look for another way.") } && reasons.filter { $0.contains("sites that the person blocked") } == [reasons[2]], "The model hears of blocked sites only where some are: \(reasons)")
 
         // What nobody knows to be the model's.
         let more = judged(#"{"model":"m","mcp_servers":[{"url":"https://example.com"}],"messages":[],"web_search_options":{},"Tools":[{"type":"web_search"}],"stream":true}"#, "/v1/messages")
@@ -153,12 +162,12 @@ extension Tests {
                      #"{"messages":[{"type":"text","Type":"image_url"}]}"#, "{\"a\":" + String(repeating: "[", count: 400) + String(repeating: "]", count: 400) + "}"] {
             check(judged(body).verdict == .refuse(400, EngineAsk.unread), "What isn't read for certain doesn't go on: \(body.prefix(60))")
         }
-        check(EngineAsk.judge(Array(#"{"model":"m"}"#.data(using: .utf16)!), path: "/v1/messages", online: false).verdict == .refuse(400, EngineAsk.unread), "nor in other letters than UTF-8")
+        check(EngineAsk.judge(Array(#"{"model":"m"}"#.data(using: .utf16)!), path: "/v1/messages", why: .internet).verdict == .refuse(400, EngineAsk.unread), "nor in other letters than UTF-8")
         check(judged(#"{"tools":[{"type":"function","TYPE":"mcp"},{"type":"function"}]}"#).cut == ["a tool that can't be read"], "A tool of two kinds is none")
         // A long conversation, and what reading it costs.
         let word = String(repeating: "All the words of a long file, \\\"quoted\\\" and with \\n lines. ", count: 200)
         let long = #"{"model":"m","messages":["# + (0 ..< 400).map { #"{"role":"\#($0 % 2 == 0 ? "user" : "assistant")","content":[{"type":"text","text":"\#(word)"}]}"# }.joined(separator: ",") + #"],"tools":[{"type":"function","function":{"name":"a"}}]}"#
-        let bytes = Array(long.utf8), clock = ContinuousClock(), took = clock.measure { check(EngineAsk.judge(bytes, path: "/v1/chat/completions", online: false).verdict == .pass(nil), "A long conversation goes on as it is") }
+        let bytes = Array(long.utf8), clock = ContinuousClock(), took = clock.measure { check(EngineAsk.judge(bytes, path: "/v1/chat/completions", why: .internet).verdict == .pass(nil), "A long conversation goes on as it is") }
         check(took < .seconds(2), "\(bytes.count >> 20) MB are read in \(took), without optimization")
     }
 
@@ -448,7 +457,7 @@ extension Tests {
         setup.script = { script.path }
         setup.shell = ChatShell(path: "/bin/sh", flags: [])
         setup.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin", EngineDoor.variable: "http://127.0.0.1:1"]
-        setup.door = { try EngineDoor.open($0, tool: $1, store: store, blocked: $2) }
+        setup.door = { try EngineDoor.open($0, tool: $1, store: store, blocked: $2, why: $3) }
         func launch(_ switches: NetSwitches, _ engine: any Engine) throws -> (ChatLaunch, [String: String]) {
             let launch = try ChatLaunch.make(mode: .new, path: project.path, model: large, tool: "claude", engine: engine, switches: switches, setup: setup)
             return (launch, launch.values)
@@ -465,11 +474,20 @@ extension Tests {
             door.leave()
             check(folder.map { fm.fileExists(atPath: $0.path) } == false, "and none after it")
         }
+        // What holds a chat, as its door hears it. Codex kept to its folder has no internet there.
+        func held(_ tool: String, _ switches: NetSwitches, _ fence: Fence.Word) throws -> [LocalServices.Why]? {
+            let made = try ChatLaunch.make(mode: .new, path: project.path, model: large, tool: tool, engine: engine, switches: switches, fence: fence, setup: setup)
+            defer { made.door?.leave() }
+            return made.door.map { $0.setup.blocked() ? [.internet, $0.setup.why()] : [$0.setup.why()] }
+        }
+        let kept = Fence.Word.kept(Fence.Ask(project: project.path, chat: UUID().uuidString, nonce: "n", harness: "codex"))
+        let whys = [try held("codex", NetSwitches(), kept), try held("codex", NetSwitches(blocked: true), kept), try held("claude", NetSwitches(rules: NetRules(sites: ["video.example"])), .unsaid), try held("claude", NetSwitches(rules: NetRules(lan: false)), .unsaid), try held("claude", NetSwitches(), .unsaid)]
+        check(whys == [[.folder], [.internet, .folder], [.sites], [.network], nil], "The door knows what holds its chat: \(whys)")
         do {
             _ = try launch(NetSwitches(blocked: true), EndpointEngine(settings: EndpointSettings(url: secure), key: "", helper: "/nowhere", live: EndpointLive()))
             check(false, "An engine by https has no door")
         } catch { check(error.localizedDescription.contains("answers by https, so the chat was not started"), "A chat that can't have a door is not started, and says why: \(error.localizedDescription)") }
-        setup.door = { _, _, _ in throw EngineDoor.Fault.shut }
+        setup.door = { _, _, _, _ in throw EngineDoor.Fault.shut }
         do { _ = try launch(NetSwitches(blocked: true), engine); check(false, "Without a door nothing starts") } catch { check(error.localizedDescription.contains("so the chat was not started"), "Nor one whose door doesn't open: never the direct way instead") }
         // What an earlier run of the app left.
         let old = store.dir.appendingPathComponent("doors/999999-4242"), mine = store.dir.appendingPathComponent("doors/\(getpid())-4243"), list = store.dir.appendingPathComponent(Recipe.files(at: "http://127.0.0.1:4242")[1])

@@ -20,6 +20,8 @@ final class EngineDoor: Sendable, Equatable {
         var routes: Set<BenchProxy.Route>
         /// Whether the chat's internet is blocked as a whole, asked at each request: with only some sites blocked the engine may search the web for it.
         var blocked: @Sendable () -> Bool = { true }
+        /// What holds the chat while its internet isn't blocked as a whole, asked at each request.
+        var why: @Sendable () -> LocalServices.Why = { .sites }
         /// Its address as a chat without a door is told it. Mistral Vibe knows a conversation's model by that (`Recipe.vibe`).
         var known = ""
         /// Why a model can't be asked while it is: it runs elsewhere.
@@ -37,7 +39,7 @@ final class EngineDoor: Sendable, Equatable {
         var errorDescription: String? {
             switch self {
             case .shut: "\(appName) could not open this chat’s own way to its model, so the chat was not started. Try again."
-            case .tls(let name): "This chat is kept off the internet or off some sites, and then its model has to answer by http on this Mac. \(name) answers by https, so the chat was not started."
+            case .tls(let name): "This chat is kept off the internet, off some sites or off the local network, and then its model has to answer by http on this Mac. \(name) answers by https, so the chat was not started."
             case .folder: "\(appName) could not write what this chat needs to find its model, so the chat was not started."
             }
         }
@@ -166,7 +168,8 @@ final class EngineDoor: Sendable, Equatable {
 
     /// The door of one run of a chat. Nil where the engine is on another computer: what that one does on the internet is not this Mac's.
     /// Throws where the chat can't have one, and then it isn't started.
-    static func open(_ engine: (any Engine)?, tool: String, store: Store = Store(), blocked: @escaping @Sendable () -> Bool) throws -> EngineDoor? {
+    static func open(_ engine: (any Engine)?, tool: String, store: Store = Store(), blocked: @escaping @Sendable () -> Bool,
+                     why: @escaping @Sendable () -> LocalServices.Why = { .sites }) throws -> EngineDoor? {
         guard let engine, let place = NetEngine.of(engine), ChatNetwork.here(place.host) else { return nil }
         if let endpoint = engine as? EndpointEngine, endpoint.settings.address?.scheme?.lowercased() == "https" { throw Fault.tls(engine.name) }
         ports.withLock { _ = $0.insert(place.port) }
@@ -185,7 +188,7 @@ final class EngineDoor: Sendable, Equatable {
         let names = engine.kind == .endpoint ? Names(host: place.host, port: place.port, name: place.name, key: key) : nil
         var setup = Setup(host: place.host, port: place.port, key: key, name: place.name, routes: routes(engine.kind))
         setup.known = engine.target?.base ?? ""
-        if !shared { setup.blocked = blocked }
+        if !shared { (setup.blocked, setup.why) = (blocked, why) }
         if let clouds { setup.away = { clouds.away($0) } }
         if let names { setup.away = { names.away($0) } }
         setup.root = store.dir
@@ -507,7 +510,7 @@ final class EngineDoor: Sendable, Equatable {
                 body = rest.count == length ? rest : Array(rest.prefix(length))
             }
             if method == "POST" {
-                let blocked = setup.blocked(), ask = EngineAsk.judge(body, path: path, online: !blocked, away: blocked ? setup.away : { _ in nil })
+                let blocked = setup.blocked(), ask = EngineAsk.judge(body, path: path, why: blocked ? .internet : setup.why(), away: blocked ? setup.away : { _ in nil })
                 record.cut = ask.cut
                 switch ask.verdict {
                 case .refuse(let status, let why): return say(status, why)

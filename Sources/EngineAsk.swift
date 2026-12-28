@@ -35,10 +35,11 @@ struct EngineAsk {
 
     /// - Parameters:
     ///   - path: the engine's address that is asked.
-    ///   - online: the chat has the internet, but for some sites. Then the engine may search the web for it.
+    ///   - why: what holds the chat. With the internet open, but for some sites or the local network, the engine may search the web for it.
     ///   - away: why a model can't be asked: it runs elsewhere. Nil for one on this Mac.
-    static func judge(_ body: [UInt8], path: String, online: Bool, away: (String) -> String? = { _ in nil }) -> EngineAsk {
-        body.withUnsafeBufferPointer { bytes in
+    static func judge(_ body: [UInt8], path: String, why: LocalServices.Why, away: (String) -> String? = { _ in nil }) -> EngineAsk {
+        let online = why == .sites || why == .network
+        return body.withUnsafeBufferPointer { bytes in
             var reader = JSONBytes(bytes)
             guard let members = reader.whole(), let said = JSONBytes.named(members) else { return EngineAsk(verdict: .refuse(400, unread)) }
             var ask = EngineAsk(verdict: .pass(nil))
@@ -75,7 +76,7 @@ struct EngineAsk {
                 guard let some = tools(range, reader, path: path, online: online) else { ask.verdict = .refuse(400, unread); return ask }
                 ask.cut += some.left
                 // A request for nothing else, as Claude Code makes one for each search: whoever asked hears it.
-                guard some.left.isEmpty || some.kept > 0 else { ask.verdict = .refuse(400, words(some.left, online: online)); return ask }
+                guard some.left.isEmpty || some.kept > 0 else { ask.verdict = .refuse(400, words(some.left, why)); return ask }
                 left += some.left
                 other["tools"] = some.made
                 if some.pointed { ask.cut.append(Self.pointed) }
@@ -93,7 +94,7 @@ struct EngineAsk {
                !["function", "tool", "auto", "any", "none", "custom", "allowed_tools"].contains(choice["type"].flatMap { reader.text($0) } ?? "function") {
                 gone.insert("tool_choice")
             }
-            if !left.isEmpty { tell(words(left, online: online), path, said, reader, &other) }
+            if !left.isEmpty { tell(words(left, why), path, said, reader, &other) }
             guard !gone.isEmpty || !other.isEmpty else { return ask }
             var made: [UInt8] = [UInt8(ascii: "{")]
             made.reserveCapacity(bytes.count + 1024)
@@ -129,11 +130,16 @@ struct EngineAsk {
     static let unread = "\(appName) could not read this request to the model, so it was not sent."
 
     /// What the model, or who asked, is told of the tools that were taken out.
-    static func words(_ tools: [String], online: Bool) -> String {
+    static func words(_ tools: [String], _ why: LocalServices.Why) -> String {
         let search = tools.allSatisfy { $0.contains("search") }
         let what = search ? "Web search is off in this chat" : "Not available in this chat: " + Array(Set(tools)).sorted().joined(separator: ", ")
-        return online ? what + ". The model's server would run it, past the sites that the person blocked in \(appName). Don't look for another way."
-            : what + ": the person switched on Block Internet in \(appName), which keeps the chat to this Mac. Only they can change that, on the chat's Network page. Don't look for another way."
+        let reason = switch why {
+        case .internet: ": the person switched on Block Internet in \(appName), which keeps the chat to this Mac. Only they can change that, on the chat's Network page."
+        case .folder: ": the person keeps this chat to its folder in \(appName), which closes the internet to it. Only they can change that."
+        case .sites: ". The model's server would run it, past the sites that the person blocked in \(appName)."
+        case .network: ". The model's server would run it, outside the sandbox that \(appName) keeps this chat in."
+        }
+        return what + reason + " Don't look for another way."
     }
 
     /// The name of a tool that the engine would run itself. Nil for one that whoever asks runs.

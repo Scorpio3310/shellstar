@@ -129,7 +129,7 @@ struct ChatSetup: Sendable {
         InstructionWiring.environment(tool: $0, path: $1, base: $2)
     }
     /// What gives a chat in the network's sandbox its own way to its engine: see `EngineDoor.open`.
-    var door: @Sendable ((any Engine)?, String, @escaping @Sendable () -> Bool) throws -> EngineDoor? = { try EngineDoor.open($0, tool: $1, blocked: $2) }
+    var door: @Sendable ((any Engine)?, String, @escaping @Sendable () -> Bool, @escaping @Sendable () -> LocalServices.Why) throws -> EngineDoor? = { try EngineDoor.open($0, tool: $1, blocked: $2, why: $3) }
     /// What oMLX said of a model's window, for OpenCode's limit of a reply there (see `OpenCodeLimit`).
     var window: @Sendable (String) -> OpenCodeLimit.Window? = { OpenCodeLimit.window(of: $0) }
     /// Where OpenCode finds what it searches with in a chat that can't fetch it (see `OpenCodeSearch.word`).
@@ -226,9 +226,12 @@ struct ChatLaunch: Equatable, Sendable {
         values[engineVariable] = engine?.kind.rawValue
         values[EndpointYes.variable] = (engine as? EndpointEngine).flatMap { $0.settings.allowed ? $0.settings.origin : nil }
         // One that is held in the network's sandbox reaches its model by a door of its own, and the engine not at all.
-        let watch = setup.network(), told = switches.blocked, whose = ChatOf()
-        let encloses = switches.enclosed || fence.keeps && Fence.harnesses[tool]?.offline == true
-        let door = try encloses ? setup.door(engine, tool, { whose.id.flatMap { id in watch?.blocked(id) } ?? told }) : nil
+        let watch = setup.network(), told = switches, whose = ChatOf()
+        // Codex, kept to its folder, has no internet there, and so no search of the model's server either.
+        let sealed = fence.keeps && Fence.harnesses[tool]?.offline == true
+        let door = try switches.enclosed || sealed ? setup.door(engine, tool, { whose.id.flatMap { id in watch?.blocked(id) } ?? told.blocked }, {
+            sealed ? .folder : (whose.id.flatMap { id in watch?.rules(id) } ?? told.rules).sites.isEmpty ? .network : .sites
+        }) : nil
         if let door { values.merge(door.environment) { $1 } }
         // What of this Mac's ports the chat always reaches: that one, and its engine's or its door's.
         let place = engine.flatMap(NetEngine.of), own = Set([port, door?.port ?? place.flatMap { ChatNetwork.here($0.host) ? $0.port : nil }].compactMap { $0 })

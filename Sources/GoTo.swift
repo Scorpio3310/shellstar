@@ -125,10 +125,11 @@ struct GoToQuestion: Equatable, Sendable {
         let name = key.unicodeScalars.first.flatMap { arrows[Int($0.value)] } ?? key.uppercased()
         return marks.filter { held.contains($0.0) }.map(\.1).joined() + name
     }
-    /// Chosen: asked once more whether it can, now that the window has the keyboard again.
+    /// Chosen: asked once more whether it can, now that the window has the keyboard again, and whether it still does what its row said:
+    /// "Load Model" is "Unload Model" once the model is there.
     func choose() {
         item.menu?.update()
-        guard item.isEnabled, let action = item.action else { return }
+        guard item.isEnabled, item.title == title, let action = item.action else { return }
         NSApp.sendAction(action, to: item.target, from: item)
     }
 }

@@ -252,6 +252,12 @@ extension Tests {
         target.can = false
         model.go()
         check(target.hits == 1, "goto: and is asked once more before it acts")
+        target.can = true
+        model.open("zebra", commands: GoToCommand.all(in: bar))
+        item.title = "Unzebra…"
+        model.go()
+        check(target.hits == 1, "goto: one that does something else by now than its row said does nothing")
+        item.title = "Zebra…"
         model.open("notes", commands: [])
         model.go()
         check(state.path == world.notes && state.drafts.focus == world.notes, "goto: a project is its page, with the cursor in the field")

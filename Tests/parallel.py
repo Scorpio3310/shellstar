@@ -49,7 +49,7 @@ GROUPS = {
     "instructions": "instructions", "security": "security", "harnessTables": "tables", "fence": "fence",
     "projectCheck": "projectcheck", "gitWork": "gitwork", "gitSheets": "gitsheets", "looseChats": "loosechats", "screenGuard": "screen",
     "turnUndo": "undo", "benchOwn": "benchown", "chatIndex": "search", "runLater": "runlater", "gitCrashes": "gitcrashes",
-    "projectPage": "page", "escapeCloses": "escape", "windowKeyboard": "keyboard", "fileMask": "filemask", "processKin": "kin", "aster": "aster",
+    "projectPage": "page", "escapeCloses": "escape", "windowKeyboard": "keyboard", "fileMask": "filemask", "claudeKeeping": "keeping", "processKin": "kin", "aster": "aster",
 }
 # The groups that run the helpers that the app's build compiles, or the app itself: they wait for it too.
 NEEDS_APP = {"browser", "hooks", "updater"}

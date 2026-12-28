@@ -329,8 +329,9 @@ struct ChatChangesStrip: View {
     static let elsewhere = "A script can change files elsewhere that \(appName) doesn’t see."
     /// While a look at the folder is due and doesn't come, as on a busy Mac.
     static let overdue = "The folder hasn’t been looked through since the last steps, so what they changed may be missing."
-    /// It has lost some of what happened, says it very late, or a harness told of a command only long after that had written.
-    static let unheard = "macOS didn’t tell of every change outside the project."
+    /// macOS has lost some of what happened or says it very late, a harness told of a command only long after that had written, or there were
+    /// more files than a turn's list keeps.
+    static let unheard = "More may have changed outside the project than is listed."
     static func writing(_ names: [String]) -> String {
         some(names) + (names.count == 1 ? " is still running, and may be changing files." : " are still running, and may be changing files.")
     }

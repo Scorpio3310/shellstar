@@ -104,6 +104,18 @@ extension Tests {
         walk.cases("Who else writes a conversation", "Sources/ChatWriters.swift", from: "static func outside(", to: "default:",
                    chat.subtracting(acp), "`ChatSurface.harnesses` without the ACP agents")
         walk.table("The programs of an ACP agent", "Sources/ChatWriters.swift", of: acp) { ChatWriters.acpProgram($0) }
+        // The page Agents of a chat: what each agent did, from its harness's records, and what the chat is told of it while it works.
+        let paged = AgentRecords.harnesses, report = "no page of its agents yet: a click on one opens its report in the chat"
+        walk.table("An agent's record", "Sources/AgentRecords.swift", of: chat,
+                   none: ["pi": "it has no agents of its own", "qwen": report, "omp": report, "goose": report, "hermes": report], names: paged) { paged.contains($0) }
+        walk.cases("Finding an agent's record", "Sources/AgentRecords.swift", from: "switch key.harness", to: "default:", paged, "`AgentRecords.harnesses`")
+        let written = "it writes its agents' steps down, and the record is read as it grows", ended = "it hands over what a command printed once that has ended"
+        walk.table("An agent's steps, told as it works", "Sources/AgentWork.swift", of: paged, none: ["vibe": written, "opencode": written], names: AgentWork.tells) {
+            AgentWork.tells.contains($0)
+        }
+        walk.table("What an agent's command prints, while it runs", "Sources/AgentWork.swift", of: paged, none: ["claude": ended, "vibe": ended], names: AgentPageWords.prints) {
+            AgentPageWords.prints.contains($0)
+        }
     }
 
     // MARK: The Chat view
@@ -558,6 +570,8 @@ extension Tests {
         walk.sentence("Guide: checked in the Chat view", guide, from: "- The Chat view was checked with", to: ", and the terminal with", ChatSurface.harnesses, "`ChatSurface.harnesses`")
         walk.sentence("Guide: other engines", guide, from: "the app sets up each harness itself:", to: ", each from", all.subtracting(refused), recipes)
         walk.sentence("Guide: not on other engines", guide, from: "each from what the server answers.", to: "can be set up only", refused, recipes)
+        walk.sentence("Guide: the page of an agent", guide, from: "also after you quit the app. This is there for", to: ".", AgentRecords.harnesses, "`AgentRecords.harnesses`")
+        walk.sentence("Guide: what an agent's command prints", guide, from: "What a command prints comes as it runs with", to: ", and once it has ended", AgentPageWords.prints, "`AgentPageWords.prints`")
         walk.sentence("Guide: the browser", guide, from: "go on working beside it. Only", to: "has no browser yet", untold, "`BrowserWiring`")
         walk.sentence("Guide: the benchmark", guide, from: "\nClaude Code, Codex", to: "take part", Set(BenchHarness.supported.map(\.id)),
                       "`BenchHarness.supported`")
@@ -590,11 +604,13 @@ extension Tests {
 
     /// Files of Sources that name three harnesses or more, and are no table that every harness must be in.
     nonisolated private static let notTables = [
+        "AcpEngine.swift": "what one of them alone says or leaves out, each at its own place: OpenCode's, Mistral Vibe's and Copilot CLI's subagents, questions and stopped calls",
         "ChatConversation.swift": "what an answer that is remembered lets through, for the three whose answers the app words itself",
         "ChatPanels.swift": "renaming, where the harness keeps the name with the conversation",
         "ChatProblems.swift": "the command that signs in, where the harness has one",
         "ChatProcess.swift": "one thing each that a start needs: Pi's first message, Codex's trust in the folder, and OpenCode's package and limit",
         "ChatSessionController.swift": "Codex's own commands and first mode, and Pi's modes, which are walked as Modes",
+        "EngineRun.swift": "one thing each that a start needs: Claude Code's from Ollama's launcher and its models by tier, and behind a chat's own door to oMLX the provider that Codex's and OpenCode's conversations belong to",
         "LocalServices.swift": "whose own service on this Mac is not shut for its chats: OpenClaw's and Hermes Agent's, and which gets a port of the app's",
         "NetworkGateway.swift": "the three that leave a program of their own running for all their chats: two gateways, and Oh My Pi's",
     ]

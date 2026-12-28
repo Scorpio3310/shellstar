@@ -117,6 +117,7 @@ extension Tests {
         chatViewWords()
         try chatViewProjectChanges(root)
         chatViewRefusals()
+        chatStepEnds()
         chatViewCarried()
         chatViewCarriedCalls()
         chatViewUnanswered()

@@ -16,10 +16,19 @@ final class ChatStepClock {
     @ObservationIgnored var took: [String: TimeInterval] = [:]
     @ObservationIgnored var printed: [String: Date] = [:]
     @ObservationIgnored var asked: [String: Date] = [:]
+    /// The harness runs the calls of a message one after the other, as Claude Code does: one that comes after a call the person is asked
+    /// about hasn't begun while they think, though it counts as running.
+    @ObservationIgnored var inOrder = false
+    /// The turn's calls in the order they were written, each with the agent it is of, and the ones each open question holds up.
+    @ObservationIgnored private var written: [(id: String, agent: String?)] = []
+    @ObservationIgnored private var behind: [String: [String]] = [:]
 
-    func take(_ event: ChatEvent, at now: Date = Date()) {
+    func take(_ event: ChatEvent, at now: Date = Date()) { take(event, of: nil, at: now) }
+    private func take(_ event: ChatEvent, of agent: String?, at now: Date) {
         switch event {
-        case .child(_, let inner): take(inner, at: now)
+        case .child(let agent, let inner): take(inner, of: agent, at: now)
+        case .turnStarted: (written, behind) = ([], [:])
+        case .toolStarted(let id, _, _, _): if inOrder, !written.contains(where: { $0.id == id }) { written.append((id, agent)) }
         case .toolUpdated(let id, let update):
             // A call's time counts from when it runs, not from when it was written or while it waits to be allowed.
             if update.status == .running { begins(id, at: now) }
@@ -28,13 +37,21 @@ final class ChatStepClock {
             begins(id, at: now)
             printed[id] = now
         case .toolFinished(let id, _, _): if let since = began[id], took[id] == nil { took[id] = now.timeIntervalSince(since) }
-        case .approval(let id, _), .question(let id, _): if asked[id] == nil { asked[id] = now }
+        case .question(let id, _): if asked[id] == nil { asked[id] = now }
+        case .approval(let id, let approval):
+            if asked[id] == nil { asked[id] = now }
+            if inOrder, approval.pending, behind[id] == nil, let place = written.firstIndex(where: { $0.id == approval.tool }) {
+                let held = written[(place + 1)...].filter { $0.agent == written[place].agent && began[$0.id] != nil && took[$0.id] == nil && printed[$0.id] == nil }.map(\.id)
+                for call in held { began[call] = nil }
+                behind[id] = held
+            }
+        case .approvalResolved(let id, _): for call in behind.removeValue(forKey: id) ?? [] { begins(call, at: now) }
         default: break
         }
     }
 
     private func begins(_ id: String, at now: Date) {
-        guard began[id] == nil, took[id] == nil else { return }
+        guard began[id] == nil, took[id] == nil, !behind.values.contains(where: { $0.contains(id) }) else { return }
         began[id] = now
     }
 
@@ -223,8 +240,9 @@ extension ChatProgress {
 
 extension ChatPhaseLine {
     /// What goes on, and one time: "Writing" and "0:41", "Reading your message" and "about 40 s left". While the prompt is read that is
-    /// the time left, once it can be told, and otherwise how long the turn has taken.
-    static func said(_ phase: ChatTurnPhase, turn: ChatTurn?, left: TimeInterval?, elapsed: TimeInterval?, thought: ChatThinking? = nil, folder: String = "") -> (now: ChatNow, time: String?) {
+    /// the time left, once it can be told, and otherwise how long the turn has taken. Beside a call's own words it is the call's own, once
+    /// that is worth saying (`ran`): the turn's would count what went before it, and how long the person took to allow it.
+    static func said(_ phase: ChatTurnPhase, turn: ChatTurn?, left: TimeInterval?, elapsed: TimeInterval?, ran: ((String) -> TimeInterval?)? = nil, thought: ChatThinking? = nil, folder: String = "") -> (now: ChatNow, time: String?) {
         var now = ChatNow(symbol: "ellipsis", words: phase.words), time = elapsed.map(ChatProgress.clock)
         switch phase {
         case .loading(let left):
@@ -239,14 +257,19 @@ extension ChatPhaseLine {
         case .thinking: now = ChatNow(symbol: "brain", words: ChatNow.heading(thought) ?? phase.words)
         case .writing: now.symbol = "text.cursor"
         case .other(let doing):
-            if let step = ChatNow.of(turn, folder: folder) { now = step } else if doing.contains("agent") { now.symbol = "person.2" }
+            if let step = ChatNow.of(turn, folder: folder) {
+                now = step
+                if let ran, let id = step.call, turn?.items.contains(where: { if $0.id == id, case .tool(let call) = $0.content { call.status == .running } else { false } }) == true {
+                    time = ran(id).flatMap { $0 >= ChatStepClock.patience ? ChatProgress.clock($0) : nil }
+                }
+            } else if doing.contains("agent") { now.symbol = "person.2" }
             else if doing == "Working", let heading = ChatNow.heading(thought) { now = ChatNow(symbol: "brain", words: heading) }
         }
         return (now, time)
     }
     /// The same in one: "Writing · 0:41".
-    static func words(_ phase: ChatTurnPhase, turn: ChatTurn?, left: TimeInterval?, elapsed: TimeInterval?, thought: ChatThinking? = nil, folder: String = "") -> String {
-        let said = said(phase, turn: turn, left: left, elapsed: elapsed, thought: thought, folder: folder)
+    static func words(_ phase: ChatTurnPhase, turn: ChatTurn?, left: TimeInterval?, elapsed: TimeInterval?, ran: ((String) -> TimeInterval?)? = nil, thought: ChatThinking? = nil, folder: String = "") -> String {
+        let said = said(phase, turn: turn, left: left, elapsed: elapsed, ran: ran, thought: thought, folder: folder)
         return [said.now.text, said.time].compactMap { $0 }.joined(separator: " · ")
     }
 }

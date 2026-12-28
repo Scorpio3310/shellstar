@@ -521,7 +521,8 @@ struct ChatPhaseLine: View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let meter = conversation.meter, turn = conversation.transcript.openTurn, phase = Self.phase(conversation, at: context.date)
             let said = Self.said(phase, turn: turn, left: meter.reads.end?.timeIntervalSince(context.date),
-                                 elapsed: conversation.turnBegan.map { context.date.timeIntervalSince($0) }, thought: thought?.thinking, folder: conversation.folder)
+                                 elapsed: conversation.turnBegan.map { context.date.timeIntervalSince($0) },
+                                 ran: { meter.clock.began[$0].map { context.date.timeIntervalSince($0) } }, thought: thought?.thinking, folder: conversation.folder)
             let quiet = said.now.call.flatMap { meter.clock.quiet($0, at: context.date) }
             ChatStepLine(symbol: said.now.symbol, open: open, opens: opens, holds: opens) {
                 ChatLit(key: said.now.text) {

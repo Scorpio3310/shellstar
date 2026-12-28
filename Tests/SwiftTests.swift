@@ -1275,6 +1275,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "harnessupdates" { try await harnessUpdates(temp); try await harnessLosses(temp); return }
         // SHELLSTAR_TEST_ONLY=chattables runs the checks of Markdown tables in the Chat view alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chattables" { try await chatTables(); return }
+        // SHELLSTAR_TEST_ONLY=stepends runs the checks of when a step begins and how one ends that never ran or was stopped alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "stepends" { chatStepEnds(); return }
         // SHELLSTAR_TEST_ONLY=syntax runs the checks of code in colour alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "syntax" { chatSyntax(); return }
         // SHELLSTAR_TEST_ONLY=search runs the checks of Search Inside Chats alone. search-speed says how long it takes with

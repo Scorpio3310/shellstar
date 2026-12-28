@@ -419,6 +419,7 @@ final class ChatSessionController {
     init(harness: String, folder: String, model: String, permission: ChatPermission? = nil, session: String? = nil,
          copies: UndoKeeper = .shared, owns: ChatEffort.Owns = .shared, make: @escaping @MainActor (ChatStart) throws -> any ChatEngine) {
         self.harness = harness
+        meter.clock.inOrder = harness == "claude"
         self.folder = folder
         self.model = model
         let permission = permission ?? Self.standard(harness)

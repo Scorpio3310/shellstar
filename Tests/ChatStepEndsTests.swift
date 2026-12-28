@@ -6,6 +6,7 @@ extension Tests {
     @MainActor static func chatStepEnds() {
         chatStepBegins()
         chatStepUnasked()
+        chatStepShutDown()
         chatStepStopped()
         chatStepsFolded()
         chatStepReason()
@@ -225,6 +226,23 @@ extension Tests {
         chat.apply(.approvalResolved(id: "ask", .chosen(.once)))
         chat.apply(.toolUpdated(id: "call_sleep", ChatToolUpdate(status: .running)))
         check(KeptTurn.of(chat.turns).isEmpty, "Allowed, there is nothing to keep")
+    }
+
+    /// A command that ran as Claude Code was quit was stopped. Its record says so in its own words (2.1.353), as those of a call that failed.
+    @MainActor private static func chatStepShutDown() {
+        func ended(_ output: String) -> String {
+            func line(_ role: String, _ content: Any, _ id: String) -> Substring {
+                Substring(String(decoding: try! JSONSerialization.data(withJSONObject: ["type": role, "uuid": id, "sessionId": "s", "timestamp": "2026-12-28T09:00:00.000Z", "message": ["role": role, "id": "m" + id, "content": content]]), as: UTF8.self))
+            }
+            var past = ChatTranscript(session: ChatSession(id: "s", harness: "claude", folder: "/p", model: large, permission: .ask))
+            for event in ClaudeHistory.events([line("user", "Wait", "a"), line("assistant", [["type": "tool_use", "id": "c", "name": "Bash", "input": ["command": "sleep 60"]]], "b"),
+                                               line("user", [["type": "tool_result", "tool_use_id": "c", "content": output, "is_error": true]], "d")], folder: "/p") { past.apply(event) }
+            guard case .tool(let call)? = past.item("c")?.content else { return "no call" }
+            return ChatToolSummary.of(call)?.text ?? "\(call.status)"
+        }
+        let words = "This command was cut off: it was killed while Claude Code was shutting down, so any exit code comes from the kill, not from the command. It will not be rerun automatically and may be half done."
+        check(ended(words) == "Stopped" && ended("Exit code 143\nhalf a line\n" + words) == "Stopped", "A command that was cut off by a quit reads Stopped after the new start: \(ended(words))")
+        check(["This command was cut off: out of memory", "Exit code 143"].allSatisfy { ended($0) != "Stopped" }, "Any other that failed has failed: \(ended("Exit code 143"))")
     }
 
     // MARK: Failed after the person's Stop

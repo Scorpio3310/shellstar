@@ -1563,6 +1563,8 @@ enum ClaudeStreamTools {
         if text.hasPrefix("Error: ") { text = text.dropFirst("Error: ".count) }
         return text.hasPrefix("Tool permission request failed")
     }
+    /// What it says of a command that ran as it was quit, before what the model is to do about it.
+    static let killed = "This command was cut off: it was killed while Claude Code was shutting down"
     /// A failed call's result that says it never ran: refused, by the app's answer (`ClaudeStreamPermission.deny`), by
     /// the mode, or in Claude Code's own terminal, it reads Denied; one whose turn was stopped first reads Not run.
     ///
@@ -1570,6 +1572,7 @@ enum ClaudeStreamTools {
     /// text; an older one may not. In the Chat view (`live`) they only ever come of a stop: the person's no there has the
     /// app's own words.
     static func refused(_ text: String, live: Bool = false) -> ChatToolUpdate? {
+        if text.contains(killed) { return ChatToolUpdate(status: .cancelled) }
         var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("Error: ") { text.removeFirst("Error: ".count) }
         // The app's own two answers are for a call that waited: it never ran.

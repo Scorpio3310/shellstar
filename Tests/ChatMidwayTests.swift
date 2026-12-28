@@ -1019,7 +1019,7 @@ extension Tests {
         // On the way out the turn may end: what is written down as waiting isn't sent any more.
         let fake = FakeChatEngine(harness: "vibe", adding: .kept), going = ChatSessionController(harness: "vibe", folder: folder, model: "m") { _ in fake }
         try await going.send("Go")
-        _ = await commandSoon { going.status == .working }
+        _ = await commandSoon { going.status == .working && going.underway == nil }
         going.draft = "Then the notes"
         going.queue()
         going.jumping = ChatQueuedMessage(text: "Not that one")

@@ -109,7 +109,7 @@ struct PickerView: View {
         .sheet(isPresented: Binding(get: { reviewing != nil }, set: { if !$0 { state.reviewed = nil } }), onDismiss: { state.git.dismissed() }) {
             if let reviewing { ChatReviewSheet(state: state, conversation: reviewing) }
         }
-        .sheet(isPresented: presented(.check), onDismiss: { state.closeCheck(); state.laterBack() }) {
+        .sheet(isPresented: presented(.check), onDismiss: { state.closeCheck(); state.laterBack(); state.awayBack() }) {
             if let editor = state.checkEditor {
                 CheckSheet(editor: editor, project: URL(fileURLWithPath: editor.path).lastPathComponent, room: sheetRoom,
                            remove: { state.saveCheck(nil) }, cancel: { state.show(.projects) }, save: { state.saveCheck($0) })
@@ -126,6 +126,9 @@ struct PickerView: View {
         // The page of the chats without a project came before the engine's answer: the first harness and model come with it.
         .onChange(of: state.looseUnsettled, initial: true) { _, waits in if waits { Task { await state.settleLoose() } } }
         .sheet(isPresented: presented(.later)) { RunLaterSheet(later: state.later, room: sheetRoom, actions: state.laterActions(), fixes: PickerState.laterFixes) }
+        .sheet(isPresented: Binding(get: { leaving != nil }, set: { if !$0 { state.leavingAlone = nil } })) {
+            if let leaving { AwaySheet(state: state, chat: leaving, room: sheetRoom) }
+        }
         // Asked for by a task that needs it. The list comes back after it.
         .sheet(isPresented: $state.fencing, onDismiss: { state.show(.later) }) { FenceSheet(state: state) }
         .modifier(CloseConfirmation(state: state))
@@ -159,10 +162,12 @@ struct PickerView: View {
 
     /// The conversation that Review shows. Nil once its chat is closed or in the terminal.
     private var reviewing: ChatSessionController? { state.terminals.chats.first { $0.id == state.reviewed }?.conversation }
+    /// The chat that is to go on without the person. Nil once it is closed or in the terminal.
+    private var leaving: OpenChat? { state.terminals.chats.first { $0.id == state.leavingAlone && $0.conversation != nil } }
     private func headerRoom(_ chat: OpenChat) -> some View {
         // The name and what stands beside it change what there is to lay out.
         HeaderRoom(found: $found, detail: $detail,
-                   key: "\(chat.id) \(SidebarWords.title(chat)) \(state.headerLine(chat).words) \(chat.wakeful) \(chat.movesLater) \(engineCapsule) \(state.columns == .detailOnly ? state.callers : -1) \(paneRoom)")
+                   key: "\(chat.id) \(SidebarWords.title(chat)) \(state.headerLine(chat).words) \(chat.wakeful) \(chat.away != nil) \(chat.movesLater) \(engineCapsule) \(state.columns == .detailOnly ? state.callers : -1) \(paneRoom)")
     }
 
     /// Whether the toolbar has the engine's capsule. See `EngineCapsule.shown`.

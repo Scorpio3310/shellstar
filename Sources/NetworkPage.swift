@@ -73,7 +73,7 @@ struct NetworkAnswer: Equatable {
                             + (keeps ? ", until you take \(one ? "it" : "them") back." : ", only until \(appName) quits."), stopped)
         } else if blocked {
             title = lan ? "Nothing goes to the internet" : "Nothing leaves this Mac"
-            help = "Not covered: a container or a service that the chat started before."
+            help = "Not covered: a container or a service that the chat started before, and what the model’s server itself does on the internet."
             // What was reached before the chat was blocked stays in the list.
             let known = [reached > 0 ? sites(reached) + " before." : nil, search.map { "\($0) went out before." }].compactMap { $0 }, before = known.isEmpty ? nil : known.joined(separator: " ")
             line = over ? said("The chat is stopped, and starts blocked.", stopped) : !watched ? "What the chat tries is not listed, as it runs without a proxy of its own."

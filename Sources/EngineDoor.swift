@@ -65,6 +65,8 @@ final class EngineDoor: Sendable, Equatable {
     static func entry(_ path: String) -> Bool {
         path.hasPrefix("/v1/models/") && !path.contains("..") && path.dropFirst(11).wholeMatch(of: /[A-Za-z0-9]([A-Za-z0-9._:@+\/-]|%2[Ff])*/) != nil
     }
+    /// The model that such an address names.
+    static func entered(_ path: String) -> String { path.dropFirst(11).replacingOccurrences(of: "%2f", with: "/", options: .caseInsensitive) }
 
     // MARK: The engines' ports
 
@@ -273,35 +275,36 @@ final class EngineDoor: Sendable, Equatable {
         return ProcessTree.environment(of: gateway.pid).contains("HERMES_MANAGED_DIR=" + folder.path)
     }
 
-    /// Ollama's cloud models, which it sends on to its own computers: the ones it lists, asked for when a model is that the door hasn't heard of.
+    /// The models that Ollama has on this Mac, as it lists them, asked for when a model is that the door hasn't heard of. Any other is refused:
+    /// it runs in Ollama's cloud, or nobody knows where. So is every one while Ollama doesn't give its list.
     private final class Clouds: Sendable {
         private let host: String, port: Int
         private struct Known { var here: Set<String> = [], away: [String: String] = [:] }
         private let known = Mutex(Known())
         init(host: String, port: Int) { (self.host, self.port) = (host, port) }
         func away(_ model: String) -> String? {
-            if model.wholeMatch(of: /[A-Za-z0-9][\w.\/-]*:([\w.]+-)*cloud/) != nil { return Self.words(model, "ollama.com") }
-            let names: [String] = [model, model + ":latest"]
-            if !names.contains(where: heard) { look() }
-            for name in names {
-                if let far = known.withLock({ $0.away[name] }) { return Self.words(model, far) }
+            let shown = BenchParser.line(model, 80), choose = " Choose a model on this Mac, or turn Block Internet off."
+            func runs(_ host: String) -> String { "\(shown) runs at \(host), and Block Internet is on for this chat." + choose }
+            if OllamaEngine.cloud(model) { return runs("ollama.com") }
+            let name = OllamaEngine.plain(model)
+            if !heard(name), !look() { return "Ollama did not say which models it has on this Mac, so \(shown) was not asked. Block Internet is on for this chat." }
+            return known.withLock { known in
+                if let far = known.away[name] { return runs(far) }
+                return known.here.contains(name) ? nil : "Ollama has no model called \(shown) on this Mac, and Block Internet is on for this chat." + choose
             }
-            return nil
         }
         private func heard(_ name: String) -> Bool { known.withLock { $0.here.contains(name) || $0.away[name] != nil } }
-        private static func words(_ model: String, _ host: String) -> String {
-            "\(model) runs at \(host), and Block Internet is on for this chat. Choose a model on this Mac, or turn Block Internet off."
-        }
-        private func look() {
-            let listed = EngineDoor.listed(host, port, "/api/tags")["models"] as? [[String: Any]] ?? []
-            known.withLock { known in
-                for each in listed {
-                    guard let name = each["name"] as? String else { continue }
-                    if let far = each["remote_host"] as? String, !far.isEmpty {
-                        known.away[name] = URL(string: far)?.host() ?? "ollama.com"
-                    } else { known.here.insert(name) }
-                }
+        /// Whether Ollama gave its list. It takes the place of the one before.
+        private func look() -> Bool {
+            guard let listed = EngineDoor.listed(host, port, "/api/tags")["models"] as? [[String: Any]] else { return false }
+            var now = Known()
+            for each in listed {
+                guard let name = (each["name"] as? String).map(OllamaEngine.plain) else { continue }
+                let far = each["remote_host"] as? String ?? "", other = each["remote_model"] as? String ?? ""
+                if far.isEmpty && other.isEmpty { now.here.insert(name) } else { now.away[name] = URL(string: far)?.host() ?? "ollama.com" }
             }
+            known.withLock { $0 = now }
+            return true
         }
     }
 
@@ -467,6 +470,9 @@ final class EngineDoor: Sendable, Equatable {
             guard setup.routes.contains(route) || method == "GET" && EngineDoor.entry(path) else {
                 return say(403, "\(appName) lets this chat ask \(setup.name) for the model's answers only: \(record.method) \(record.path) is not one.")
             }
+
+            // One model's entry names a model as a question to it does.
+            if !setup.routes.contains(route), setup.blocked(), let why = setup.away(EngineDoor.entered(path)) { return say(403, why) }
 
             // The body, whole: what is asked for can stand at its very end.
             let lengths = Set(head.values("content-length")), codings = head.values("transfer-encoding").map { $0.lowercased() }

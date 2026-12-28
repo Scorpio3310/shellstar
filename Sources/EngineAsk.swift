@@ -45,6 +45,12 @@ struct EngineAsk {
             ask.model = said["model"].flatMap { reader.text($0) }
             guard said["model"] == nil || ask.model != nil else { ask.verdict = .refuse(400, unread); return ask }
             if let model = ask.model, let why = away(model) { ask.verdict = .refuse(403, why); return ask }
+            // Ollama's own addresses take the model by an older member too.
+            let older = path.hasPrefix("/api/")
+            if older, let range = said["name"] {
+                guard let name = reader.text(range) else { ask.verdict = .refuse(400, unread); return ask }
+                if !name.isEmpty, let why = away(name) { ask.verdict = .refuse(403, why); return ask }
+            }
             // Of each member what goes on: nil as it is, or other words in its place.
             var other: [String: [UInt8]] = [:], left: [String] = []
             for name in ["messages", "input", "system", "instructions", "prompt"] {
@@ -74,7 +80,7 @@ struct EngineAsk {
                 other["tools"] = some.made
                 if some.pointed { ask.cut.append(Self.pointed) }
             }
-            var gone = Set(members.map { $0.name }.filter { !Self.members.contains($0) })
+            var gone = Set(members.map { $0.name }.filter { !Self.members.contains($0) || $0 == "name" && !older })
             ask.cut += gone.sorted()
             // The form that an answer is to have, and whatever else has a schema in it.
             for member in members where !gone.contains(member.name) && !["model", "tools", "messages", "input", "system", "instructions", "prompt"].contains(member.name) {

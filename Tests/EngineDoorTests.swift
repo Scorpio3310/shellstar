@@ -17,6 +17,7 @@ extension Tests {
         try await doorRecipes(root)
         try await doorHermes(root)
         try await doorNames(root)
+        try await doorOllama(root)
         try await doorWall()
     }
 
@@ -185,6 +186,71 @@ extension Tests {
         blocked.withLock { $0 = false }
         let open = await send(door, "/v1/chat/completions", #"{"model":"org/elsewhere","messages":[]}"#)
         check(open.status == 200, "With the internet open but for some sites it is the endpoint's to say")
+        blocked.withLock { $0 = true }
+        stub.answers.withLock { $0["GET /v1/models/org/here"] = (200, "ENGINE"); $0["GET /v1/models/org/elsewhere"] = (200, "ENGINE") }
+        let entry = await send(door, "/v1/models/org%2Fhere"), strange = await send(door, "/v1/models/org/elsewhere")
+        check(entry.status != 403 && strange.status == 403, "Nor does it hear of one by asking for its entry: \(entry) \(strange)")
+    }
+
+    /// Ollama is asked only for a model that it has on this Mac, by whatever address, member and spelling the model is named.
+    private static func doorOllama(_ root: URL) async throws {
+        let stub = try StubServer(), store = Store(root.appendingPathComponent("ollama-store")), blocked = Mutex(true)
+        defer { stub.stop() }
+        let ways: [(path: String, member: String)] = [("/v1/chat/completions", "model"), ("/v1/messages", "model"), ("/v1/responses", "model"), ("/v1/completions", "model"),
+                                                      ("/v1/messages/count_tokens", "model"), ("/api/generate", "model"), ("/api/show", "model"), ("/api/show", "name")]
+        let entries = ["near:8b", "NEAR:8b", "far:cloud", "far:Cloud", "far:120b-CLOUD", "Alias", "library/alias:latest", "library%2Falias", "nobody"]
+        stub.answers.withLock {
+            for way in ways { $0["POST " + way.path] = (200, "ENGINE") }
+            for entry in entries { $0["GET /v1/models/" + entry] = (200, "ENGINE") }
+        }
+        let engine = OllamaEngine(base: URL(string: "http://127.0.0.1:\(stub.port)")!, helper: "/nowhere", folder: root)
+        guard let door = try EngineDoor.open(engine, tool: "pi", store: store, blocked: { blocked.withLock { $0 } }) else { return check(false, "Ollama on this Mac has a door") }
+        defer { door.end() }
+        func ask(_ way: (path: String, member: String), _ model: String) async -> (status: Int, text: String) {
+            await send(door, way.path, String(decoding: (try? JSONSerialization.data(withJSONObject: [way.member: model])) ?? Data(), as: UTF8.self))
+        }
+        func reached() -> Int { stub.asked.withLock { $0.filter { !$0.contains("/api/tags") }.count } }
+        // Without the list nobody knows where a model runs.
+        for way in ways {
+            let answer = await ask(way, "near:8b")
+            check(answer.status == 403 && answer.text.contains("did not say which models it has"), "While Ollama doesn't give its list no model is asked: \(way) \(answer)")
+        }
+        let early = await send(door, "/v1/models/near:8b")
+        check(early.status == 403 && reached() == 0, "nor its entry: \(early)")
+        stub.answers.withLock {
+            $0["GET /api/tags"] = (200, #"{"models":[{"name":"near:8b"},{"name":"Plain:latest"},{"name":"alias:latest","remote_model":"far:120b","remote_host":"https://ollama.com:443"},{"name":"other:latest","remote_model":"far"},{"name":"far:120b-cloud","remote_host":"https://ollama.com:443"}]}"#)
+        }
+        let here = ["near:8b", "Near:8B", " near:8b\n", "library/near:8b", "registry.ollama.ai/library/near:8b", "https://registry.ollama.ai/library/near:8b", "near:8b:local", "plain", "PLAIN:latest"]
+        let away = ["far:cloud", "far:Cloud", "far:CLOUD", " far:cloud", "far:cloud ", "far:cloud\n", "far: cloud", "far:120b-cloud", "far:120b-Cloud", "FAR:120B-CLOUD", "library/far:cloud", "https://registry.ollama.ai/library/far:Cloud", "someone/far:8b-cloud",
+                    "alias", "Alias", "ALIAS:LATEST", " alias ", "library/alias", "Registry.Ollama.ai/library/alias:latest", "alias:local", "other", "far:cloud:local", "nobody", "words of the person", ""]
+        for way in ways {
+            for model in here {
+                let answer = await ask(way, model)
+                check(answer == (200, "ENGINE"), "A model on this Mac is asked, however its name is written: \(way) \(model.debugDescription) \(answer)")
+            }
+            let before = reached()
+            for model in away where !(way.member == "name" && model.isEmpty) {
+                let answer = await ask(way, model)
+                check(answer.status == 403 && answer.text.contains("Block Internet is on for this chat"), "One that runs elsewhere, or nobody knows where, is not: \(way) \(model.debugDescription) \(answer)")
+            }
+            check(reached() == before, "and nothing of it came to Ollama")
+        }
+        let both = await send(door, "/api/show", #"{"model":"","name":"far:cloud"}"#), odd = await send(door, "/api/show", #"{"model":"near:8b","name":["far:cloud"]}"#), empty = await send(door, "/api/show", #"{"model":"near:8b","name":""}"#)
+        check(both.status == 403 && odd.status == 400 && empty.status == 200, "Two names in one request are both looked at: \(both) \(odd) \(empty)")
+        for entry in entries {
+            let answer = await send(door, "/v1/models/" + entry)
+            check(answer.status == (entry.lowercased() == "near:8b" ? 200 : 403), "A model's entry goes by the same: \(entry) \(answer)")
+        }
+        let words = [await ask(ways[0], "far:Cloud"), await ask(ways[0], "Alias"), await ask(ways[0], "nobody")].map(\.text)
+        check(words[0].contains("runs at ollama.com") && words[1].contains("runs at ollama.com") && words[2].contains("no model called nobody on this Mac"), "with the reason in words: \(words)")
+        // What Ollama listed counts until it gives another list.
+        stub.answers.withLock { $0["GET /api/tags"] = (500, "") }
+        let known = await ask(ways[0], "near:8b"), unknown = await ask(ways[0], "new-one")
+        check(known.status == 200 && unknown.status == 403, "A list that stops coming opens nothing: \(known) \(unknown)")
+        blocked.withLock { $0 = false }
+        let open = await ask(ways[0], "far:cloud"), entry = await send(door, "/v1/models/far:cloud")
+        check(open.status == 200 && entry.status == 200, "With the internet open but for some sites a cloud model is the person's to choose")
+        check(OllamaEngine.cloud("far:Cloud") && OllamaEngine.cloud(" far:120b-cloud") && !OllamaEngine.cloud("far:8b") && !OllamaEngine.cloud("cloud") && !OllamaEngine.cloud("model=far:cloud") && !OllamaEngine.cloud("See: the my-cloud"), "The same word counts before a chat starts, and none of a message's")
     }
 
     // MARK: The door itself

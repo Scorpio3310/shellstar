@@ -103,6 +103,25 @@ struct OllamaEngine: Engine {
         return !["bert", "nomic-bert"].contains(entry.details?.family ?? "")
     }
 
+    /// Whether a model's name alone says that it runs in Ollama's cloud, by the tag they all carry. Ollama takes the tag in any letters, and
+    /// the name with blanks around it.
+    static func cloud(_ name: String) -> Bool {
+        let low = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let colon = low.lastIndex(of: ":"), low.first.map({ $0.isLetter || $0.isNumber || $0 == "_" }) == true,
+              low.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "_-./:".contains($0)) }) else { return false }
+        let tag = low[low.index(after: colon)...]
+        return tag == "cloud" || tag.hasSuffix("-cloud") && !tag.contains("/")
+    }
+    /// A model's name in the one way to write it, for all the ways that Ollama takes for the same: blanks around it, capitals, its own
+    /// registry in front, a word behind that the model is on this Mac, and no tag for the latest.
+    static func plain(_ name: String) -> String {
+        var low = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if low.hasSuffix(":local") { low.removeLast(6) }
+        if let scheme = low.range(of: "://") { low = String(low[scheme.upperBound...]) }
+        for front in ["registry.ollama.ai/", "library/"] where low.hasPrefix(front) { low.removeFirst(front.count) }
+        return low.split(separator: "/").last?.contains(":") == true ? low : low + ":latest"
+    }
+
     /// Where a cloud model runs, "ollama.com" unless Ollama says another host. Nil for one on this Mac.
     private static func remote(_ entry: Tags.Entry) -> String? {
         let host = entry.remote_host.flatMap { $0.isEmpty ? nil : $0 }

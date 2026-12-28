@@ -159,7 +159,7 @@ enum EngineRun {
         }
         // It also runs a cloud model that its list does not have yet, by the tag they all carry.
         guard kind == .ollama else { return nil }
-        for name in names where name.wholeMatch(of: /[A-Za-z0-9][\w.\/-]*:([\w.]+-)*cloud/) != nil {
+        for name in names where OllamaEngine.cloud(name) {
             return Model(id: name, alias: "", loaded: false, loading: false, favorite: false, limit: nil, reason: "", blocked: false,
                          estimated: false, remote: "ollama.com").offlineRefusal
         }

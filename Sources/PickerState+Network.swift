@@ -464,7 +464,7 @@ extension PickerState {
         let known = modelHosts[engine.identity] ?? [:]
         for name in names {
             if let host = known[name] ?? known[name + ":latest"] { return host.isEmpty ? nil : host }
-            if engine.kind == .ollama, name.wholeMatch(of: /[A-Za-z0-9][\w.\/-]*:([\w.]+-)*cloud/) != nil { return "ollama.com" }
+            if engine.kind == .ollama, OllamaEngine.cloud(name) { return "ollama.com" }
         }
         return nil
     }

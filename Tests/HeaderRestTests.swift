@@ -196,6 +196,14 @@ extension Tests {
             state.browsers.expanded.remove(chat.id)
         }
         check(across.isEmpty, "From the browser over the chat to its connections or its agents the bar is parted at the pane's edge" + across.map { " · " + $0 }.joined())
+        // The divider was held as the pane closed. The drag has no end then, and the bar would keep its share for the next pane.
+        pane.show(.network)
+        _ = try await rest(0.6)
+        state.paneDrag = 0.6
+        NetworkTab.show(chat.id, false, network: state.network, browsers: state.browsers)
+        _ = try await rest(0.6)
+        check(state.paneDrag == nil, "A pane that closes while its divider is held leaves the bar no share of its own: \(state.paneDrag ?? 0)")
+        state.paneDrag = nil
         NetworkTab.show(chat.id, false, network: state.network, browsers: state.browsers)
         // macOS's own button for the sidebar, once it is in the menu, is reckoned with as the bell and New Chat are. Taken out of its
         // toolbar by a check, it has macOS 27 throw an exception at the next layout.

@@ -101,6 +101,12 @@ struct BrowserSplitView<Terminal: View, Pane: View>: View {
                 // Last, over both sides: the pointer finds it as wide on the pane's side as on the terminal's.
                 if open && !whole {
                     divider(geometry.size, bar: geometry.safeAreaInsets.top, pane: widths.pane).padding(.leading, widths.terminal)
+                        // Closed while somebody holds it, the drag has no end of its own: it stays where it was, as if let go there.
+                        .onDisappear {
+                            if let dragging { share = dragging }
+                            dragging = nil
+                            dragged(nil)
+                        }
                 }
             }
             .frame(width: total, height: geometry.size.height, alignment: .topLeading)

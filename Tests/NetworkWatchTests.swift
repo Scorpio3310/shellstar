@@ -611,6 +611,7 @@ extension Tests {
         check(week.count == 2 && week.allSatisfy { $0.chat == first }, "A week of one harness leaves out older days and the other harness")
         let one = history.lines(NetworkHistoryQuery(since: now.addingTimeInterval(-365 * 86_400), chat: second), now: now)
         check(one.count == 1 && one.first?.host == "api.anthropic.com", "One chat's lines are that chat's alone")
+        try networkHistoryWent(base)
         let choices = try await history.choices()
         check(choices.harnesses == ["claude", "codex"] && choices.projects == ["/p/one", "/p/two"], "The pickers offer the harnesses and projects the history has")
 
@@ -620,6 +621,30 @@ extension Tests {
         hub.history = history
         check(try await reading.entries(NetworkHistoryQuery(since: now.addingTimeInterval(-365 * 86_400))).count == 4,
               "With it on, the window reads the history on disk")
+    }
+
+    /// The window is for what went online: a site that was stopped, or that nobody answered at, isn't among its sites, while the chat runs, after it, and past its cap.
+    private static func networkHistoryWent(_ base: URL) throws {
+        guard let history = NetworkHistory(file: base.appendingPathComponent("went/network.sqlite"), perChat: 4) else { return check(false, "The history opens") }
+        let now = Date(), id = UUID()
+        func keep(_ n: Int64, _ host: String, _ outcome: NetOutcome, sent: Int64 = 0) {
+            history.keep(NetFlow(id: n, chat: id, started: now, ended: now, host: host, address: host + ":443", port: 443, seenBy: .proxy, chain: ["claude"], cause: .unknown, sent: sent, received: 0, outcome: outcome))
+        }
+        history.began(NetworkHistory.Chat(id: id, project: "/p/one", harness: "claude", model: "m", engine: "oMLX", started: now, blocked: true))
+        keep(1, "stopped.example", .blocked)
+        keep(2, "nobody.example", .refused)
+        keep(3, "broke.example", .failed("reset"), sent: 9)
+        keep(4, "went.example", .closed, sent: 5)
+        keep(5, "stopped.example", .blocked)
+        keep(6, "went.example", .closed, sent: 5)
+        history.settle()
+        func sites() -> [String] { history.lines(NetworkHistoryQuery(since: now.addingTimeInterval(-3_600)), now: now).map { "\($0.host) \($0.flows)" }.sorted() }
+        func days() -> [String] { history.totals(from: now.addingTimeInterval(-3_600), to: now.addingTimeInterval(60)).map { "\($0.host) \($0.flows)" }.sorted() }
+        let right = ["broke.example 1", "went.example 2"], during = sites(), open = days()
+        history.ended(id, at: now)
+        history.settle()
+        check(during == right && open == ["broke.example 1", "went.example 1"] && sites() == right && days() == right, "What was stopped didn't go online: \(during), \(open), \(sites()), \(days())")
+        check(history.flows(chat: id).flows.count == 4 && history.everBlocked(), "It is still known that it was stopped")
     }
 
     private static func networkHistory(_ base: URL) throws {

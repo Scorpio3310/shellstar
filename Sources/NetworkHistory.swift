@@ -221,8 +221,11 @@ final class NetworkHistory: @unchecked Sendable {
         counts[run] = found
         return found
     }
+    /// Of the connections kept, those that got somewhere: what Block Internet or a blocked site stopped, and what nobody answered, went nowhere.
+    private static let went = "outcome != 'blocked' AND NOT (outcome IN ('refused', 'failed') AND sent + received = 0)"
     /// A connection past the cap: only its host, cause and bytes are added to the chat's "and N more".
     private func count(_ flow: NetFlow) {
+        guard flow.outcome != .blocked, !flow.silent else { return }
         _ = execute("INSERT INTO more(chat, day, cause, host, flows, sent, received) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6) "
                     + "ON CONFLICT(chat, day, cause, host) DO UPDATE SET flows = flows + 1, sent = sent + ?5, received = received + ?6",
                     [.text(Self.key(flow).uuidString), .text(Self.day(flow.started)), .text(Self.code(flow.cause)), .text(flow.name),
@@ -236,7 +239,7 @@ final class NetworkHistory: @unchecked Sendable {
             (Histories.text($0, 0) ?? "", Histories.text($0, 1) ?? "")
         }).first else { return }
         var totals: [[String]: (Int64, Int64, Int64)] = [:]
-        for (started, cause, host, sent, received) in rows("SELECT started, cause, COALESCE(host, address), sent, received FROM flows WHERE chat = ?1",
+        for (started, cause, host, sent, received) in rows("SELECT started, cause, COALESCE(host, address), sent, received FROM flows WHERE chat = ?1 AND " + Self.went,
                                                            [.text(id)], { statement in
             (sqlite3_column_double(statement, 0), Histories.text(statement, 1) ?? "unknown", Histories.text(statement, 2) ?? "",
              sqlite3_column_int64(statement, 3), sqlite3_column_int64(statement, 4))
@@ -394,7 +397,7 @@ final class NetworkHistory: @unchecked Sendable {
     func totals(chat: UUID) -> [Total] {
         queue.sync {
             write()
-            let raw = rows("SELECT cause, COALESCE(host, address), COUNT(*), SUM(sent), SUM(received) FROM flows WHERE chat IN " + Self.runs + " "
+            let raw = rows("SELECT cause, COALESCE(host, address), COUNT(*), SUM(sent), SUM(received) FROM flows WHERE chat IN " + Self.runs + " AND " + Self.went + " "
                            + "GROUP BY cause, COALESCE(host, address)", [.text(chat.uuidString)], Self.total)
             let more = rows("SELECT cause, host, SUM(flows), SUM(sent), SUM(received) FROM more WHERE chat IN " + Self.runs + " GROUP BY cause, host",
                             [.text(chat.uuidString)], Self.total)
@@ -412,7 +415,7 @@ final class NetworkHistory: @unchecked Sendable {
                             + "AND (?3 IS NULL OR harness = ?3) AND (?4 IS NULL OR project = ?4) GROUP BY cause, host",
                             [.text(Self.day(from)), .text(Self.day(to))] + filter, Self.total)
             let open = rows("SELECT f.cause, COALESCE(f.host, f.address), COUNT(*), SUM(f.sent), SUM(f.received) FROM flows f "
-                            + "JOIN chats c ON c.id = f.chat WHERE c.rolled = 0 AND f.started >= ?1 AND f.started < ?2 "
+                            + "JOIN chats c ON c.id = f.chat WHERE c.rolled = 0 AND " + Self.went + " AND f.started >= ?1 AND f.started < ?2 "
                             + "AND (?3 IS NULL OR c.harness = ?3) AND (?4 IS NULL OR c.project = ?4) GROUP BY f.cause, COALESCE(f.host, f.address)",
                             [.real(from.timeIntervalSince1970), .real(to.timeIntervalSince1970)] + filter, Self.total)
             return Self.merged(days + open.map { var total = $0; total.host = Self.hostOnly(total.host); return total })
@@ -583,7 +586,7 @@ extension NetworkHistory: NetworkHistoryReading {
             }
             let match = "(?2 IS NULL OR c.harness = ?2) AND (?3 IS NULL OR c.project = ?3) AND (?4 IS NULL OR COALESCE(c.chat, c.id) = ?4)"
             for line in rows("SELECT date(f.started, 'unixepoch', 'localtime'), COALESCE(c.chat, c.id), c.harness, c.project, f.cause, COALESCE(f.host, f.address), "
-                             + "COUNT(*), SUM(f.sent), SUM(f.received) FROM flows f JOIN chats c ON c.id = f.chat WHERE f.started >= ?1 AND " + match
+                             + "COUNT(*), SUM(f.sent), SUM(f.received) FROM flows f JOIN chats c ON c.id = f.chat WHERE " + Self.went + " AND f.started >= ?1 AND " + match
                              + " GROUP BY 1, f.chat, f.cause, COALESCE(f.host, f.address)",
                              [.real(from.timeIntervalSince1970)] + filter, { read($0, 1) }) { add(line) }
             for line in rows("SELECT m.day, COALESCE(c.chat, c.id), c.harness, c.project, m.cause, m.host, SUM(m.flows), SUM(m.sent), SUM(m.received) "

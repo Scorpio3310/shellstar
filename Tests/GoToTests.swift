@@ -361,6 +361,17 @@ extension Tests {
         field.unmarkText()
         field.string = "round"
         panel.model.typed = "round"
+        // Esc while the chosen chat's record is still looked for, behind a long look at all the others: the window stays where it is.
+        let gate = DispatchSemaphore(value: 0)
+        Histories.queue.async { gate.wait() }
+        check(press(36, "\r") && panel.model.going && panel.shown, "goto: a chosen chat waits for its harness's record")
+        _ = press(53, "\u{1B}")
+        panel.open(over: window)
+        gate.signal()
+        await desk.read()
+        try? await Task.sleep(for: .milliseconds(100))
+        check(panel.shown && !panel.model.going && state.terminals.chats.isEmpty, "goto: after Esc it isn't gone to any more, and the panel that was opened anew stays: \(panel.shown), \(state.terminals.chats.count)")
+        panel.model.typed = "round"
         check(press(36, "\r", again: true) && panel.shown && state.terminals.chats.isEmpty, "goto: a held Return goes nowhere")
         check(press(36, "\r") && press(36, "\r"), "goto: Return is the panel's")
         check(await desk.soon { !panel.shown } && state.terminals.chats.count == 1, "goto: and twice in a row it opens one chat: \(state.terminals.chats.count)")

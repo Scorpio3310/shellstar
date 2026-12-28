@@ -116,6 +116,7 @@ final class GoToWindow: NSPanel {
     func close(back: Bool = false) {
         guard shown else { return }
         shown = false
+        model.left()
         let other = back ? from : nil
         watches.forEach(NotificationCenter.default.removeObserver)
         watches = []

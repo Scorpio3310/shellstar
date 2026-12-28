@@ -329,6 +329,8 @@ extension PickerState {
     private(set) var gone: String?
     /// Between the choice of an earlier chat and the word of its harness's record.
     private(set) var going = false
+    /// Which opening of the panel this is. A choice that still waits for its record's word belongs to the one it was made in.
+    @ObservationIgnored private var opening = 0
     @ObservationIgnored private var commands: [GoToCommand] = []
     @ObservationIgnored private var entries: [GoTo.Entry] = []
     @ObservationIgnored private var made: Basis?
@@ -349,11 +351,14 @@ extension PickerState {
     /// The panel opens, empty or with words from the sidebar's search. It waits for nothing: what the records say comes under it.
     func open(_ words: String = "", commands: [GoToCommand]) {
         self.commands = commands
-        (gone, going, made) = (nil, false, nil)
+        left()
+        (gone, made) = (nil, nil)
         state.trailed(sure: true)
         state.roll.look()
         if typed != words { typed = words } else { find(anew: true) }
     }
+    /// The panel went, or opens anew: a chat that was chosen before and still waits isn't gone to any more.
+    func left() { (opening, going) = (opening + 1, false) }
     /// The list of earlier chats went on, or something in the window changed. What was found for the same letters stays where it is,
     /// and what comes stands under it.
     func more() { find(anew: false) }
@@ -431,8 +436,10 @@ extension PickerState {
         case .earlier(let chat, let name, _):
             if project { close(); return state.go(toProject: chat.place) }
             going = true
+            let mine = opening
             Task {
                 let there = await state.stillHas(chat), away = there ? await state.isAway(chat.chat.harness, chat.chat.id, folder: chat.folder) : false
+                guard opening == mine else { return }
                 going = false
                 guard there else {
                     gone = "That chat is gone. \(state.harness(chat.chat.harness).name) doesn’t have it any more."

@@ -495,7 +495,7 @@ extension Tests {
         chat.enterChat(conversation, resting: true)
         conversation.load(nil)
         state.show(chat)
-        let field = PromptField(ChatComposer(state: state, chat: chat, conversation: conversation).frame(width: 700).padding(.top, 380), conversation)
+        let field = PromptField(ChatComposer(state: state, chat: chat, conversation: conversation).frame(width: 700).padding(.top, 330), conversation, CGSize(width: 720, height: 480))
         defer { field.end(); state.terminals.close(chat) }
         await field.ready()
         /// What went to the harness: no start and no message is ever to come of a prompt.
@@ -516,6 +516,10 @@ extension Tests {
         await field.type("/")
         check(await commandSoon { field.says.contains("Kept prompts") && field.says.contains("this project · every project") }, "A file that was put there counts as soon as the list opens: \(state.kept.list(folder).map(\.name)), “\(conversation.draft)”, \(field.says)")
         check(field.says.contains("/release, kept prompt, Write the release notes.") && field.says.contains { $0.contains("⌘E") && $0.contains("Edit") }, "Its row says what it is, and the keys' line how to change it: \(field.says.filter { $0.contains("⌘") || $0.contains("release") })")
+
+        // In a low window the list ends under the toolbar, and its heading can be read.
+        let card = elements(field.window).first { $0.text == "Commands" }?.frame ?? .zero, ceiling = field.window.frame.maxY - ChatComposer.bar
+        check(card.height > 200 && card.maxY <= ceiling, "The list over a composer in a low window doesn't go under the toolbar: \(card), \(ceiling)")
 
         // Chosen in each way: written, never sent.
         await field.enter()

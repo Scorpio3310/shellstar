@@ -21,8 +21,11 @@ struct ChatComposer: View {
     @Environment(\.chatFoot) private var foot
     /// Where the composer ends, in the window's content.
     @State private var bottom: CGFloat = 0
-    /// For a list that hangs down from it.
-    private var room: CGFloat { high ? foot.map { $0 - bottom - 8 - 12 } ?? .infinity : .infinity }
+    /// Where it begins, in steps, and how much of the window is the toolbar's, under which the column goes.
+    @State private var top: CGFloat = 0
+    static let bar: CGFloat = 52
+    /// For a list that hangs down from it, or stands over it, which in a low window ran up under the toolbar.
+    private var room: CGFloat { high ? foot.map { $0 - bottom - 8 - 12 } ?? .infinity : top > 0 ? top - Self.bar - 8 - 4 : .infinity }
     @FocusState private var focused: Bool
     /// Escape came in the moment between the field having the keyboard and SwiftUI hearing of it (`WritingField.take`): the
     /// field lets go once it has heard, or what it hears would undo it.
@@ -287,6 +290,7 @@ struct ChatComposer: View {
         }
         .zIndex(high ? 1 : 0)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { bottom = $0 }
+        .onGeometryChange(for: CGFloat.self) { ($0.frame(in: .global).minY / 8).rounded(.down) * 8 } action: { top = $0 }
         // Also as the window opens, which has nothing else to give the keyboard to. A page comes into view while one goes
         // through the projects with the arrow keys or types in the search too, and the keys stay there.
         .defaultFocus($focused, asks)

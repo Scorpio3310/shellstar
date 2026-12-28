@@ -436,8 +436,9 @@ final class PickerState {
     /// The turn that is being kept as a benchmark task, and the benchmark's side of it (see KeepTurn.swift).
     var keeping: KeepTaskEditor?
     @ObservationIgnored var ownDesk = OwnDesk()
-    /// The prompts the person kept (KeptPrompts.swift).
+    /// The prompts the person kept (KeptPrompts.swift), and the sheet that keeps or changes one.
     @ObservationIgnored private(set) lazy var kept = KeptPrompts(store)
+    var prompting: KeepPromptEditor?
     /// The extra words per harness and folder, as they were typed. See `LaunchOptions`.
     private(set) var extras: [String: String] = [:]
     /// What the sheet's field holds while the options are being changed.
@@ -4377,6 +4378,7 @@ final class PickerState {
         // On the folder as it is now, in the line of the chat's newest turn.
         case .runCheck: return chat.map(canCheck) == true
         case .keepTask: return keepsNewest == .ready
+        case .keepPrompt: return promptToKeep != nil
         // An ended chat has nothing running to stay awake for.
         case .keepAwake: return chat.map { !$0.over } == true
         // The browser beside the chat shown.
@@ -4409,6 +4411,7 @@ final class PickerState {
         case .chatView where terminals.shown?.movesLater == true: terminals.shown?.surface == .chat ? "Stay in Chat View" : "Stay in Terminal"
         case .chatView where terminals.shown?.surface == .chat: "Show in Terminal"
         case .updateHarness where selected != nil: "Update \(harness.name)…"
+        case .keepPrompt: promptToKeep?.prompt.title ?? command.title
         default: command.title
         }
     }
@@ -4464,6 +4467,7 @@ final class PickerState {
         case .nextNeeding: if let next = nextNeeding { show(next, focus: true) }
         case .runCheck: if let chat { runCheck(chat) }
         case .keepTask: keepNewest()
+        case .keepPrompt: if let kept = promptToKeep { keep(kept.prompt, of: kept.conversation) }
         case .keepAwake: if let chat { terminals.keepAwake(chat, !chat.keepsAwake) }
         case .newTab: if let chat { browsers.newTab(chat) }
         case .reopenTab: if let chat { browsers.reopenClosedTab(chat) }

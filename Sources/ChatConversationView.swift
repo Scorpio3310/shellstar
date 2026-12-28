@@ -476,7 +476,7 @@ struct ChatBlockView: View {
             if CheckMessage.isOne(message.text) {
                 ChatSentBackLine(tries: conversation.checker?.tries(of: message.text))
             } else {
-                ChatUserBubble(message: message, folder: conversation.folder, id: item.id, conversation: conversation)
+                ChatUserBubble(message: message, folder: conversation.folder, id: item.id, conversation: conversation, keep: { state.keep($0, of: conversation) })
             }
         case .text(_, let text):
             if !text.streaming, ChatCheck.toolAsText(text.text) {
@@ -538,6 +538,8 @@ struct ChatUserBubble: View {
     let folder: String
     var id = ""
     var conversation: ChatSessionController? = nil
+    /// Keep as a Prompt….
+    var keep: (KeepablePrompt) -> Void = { _ in }
     @State private var hovering = false
     @State private var opened = false
     @Environment(\.chatScroll) private var scroll
@@ -563,6 +565,7 @@ struct ChatUserBubble: View {
         // A match of find inside it opens it.
         let open = opened || !long || (mark.map { !ChatFinding.ranges(of: $0.query, in: said).isEmpty } ?? false)
         let editable = conversation?.editable(id) ?? false, editing = !id.isEmpty && edited == id
+        let keepable = conversation != nil && !said.isEmpty && !CheckMessage.isOne(message.text)
         HStack(alignment: .bottom, spacing: 6) {
             Spacer(minLength: 80)
             HStack(spacing: 2) {
@@ -613,6 +616,7 @@ struct ChatUserBubble: View {
         .contextMenu {
             Button("Copy Message") { ChatCopy.put(whole) }
             if editable { Button("Edit Message") { conversation?.edit(id) } }
+            if keepable { Button(KeepablePrompt.title) { if let prompt = KeepablePrompt(message) { keep(prompt) } } }
             if let conversation {
                 Divider()
                 Button("Copy Conversation as Markdown") { ChatCopy.put(ChatCopy.conversation(conversation.turns)) }
@@ -624,6 +628,7 @@ struct ChatUserBubble: View {
         .accessibilityActions {
             Button("Copy Message") { ChatCopy.put(whole) }
             if editable { Button("Edit Message") { conversation?.edit(id) } }
+            if keepable { Button(KeepablePrompt.title) { if let prompt = KeepablePrompt(message) { keep(prompt) } } }
         }
     }
 }

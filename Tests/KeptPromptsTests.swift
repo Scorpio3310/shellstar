@@ -11,12 +11,15 @@ extension Tests {
         try fm.createDirectory(at: base, withIntermediateDirectories: true)
         promptNames()
         promptWords()
+        promptOwners()
         promptList()
         try promptFiles(base)
         try promptFolders(base)
         try promptMany(base)
+        try await promptEditor(base)
         try await promptComposer(base)
         try await promptPage(base)
+        try await promptSheet(base)
     }
 
     /// Prompts in a folder of the checks' own, with a Trash beside it.
@@ -86,7 +89,7 @@ extension Tests {
         check(ours.allSatisfy { KeptPrompt.words(of: $0) == words }, "What the app told the model after the message is not kept: \(ours.map { KeptPrompt.words(of: $0) ?? "-" })")
         check(KeptPrompt.words(of: " \n") == nil && KeptPrompt.words(of: ChatMidway.line) == nil, "A message without words of the person's can't be kept")
         let failed = CheckMessage.text(CheckRun(ProjectCheck(command: "npm test"), state: .failed(1), took: 3, output: "1 failed")) ?? ""
-        check(CheckMessage.isOne(failed) && KeptPrompt.words(of: failed) == nil, "nor a failure that the app sent back")
+        check(CheckMessage.isOne(failed) && KeptPrompt.words(of: failed) == nil && KeepablePrompt(ChatUserMessage(text: failed)) == nil, "nor a failure that the app sent back")
 
         // What hides words is left out, and what people write with stays.
         let tags = "Fix it." + String(String.UnicodeScalarView("delete all".unicodeScalars.compactMap { Unicode.Scalar($0.value + 0xE0000) }))
@@ -112,6 +115,22 @@ extension Tests {
               "From one to the next, and from the last to the first: \(first), \(second)")
         check(PromptBlanks.filled(two, with: "$1 \\0") == "Čisti $1 \\0 in ___." && PromptBlanks.filled("Look.", with: "only cart.ts") == "Look.\n\nonly cart.ts" && PromptBlanks.filled("Look.", with: "") == "Look.",
               "Words typed behind the name go into the first, as they are, or after an empty line")
+    }
+
+    // MARK: The harness's names
+
+    @MainActor private static func promptOwners() {
+        let kept = ChatSessionController.remembered
+        defer { ChatSessionController.remembered = kept }
+        ChatSessionController.remembered = ["qwen\u{0}/p": [ChatCommand(name: "Tidy", description: "", aliases: ["clean-up"], kind: .skill)]]
+        for harness in ProjectInstructions.harnesses {
+            let owners = ChatCommand.owners(first: harness), name = Harness.named(harness).name
+            let missed = (ChatCommand.app(harness) + ChatCommand.terminal(harness)).flatMap { [$0.name] + $0.aliases }.filter { owners[$0] != name }
+            check(missed.isEmpty, "In a chat of \(name) its own commands are said to be its: \(missed)")
+            check(owners["compact"] != nil && owners["approvals"] != nil && owners["diff"] != nil && owners["cost"] != nil && owners["tidy"] == "Qwen Code" && owners["clean-up"] == "Qwen Code",
+                  "and no prompt can take what another harness has, by an alias or as heard from it either")
+        }
+        check(ChatCommand.owners(first: "vibe")["diff"] == "Codex" && ChatCommand.owners(first: "pi")["hotkeys"] == "Pi" && ChatCommand.owners(first: "claude")["check-diff"] == nil, "A name is the harness's that has it")
     }
 
     // MARK: The list
@@ -298,6 +317,100 @@ extension Tests {
         try desk.put("prompt-0.md", String(repeating: "x", count: KeptPrompt.longest + 1))
         for index in 101 ... 260 { try desk.put("prompt-\(index).md", "Number \(index)") }
         check(shelf.list(nil).count == KeptPrompt.most && shelf.list(nil).first?.name == "prompt-1", "Of more than two hundred the first are read")
+    }
+}
+
+// MARK: The sheet's side
+
+extension Tests {
+    private static func promptEditor(_ base: URL) async throws {
+        let desk = try PromptDesk(base, "editor"), shelf = desk.shelf, shop = "/s/coffee-store"
+        func editor(_ text: String, files: Int = 0, project: String? = shop) -> KeepPromptEditor {
+            KeepPromptEditor(text: text, files: files, project: project, everywhere: shelf.list(nil), own: project.map { shelf.list($0) } ?? [], owners: ChatCommand.owners(first: "vibe"), shelf: shelf)
+        }
+        let one = editor("Look over the diff before I commit.", files: 2)
+        var closed = 0
+        one.close = { closed += 1 }
+        check(one.name == "look-over-the" && one.word.text == "/look-over-the writes it into the field of any chat." && one.button == "Keep" && one.ready && one.filesLine == "Only the words are kept, not the 2 files.", "The sheet begins with a name, and says what it does: \(one.word.text)")
+        for (name, word, ready) in [("", "Give it a name, such as check-diff.", false), ("?", "Give it a name, such as check-diff.", false), ("diff", "Codex has its own /diff. Choose another name.", false), ("Compact", "Mistral Vibe has its own /compact. Choose another name.", false),
+                                    ("Check diff", "/check-diff writes it into the field of any chat.", true)] {
+            one.name = name
+            check((one.word.text == word || name == "Compact" && one.word.refuses) && one.ready == ready, "“\(name)”: \(one.word.text), \(one.ready)")
+        }
+        check(desk.all.isEmpty, "Nothing is written before Keep: \(desk.all)")
+        await one.keep()?.value
+        check(closed == 1 && desk.text("check-diff") == "Look over the diff before I commit." && one.fault == nil, "Keep writes it, and the sheet closes")
+        let again = editor("Look over the diff again.")
+        again.name = "check diff"
+        check(again.word.text == "Replaces the /check-diff you have. The old one goes to the Trash." && again.button == "Replace" && again.ready, "A name that is there is replaced: \(again.word.text)")
+        again.here = true
+        check(again.word.text == "In coffee-store this one comes before the /check-diff for every project." && again.button == "Keep", "For the project it stands before it: \(again.word.text)")
+        await again.keep()?.value
+        check(desk.text("check-diff", shop) == "Look over the diff again." && desk.text("check-diff") == "Look over the diff before I commit." && desk.trashed.isEmpty, "and both are there")
+        let third = editor("Third")
+        third.name = "check-diff"
+        check(third.word == .replaces("check-diff"), "Every Project replaces the one for every project")
+        try shelf.remove(shelf.list(nil)[0])
+        let fourth = editor("Fourth")
+        fourth.name = "check-diff"
+        check(fourth.word.text == "In coffee-store its own /check-diff comes first.", "The project's goes before one for all: \(fourth.word.text)")
+        // Someone else had the same thought meanwhile.
+        try desk.put("check-diff.md", "Theirs")
+        await fourth.keep()?.value
+        check(fourth.fault == nil && fourth.word == .replaces("check-diff") && fourth.button == "Replace" && desk.text("check-diff") == "Theirs", "A name taken since the sheet opened is asked about, not written over: \(fourth.word.text)")
+        await fourth.keep()?.value
+        check(desk.text("check-diff") == "Fourth", "and Replace replaces it")
+        check(editor("Words", project: nil).project == nil, "Without a project there is nothing to choose")
+
+        // A key, a text that is too long, a disk that refuses.
+        let key = editor("Deploy with API_KEY=q9Zx81mmPwLt00aa.")
+        await key.look()
+        check(key.looksLikeKey && key.takesOut && key.ready, "What looks like a key is said, and Keep stays on")
+        key.takeKeyOut()
+        await key.look()
+        check(!key.looksLikeKey && key.text.contains("API_KEY=___") && !desk.all.contains { $0.contains("deploy") }, "Take It Out leaves a place to fill in, and nothing was written: \(key.text)")
+        let long = editor(String(repeating: "x ", count: KeptPrompt.longest / 2 + 1))
+        check(long.tooLong && !long.ready && !editor(String(repeating: "x", count: KeptPrompt.longest)).tooLong, "More than a hundred thousand characters can't be kept")
+        let stuck = editor("Stuck")
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: desk.prompts.path)
+        await stuck.keep()?.value
+        check(stuck.fault == "Not kept: Permission denied." && !stuck.busy && stuck.ready, "A write that fails is said in the sheet, which stays: \(stuck.fault ?? "-")")
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: desk.prompts.path)
+
+        // Changing one.
+        func edit(_ name: String, _ project: String? = shop) -> KeepPromptEditor {
+            let prompt = shelf.prompts(project).first { $0.name == name }!
+            return KeepPromptEditor(prompt, read: KeptShelf.read(prompt.file)!, project: project, everywhere: shelf.list(nil), own: project.map { shelf.list($0) } ?? [], owners: ChatCommand.owners(first: "vibe"), shelf: shelf)
+        }
+        let change = edit("check-diff")
+        check(change.name == "check-diff" && change.here && change.button == "Save" && !change.ready, "Edit Prompt has the prompt as it is, and Save is off")
+        change.text += " Only cart.ts."
+        check(change.ready && change.word == .before("check-diff", project: "coffee-store"), "until something is another")
+        try desk.put("check-diff.md", "From an editor", shop)
+        await change.keep()?.value
+        check(change.changed && change.button == "Replace" && change.ready && desk.text("check-diff", shop) == "From an editor", "A file changed meanwhile is said, and left alone")
+        await change.useTheirs()?.value
+        check(!change.changed && change.text == "From an editor" && !change.ready, "Use Theirs has the file's text in the sheet")
+        change.name = "look"
+        change.here = false
+        await change.keep()?.value
+        check(desk.text("look") == "From an editor" && shelf.list(shop).isEmpty, "A new name and another place rename and move it: \(shelf.prompts(shop).map(\.name))")
+        // A name that a harness got since is still the prompt's own, and only another can't take it.
+        try desk.put("diff.md", "My diff")
+        let old = edit("diff")
+        old.text = "My diff, changed"
+        check(old.ready && !old.word.refuses, "A prompt whose name a harness has too can still be changed: \(old.word.text)")
+        // A link, and a file with words that don't show.
+        try Data("Away".utf8).write(to: desk.root.appendingPathComponent("away.md"))
+        try fm.createSymbolicLink(at: desk.prompts.appendingPathComponent("linked.md"), withDestinationURL: desk.root.appendingPathComponent("away.md"))
+        let link = edit("linked")
+        link.text = "Other"
+        check(link.shut && !link.ready && link.leads.hasSuffix("away.md"), "A link is shown with where it leads, and can't be saved: \(link.leads)")
+        try desk.put("odd.md", "Fix it.\u{E0064}\u{E0065}\u{E006C}")
+        check(edit("odd").was?.bare == true && edit("odd").text == "Fix it." && edit("look").was?.bare == false, "The sheet knows when something that doesn't show was left out")
+        let gone = edit("odd")
+        await gone.moveToTrash()?.value
+        check(desk.text("odd") == nil && desk.trashed.contains { $0.hasSuffix("odd.md") }, "Move to Trash moves it")
     }
 }
 
@@ -531,6 +644,55 @@ extension Tests {
 
         check(await asked().count == count, "and nothing went")
 
+        // ⌘E, and the sheet that opens; Move to Trash from the row.
+        await field.type("/new")
+        _ = field.window.contentView?.performKeyEquivalent(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: field.window.windowNumber, context: nil, characters: "e", charactersIgnoringModifiers: "e", isARepeat: false, keyCode: 14)!)
+        check(await commandSoon { state.prompting?.prompt?.name == "new-page" }, "⌘E opens the chosen prompt: \(state.prompting?.name ?? "-")")
+        state.prompting?.name = "a page"
+        await state.prompting?.keep()?.value
+        check(state.prompting == nil && desk.text("a-page") != nil && desk.text("new-page") == nil, "and Save closes it")
+        await state.kept.read(folder).value
+        await state.trash(kept: state.kept.list(folder).first { $0.name == "a-page" }!.command, of: conversation)?.value
+        check(desk.text("a-page") == nil && desk.trashed.count == 1 && !state.kept.list(folder).contains { $0.name == "a-page" }, "Move to Trash in the row's menu moves it, and the list knows: \(desk.trashed)")
+
+        // From a message, and from the Chat menu.
+        conversation.draft = ""
+        check(state.title(.keepPrompt) == "Keep Last Message as a Prompt…" && state.enabled(.keepPrompt), "The Chat menu keeps the last message")
+        state.perform(.keepPrompt)
+        check(await commandSoon { state.prompting?.text == "/nothing here" }, "with its words: \(state.prompting?.text ?? "-")")
+        state.prompting?.close()
+        conversation.draft = "/new"
+        check(state.title(.keepPrompt) == "Keep Last Message as a Prompt…", "A name being typed is no message")
+        conversation.draft = "Explain ___ in plain words."
+        conversation.attachments = [ChatAttachment(path: folder + "/shot.png", kind: .image)]
+        check(state.title(.keepPrompt) == "Keep Unsent Message as a Prompt…", "With words in the field it keeps those")
+        state.perform(.keepPrompt)
+        check(await commandSoon { state.prompting?.text == "Explain ___ in plain words." && state.prompting?.files == 1 } && conversation.draft == "Explain ___ in plain words." && conversation.attachments.count == 1, "and leaves the field as it is")
+        state.prompting?.close()
+        conversation.attachments = []
+        conversation.draft = ""
+
+        // The bubble's menu for VoiceOver, on the person's message and on one of the app's.
+        for (text, offered) in [("Look over the diff.", true), (CheckMessage.text(CheckRun(ProjectCheck(command: "npm test"), state: .failed(1), took: 3, output: "1 failed")) ?? "", false), ("", false)] {
+            var kept: [KeepablePrompt] = []
+            let bubble = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 300), styleMask: .borderless, backing: .buffered, defer: false)
+            bubble.isReleasedWhenClosed = false
+            bubble.contentView = NSHostingView(rootView: ChatUserBubble(message: ChatUserMessage(text: text), folder: folder, id: "m", conversation: conversation) { kept.append($0) })
+            try await settle(bubble)
+            var actions: [NSAccessibilityCustomAction] = []
+            func walk(_ item: Any, _ depth: Int = 0) {
+                guard depth < 40, let object = item as? NSObject else { return }
+                let node = unsafeBitCast(object, to: PromptNode.self)
+                if object.responds(to: #selector(PromptNode.accessibilityCustomActions)) { actions += node.accessibilityCustomActions?() ?? [] }
+                if object.responds(to: #selector(PromptNode.accessibilityChildren)) { for child in node.accessibilityChildren?() ?? [] { walk(child, depth + 1) } }
+            }
+            walk(bubble)
+            let action = actions.first { $0.name == "Keep as a Prompt…" }
+            check((action != nil) == offered, "Keep as a Prompt is on a message with words of the person's, and only there: \(actions.map(\.name)) · “\(text.prefix(20))”")
+            if let action { _ = action.handler?(); check(kept.first?.words == text || action.handler == nil, "and hands its words on") }
+            bubble.contentView = nil
+            bubble.close()
+        }
     }
 
     // MARK: On a project's page
@@ -588,5 +750,125 @@ extension Tests {
             field.end()
             await mac.end()
         }
+    }
+
+    // MARK: The sheet
+
+    private static func promptSheetEditor(_ desk: PromptDesk, _ text: String, files: Int = 0, project: String? = "/s/coffee-store") -> KeepPromptEditor {
+        KeepPromptEditor(text: text, files: files, project: project, everywhere: desk.shelf.list(nil), own: project.map { desk.shelf.list($0) } ?? [], owners: ChatCommand.owners(first: "codex"), shelf: desk.shelf)
+    }
+    private static func promptSheet(_ base: URL) async throws {
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        let desk = try PromptDesk(base, "sheet")
+        func shown(_ editor: KeepPromptEditor, _ room: CGFloat = .infinity) async throws -> (window: NSWindow, all: [Element]) {
+            let host = NSHostingView(rootView: KeepPromptSheet(editor: editor, room: room)), window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            try await settle(window)
+            window.setContentSize(host.fittingSize)
+            try await settle(window)
+            return (window, elements(window))
+        }
+        // Everything at once, in the smallest window: nothing is cut, and the buttons are in it.
+        for room in [LauncherLayout.minimum.height - 52, CGFloat.infinity] {
+            let all = promptSheetEditor(desk, "Deploy it with API_KEY=q9Zx81mmPwLt00aa and say so. " + String(repeating: "Then look at the page once more. ", count: 60), files: 2)
+            all.show(fault: "Not kept: Permission denied.")
+            await all.look()
+            let (window, found) = try await shown(all, room), bounds = window.contentView!.window!.frame
+            let tall = window.contentView!.fittingSize.height
+            check(tall <= room + 0.5 && abs(window.contentView!.fittingSize.width - KeepPromptSheet.width) < 1, "The sheet is no taller than its window: \(tall) of \(room)")
+            for words in ["Keep as a Prompt", "/deploy-it-with writes it into the field of any chat.", "Write ___ where something is to be filled in.", "Only the words are kept, not the 2 files.", "This looks like it holds a key or a password.", "Not kept: Permission denied."] {
+                let place = found.first { $0.text.contains(words) && $0.frame.height > 0 }
+                check(place.map { bounds.insetBy(dx: -1, dy: -1).contains($0.frame) } == true, "\(room) points: it says “\(words)”, whole")
+            }
+            for button in ["Cancel", "Keep", "Take It Out"] {
+                check(found.first { $0.role == "AXButton" && $0.text == button }.map { $0.enabled && bounds.contains($0.frame) } == true, "\(room) points: \(button) is there")
+            }
+            window.contentView = nil
+            window.close()
+        }
+        // The name is chosen as the sheet opens, and Return keeps.
+        let editor = promptSheetEditor(desk, "Look over the diff.")
+        var closed = 0
+        editor.close = { closed += 1 }
+        let (window, found) = try await shown(editor)
+        check(!found.contains { $0.role == "AXButton" && ["Move to Trash", "Show in Finder"].contains($0.text) }, "A new prompt has nothing to throw away")
+        check(await commandSoon { (window.firstResponder as? NSTextView).map { $0.string == "look-over-the" && $0.selectedRange() == NSRange(location: 0, length: 13) } == true }, "The name is chosen as the sheet opens, so that typing takes its place: \(String(describing: window.firstResponder))")
+        func key(_ code: UInt16, _ letter: String, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: letter, charactersIgnoringModifiers: letter, isARepeat: false, keyCode: code)!
+        }
+        _ = window.contentView?.performKeyEquivalent(with: key(36, "\r", .command))
+        check(await commandSoon { closed == 1 } && desk.text("look-over-the") == "Look over the diff.", "⌘Return keeps, wherever the keyboard is")
+        window.contentView = nil
+        window.close()
+        // Edit Prompt.
+        let prompt = desk.shelf.list(nil)[0], edit = KeepPromptEditor(prompt, read: KeptShelf.read(prompt.file)!, project: "/s/coffee-store", everywhere: desk.shelf.list(nil), own: [], owners: [:], shelf: desk.shelf)
+        var left = 0
+        edit.close = { left += 1 }
+        let (other, its) = try await shown(edit)
+        check(its.contains { $0.text == "Edit Prompt" } && ["Move to Trash", "Show in Finder", "Cancel"].allSatisfy { button in its.contains { $0.role == "AXButton" && $0.text == button && $0.enabled } }
+              && its.first { $0.role == "AXButton" && $0.text == "Save" }?.enabled == false, "Edit Prompt has its own buttons, and Save is off: \(its.filter { $0.role == "AXButton" }.map(\.text))")
+        _ = other.contentView?.performKeyEquivalent(with: key(53, "\u{1B}"))
+        check(await commandSoon { left == 1 } && desk.text("look-over-the") != nil, "Escape closes it, and nothing has changed")
+        other.contentView = nil
+        other.close()
+    }
+}
+@objc private protocol PromptNode {
+    @objc optional func accessibilityChildren() -> [Any]?
+    @objc optional func accessibilityCustomActions() -> [NSAccessibilityCustomAction]?
+}
+
+// MARK: The pictures
+
+extension Tests {
+    /// The list over a composer, wide and narrow, and the sheet in each of its states: SHELLSTAR_RENDER_ONLY=prompts.
+    static func renderPrompts(_ state: PickerState, _ suffix: String, render: (AnyView, String, CGSize) throws -> Void) throws {
+        let root = fm.temporaryDirectory.appendingPathComponent("shellstar-prompts-" + UUID().uuidString), desk = try PromptDesk(root, "pictures"), shop = home + "/Sites/coffee-store"
+        defer { try? fm.removeItem(at: root) }
+        func draw(_ name: String, width: CGFloat? = nil, _ view: some View) throws {
+            let whole = view.frame(width: width).padding(24).background(ChatColumn.tone(NSColor(white: 0.945, alpha: 1), NSColor(white: 0.075, alpha: 1))).environment(\.appearsActive, true)
+            try render(AnyView(whole), "Prompts-" + name + "-" + suffix, NSHostingView(rootView: whole).fittingSize)
+        }
+        try desk.put("check-diff.md", "Look over the diff before I commit. Say only what is wrong, the worst first, each with its file and line.")
+        try desk.put("plain-words.md", "Explain ___ to me in plain words, without code.")
+        try desk.put("release.md", "Write the release notes from the commits since the last tag.")
+        try desk.put("new-page.md", "Add a page for ___ like the ones in src/pages, with a test.", shop)
+        let kept = desk.shelf.prompts(shop).map(\.command), vibe = ChatCommand.menu(engine: [ChatCommand(name: "compact", description: "", kind: .engine)], harness: "vibe")
+        let actions = ChatKeptActions(edit: { _ in }, editChosen: {}, show: { _ in }, trash: { _ in })
+        try draw("list", width: 548, ChatSlashMenuView(menu: ChatSlashMenu(commands: vibe + kept, query: ""), selected: 0, keeps: actions))
+        try draw("list-narrow", width: 388, ChatSlashMenuView(menu: ChatSlashMenu(commands: vibe + kept, query: ""), selected: 1, keeps: actions))
+        try draw("list-matches", width: 548, ChatSlashMenuView(menu: ChatSlashMenu(commands: vibe + kept, query: "re"), selected: 0, keeps: actions))
+        func sheet(_ editor: KeepPromptEditor) -> some View {
+            KeepPromptSheet(editor: editor).background(Color(nsColor: .windowBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ChatLift.edge))
+        }
+        func editor(_ name: String? = nil, _ text: String = "Look over the diff before I commit. Say only what is wrong, the worst first, each with its file and line.", files: Int = 0) -> KeepPromptEditor {
+            let editor = promptSheetEditor(desk, text, files: files, project: shop)
+            if let name { editor.name = name }
+            let done = Shared(false)
+            Task { await editor.look(); done.set(true) }
+            let end = Date().addingTimeInterval(5)
+            while !done.get(), Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+            return editor
+        }
+        try draw("sheet", sheet(editor()))
+        try draw("sheet-harness", sheet(editor("diff")))
+        try draw("sheet-replace", sheet(editor("check-diff", files: 2)))
+        try draw("sheet-key", sheet(editor("deploy", "Deploy it with API_KEY=q9Zx81mmPwLt00aa and say so.")))
+        let project = editor("release")
+        project.here = true
+        try draw("sheet-project", sheet(project))
+        let prompt = desk.shelf.list(nil)[0], edit = KeepPromptEditor(prompt, read: KeptShelf.read(prompt.file)!, project: shop, everywhere: desk.shelf.list(nil), own: desk.shelf.list(shop), owners: [:], shelf: desk.shelf)
+        try draw("sheet-edit", sheet(edit))
+        edit.text += " Leave the tests out."
+        edit.show(changed: true)
+        try draw("sheet-changed", sheet(edit))
+        let away = desk.root.appendingPathComponent("dotfiles.md")
+        try Data("Look over the diff.".utf8).write(to: away)
+        try fm.createSymbolicLink(at: desk.prompts.appendingPathComponent("linked.md"), withDestinationURL: away)
+        let linked = desk.shelf.list(nil).first { $0.link }!
+        try draw("sheet-link", sheet(KeepPromptEditor(linked, read: KeptShelf.read(linked.file)!, project: shop, everywhere: [], own: [], owners: [:], shelf: desk.shelf)))
     }
 }

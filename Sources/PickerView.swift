@@ -121,6 +121,7 @@ struct PickerView: View {
                 state.ownDesk.open()
             })
         }
+        .sheet(item: $state.prompting) { editor in KeepPromptSheet(editor: editor, room: sheetRoom) { state.show(kept: $0.command) } }
         .sheet(item: Binding(get: { state.loose.going }, set: { state.loose.going = $0 })) { GoOnSheet(state: state, editor: $0) }
         // The page of the chats without a project came before the engine's answer: the first harness and model come with it.
         .onChange(of: state.looseUnsettled, initial: true) { _, waits in if waits { Task { await state.settleLoose() } } }

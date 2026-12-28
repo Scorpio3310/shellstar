@@ -279,7 +279,7 @@ struct ChatComposer: View {
                 } else if let menu {
                     ChatSlashMenuView(menu: menu, none: page == nil ? nil : "\(chat.harness.name) says its commands once it runs. Return sends this as it is.", selected: chosen, room: room, hover: point, choose: { index in
                         if let row = row(index, of: menu) { take(row.command) }
-                    })
+                    }, keeps: ChatKeptActions(edit: { state.change($0, of: conversation) }, editChosen: editChosen, show: { state.show(kept: $0) }, trash: { state.trash(kept: $0, of: conversation) }))
                 }
             }
             // Off the composer's edge by 8 points. Only the guide that is asked for is another: each would move the other.
@@ -377,6 +377,9 @@ struct ChatComposer: View {
     private var inserts: Bool {
         if let row = menu.flatMap({ row(chosen, of: $0) }) { return row.command.kind == .kept }
         return state.called(in: conversation) != nil
+    }
+    private func editChosen() {
+        if let row = menu.flatMap({ row(chosen, of: $0) }), row.command.kind == .kept { state.change(row.command, of: conversation) }
     }
     /// The button at the end does what Return does with a kept prompt.
     private func press() {

@@ -17,6 +17,7 @@ enum Command: Int, CaseIterable {
     case changeRuns, changeHarness
     case runLater, sendLater
     case goTo
+    case keepPrompt
 
     var title: String {
         switch self {
@@ -67,6 +68,8 @@ enum Command: Int, CaseIterable {
         case .runLater: "Run Later…"
         case .sendLater: "Run Later"
         case .goTo: "Go To…"
+        // Named after what is there to keep. See `PickerState.title`.
+        case .keepPrompt: "Keep Last Message as a Prompt…"
         }
     }
     /// Command shortcuts for the menu bar. The bare keys of the window are handled in `PickerState.key`.
@@ -117,7 +120,7 @@ enum Command: Int, CaseIterable {
         // Beside the Return that sends it.
         case .sendLater: ("\r", [.command, .option])
         case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions, .goOn,
-             .commit, .mergeBack, .removeWorktree, .runCheck, .keepTask, .runLater: nil
+             .commit, .mergeBack, .removeWorktree, .runCheck, .keepTask, .keepPrompt, .runLater: nil
         }
     }
 }
@@ -425,7 +428,7 @@ enum MainMenu {
         chat.addItem(.separator())
         add(.commit, .mergeBack, .removeWorktree, to: chat)
         chat.addItem(.separator())
-        add(.runCheck, .keepTask, to: chat)
+        add(.runCheck, .keepTask, .keepPrompt, to: chat)
         chat.addItem(.separator())
         add(.goOn, to: chat)
 

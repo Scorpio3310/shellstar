@@ -293,10 +293,13 @@ struct InstructionsSheet: View {
 }
 
 /// A text editor that keeps what is typed as it is typed: no smart dashes or quotes, no replacements and no spelling
-/// corrections, which would turn a command's `--flag` into `—flag` in a file the agents read. Monospaced, as the file is.
+/// corrections, which would turn a command's `--flag` into `—flag` in a file the agents read. Monospaced, as the file is, where
+/// no other font is asked for.
 struct PlainTextEditor: NSViewRepresentable {
     @Binding var text: String
     var label: String
+    var font = NSFont.monospacedSystemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .regular)
+    var editable = true
 
     func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
 
@@ -307,7 +310,8 @@ struct PlainTextEditor: NSViewRepresentable {
         guard let view = scroll.documentView as? NSTextView else { return scroll }
         Self.plain(view)
         view.drawsBackground = false
-        view.font = NSFont.monospacedSystemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .regular)
+        view.font = font
+        view.isEditable = editable
         view.textContainerInset = NSSize(width: 0, height: 2)
         view.string = text
         view.delegate = context.coordinator

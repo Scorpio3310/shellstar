@@ -92,6 +92,7 @@ extension Tests {
         // Splash's row counts the whole prompt and says nothing of its cache.
         let splash = Data(#"{"active_models": {"models": [{"id": "s", "prefilling": [{"request_id": "a", "processed": 9000, "total": 12000, "speed": 800, "eta": 4, "elapsed": 3, "detail": null}]}]}}"#.utf8)
         check(share(splash, "s") == nil, "A row without the cache's count gives no share")
+
         // MARK: The reading speed after a load
         /// 40 seconds of loading and 4 of reading 4,000 tokens, then one more request of 2,000 tokens that are read in 2 seconds.
         func loaded(_ load: Bool, more: Bool) -> ChatTurnFigures? {

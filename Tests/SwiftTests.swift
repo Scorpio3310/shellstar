@@ -467,6 +467,8 @@ struct Tests {
         if only == "tables" { try renderTables(); return }
         // SHELLSTAR_RENDER_ONLY=agents draws the page of a chat's agents beside it, into build/agents.
         if only == "agents" { try renderAgents(Store(store.dir.appendingPathComponent("agents-pictures"))); return }
+        // SHELLSTAR_RENDER_ONLY=whyslow draws the row under a reply with what its time went to, into build/whyslow.
+        if only == "whyslow" { try renderLoss(Store(store.dir.appendingPathComponent("whyslow-pictures"))); return }
         if only == "runs" { try renderRuns(Store(store.dir.appendingPathComponent("runs-pictures"))); return }
         let state = PickerState(store: store, handoff: { _ in fatalError("Unexpected launch during render") },
                                 chats: { _ in pageRecords.get() ?? sample }, fetch: { _, _ in fatalError("Unexpected request during render") },
@@ -1164,7 +1166,7 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=chatmodel runs the checks of the Chat view's model, its reducer and its pipes alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatmodel" { try await chatModel(temp); return }
         // SHELLSTAR_TEST_ONLY=whyslow runs of these the figures of a turn and why it was slow alone.
-        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "whyslow" { chatLocal(); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "whyslow" { chatLocal(); chatTurnLoss(); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "engines" { try await engines(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "endpointyes" { try await endpointYes(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chathome" { try await chatHome(temp); return }

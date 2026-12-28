@@ -188,8 +188,10 @@ struct ChatTurnFigures: Equatable, Sendable {
     var about = false
     /// The part of the prompt that came from the engine's cache, from 0 to 1.
     var cached: Double?
+    /// What a minute or more of it went to, where that is known.
+    var loss: ChatTurnLoss?
 
-    var empty: Bool { firstToken == nil && prefill == nil && generation == nil && output == nil && cached == nil }
+    var empty: Bool { firstToken == nil && prefill == nil && generation == nil && output == nil && cached == nil && loss == nil }
 
     /// The figure the reply's row shows: how fast the model wrote, "38 tok/s".
     var speed: String? { generation.map { Speed(generation: $0, about: about).text } }

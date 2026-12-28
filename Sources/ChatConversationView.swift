@@ -647,7 +647,8 @@ struct ChatMidwayNote: View {
 }
 
 /// The one row under a reply: Copy for all it said, when it ended, how long the turn took and how fast the model
-/// wrote, "4:51 PM · 12 s · 38 tok/s"; the rest of the turn's figures in its tooltip (see ChatTurnMeter.swift).
+/// wrote, "4:51 PM · 12 s · 38 tok/s"; the rest of the turn's figures in its tooltip (see ChatTurnMeter.swift). Where a minute or
+/// more of it went to one thing that is known, a sentence says so at its end (see ChatTurnLoss.swift).
 struct ChatReplyFooter: View {
     let conversation: ChatSessionController
     let turn: String
@@ -665,7 +666,7 @@ struct ChatReplyFooter: View {
             if Self.stopped(turn, in: conversation) {
                 HStack(spacing: ChatStep.gap) {
                     Image(systemName: "stop.circle").font(type.stepFont).frame(width: ChatStep.mark).accessibilityHidden(true)
-                    Text("Stopped").font(type.metaFont)
+                    Text("Stopped").font(type.metaFont).fixedSize()
                 }
                 .foregroundStyle(ChatInk.secondary)
                 .help("You stopped this turn")
@@ -677,16 +678,35 @@ struct ChatReplyFooter: View {
                 if let began = conversation.seen[turn] {
                     let took = conversation.took[turn], figures = conversation.meter.figures[turn]
                     let parts = [ChatTimes.short(began.addingTimeInterval(took ?? 0)), headed ? nil : took.map(ChatTimes.length), figures?.speed]
-                    Text(parts.compactMap { $0 }.joined(separator: " · "))
+                    let row = parts.compactMap { $0 }.joined(separator: " · ")
+                    facts(Self.rows(row, figures?.loss), took: took, figures: figures)
                         .font(type.metaFont).monospacedDigit().foregroundStyle(ChatInk.secondary)
-                        .help(ChatReplyFooter.help(took: took, figures: figures))
                 }
             }
             .opacity(shown ? 1 : 0)
+            .layoutPriority(1)
             Spacer(minLength: 0)
         }
         .frame(minHeight: 20)
         .animation(.easeOut(duration: 0.12), value: shown)
+    }
+
+    /// The row's text, in one line always. With a sentence at its end it is the first of these that has the room, and what that leaves
+    /// out begins its tooltip; VoiceOver reads the whole. Without one nothing is measured.
+    @ViewBuilder private func facts(_ rows: [Row], took: TimeInterval?, figures: ChatTurnFigures?) -> some View {
+        if rows.count == 1 {
+            Text(rows[0].text).lineLimit(1).help(ChatReplyFooter.help(took: took, figures: figures))
+        } else {
+            ViewThatFits(in: .horizontal) {
+                ForEach(rows) { said in
+                    Text(said.text).lineLimit(1).help(ChatReplyFooter.help(took: took, figures: figures, whole: said.whole))
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(rows[0].text)
+            .accessibilityHint(ChatReplyFooter.help(took: took, figures: figures))
+            .accessibilityAddTraits(.isStaticText)
+        }
     }
 
     /// Whether the person stopped the turn.
@@ -694,10 +714,25 @@ struct ChatReplyFooter: View {
         conversation.turns.last { $0.id == turn }?.stop == .cancelled
     }
 
-    /// "The turn took 12 s. First word after 2.1 s · wrote 1,204 tokens at 38 tok/s".
-    static func help(took: TimeInterval?, figures: ChatTurnFigures?) -> String {
-        let parts = [took.map { "The turn took " + ChatTimes.length($0) + "." }, figures.flatMap { $0.empty ? nil : $0.detail }]
-        return parts.compactMap { $0 }.joined(separator: " ")
+    /// The row, and whether all that is known is in it.
+    struct Row: Identifiable, Equatable {
+        var text: String
+        var whole: Bool
+        var id: String { text }
+    }
+    /// The row with what its time went to, from the whole sentence down to none of it.
+    static func rows(_ row: String, _ loss: ChatTurnLoss?) -> [Row] {
+        guard let loss else { return [Row(text: row, whole: true)] }
+        let less = loss.change == nil ? [loss.short] : [loss.middle, loss.short]
+        return [Row(text: row + " · " + loss.long, whole: true)] + less.map { Row(text: row + " · " + $0, whole: false) } + [Row(text: row, whole: false)]
+    }
+
+    /// "The turn took 12 s. First word after 2.1 s · wrote 1,204 tokens at 38 tok/s", and what is known of a loss. The sentence that the
+    /// row has no room for goes before it.
+    static func help(took: TimeInterval?, figures: ChatTurnFigures?, whole: Bool = true) -> String {
+        let detail = figures.flatMap { $0.detail.isEmpty ? nil : $0.detail }
+        let parts = [took.map { "The turn took " + ChatTimes.length($0) + "." }, detail].compactMap { $0 }.joined(separator: " ")
+        return [whole ? nil : figures?.loss?.sentence, parts, figures?.loss?.detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 }
 

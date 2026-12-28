@@ -853,6 +853,8 @@ struct BrowserDoing: Sendable, Equatable {
                 step(chat.id, request.command, summary, ok: true, tab: ran.name)
             }
             if ![.status, .tabs].contains(request.command) { calls[chat.id, default: [:]][changing] = Call(signature: Self.signature(request), failed: false) }
+            // What a scroll has read is with the agent now.
+            if request.command == .scroll, !Task.isCancelled { ran?.owed = nil }
             // A program's own `open` is answered to the program: the agent's news waits for the agent.
             if opener { return .success(request.id, (ignored + [outcome.text]).joined(separator: "\n")) }
             let undrawn = Self.attends(request.command) ? ran.flatMap { self.undrawn($0, late: !drawn, picture: outcome.image != nil) } : nil
@@ -2048,43 +2050,39 @@ struct BrowserDoing: Sendable, Equatable {
             let told = tab.scrolled == page.generation || tab.listed?.generation != page.generation ? [] : tab.listed?.lines ?? []
             tab.scrolled = page.generation
             settled = true
-            do {
-                if let goal {
-                    let went = try await goOn(to: goal, from: before, way: way, by: delta, known: told, tab)
-                    (done, read) = (went.words(goal, before, way, direction, ref, say) + Self.apart(went.boxes) + (went.hid ? Self.unseen(say) : ""), went.lines)
+            let owed = tab.owed.flatMap { $0.generation == page.generation ? $0 : nil } ?? Record.Owed(generation: page.generation)
+            tab.owed = owed
+            if let goal {
+                let went = try await goOn(to: goal, from: before, way: way, by: delta, known: told, owed: owed.lines, tab)
+                (done, read) = (went.words(goal, before, way, direction, ref, say), went.lines)
+            } else {
+                let first = try await self.read(tab, PageLook(limit: Self.room(owed.lines), empty: owed.lines.isEmpty, across: !vertical, known: told))
+                if first.more {
+                    (done, read) = ("There is more in view than one reply takes, so it did not scroll yet: scroll again to go on.", owed.lines + first.lines)
                 } else {
-                    let first = try await page.viewed(PageLook(across: !vertical, known: told))
-                    if first.more {
-                        (done, read) = ("There is more in view than one reply takes, so it did not scroll yet: scroll again to go on." + Self.apart(first.boxes) + (first.hid == true ? Self.unseen(say) : ""), first.lines)
-                    } else {
-                        if !before.wheel { await page.point(at: CGPoint(x: before.x, y: before.y)) }
-                        let after = try await shift(before, by: delta, page)
-                        // What the end loads belongs to it: how far down it is is asked once that has come.
-                        await page.settle(timeout: Self.short)
-                        // Of several screens in one go, or of pixels, what lay between is passed by, as was asked for.
-                        let one = screens == 1 && pixels == nil, room = Self.readBudget - first.lines.reduce(0) { $0 + $1.count + 1 }
-                        let came = try await look(page, PageLook(limit: max(1, room), empty: first.lines.isEmpty, from: one ? first.at : nil, across: !vertical))
-                        let there = (try? await page.scrolled()) ?? after
-                        done = Self.scrolled(before, there, way, direction, amount, ref)
-                        if !there.more(way), page.loading || page.restless { done += " It is still loading more: scroll again in a moment." }
-                        // Small models scroll once or twice and give up. Said once a page, when there is more: one that loads as it is
-                        // scrolled is short at first.
-                        if there.more(way), vertical, tab.hinted != page.generation {
-                            tab.hinted = page.generation
-                            done += " To go on in one call, scroll with to: end, or with to: and a word you look for."
-                        }
-                        if came.far == true { done += Self.passed(say) }
-                        if came.more { done += " There is more in view than one reply takes: scroll again to go on." }
-                        done += Self.apart((first.boxes ?? []) + (came.boxes ?? []))
-                        if first.hid == true || came.hid == true { done += Self.unseen(say) }
-                        read = first.lines + came.lines
+                    if !before.wheel { await page.point(at: CGPoint(x: before.x, y: before.y)) }
+                    let after = try await shift(before, by: delta, page)
+                    // What the end loads belongs to it: how far down it is is asked once that has come.
+                    await page.settle(timeout: Self.short)
+                    // Of several screens in one go, or of pixels, what lay between is passed by, as was asked for.
+                    let one = screens == 1 && pixels == nil, had = owed.lines + first.lines
+                    let came = try await look(tab, PageLook(limit: Self.room(had), empty: had.isEmpty, from: one ? first.at : nil, across: !vertical))
+                    let there = (try? await page.scrolled()) ?? after
+                    done = Self.scrolled(before, there, way, direction, amount, ref)
+                    if !there.more(way), page.loading || page.restless { done += " It is still loading more: scroll again in a moment." }
+                    // Small models scroll once or twice and give up. Said once a page, when there is more: one that loads as it is
+                    // scrolled is short at first.
+                    if there.more(way), vertical, tab.hinted != page.generation {
+                        tab.hinted = page.generation
+                        done += " To go on in one call, scroll with to: end, or with to: and a word you look for."
                     }
+                    if came.far == true { done += Self.passed(say) }
+                    if came.more { done += " There is more in view than one reply takes: scroll again to go on." }
+                    read = had + came.lines
                 }
-            } catch {
-                // The reply with what was read does not go out, as when the person takes over: it is new again.
-                _ = try? await page.viewed(PageLook(forget: true))
-                throw error
             }
+            if !owed.lines.isEmpty { done += " What the scroll before had read, which you did not get, comes first." }
+            if let all = tab.owed { done += Self.apart(all.boxes) + (all.hid ? Self.unseen(say) : "") }
         } else {
             let before = await position(page)
             await page.scroll(by: delta, at: nil)
@@ -2101,6 +2099,7 @@ struct BrowserDoing: Sendable, Equatable {
     }
     /// The most characters of text a scroll's reply has, about 1,500 tokens. What is beyond comes with the next one.
     nonisolated static let readBudget = 6000
+    nonisolated static func room(_ lines: [String]) -> Int { max(1, readBudget - lines.reduce(0) { $0 + $1.count + 1 }) }
     /// How long a scroll goes on at most, and how long each of its screens stays, so that the person can follow it.
     static let goesOn: Duration = .seconds(30), eachScreen: Duration = .milliseconds(150)
     nonisolated static func ends(_ goal: String) -> Bool { edge(goal) != nil }
@@ -2124,10 +2123,6 @@ struct BrowserDoing: Sendable, Equatable {
         var lines: [String]
         /// The page would not stay where it was read last, and some of it was not read.
         var passed = false
-        /// What on the way scrolls by itself and has more.
-        var boxes: [PageViewed.Box] = []
-        /// Text that can't be seen was left out.
-        var hid = false
         func words(_ goal: String, _ before: PageScroller, _ way: CGVector, _ direction: String, _ ref: String?, _ say: Speech) -> String {
             told(goal, before, way, direction, ref, say) + (passed ? BrowserHub.passed(say) : "")
         }
@@ -2145,18 +2140,35 @@ struct BrowserDoing: Sendable, Equatable {
         }
     }
     /// What came into view, read from where the last screen ended: a page that went further goes back first, and shows itself.
-    private func look(_ page: any Page, _ look: PageLook) async throws -> PageViewed {
+    private func look(_ tab: Record, _ look: PageLook) async throws -> PageViewed {
+        let page = tab.page
         for _ in 0 ..< 4 {
-            let came = try await page.viewed(look)
+            let came = try await read(tab, look)
             if came.far != true { return came }
             await page.settle(timeout: Self.short)
         }
         // One that will not stay where it is put is read where it is, and the reply says so.
         var anywhere = look
         anywhere.from = nil
-        var came = try await page.viewed(anywhere)
+        var came = try await read(tab, anywhere)
         came.far = true
         return came
+    }
+    /// Reads what is in view. It counts as given then, and is owed until a reply has gone out with it.
+    private func read(_ tab: Record, _ look: PageLook) async throws -> PageViewed {
+        do {
+            let came = try await tab.page.viewed(look)
+            if !look.peek {
+                tab.owed?.lines += came.lines
+                tab.owed?.boxes += came.boxes ?? []
+                if came.hid == true { tab.owed?.hid = true }
+            }
+            return came
+        } catch {
+            // The page may have counted something as given that never came here: all of it is new again.
+            if !look.peek { _ = try? await tab.page.viewed(PageLook(forget: true)) }
+            throw error
+        }
     }
     /// What scrolls by itself on the page, with the way to the rest of it: the end of the page is not the end of that.
     nonisolated static func apart(_ boxes: [PageViewed.Box]?) -> String {
@@ -2172,23 +2184,19 @@ struct BrowserDoing: Sendable, Equatable {
     /// On by screens until the end, or until a text is in view: each one waits for what it loads, is seen by the person, and ends
     /// when they take over. Of a scroll to a text the reply has the last screen, and only that counts as given; else all that came
     /// into view.
-    private func goOn(to goal: String, from before: PageScroller, way: CGVector, by delta: CGVector, known: [String], _ tab: Record) async throws -> Went {
+    private func goOn(to goal: String, from before: PageScroller, way: CGVector, by delta: CGVector, known: [String], owed: [String], _ tab: Record) async throws -> Went {
         let page = tab.page, clock = ContinuousClock(), deadline = clock.now + Self.goesOn, across = way.dx != 0
         let wanted = Self.ends(goal) ? nil : Self.line(goal).lowercased()
         func has(_ lines: [String]) -> Bool { wanted.map { text in lines.contains { $0.lowercased().contains(text) } } ?? false }
         /// All in view, to find the text in it, also what was given before.
         let search = PageLook(limit: 1_000_000, across: across, peek: true)
-        let first = try await page.viewed(wanted == nil ? PageLook(across: across, known: known) : search)
-        var went = Went(halt: .end, place: before, screens: 0, lines: wanted == nil ? first.lines : [], boxes: first.boxes ?? [], hid: first.hid == true), at = first.at
+        let first = try await read(tab, wanted == nil ? PageLook(limit: Self.room(owed), empty: owed.isEmpty, across: across, known: known) : search)
+        var went = Went(halt: .end, place: before, screens: 0, lines: owed + (wanted == nil ? first.lines : [])), at = first.at
         func over(_ halt: Went.Halt) async throws -> Went {
             went.halt = halt
-            if wanted != nil {
-                let last = try await page.viewed(PageLook(across: across, known: known, glimpse: true))
-                (went.lines, went.boxes, went.hid) = (last.lines, last.boxes ?? [], last.hid == true)
-            }
+            if wanted != nil { went.lines += try await read(tab, PageLook(limit: max(1500, Self.room(owed)), across: across, known: known, glimpse: true)).lines }
             return went
         }
-        func room() -> Int { Self.readBudget - went.lines.reduce(0) { $0 + $1.count + 1 } }
         if has(first.lines) { return try await over(.found) }
         if wanted == nil, first.more { return try await over(.full) }
         if !before.wheel { await page.point(at: CGPoint(x: before.x, y: before.y)) }
@@ -2200,19 +2208,17 @@ struct BrowserDoing: Sendable, Equatable {
             let begun = clock.now, was = went.place
             went.place = try await shift(was, by: delta, page)
             await page.settle(timeout: Self.long)
-            var next = wanted == nil ? PageLook(limit: max(1, room()), empty: went.lines.isEmpty, across: across) : search
+            var next = wanted == nil ? PageLook(limit: Self.room(went.lines), empty: went.lines.isEmpty, across: across) : search
             next.from = at
-            let came = try await look(page, next)
+            let came = try await look(tab, next)
             at = came.at ?? at
             if came.far == true { went.passed = true }
             went.place = (try? await page.scrolled()) ?? went.place
             let moved = abs(went.place.top - was.top) >= 1 || abs(went.place.left - was.left) >= 1
             if moved { went.screens += 1 }
             if wanted == nil { went.lines += came.lines }
-            went.boxes += came.boxes ?? []
-            if came.hid == true { went.hid = true }
             if has(came.lines) { return try await over(.found) }
-            if wanted == nil, came.more || room() <= 0 { return try await over(.full) }
+            if wanted == nil, came.more || Self.room(went.lines) <= 1 { return try await over(.full) }
             // What the end began to load may still make it longer.
             if !went.place.more(way) { return try await over(page.loading || page.restless ? .loading : .end) }
             if !moved { return try await over(.stuck) }

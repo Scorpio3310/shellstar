@@ -83,6 +83,13 @@ extension BrowserHub {
         var scrolled: Int?
         /// The page, by its generation, whose agent has heard how a scroll goes on by itself.
         var hinted: Int?
+        /// What scrolls have read for a reply that has not gone out: the person took over, or whoever asked is gone. The next one
+        /// begins with it, as the page counts it as given.
+        var owed: Owed?
+        struct Owed {
+            let generation: Int
+            var lines: [String] = [], boxes: [PageViewed.Box] = [], hid = false
+        }
         /// The element, by its ref, whose part of the page the scroll before moved, and the page.
         var part: (generation: Int, ref: String)?
         /// The lines of the page's list as the agent got it, and the page it was of.

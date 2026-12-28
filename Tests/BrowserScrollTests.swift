@@ -98,6 +98,44 @@ extension Tests {
         check(reply.text.contains("inner30.") && reply.text.contains("That is its end."), "And its ref leads to its end: \(reply.text.prefix(300))")
     }
 
+    /// What was read for a reply that did not go out, as the person took over, comes first in the next one: with the page at rest, and
+    /// with one that was waiting for more.
+    static func scrollOwed(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        func paragraph(_ n: Int) -> String { "<p>What the keeper of the harbour wrote down that day, on two lines or so and in his own words, which end with number\(n).</p>" }
+        bench.server.put("/still", title: "Still", scrollStyle + "<h1>Still</h1>" + (1 ... 120).map(paragraph).joined())
+        bench.server.put("/slow", .init(type: "application/json", body: "{}", delay: 1.6))
+        bench.server.put("/waits", title: "Waits", scrollStyle + "<h1>Waits</h1><div id=feed>" + (1 ... 20).map(paragraph).joined() + "</div><div id=foot style=\"height:30px\">Loading</div><script>"
+            + "let n = 20, busy = false; new IntersectionObserver(async seen => { if (!seen[0].isIntersecting || busy || n >= 40) return; busy = true; await fetch('/slow'); busy = false;"
+            + " for (let i = 0; i < 20; i++) { n++; feed.insertAdjacentHTML('beforeend', '<p>What the keeper of the harbour wrote down that day, on two lines or so and in his own words, which end with number' + n + '.</p>') } }).observe(foot)</script>")
+        for (path, count, pauses) in [("/still", 120, [700, 450, 300]), ("/waits", 40, [1500, 1000, 600, 300])] {
+            // While it is still at it: how far it has come by then differs from Mac to Mac.
+            var lost = BrowserReply(id: 0, ok: true, text: "")
+            for pause in pauses where lost.ok {
+                await bench.open(path)
+                let running = Task { await bench.send(.scroll, BrowserArguments(to: "end")) }
+                try await Task.sleep(for: .milliseconds(pause))
+                bench.hub.takeOver(bench.chat.id)
+                lost = await running.value
+                bench.hub.handBack(bench.chat.id)
+            }
+            var all: [Int] = [], calls = 0, first = "", reply = BrowserReply(id: 0, ok: false, text: "")
+            repeat {
+                reply = await bench.send(.scroll, BrowserArguments(to: "end"))
+                if calls == 0 { first = reply.text }
+                all += scrollNumbers(reply.text)
+                calls += 1
+                // On a Mac that hardly gets to draw, the page begins to load only a while after its foot came into view.
+                if all.count < count { try await Task.sleep(for: .milliseconds(200)) }
+            } while all.count < count && calls < 20
+            check(!lost.ok && all == Array(1 ... count) && first.contains("What the scroll before had read, which you did not get, comes first."),
+                  "\(path): after Take Over and Hand Back the next replies have all of it, once and in order: \(calls) calls, \(all.count), missing \(Set(1 ... count).subtracting(all).sorted().prefix(8)) \(first.prefix(260))")
+            reply = await bench.send(.scroll, BrowserArguments(to: "top"))
+            check(scrollNumbers(reply.text).isEmpty && !reply.text.contains("which you did not get"), "\(path): and nothing twice on the way up: \(scrollNumbers(reply.text).prefix(5)) \(reply.text.prefix(200))")
+        }
+    }
+
     /// What no person sees on the page: a scroll leaves it out and says so once, the page's text and list have it marked.
     static func scrollUnseen(_ temp: URL) async throws {
         let bench = try AnswersBench(temp)

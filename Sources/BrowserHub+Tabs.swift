@@ -335,8 +335,14 @@ extension BrowserHub {
             guard let self, let record else { return }
             self.keptOut(record, address)
         }
-        tab.landed = { [weak self, weak record] _ in
+        tab.went = { [weak self, weak record] address in
+            // What Block Internet or a blocked site keeps out went nowhere, whatever WebKit says of it.
+            guard let self, let record, let went = self.went, !self.barred(record.chat, address) else { return }
+            went(record.chat, address)
+        }
+        tab.landed = { [weak self, weak record] there in
             guard let self, let record else { return }
+            self.went?(record.chat, there)
             // What the page before it was without.
             self.missing[record.chat]?[record.name] = nil
             guard self.groups[record.chat]?.frontRecord === record else { return }

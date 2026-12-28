@@ -33,6 +33,8 @@ struct NetworkAnswer: Equatable {
         let bytes = NetBytes.both(sent: summary.sent, received: summary.received)
         func sites(_ count: Int) -> String { count == 1 ? "1 site was reached" : "\(count) sites were reached" }
         let devices = summary.near == 0 ? nil : summary.near == 1 ? "1 device on your network too." : "\(summary.near) devices on your network too."
+        // The browser beside the chat goes around the chat's proxy, so what it carried is in none of the figures.
+        let browser = summary.pane == 0 ? nil : summary.pane == 1 ? "1 site" : "\(summary.pane) sites"
         let held = shut == 0 ? nil : shut == 1 ? "1 site is blocked." : "\(shut) sites are blocked."
         func said(_ parts: String?...) -> String { parts.compactMap { $0 }.joined(separator: " ") }
         // The chat's own programs count wherever they run. One that others use too, or that may be another chat's, does not.
@@ -72,18 +74,27 @@ struct NetworkAnswer: Equatable {
             title = lan ? "Nothing goes to the internet" : "Nothing leaves this Mac"
             help = "Not covered: a container or a service that the chat started before."
             // What was reached before the chat was blocked stays in the list.
-            let before = reached > 0 ? sites(reached) + " before." : nil
-            line = over ? said("The chat is stopped, and starts blocked.", stopped) : !watched ? "What the chat tries is not listed, as it runs without a proxy of its own."
-                : stopped == nil && before == nil ? (lan ? "The chat reaches only this Mac, the model on it and your network." : "The chat reaches only this Mac and the model on it.")
-                : said(stopped, before)
+            let before = reached > 0 ? sites(reached) + " before." : nil, opened = browser.map { "Its browser reached \($0) before." }
+            line = over ? said("The chat is stopped, and starts blocked.", stopped) : !watched ? said("What the chat tries is not listed, as it runs without a proxy of its own.", opened)
+                : stopped == nil && before == nil && opened == nil ? (lan ? "The chat reaches only this Mac, the model on it and your network." : "The chat reaches only this Mac and the model on it.")
+                : said(stopped, before, opened)
         } else if !watched || problem != nil {
             title = "Not watched"
-            line = "What this chat sends can’t be shown" + (problem.map { ": " + Self.sentence($0) } ?? ". Watch Network Traffic in Settings › Chats counts for new chats.")
+            line = said("What this chat sends can’t be shown" + (problem.map { ": " + Self.sentence($0) } ?? ". Watch Network Traffic in Settings › Chats counts for new chats."), browser.map { "Its browser reached \($0)." })
             looks = true
         } else if reached > 0 {
             title = sites(reached)
             help = doubt
-            line = said(bytes + ".", devices, left, held ?? (summary.modelLeft ? "Earlier prompts went to a model elsewhere." : "The model runs on this Mac."))
+            line = said(bytes + ".", devices, browser.map { "Its browser reached \($0), not counted here." }, left, held ?? (summary.modelLeft ? "Earlier prompts went to a model elsewhere." : "The model runs on this Mac."))
+        } else if let browser {
+            // Nothing is said to have stayed here when only the chat's programs did.
+            title = "The browser reached \(browser)"
+            help = doubt
+            line = said(summary.near == 0 ? "The chat’s programs reached none." : "The chat’s programs reached \(summary.near == 1 ? "1 device" : "\(summary.near) devices") on your network.", left, held)
+        } else if summary.near == 0, summary.paneNear > 0 {
+            title = "Only your network was reached"
+            help = doubt
+            line = said((summary.paneNear == 1 ? "1 device" : "\(summary.paneNear) devices") + ", by the browser beside the chat.", left, held)
         } else if summary.near > 0 {
             title = "Only your network was reached"
             help = doubt

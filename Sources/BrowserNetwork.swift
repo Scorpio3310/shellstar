@@ -148,6 +148,15 @@ struct BrowserTraffic: Sendable {
 
 /// Words for requests: in the network list, and as the console lines a browser writes when one fails.
 enum BrowserNetwork {
+    /// Whether a load that is done has been anywhere: not one from WebKit's own store, nor one for which no connection was made. What a
+    /// page stopped may have sent something before.
+    static func reached(_ status: Int?, _ error: NSError?, cached: Bool) -> Bool {
+        if cached { return false }
+        guard status == nil, let error, error.domain == NSURLErrorDomain else { return true }
+        return ![NSURLErrorTimedOut, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed, NSURLErrorNotConnectedToInternet, NSURLErrorUnsupportedURL, NSURLErrorBadURL,
+                 NSURLErrorAppTransportSecurityRequiresSecureConnection, NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff].contains(error.code)
+    }
+
     /// WebKit's resource types, as far as they were seen on macOS 27 (26 is not known to differ). Any other is `other`.
     static func kind(_ type: Int, frame: Bool) -> String {
         switch type {

@@ -40,6 +40,12 @@ extension Tests {
                BrowserNetwork.span(.seconds(42))] == ["3 ms", "999 ms", "1.4 s", "42 s"],
               "Times are milliseconds below a second, then seconds")
 
+        func fails(_ code: Int, _ domain: String = NSURLErrorDomain) -> NSError { NSError(domain: domain, code: code) }
+        check(BrowserNetwork.reached(200, nil, cached: false) && BrowserNetwork.reached(404, nil, cached: false) && BrowserNetwork.reached(nil, fails(NSURLErrorCancelled), cached: false) && BrowserNetwork.reached(nil, fails(NSURLErrorServerCertificateUntrusted), cached: false)
+              && BrowserNetwork.reached(200, fails(0, "WebKitErrorDomain"), cached: false) && BrowserNetwork.reached(nil, fails(NSURLErrorNetworkConnectionLost), cached: false), "What was answered, stopped on its way or refused by the page has been there")
+        check(!BrowserNetwork.reached(200, nil, cached: true) && [NSURLErrorTimedOut, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorNotConnectedToInternet].allSatisfy { !BrowserNetwork.reached(nil, fails($0), cached: false) },
+              "What came from the store, or found nobody, has not")
+
         let start = ContinuousClock.now
         func entry(_ url: String, _ kind: String, method: String = "GET", status: Int? = nil, failure: String? = nil,
                    cancelled: Bool = false, done: Bool = true) -> BrowserRequestLine {

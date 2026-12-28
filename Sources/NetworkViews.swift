@@ -90,6 +90,14 @@ struct NetworkStatus: Equatable {
                 alone ? "This chat's model is at \(host), not on this Mac. Nothing else has gone online. \(totals) so far."
                     : "\(said), with this chat's model at \(host), not on this Mac. \(totals) so far."
             } ?? "\(said). \(totals) so far."
+            if summary.pane + summary.paneNear > 0 { help += " What the browser beside the chat reached is not counted." }
+        } else if summary.pane + summary.paneNear > 0 {
+            mode = .online
+            words = "Online · browser"
+            count = nil
+            symbol = Self.symbol
+            let places = summary.pane + summary.paneNear
+            help = "The browser beside this chat reached \(places == 1 ? "1 other computer" : "\(places) other computers"). The chat's programs reached none."
         } else {
             mode = .local
             words = "Local only"

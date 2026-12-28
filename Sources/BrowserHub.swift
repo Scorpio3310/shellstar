@@ -111,6 +111,8 @@ struct BrowserDoing: Sendable, Equatable {
     var near: Set<UUID> = [] {
         didSet { for chat in near.symmetricDifference(oldValue) where offline.contains(chat) { nearChanged(chat) } }
     }
+    /// Told of each address that a page beside a chat loaded something from. Set by the window, for the chat's Network page.
+    @ObservationIgnored var went: (@MainActor (UUID, URL) -> Void)?
     /// Whether macOS keeps the app from a device on the local network, asked where one did not open. The app sets
     /// `LocalNetworkAsk.holds`; a check never makes macOS ask the person.
     @ObservationIgnored var held: @Sendable (String, Int) -> Bool = { _, _ in false }

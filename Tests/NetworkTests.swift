@@ -44,7 +44,9 @@ extension Tests {
         check(asked.map { $0 == (true, false) } == true, "Switching Block Internet restarts the chat through the window")
         hub.restart = nil
         hub.change(chat, blocked: true, quiet: true)
+        hub.visited(chat, URL(string: "https://example.org/")!)
+        check(hub.pane[chat]?.sites == ["example.org"], "What the browser beside a chat reached is kept beside its connections")
         hub.forget(chat)
-        check(hub.flows[chat] == nil && !hub.blocked.contains(chat) && !hub.quiet.contains(chat), "A closed chat's connections go")
+        check(hub.flows[chat] == nil && hub.pane[chat] == nil && !hub.blocked.contains(chat) && !hub.quiet.contains(chat), "A closed chat's connections go")
     }
 }

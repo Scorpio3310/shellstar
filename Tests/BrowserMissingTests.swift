@@ -68,6 +68,14 @@ extension Tests {
             await hub.perform(BrowserRequest(id: 1, command: command, arguments: BrowserArguments(url: path.map { server.url($0).absoluteString }), client: "codex"), for: chat)
         }
 
+        // What the pages reached, as the chat's Network page hears of it: the page itself and what it loaded, and nothing that was kept out.
+        var went: [String] = []
+        hub.went = { if $0 == id { went.append($1.absoluteString) } }
+        await go("/import")
+        check(await until { lacks() == ["fonts.invalid"] } && went.contains(server.url("/import").absoluteString) && went.contains(server.url("/own.css").absoluteString) && !went.contains { $0.contains(".invalid") },
+              "The hub hears where the page went, and not of what was kept out: \(went)")
+        hub.went = nil
+
         // One page after the other in the same chat: each has its line.
         for (path, host) in [("/link", "fonts.invalid"), ("/import", "fonts.invalid"), ("/face", "files.invalid"), ("/link", "fonts.invalid")] {
             await go(path)
@@ -137,6 +145,13 @@ extension Tests {
         check(offers(.init(host: "a.example"), .init(host: "b.example")).asks == [["a.example"], ["b.example"]], "Other sites each have their own")
         check(offers(.init(host: "a.example", secure: false)).why == NetworkWords.onlySecure && offers(.init(host: "192.0.2.7")).why == NetworkWords.onlyNamed && offers(.init(host: "printer.local", device: true)).asks.isEmpty,
               "What can't be let through isn't offered, and it is said why")
+        // The window hands on what the pages reached: sites by name, a device, and nothing of this Mac's.
+        for address in ["https://www.example.org/a", "https://www.example.org/b", "https://WWW.example.org./c", "http://192.168.1.50:8080/", "http://nas.local/", "http://localhost:5173/", "http://127.0.0.1:80/", "http://[::1]:3000/", "about:blank", "data:text/plain,a", "blob:https://b.example/1"] {
+            if let url = URL(string: address) { state.browsers.went?(id, url) }
+        }
+        let summary = state.network.summary(id)
+        check(state.network.pane[id] == .init(sites: ["www.example.org"], devices: ["192.168.1.50", "nas.local"]) && summary.pane == 1 && summary.paneNear == 2 && summary.hosts == 0 && NetworkAnswer(summary, blocked: false).title == "The browser reached 1 site",
+              "What the browser reached is known of the chat, apart from its programs: \(state.network.pane[id] as Any)")
         state.network.refuses = { $0 == "models.example" }
         check(offers(.init(host: "models.example")).asks.isEmpty && offers(.init(host: "models.example")).why?.contains("cloud model") == true, "Nor is where a cloud model runs")
 

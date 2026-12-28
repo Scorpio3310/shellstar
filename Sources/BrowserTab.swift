@@ -560,6 +560,8 @@ private struct Unchecked: @unchecked Sendable {
     var failed: ((_ url: URL, _ why: String, _ asked: Bool) -> Void)?
     /// Block Internet kept a load of the page's back.
     var keptOut: ((URL) -> Void)?
+    /// The page loaded something from there, or sent something to it.
+    var went: ((URL) -> Void)?
     /// A page is there, in place of the one before.
     var landed: ((URL) -> Void)?
     /// Whether macOS is what keeps the app from a device (`LocalNetworkAsk`).
@@ -1580,6 +1582,8 @@ private struct Unchecked: @unchecked Sendable {
     private static let parts: Set<String> = ["script", "stylesheet", "frame"]
     func requestMoved(_ load: BrowserLoadWatch.Load, to url: String) {
         guard !closed, !iconLoads.contains(load.id) else { return }
+        // The one that said so has been reached. The other one is, once it has answered.
+        URL(string: load.url).map { went?($0) }
         traffic.redirected(load.id, to: url)
     }
     /// A request that is done. One that failed writes the line a browser's console shows for it.
@@ -1588,6 +1592,7 @@ private struct Unchecked: @unchecked Sendable {
         defer { ends("load:\(load.id)") }
         let entry = traffic.completed(load.id, method: load.method, url: load.url, kind: load.kind, status: status, mime: mime,
                                       cached: load.cached, error: error, at: .now)
+        if BrowserNetwork.reached(status, error, cached: load.cached) { URL(string: entry.moved ?? entry.url).map { went?($0) } }
         // The page may have said already that an element could not use it, and its line is still unread.
         let said = lines.lastIndex { $0.resource == entry.url }
         if let text = BrowserNetwork.console(entry) {

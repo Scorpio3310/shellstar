@@ -116,6 +116,16 @@ extension Tests {
         says(NetworkAnswer(NetSummary(hosts: 1, sent: 1_000, modelLeft: true), blocked: false), "1 site was reached", "↑ 1 KB ↓ 0 B. Earlier prompts went to a model elsewhere.", "The model came back to this Mac")
         says(NetworkAnswer(NetSummary(hosts: 3, near: 1), blocked: false, shut: 2), "2 sites were reached", "↑ 0 B ↓ 0 B. 1 device on your network too. 2 sites are blocked.", "With a device on the network and blocked sites")
         says(NetworkAnswer(NetSummary(hosts: 2, near: 2, sent: 4_000), blocked: false), "Only your network was reached", "2 devices, ↑ 4 KB ↓ 0 B.", "Only the network")
+        // The browser beside the chat goes around its proxy: what it reached is said, and never that nothing left this Mac.
+        says(NetworkAnswer(NetSummary(pane: 1), blocked: false), "The browser reached 1 site", "The chat’s programs reached none.", "Only the browser was online")
+        says(NetworkAnswer(NetSummary(hosts: 1, near: 1, pane: 3), blocked: false, shut: 1), "The browser reached 3 sites", "The chat’s programs reached 1 device on your network. 1 site is blocked.", "The browser, and a device by a command")
+        says(NetworkAnswer(NetSummary(hosts: 5, sent: 332_000, received: 11_500_000, pane: 2), blocked: false), "5 sites were reached", "↑ 332 KB ↓ 11.5 MB. Its browser reached 2 sites, not counted here. The model runs on this Mac.", "Both")
+        says(NetworkAnswer(NetSummary(paneNear: 1), blocked: false), "Only your network was reached", "1 device, by the browser beside the chat.", "The browser on the local network")
+        says(NetworkAnswer(NetSummary(pane: 2), blocked: true), "Nothing leaves this Mac", "Its browser reached 2 sites before.", "Blocked after the browser was online")
+        says(NetworkAnswer(NetSummary(pane: 1), blocked: false, watched: false), "Not watched", "What this chat sends can’t be shown. Watch Network Traffic in Settings › Chats counts for new chats. Its browser reached 1 site.", looks: true, "Not watched, with the browser")
+        let states = [NetworkAnswer(NetSummary(pane: 1), blocked: false), NetworkAnswer(NetSummary(paneNear: 1), blocked: false), NetworkAnswer(NetSummary(pane: 1), blocked: false, certain: false), NetworkAnswer(NetSummary(pane: 1), blocked: false, untraced: true)]
+        check(states.allSatisfy { !$0.title.hasPrefix("Nothing") } && NetworkStatus(summary: NetSummary(pane: 1), blocked: false, watched: true).help == "The browser beside this chat reached 1 other computer. The chat's programs reached none.",
+              "However sure the app is of the rest, and in the bar's tooltip: \(states.map(\.title))")
         says(NetworkAnswer(model, blocked: true), "Nothing leaves this Mac", "The chat reaches only this Mac and the model on it.", "Blocked, and nothing tried")
         says(NetworkAnswer(NetSummary(blocked: 1), blocked: true), "Nothing leaves this Mac", "1 attempt was stopped.", "Blocked, one attempt")
         says(NetworkAnswer(NetSummary(hosts: 5, blocked: 2), blocked: true), "Nothing leaves this Mac", "2 attempts were stopped. 5 sites were reached before.", "Blocked after it was online")

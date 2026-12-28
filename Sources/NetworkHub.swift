@@ -160,6 +160,10 @@ struct NetSummary: Sendable, Equatable {
     var near = 0
     var sent: Int64 = 0
     var received: Int64 = 0
+    /// What the pages of the browser beside the chat loaded something from: sites, and devices on this Mac's own network. They are in none
+    /// of the numbers above.
+    var pane = 0
+    var paneNear = 0
     /// Attempts Block Internet stopped.
     var blocked = 0
     /// To and from the chat's model.
@@ -196,6 +200,23 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     private(set) var flows: [UUID: [NetFlow]] = [:]
     /// How many were let go per chat, past the limit.
     private(set) var dropped: [UUID: Int] = [:]
+    /// The other computers that the pages of the browser beside each chat loaded something from. They don't go through the chat's proxy, so
+    /// `flows` has none of them.
+    private(set) var pane: [UUID: PaneReach] = [:]
+    struct PaneReach: Equatable, Sendable {
+        var sites: Set<String> = []
+        var devices: Set<String> = []
+        /// One page can ask hundreds of places. More than so many say nothing more.
+        static let most = 500
+    }
+    /// A page beside the chat loaded something from there, or sent something to it.
+    func visited(_ chat: UUID, _ url: URL) {
+        guard ["http", "https", "ws", "wss"].contains(url.scheme?.lowercased() ?? ""), var host = url.host(percentEncoded: false)?.lowercased() else { return }
+        while host.hasSuffix(".") { host.removeLast() }
+        let known = pane[chat] ?? PaneReach()
+        guard !host.isEmpty, !known.sites.contains(host), !known.devices.contains(host), known.sites.count + known.devices.count < PaneReach.most, !BrowserTab.here(host), !NetFlow.local(host) else { return }
+        if BrowserWall.device(url) { pane[chat, default: PaneReach()].devices.insert(host) } else { pane[chat, default: PaneReach()].sites.insert(host) }
+    }
     /// The chats that run with Block Internet: only the Mac itself and the local model are reachable.
     var blocked: Set<UUID> = [] {
         didSet { if blocked != oldValue { blocks?(blocked) } }
@@ -387,6 +408,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
             result.received += flow.received
             if flow.direct { result.direct += 1 }
         }
+        (result.pane, result.paneNear) = (pane[chat]?.sites.count ?? 0, pane[chat]?.devices.count ?? 0)
         result.hosts = hosts.count
         result.near = near.count
         result.modelHostSent = result.modelHost.flatMap { there[NetEngine.bare($0)] } ?? 0
@@ -396,6 +418,7 @@ struct NetworkPolicy: Sendable, Equatable, Codable {
     /// The chat closed: what is shown of it goes. The history keeps its own.
     func forget(_ chat: UUID) {
         flows[chat] = nil
+        pane[chat] = nil
         dropped[chat] = nil
         index[chat] = nil
         toolCalls[chat] = nil

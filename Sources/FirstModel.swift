@@ -147,9 +147,9 @@ final class FirstModelDesk {
     /// Whether an engine has a model on this Mac, as it last said, by its identity. The other one of the two is asked once.
     @ObservationIgnored fileprivate var found: [String: Bool] = [:]
     @ObservationIgnored fileprivate var asking: Set<String> = []
-    /// Which Mac this is and what day. `SHELLSTAR_MEMORY_GB` and `SHELLSTAR_CHIP` name another Mac, for the checks.
-    @ObservationIgnored var memory = env["SHELLSTAR_MEMORY_GB"].flatMap { Int($0) } ?? Int(ProcessInfo.processInfo.physicalMemory >> 30)
-    @ObservationIgnored lazy var chip = env["SHELLSTAR_CHIP"] ?? BenchMac.current().chip
+    /// Which Mac this is and what day. The checks set another one here: nothing outside the app does.
+    @ObservationIgnored var memory = Int(ProcessInfo.processInfo.physicalMemory >> 30)
+    @ObservationIgnored lazy var chip = BenchMac.current().chip
     @ObservationIgnored var now: () -> Date = { Date() }
     @ObservationIgnored var table = FirstModel.table
     /// What a click does outside this window. The checks hand in their own.

@@ -988,7 +988,8 @@ private struct Unchecked: @unchecked Sendable {
             if deciding > 0 || dialogWords != nil { return }
             let now = clock.now
             guard now < deadline else {
-                restless = busy(at: now) || blocked
+                // Between two requests of one that asks on and on nothing is under way for a moment.
+                restless = busy(at: now) || blocked || now - lastActivity < Self.quiet
                 return
             }
             if busy(at: now) {

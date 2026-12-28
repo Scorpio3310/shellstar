@@ -542,6 +542,41 @@ extension Tests {
         check(shut.hasSuffix("can't be reached with Block Internet on. Start a new chat for it.") && open.hasSuffix("is there only with Block Internet on. Start a new chat, or switch Block Internet on here to go on."), "The other way it says why not, and what to do: \(shut) \(open)")
         // A conversation that 1.0.3 kept off the internet has the engine's own address as well: there were no doors yet.
         check(!["without Block Internet", "Internet off"].contains { shut.contains($0) }, "It says nothing of how a conversation from before 1.0.4 began, and has nobody take the block off: \(shut)")
+        // Another program has the port as the app starts again: the next door gets another, and what began at the first is known for what it is.
+        EngineDoor.forget()
+        guard let stranger = listens(port) else { return check(false, "The checks take the door's port") }
+        let taken = says(id, true)
+        var one = try EngineDoor.open(engine, tool: "hermes", store: store, blocked: { true }), two = try EngineDoor.open(engine, tool: "hermes", store: store, blocked: { true })
+        close(stranger)
+        check(taken?.contains("had with Block Internet is gone. Start a new chat") == true, "A blocked conversation isn't sent to whoever has its door's port now: \(taken ?? "it is")")
+        check(one != nil && one === two && one?.port != port && [true, false].allSatisfy { says(id, $0) == taken } && says(old, false) == nil && says(old, true) == shut,
+              "Later it isn't said to have begun without Block Internet, nor let start where nobody answers: \(says(id, true) ?? "nothing") \(says(id, false) ?? "nothing")")
+        // The engine moves while two chats are open: their door is theirs until the last of them has gone.
+        let moved = try StubServer()
+        defer { moved.stop() }
+        let next2 = try EngineDoor.open(EndpointEngine(settings: EndpointSettings(url: "http://127.0.0.1:\(moved.port)"), key: "", helper: "/nowhere", live: EndpointLive()), tool: "hermes", store: store, blocked: { true })
+        weak let shared = one
+        check(next2 != nil && next2 !== one, "The next chat has a door to where the engine is now")
+        one?.leave()
+        one = nil
+        let still = two == nil ? 0 : await send(two!, "/", method: "HEAD").status
+        two?.leave()
+        two = nil
+        check(await soon { shared == nil } && still == 200, "A chat that ends doesn't shut the door of the other, and the last one does: \(still)")
+    }
+
+    /// A listener of another program's at a port. Nil when somebody has it.
+    private static func listens(_ port: Int) -> Int32? {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        var on: Int32 = 1, address = sockaddr_in()
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, socklen_t(MemoryLayout<Int32>.size))
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(port).bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let bound = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        guard bound == 0, listen(fd, 4) == 0 else { close(fd); return nil }
+        return fd
     }
 
     /// Every harness is started at the door by the app's own launcher, on oMLX too, and nothing of it is written into the harness's own files.

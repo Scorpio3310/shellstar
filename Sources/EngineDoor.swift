@@ -112,12 +112,15 @@ final class EngineDoor: Sendable, Equatable {
     /// The chat's key. It opens this door alone.
     let token: String
     private let core: Core
+    /// It is Hermes Agent's, which all of its chats have.
+    private let shared: Bool
     static func == (a: EngineDoor, b: EngineDoor) -> Bool { a === b }
 
     /// `place`: the port and the key it is to have, where it can.
-    init(_ setup: Setup, at place: (port: Int, token: String)? = nil) throws {
+    init(_ setup: Setup, at place: (port: Int, token: String)? = nil, shared: Bool = false) throws {
         guard let listener = place.flatMap({ Self.listen($0.port) }) ?? (try? BenchProxy.listen()) else { throw Fault.shut }
         self.setup = setup
+        self.shared = shared
         port = listener.port
         folder = setup.root?.appendingPathComponent("doors/\(getpid())-\(listener.port)", isDirectory: true)
         token = place?.token ?? "shellstar-chat-" + BenchProxy.newToken().split(separator: "-").last!
@@ -133,8 +136,9 @@ final class EngineDoor: Sendable, Equatable {
         do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) } catch { throw Fault.folder }
     }
     deinit { end() }
-    /// The chat's run is over. The one that all chats of a harness have stays.
-    func leave() { if Self.lasting.withLock({ $0 !== self }) { end() } }
+    /// The chat's run is over. The one that all chats of a harness have stays as long as one of them or the app has it: another that is open
+    /// may still ask by it when the app has gone on to the next.
+    func leave() { if !shared { end() } }
     /// Told of a door that takes nobody any more though its chat runs. The chat then has no way to its model, as the engine itself is shut to
     /// it: the app ends it and says so (`PickerState.fell`).
     static let fell = Mutex<(@Sendable (EngineDoor) -> Void)?>(nil)
@@ -192,7 +196,7 @@ final class EngineDoor: Sendable, Equatable {
         if let clouds { setup.away = { clouds.away($0) } }
         if let names { setup.away = { names.away($0) } }
         setup.root = store.dir
-        let door = try EngineDoor(setup, at: shared ? Self.place(store) : nil)
+        let door = try EngineDoor(setup, at: shared ? Self.place(store).map { ($0.port, $0.token) } : nil, shared: shared)
         if engine is OMLXEngine, let folder = door.folder {
             // The launcher reads oMLX's settings, which the sandbox has shut, for where it is and Claude Code's models: these are the chat's own.
             let real = try? LocalSettings.load()
@@ -217,19 +221,33 @@ final class EngineDoor: Sendable, Equatable {
     /// Hermes Agent keeps the address and the key of its model with each conversation, and goes on with it there alone. So the door that its
     /// chats share has both again after a quit, from a file that the account alone reads. The key opens this door and nothing else.
     private static let placeFile = "hermes-door"
-    private static func place(_ store: Store) -> (port: Int, token: String)? {
+    ///
+    /// `older`: the ports of the doors before it, where that one's was taken. Conversations that began there have no way any more.
+    private static func place(_ store: Store) -> (port: Int, token: String, older: [Int])? {
         let words = ((try? String(contentsOf: store.dir.appendingPathComponent(placeFile), encoding: .utf8)) ?? "").split(whereSeparator: \.isWhitespace).map(String.init)
-        guard words.count == 2, let port = Int(words[0]), (1024 ... 65535).contains(port), words[1].wholeMatch(of: /shellstar-chat-[0-9a-f]{64}/) != nil else { return nil }
-        return (port, words[1])
+        guard words.count >= 2, let port = Int(words[0]), (1024 ... 65535).contains(port), words[1].wholeMatch(of: /shellstar-chat-[0-9a-f]{64}/) != nil else { return nil }
+        return (port, words[1], words.dropFirst(2).compactMap { Int($0) })
     }
     private static func keep(_ door: EngineDoor, _ store: Store) {
-        FileManager.default.createFile(atPath: store.dir.appendingPathComponent(placeFile).path, contents: Data("\(door.port) \(door.token)\n".utf8), attributes: [.posixPermissions: 0o600])
+        let before = place(store), older = ((before.map { [$0.port] + $0.older } ?? []).filter { $0 != door.port }).prefix(20)
+        let words = [String(door.port), door.token] + older.map(String.init)
+        FileManager.default.createFile(atPath: store.dir.appendingPathComponent(placeFile).path, contents: Data((words.joined(separator: " ") + "\n").utf8), attributes: [.posixPermissions: 0o600])
+    }
+    /// Whether somebody else listens where the door is to be again.
+    private static func taken(_ port: Int) -> Bool {
+        if lasting.withLock({ $0?.port == port && $0?.stands == true }) { return false }
+        guard let free = listen(port) else { return true }
+        close(free.fd)
+        return false
     }
     /// Why a conversation of Hermes Agent's can't go on: it began on the other way to the model. Nil when it can, and where nobody knows.
     /// `began`: the address of the model that Hermes keeps with it.
     static func crosses(_ began: URL?, blocked: Bool, store: Store = Store()) -> String? {
         guard let port = began?.port else { return nil }
-        let door = place(store).map { $0.port == port } ?? false
+        let kept = place(store), door = kept?.port == port
+        if kept?.older.contains(port) == true || blocked && door && taken(port) {
+            return "Hermes Agent goes on with a conversation only at the address that its model had when it began, and the one it had with Block Internet is gone. Start a new chat for it."
+        }
         guard door != blocked else { return nil }
         // One from before 1.0.4 may well have run with Block Internet: it asked the engine itself then. So nothing is said of how it began,
         // and nobody is led to take the block off.

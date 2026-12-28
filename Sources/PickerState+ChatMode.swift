@@ -51,6 +51,8 @@ extension PickerState {
             return KeptFiles(readable: readable + [into], into: into, tells: false, aside: true)
         }
         host.says = { [weak self] words in self?.notice = words }
+        host.called = { [weak self] chat in self?.called(chat) }
+        host.movedOn = { [weak self] in self?.movedOn($0, from: $1, to: $2) }
         host.startRefusal = { [weak self] chat in
             guard let self else { return nil }
             // A chat from the app's last run may still wait for what the Keychain says of it.
@@ -90,7 +92,7 @@ extension PickerState {
             guard self.adopt(chat) else { return }
             if let id {
                 // The row keeps the conversation's title until the terminal gives it one of its own.
-                self.launch("resume", chat: id, tool: chat.tool, topic: SidebarWords.own(chat) ?? "", words: words, replacing: chat)
+                self.launch("resume", chat: id, tool: chat.tool, topic: SidebarWords.given(chat) ?? "", words: words, replacing: chat)
             } else {
                 self.launch("new", tool: chat.tool, words: words, replacing: chat)
             }

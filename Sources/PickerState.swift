@@ -456,8 +456,11 @@ final class PickerState {
     var path = "" {
         didSet { if path != oldValue { adoptEngine(); fit(); loadChats(); readClaudeSettings(); inspect(); versionSoon() } }
     }
-    /// The earlier chats in the selected project's folder, of every harness whose records can be read, newest first.
+    /// The earlier chats in the selected project's folder, of every harness whose records can be read, newest first, with the
+    /// person's own names and without what they hid. `chatsListed` has them as the records do (see ChatLabels.swift).
     var chats: [Chat] = []
+    @ObservationIgnored var chatsListed: [Chat] = [] { didSet { relabel() } }
+    @ObservationIgnored private(set) lazy var labels = ChatLabels(store: store)
     /// The chat the sheet has highlighted, by its `Chat.key`.
     var highlightedChat = ""
     /// Run Later. Read from its file the first time it is asked for, and nothing in it starts by itself.
@@ -1308,8 +1311,8 @@ final class PickerState {
     func loadChats() {
         loading?.cancel()
         let target = path, sources = Histories.readable.sorted().map { ($0, chatSource(for: $0)) }
-        if chatsPath != target { chats = []; chatsPath = target; chatsRead = "" }
-        guard !target.isEmpty else { chats = []; return }
+        if chatsPath != target { chatsListed = []; chats = []; chatsPath = target; chatsRead = "" }
+        guard !target.isEmpty else { chatsListed = []; return }
         // The Chat view's, which Claude Code's and Codex's own lists leave out (see `ViewChat`).
         let records = viewChatRecord().filter { $0.folder == target }, there = stillThere
         loading = Task { [weak self] in
@@ -1331,20 +1334,25 @@ final class PickerState {
             let gathered = PickerState.merged(all, kept)
             guard let found = await Histories.reading({ PickerState.past(PickerState.newestFirst(gathered), now: Date()) }) else { return }
             guard let self, !Task.isCancelled, self.path == target else { return }
-            if self.chats != found { self.chats = found }
+            if self.chatsListed != found { self.chatsListed = found }
+            self.labels.begin()
+            if self.labels.unsaid { self.labels.unsaid = false; self.notice = Self.labelsUnread }
             if self.chatsRead != target { self.chatsRead = target }
             if self.screen == .chats && !self.chatOptions.contains(where: { $0.key == self.highlightedChat }) {
                 self.highlightedChat = self.offered
             }
             await self.nameRows(found, in: target)
+            let left = self.unlisted(target, besides: listed), asks = left.map { ViewChat(folder: $0.folder, harness: $0.harness, session: $0.session, title: "", time: $0.time) }
+            guard !left.isEmpty, let there = await Histories.reading({ asks.map(there) }) else { return }
+            self.forgetLabels(Array(zip(left, there)))
         }
     }
     /// Gives the rows that only say "New chat" or "Resumed chat" the title their conversation has in the project's list:
     /// some harnesses never name their terminal, and others late.
     private func nameRows(_ listed: [Chat], in folder: String) async {
-        for chat in terminals.chats where chat.folder == folder && chat.conversation == nil && SidebarWords.own(chat) == nil {
+        for chat in terminals.chats where chat.folder == folder && chat.conversation == nil && SidebarWords.given(chat) == nil {
             await identify(chat)
-            guard SidebarWords.own(chat) == nil, let session = chat.session,
+            guard SidebarWords.given(chat) == nil, let session = chat.session,
                   let known = listed.first(where: { $0.harness == chat.tool && $0.id == session }) else { continue }
             chat.name(topic: known.title)
         }
@@ -2682,7 +2690,7 @@ final class PickerState {
             KeptChat(folder: $0.folder, harness: $0.tool, model: $0.model, session: $0.session, engine: elsewhere($0),
                      surface: $0.surface == .chat && $0.session != nil ? .chat : nil,
                      composer: $0.surface == .chat ? $0.session != nil ? KeptComposer($0.conversation) : nil : $0.heldComposer,
-                     title: SidebarWords.own($0).map { TerminalText.plain($0, limit: 300) },
+                     title: SidebarWords.given($0).map { TerminalText.plain($0, limit: 300) },
                      mode: $0.surface == .chat ? $0.conversation?.permission.rawValue : nil,
                      ultracode: $0.conversation.map(\.ultracodeChosen) ?? $0.leftChatView?.ultracode,
                      turns: Self.lasting($0),
@@ -2757,7 +2765,7 @@ final class PickerState {
     /// Keeps the list of open chats in the settings folder up to date, for a start after a quit, a
     /// crash or a power cut alike. It is written only when it has changed.
     func remember() async {
-        if !frozen { noteViewChats(); noteSwitches(); noteHomes(); keepDrafts() }
+        if !frozen { noteEarlyNames(); noteViewChats(); noteSwitches(); noteHomes(); keepDrafts() }
         guard !frozen, keptChats != nil else { return }
         remembered += 1
         if remembered % 5 == 1 { await identify() }
@@ -3212,7 +3220,7 @@ final class PickerState {
                   let last = conversation.turns.last else { continue }
             // A title as a row shows it: one with a joiner, a tab or a direction mark in it was no title, and its entry
             // was passed over for good (code review 2).
-            let named = TerminalText.plain(SidebarWords.own(chat) ?? Self.prompt(conversation.turns) ?? "", limit: 300)
+            let named = TerminalText.plain(SidebarWords.given(chat) ?? Self.prompt(conversation.turns) ?? "", limit: 300)
             let title = named.isEmpty ? "Untitled chat" : named
             // Counted in this chat, now or before: not what another one's says of it.
             let system = conversation.contextBase.flatMap { $0.sure ? $0.fixed : nil }
@@ -3254,8 +3262,8 @@ final class PickerState {
     func hideGone(_ looked: [(ViewChat, ViewChatPresence)]) {
         let gone = looked.compactMap { record, presence in presence == .gone && !inWindow(record) ? record : nil }
         guard !gone.isEmpty else { return }
-        let shown = chats.filter { chat in !gone.contains { $0.harness == chat.harness && $0.session == chat.id } }
-        if shown != chats { chats = shown }
+        let shown = chatsListed.filter { chat in !gone.contains { $0.harness == chat.harness && $0.session == chat.id } }
+        if shown != chatsListed { chatsListed = shown }
     }
     /// Whether a conversation of the record is open in the window, in either mode.
     private func inWindow(_ record: ViewChat) -> Bool {
@@ -3967,7 +3975,7 @@ final class PickerState {
         guard adopt(chat) else { return }
         if own == nil, !newestIsOwn(chat) { return chat.unknown ? goOn(chat) { [self] in pick(for: chat) } : pick(for: chat) }
         // It keeps its name until the harness gives its terminal one.
-        let topic = SidebarWords.own(chat) ?? ""
+        let topic = SidebarWords.given(chat) ?? ""
         // Claude Code says a conversation's id as it starts, and writes it down with the first message. Before that there is
         // nothing to go on with, and it would end with "No conversation found": it begins the conversation again, by its id.
         if let own, ChatSurface.named.contains(tool), !services.recorded(tool, chat.folder, own) {
@@ -4015,7 +4023,7 @@ final class PickerState {
     }
     /// Whether nothing the app heard of a chat shows that something was said in it. Called by what was said, or at work on
     /// a turn, it was, whether a record says so or not: Copilot CLI and Oh My Pi write one as they end.
-    private func silent(_ chat: OpenChat) -> Bool { SidebarWords.own(chat) == nil && !chat.worked }
+    private func silent(_ chat: OpenChat) -> Bool { SidebarWords.given(chat) == nil && !chat.worked }
     /// What the harness's records say of the conversation of a chat that nobody knows it of.
     enum Whose {
         /// Nothing was said yet.

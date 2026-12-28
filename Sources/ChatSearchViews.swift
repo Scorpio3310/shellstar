@@ -101,7 +101,7 @@ struct ChatHitRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: hit.title).foregroundStyle(lit ? .white : .primary).lineLimit(1).truncationMode(.tail)
+            Text(verbatim: hit.name).foregroundStyle(lit ? .white : .primary).lineLimit(1).truncationMode(.tail)
             line.font(.subheadline).foregroundStyle(lit ? .white : .secondary).lineLimit(2)
             Text(verbatim: detail).font(.subheadline).foregroundStyle(lit ? .white : .secondary).lineLimit(1)
             if whole, hit.cut { Text(Self.cut).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
@@ -109,7 +109,7 @@ struct ChatHitRow: View {
         .padding(.vertical, 3)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
-        .help(hit.cut && !whole ? hit.title + "\n" + Self.cut : hit.title)
+        .help(hit.cut && !whole ? hit.name + "\n" + Self.cut : hit.name)
         .accessibilityElement(children: .combine)
     }
 

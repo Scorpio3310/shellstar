@@ -17,6 +17,10 @@ struct Chat: Identifiable, Equatable {
     var inView = false
     /// The last thing its harness said, in a line, where its records have that near their end.
     var said: String?
+    /// The person's own name for it, and whether they pinned or hid it (`ChatLabels`). `name` is what the lists call it.
+    var named: String?
+    var pinned = false
+    var hidden = false
 
     /// What tells it apart in a list of several harnesses' chats, where two harnesses could use the same id.
     var key: String { harness + "/" + id }

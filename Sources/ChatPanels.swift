@@ -179,12 +179,14 @@ extension ChatSessionController {
         Task { await codex.listSkills() }
     }
 
+    /// The harnesses that keep a name with the conversation themselves. For the others it is Shellstar's (`PickerState.rename`).
+    static let keepsNames: Set<String> = ["claude", "codex", "pi"]
     /// A new name for the conversation, which the harness keeps and the chat's row shows.
     func rename(_ name: String) async throws {
         let words = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return }
         // Claude Code, Codex and Pi keep the name with the conversation; for the others it is the chat's row's alone.
-        if harness == "claude" || harness == "codex" || harness == "pi" {
+        if Self.keepsNames.contains(harness) {
             let engine = try await ready()
             if let claude = engine as? ClaudeStreamEngine {
                 _ = try await claude.control("rename_session", ["title": .string(words)])
@@ -704,7 +706,7 @@ struct ChatResumePanel: View {
                 ForEach(chats) { earlier in
                     Button { resume(earlier) } label: {
                         HStack(spacing: 8) {
-                            Text(earlier.title.isEmpty ? "Untitled" : earlier.title).font(.callout).lineLimit(1)
+                            Text(earlier.name.isEmpty ? "Untitled" : earlier.name).font(.callout).lineLimit(1)
                             Spacer(minLength: 8)
                             Text(earlier.time, format: .relative(presentation: .named)).font(.caption).foregroundStyle(ChatInk.secondary)
                             if earlier.tokens > 0 { Text(earlier.size).font(.caption).monospacedDigit().foregroundStyle(ChatInk.secondary) }
@@ -723,13 +725,18 @@ struct ChatResumePanel: View {
         }
         .task {
             let tool = chat.tool, folder = chat.folder, current = conversation.session
-            chats = await Task.detached { ChatResumePanel.earlier(tool, folder: folder, leaving: current) }.value
+            let hidden = state.labels.hidden
+            chats = state.labels.noted(await Task.detached { ChatResumePanel.earlier(tool, folder: folder, leaving: current, hidden: hidden) }.value)
         }
     }
 
-    nonisolated static func earlier(_ tool: String, folder: String, leaving current: String?) -> [Chat] {
+    nonisolated static func earlier(_ tool: String, folder: String, leaving current: String?, hidden: Set<String> = []) -> [Chat] {
         let all = tool == Harness.standard ? Sessions.list(for: folder) : Histories.list(tool, for: folder)
-        return Array(all.filter { $0.id != current }.sorted { $0.time > $1.time }.prefix(30))
+        return shown(all, tool, leaving: current, hidden: hidden)
+    }
+    /// The newest, without the conversation that is on show and without the hidden ones.
+    nonisolated static func shown(_ all: [Chat], _ tool: String, leaving current: String?, hidden: Set<String>) -> [Chat] {
+        Array(all.filter { $0.id != current && !hidden.contains(tool + "/" + $0.id) }.sorted { $0.time > $1.time }.prefix(30))
     }
 
     private func resume(_ earlier: Chat) {
@@ -758,14 +765,14 @@ struct ChatRenamePanel: View {
                 .onSubmit(save)
                 .padding(.vertical, 6)
         } foot: {
-            Text(["claude", "codex", "pi"].contains(chat.tool) ? "\(chat.harness.name) keeps the name" : "The name shows in \(appName) only").font(.caption).foregroundStyle(ChatInk.secondary)
+            Text(ChatSessionController.keepsNames.contains(chat.tool) ? "\(chat.harness.name) keeps the name" : "The name shows in \(appName) only").font(.caption).foregroundStyle(ChatInk.secondary)
             Spacer()
             Button("Cancel", action: close)
             Button("Rename", action: save).keyboardShortcut(.defaultAction)
                 .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
         }
         .onAppear {
-            name = conversation.transcript.title ?? chat.topic
+            name = SidebarWords.own(chat) ?? conversation.transcript.title ?? chat.topic
             focused = true
         }
     }
@@ -773,7 +780,7 @@ struct ChatRenamePanel: View {
     private func save() {
         let words = name
         close()
-        Task { await conversation.asked { try await conversation.rename(words) } }
+        Task { await conversation.asked { try await state.rename(chat, to: words) } }
     }
 }
 

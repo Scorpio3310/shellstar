@@ -197,6 +197,10 @@ struct ChatModeHost {
     var unasked: (@MainActor (_ chat: OpenChat) -> Bool)?
     /// The app has put files of the chat back, or back again (`ChatUndo.moved`).
     var moved: (@MainActor (_ chat: OpenChat) -> Void)?
+    /// The person's own name for the chat's conversation, and that its harness goes on with it under another name of its own
+    /// (see ChatLabels.swift).
+    var called: (@MainActor (_ chat: OpenChat) -> String?)?
+    var movedOn: (@MainActor (_ chat: OpenChat, _ from: String, _ to: String) -> Void)?
     /// The Chat view could not follow the chat's harness, for the app to remember (see `HarnessUnread`).
     var lost: (@MainActor (_ chat: OpenChat, ChatUnread.Loss) -> Void)?
 }

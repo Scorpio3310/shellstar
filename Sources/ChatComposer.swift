@@ -416,7 +416,7 @@ struct ChatComposer: View {
             case .effort where !words.isEmpty:
                 act { try await conversation.chooseEffort(words) }
             case .rename where !words.isEmpty:
-                act { try await conversation.rename(words) }
+                act { try await state.rename(chat, to: words) }
             case .review where !words.isEmpty:
                 act { try await conversation.review(ChatReviewPanel.target(.custom, words)) }
             default:

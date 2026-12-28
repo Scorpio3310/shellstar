@@ -417,6 +417,8 @@ final class ChatSessionController {
     /// Why another program writes the conversation by this id now, here or outside the app (see `OpenChats.writing`),
     /// asked before each message goes. Nil when nobody else does.
     @ObservationIgnored var writers: (@MainActor (_ session: String) -> String?)?
+    /// The harness goes on with the conversation under another name of its own.
+    @ObservationIgnored var movedOn: (@MainActor (_ from: String, _ to: String) -> Void)?
 
     init(harness: String, folder: String, model: String, permission: ChatPermission? = nil, session: String? = nil,
          copies: UndoKeeper = .shared, owns: ChatEffort.Owns = .shared, make: @escaping @MainActor (ChatStart) throws -> any ChatEngine) {
@@ -1591,9 +1593,11 @@ final class ChatSessionController {
         switch event {
         case .session(let id, let named, let mode):
             if let id, KeptChat.named(id), id != session {
+                let before = session
                 session = id
                 undo.session = id
                 heard(.session(id))
+                if let before { movedOn?(before, id) }
             }
             if let named, !named.isEmpty { model = named }
             if let mode { follow(mode) }

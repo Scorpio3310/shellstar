@@ -701,7 +701,7 @@ final class OpenChat: Identifiable, LocalProcessTerminalViewDelegate {
             name(topic: words)
         case .prompted(let words):
             // Called by what it was first asked, until the harness names it.
-            if SidebarWords.own(self) == nil, let line = Self.firstLine(words) { name(topic: line) }
+            if SidebarWords.given(self) == nil, let line = Self.firstLine(words) { name(topic: line) }
         case .activity(let next, let reason):
             guard running else { return }
             turnReason = reason

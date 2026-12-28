@@ -8,7 +8,7 @@ import SwiftUI
 
 /// A made-up home with two projects and the records of every harness.
 @MainActor
-private struct SearchWorld {
+struct SearchWorld {
     let root: URL
     let shop: String, notes: String
     var places: ChatRecords.Places
@@ -271,7 +271,7 @@ extension Tests {
     // MARK: Every harness
 
     /// One conversation of each harness: Claude Code's, Codex's and Pi's made up here, the others the recorded ones.
-    private static func searchFill(_ world: SearchWorld) throws {
+    static func searchFill(_ world: SearchWorld) throws {
         let live = SearchWorld.live, fixtures = URL(fileURLWithPath: "Tests/Fixtures", isDirectory: true)
         try world.claude(1, [.person("The persimmonclaude is broken"), .thinking("thoughtword"), .tool(input: "cat inputword", output: "outputword"),
                              .edit(world.shop + "/src/couponrules.ts"), .model("I fixed the medlarclaude.")])
@@ -316,14 +316,14 @@ extension Tests {
             "INSERT INTO session VALUES ('ses_d6987b209ffeDUZzDde9y4uy3r', NULL, '\(live)', 'OpenCode''s chat', 1797820800000, NULL)",
         ])
     }
-    private static let searchThreads = """
+    static let searchThreads = """
         CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, updated_at INTEGER NOT NULL, source TEXT NOT NULL, cwd TEXT NOT NULL, title TEXT NOT NULL,
           archived INTEGER NOT NULL DEFAULT 0, first_user_message TEXT NOT NULL DEFAULT '', updated_at_ms INTEGER, preview TEXT NOT NULL DEFAULT '', name TEXT, attached_thread_parent_id TEXT)
         """
-    private static func searchThread(_ id: String, _ file: String, _ folder: String, _ title: String, at: Int, source: String = "cli", archived: Int = 0, parent: String? = nil) -> String {
+    static func searchThread(_ id: String, _ file: String, _ folder: String, _ title: String, at: Int, source: String = "cli", archived: Int = 0, parent: String? = nil) -> String {
         "INSERT INTO threads VALUES ('\(id)', '\(file)', \(at), '\(source)', '\(folder)', '\(title)', \(archived), '\(title)', \(at)000, '', NULL, \(parent.map { "'\($0)'" } ?? "NULL"))"
     }
-    private static func searchPi(_ id: String, _ folder: String, _ asked: String, _ said: String) -> String {
+    static func searchPi(_ id: String, _ folder: String, _ asked: String, _ said: String) -> String {
         [SearchWorld.json(["type": "session", "version": 3, "id": id, "timestamp": "2026-12-21T02:04:57.447Z", "cwd": folder]),
          SearchWorld.json(["type": "message", "id": "e1", "parentId": NSNull(), "message": ["role": "user", "content": [["type": "text", "text": asked]]]]),
          SearchWorld.json(["type": "message", "id": "e2", "parentId": "e1", "message": ["role": "assistant", "model": "demo-model", "stopReason": "toolUse",
@@ -346,6 +346,10 @@ extension Tests {
         let recorded = await index.find("canned", in: world.folders, most: 50)?.hits ?? []
         check(Set(recorded.map(\.harness)) == AcpHistory.harnesses && recorded.count == 7 && recorded.allSatisfy { $0.folder == SearchWorld.live && $0.snippet.match == "canned" },
               "search: the seven others' recorded conversations are found by the model's words: \(recorded.map(\.harness))")
+        // One that the person hid is in no answer, and not counted, also where it is not among the first rows.
+        let vibe = recorded.first { $0.harness == "vibe" }?.id ?? ""
+        let left = await index.find("canned", in: world.folders, most: 1, leaving: [vibe]), all = await index.find("canned", in: world.folders, most: 50, leaving: [vibe])
+        check(left?.chats == 6 && all?.hits.count == 6 && all?.hits.contains { $0.id == vibe } == false, "search: a hidden chat is not found, and the number is of the others: \(left?.chats ?? -1), \(all?.hits.map(\.harness) ?? [])")
         let asked = await index.find("write a long story", in: world.folders, most: 50)?.hits ?? []
         check(Set(asked.map(\.harness)) == AcpHistory.harnesses && asked.allSatisfy { $0.who == .person && $0.snippet.match == "Write a long story" }, "search: and by the person's: \(asked.map(\.harness))")
         for word in ["outputword", "inputword", "thoughtword"] {

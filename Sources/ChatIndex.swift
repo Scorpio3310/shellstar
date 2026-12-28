@@ -601,21 +601,22 @@ final class ChatIndex: @unchecked Sendable {
 
     /// Where the words were said, in these folders. Nil when another question came since: only the last one typed is
     /// answered, and the one before ends where it is. `all`: every place is weighed, which takes longer.
-    func find(_ typed: String, in folders: [String], most: Int = 5, all: Bool = false) async -> Answer? {
-        await withCheckedContinuation { done in ask(typed, in: folders, most: most, all: all) { done.resume(returning: $0) } }
+    /// `leaving`: the conversations that the person hid, by `ChatHit.id`. They are in no answer, and not counted.
+    func find(_ typed: String, in folders: [String], most: Int = 5, all: Bool = false, leaving: Set<String> = []) async -> Answer? {
+        await withCheckedContinuation { done in ask(typed, in: folders, most: most, all: all, leaving: leaving) { done.resume(returning: $0) } }
     }
-    private func ask(_ typed: String, in folders: [String], most: Int, all: Bool, done: @escaping @Sendable (Answer?) -> Void) {
+    private func ask(_ typed: String, in folders: [String], most: Int, all: Bool, leaving: Set<String> = [], done: @escaping @Sendable (Answer?) -> Void) {
         let turn = race.next()
         asks.async { [self] in
             guard race.begin(turn), !shared.withLock({ $0.stopped }) else { return done(nil) }
-            let answer = answer(typed, folders, most, all ? .max : ChatIndex.weighed)
+            let answer = answer(typed, folders, most, all ? .max : ChatIndex.weighed, leaving)
             done(race.newest(turn) ? answer : nil)
         }
     }
     /// Nothing is asked any more.
     func quiet() { race.next() }
 
-    private func answer(_ typed: String, _ folders: [String], _ most: Int, _ weighed: Int) -> Answer? {
+    private func answer(_ typed: String, _ folders: [String], _ most: Int, _ weighed: Int, _ leaving: Set<String>) -> Answer? {
         var answer = Answer(typed: typed)
         guard let question = ChatWords.question(typed) else { return answer }
         do {
@@ -628,7 +629,8 @@ final class ChatIndex: @unchecked Sendable {
             }
             guard let reader else { return answer }
             let listed = Set(folders)
-            let chats = try Set(reader.rows("SELECT id, folder FROM chat") { ($0.number(0), $0.text(1)) }.filter { listed.contains($0.1) }.map(\.0))
+            let chats = try Set(reader.rows("SELECT id, folder, harness, session FROM chat") { ($0.number(0), $0.text(1), leaving.isEmpty ? "" : $0.text(2) + "/" + $0.text(3)) }
+                .filter { listed.contains($0.1) && !leaving.contains($0.2) }.map(\.0))
             struct Found { var id: Int64, score: Double, chat: Int64 }
             var found = try reader.rows("""
                 SELECT near.id, near.score, turn.chat FROM
@@ -700,7 +702,10 @@ struct ChatHit: Identifiable, Equatable, Sendable {
     var harness: String
     var session: String
     var folder: String
+    /// Its harness's own name for it, and the person's, which goes before.
     var title: String
+    var named: String?
+    var name: String { named ?? title }
     /// When it was said, as far as the records tell, else when the chat was last at work.
     var time: Date
     /// The chat's beginning was too long ago to be read.

@@ -205,6 +205,7 @@ extension OpenChat {
             guard let self else { return }
             self.chatMode.lost?(self, loss)
         }
+        controller.movedOn = { [weak self] old, new in if let self { self.chatMode.movedOn?(self, old, new) } }
         controller.undo.moved = { [weak self] in if let self { self.chatMode.moved?(self) } }
         controller.undo.name = { [weak self] in self.map { $0.title.isEmpty ? $0.tool : $0.title } ?? "Another chat" }
         if let left {

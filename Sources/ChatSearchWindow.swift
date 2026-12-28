@@ -9,7 +9,8 @@ extension PickerState {
     func beginSearch() {
         inside.source = ChatSearch.Source(folders: { [weak self] in self?.projects.map(\.path) ?? [] },
                                           views: { [weak self] in self?.viewChatRecord() ?? [] },
-                                          named: { [weak self] words in self?.projects.contains { $0.name.localizedCaseInsensitiveContains(words) } ?? false })
+                                          named: { [weak self] words in self?.projects.contains { $0.name.localizedCaseInsensitiveContains(words) } ?? false },
+                                          called: { [weak self] in self?.labels.label($0)?.name }, hidden: { [weak self] in self?.labels.hidden ?? [] })
         inside.begin()
         holdSearch()
     }
@@ -23,7 +24,7 @@ extension PickerState {
     /// A turn ended in a chat of the window: what was said in it can be found a moment later.
     func turnSaid(in chat: OpenChat) {
         guard let session = chat.conversationID else { return }
-        inside.ended(harness: chat.tool, session: session, folder: chat.folder, title: SidebarWords.own(chat) ?? "")
+        inside.ended(harness: chat.tool, session: session, folder: chat.folder, title: SidebarWords.given(chat) ?? "")
     }
 
     /// Reset to Defaults: off, as at first, and with it goes the index.

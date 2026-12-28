@@ -14,6 +14,9 @@ import Observation
         var views: @MainActor () -> [ViewChat]
         /// Whether a project's name has these words: then Return is the project's, not the first row's here.
         var named: @MainActor (String) -> Bool = { _ in false }
+        /// The person's own name for a conversation, and the conversations they hid, by `ChatHit.id` (`ChatLabels`).
+        var called: @MainActor (String) -> String? = { _ in nil }
+        var hidden: @MainActor () -> Set<String> = { [] }
     }
     /// How many chats the sidebar shows, and how many Show All does.
     static let few = 5, many = 200
@@ -209,15 +212,33 @@ import Observation
     private func ask(after wait: Duration? = nil) {
         asking?.cancel()
         guard on, let index, ChatWords.enough(typed) else { return }
-        let words = typed, folders = source.folders(), wait = wait ?? pause
+        let words = typed, folders = source.folders(), hidden = source.hidden(), wait = wait ?? pause
         asking = Task { [weak self] in
             if wait > .zero { try? await Task.sleep(for: wait) }
-            guard !Task.isCancelled, let answer = await index.find(words, in: folders, most: ChatSearch.few) else { return }
+            guard !Task.isCancelled, let answer = await index.find(words, in: folders, most: ChatSearch.few, leaving: hidden) else { return }
             guard let self, !Task.isCancelled, self.typed == words, self.on else { return }
             self.show(answer)
         }
     }
-    private func show(_ answer: ChatIndex.Answer) {
+    /// With the person's own names. Never with one that was hidden while the question was out.
+    private func called(_ answer: ChatIndex.Answer) -> ChatIndex.Answer {
+        var answer = answer
+        let hidden = source.hidden(), count = answer.hits.count
+        answer.hits.removeAll { hidden.contains($0.id) }
+        answer.chats -= count - answer.hits.count
+        for index in answer.hits.indices { answer.hits[index].named = source.called(answer.hits[index].id) }
+        return answer
+    }
+    /// A chat was named, or hidden, or shown again: the rows on show say so at once, and the number with them.
+    func relabelled() {
+        guard on, answer != nil || all != nil else { return }
+        if let answer { self.answer = called(answer) }
+        if let all { self.all = called(all) }
+        if let chosen, !(all?.hits ?? hits).contains(where: { $0.id == chosen }) { self.chosen = nil }
+        ask(after: .zero)
+    }
+    private func show(_ found: ChatIndex.Answer) {
+        let answer = called(found)
         if self.answer != answer { self.answer = answer }
         if let chosen, !answer.hits.contains(where: { $0.id == chosen }) { self.chosen = answer.hits.first?.id }
         guard placed != typed, let first = answer.hits.first else { return }
@@ -238,7 +259,8 @@ import Observation
     func showAll() async {
         guard on, let index else { return }
         let words = typed
-        guard let answer = await index.find(words, in: source.folders(), most: ChatSearch.many, all: true), typed == words else { return }
+        guard let found = await index.find(words, in: source.folders(), most: ChatSearch.many, all: true, leaving: source.hidden()), typed == words else { return }
+        let answer = called(found)
         all = answer
         if chosen == nil || !answer.hits.contains(where: { $0.id == chosen }) { chosen = answer.hits.first?.id }
     }

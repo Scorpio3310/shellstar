@@ -21,7 +21,7 @@ struct ChatRow: View {
         HStack(spacing: 10) {
             Image(systemName: "bubble.left").foregroundStyle(.secondary).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(chat.title).fontWeight(compact ? .regular : .medium).lineLimit(1).truncationMode(.tail)
+                Text(verbatim: chat.name).fontWeight(compact ? .regular : .medium).lineLimit(1).truncationMode(.tail)
                 if !compact && !details.isEmpty {
                     Text(details).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
@@ -34,6 +34,7 @@ struct ChatRow: View {
             }
             if running { Text("Running").font(.callout).foregroundStyle(.secondary).help("A chat in the sidebar runs this conversation now") }
             if let harness { HarnessTag(harness: harness) }
+            if chat.pinned { ChatPin().foregroundStyle(.secondary) }
             Text(chat.time, format: .relative(presentation: .numeric, unitsStyle: .narrow))
                 .font(compact ? .body : .callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                 // The times line up in a column, so that the tags beside them do too.
@@ -88,7 +89,7 @@ struct ChatBrowser: View {
                     ChatRow(chat: chat, oversized: state.oversized(chat), harness: state.harness(chat.harness), running: state.runs(chat) != nil)
                         .padding(.vertical, 4)
                         .tag(chat.key)
-                        .help(state.blocker(chat) ?? "\(chat.title) · \(state.harness(chat.harness).name)")
+                        .help(state.blocker(chat) ?? "\(chat.name) · \(state.harness(chat.harness).name)")
                 }
                 .listStyle(.inset)
                 .contextMenu(forSelectionType: String.self) { _ in } primaryAction: { keys in

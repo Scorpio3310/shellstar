@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// The chats on a project's page, in two lines each: what it is about, and under it what it waits for, what goes on in it, or
-/// the last thing said. First those that ask, then those at work, then by when they were last used, whichever harness they ran
-/// in. At most five; the sheet has all of them, with a search. Without frames, as the steps of a conversation are.
+/// the last thing said. First those that ask, then those at work, then those the person pinned, then by when they were last used,
+/// whichever harness they ran in. At most five; the sheet has all of them, with a search. Without frames, as the steps of a conversation are.
 struct ProjectChats: View {
     let state: PickerState
 
@@ -21,14 +21,14 @@ struct ProjectChats: View {
     }
 
     /// `open`: the project's open chats, newest first. An earlier chat that is open already is not listed twice. `more`:
-    /// whether the list of the earlier ones has one that isn't here.
-    @MainActor static func entries(open: [OpenChat], earlier: [Chat], most: Int = most) -> (shown: [Entry], more: Bool) {
+    /// whether the list of the earlier ones has one that isn't here. `pinned`: whether the person pinned an open one.
+    @MainActor static func entries(open: [OpenChat], earlier: [Chat], most: Int = most, pinned: (OpenChat) -> Bool = { _ in false }) -> (shown: [Entry], more: Bool) {
         func rank(_ chat: OpenChat) -> Int {
             switch SidebarMood.of(chat) {
             case .waiting: 0
             case .stopped, .stuck: 1
             case .working, .held, .starting: 2
-            case .done, .running, .ended, .dormant: 3
+            case .done, .running, .ended, .dormant: pinned(chat) ? 3 : 4
             }
         }
         let known = Dictionary(earlier.map { ($0.harness + "\u{0}" + $0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -36,7 +36,7 @@ struct ProjectChats: View {
         let there = Set(open.compactMap { chat in chat.conversationID.map { chat.tool + "\u{0}" + $0 } })
         // One that is open and that nobody has a record of was begun just now, or is from last time: those come last.
         var rows = open.map { chat in (rank: rank(chat), time: used(chat, record(chat)) ?? (chat.dormant ? .distantPast : chat.began ?? .now), entry: Entry.open(chat, record(chat))) }
-        rows += earlier.filter { !there.contains($0.harness + "\u{0}" + $0.id) }.map { (3, $0.time, .earlier($0)) }
+        rows += earlier.filter { !there.contains($0.harness + "\u{0}" + $0.id) }.map { ($0.pinned ? 3 : 4, $0.time, .earlier($0)) }
         let sorted = rows.enumerated().sorted { a, b in
             if a.element.rank != b.element.rank { return a.element.rank < b.element.rank }
             return a.element.time != b.element.time ? a.element.time > b.element.time : a.offset < b.offset
@@ -46,7 +46,7 @@ struct ProjectChats: View {
     }
 
     var body: some View {
-        let list = Self.entries(open: state.sidebar.first { $0.project.path == state.path }?.chats ?? [], earlier: state.chats)
+        let list = Self.entries(open: state.sidebar.first { $0.project.path == state.path }?.chats ?? [], earlier: state.chats) { state.pinned($0) }
         VStack(alignment: .leading, spacing: 0) {
             ForEach(list.shown) { entry in
                 switch entry {
@@ -73,10 +73,10 @@ struct ProjectChats: View {
 
     private func earlier(_ chat: Chat) -> some View {
         let harness = state.harness(chat.harness), blocker = state.blocker(chat), long = state.oversized(chat)
-        return ProjectChatRow(title: chat.title, harness: chat.harness == state.tool ? nil : harness.short, tree: nil, time: ProjectAge.words(chat.time), note: chat.said.map { .init(text: $0) },
+        return ProjectChatRow(title: chat.name, harness: chat.harness == state.tool ? nil : harness.short, tree: nil, time: ProjectAge.words(chat.time), pinned: chat.pinned, note: chat.said.map { .init(text: $0) },
                               mark: { if long { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(ChatInk.warning).accessibilityLabel("Larger than the context window") } },
                               help: blocker ?? (long ? "About \(chat.size) tokens, more than the selected model's context window. The chat has to be compacted before the model can go on with it."
-                                                     : "Resume “\(chat.title)” in \(harness.name)"),
+                                                     : "Resume “\(chat.name)” in \(harness.name)"),
                               words: nil) { state.resume(chat) }
             .disabled(state.catalog.state != .ready || !state.available(state.path) || blocker != nil)
     }
@@ -132,12 +132,17 @@ private struct ProjectOpenChatRow: View {
     let record: Chat?
 
     var body: some View {
-        let mood = SidebarMood.of(chat), title = SidebarWords.own(chat) ?? record?.title ?? SidebarWords.title(chat)
+        let mood = SidebarMood.of(chat), title = SidebarWords.own(chat) ?? record?.name ?? SidebarWords.title(chat)
         ProjectChatRow(title: title, harness: chat.tool == state.tool ? nil : chat.harness.short, tree: SidebarWorktree.of(chat.folder)?.branch,
-                       time: ProjectChats.used(chat, record).map { ProjectAge.words($0) } ?? "", note: ProjectChats.note(chat, record), since: mood.calls ? state.terminals.waits.since[chat.id] : nil,
+                       time: ProjectChats.used(chat, record).map { ProjectAge.words($0) } ?? "", pinned: state.pinned(chat), note: ProjectChats.note(chat, record), since: mood.calls ? state.terminals.waits.since[chat.id] : nil,
                        wakeful: chat.wakeful, mark: { SidebarMark(chat: chat) }, help: mood.calls || mood == .held ? SidebarWords.words(chat) : nil,
                        words: SidebarWords.words(chat)) { state.show(chat, focus: true) }
     }
+}
+
+/// The small pin beside the time of a chat that the person pinned.
+struct ChatPin: View {
+    var body: some View { Image(systemName: "pin").imageScale(.small).help("Pinned").accessibilityHidden(true) }
 }
 
 /// What there is to say of a chat under its title.
@@ -150,6 +155,7 @@ struct ProjectChatRow<Mark: View>: View {
     let harness: String?
     let tree: String?
     let time: String
+    var pinned = false
     let note: ProjectChatNote?
     /// Since when it needs the person.
     var since: Date?
@@ -177,6 +183,7 @@ struct ProjectChatRow<Mark: View>: View {
                                 .frame(maxWidth: 150, alignment: .trailing).padding(.leading, 9).help("Works in the worktree \(tree)")
                         }
                         if let harness { Text(harness).lineLimit(1).fixedSize().padding(.leading, 9) }
+                        if pinned { ChatPin().padding(.leading, 9) }
                         if let since { SidebarAge(since: since, before: 9) } else if !time.isEmpty { Text(time).monospacedDigit().lineLimit(1).fixedSize().padding(.leading, 9) }
                     }
                     if let note { Text(note.text).font(.system(size: 12)).foregroundStyle(note.ink).lineLimit(1).truncationMode(.tail).help(note.text) }
@@ -191,7 +198,7 @@ struct ProjectChatRow<Mark: View>: View {
         .onHover { over = $0 }
         .help(help ?? title)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([title, harness, tree.map { "worktree " + $0 }, words, note?.text, time.isEmpty ? nil : time].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel([title, harness, tree.map { "worktree " + $0 }, pinned ? "pinned" : nil, words, note?.text, time.isEmpty ? nil : time].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { open() }
     }

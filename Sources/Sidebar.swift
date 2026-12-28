@@ -133,8 +133,11 @@ enum SidebarWords {
         // Listed again after a quit, and its harness has no title for it: which harness it is says more than that.
         return chat.dormant ? "\(chat.harness.name) chat" : chat.mode.label
     }
+    /// What the chat is called: the person's own name for it, else the one its harness gave it.
+    @MainActor static func own(_ chat: OpenChat) -> String? { chat.chatMode.called?(chat) ?? given(chat) }
     /// The chat's own title, without its program's mark: nil while it has none, and the row says what kind of chat it is.
-    @MainActor static func own(_ chat: OpenChat) -> String? {
+    /// What is written down of the chat goes by this one, and never by the person's name (see ChatLabels.swift).
+    @MainActor static func given(_ chat: OpenChat) -> String? {
         for own in [chat.title, chat.topic] where !own.isEmpty && !OpenChat.namesOnly(chat.name, own) {
             let text = String(unmarked(own, harness: chat.tool, project: chat.name).drop(while: mark))
             if !text.isEmpty && !namesProgram(chat, text) && !untitled(text, harness: chat.tool) { return text }

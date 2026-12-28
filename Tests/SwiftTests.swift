@@ -1286,6 +1286,9 @@ struct Tests {
         // SHELLSTAR_TEST_ONLY=search runs the checks of Search Inside Chats alone. search-speed says how long it takes with
         // 100,000 turns, and search-pictures draws it in every state.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "search" { try await chatIndex(temp); return }
+        // SHELLSTAR_TEST_ONLY=labels runs the checks of names, pins and hiding of chats alone, and =goto those of Go To… and of the
+        // list of all chats. goto-speed says how long that list and a letter take with five thousand chats.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "labels" { try await chatLabels(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "search-speed" { try await chatIndexSpeed(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "search-pictures" { try await chatIndexPictures(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
@@ -2171,6 +2174,7 @@ struct Tests {
         try await benchOwn(temp)
         try await gitCrashes(temp)
         try await chatIndex(temp)
+        try await chatLabels(temp)
         try await runLater(temp)
     }
 

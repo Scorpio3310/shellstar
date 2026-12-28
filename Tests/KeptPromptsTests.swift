@@ -4,7 +4,7 @@ import SwiftUI
 /// Kept prompts: their names and files, what `/name` does in the composer, on a project's page and in the field of a chat that opens
 /// in a terminal, and the sheet that keeps, changes and throws away. Every one of them in a home of its own.
 /// SHELLSTAR_TEST_ONLY=prompts runs these alone, SHELLSTAR_RENDER_ONLY=prompts draws the list and the sheet. With
-/// SHELLSTAR_TEST_WITHOUT=harness, call, quote, link, changed, fresh, trash, bare or parted one rule is taken away: some of these fall.
+/// SHELLSTAR_TEST_WITHOUT=harness, call, quote, link, changed, fresh, trash, bare, parted or menu one rule is taken away: some of these fall.
 extension Tests {
     static func keptPrompts(_ root: URL) async throws {
         let base = root.appendingPathComponent("prompts-checks")
@@ -694,6 +694,24 @@ extension Tests {
             let action = actions.first { $0.name == "Keep as a Prompt…" }
             check((action != nil) == offered, "Keep as a Prompt is on a message with words of the person's, and only there: \(actions.map(\.name)) · “\(text.prefix(20))”")
             if let action { _ = action.handler?(); check(kept.first?.words == text || action.handler == nil, "and hands its words on") }
+            // A right-click on the words themselves.
+            if offered {
+                func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+                let catcher = views(bubble.contentView!).compactMap { $0 as? ChatBubbleMenu.Catcher }.first
+                check(catcher != nil && catcher!.bounds.width > 60, "The words have their catcher: \(String(describing: catcher?.frame))")
+                if let catcher {
+                    let middle = catcher.convert(NSPoint(x: catcher.bounds.midX, y: catcher.bounds.midY), to: nil)
+                    func click(_ type: NSEvent.EventType, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+                        NSEvent.mouseEvent(with: type, location: middle, modifierFlags: flags, timestamp: 0, windowNumber: bubble.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+                    }
+                    func taker(_ event: NSEvent) -> NSView? { catcher.event = { event }; return bubble.contentView!.hitTest(bubble.contentView!.superview!.convert(middle, from: nil)) }
+                    check(taker(click(.rightMouseDown)) === catcher && taker(click(.leftMouseDown, .control)) === catcher && taker(click(.leftMouseDown)) !== catcher,
+                          "A click for a menu on the words is the message's, and every other goes to the text: \(String(describing: taker(click(.rightMouseDown))))")
+                    let menu = catcher.menu(for: click(.rightMouseDown))
+                    menu?.delegate?.menuNeedsUpdate?(menu!)
+                    check(menu?.items.map(\.title).contains("Keep as a Prompt…") == true && menu?.items.first?.title == "Copy Message", "and opens the message's menu: \(menu?.items.map(\.title) ?? [])")
+                }
+            }
             bubble.contentView = nil
             bubble.close()
         }

@@ -588,6 +588,7 @@ struct ChatUserBubble: View {
                             .font(type.wordsFont).lineSpacing(3)
                             .textSelection(.enabled)
                             .lineLimit(open ? nil : 10)
+                            .overlay { ChatBubbleMenu().accessibilityHidden(true) }
                         if long {
                             Button(open ? "Show Less" : "Show More") { scroll.fold(opens: !open) { opened.toggle() } }
                                 .buttonStyle(.link).font(type.metaFont)
@@ -629,6 +630,37 @@ struct ChatUserBubble: View {
             Button("Copy Message") { ChatCopy.put(whole) }
             if editable { Button("Edit Message") { conversation?.edit(id) } }
             if keepable { Button(KeepablePrompt.title) { if let prompt = KeepablePrompt(message) { keep(prompt) } } }
+        }
+    }
+}
+
+/// Over the words of the person's message: a click for a menu there opens the message's own, as on the ground around them. macOS
+/// would show the menu of a selectable text, which knows nothing of the message. Not while some of the words are chosen: then one
+/// wants the Copy of that menu.
+struct ChatBubbleMenu: NSViewRepresentable {
+    func makeNSView(context: Context) -> Catcher { Catcher() }
+    func updateNSView(_ view: Catcher, context: Context) {}
+
+    final class Catcher: NSView {
+        /// The click that is looked for. The checks say which.
+        var event: () -> NSEvent? = { NSApp.currentEvent }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard KeptRule.menu.holds, let event = event(), AsterView.asks(event), bounds.contains(convert(point, from: superview)), !chosen else { return nil }
+            return self
+        }
+        private var chosen: Bool {
+            guard let text = window?.firstResponder as? NSTextView, text.selectedRange().length > 0 else { return false }
+            return text.convert(text.bounds, to: nil).intersects(convert(bounds, to: nil))
+        }
+        /// SwiftUI has the message's menu, in the view that all of it is drawn in.
+        override func menu(for event: NSEvent) -> NSMenu? {
+            var above = superview
+            while let view = above {
+                if let menu = view.menu(for: event) { return menu }
+                above = view.superview
+            }
+            return nil
         }
     }
 }

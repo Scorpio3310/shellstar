@@ -36,6 +36,8 @@ enum KeptRule: String {
     case link, changed, fresh, trash
     /// What hides words is left out, and the app's own lines are none of the message.
     case bare, parted
+    /// A click for a menu on a message's words opens the message's.
+    case menu
     #if TESTING
     private static let without = ProcessInfo.processInfo.environment["SHELLSTAR_TEST_WITHOUT"]
     var holds: Bool { Self.without != rawValue }

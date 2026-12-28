@@ -1606,6 +1606,8 @@ struct BrowserDoing: Sendable, Equatable {
             page.mark(target)
             refine(target.name.isEmpty ? nil : "Typing in " + Self.curly(target.name, 40), caption: Self.typing(text, into: target), tab)
             await page.click(at: CGPoint(x: target.x, y: target.y))
+            // The click puts the caret in the middle of the text that is there. Whoever types into a field goes on at its end.
+            if (try? await page.toEnd(ref)) == false { try await page.press("Meta+ArrowRight") }
             into = " into \(ref)"
         }
         var before: PageElement?
@@ -2689,6 +2691,8 @@ extension BrowserHub {
         func notices() async throws -> PageNotices
         func wide() async throws -> PageWidth
         func locate(_ name: String, field: Bool) async throws -> PageMatch
+        /// Puts the caret at the end of a field's text. False where only a key can.
+        func toEnd(_ ref: String) async throws -> Bool
         /// An option of a group of radio buttons, or of the list a control of the page has opened.
         func option(_ ref: String, value: String) async throws -> PageElement
         /// What a scroll that way moves, with an element the part of the page around it. Nil when that is not in view.
@@ -2766,6 +2770,7 @@ extension BrowserHub {
         func notices() async throws -> PageNotices { try await PageScripts.notices(tab) }
         func wide() async throws -> PageWidth { try await PageScripts.wide(tab) }
         func locate(_ name: String, field: Bool) async throws -> PageMatch { try await PageScripts.locate(tab, name: name, field: field) }
+        func toEnd(_ ref: String) async throws -> Bool { try await PageScripts.toEnd(tab, ref: ref) }
         func option(_ ref: String, value: String) async throws -> PageElement { try await PageScripts.option(tab, ref: ref, value: value) }
         func scroller(_ ref: String?, way: CGVector) async throws -> PageScroller? { try await PageScripts.scroller(tab, ref: ref, way: way) }
         func scrolled() async throws -> PageScroller? { try await PageScripts.scrolled(tab) }
@@ -2782,6 +2787,7 @@ extension BrowserHub.Page {
     var restless: Bool { false }
     var idle: Bool { true }
     var unusedKey: Bool { false }
+    func toEnd(_ ref: String) async throws -> Bool { true }
     func option(_ ref: String, value: String) async throws -> PageElement { throw BrowserError.noElement(ref) }
     func scroller(_ ref: String?, way: CGVector) async throws -> PageScroller? { nil }
     func scrolled() async throws -> PageScroller? { nil }

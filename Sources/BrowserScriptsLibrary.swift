@@ -1286,6 +1286,22 @@ extension PageScripts {
         const el = controlOf(resolve(a.ref)), lines = s => String(s == null ? '' : s).replace(/\r\n?/g, '\n');
         return typeof el.value === 'string' && lines(el.value) === lines(a.text);
       }
+      // Puts the caret at the end of a field's text, where typing goes on. False where only a key can, as in a field for a
+      // number or an email address, which takes no selection from a script.
+      function toEnd(a) {
+        const el = controlOf(resolve(a.ref)), at = deepActive();
+        if (at !== el && !within(at, el)) return true;
+        if (el.isContentEditable) {
+          const range = el.ownerDocument.createRange(), selection = (viewOf(el) || window).getSelection();
+          range.selectNodeContents(el);
+          range.collapse(false);
+          selection.removeAllRanges();
+          selection.addRange(range);
+          return true;
+        }
+        if (typeof el.value !== 'string' || !el.value) return true;
+        try { el.setSelectionRange(el.value.length, el.value.length); return true; } catch (e) { return false; }
+      }
       // Whether the page shows a text, an element or both, told as soon as it does, or after `limit` milliseconds without.
       // It looks when the page changes, at most every 50 ms on one that changes all the time. What changes without a word
       // to the observer, as a style sheet that comes in or a frame's own page does, is seen at the end.
@@ -1639,7 +1655,7 @@ extension PageScripts {
         return { element: item, text, selector: selector || null, url: location.href, title: cut(clean(document.title || ''), 100) };
       }
 
-      const api = { snapshot, find, target, setValue, holds, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, wide, locate, option, scroller, scrolled: () => held(false), shift };
+      const api = { snapshot, find, target, setValue, holds, toEnd, select: choose, text: readText, contains, comes, focused, element, showing, placed, inspect, notices, wide, locate, option, scroller, scrolled: () => held(false), shift };
       const tidy = (key, value) => typeof value === 'string' && value.toWellFormed ? value.toWellFormed() : value;
       // `base`: the last ref the tab's pages have given. A page that has given none yet goes on from it, so that a ref
       // names one element for as long as the tab lives, and an old one is known as old. Every answer says how far it got.

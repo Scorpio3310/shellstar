@@ -12,6 +12,7 @@ extension Tests {
         try await partsChoose(temp)
         try await partsDepends(temp)
         try await partsPlain(temp)
+        try await partsEnd(temp)
     }
 
     /// A shell with a list at the left and a main part, each of which scrolls by itself.
@@ -181,5 +182,19 @@ extension Tests {
         PlainTyping.begin(tab.webView); PlainTyping.begin(other.webView); PlainTyping.end(tab.webView); PlainTyping.end(other.webView)
         check(names.map { PlainTyping.isOn($0, tab.webView) } == before, "Two agents that type at once leave them as they were too")
         other.close()
+    }
+
+    /// What is typed into a field goes to the end of the text that is there, not to where a click in its middle put the caret.
+    static func partsEnd(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/end", title: "End", "<label>Name <input id=a value='Ana Novak from Ljubljana'></label><label>Email <input id=b type=email value='ana.novak@example'></label><label>Notes <textarea id=c>One line\nand another</textarea></label><div id=d contenteditable role=textbox aria-label=Body><p>Some words to begin with here</p></div>")
+        await bench.open("/end")
+        let tab = bench.hub.tabs[bench.chat.id]!
+        for (name, id, text, whole) in [("Name", "a", " (new)", "Ana Novak from Ljubljana (new)"), ("Email", "b", ".test", "ana.novak@example.test"), ("Notes", "c", " more", "One line\nand another more"), ("Body", "d", ", and more", "Some words to begin with here, and more")] {
+            _ = await bench.send(.type, BrowserArguments(ref: name, text: text))
+            let there = await engineValue(tab, "(e => e.value ?? e.textContent)(document.getElementById('\(id)'))")
+            check(there == whole, "Typing into \(name) goes on where its text ends: \(there)")
+        }
     }
 }

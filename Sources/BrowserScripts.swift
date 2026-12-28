@@ -261,6 +261,8 @@ struct PageTarget: Codable, Sendable, Equatable {
     static func holds(_ tab: BrowserTab, ref: String, text: String) async throws -> Bool {
         try await call(evaluator(tab), "holds", Arguments(ref: ref, text: text), as: Bool.self)
     }
+    /// Puts the caret at the end of a field's text. False where only a key can.
+    static func toEnd(_ tab: BrowserTab, ref: String) async throws -> Bool { try await call(evaluator(tab), "toEnd", Arguments(ref: ref), as: Bool.self) }
     /// Chooses an option by value or label, and says the label chosen.
     static func select(_ tab: BrowserTab, ref: String, value: String) async throws -> String {
         try await select(evaluator(tab), ref: ref, value: value)

@@ -280,7 +280,7 @@ struct BrowserTool: Sendable {
                                  .init(name: "ref", type: "string", required: false, summary: "one field's name or ref"),
                                  .init(name: "text", type: "string", required: false, summary: "its new text")],
                     positional: ["ref", "text"]),
-        BrowserTool(command: .type, summary: "Type text where the focus is, or into an element first clicked.",
+        BrowserTool(command: .type, summary: "Type text where the focus is, or at the end of a field.",
                     parameters: [.init(name: "text", type: "string", required: true, summary: "text"),
                                  .init(name: "ref", type: "string", required: false, summary: "the element's name or ref")],
                     positional: ["text"]),

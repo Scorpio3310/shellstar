@@ -25,6 +25,8 @@ struct AwayFacts: Equatable, Sendable {
     /// The chat's mode, by its name, and what that means here.
     var mode = "Ask First"
     var plan = false, never = false, inFolder = false
+    /// What the mode says of itself, where the harness decides what it asks about, or runs commands without asking whatever its mode.
+    var decides: String?
     var projectUnasked = false
     /// The chat is kept to its folder already; the other folders it may write in; and why it can't be kept.
     var kept = false
@@ -77,9 +79,10 @@ struct AwayFacts: Equatable, Sendable {
     }
     /// The line under the first switch, and whether it needs a look.
     func asking(_ limits: AwayLimits) -> (words: String, warns: Bool) {
-        if let stays { return never && !plan ? (stays + " " + neverWords, true) : (stays, false) }
+        if let stays { return plan ? (stays, false) : never ? (stays + " " + neverWords, true) : decidesWords.map { (stays + " " + $0, true) } ?? (stays, false) }
         guard limits.unasked else {
             if never { return (neverWords, true) }
+            if let decidesWords { return (decidesWords, true) }
             return (inFolder ? "While you’re away it asks first, and waits at its first question." : "It stays in \(mode), and waits at its first question.", false)
         }
         if let first = loose.first { return ((loose.count == 1 ? "\(first) runs" : "\(loose.count) programs run") + " outside this folder, so it would still ask.", true) }
@@ -87,6 +90,7 @@ struct AwayFacts: Equatable, Sendable {
         return ("Edits and commands run without asking. Files change only here\(where_), but a database on this Mac stays in reach." + (projectUnasked || inFolder ? "" : " Only until it stops."), false)
     }
     private var neverWords: String { "It stays in \(mode): nothing asks, and it can change whatever you can." }
+    private var decidesWords: String? { decides.map { "It stays in \(mode). \($0)\($0.hasSuffix(".") ? "" : ".") It waits at its first question." } }
 
     // MARK: Block the internet
 
@@ -167,7 +171,8 @@ struct AwayFacts: Equatable, Sendable {
             return "This turn goes on as it is. Once it \(agents ? "and its agents have ended" : "ends")\(means(limits).unasked ? ", or first asks," : ",") the chat starts again with these limits."
         }
     }
-    static let foot = "Questions, web pages and MCP tools wait for you."
+    /// True in every mode of every harness. Which web pages and tools are asked about at all is the mode's to say, and the person's own rules'.
+    static let foot = "What it asks waits for you."
 
     /// Why Go On can't be pressed yet: the first reason. Nil when it can.
     func refusal(_ limits: AwayLimits) -> String? {

@@ -386,6 +386,15 @@ extension Tests {
         check(chat.conversation?.permission == .inFolder && bench.picker.keepable().first?.mode == "in-folder", "From Auto it goes on without asking in its folder, and that, the stricter one, is what is kept")
         chat.away?.back()
         check(await until { chat.conversation?.permission == .auto && chat.modeBefore == nil }, "and Auto it is again: \(String(describing: chat.conversation?.permission))")
+        // What the sheet says of the mode is the mode's own note.
+        check(bench.picker.awayFacts(chat, answers: true).decides == "Claude Code decides what needs asking", "In Auto the sheet has its note: \(bench.picker.awayFacts(chat, answers: true).decides ?? "-")")
+        for (tool, mode, decides) in [("hermes", "default", true), ("goose", "smart_approve", true), ("goose", "auto", false), ("qwen", "default", false), ("claude", "ask", false), ("claude", "bypass", false)] {
+            let one = OpenChat.still(folder: bench.folder.path, model: large, tool: tool, phase: .running), talk = ChatSessionController(harness: tool, folder: bench.folder.path, model: large) { _ in throw ChatEngineError.notRunning }
+            talk.take(mode: ChatPermission(rawValue: mode))
+            one.enterChat(talk, resting: true)
+            let facts = bench.picker.awayFacts(one, answers: true)
+            check((facts.decides != nil) == decides && facts.never == ["bypass", "auto"].contains(mode), "\(tool), \(mode): \(facts.asking(AwayLimits(unasked: false)).words)")
+        }
         // One that doesn't ask in its folder, and is to ask while nobody is there.
         await bench.engine.say(.turnEnded(.endTurn, usage: nil))
         _ = await until { chat.conversation?.busy == false }

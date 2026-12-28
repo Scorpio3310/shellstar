@@ -65,6 +65,13 @@ extension Tests {
         let hermes = awayFacts { $0.unfenceable = "Hermes Agent runs its tools in a gateway" }
         check(!hermes.means(both).unasked && hermes.asking(both).words == "Hermes Agent runs its tools in a gateway." && hermes.refusal(both) == nil, "Nor where the chat can't be kept, and the sheet can still be used")
 
+        // What runs without a question in its mode is said, and nothing is promised of it.
+        let auto = awayFacts { $0.mode = "Auto"; $0.decides = "Claude Code decides what needs asking" }, runs = "Asks before edits. Runs commands without asking."
+        check(auto.asking(asks).words.hasPrefix("It stays in Auto. Claude Code decides what needs asking. It waits at its first question.") && auto.asking(asks).warns, "In Auto the harness decides: \(auto.asking(asks).words)")
+        let free = awayFacts { $0.unfenceable = "It can't be kept"; $0.decides = runs }
+        check(free.asking(both).words.hasPrefix("It can't be kept. It stays in Ask First. " + runs + " It waits at its first question.") && free.asking(both).warns, "Hermes Agent runs commands without asking in every mode: \(free.asking(both).words)")
+        check(AwayFacts.foot == "What it asks waits for you.", "Under it all stands what is true in every mode")
+
         func on(_ change: (inout AwayFacts) -> Void) -> String { awayFacts(change).goesOn(both) }
         check(on { $0.doing = .works; $0.draft = nil } == "It goes on with this turn.", "What it goes on with: a turn")
         check(on { $0.doing = .works; $0.waiting = 2; $0.draft = nil } == "It goes on with this turn, then with 2 messages that wait.", "a turn and messages")

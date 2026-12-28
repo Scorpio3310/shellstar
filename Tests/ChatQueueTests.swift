@@ -125,7 +125,7 @@ extension Tests {
         try old.write(to: store.file(Store.chats))
         check(old.count > 1 << 20 && store.openChats().first?.composer == older, "A list longer than 1 MiB is read back: \(old.count) bytes")
 
-        // Entries that are not sound are passed over one by one; a composer that is not sound is left out of its chat.
+        // Entries that are not sound are passed over one by one; of a composer that is not sound only what isn't is left out.
         var crowded = chat.composer!
         crowded.queued = Array(repeating: KeptComposer.Message(text: "again"), count: KeptComposer.most + 1)
         let bare = KeptChat(folder: chat.folder, harness: "claude", model: "m", session: chat.session, surface: .chat)
@@ -134,7 +134,10 @@ extension Tests {
         })) as! [Any]
         mixed.insert(["folder": 5, "harness": "claude"] as [String: Any], at: 0)
         try JSONSerialization.data(withJSONObject: mixed).write(to: store.file(Store.chats))
-        check(store.openChats() == [bare], "An entry that cannot be read is passed over, and a composer that is not sound is left out: \(store.openChats())")
+        var fewer = bare
+        fewer.composer = chat.composer
+        fewer.composer?.queued = Array(crowded.queued.prefix(KeptComposer.most))
+        check(store.openChats() == [fewer], "An entry that cannot be read is passed over, and of a composer with a message too many only that is left out: \(store.openChats())")
 
         // A list that cannot be read is not written over by the next one: it is put aside.
         try "not json".write(to: store.file(Store.chats), atomically: true, encoding: .utf8)

@@ -600,6 +600,19 @@ extension ChatLineNote {
         (short.twins, short.wasTwins) = (nil, nil)
         return short
     }
+    /// With no more words than are kept of a draft.
+    var mended: ChatLineNote {
+        guard words.count > KeptComposer.longest else { return self }
+        var whole = self
+        whole.words = String(words.prefix(KeptComposer.longest))
+        return whole
+    }
+    /// With as many of its words as go into so many bytes. Nil where none do.
+    func cut(to room: Int) -> ChatLineNote? {
+        var one = self
+        one.words = KeptComposer.prefix(words, bytes: max(0, room - size + words.utf8.count))
+        return one.words.isEmpty ? nil : one
+    }
     /// Whether the app could have written it.
     var sound: Bool { !path.isEmpty && path.count < 4096 && !lines.isEmpty && lines.count <= 100_000 && (0 ... 10_000_000).contains(more) && !words.isEmpty && words.count <= KeptComposer.longest }
 }

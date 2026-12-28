@@ -38,6 +38,8 @@ struct KeptDraft: Codable, Equatable, Sendable {
     var composer: KeptComposer
 
     static let most = 50
+    /// Without what the app could not have written: the rest of what was written there stays.
+    var mended: KeptDraft { composer.sound ? self : KeptDraft(folder: folder, composer: composer.mended) }
     /// Whether everything in it is something the app could have written.
     var sound: Bool { folder.hasPrefix("/") && printable(folder) && composer.queued.isEmpty && composer.sound }
 }
@@ -196,7 +198,7 @@ extension PickerState {
         guard restoresChats, let before = drafts.kept else { return }
         var held = drafts.before
         for (folder, chat) in drafts.chats { held[folder] = KeptComposer(chat.conversation)?.words }
-        let next = held.map { KeptDraft(folder: $0.key, composer: $0.value) }.filter(\.sound).sorted { $0.folder < $1.folder }
+        let next = held.map { KeptDraft(folder: $0.key, composer: $0.value).mended }.filter(\.sound).sorted { $0.folder < $1.folder }
         guard next != before else { return }
         drafts.kept = next
         enqueue { [self] in

@@ -567,6 +567,54 @@ extension Tests {
             back = try again(cut)
             check(back.notes.map(\.words) == ["All of it", "And this"] && back.notes[0].count == 9_000 && back.notes[0].lines.count == 10 && bytes < 2 * KeptComposer.budget && back.notes[0].quoted(shop.folder) == large.quoted(shop.folder), "Of 9,000 lines ten are kept, and how many there were: \(bytes) bytes")
 
+            // One part that is too much, or that the app can't have written, takes nothing else with it: through the list of chats and back.
+            let store = Store(root.appendingPathComponent("notes-kept-store")), session = "6e1c1d5e-0000-4000-8000-000000000001"
+            func round(_ kept: KeptComposer?) throws -> ChatSessionController {
+                try store.keep(chats: [KeptChat(folder: shop.folder, harness: "claude", model: "m", session: session, surface: .chat, composer: kept).mended].filter(\.sound))
+                let new = ChatSessionController(harness: "claude", folder: shop.folder, model: "m") { _ in FakeChatEngine() }
+                store.openChats().first?.composer?.restore(into: new)
+                return new
+            }
+            for length in [150_000, 300_000] {
+                talk.attachments = [shop.note(9 ... 9, "Before"), shop.note(10 ... 10, String(repeating: "log ", count: length / 4)), ChatAttachment(path: shop.file, kind: .file)]
+                talk.queued = [ChatQueuedMessage(text: "Then the tests")]
+                let new = try round(KeptComposer(talk)), long = new.notes.last?.words ?? ""
+                check(new.draft == "And" && new.notes.first?.words == "Before" && new.attachments.contains { $0.kind == .file } && new.queued.map(\.text) == ["Then the tests"] && long.count == KeptComposer.longest,
+                      "A note of \(length) letters is cut as a draft is, and the rest is there: \(new.draft), \(new.attachments.map(\.title)), \(new.queued.map(\.text)), \(long.count)")
+            }
+            // Letters of three bytes: what there is room for.
+            talk.attachments = [shop.note(9 ... 9, String(repeating: "€", count: 99_000))]
+            var tight = try round(KeptComposer(talk))
+            check(tight.draft == "And" && tight.queued.map(\.text) == ["Then the tests"] && (80_000 ..< 90_000).contains(tight.notes.first?.words.count ?? 0), "Of words that don't fit as many are kept as there is room for, and what waits stays: \(tight.notes.first?.words.count ?? 0)")
+            // The one in the field beside fifty.
+            talk.queued = []
+            talk.attachments = (0 ..< 50).map { shop.note(9 ... 9, "Note \($0)") }
+            talk.noting = ChatNoting(note: Tests.note(11 ... 11, "", path: shop.file), words: "One more")
+            tight = try round(KeptComposer(talk))
+            check(tight.notes.count == 51 && tight.notes.last?.words == "One more", "Nor are the words in a field lost beside fifty notes: \(tight.notes.count)")
+            talk.noting = nil
+            talk.queued = [waits("", "Queued")]
+            // As a file: from 1.0.3, and from a version that knows more or wrote something else.
+            func read(_ composer: String) throws -> ChatSessionController {
+                try Data(#"[{"folder":"\#(shop.folder)","harness":"claude","model":"m","session":"\#(session)","surface":"chat","composer":\#(composer)}]"#.utf8).write(to: store.file(Store.chats))
+                let new = ChatSessionController(harness: "claude", folder: shop.folder, model: "m") { _ in FakeChatEngine() }
+                let chats = store.openChats()
+                check(chats.count == 1, "The chat itself is there: \(composer.prefix(60))")
+                chats.first?.composer?.restore(into: new)
+                return new
+            }
+            let fine = #"{"path":"\#(shop.file)","image":false}"#
+            var from = try read(#"{"draft":{"text":"Hi","files":[\#(fine),{"path":"not a whole path","image":false}]},"queued":[{"text":"Later","files":[]},{"text":"\#(String(repeating: "x", count: 100_001))","files":[]}],"untold":["a.ts","\#(String(repeating: "p", count: 5_000))"]}"#)
+            check(from.draft == "Hi" && from.attachments.map(\.path) == [shop.file] && from.queued.first?.text == "Later" && from.queued.count == 2 && from.untold == ["a.ts"], "Of a file by 1.0.3 only what isn't sound is left out: \(from.draft), \(from.attachments.map(\.path)), \(from.queued.count), \(from.untold)")
+            let good = String(decoding: try JSONEncoder().encode(Tests.note(9 ... 9, "Why?", path: shop.file)), as: UTF8.self)
+            from = try read(#"{"draft":{"text":"Hi","files":[7,\#(fine)],"notes":[{"path":"/a","place":{"somewhere":{}}},\#(good)]},"queued":[{"text":3},"what",{"text":"Later","files":[],"left":{"written":"soon"}}],"reverted":"all"}"#)
+            check(from.draft == "Hi" && from.attachments.map(\.kind) == [.file, .note] && from.notes.map(\.words) == ["Why?"] && from.queued.map(\.text) == ["Later"], "and of one with parts that can't be read, those: \(from.draft), \(from.attachments.map(\.title)), \(from.queued.map(\.text))")
+            from = try read("7")
+            check(from.draft.isEmpty, "A composer that is none leaves the chat")
+            // The same on a project's page, where one draft that can't be read hid all of them.
+            try Data(#"[{"folder":"/s/a","composer":{"draft":{"text":"One","files":[{"path":"no","image":false}]},"queued":[]}},{"folder":3},{"folder":"/s/b","composer":{"draft":{"text":"Two","files":[]},"queued":[]}}]"#.utf8).write(to: store.file(Store.drafts))
+            check(store.drafts().map(\.composer.draft.text) == ["One", "Two"] && store.drafts()[0].composer.draft.files.isEmpty, "What was written on the pages of projects stays too: \(store.drafts().map(\.composer.draft.text))")
+
             // An older app's, and what an older app reads of ours.
             let old = try JSONDecoder().decode(KeptComposer.self, from: Data(#"{"draft":{"text":"Hi","files":[]},"queued":[]}"#.utf8))
             check(old.sound && old.draft.text == "Hi" && old.draft.attachments.isEmpty, "A draft from 1.0.3 is read")

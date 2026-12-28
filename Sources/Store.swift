@@ -122,9 +122,9 @@ struct KeptChat: Codable, Equatable, Sendable {
             let plain = TerminalText.plain(title, limit: 300)
             chat.title = plain.isEmpty ? nil : plain
         }
-        if chat.composer?.sound == false { chat.composer = nil }
+        if chat.composer?.sound == false { chat.composer = ChatLineNote.lacks("whole") ? nil : chat.composer?.mended }
         if chat.engine.flatMap(EngineKind.init(rawValue:)) == nil { chat.engine = nil }
-        if let turns = chat.turns, !(turns.count <= KeptTurn.most && turns.allSatisfy(\.sound)) { chat.turns = nil }
+        if let turns = chat.turns, !(turns.count <= KeptTurn.most && turns.allSatisfy(\.sound)) { chat.turns = Array(turns.filter(\.sound).suffix(KeptTurn.most)) }
         return chat
     }
 }
@@ -296,11 +296,6 @@ enum ViewChatPresence: Sendable, Equatable {
 private struct KeptChatEntry: Decodable {
     var chat: KeptChat?
     init(from decoder: any Decoder) throws { chat = try? KeptChat(from: decoder) }
-}
-/// The same of what was written on a project's page.
-private struct KeptDraftEntry: Decodable {
-    var draft: KeptDraft?
-    init(from decoder: any Decoder) throws { draft = try? KeptDraft(from: decoder) }
 }
 
 /// Keep v2's plain-text history. New data never goes into a project or oMLX.
@@ -616,11 +611,11 @@ struct Store {
         let url = file(Store.drafts)
         guard fm.fileExists(atPath: url.path) else { return [] }
         guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= Store.chatsRead,
-              let data = try? Data(contentsOf: url), let list = try? JSONDecoder().decode([KeptDraftEntry].self, from: data) else {
+              let data = try? Data(contentsOf: url), let list = try? JSONDecoder().decode([KeptPart<KeptDraft>].self, from: data) else {
             putAside(Store.drafts)
             return []
         }
-        return Array(list.compactMap(\.draft).filter(\.sound).prefix(KeptDraft.most))
+        return Array(list.compactMap { $0.part?.mended }.filter(\.sound).prefix(KeptDraft.most))
     }
     /// Writes the list, within `chatsWritten` bytes: the longest go first until it fits.
     func keep(drafts list: [KeptDraft]) throws {

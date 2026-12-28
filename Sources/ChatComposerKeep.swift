@@ -192,7 +192,6 @@ struct KeptComposer: Codable, Equatable, Sendable {
         // A question that waits ends with the app: what the person wrote on its card goes on in the composer.
         let held = conversation.unsent, text = ([held.text] + conversation.answerWords).filter { !$0.isEmpty }.joined(separator: "\n\n")
         var draft = Message(Self.prefix(text, bytes: Self.budget), held.files), room = Self.budget - draft.text.utf8.count, queued: [Message] = []
-        draft.fit(&room)
         // A failure that the project's check was to send back goes with the check, which a quit ends, and with it whatever else was the
         // app's own: nobody is told to go on after a quit.
         var waiting = conversation.queued.filter { !$0.own }
@@ -216,6 +215,7 @@ struct KeptComposer: Codable, Equatable, Sendable {
             sent.left = Message.Left(written: conversation.underwayAt, step: false, given: true)
             waiting.insert(sent, at: 0)
         }
+        draft.fit(&room, others: waiting.prefix(Self.most).reduce(0) { $0 + $1.text.utf8.count + $1.attachments.compactMap(\.note).reduce(0) { $0 + $1.short.size } })
         for message in waiting.prefix(Self.most) {
             var kept = Message(message.text, message.attachments)
             kept.left = message.left ?? .init(message, in: conversation.transcript.turns.suffix(1))
@@ -256,6 +256,16 @@ struct KeptComposer: Codable, Equatable, Sendable {
         return String(text[..<end])
     }
 
+    /// Without what the app could not have written, and only that: a note, a file or a message that isn't sound takes nothing of the rest
+    /// with it. Words that are too long are cut, as the draft's are.
+    var mended: KeptComposer {
+        var whole = self
+        whole.draft = draft.mended
+        whole.queued = Array(queued.map(\.mended).filter { !$0.empty }.prefix(Self.most))
+        func paths(_ all: [String]?) -> [String]? { all.map { Array($0.filter { $0.count < 4096 }.prefix(Self.mostReverted)) } }
+        (whole.reverted, whole.untold) = (paths(reverted), paths(untold))
+        return whole
+    }
     /// Whether everything in it is something the app could have written.
     var sound: Bool {
         queued.count <= Self.most && ([draft] + queued).allSatisfy(\.sound)
@@ -273,6 +283,32 @@ struct KeptComposer: Codable, Equatable, Sendable {
         conversation.queued = queued.filter { !$0.empty }.map { ChatQueuedMessage(text: $0.text, attachments: $0.attachments, kept: true, left: $0.left, doubted: $0.left?.given == true) }
         // The records may have been read before.
         if conversation.loaded { conversation.sift(read: !conversation.unread) }
+    }
+}
+
+/// One of a list as it is read, nil where it isn't what the app writes: the others are read all the same.
+struct KeptPart<Part: Decodable>: Decodable {
+    var part: Part?
+    init(from decoder: any Decoder) throws { part = try? Part(from: decoder) }
+}
+extension KeyedDecodingContainer {
+    fileprivate func parts<Part: Decodable>(_ key: Key) -> [Part] { ((try? decode([KeptPart<Part>].self, forKey: key)) ?? []).compactMap(\.part) }
+}
+/// Read part by part: a chat is not lost for its composer, nor the composer for one thing in it, whichever version wrote them.
+extension KeptComposer {
+    init(from decoder: any Decoder) throws {
+        draft = Message(text: "")
+        guard let all = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+        if let draft = try? all.decode(Message.self, forKey: .draft) { self.draft = draft }
+        queued = all.parts(.queued)
+        reverted = try? all.decode([String].self, forKey: .reverted)
+        untold = try? all.decode([String].self, forKey: .untold)
+    }
+}
+extension KeptComposer.Message {
+    init(from decoder: any Decoder) throws {
+        let all = try decoder.container(keyedBy: CodingKeys.self), own: [ChatLineNote] = all.parts(.notes)
+        self.init(text: (try? all.decode(String.self, forKey: .text)) ?? "", files: all.parts(.files), left: try? all.decode(Left.self, forKey: .left), notes: own.isEmpty ? nil : own)
     }
 }
 
@@ -294,8 +330,9 @@ extension KeptComposer.Message.Left {
 extension KeptComposer.Message {
     init(_ text: String, _ attachments: [ChatAttachment]) {
         self.text = String(text.prefix(KeptComposer.longest))
-        let own = attachments.compactMap(\.note).prefix(ChatLineNote.most)
-        notes = own.isEmpty ? nil : Array(own)
+        // One more than a message takes: the words in a field that is open.
+        let own = attachments.compactMap(\.note).prefix(ChatLineNote.most + 1).map { ChatLineNote.lacks("whole") ? $0 : $0.mended }
+        notes = own.isEmpty ? nil : own
         files = attachments.filter { $0.kind != .note }.prefix(50).map { file in
             KeptComposer.File(path: file.path, image: file.kind == .image, name: file.name, element: file.element.map {
                 KeptComposer.Element(line: $0.line, label: $0.label, host: $0.host, ref: $0.ref, selector: $0.selector, page: $0.page)
@@ -304,14 +341,24 @@ extension KeptComposer.Message {
     }
     var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty && (notes ?? []).isEmpty }
     var sound: Bool {
-        text.count <= KeptComposer.longest && files.count <= 50 && files.allSatisfy(\.sound) && (left?.said ?? 0) >= 0 && (notes ?? []).count <= ChatLineNote.most && (notes ?? []).allSatisfy(\.sound)
+        text.count <= KeptComposer.longest && files.count <= 50 && files.allSatisfy(\.sound) && (left?.said ?? 0) >= 0 && (notes ?? []).count <= ChatLineNote.most + 1 && (notes ?? []).allSatisfy(\.sound)
     }
-    /// The notes in the room that is left: each whole, or without the lines that only find its place again where those are too much.
-    fileprivate mutating func fit(_ room: inout Int) {
+    var mended: Self {
+        var whole = self
+        whole.text = String(text.prefix(KeptComposer.longest))
+        whole.files = Array(files.filter(\.sound).prefix(50))
+        let own = (notes ?? []).map(\.mended).filter(\.sound).prefix(ChatLineNote.most + 1)
+        whole.notes = own.isEmpty ? nil : Array(own)
+        if let left, left.said < 0 { whole.left?.said = 0 }
+        return whole
+    }
+    /// The notes in the room that is left: each whole, or without the lines that only find its place again where those are too much, and the
+    /// last with as many of its words as there is room for. `others`: what the messages that wait take, which stay.
+    fileprivate mutating func fit(_ room: inout Int, others: Int = 0) {
         guard let all = notes else { return }
         var kept: [ChatLineNote] = []
         for note in all {
-            guard let one = [note, note.short].first(where: { $0.size <= room }) else { continue }
+            guard let one = [note, note.short].first(where: { $0.size <= room }) ?? note.short.cut(to: max(room - others, room / 2)) else { continue }
             room -= one.size
             kept.append(one)
         }

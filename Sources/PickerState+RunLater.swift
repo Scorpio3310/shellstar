@@ -115,6 +115,7 @@ extension PickerState {
     /// Puts what the composer holds on the list and empties it. The words stay when they could not be written down.
     func runLater(_ chat: OpenChat) {
         guard canRunLater(chat), let conversation = chat.conversation else { return }
+        if let openList, openList.conversation === conversation, openList.chooses() { return }
         // The night's list takes the words of a kept prompt, not its name.
         if insertsCalled(in: conversation, again: { [weak self] in self?.runLater(chat) }) { return }
         // A picture just pasted goes with it.

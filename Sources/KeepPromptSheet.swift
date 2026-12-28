@@ -10,6 +10,8 @@ import SwiftUI
         case unnamed
         /// The harness that has a command of this name.
         case harness(String, String)
+        /// A file of that name which is no prompt that can be read: it is nobody's to replace unseen.
+        case there(String)
         /// The prompt of that name in the same place, which goes to the Trash.
         case replaces(String)
         /// Beside one of the name in the other place. The project's comes first.
@@ -20,13 +22,19 @@ import SwiftUI
             switch self {
             case .unnamed: "Give it a name, such as check-diff."
             case .harness(let harness, let name): "\(harness) has its own /\(name). Choose another name."
+            case .there(let file): KeptFault.there(file).localizedDescription
             case .replaces(let name): "Replaces the /\(name) you have. The old one goes to the Trash."
             case .before(let name, let project): "In \(project) this one comes before the /\(name) for every project."
             case .after(let name, let project): "In \(project) its own /\(name) comes first."
             case .plain(let name): "/\(name) writes it into the field of any chat."
             }
         }
-        var refuses: Bool { if case .harness = self { true } else { false } }
+        var refuses: Bool {
+            switch self {
+            case .harness, .there: true
+            default: false
+            }
+        }
     }
 
     /// The prompt that is changed, and its file as it was read. Nil while a message is kept.
@@ -98,7 +106,7 @@ import SwiftUI
         let name = kept
         guard !name.isEmpty else { return .unnamed }
         if renamed, let harness = owners[name] { return .harness(harness, name) }
-        if over != nil { return .replaces(name) }
+        if let over { return over.flaw == nil ? .replaces(name) : .there(over.file.lastPathComponent) }
         if let project {
             if here, everywhere.contains(where: { $0.name == name && $0.file != prompt?.file }) { return .before(name, project: Self.called(project)) }
             if !here, own.contains(where: { $0.name == name && $0.file != prompt?.file }) { return .after(name, project: Self.called(project)) }
@@ -117,7 +125,7 @@ import SwiftUI
         let words = KeptPrompt.clean(text)
         return !words.isEmpty && (prompt == nil || changed || renamed || prompt?.project != place || was?.text != words)
     }
-    var button: String { changed || over != nil ? "Replace" : prompt == nil ? "Keep" : "Save" }
+    var button: String { changed || over.map { $0.flaw == nil } == true ? "Replace" : prompt == nil ? "Keep" : "Save" }
     var filesLine: String? { files == 0 ? nil : files == 1 ? "Only the words are kept, not the file." : "Only the words are kept, not the \(files) files." }
 
     /// Looks through the text for a key, away from the main thread: it may be long.

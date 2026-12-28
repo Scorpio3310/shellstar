@@ -82,12 +82,16 @@ extension ChatQueuedMessage {
 /// command that was typed.
 struct ChatMenuChoice: Equatable {
     private var typed: String?
-    private var row = 0
+    /// Nil as long as the person has chosen none.
+    private var row: Int?
     /// Where the pointer was when the list last changed or its rows moved.
     private var rest: CGPoint?
 
     /// The row for what is typed now: one chosen in an earlier list says nothing of this one, which the keys may come before.
-    func row(for typed: String?) -> Int { typed == self.typed ? row : 0 }
+    /// `first`: the one that a list has chosen by itself.
+    func row(for typed: String?, first: Int = 0) -> Int { typed == self.typed ? row ?? first : first }
+    /// A list has come up, or another one in its place.
+    mutating func begin(for typed: String?, pointer: CGPoint) { self = ChatMenuChoice(typed: typed, row: nil, rest: pointer) }
     mutating func choose(_ row: Int, for typed: String?, pointer: CGPoint) {
         self = ChatMenuChoice(typed: typed, row: row, rest: pointer)
     }
@@ -97,5 +101,5 @@ struct ChatMenuChoice: Equatable {
         choose(row, for: typed, pointer: pointer)
     }
     init() {}
-    private init(typed: String?, row: Int, rest: CGPoint?) { (self.typed, self.row, self.rest) = (typed, row, rest) }
+    private init(typed: String?, row: Int?, rest: CGPoint?) { (self.typed, self.row, self.rest) = (typed, row, rest) }
 }

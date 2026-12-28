@@ -64,19 +64,48 @@ struct ChatSlashMenu: Equatable {
             guard let match = Self.match(command, word) else { return nil }
             return (Row(command: command, matched: match.matched, alias: match.alias), match.score, index)
         }
-        let sorted = found.sorted { a, b in
-            // The one whose name is typed in full, before longer names that begin so.
-            if (a.1 < 0) != (b.1 < 0) { return a.1 < 0 }
-            // A name that the harness has too is the harness's, also where it is an alias or only the terminal has it.
-            let keptA = a.0.command.kind == .kept, keptB = b.0.command.kind == .kept
-            if a.1 < 0, keptA != keptB { return keptB == KeptRule.harness.holds }
-            let lastA = a.0.command.kind == .terminal, lastB = b.0.command.kind == .terminal
-            if lastA != lastB { return lastB }
-            if a.1 != b.1 { return a.1 < b.1 }
-            if a.0.command.group != b.0.command.group { return a.0.command.group < b.0.command.group }
-            return a.2 < b.2
+        // A prompt whose name the harness has too, also as an alias or in its terminal alone, stands right behind that command,
+        // however much of the name is typed: the name is the harness's.
+        var owners: [String: Int] = [:]
+        for (at, one) in found.enumerated() where one.0.command.kind != .kept {
+            for name in [one.0.command.name] + one.0.command.aliases where owners[name.lowercased()] == nil { owners[name.lowercased()] = at }
         }
+        let places = found.map { one -> Place in
+            guard one.0.command.kind == .kept, KeptRule.harness.holds, KeptRule.behind.holds || one.1 < 0,
+                  let theirs = owners[one.0.command.name.lowercased()].map({ found[$0] }) else { return Place(one.0.command, one.1, one.2) }
+            return Place(theirs.0.command, theirs.1, theirs.2, behind: true)
+        }
+        let sorted = zip(found, places).sorted { $0.1 < $1.1 }.map(\.0)
         sections = sorted.isEmpty ? [] : [Section(title: "Matches", note: "\(sorted.count) of \(commands.count)", rows: sorted.map(\.0))]
+    }
+
+    /// Where a match stands: one whose name is typed in full before longer names that begin so, then what only the terminal has last,
+    /// the better match first, and among equals by group and as they were listed.
+    private struct Place: Comparable {
+        let key: [Int]
+        init(_ command: ChatCommand, _ score: Int, _ index: Int, behind: Bool = false) {
+            key = score < 0 ? [0, command.kind == .kept ? (KeptRule.harness.holds ? 1 : -1) : 0, command.kind == .terminal ? 1 : 0, score, command.group.rawValue, index, behind ? 1 : 0]
+                : [1, command.kind == .terminal ? 1 : 0, score, command.group.rawValue, index, behind ? 1 : 0]
+        }
+        static func < (a: Place, b: Place) -> Bool { a.key.lexicographicallyPrecedes(b.key) }
+    }
+
+    /// The row that Return takes before the person has chosen one: the first whose name, or another name of it, begins with what is
+    /// typed. One that only has the letters somewhere is another command than the one that is typed, and is listed and not chosen:
+    /// Return on the whole name of one that isn't there ran it.
+    var first: Int? {
+        let rows = rows, word = query.lowercased()
+        guard !word.isEmpty, KeptRule.letters.holds else { return rows.isEmpty ? nil : 0 }
+        return rows.firstIndex { Self.begins($0.command, word) }
+    }
+    /// Whether what is typed is the command's whole name, or another name of it.
+    func names(_ command: ChatCommand) -> Bool { Self.match(command, query.lowercased()).map { $0.score < 0 } == true }
+    /// A plugin's command is called by what follows the plugin's name too: "deploy" of "cloud:deploy".
+    static func begins(_ command: ChatCommand, _ word: String) -> Bool {
+        ([command.name] + command.aliases).contains { name in
+            let name = name.lowercased()
+            return name.hasPrefix(word) || name.lastIndex(of: ":").map { name[name.index(after: $0)...].hasPrefix(word) } == true
+        }
     }
 
     /// How well a command matches a word, lower being better, and what of its name matched: the whole of it, the start of its name,
@@ -184,7 +213,7 @@ struct ChatSlashMenuView: View {
     let menu: ChatSlashMenu
     /// What it says without a row, in the place of its own words.
     var none: String?
-    /// The row the keys move, by its place among all the rows.
+    /// The row the keys move, by its place among all the rows. -1 while none is chosen.
     let selected: Int
     /// The room for the whole menu: all it wants over a composer, and under one what is left of the page.
     var room: CGFloat = .infinity
@@ -202,7 +231,7 @@ struct ChatSlashMenuView: View {
     static func tall(_ height: CGFloat, in room: CGFloat) -> CGFloat { min(tallest, height, max(rowHeight * 3 + 12, room - 32)) }
 
     var body: some View {
-        let rows = menu.rows, kept = rows.indices.contains(selected) && rows[selected].command.kind == .kept
+        let rows = menu.rows, chosen = rows.indices.contains(selected) ? rows[selected].command : nil, kept = chosen?.kind == .kept && chosen?.unusable == false
         VStack(spacing: 0) {
             if rows.isEmpty {
                 Text(none ?? (menu.query.isEmpty ? "No commands" : "No command matches “/\(menu.query)”. Return sends it as it is."))
@@ -230,14 +259,15 @@ struct ChatSlashMenuView: View {
                     }
                     .scrollIndicators(.automatic)
                     .frame(height: Self.tall(height, in: room))
-                    .onChange(of: selected) { _, now in
-                        guard rows.indices.contains(now) else { return }
+                    .onChange(of: selected, initial: true) { before, now in
+                        // It can stand further down as the list comes up.
+                        guard rows.indices.contains(now), before != now || now > 0 else { return }
                         proxy.scrollTo(rows[now].id)
                     }
                 }
             }
             Divider().opacity(0.6)
-            ChatKeyHints(hints: Self.keys(kept: kept, narrow: narrow))
+            ChatKeyHints(hints: rows.isEmpty || chosen != nil ? Self.keys(kept: kept, unusable: chosen?.unusable == true, narrow: narrow) : Self.unchosen(narrow: narrow))
         }
         .background {
             if kept, let keeps {
@@ -252,10 +282,16 @@ struct ChatSlashMenuView: View {
     }
 
     /// What the keys do with the chosen row.
-    static func keys(kept: Bool, narrow: Bool) -> [(key: String, what: String)] {
+    static func keys(kept: Bool, unusable: Bool = false, narrow: Bool) -> [(key: String, what: String)] {
+        if unusable { return [("↑↓", "Choose"), ("esc", "Close")] }
         guard kept else { return [("↑↓", "Choose"), ("⇥", "Insert"), ("↩", "Run"), ("esc", "Close")] }
         let own: [(key: String, what: String)] = [("↩", "Insert"), ("⌘E", "Edit"), ("esc", "Close")]
         return narrow ? own : [("↑↓", "Choose")] + own
+    }
+
+    /// While none is chosen: Return leaves them all alone.
+    static func unchosen(narrow: Bool) -> [(key: String, what: String)] {
+        [("↑↓", "Choose"), ("↩", "Send as it is")] + (narrow ? [] : [("esc", "Close")])
     }
 
     /// The name and its hint, in every row of every list: the descriptions start at one place, whatever is listed.
@@ -281,7 +317,7 @@ struct ChatSlashRow: View {
         if let keeps {
             // Its sign to change it stands only on the chosen row, and is a button of its own there.
             words.overlay(alignment: .trailing) {
-                if selected {
+                if selected, !row.command.unusable {
                     Button { keeps.edit(row.command) } label: {
                         Image(systemName: "pencil").font(.system(size: 12)).foregroundStyle(.white).frame(width: 28, height: ChatSlashMenuView.rowHeight).contentShape(Rectangle())
                     }
@@ -289,13 +325,13 @@ struct ChatSlashRow: View {
                 }
             }
             .contextMenu {
-                Button("Edit…") { keeps.edit(row.command) }
+                if !row.command.unusable { Button("Edit…") { keeps.edit(row.command) } }
                 Button("Show in Finder") { keeps.show(row.command) }
                 Divider()
                 Button("Move to Trash") { keeps.trash(row.command) }
             }
             .accessibilityActions {
-                Button("Edit") { keeps.edit(row.command) }
+                if !row.command.unusable { Button("Edit") { keeps.edit(row.command) } }
                 Button("Show in Finder") { keeps.show(row.command) }
                 Button("Move to Trash") { keeps.trash(row.command) }
             }
@@ -311,7 +347,7 @@ struct ChatSlashRow: View {
                 .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(ChatInk.secondary))
             // The name and its hint, in the menu's one column: the hint gives way first.
             HStack(spacing: 6) {
-                Text(Self.name(command.name, matched: row.matched, selected: selected))
+                Text(Self.name(command.name, matched: command.unusable ? [] : row.matched, selected: selected, quiet: command.unusable))
                     .layoutPriority(1)
                 if !command.shortHint.isEmpty, lead == ChatSlashMenuView.lead {
                     Text(command.shortHint)
@@ -332,7 +368,7 @@ struct ChatSlashRow: View {
                     .help("Opens in the terminal")
             }
             // Room for the pencil.
-            if keeps != nil, selected { Color.clear.frame(width: 18, height: 1) }
+            if keeps != nil, selected, !command.unusable { Color.clear.frame(width: 18, height: 1) }
         }
         .font(.system(size: 13))
         .lineLimit(1)
@@ -342,19 +378,19 @@ struct ChatSlashRow: View {
         .contentShape(Rectangle())
         .help(command.tooltip)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("/" + command.name + (command.kind == .kept ? ", kept prompt" : "") + (command.description.isEmpty ? "" : ", " + command.description)
+        .accessibilityLabel("/" + command.name + (command.kind == .kept ? ", kept prompt" + (command.unusable ? " that can’t be used" : "") : "") + (command.description.isEmpty ? "" : ", " + command.description)
                             + (command.kind == .terminal ? ", opens in the terminal" : ""))
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
     }
 
     /// "/name": with nothing typed in its row's weight; with a query, the characters that matched in the primary ink
     /// and semibold, and the rest of the name quieter, as the `@` list marks its matches.
-    static func name(_ name: String, matched: [Int], selected: Bool = false) -> AttributedString {
+    static func name(_ name: String, matched: [Int], selected: Bool = false, quiet unusable: Bool = false) -> AttributedString {
         let plain: Color = selected ? .white : .primary
         let quiet: Color = selected ? .white.opacity(0.75) : ChatInk.secondary
         var text = AttributedString("/" + name)
         text.font = .system(size: 13, weight: .medium)
-        text.foregroundColor = plain
+        text.foregroundColor = unusable ? quiet : plain
         guard !matched.isEmpty else { return text }
         text = AttributedString("/")
         text.font = .system(size: 13, weight: .medium)

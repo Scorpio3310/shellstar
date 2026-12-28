@@ -4,7 +4,7 @@ import SwiftUI
 /// Kept prompts: their names and files, what `/name` does in the composer, on a project's page and in the field of a chat that opens
 /// in a terminal, and the sheet that keeps, changes and throws away. Every one of them in a home of its own.
 /// SHELLSTAR_TEST_ONLY=prompts runs these alone, SHELLSTAR_RENDER_ONLY=prompts draws the list and the sheet. With
-/// SHELLSTAR_TEST_WITHOUT=harness, call, quote, link, changed, fresh, trash, bare, parted or menu one rule is taken away: some of these fall.
+/// SHELLSTAR_TEST_WITHOUT=harness, call, quote, link, changed, fresh, trash, bare, parted, menu, flaw, letters, behind or later one rule is taken away: some of these fall.
 extension Tests {
     static func keptPrompts(_ root: URL) async throws {
         let base = root.appendingPathComponent("prompts-checks")
@@ -161,6 +161,22 @@ extension Tests {
         let codex = ChatCommand.menu(engine: ChatCommand.codex, harness: "codex"), diff = ChatSlashMenu(commands: ours + codex, query: "diff").rows
         check(diff.first?.command.kind == .terminal && diff.dropFirst().first?.id == "kept diff", "also one that only its terminal has: \(diff.prefix(3).map(\.id))")
         let che = ChatSlashMenu(commands: theirs + ours + [ChatCommand(name: "cheer", description: "", kind: .prompt)], query: "che").rows
+        // One order for as much of a name as is typed: the harness's before the prompt, by its name, an alias, or in its terminal alone.
+        for (name, list) in [("compact", ours + theirs), ("review", ours + theirs), ("reset", ours + theirs), ("diff", ours + codex)] {
+            for length in 1 ... name.count {
+                let rows = ChatSlashMenu(commands: list, query: String(name.prefix(length))).rows, prompt = rows.firstIndex { $0.id == "kept " + name }
+                let own = rows.firstIndex { $0.command.kind != .kept && $0.command.named(name) }
+                check(own != nil && prompt == own! + 1, "/\(name.prefix(length)): the harness's /\(name) stands first and the prompt right behind it, as for the whole name: \(rows.prefix(4).map(\.id))")
+            }
+        }
+        // What Return takes by itself.
+        let wide = theirs + ours + [ChatCommand(name: "team-onboarding", description: "", kind: .prompt), ChatCommand(name: "cloud:deploy", description: "", kind: .skill)]
+        func first(_ word: String) -> String? { let menu = ChatSlashMenu(commands: wide, query: word); return menu.first.map { menu.rows[$0].command.name } }
+        let sure = [("compact", "compact"), ("comp", "compact"), ("COMP", "compact"), ("reset", "clear"), ("team", "team-onboarding"), ("deploy", "cloud:deploy"), ("cloud", "cloud:deploy"), ("check", "check-diff"), ("", "release")]
+        check(sure.allSatisfy { first($0.0) == $0.1 }, "What begins a name, or another name of it, chooses its command: \(sure.map { first($0.0) ?? "-" })")
+        for word in ["big", "onboarding", "cmpct", "eploy", "ompact"] {
+            check(first(word) == nil && !ChatSlashMenu(commands: wide, query: word).rows.isEmpty, "/\(word) is no command's name, so that none is chosen of those that have its letters: \(first(word) ?? "-")")
+        }
         check(che.first?.command.name == "check-diff" && che.contains { $0.command.name == "cheer" }, "At the same match a prompt goes before a command: \(che.map(\.command.name))")
     }
 
@@ -203,9 +219,17 @@ extension Tests {
         try desk.put("big.md", String(repeating: "x", count: KeptPrompt.longest + 1))
         mkfifo(desk.prompts.appendingPathComponent("pipe.md").path, 0o600)
         try fm.createDirectory(at: desk.prompts.appendingPathComponent("folder.md"), withIntermediateDirectories: true)
+        try desk.put("shut.md", "Mine alone")
+        try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: desk.prompts.appendingPathComponent("shut.md").path)
+        try desk.put("huge.md", String(repeating: "x", count: 500_000))
         let listed = Dictionary(uniqueKeysWithValues: shelf.list(nil).map { ($0.name, $0.file.lastPathComponent) })
         check(listed["my-notes"] == "my-notes.md" && listed["my-notes-2"] == "My Notes.md" && listed["črta"] != nil, "A file with another name has the prompt's it comes to, and the next one where that is taken: \(listed)")
-        check(["empty", "secret", "hidden", "notes", "binary", "big", "pipe", "folder"].allSatisfy { listed[$0] == nil || $0 == "hidden" }, "Without words, hidden, too long, no text or no file, it is left out: \(listed.keys.sorted())")
+        check(["secret", "notes", "folder"].allSatisfy { listed[$0] == nil }, "Hidden, no .md or a folder, it is left out: \(listed.keys.sorted())")
+        let flaws = Dictionary(uniqueKeysWithValues: shelf.list(nil).compactMap { prompt in prompt.flaw.map { (prompt.name, $0) } })
+        check(flaws == ["empty": .empty, "binary": .foreign, "big": .long, "huge": .long, "pipe": .odd, "shut": .shut(EACCES)], "One that can't be used is listed, and says why: \(flaws)")
+        let row = shelf.list(nil).first { $0.name == "big" }!.command
+        check(row.unusable && row.description == "Too long: 100,000 characters at most" && shelf.list(nil).first { $0.name == "shut" }?.command.description == "Can’t be read: permission denied" && shelf.list(nil).filter { $0.flaw == nil }.allSatisfy { !$0.command.unusable },
+              "in its row: \(row.description)")
         check(fault { try shelf.keep("Words", as: "big", for: nil, over: nil) } == .there("big.md") && (try? fm.attributesOfItem(atPath: desk.prompts.appendingPathComponent("big.md").path)[.size] as? Int) == KeptPrompt.longest + 1,
               "and one that can't be read is not written over")
 
@@ -255,7 +279,8 @@ extension Tests {
         try fm.createSymbolicLink(at: desk.prompts.appendingPathComponent("linked.md"), withDestinationURL: theirs)
         try fm.createSymbolicLink(at: desk.prompts.appendingPathComponent("lost.md"), withDestinationURL: away.appendingPathComponent("none.md"))
         let linked = shelf.list(nil).first { $0.name == "linked" }!
-        check(linked.link && desk.text("linked") == "Linked words" && shelf.list(nil).map(\.name) == ["linked", "own"], "A link to a text is a prompt, and one to nowhere is none: \(shelf.list(nil).map(\.name))")
+        check(linked.link && desk.text("linked") == "Linked words" && shelf.list(nil).map(\.name) == ["linked", "lost", "own"] && shelf.list(nil).map(\.flaw) == [nil, .lost, nil], "A link to a text is a prompt, and one to nowhere says so: \(shelf.list(nil).map(\.name))")
+        try fm.removeItem(at: desk.prompts.appendingPathComponent("lost.md"))
         let was = KeptShelf.read(linked.file)!.data
         check(fault { try shelf.change(linked, was: was, text: "Written through", name: "linked", project: nil, over: nil) } == .link("linked.md") && (try? String(contentsOf: theirs, encoding: .utf8)) == "Linked words\n",
               "What a link leads to is never written: \((try? String(contentsOf: theirs, encoding: .utf8)) ?? "-")")
@@ -322,7 +347,8 @@ extension Tests {
         print("TIME  a hundred prompts read in \(read), four lists of them made in \(made)")
         try desk.put("prompt-0.md", String(repeating: "x", count: KeptPrompt.longest + 1))
         for index in 101 ... 260 { try desk.put("prompt-\(index).md", "Number \(index)") }
-        check(shelf.list(nil).count == KeptPrompt.most && shelf.list(nil).first?.name == "prompt-1", "Of more than two hundred the first are read")
+        let most = shelf.list(nil)
+        check(most.count == KeptPrompt.most && most.prefix(2).map(\.name) == ["prompt-0", "prompt-1"] && most[0].flaw == .long && most[1].flaw == nil, "Of more than two hundred the first are read")
     }
 }
 
@@ -346,6 +372,12 @@ extension Tests {
         check(desk.all.isEmpty, "Nothing is written before Keep: \(desk.all)")
         await one.keep()?.value
         check(closed == 1 && desk.text("check-diff") == "Look over the diff before I commit." && one.fault == nil, "Keep writes it, and the sheet closes")
+        // A file that can't be used keeps its name: what is in it was never seen.
+        try desk.put("big.md", String(repeating: "x", count: 210_000))
+        let beside = editor("Look over the big one.")
+        beside.name = "big"
+        check(beside.word == .there("big.md") && !beside.ready && beside.button == "Keep" && beside.word.text == "big.md is there already, and is no prompt that can be read. Choose another name.", "The name of a file that can't be read is refused, not replaced: \(beside.word.text)")
+        try fm.removeItem(at: desk.prompts.appendingPathComponent("big.md"))
         let again = editor("Look over the diff again.")
         again.name = "check diff"
         check(again.word.text == "Replaces the /check-diff you have. The old one goes to the Trash." && again.button == "Replace" && again.ready, "A name that is there is replaced: \(again.word.text)")
@@ -484,7 +516,8 @@ extension Tests {
         enhancedAccessibility(true)
         defer { enhancedAccessibility(false) }
         let desk = try PromptDesk(base, "composer"), folder = desk.root.appendingPathComponent("coffee-store").path
-        try fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        try fm.createDirectory(atPath: folder + "/src", withIntermediateDirectories: true)
+        try Data("1\n".utf8).write(to: URL(fileURLWithPath: folder + "/src/cart.js"))
         let engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) })
         let state = PickerState(store: desk.store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .timeout) }, services: inert, engines: { _, _ in engine })
         state.kept.shelf = desk.shelf
@@ -494,7 +527,8 @@ extension Tests {
         let chat = OpenChat.still(folder: folder, model: large, tool: "claude", mode: .resume, phase: .running, activity: .idle)
         chat.note(session: "7d1c2b3a-4f5e-4a6b-8c7d-9e0f1a2b3c4d")
         state.terminals.add(chat)
-        ChatSessionController.remembered["claude\u{0}" + folder] = [ChatCommand(name: "compact", description: "Free up context", kind: .engine), ChatCommand(name: "look", description: "Look around", aliases: ["review"], kind: .prompt)]
+        ChatSessionController.remembered["claude\u{0}" + folder] = [ChatCommand(name: "compact", description: "Free up context", kind: .engine), ChatCommand(name: "look", description: "Look around", aliases: ["review"], kind: .prompt),
+                                                                         ChatCommand(name: "team-onboarding", description: "Welcome somebody", kind: .prompt)]
         defer { ChatSessionController.remembered["claude\u{0}" + folder] = nil }
         let fake = FakeChatEngine(adding: .kept)
         let conversation = ChatSessionController(harness: "claude", folder: folder, model: large, session: chat.session) { _ in fake }
@@ -633,17 +667,99 @@ extension Tests {
         await state.kept.read(folder).value
         var again = 0
         conversation.draft = "/unheard-of thing"
+        // The field has them read as it gets a slash.
+        _ = await commandSoon { !state.kept.waits(folder) }
         check(!state.insertsCalled(in: conversation) { again += 1 }, "A name that no prompt has holds nothing up")
         try desk.put("unheard-of.md", "Heard now")
         state.kept.read(folder)
         check(state.insertsCalled(in: conversation) { again += 1; _ = state.insertsCalled(in: conversation) { again += 1 } }, "While they are read, what is asked waits")
         check(await commandSoon { again == 1 && conversation.draft == "Heard now\n\nthing" }, "and then finds the new one: \(again), \(conversation.draft)")
+        // Return on an unknown name never waits for good: it goes on once they are read, and where the disk doesn't answer, when the
+        // patience ends. The field has them read in the very moment in which it gets a slash.
+        for patience in [state.kept.patience, .zero] {
+            let usual = state.kept.patience
+            state.kept.patience = patience
+            var held: [Bool] = []
+            func ask() { held.append(state.insertsCalled(in: conversation, again: ask)) }
+            conversation.draft = "/nobodys thing"
+            state.kept.read(folder)
+            ask()
+            check(await commandSoon { held.last == false } && held.first == true && held.count <= 3, "What waited for the prompts is asked again and then goes on, with a patience of \(patience): \(held)")
+            state.kept.patience = usual
+            _ = await commandSoon { !state.kept.waits(folder) }
+        }
+        conversation.draft = ""
+        await field.ready()
+        // What was taken out is taken out of the field a moment later, and the same words would go with it.
+        try? await Task.sleep(for: .milliseconds(100))
+        conversation.draft = "/nobody-has this"
+        await field.ready()
+        state.kept.read(folder)
+        let waited = state.kept.waits(folder)
+        field.window.sendEvent(field.key("\r", 36))
+        check(await commandSoon { await asked().last == "send /nobody-has this" } && waited, "and Return while they are read sends it: \(await asked().last ?? "-"), “\(conversation.draft)”, \(waited)")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { conversation.status == .idle }
         // An unknown one goes as it is.
         await field.type("/nothing here")
         await field.enter()
         check(await commandSoon { await asked().last == "send /nothing here" }, "A name nobody has goes as it is typed: \(await asked().last ?? "-")")
         await fake.say(.turnEnded(.endTurn, usage: nil))
         _ = await commandSoon { conversation.status == .idle }
+
+        // Nor is another command run that only has its letters. The person can choose that one.
+        await field.type("/big")
+        check(field.says.contains { $0.hasPrefix("/team-onboarding") } && field.says.contains { $0.contains("Send as it is") } && !elements(field.window).contains { $0.role == "AXButton" && $0.text == "Insert" },
+              "/big finds a command that has its letters, and the keys' line says what Return does: \(field.says.filter { $0.contains("↩") || $0.hasPrefix("/") })")
+        await field.enter()
+        check(await commandSoon { await asked().last == "send /big" }, "A name nobody has, with nothing behind it, goes as it is typed too: \(await asked().last ?? "-")")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { conversation.status == .idle }
+        await field.type("/big")
+        await field.tab()
+        check(conversation.draft == "/team-onboarding ", "Tab writes the best match's name: \(conversation.draft)")
+        await field.type("/big")
+        await field.press("\u{F701}", 125)
+        await field.enter()
+        check(await commandSoon { await asked().last == "send /team-onboarding" }, "The arrow chooses it, and then Return runs it: \(await asked().last ?? "-")")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { conversation.status == .idle }
+        // A prompt that is still being read, where a command begins with its name.
+        count = await asked().count
+        try desk.put("loo.md", "Late as well")
+        conversation.draft = ""
+        await field.ready()
+        conversation.draft = "/loo"
+        await field.ready()
+        state.kept.read(folder)
+        field.window.sendEvent(field.key("\r", 36))
+        check(await commandSoon { conversation.draft == "Late as well" }, "Return waits for the prompts before it runs a longer name: \(conversation.draft), \(await asked().dropFirst(count))")
+        check(await asked().count == count, "and nothing went")
+        // A file that can't be used.
+        try desk.put("big.md", String(repeating: "x", count: 210_000))
+        await field.type("/big")
+        check(await commandSoon { field.says.contains("/big, kept prompt that can’t be used, Too long: 100,000 characters at most") } && !field.says.contains { $0.contains("⌘E") }, "A prompt that is too long has a row with the reason: \(field.says.filter { $0.hasPrefix("/") })")
+        await field.enter()
+        check(conversation.draft == "/big" && conversation.refusal == "The prompt /big can’t be used. Too long: 100,000 characters at most.", "Return says it too: \(conversation.draft), \(conversation.refusal ?? "-")")
+        await field.type("/big and more")
+        await field.enter()
+        check(await asked().count == count && conversation.draft == "/big and more", "and nothing is run or sent in its place: \(await asked().dropFirst(count)), \(conversation.draft)")
+        try fm.removeItem(at: desk.prompts.appendingPathComponent("big.md"))
+
+        // What Run Later does while a list is open.
+        await field.type("/comp")
+        check(state.openList?.chooses() == true && conversation.draft == "/compact ", "A part of a name isn't a task: what is chosen goes into the field: \(conversation.draft)")
+        await field.type("/compact")
+        check(state.openList?.chooses() == false && conversation.draft == "/compact", "A command's whole name is one")
+        await field.type("/big")
+        check(state.openList?.chooses() == true && conversation.draft == "/big" && conversation.refusal?.hasPrefix("Nothing was put on the list.") == true, "With none chosen nothing is taken, and it says so: \(conversation.refusal ?? "-")")
+        await field.press("\u{F701}", 125)
+        check(state.openList?.chooses() == true && conversation.draft == "/team-onboarding ", "One that the arrow chose is taken: \(conversation.draft)")
+        await field.type("Fix @car")
+        check(await commandSoon { field.says.contains { $0.contains("cart.js") } } && state.openList?.chooses() == true && conversation.draft.hasPrefix("Fix @src/cart.js"), "Also in the list of files: \(conversation.draft)")
+        await field.type("Fix it")
+        check(state.openList?.chooses() == false, "Without a list the message goes as it is")
+        conversation.draft = ""
 
         // Gone meanwhile.
         count = await asked().count
@@ -669,7 +785,7 @@ extension Tests {
         conversation.draft = ""
         check(state.title(.keepPrompt) == "Keep Last Message as a Prompt…" && state.enabled(.keepPrompt), "The Chat menu keeps the last message")
         state.perform(.keepPrompt)
-        check(await commandSoon { state.prompting?.text == "/nothing here" }, "with its words: \(state.prompting?.text ?? "-")")
+        check(await commandSoon { state.prompting?.text == "/team-onboarding" }, "with its words: \(state.prompting?.text ?? "-")")
         state.prompting?.close()
         conversation.draft = "/new"
         check(state.title(.keepPrompt) == "Keep Last Message as a Prompt…", "A name being typed is no message")
@@ -713,9 +829,29 @@ extension Tests {
                     func taker(_ event: NSEvent) -> NSView? { catcher.event = { event }; return bubble.contentView!.hitTest(bubble.contentView!.superview!.convert(middle, from: nil)) }
                     check(taker(click(.rightMouseDown)) === catcher && taker(click(.leftMouseDown, .control)) === catcher && taker(click(.leftMouseDown)) !== catcher,
                           "A click for a menu on the words is the message's, and every other goes to the text: \(String(describing: taker(click(.rightMouseDown))))")
+                    // One menu, with nothing selected and with something: once a word was selected, the message's was gone for good.
+                    let words = taker(click(.leftMouseDown))
+                    for selected in [false, true] {
+                        // macOS 26 has a field there, with an editor in it once something is selected.
+                        if selected { if let field = words as? NSTextField { field.selectText(nil) } else { words?.perform(#selector(NSText.selectAll(_:)), with: nil) } }
+                        let before = bubble.firstResponder
+                        check(taker(click(.rightMouseDown)) === catcher, "A click for a menu on the words is the message's, whatever is selected in them")
+                        let menu = catcher.menu(for: click(.rightMouseDown)), titles = menu?.items.map(\.title) ?? []
+                        check(titles.prefix(4) == ["Copy Message", "Keep as a Prompt…", "", "Copy Conversation as Markdown"] && titles.filter { $0 == "Copy Message" }.count == 1 && titles.last?.isEmpty == false && (titles.contains("Copy") || !selected && titles.count == 4),
+                              "and has the message's items on top and macOS's own below, selected \(selected): \(titles)")
+                        menu?.update()
+                        if let copy = menu?.items.first(where: { $0.title == "Copy" }) {
+                            let target = copy.target as? NSView
+                            check(target != nil && words != nil && target!.isDescendant(of: words!) && copy.isEnabled == selected, "Copy is of what is selected in the message, and of nothing else: \(String(describing: copy.target)), \(copy.isEnabled)")
+                        }
+                        func loose(_ menu: NSMenu) -> [String] { menu.items.flatMap { item in item.submenu.map(loose) ?? (item.action != nil && item.target == nil ? [item.title] : []) } }
+                        check(menu.map(loose) == [], "No item goes to the field that has the keyboard: \(menu.map(loose) ?? [])")
+                        check(bubble.firstResponder === before, "and the menu takes the keyboard from nobody")
+                    }
+                    kept = []
                     let menu = catcher.menu(for: click(.rightMouseDown))
-                    menu?.delegate?.menuNeedsUpdate?(menu!)
-                    check(menu?.items.map(\.title).contains("Keep as a Prompt…") == true && menu?.items.first?.title == "Copy Message", "and opens the message's menu: \(menu?.items.map(\.title) ?? [])")
+                    if let menu { menu.performActionForItem(at: menu.indexOfItem(withTitle: "Keep as a Prompt…")) }
+                    check(kept.first?.words == text, "Keep as a Prompt does it from there")
                 }
             }
             bubble.contentView = nil
@@ -758,6 +894,16 @@ extension Tests {
             conversation.draft = "/check-diff tonight"
             state.perform(.sendLater)
             check(await commandSoon { conversation.draft == "Look over the diff before I commit.\n\ntonight" } && state.later.list.tasks.isEmpty, "\(surface): the night's list takes the prompt's words, not its name: \(conversation.draft)")
+            await field.type("/ne")
+            state.perform(.sendLater)
+            check(await commandSoon { conversation.draft == "Add a page for ___." } && state.later.list.tasks.isEmpty, "\(surface): nor the letters of one that is chosen in the list: \(conversation.draft), \(state.later.list.tasks.map(\.message))")
+            if surface == .chat {
+                await field.type("/zz")
+                state.perform(.sendLater)
+                await state.settled()
+                check(conversation.draft == "/zz" && state.later.list.tasks.isEmpty && state.notice.hasPrefix("Nothing was put on the list."), "chat: with none chosen nothing goes there: \(conversation.draft), \(state.notice)")
+                state.notice = ""
+            }
             // Another project's page has its own.
             mac.open("notes")
             await state.kept.read(mac.path("notes")).value
@@ -868,6 +1014,14 @@ extension Tests {
         try draw("list", width: 548, ChatSlashMenuView(menu: ChatSlashMenu(commands: vibe + kept, query: ""), selected: 0, keeps: actions))
         try draw("list-narrow", width: 388, ChatSlashMenuView(menu: ChatSlashMenu(commands: vibe + kept, query: ""), selected: 1, keeps: actions))
         try draw("list-matches", width: 548, ChatSlashMenuView(menu: ChatSlashMenu(commands: vibe + kept, query: "re"), selected: 0, keeps: actions))
+        // Nothing chosen: no name begins so. And one that can't be used, on its own and chosen.
+        let wide = vibe + kept + [ChatCommand(name: "team-onboarding", description: "Welcome somebody to the project", kind: .prompt)]
+        try draw("list-unchosen", width: 548, ChatSlashMenuView(menu: ChatSlashMenu(commands: wide, query: "big"), selected: -1, keeps: actions))
+        try desk.put("big.md", String(repeating: "x", count: 210_000))
+        let all = vibe + desk.shelf.prompts(shop).map(\.command)
+        try draw("list-unusable", width: 548, ChatSlashMenuView(menu: ChatSlashMenu(commands: all, query: ""), selected: 0, keeps: actions))
+        try draw("list-unusable-chosen", width: 388, ChatSlashMenuView(menu: ChatSlashMenu(commands: all, query: "big"), selected: 0, keeps: actions))
+        try fm.removeItem(at: desk.prompts.appendingPathComponent("big.md"))
         func sheet(_ editor: KeepPromptEditor) -> some View {
             KeepPromptSheet(editor: editor).background(Color(nsColor: .windowBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ChatLift.edge))

@@ -26,6 +26,11 @@ extension Tests {
         choice.choose(2, for: "status", pointer: there)
         choice.point(at: 1, for: "status", pointer: there)
         check(choice.row(for: "status") == 2, "and the arrows go on from there, also as the rows move under it")
+        choice.begin(for: "stat", pointer: there)
+        check(choice.row(for: "stat", first: 3) == 3 && choice.row(for: "stat", first: -1) == -1, "A list that has just come up has the row it chose by itself, or none")
+        choice.point(at: 1, for: "stat", pointer: there)
+        check(choice.row(for: "stat", first: -1) == -1, "also under a pointer at rest")
+        check([(-1, 1), (-1, -1), (0, -1), (4, 1)].map { ChatComposerKeys.moved($0.0, by: $0.1, count: 5) } == [0, 4, 4, 0], "From none the arrows go to the first and to the last")
         check(choice.row(for: "statusl") == 0 && choice.row(for: nil) == 0, "A row chosen in one list is not the next one's: a fast Return comes before the list")
     }
 

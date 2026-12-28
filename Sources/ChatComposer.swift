@@ -32,14 +32,18 @@ struct ChatComposer: View {
     @State private var leaving: ContinuousClock.Instant?
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.chatType) private var type
+    /// Which composer this is, where a chat's takes the place of its project's page.
+    @State private var mark = UUID()
     /// The `/` menu's row that the arrows move, by its place among the rows.
     @State private var choice = ChatMenuChoice()
     private var chosen: Int {
-        get { choice.row(for: listed) }
+        get { choice.row(for: listed, first: menu.map { $0.first ?? -1 } ?? 0) }
         nonmutating set { choice.choose(newValue, for: listed, pointer: NSEvent.mouseLocation) }
     }
     /// What the list over the composer is for: the command or the file being typed.
     private var listed: String? { menu?.query ?? mentions?.query }
+    /// Whether the person chose it, and not the list.
+    private var choseIt: Bool { choice.row(for: listed, first: -2) >= 0 }
     private func point(at row: Int) { choice.point(at: row, for: listed, pointer: NSEvent.mouseLocation) }
     /// The draft the menu was closed at with Escape: it stays closed until the draft changes.
     @State private var closedAt: String?
@@ -196,7 +200,8 @@ struct ChatComposer: View {
                 .onKeyPress(.tab, phases: .down) { _ in
                     guard !ChatComposerKeys.composing() else { return .ignored }
                     if let file = self.mentions.flatMap({ row(chosen, of: $0) }) { mention(file); return .handled }
-                    guard let row = self.menu.flatMap({ row(chosen, of: $0) }) else { return ChatComposerKeys.toBlank() ? .handled : .ignored }
+                    // With none chosen, the best match: its name is only written.
+                    guard let row = self.menu.flatMap({ row(max(chosen, 0), of: $0) }) else { return ChatComposerKeys.toBlank() ? .handled : .ignored }
                     insert(row.command)
                     return .handled
                 }
@@ -306,16 +311,19 @@ struct ChatComposer: View {
         }
         .chatAttachments(state: state, conversation: conversation, focused: $focused)
         .onChange(of: menu?.query) { before, now in
-            chosen = 0
+            choice.begin(for: listed, pointer: NSEvent.mouseLocation)
             if before == nil, now != nil { conversation.refreshCommands(); state.kept.read(chat.folder) }
         }
         // Another project's page, in the same place; and a name that comes with its words at once, as from the clipboard, for
         // which no list opens.
         .onChange(of: chat.folder) { state.kept.read(chat.folder) }
         .onChange(of: conversation.draft.hasPrefix("/")) { _, now in if now { state.kept.read(chat.folder) } }
+        // Run Later is asked for from the menu bar and by its keys, which know nothing of a list here.
+        .onChange(of: ObjectIdentifier(conversation), initial: true) { state.openList = (mark, conversation, choosesForLater) }
+        .onDisappear { if state.openList?.mark == mark { state.openList = nil } }
         // The project's files are read when the `@` list opens, and again when it opens later.
         .onChange(of: mentions?.query) { before, now in
-            chosen = 0
+            choice.begin(for: listed, pointer: NSEvent.mouseLocation)
             if before == nil, now != nil { readFiles() }
         }
         // A panel asked for from outside the composer, such as the model's from the small-context note, opens here.
@@ -365,11 +373,38 @@ struct ChatComposer: View {
     private func returnKey() {
         if let file = mentions.flatMap({ row(chosen, of: $0) }) {
             mention(file)
-        } else if let row = menu.flatMap({ row(chosen, of: $0) }) {
+        } else if let menu, let row = row(chosen, of: menu) {
+            // The name may be one of a prompt that is only being read: the row was chosen by the list, for its beginning.
+            if !choseIt, !menu.query.isEmpty, !menu.names(row.command), state.kept.waits(chat.folder) {
+                let draft = conversation.draft
+                Task {
+                    await state.kept.settle(chat.folder)
+                    if conversation.draft == draft { returnKey() }
+                }
+                return
+            }
             take(row.command)
         } else {
             enter()
         }
+    }
+    /// What Run Later does first where a list is open: what is chosen there goes into the field, as with Tab, and nothing on the
+    /// night's list. The letters of a name are no task. False where they are more: a command, or a file, that is typed in full.
+    private func choosesForLater() -> Bool {
+        guard KeptRule.later.holds else { return false }
+        if let mentions {
+            guard let file = row(chosen, of: mentions), file.path != mentions.query else { return false }
+            mention(file)
+            return true
+        }
+        guard let menu else { return false }
+        if let row = row(chosen, of: menu) {
+            if row.command.kind != .kept, menu.names(row.command) { return false }
+            insert(row.command)
+        } else {
+            state.say("Nothing was put on the list. Choose a command first, or press Esc to take “\(conversation.draft)” as it is.", in: conversation)
+        }
+        return true
     }
     /// A command chosen in the menu: it is run, or put in the field for the words it needs. A kept prompt is written there.
     private func take(_ command: ChatCommand) {
@@ -922,6 +957,8 @@ enum ChatComposerKeys {
     /// The row the arrows move to in a list of `count`, round from the last to the first and back.
     static func moved(_ row: Int, by step: Int, count: Int) -> Int {
         guard count > 0 else { return 0 }
+        // From none, down to the first and up to the last.
+        if row < 0 { return step > 0 ? 0 : count - 1 }
         return ((row + step) % count + count) % count
     }
 

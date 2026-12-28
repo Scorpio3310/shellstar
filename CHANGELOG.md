@@ -85,7 +85,8 @@
 - **The Network page keeps to who it was.** What a harness fetched by itself, such as Codex its plugins from github.com, could be put down to a command that ran a minute later. Now a row keeps the name it has from its own processes, and a site reached for two reasons has two rows. **Block** at a row that begins with www. blocks the whole site, as it does when you type it. After **Unblock** the row says that the site is let through, and a site blocked with the one above it says so. The headline no longer counts a site that the list under it doesn’t show yet.
 - **A copy of Shellstar that you built yourself no longer has macOS ask about the Keychain at every start of a chat.** The menu in Terminal and the app's helper now ask nothing. What another copy wrote there they leave alone, and the menu says that it can't be read.
 - **The cache's share and the reading speed under a reply were wrong at times:** the share on oMLX in harnesses that don't count it themselves, where it could say 150%, and the speed after the model had to load or the conversation was compacted.
-- **A right-click on the words of your message opens its menu,** with Copy Message and Edit Message. Until now it was macOS's own.
+- **A right-click on the words of your message opens its menu,** with Copy Message and Edit Message above macOS's own items. Until now it was macOS's alone.
+- **Return on a `/` name that no command has ran another one,** if that had the same letters somewhere in its name. Now it takes only a command that begins with what you typed. The arrows choose any other.
 
 ## 1.0.3
 

@@ -566,6 +566,10 @@ struct ChatUserBubble: View {
         let before = mark.map { mark in parted.onLines.reduce(0) { $0 + ChatFinding.ranges(of: mark.query, in: $1.words).count } } ?? 0
         let editable = conversation?.editable(id) ?? false, editing = !id.isEmpty && edited == id
         let keepable = conversation != nil && !said.isEmpty && !CheckMessage.isOne(message.text)
+        let own = [ChatBubbleItem(title: "Copy Message") { ChatCopy.put(parted.whole) }]
+            + (editable ? [ChatBubbleItem(title: "Edit Message") { conversation?.edit(id) }] : [])
+            + (keepable ? [ChatBubbleItem(title: KeepablePrompt.title) { if let prompt = KeepablePrompt(message) { keep(prompt) } }] : [])
+        let more = conversation.map { conversation in [ChatBubbleItem(title: "Copy Conversation as Markdown") { ChatCopy.put(ChatCopy.conversation(conversation.turns)) }] } ?? []
         HStack(alignment: .bottom, spacing: 6) {
             Spacer(minLength: 80)
             HStack(spacing: 2) {
@@ -589,7 +593,7 @@ struct ChatUserBubble: View {
                                 .font(type.wordsFont).lineSpacing(3)
                                 .textSelection(.enabled)
                                 .lineLimit(open ? nil : 10)
-                                .overlay { ChatBubbleMenu().accessibilityHidden(true) }
+                                .overlay { ChatBubbleMenu(own: own + [nil] + more).accessibilityHidden(true) }
                             if long {
                                 Button(open ? "Show Less" : "Show More") { scroll.fold(opens: !open) { opened.toggle() } }
                                     .buttonStyle(.link).font(type.metaFont)
@@ -617,54 +621,80 @@ struct ChatUserBubble: View {
         }
         .onHover { hovering = $0 }
         .contextMenu {
-            Button("Copy Message") { ChatCopy.put(parted.whole) }
-            if editable { Button("Edit Message") { conversation?.edit(id) } }
-            if keepable { Button(KeepablePrompt.title) { if let prompt = KeepablePrompt(message) { keep(prompt) } } }
-            if let conversation {
-                Divider()
-                Button("Copy Conversation as Markdown") { ChatCopy.put(ChatCopy.conversation(conversation.turns)) }
-            }
+            ForEach(own, id: \.title) { item in Button(item.title, action: item.act) }
+            if !more.isEmpty { Divider() }
+            ForEach(more, id: \.title) { item in Button(item.title, action: item.act) }
         }
         // The words, which a selectable text says as they are, the note, and each attachment apart, to be opened.
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Your message")
-        .accessibilityActions {
-            Button("Copy Message") { ChatCopy.put(parted.whole) }
-            if editable { Button("Edit Message") { conversation?.edit(id) } }
-            if keepable { Button(KeepablePrompt.title) { if let prompt = KeepablePrompt(message) { keep(prompt) } } }
-        }
+        .accessibilityActions { ForEach(own, id: \.title) { item in Button(item.title, action: item.act) } }
     }
 }
 
-/// Over the words of the person's message: a click for a menu there opens the message's own, as on the ground around them. macOS
-/// would show the menu of a selectable text, which knows nothing of the message. Not while some of the words are chosen: then one
-/// wants the Copy of that menu.
+/// What can be done with a message, in its menu.
+struct ChatBubbleItem {
+    let title: String
+    let act: @MainActor () -> Void
+}
+
+/// Over the words of the person's message: a click for a menu there has the message's items on top and macOS's own for a text below
+/// them, as in a reply. macOS alone would show only its own, which knows nothing of the message.
 struct ChatBubbleMenu: NSViewRepresentable {
+    /// The message's items. Nil is a line between them.
+    let own: [ChatBubbleItem?]
+
     func makeNSView(context: Context) -> Catcher { Catcher() }
-    func updateNSView(_ view: Catcher, context: Context) {}
+    func updateNSView(_ view: Catcher, context: Context) { view.own = own }
 
     final class Catcher: NSView {
+        var own: [ChatBubbleItem?] = []
         /// The click that is looked for. The checks say which.
         var event: () -> NSEvent? = { NSApp.currentEvent }
+        /// While the text under it is asked.
+        private var steps = false
 
         override func hitTest(_ point: NSPoint) -> NSView? {
-            guard KeptRule.menu.holds, let event = event(), AsterView.asks(event), bounds.contains(convert(point, from: superview)), !chosen else { return nil }
+            guard KeptRule.menu.holds, !steps, let event = event(), AsterView.asks(event), bounds.contains(convert(point, from: superview)) else { return nil }
             return self
         }
-        private var chosen: Bool {
-            guard let text = window?.firstResponder as? NSTextView, text.selectedRange().length > 0 else { return false }
-            return text.convert(text.bounds, to: nil).intersects(convert(bounds, to: nil))
-        }
-        /// SwiftUI has the message's menu, in the view that all of it is drawn in.
         override func menu(for event: NSEvent) -> NSMenu? {
-            var above = superview
-            while let view = above {
-                if let menu = view.menu(for: event) { return menu }
-                above = view.superview
+            let menu = theirs(event) ?? NSMenu()
+            var place = 0
+            for item in own + [nil] {
+                menu.insertItem(item.map { ChatBubbleChoice($0) } ?? .separator(), at: place)
+                place += 1
             }
-            return nil
+            if menu.items.last?.isSeparatorItem == true { menu.removeItem(at: menu.items.count - 1) }
+            return menu
+        }
+        /// The menu that macOS has for the text at the click; macOS 26 has none before something is selected. What it leaves to whoever has the keyboard is the text's: the field keeps
+        /// the keyboard, and Copy would take what is chosen there.
+        private func theirs(_ event: NSEvent) -> NSMenu? {
+            steps = true
+            defer { steps = false }
+            guard let all = window?.contentView, let text = all.hitTest(all.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow), text !== self,
+                  let menu = text.menu(for: event), !menu.items.contains(where: { item in own.contains { $0?.title == item.title } }) else { return nil }
+            func give(_ menu: NSMenu) {
+                for item in menu.items {
+                    if let below = item.submenu { give(below) } else if item.action != nil, item.target == nil { item.target = text }
+                }
+            }
+            give(menu)
+            return menu
         }
     }
+}
+/// An item that does its own.
+private final class ChatBubbleChoice: NSMenuItem {
+    private let act: @MainActor () -> Void
+    init(_ item: ChatBubbleItem) {
+        act = item.act
+        super.init(title: item.title, action: #selector(choose), keyEquivalent: "")
+        target = self
+    }
+    required init(coder: NSCoder) { fatalError("made in code") }
+    @MainActor @objc private func choose() { act() }
 }
 
 /// Under a message that the model read while it worked: a click, or the pointer over it, has the line that went along with it.

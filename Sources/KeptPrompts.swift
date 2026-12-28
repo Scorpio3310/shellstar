@@ -19,11 +19,13 @@ struct KeptPrompt: Equatable, Sendable, Identifiable {
     var line = "", start = ""
     /// The file is a link to one elsewhere: it is read, and never written.
     var link = false
+    /// Why it can't be used. It has its row all the same: one who put it there would look for it, and its name is no other's.
+    var flaw: KeptFlaw?
     var id: String { file.path }
 
     /// `release`, `release` for a project: the rows of the list need an id each, also where a harness has the name too.
     var command: ChatCommand {
-        ChatCommand(name: name, description: line, kind: .kept, source: project == nil ? .user : .project, path: file.path, text: start)
+        ChatCommand(name: name, description: flaw?.words ?? line, kind: .kept, source: project == nil ? .user : .project, path: file.path, text: flaw?.words ?? start, unusable: flaw != nil)
     }
 }
 
@@ -39,6 +41,14 @@ enum KeptRule: String {
     case bare, parted
     /// A click for a menu on a message's words opens the message's.
     case menu
+    /// A file that can't be used has a row that says why.
+    case flaw
+    /// Return runs no command that only has the letters of what is typed.
+    case letters
+    /// A prompt with a harness's name stands behind that command, however much of the name is typed.
+    case behind
+    /// Run Later takes no letters of a name while a list is open.
+    case later
     #if TESTING
     private static let without = ProcessInfo.processInfo.environment["SHELLSTAR_TEST_WITHOUT"]
     var holds: Bool { Self.without != rawValue }
@@ -175,6 +185,28 @@ enum PromptBlanks {
 
 // MARK: On the disk
 
+/// Why a file in the folder is no prompt that can be used.
+enum KeptFlaw: Error, Equatable {
+    case long, empty, foreign, odd
+    /// A link to nothing.
+    case lost
+    case shut(Int32)
+    /// There is no such file any more. No row says this: it has none.
+    case gone
+
+    var words: String {
+        switch self {
+        case .long: "Too long: \(KeptPrompt.longest.formatted(.number.locale(Locale(identifier: "en_US")))) characters at most"
+        case .empty: "The file is empty"
+        case .foreign: "The file is no text in UTF-8"
+        case .odd: "No file with text"
+        case .lost: "A link to a file that isn’t there"
+        case .shut(let code): "Can’t be read: " + String(cString: strerror(code)).lowercased()
+        case .gone: "No longer there"
+        }
+    }
+}
+
 /// Why a prompt was not kept.
 enum KeptFault: LocalizedError, Equatable {
     /// The name has been taken since the sheet looked: it looks again, and asks.
@@ -219,17 +251,28 @@ struct KeptShelf: Sendable {
 
     /// A file's text, and its bytes as they are. Nil for anything but a regular file, or a link to one, with words in UTF-8 and
     /// no more of them than a prompt has.
-    static func read(_ file: URL) -> (text: String, data: Data, bare: Bool)? {
+    static func read(_ file: URL) -> (text: String, data: Data, bare: Bool)? { try? look(file) }
+    /// The same, or why not.
+    static func look(_ file: URL) throws(KeptFlaw) -> (text: String, data: Data, bare: Bool) {
         var info = stat()
+        guard stat(file.path, &info) == 0 else { throw errno != ENOENT ? .shut(errno) : isLink(file) ? .lost : .gone }
         // Never opened: a pipe would keep the read waiting.
-        guard stat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size > 0, info.st_size <= KeptPrompt.longest * 4 + 3 else { return nil }
+        guard info.st_mode & S_IFMT == S_IFREG else { throw .odd }
+        guard info.st_size > 0 else { throw .empty }
+        guard info.st_size <= KeptPrompt.longest * 4 + 3 else { throw .long }
         let opened = open(file.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-        guard opened >= 0 else { return nil }
+        guard opened >= 0 else { throw .shut(errno) }
         let handle = FileHandle(fileDescriptor: opened, closeOnDealloc: true)
-        guard let data = try? handle.read(upToCount: KeptPrompt.longest * 4 + 4), let whole = String(data: data, encoding: .utf8) else { return nil }
+        guard let data = try? handle.read(upToCount: KeptPrompt.longest * 4 + 4) else { throw .shut(EIO) }
+        guard let whole = String(data: data, encoding: .utf8) else { throw .foreign }
         let text = KeptPrompt.clean(whole)
-        guard !text.isEmpty, text.count <= KeptPrompt.longest else { return nil }
+        guard !text.isEmpty else { throw .empty }
+        guard text.count <= KeptPrompt.longest else { throw .long }
         return (text, data, ChatMarks.bared(whole) != whole)
+    }
+    private static func isFolder(_ file: URL) -> Bool {
+        var info = stat()
+        return stat(file.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
     }
     static func isLink(_ file: URL) -> Bool {
         var info = stat()
@@ -237,7 +280,8 @@ struct KeptShelf: Sendable {
     }
 
     /// The prompts of one folder by name, the first `KeptPrompt.most` of them. A file whose name is a prompt's as it stands has that
-    /// name, and another that comes to the same has the next one: "My Notes.md" beside my-notes.md is /my-notes-2.
+    /// name, and another that comes to the same has the next one: "My Notes.md" beside my-notes.md is /my-notes-2. One that can't be
+    /// used is among them, with its flaw; a folder is none.
     func list(_ project: String?) -> [KeptPrompt] {
         let folder = folder(project)
         guard let found = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return [] }
@@ -255,8 +299,16 @@ struct KeptShelf: Sendable {
         var prompts: [KeptPrompt] = []
         for (file, name) in named where prompts.count < KeptPrompt.most {
             let url = folder.appendingPathComponent(file)
-            guard let read = Self.read(url) else { continue }
-            prompts.append(KeptPrompt(name: name, file: url, project: project, line: KeptPrompt.line(read.text), start: String(read.text.prefix(600)), link: Self.isLink(url)))
+            guard !Self.isFolder(url) else { continue }
+            var prompt = KeptPrompt(name: name, file: url, project: project, link: Self.isLink(url))
+            do throws(KeptFlaw) {
+                let read = try Self.look(url)
+                (prompt.line, prompt.start) = (KeptPrompt.line(read.text), String(read.text.prefix(600)))
+            } catch {
+                if error == .gone { continue }
+                if KeptRule.flaw.holds { prompt.flaw = error } else { continue }
+            }
+            prompts.append(prompt)
         }
         return prompts
     }
@@ -272,6 +324,7 @@ struct KeptShelf: Sendable {
     func keep(_ text: String, as name: String, for project: String?, over: KeptPrompt?) throws {
         try locked(project) { folder in
             let there = list(project).first { $0.name == name }
+            if let there, there.flaw != nil { throw KeptFault.there(there.file.lastPathComponent) }
             guard there?.file == over?.file else { throw KeptFault.taken }
             try Self.put(text, as: name + ".md", in: folder, like: nil) { if let there, KeptRule.trash.holds { try trash(there.file) } }
         }
@@ -284,6 +337,7 @@ struct KeptShelf: Sendable {
             guard !Self.isLink(prompt.file) || !KeptRule.link.holds else { throw KeptFault.link(file) }
             // Everything is looked at before anything is written.
             let there = moves ? list(project).first { $0.name == name && $0.file != prompt.file } : nil
+            if let there, there.flaw != nil { throw KeptFault.there(there.file.lastPathComponent) }
             guard there?.file == over?.file else { throw KeptFault.taken }
             let now = Self.read(prompt.file)?.data, gone = !FileManager.default.fileExists(atPath: prompt.file.path)
             guard gone || anyway || now == was || !KeptRule.changed.holds else { throw KeptFault.changed }
@@ -449,9 +503,10 @@ extension PickerState {
     }
     /// Writes a prompt into the field, in place of all that is there, with the words that were typed behind its name.
     func insert(_ prompt: KeptPrompt, _ words: String = "", into conversation: ChatSessionController) {
-        guard let text = KeptShelf.read(prompt.file)?.text else {
+        let text: String
+        do throws(KeptFlaw) { text = try KeptShelf.look(prompt.file).text } catch {
             conversation.draft = ChatCommand(name: prompt.name, description: "", kind: .kept).line(words)
-            say("The prompt /\(prompt.name) " + (FileManager.default.fileExists(atPath: prompt.file.path) ? "can’t be read any more." : "is no longer there."), in: conversation)
+            say("The prompt /\(prompt.name) " + (error == .gone ? "is no longer there." : "can’t be used. \(error.words)."), in: conversation)
             kept.read(conversation.folder)
             return
         }

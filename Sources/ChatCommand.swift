@@ -47,6 +47,8 @@ struct ChatCommand: Equatable, Hashable, Sendable, Identifiable {
     var path: String? = nil
     /// A kept prompt's text, as far as its tooltip goes.
     var text = ""
+    /// A kept prompt whose file can't be used: its row is grey, and its description says why.
+    var unusable = false
 
     /// A harness can have the name of a kept prompt, and both stand in the list then.
     var id: String { kind == .kept ? "kept " + name : name }

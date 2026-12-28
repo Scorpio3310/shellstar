@@ -626,6 +626,9 @@ final class PickerState {
     /// ends or only its window goes.
     var quit: () -> Void = {}
     var notice = ""
+    /// What the composer that is shown does with a list open over it before its message is taken elsewhere: true when that is all for
+    /// now (`ChatComposer.choosesForLater`). `mark`: which composer, as a chat's takes the place of its project's page.
+    @ObservationIgnored var openList: (mark: UUID, conversation: ChatSessionController, chooses: @MainActor () -> Bool)?
     /// Shown in the Settings window, which has no part in what the main window reports.
     private(set) var settingsNotice = ""
     func settingsSay(_ words: String) { settingsNotice = words }

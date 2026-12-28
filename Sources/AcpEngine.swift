@@ -1920,8 +1920,10 @@ actor AcpEngine: ChatEngine {
             kind = .execute
             if let said = title, said.lowercased() == (name ?? tools[id]?.name)?.lowercased() { title = "a program" }
         }
-        // An agent that calls every tool `other` says what it is in its name.
-        if kind == nil || kind == .other, let guess = (name ?? title).map(Acp.kind(named:)), guess != .other { kind = guess }
+        // An agent that calls every tool `other` says what it is in its name. A call that is known keeps the kind it began with: OpenCode says
+        // no kind as one ends, and its title there is what the command was for ("Open the ledger").
+        let known = tools[id]?.kind
+        if kind == nil || kind == .other, known == nil || known == .other, let guess = (name ?? (known == nil ? title : nil)).map(Acp.kind(named:)), guess != .other { kind = guess }
         let fresh = tools[id] == nil
         // A title that says only the row's verb ("Edit Edit") gives way to the file, once it is named.
         let bare = title.map { AcpHarness.bare($0, tool: name ?? tools[id]?.name, kind: kind ?? tools[id]?.kind) } ?? false

@@ -423,6 +423,7 @@ extension Tests {
         try await acpEmptySession()
         try await acpNarrowest()
         try await acpWithdrawn()
+        try await acpKindStays()
         try await vibeCrew()
         try await copilotCrew()
         try await openCodeAgentWaits()

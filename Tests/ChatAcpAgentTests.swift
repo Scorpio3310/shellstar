@@ -707,6 +707,23 @@ extension Tests {
         await engine.stop()
     }
 
+    /// OpenCode says no kind as a call ends, and what the command was for in its title. A call without one from the start is still known by
+    /// its name.
+    static func acpKindStays() async throws {
+        let program = MadeProgram.acp(AcpScript.asking("opencode")) { _, method, _ in method == "session/prompt" }
+        let engine = AcpEngine(harness: "opencode") { _, _ in program.agent }, watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        program.update(#"{"sessionUpdate":"tool_call","toolCallId":"a","title":"bash","kind":"execute","status":"pending","rawInput":{}}"#)
+        program.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"in_progress","title":"bash","rawInput":{"command":"npm start"}}"#)
+        program.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed","title":"Open the ledger and read it","content":[{"type":"content","content":{"type":"text","text":"ok"}}]}"#)
+        program.update(#"{"sessionUpdate":"tool_call","toolCallId":"b","title":"read_file","status":"in_progress"}"#)
+        program.update(#"{"sessionUpdate":"tool_call_update","toolCallId":"b","status":"completed","title":"Run the list"}"#)
+        let chat = await watch.wait { $0.acpCalls.count == 2 && $0.acpCalls.allSatisfy { $0.status == .done } }
+        check(chat.acpCalls.map(\.kind) == [.execute, .read], "acp: a call keeps the kind it began with, whatever its title says as it ends: \(chat.acpCalls.map(\.kind))")
+        await engine.stop()
+    }
+
     /// Compact over ACP: the agent's command is no message of the person's, and what it says of it is one line in the chat. The count
     /// from before is gone with it, also where the agent says it once more.
     static func acpCompacts() async throws {

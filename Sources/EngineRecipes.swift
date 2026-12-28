@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// How the app itself sets a harness up for an engine that has no launcher of its own for it, or one that
@@ -37,6 +38,8 @@ enum Recipe {
         var key = ""
         /// What the harness calls it, where it keeps that with a conversation.
         var provider = Recipe.provider
+        /// The address by which a chat without a door knows it, where this is a door's (`EngineDoor`).
+        var known: String?
         /// It has not answered yet: `wires` is empty for that, and says nothing of what it can do.
         var silent = false
         var openAI: String { base + "/v1" }
@@ -468,14 +471,32 @@ enum Recipe {
         return EngineRun.Plan(program: "goose", arguments: arguments, environment: values)
     }
 
+    /// The alias that oMLX's own launcher gives a model for Mistral Vibe: a digest of the address and the model, as Python writes the two.
+    static func vibeOMLX(_ at: String, _ model: String) -> String {
+        func written(_ text: String) -> String {
+            "\"" + text.utf16.map { unit in
+                switch unit {
+                case 34: "\\\""
+                case 92: "\\\\"
+                case 32 ..< 127: String(UnicodeScalar(UInt8(unit)))
+                default: String(format: "\\u%04x", unit)
+                }
+            }.joined() + "\""
+        }
+        let text = "[" + written(at) + ", " + written(model) + "]"
+        return "omlx-" + SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined().prefix(16)
+    }
     /// Mistral Vibe through its `VIBE_*` variables, as oMLX starts it: one provider and one model for this run, over the
     /// person's own config.toml, which stays as it is. In a chat in the window Vibe runs the app's helper for the key (its
     /// provider's `credential_command`); otherwise the key is in the variable that `api_key_env_var` names.
     static func vibe(_ launch: EngineRun.Launch, target: Target, context: Int?, environment: [String: String],
                      profile: ModelProfile? = nil) throws -> EngineRun.Plan {
         let model = launch.model
-        // Vibe picks a model by its alias, which here names the provider too: one for each address and model, as oMLX's.
-        let alias = provider + "-" + digest(target.openAI + "\n" + model)
+        // Vibe picks a model by its alias, which here names the provider too: one for each address and model, as oMLX's. It keeps the alias
+        // with a conversation and goes on with that model alone. So a door's chat has the one that the engine's own address gives: with
+        // another at each start Vibe would fall back to a model of its own, and be put on this one by writing in the person's settings.
+        let at = target.known.map { $0 + "/v1" } ?? target.openAI
+        let alias = target.provider == "omlx" ? vibeOMLX(at, model) : provider + "-" + digest(at + "\n" + model)
         var described: [String: Any] = ["name": alias, "api_base": target.openAI, "api_key_env_var": keyVariable,
                                         "api_style": "openai", "backend": "generic"]
         let asking = asks(target, environment: environment)

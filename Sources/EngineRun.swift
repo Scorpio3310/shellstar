@@ -89,7 +89,7 @@ enum EngineRun {
     /// The plan for one launch. `context` is the model's context window, when it is known, and `models` every
     /// model of the engine with its own. Files a recipe needs go in `folder`, the app's own.
     static func plan(_ launch: Launch, on engine: any Engine, context: Int?, models: [(id: String, limit: Int?)] = [],
-                     folder: URL, environment: [String: String], benchmark: Bool = false, door: URL? = nil, profiles: [ModelProfile] = [],
+                     folder: URL, environment: [String: String], benchmark: Bool = false, door: URL? = nil, known: String? = nil, profiles: [ModelProfile] = [],
                      codex: String? = nil, theirs: () -> [OrderedJSON] = { [] }) -> Result<Plan, Refusal> {
         if let why = refusal(launch.tool, on: engine, benchmark: benchmark, door: door != nil) { return .failure(Refusal(why)) }
         switch (engine.kind, launch.tool) {
@@ -118,10 +118,11 @@ enum EngineRun {
                 return .failure(Refusal("\(Harness.named(launch.tool).name) can't be set up for \(engine.name)."))
             }
             var launch = launch
+            target.known = known
             if door != nil, let omlx = engine as? OMLXEngine {
                 // As oMLX's launcher names it: Codex lists the conversations of one provider together, and OpenCode 2 goes on with one on the
-                // provider it began on.
-                if ["codex", "opencode"].contains(launch.tool) { target.provider = "omlx" }
+                // provider it began on, and Mistral Vibe on the model by its name there.
+                if ["codex", "opencode", "vibe"].contains(launch.tool) { target.provider = "omlx" }
                 // Claude Code's models by its tiers, where the launch doesn't say them: those of oMLX's settings.
                 for (role, id) in launch.tool == "claude" ? omlx.door?.roles ?? [] : [] where !launch.options.contains("--" + role.lowercased()) {
                     launch.options += ["--" + role.lowercased(), id]
@@ -255,7 +256,8 @@ enum EngineRun {
         // The server itself is started where it is.
         let own = run == nil && args.first == "launch" ? Self.doored(given, environment: environment) : nil
         let door = own == nil ? nil : environment[EngineDoor.folderVariable].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil }
-        for name in [EngineDoor.variable, EngineDoor.folderVariable] { environment[name] = nil }
+        let known = own == nil ? nil : environment[EngineDoor.knownVariable].flatMap { $0.isEmpty ? nil : $0 }
+        for name in [EngineDoor.variable, EngineDoor.folderVariable, EngineDoor.knownVariable] { environment[name] = nil }
         var engine = run ?? own ?? given
         if let endpoint = engine as? EndpointEngine { engine = await endpoint.examined() }
         switch args.first {
@@ -300,7 +302,7 @@ enum EngineRun {
                 codex = await CodexCatalog.instructions(program: program, folder: store.dir, environment: environment)
             }
             switch plan(launch, on: engine, context: model?.limit, models: catalog.models.map { ($0.id, $0.limit) },
-                        folder: store.dir, environment: environment, benchmark: benchmark, door: door, profiles: ModelProfile.all(catalog), codex: codex,
+                        folder: store.dir, environment: environment, benchmark: benchmark, door: door, known: known, profiles: ModelProfile.all(catalog), codex: codex,
                         theirs: { OpenCodeRules.files(folder: here, environment: environment) }) {
             case .failure(let refusal): return .say(refusal.text, 1)
             case .success(let plan):

@@ -469,16 +469,23 @@ extension Tests {
         try Data(#"{"version":"1.0","server":{"host":"127.0.0.1","port":\#(stub.port)},"auth":{"api_key":"the-chats-key"},"claude_code":{"haiku_model":"small-one"}}"#.utf8).write(to: folder.appendingPathComponent(EngineDoor.settings))
         for tool in tools {
             let step = await EngineRun.step(["launch", tool, "--model", "big"], engine: OMLXEngine(cli: "/nowhere"), store: store,
-                                            environment: ["PATH": bin.path + ":/usr/bin:/bin", "HOME": dir.path, EngineDoor.variable: door, EngineDoor.folderVariable: folder.path, Recipe.keyVariable: "the-chats-key"], here: dir.path)
+                                            environment: ["PATH": bin.path + ":/usr/bin:/bin", "HOME": dir.path, EngineDoor.variable: door, EngineDoor.knownVariable: "http://127.0.0.1:8000", EngineDoor.folderVariable: folder.path, Recipe.keyVariable: "the-chats-key"], here: dir.path)
             guard case .become(let program, let words, let values) = step else { check(false, "\(tool) starts at the door: \(step)"); continue }
             var all = words.joined(separator: "\n") + values.filter { $0.key != "PATH" }.map { $0.key + "=" + $0.value }.joined(separator: "\n")
             for file in values.values.filter({ $0.hasPrefix(dir.path) && $0.hasSuffix(".json") }) + [folder.appendingPathComponent("config.yaml").path] { all += (try? String(contentsOfFile: file, encoding: .utf8)) ?? "" }
             check(program == bin.appendingPathComponent(tool).path && all.contains(door) && all.contains("the-chats-key") && values[EngineDoor.variable] == nil && values[EngineDoor.folderVariable] == nil, "\(tool) is started on oMLX at the chat's own door, with the chat's own key")
             if tool == "claude" { check(values["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "small-one" && values["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "big", "with the models that oMLX has for Claude Code's tiers") }
             if tool == "opencode" { check(words.contains("omlx/big") && values[BrowserWiring.opencodeVariable]?.contains(#""omlx":{"npm""#) == true, "OpenCode under the name that a conversation from an open chat has: \(words)") }
+            // As oMLX's own launcher has it for http://127.0.0.1:8000/v1 and "big", by Python's hashlib.
+            if tool == "vibe" { check(values["VIBE_ACTIVE_MODEL"] == "omlx-a62372288b54d1aa" && values["VIBE_MODELS"]?.contains(#""alias":"omlx-a62372288b54d1aa""#) == true && values[EngineDoor.knownVariable] == nil, "and Vibe's model by the name that it keeps with a conversation from an open chat: \(values["VIBE_ACTIVE_MODEL"] ?? "none")") }
             if tool == "codex" { check(words.contains("model_provider=\"omlx\""), "and Codex under the name its conversations have") }
         }
         check(try fm.contentsOfDirectory(atPath: dir.path).allSatisfy { !$0.hasPrefix(".") }, "Nothing is written into a harness's own files")
+        check(Recipe.vibeOMLX("http://127.0.0.1:8000/v1", "org/Größe \"q\"\\8 \u{1F600}") == "omlx-790bbda472213ba8", "also for a model with other letters: \(Recipe.vibeOMLX("http://127.0.0.1:8000/v1", "org/Größe \"q\"\\8 \u{1F600}"))")
+        // On an endpoint the app's own recipe starts both: the same model has one name, at each door and without one.
+        func named(_ target: Recipe.Target) throws -> String? { try Recipe.vibe(EngineRun.Launch(tool: "vibe", model: "big", options: [], words: []), target: target, context: nil, environment: [:]).environment["VIBE_ACTIVE_MODEL"] }
+        let free = try named(Recipe.Target(base: "http://127.0.0.1:9000", name: "Mine")), doors = try [1, 2].map { try named(Recipe.Target(base: "http://127.0.0.1:\($0)", name: "Mine", known: "http://127.0.0.1:9000")) }
+        check(free?.hasPrefix("shellstar-") == true && doors == [free, free], "A Vibe conversation keeps its model through Block Internet and a new start: \(free ?? "none") \(doors)")
         let lost = await EngineRun.step(["launch", "claude", "--model", "big"], engine: OMLXEngine(cli: "/nowhere"), store: store, environment: ["PATH": bin.path, "HOME": dir.path, EngineDoor.variable: door, EngineDoor.folderVariable: "/nowhere"], here: dir.path)
         if case .say(_, 1) = lost {} else { check(false, "A door without its settings starts nothing: \(lost)") }
         let silent = try BenchProxy.freePort(), started = await EngineRun.step(["start"], engine: OllamaEngine(base: URL(string: "http://127.0.0.1:\(silent)")!, helper: "/nowhere", folder: dir), store: store,

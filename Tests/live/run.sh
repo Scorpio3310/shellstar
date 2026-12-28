@@ -210,7 +210,9 @@ case "$harness" in
   codex)
     export CODEX_HOME=$HOME/.codex
     mkdir -p "$CODEX_HOME"
-    { [ -z "$steps" ] || printf '[projects."%s"]\ntrust_level = "trusted"\n' "$project"
+    # Its terminal offers an update first, and the Return that a step types would take it.
+    { printf 'check_for_update_on_startup = false\n'
+      [ -z "$steps" ] || printf '[projects."%s"]\ntrust_level = "trusted"\n' "$project"
       [ -z "${twin:-}" ] || printf '[projects."%s"]\ntrust_level = "trusted"\n' "$twin"
       # Codex asks outside its Plan mode only with this feature, which is under development.
       [ "$steps" != words ] || printf '[features]\ndefault_mode_request_user_input = true\n'

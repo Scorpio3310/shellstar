@@ -906,7 +906,7 @@ browser_path() {
 # harness starts, and only for it (see network_proxy). Only a proxy on this Mac's loopback address is taken.
 network_words() {  # → NET_PROXY NET_NO_PROXY DOOR
   # The chat's own way to its engine, where it has one. The helper reads it, and takes it from what the harness gets.
-  if ((EMBEDDED)); then DOOR=${SHELLSTAR_DOOR:-}; else DOOR=""; unset SHELLSTAR_DOOR SHELLSTAR_DOOR_FOLDER; fi
+  if ((EMBEDDED)); then DOOR=${SHELLSTAR_DOOR:-}; else DOOR=""; unset SHELLSTAR_DOOR SHELLSTAR_DOOR_FOLDER SHELLSTAR_DOOR_FOR; fi
   NET_PROXY=""; NET_NO_PROXY=""
   if [[ ${SHELLSTAR_NET_PROXY:-} =~ ^http://127\.0\.0\.1:[0-9]{1,5}$ && ${SHELLSTAR_NET_NO_PROXY:-} != *[[:space:][:cntrl:]]* ]]; then
     NET_PROXY=$SHELLSTAR_NET_PROXY; NET_NO_PROXY=$SHELLSTAR_NET_NO_PROXY

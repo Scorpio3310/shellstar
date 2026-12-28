@@ -20,6 +20,8 @@ final class EngineDoor: Sendable, Equatable {
         var routes: Set<BenchProxy.Route>
         /// Whether the chat's internet is blocked as a whole, asked at each request: with only some sites blocked the engine may search the web for it.
         var blocked: @Sendable () -> Bool = { true }
+        /// Its address as a chat without a door is told it. Mistral Vibe knows a conversation's model by that (`Recipe.vibe`).
+        var known = ""
         /// Why a model can't be asked while it is: it runs elsewhere.
         var away: @Sendable (String) -> String? = { _ in nil }
         /// The app's folder, where the door has one of its own for what a harness is told of it. Gone with the door.
@@ -155,9 +157,9 @@ final class EngineDoor: Sendable, Equatable {
 
     /// The app's words to its launcher, which starts the harness at the door instead of at the engine (`EngineRun.doored`), and takes them
     /// out of what the harness gets. The key goes by the name that the harness reads it by.
-    static let variable = "SHELLSTAR_DOOR", folderVariable = "SHELLSTAR_DOOR_FOLDER"
+    static let variable = "SHELLSTAR_DOOR", folderVariable = "SHELLSTAR_DOOR_FOLDER", knownVariable = "SHELLSTAR_DOOR_FOR"
     var environment: [String: String] {
-        [Self.variable: address, Recipe.keyVariable: token].merging(folder.map { [Self.folderVariable: $0.path] } ?? [:]) { $1 }
+        [Self.variable: address, Self.knownVariable: setup.known, Recipe.keyVariable: token].merging(folder.map { [Self.folderVariable: $0.path] } ?? [:]) { $1 }
     }
 
     /// The door of one run of a chat. Nil where the engine is on another computer: what that one does on the internet is not this Mac's.
@@ -180,6 +182,7 @@ final class EngineDoor: Sendable, Equatable {
         let clouds = engine.kind == .ollama ? Clouds(host: place.host, port: place.port) : nil
         let names = engine.kind == .endpoint ? Names(host: place.host, port: place.port, name: place.name, key: key) : nil
         var setup = Setup(host: place.host, port: place.port, key: key, name: place.name, routes: routes(engine.kind))
+        setup.known = engine.target?.base ?? ""
         if !shared { setup.blocked = blocked }
         if let clouds { setup.away = { clouds.away($0) } }
         if let names { setup.away = { names.away($0) } }

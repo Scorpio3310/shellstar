@@ -175,7 +175,7 @@ private final class LiveLaunch: Sendable {
     init(_ kind: String, harness: String, project: String, app: String, environment: [String: String], model: String = "demo-model", shell: String = "/bin/zsh", watched: Bool = false) {
         (self.shell, self.watched) = (shell, watched)
         (self.harness, self.kind, self.app, self.environment, self.model) = (harness, kind, app, environment, model)
-        fence = kind == "kept" || kind == "blocked" && harness == "codex" ? FenceRun(project: project, harness: harness) : nil
+        fence = kind == "kept" || kind == "held" || kind == "blocked" && harness == "codex" ? FenceRun(project: project, harness: harness) : nil
     }
     func launch(folder: String, terminal: Bool) throws -> ChatLaunch {
         var setup = ChatSetup()
@@ -200,7 +200,7 @@ private final class LiveLaunch: Sendable {
         let store = Store(URL(fileURLWithPath: config))
         let omlx = environment["OMLX_BASE_PATH"].map { URL(fileURLWithPath: $0) }.flatMap { try? LocalSettings.read($0.appendingPathComponent("settings.json"), base: $0) }
         let engine: any Engine = store.engine == .omlx ? OMLXEngine(cli: OMLXEngine.tool(store), door: omlx) : EndpointEngine.make(store: store, key: "")
-        let made = try ChatLaunch.make(mode: .new, path: folder, model: model, tool: harness, engine: engine, switches: NetSwitches(blocked: kind == "blocked"), words: words,
+        let made = try ChatLaunch.make(mode: .new, path: folder, model: model, tool: harness, engine: engine, switches: NetSwitches(blocked: ["blocked", "held"].contains(kind)), words: words,
                                    fence: fence.map { .kept($0.ask()) } ?? .off, terminal: terminal, setup: setup)
         // As a chat of the app's keeps it while it runs.
         door.withLock { $0 = made.door }
@@ -1502,11 +1502,68 @@ extension Tests {
         func stopGateway() async { if NetworkGateway.harnesses.contains(harness) { var setup = ChatSetup(); setup.environment = values; _ = await NetworkGateway.stop(harness, setup: setup) } }
         await stopGateway()
 
+        // The settings that the harness has in its home, and whatever else there says how it runs, but no record of a conversation: what a
+        // start with a door writes there and an open one doesn't. The app's own folder is the app's.
+        func holdings() -> [String: Data] {
+            let kinds: Set = ["json", "jsonc", "toml", "yaml", "yml", "env", "ini", "conf", "js", "mjs", "ts"]
+            let records: Set = ["session", "sessions", "log", "logs", "history", "projects", "cache", "caches", ".cache", "tmp", "telemetry", "statsig", "todos", "shell-snapshots", "storage", "locks", "runtime", "node_modules", "shellstar", "library"]
+            var found: [String: Data] = [:]
+            let walk = fm.enumerator(atPath: home)
+            while let path = walk?.nextObject() as? String {
+                let name = (path as NSString).lastPathComponent.lowercased()
+                if records.contains(name) { walk?.skipDescendants(); continue }
+                if name.contains("cache") { continue }
+                guard kinds.contains((name as NSString).pathExtension) || name.hasPrefix(".env"), let data = fm.contents(atPath: home + "/" + path), data.count < 4 << 20 else { continue }
+                found[path] = data
+            }
+            return found
+        }
+        // A file whose name is made anew each time counts as the one before.
+        func changed(_ was: [String: Data], _ now: [String: Data]) -> Set<String> {
+            Set((now.filter { was[$0.key] != $0.value }.keys + was.keys.filter { now[$0] == nil }).map { $0.replacing(/[0-9a-f]{8,}(-[0-9a-f]{4,})*/, with: "#") })
+        }
+        var doors: [String] = []
+        func note(_ launched: LiveLaunch) { if let door = launched.door.withLock({ $0 }) { doors += ["127.0.0.1:\(door.port)", door.token] } }
+        /// The harness in a terminal, as the app starts it there, told to run the command.
+        func typed(_ kind: String, _ name: String) async -> (ran: Bool, shown: String, asked: String) {
+            let launched = launch(kind), terminal = Process(), output = Pipe()
+            do {
+                let made = try launched.launch(folder: project, terminal: true)
+                terminal.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                terminal.arguments = ["-I", fm.currentDirectoryPath + "/Tests/live/terminal.py", "sleep:6", "still:", "key:return", "sleep:2", words(name), "key:return",
+                                      "sleep:5", "key:return", "sleep:5", "key:return", "sleep:900", "--", made.executable] + made.arguments
+                terminal.environment = made.values
+                terminal.currentDirectoryURL = URL(fileURLWithPath: made.start)
+                terminal.standardInput = FileHandle.nullDevice
+                terminal.standardOutput = output
+                terminal.standardError = output
+                try terminal.run()
+                let ran = await run.until(patience) { run.file("tried-\(name).txt")?.split(separator: "\n", omittingEmptySubsequences: false).count == 4 }
+                terminal.terminate()
+                let shown = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                note(launched)
+                let asked = launched.asked
+                launched.door.withLock { $0 = nil }
+                return (ran, String(shown.suffix(1100)), asked)
+            } catch { return (false, "not started: \(error)", "") }
+        }
+        // What it writes there of itself: at first, and again at each start, in both views and as it runs a command.
+        _ = await typed("open", "open-first")
+        await stopGateway()
+        let atStart = holdings()
+        let second = chat("open")
+        _ = await run.turn(second, words("open-chat"), within: patience)
+        await run.end(second)
+        _ = await typed("open", "open-again")
+        await stopGateway()
+        let atFirst = holdings(), ever = changed(atStart, atFirst)
+
         // Hermes Agent goes on with a conversation only where it began (`EngineDoor.crosses`): a blocked one is another there.
         let opened = session, apart = harness == HermesBrowser.tool
         if apart { session = nil }
         let started = launch("blocked"), asked = run.calls, blocked = chat("blocked", started), went = await run.turn(blocked, words("chat"), within: patience), more = await run.turn(blocked, "And now", within: patience)
         run.say(apart ? "door, a conversation of its own blocked" : "door, the same conversation blocked", went.ended && more.ended && run.calls > asked && tried("chat") == held, "asked the model \(run.calls - asked) times; a command tried \(tried("chat")) \(run.last(blocked)); the door: \(started.asked)")
+        note(started)
         // An open chat beside it, on the same engine and at the same time: each goes its own way. Hermes Agent's have one gateway, so the app
         // doesn't run the two at once. Codex keeps an open chat's commands off the network by a sandbox of its own.
         if !apart {
@@ -1546,31 +1603,32 @@ extension Tests {
             session = opened
         }
 
+        // Kept to its folder as well: then the harness can't write in its own settings, and has to go on without that.
+        if !apart, harness != "codex", Fence.availability(harness, home: home).ok {
+            // OpenCode's kept chats have conversations of their own.
+            let whose = session, own = Fence.harnesses[harness]?.ownChats == true
+            if own { session = nil }
+            let kept = launch("held"), both = chat("held", kept), went = await run.turn(both, words("held"), within: patience)
+            run.say("door, kept to its folder as well", went.ended && tried("held") == held, "a command tried \(tried("held")) \(run.last(both))")
+            session = own ? whose : both.session ?? session
+            note(kept)
+            await run.end(both)
+            kept.door.withLock { $0?.leave(); $0 = nil }
+        }
         let again = chat("open"), back = await run.turn(again, "Say hello again", within: patience)
         run.say("door, and open again", back.ended, run.last(again))
         await run.end(again)
         await stopGateway()
+        // Hermes Agent notes beside its sign-ins the address that a provider had last, without the key, and each start sets it right.
+        let atOpen = holdings()
 
-        let launched = launch("blocked"), terminal = Process(), output = Pipe(), before = run.calls
-        do {
-            let made = try launched.launch(folder: project, terminal: true)
-            terminal.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            terminal.arguments = ["-I", fm.currentDirectoryPath + "/Tests/live/terminal.py", "sleep:6", "still:", "key:return", "sleep:2", words("terminal"), "key:return",
-                                  "sleep:5", "key:return", "sleep:5", "key:return", "sleep:900", "--", made.executable] + made.arguments
-            terminal.environment = made.values
-            terminal.currentDirectoryURL = URL(fileURLWithPath: made.start)
-            terminal.standardInput = FileHandle.nullDevice
-            terminal.standardOutput = output
-            terminal.standardError = output
-            try terminal.run()
-            let ran = await run.until(patience) { run.file("tried-terminal.txt")?.split(separator: "\n", omittingEmptySubsequences: false).count == 4 }
-            terminal.terminate()
-            let shown = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            run.say("door, blocked in the terminal", ran && tried("terminal") == held && run.calls > before, "a command tried \(tried("terminal"))" + (ran ? "" : "\n\(shown.suffix(1100))"))
-            print("LIVE \(harness) door in the terminal: \(launched.asked)")
-            launched.door.withLock { $0 = nil }
-        } catch { run.say("door, blocked in the terminal", false, "not started: \(error)") }
+        let before = run.calls, last = await typed("blocked", "terminal")
+        run.say("door, blocked in the terminal", last.ran && tried("terminal") == held && run.calls > before, "a command tried \(tried("terminal"))" + (last.ran ? "" : "\n\(last.shown)"))
+        print("LIVE \(harness) door in the terminal: \(last.asked)")
         await stopGateway()
+        let atLast = holdings(), only = changed(atFirst, atLast).subtracting(ever)
+        let told = (apart ? atOpen : atLast.merging(atOpen) { last, _ in last }).filter { file in doors.contains { file.value.range(of: Data($0.utf8)) != nil } }.keys
+        run.say("door, its own settings as they were", only.isEmpty && told.isEmpty, "of \(atLast.count) files, written only with a door \(only.sorted()), the door in \(told.sorted()), written by an open chat too \(ever.sorted().prefix(6))")
         // What is left of the doors: nothing, but for the one that Hermes Agent's chats share.
         let left = ((try? fm.contentsOfDirectory(atPath: home + "/.config/shellstar/doors")) ?? []).count
         run.say("door, nothing left", left <= (harness == "hermes" ? 1 : 0) || harness != "hermes" && left <= 1, "\(left) doors")
@@ -1732,7 +1790,9 @@ extension Tests {
     private static func surroundings(_ given: [String: String], home: String) -> [String: String] {
         given.filter { ["PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "SHELLSTAR_LIVE_VERSION"].contains($0.key) }
             .merging(["HOME": home, "SHELLSTAR_CONFIG_DIR": home + "/.config/shellstar", "LANG": "en_US.UTF-8", "NO_UPDATE_NOTIFIER": "1", "DISABLE_AUTOUPDATER": "1",
-                      "VIBE_ENABLE_UPDATE_CHECKS": "false", "VIBE_ENABLE_AUTO_UPDATE": "false", "OPENCODE_DISABLE_AUTOUPDATE": "1"]) { $1 }
+                      "VIBE_ENABLE_UPDATE_CHECKS": "false", "VIBE_ENABLE_AUTO_UPDATE": "false", "OPENCODE_DISABLE_AUTOUPDATE": "1",
+                      // Should a harness update itself all the same: npm asks nobody, and has nowhere to write but in the throwaway home.
+                      "NPM_CONFIG_OFFLINE": "true", "NPM_CONFIG_PREFIX": home + "/npm"]) { $1 }
     }
 
     // MARK: What is read after the app started again

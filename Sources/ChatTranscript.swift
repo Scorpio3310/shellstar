@@ -41,6 +41,12 @@ struct ChatTranscript: Equatable, Sendable {
     }
 
     init(session: ChatSession) { self.session = session }
+    /// One turn of its own, made of what an agent did in another conversation (`AgentWork`).
+    init(session: ChatSession, turn: ChatTurn) {
+        self.session = session
+        turns = [turn]
+        for (place, item) in turn.items.enumerated() { places[item.id] = Place(turn: 0, item: place) }
+    }
 
     /// The turn that runs, if one does.
     var openTurn: ChatTurn? { turns.last.flatMap { $0.open ? $0 : nil } }
@@ -284,8 +290,8 @@ struct ChatTranscript: Equatable, Sendable {
             }
         case .child(let of, let inner):
             apply(inner, parent: of)
-        // Heard above, and for the chat alone (`ChatFollowing`).
-        case .agent, .unread, .unfollowed:
+        // Heard above, for the chat alone (`ChatFollowing`), or an agent's own.
+        case .agent, .unread, .unfollowed, .work:
             break
         }
     }

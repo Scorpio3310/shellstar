@@ -122,7 +122,13 @@ enum AcpHistory {
         /// When the open turn's records were, where they say.
         private var times = ChatRecordTimes()
 
-        init(_ harness: String) { tag = "history-" + harness }
+        /// It reads an agent's own record (`AgentRecords`), which may begin without a prompt. `lives`: the agent is at work, so what is
+        /// open in the record goes on.
+        private let lives: Bool
+
+        init(_ harness: String, agent: Bool = false, lives: Bool = false) {
+            (tag, goesOn, self.lives) = ("history-" + harness, agent, lives)
+        }
 
         /// A prompt someone wrote, which begins a turn.
         mutating func prompt(_ text: String) {
@@ -160,6 +166,7 @@ enum AcpHistory {
             events.append(.toolStarted(id: key, name: name, kind: program ? .execute : Acp.kind(named: name),
                                        title: program ? "a program" : AcpHistory.title(name: name, arguments)))
             events.append(.toolInput(id: key, arguments.flatMap(AcpHistory.json) ?? (input as? String)))
+            if lives { events.append(.toolUpdated(id: key, ChatToolUpdate(status: .running))) }
             calls.append(id)
             if let arguments, Acp.kind(named: name) == .edit { edits[id] = arguments }
         }
@@ -187,6 +194,10 @@ enum AcpHistory {
             } else if AcpHistory.stopped(output) {
                 events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(status: .cancelled)))
             }
+        }
+        /// What a call that runs has printed so far.
+        mutating func printed(_ id: String, _ output: String?) {
+            if open, calls.contains(id), let output, !output.isEmpty { events.append(.toolOutputDelta(id: "\(tag)-tool-\(id)", output)) }
         }
         /// How a call stands that has its result.
         mutating func became(_ id: String, _ status: ChatToolCall.Status) { if open { events.append(.toolUpdated(id: "\(tag)-tool-\(id)", ChatToolUpdate(status: status))) } }
@@ -245,7 +256,7 @@ enum AcpHistory {
         }
         /// The events, with the model first where the records said one.
         mutating func end() -> [ChatEvent] {
-            close()
+            if !lives { close() }
             if let model, !model.isEmpty { return [.session(id: nil, model: model, permission: nil)] + events }
             return events
         }

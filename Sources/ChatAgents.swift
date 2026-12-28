@@ -39,6 +39,12 @@ struct ChatAgent: Equatable, Sendable, Identifiable {
     var stops = false
     /// A workflow's own agents, of which only the numbers are known.
     var many: ChatCrew?
+    /// The harness's name for it in its own records, where that is another than `id`.
+    var record: String?
+    /// The call that started it itself, for one that another agent started.
+    var start: String?
+    /// Since when it does what it does now, as far as the chat has seen it.
+    var since: Date?
 
     /// It is at work, or will be.
     var live: Bool { state == .waiting || state == .working }
@@ -52,7 +58,7 @@ struct ChatAgents: Equatable, Sendable {
     mutating func hear(_ event: ChatEvent, at now: Date = Date()) -> Bool {
         let before = self
         switch event {
-        case .agent(let agent): take(agent)
+        case .agent(let agent): take(agent, at: now)
         case .ended(let error): leave(error == nil ? .stopped : .left, at: now)
         case .cleared: all = []
         default: return false
@@ -60,14 +66,17 @@ struct ChatAgents: Equatable, Sendable {
         return self != before
     }
     /// The newest word on an agent, in its place; a new one comes last.
-    mutating func take(_ agent: ChatAgent) {
+    mutating func take(_ agent: ChatAgent, at now: Date = Date()) {
+        var agent = agent
+        let before = all.first { $0.id == agent.id }
+        agent.since = agent.waits ?? (agent.step == nil ? nil : before?.step == agent.step ? before?.since ?? now : now)
         if let place = all.firstIndex(where: { $0.id == agent.id }) { all[place] = agent } else { all.append(agent) }
     }
     /// Their program has gone. What it ran ended with it, or, where it went by itself, may have.
     mutating func leave(_ state: ChatAgent.State, at now: Date = Date()) {
         for place in all.indices where all[place].live {
             all[place].state = state
-            (all[place].step, all[place].waits) = (nil, nil)
+            (all[place].step, all[place].waits, all[place].since) = (nil, nil, nil)
             all[place].asks = false
             all[place].ended = now
         }
@@ -91,6 +100,11 @@ struct ChatAgents: Equatable, Sendable {
             }
             return [agent(step, folder: folder, times: times(step.id))]
         }
+    }
+    /// Every agent of a conversation, in the order they were set to work: those of the turns before too.
+    @MainActor static func all(of conversation: ChatSessionController) -> [ChatAgent] {
+        let told = conversation.agents
+        return conversation.turns.flatMap { of($0, told: told, folder: conversation.folder) }
     }
     /// The agents that a turn has set to work, for what isn't in the column.
     static func of(_ turn: ChatTurn?, told: ChatAgents, folder: String) -> [ChatAgent] {

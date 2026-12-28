@@ -5,17 +5,18 @@ extension AcpHistory {
     /// line (Copilot CLI 1.0). The person's messages, the assistant's with its reasoning, each tool's start and end, and
     /// "abort" where the person stopped a turn. What Copilot adds to a prompt of its own accord follows it, after a
     /// reminder's tag, and is left out, as its list leaves it out.
-    static func copilot(_ session: String, in root: URL) -> [ChatEvent]? {
+    /// `agent`: only what one of its subagents was told, said and did, by Copilot's id of it.
+    static func copilot(_ session: String, in root: URL, agent: String? = nil, lives: Bool = false) -> [ChatEvent]? {
         guard UUID(uuidString: session) != nil,
               let read = ChatHistory.lines(of: root.appendingPathComponent(session, isDirectory: true).appendingPathComponent("events.jsonl"))
         else { return nil }
-        var built = Builder("copilot")
+        var built = Builder("copilot", agent: agent != nil, lives: lives)
         let agents = CopilotCrew.past(read.lines.map { Data($0.utf8) })
         for line in read.lines {
             guard let record = object(line), let type = record["type"] as? String, let data = record["data"] as? [String: Any] else { continue }
             // What a subagent is told, says and runs is in the same file, by its id. It is no turn of the chat's: the call that started
             // it has its report.
-            guard record["agentId"] == nil else { continue }
+            guard record["agentId"] as? String == agent else { continue }
             // When each part of the conversation was: Copilot's own records of the session, as its shutdown when the
             // app quits or the chat moves to its terminal, would make the last turn run up to then.
             defer { if Self.copilotSaid(type) { built.at(record["timestamp"] as? String) } }

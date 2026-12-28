@@ -31,8 +31,11 @@ struct CodexCrew: Equatable, Sendable {
         var says: String?
         /// The model has closed it. It takes no more, and has nothing that runs.
         var closed = false
-        /// What it does now, in the app's words, and when it was started and ended.
+        /// What it does now, in the app's words, and when it was started and ended. Its items that run, and since when it waits for the
+        /// model, with none of them running.
         var step: String?
+        var open: Set<String> = []
+        var waits: Date?
         var since: Date?
         var over: Date?
     }
@@ -104,7 +107,7 @@ struct CodexCrew: Equatable, Sendable {
         agent.state = .working
         agent.says = nil
         agent.closed = false
-        agent.step = nil
+        (agent.step, agent.open, agent.waits) = (nil, [], now)
         // One that is told more after its end works anew.
         if agent.since == nil || agent.over != nil { agent.since = now }
         agent.over = nil
@@ -119,6 +122,15 @@ struct CodexCrew: Equatable, Sendable {
     mutating func does(_ step: String, in thread: String) -> Bool {
         guard let agent = agents[thread], !agent.state.ended, agent.step != step else { return false }
         agents[thread]?.step = step
+        agents[thread]?.waits = nil
+        return true
+    }
+    /// An item of an agent's has begun, and is over: with the last of them it asks the model again. False where that is no news.
+    mutating func runs(_ item: String, in thread: String) { agents[thread]?.open.insert(item) }
+    mutating func ran(_ item: String, in thread: String, at now: Date = Date()) -> Bool {
+        guard agents[thread]?.open.remove(item) != nil, let agent = agents[thread], !agent.state.ended, agent.open.isEmpty else { return false }
+        agents[thread]?.step = nil
+        agents[thread]?.waits = now
         return true
     }
     /// An agent's turn has ended. Returns the agent, unless it has gone on in another turn or had ended before.
@@ -126,7 +138,7 @@ struct CodexCrew: Equatable, Sendable {
         guard var agent = agents[thread], !agent.state.ended, turn == nil || agent.turn == nil || agent.turn == turn else { return nil }
         agent.turn = nil
         agent.state = state
-        agent.step = nil
+        (agent.step, agent.open, agent.waits) = (nil, [], nil)
         agent.over = now
         if let says, !says.isEmpty { agent.says = says }
         agents[thread] = agent

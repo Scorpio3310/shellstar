@@ -500,6 +500,9 @@ enum ChatEvent: Equatable, Sendable {
     case compaction(id: String, ChatCompaction)
     /// An event of a subagent's, which belongs to the tool call `parent` that started it.
     indirect case child(of: String, ChatEvent)
+    /// What an agent does in a conversation of its own, by the harness's id of the agent. The chat's column has no part in it: it is for
+    /// the page that shows the agent (`AgentWork`).
+    indirect case work(of: String, ChatEvent)
     /// The commands the harness offers now, all of them: the list replaces the one said before.
     case commands([ChatCommand])
     /// The conversation's name, as the harness gave it or the person changed it.
@@ -518,7 +521,7 @@ enum ChatEvent: Equatable, Sendable {
     var piece: Bool {
         switch self {
         case .textDelta, .thinkingDelta, .thinkingSummaryDelta, .toolInputDelta, .toolOutputDelta: true
-        case .child(_, let inner): inner.piece
+        case .child(_, let inner), .work(_, let inner): inner.piece
         default: false
         }
     }

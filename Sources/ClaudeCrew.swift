@@ -106,7 +106,7 @@ struct ClaudeCrew: Sendable {
     mutating func forget() {
         for id in live { tasks[id] = nil }
         live = []
-        for id in agents.keys.sorted() where agents[id]?.live == true { change(id) { ($0.state, $0.step, $0.ended) = (.stopped, nil, Date()) } }
+        for id in agents.keys.sorted() where agents[id]?.live == true { change(id) { ($0.state, $0.step, $0.waits, $0.ended) = (.stopped, nil, nil, Date()) } }
     }
 
     /// The agents of which something is new since this was asked last, in the order it came.
@@ -128,10 +128,23 @@ struct ClaudeCrew: Sendable {
             if asks != agent.asks { change(id) { $0.asks = asks } }
         }
     }
+    /// A step of an agent's has begun, and is over: with the last of those that ran it asks the model again. `call`: the one that began the
+    /// agent.
+    mutating func runs(_ step: String, of call: String) {
+        guard let id = agents.first(where: { $0.value.live && $0.value.call == call })?.key else { return }
+        open[id, default: []].insert(step)
+        change(id) { $0.waits = nil }
+    }
+    mutating func ran(_ step: String, of call: String, at now: Date = Date()) {
+        guard let id = agents.first(where: { $0.value.live && $0.value.call == call })?.key, open[id]?.remove(step) != nil, open[id]?.isEmpty == true else { return }
+        change(id) { ($0.step, $0.waits) = (nil, now) }
+    }
+    private var open: [String: Set<String>] = [:]
+
     /// The call that began an agent has its result, and the agent isn't one that works on in the background: it has ended.
     mutating func answered(_ call: String, failed: Bool, says: String?) {
         for (id, agent) in agents where agent.live && agent.call == call && !live.contains(id) {
-            change(id) { ($0.state, $0.says, $0.step, $0.asks, $0.ended) = (failed ? .failed : .done, says, nil, false, Date()) }
+            change(id) { ($0.state, $0.says, $0.step, $0.waits, $0.asks, $0.ended) = (failed ? .failed : .done, says, nil, nil, false, Date()) }
         }
     }
 
@@ -199,7 +212,7 @@ struct ClaudeCrew: Sendable {
             }
             let words = task.workflow || end == .stopped ? nil : task.says
             if let call = task.call { ended.append(Ended(call: call, end: end, says: words)) }
-            change(id) { ($0.state, $0.says, $0.step, $0.asks, $0.ended) = (Self.state(end), words, nil, false, Date()) }
+            change(id) { ($0.state, $0.says, $0.step, $0.waits, $0.asks, $0.ended) = (Self.state(end), words, nil, nil, false, Date()) }
         }
         live = now
         return ended
@@ -233,7 +246,9 @@ struct ClaudeCrew: Sendable {
             if let call = task.call { agent.call = call }
             // What it was set to do is with its start. Later lines describe its newest step.
             if line == "task_started", let words = raw["description"]?.string, !words.isEmpty { agent.task = words }
-            if line == "task_progress", !task.workflow, let words = raw["description"]?.string, !words.isEmpty { agent.step = Self.step(words) }
+            // At first the model has its task.
+            if line == "task_started", !task.workflow, agent.step == nil, agent.waits == nil { agent.waits = agent.began }
+            if line == "task_progress", !task.workflow, let words = raw["description"]?.string, !words.isEmpty { (agent.step, agent.waits) = (Self.step(words), nil) }
             if task.workflow {
                 var many = ChatCrew()
                 Self.count(task, in: &many)
@@ -241,7 +256,7 @@ struct ClaudeCrew: Sendable {
             }
             // One in the foreground isn't on the list of those that work on: its own line is the word on its end.
             if let end = task.end, !listed {
-                (agent.state, agent.step, agent.asks, agent.ended) = (Self.state(end), nil, false, Date())
+                (agent.state, agent.step, agent.waits, agent.asks, agent.ended) = (Self.state(end), nil, nil, false, Date())
                 agent.says = end == .stopped || task.workflow ? nil : task.says ?? raw["patch"]?["error"]?.string
             }
         }

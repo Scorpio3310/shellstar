@@ -593,6 +593,7 @@ final class ChatSessionController {
         }
         earlier = carry(marks, into: carry(kept, into: history.turns))
         restored = !earlier.isEmpty
+        if earlier.contains(where: { $0.items.contains(where: ChatAgentWords.starts) }) { hasAgents = true }
         // Back from its terminal, a chat has turns of this run of the app in its records too.
         seam = kept.isEmpty ? earlier.last?.id : nil
         before = history.usage
@@ -1473,9 +1474,20 @@ final class ChatSessionController {
     /// The agents of the whole chat, also of the runs before this one. It is written only as one of them has news, so what shows
     /// them is not drawn again for each word of the reply.
     private(set) var agents = ChatAgents()
+    /// What each agent did in a conversation of its own, by the harness's ids, where its engine says it (`ChatEvent.work`).
+    private(set) var works: [String: ChatTranscript] = [:]
+    /// The conversation set agents to work, in this run or before.
+    private(set) var hasAgents = false
+    /// Shows what an agent did, as its page has it (`AgentWork`): this conversation has no program and only reads.
+    func reads(_ transcript: ChatTranscript) {
+        if self.transcript != transcript { self.transcript = transcript }
+        if !loaded { loaded = true }
+    }
     private func hear(_ event: ChatEvent) {
         var next = agents
         if next.hear(event) { agents = next }
+        if !next.all.isEmpty, !hasAgents { hasAgents = true }
+        if case .cleared = event { (hasAgents, works) = (false, [:]) }
     }
     /// Agents at work that stand in the open turn, in a frame there.
     var framed: Bool {
@@ -1524,6 +1536,11 @@ final class ChatSessionController {
 
     private func take(_ event: ChatEvent, run: Int, came: Date = Date()) {
         guard run == runs else { return }
+        if case .work(let agent, let inner) = event {
+            works[agent, default: ChatTranscript(session: ChatSession(harness: harness, folder: folder, model: model, permission: permission))].apply(inner)
+            meter.clock.take(inner, at: came)
+            return
+        }
         var holds = false
         // Codex goes on with a conversation by saying its turns again: they replace the ones read from its records.
         if replaying, case .turnStarted = event, !earlier.isEmpty {

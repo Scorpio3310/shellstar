@@ -215,6 +215,18 @@ actor AcpEngine: ChatEngine {
     private var pastCopilots: [String: CopilotCrew.Past] = [:]
     /// The calls of OpenCode's whose agents may wait for an answer.
     private var watched: Set<String> = []
+    /// OpenCode's subagents at work, by their calls: over ACP it says only that each began and ended, and what one does meanwhile is in its
+    /// database.
+    private var others: [String: Other] = [:]
+    private struct Other: Sendable {
+        let task: String
+        let began: Date
+        /// Its session and the database that has it, once OpenCode has written them down, and that as it was last looked at.
+        var session: String?, place: URL?, stamp: String?
+        var doing: AcpHistory.Doing?
+    }
+    private var looksAtOthers = false
+    private let databases: @Sendable () -> [URL]
     /// The call whose subagent asks.
     private var nesting: String?
     private var usage = ChatUsage()
@@ -238,7 +250,8 @@ actor AcpEngine: ChatEngine {
     /// own requests wait instead, for an agent that fetches something first (see `AcpHarness.fetching`).
     init(harness: String, messages: String? = nil, patience: Duration = .seconds(120), grace: Duration = .seconds(5), lull: Duration = .seconds(30),
          aliases: @escaping @Sendable () async -> [String: String] = { [:] }, cut: @escaping @Sendable (String, String) -> Bool = { _, _ in false },
-         first: @escaping @Sendable (ChatStart) -> Duration? = { _ in nil }, vibe: URL? = nil, records: TimeInterval? = nil, sessions: URL = CopilotStore.root, connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
+         first: @escaping @Sendable (ChatStart) -> Duration? = { _ in nil }, vibe: URL? = nil, records: TimeInterval? = nil, sessions: URL = CopilotStore.root,
+         databases: @escaping @Sendable () -> [URL] = { [OpenCodeStore.database] + Fence.chats("opencode") }, connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
         self.harness = harness
         names = aliases
         self.cut = cut
@@ -250,6 +263,7 @@ actor AcpEngine: ChatEngine {
         if let vibe { crew.root = vibe }
         if let records { crew.patience = records }
         self.sessions = sessions
+        self.databases = databases
         tag = messages ?? "acp-" + UUID().uuidString.prefix(8).lowercased()
         offered = Mutex(Offered(modes: AcpHarness.modes(harness), capabilities: .standard(harness)))
         (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
@@ -1239,6 +1253,59 @@ actor AcpEngine: ChatEngine {
 
     // MARK: OpenCode's subagents
 
+    private func otherBegan(_ id: String, _ input: AcpJSON) {
+        guard harness == "opencode", !loading, tools[id]?.name == AcpHarness.starting, others[id] == nil, let task = input["description"]?.string ?? input["prompt"]?.string else { return }
+        let other = Other(task: task, began: Date())
+        others[id] = other
+        show(other, id, .working)
+        lookAtOthers()
+    }
+    /// Reads what each does, once a second while one works, where OpenCode has written something since.
+    private func lookAtOthers() {
+        guard !looksAtOthers, let main = session else { return }
+        looksAtOthers = true
+        Task {
+            while !ended, !others.isEmpty {
+                let now = others, databases = databases
+                let found = await VibeCrew.away {
+                    var found = now
+                    for (id, other) in now {
+                        var other = other
+                        if other.session == nil {
+                            for place in databases() { if let session = AcpHistory.opencodeAgent(of: id, main, at: place) { (other.session, other.place) = (session, place); break } }
+                        }
+                        if let session = other.session, let place = other.place, let stamp = AcpHistory.opencodeStamp(session, at: place), stamp != other.stamp {
+                            other.stamp = stamp
+                            other.doing = AcpHistory.opencodeDoing(session, at: place) ?? other.doing
+                        }
+                        found[id] = other
+                    }
+                    return found
+                }
+                for (id, other) in found where others[id] != nil {
+                    let news = other.doing != others[id]?.doing || other.session != others[id]?.session
+                    others[id] = other
+                    if news { show(other, id, .working) }
+                }
+                try? await Task.sleep(for: Self.look)
+            }
+            looksAtOthers = false
+        }
+    }
+    private func show(_ other: Other, _ call: String, _ state: ChatAgent.State, says: String? = nil) {
+        var step: String?, waits: Date?
+        if state == .working {
+            switch other.doing {
+            case .waits(let since)?: waits = since ?? other.began
+            case .thinks?: step = "Thinking"
+            case .writes?: step = "Writing"
+            case .runs(let name, let title)?: step = ChatAgentWords.step(ChatToolCall(name: name, kind: Acp.kind(named: name), title: title), folder: begun?.folder ?? "")
+            case nil: break
+            }
+        }
+        emit(.agent(ChatAgent(id: call, call: call, task: other.task, state: state, step: step, waits: waits, began: other.began, ended: state == .working ? nil : Date(), says: says, record: other.session)))
+    }
+
     /// A subagent of OpenCode's that may ask (`OpenCodeRules.asks`): its question reaches nobody, and it waits for ever. Once
     /// nothing at all has been heard for a minute the chat says that this may be so. It may as well only take its time.
     private func watchAgent(_ id: String, _ input: AcpJSON) {
@@ -1404,7 +1471,7 @@ actor AcpEngine: ChatEngine {
         guard let agent = copilots.agent(call), !loading else { return }
         let asks = approvals.values.contains { tools[$0.tool]?.owner == call } || questions.values.contains { tools[$0.tool]?.owner == call }
         let news = ChatAgent(id: call, call: copilots.root(of: call), by: agent.by, task: agent.task, state: agent.state, step: agent.step, waits: asks ? nil : agent.waits, began: agent.began,
-                             ended: agent.ended, asks: asks && agent.state == .working, says: agent.state == .working ? nil : agent.says)
+                             ended: agent.ended, asks: asks && agent.state == .working, says: agent.state == .working ? nil : agent.says, record: agent.id)
         guard copilotsTold[call] != news else { return }
         copilotsTold[call] = news
         let own = nesting
@@ -1488,7 +1555,7 @@ actor AcpEngine: ChatEngine {
         }
         // By its call, which is known before the subagent is.
         emit(.agent(ChatAgent(id: agent.call, call: agent.call, task: agent.task, name: agent.name, state: state, step: step, waits: waits ? agent.asked?.since : nil, began: agent.since ?? agent.began,
-                              ended: agent.ended, asks: agent.asks, says: words)))
+                              ended: agent.ended, asks: agent.asks, says: words, record: agent.id)))
     }
 
     /// Reads the records away from here: the disk may take its time, and a Stop doesn't wait for it. `over`: the reply has just
@@ -1851,6 +1918,7 @@ actor AcpEngine: ChatEngine {
             tools[id]?.input = input
             emit(.toolInput(id: id, Acp.plain(input)))
             watchAgent(id, input)
+            otherBegan(id, input)
             copilotBegan(id, input)
             if let todos = AcpHarness.todos(tool: tools[id]?.name ?? "", input: input) {
                 emit(.plan(id: "plan:" + (turn ?? id), todos))
@@ -1905,6 +1973,7 @@ actor AcpEngine: ChatEngine {
             let output = Self.whole(text, update["rawOutput"]) ?? Acp.output(update["rawOutput"])
             // One of Copilot CLI's in the background goes on; one that its call waited for is through with it.
             if harness == "copilot", copilotAnswered(id, output, failed: status == .failed) { return }
+            if let other = others.removeValue(forKey: id) { show(other, id, status == .failed ? .failed : output.map(AcpHistory.aborted) == true ? .stopped : .done, says: output.flatMap(ChatAgentWords.report)) }
             // A program of the model's (OpenCode 2) goes on after the person refused what it asked to do, and ends as done.
             // Its card asked whether it may run, so its row says that it was denied.
             let refused = tools[id]?.refused == true && Self.program(tools[id]?.input) != nil
@@ -2265,6 +2334,8 @@ actor AcpEngine: ChatEngine {
         endSegment()
         endShortening(stop)
         copilotsEnd(stop)
+        for (id, other) in others { show(other, id, .stopped) }
+        others = [:]
         replayed = nil
         // Once the turn is over, the word of the tries again says how many there were.
         if failedRequests > 0 {

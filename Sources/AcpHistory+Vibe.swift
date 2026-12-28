@@ -9,7 +9,20 @@ extension AcpHistory {
     /// those entries: all of a conversation whose program ended right after an answer, as when its chat was closed.
     static func vibe(_ session: String, in root: URL) -> [ChatEvent]? {
         guard UUID(uuidString: session) != nil, let entries = Self.entries(root.appendingPathComponent("unified/\(session)", isDirectory: true), of: session) else { return nil }
-        var built = Builder("vibe")
+        return said(entries, in: root, by: Builder("vibe"))
+    }
+    /// What one of its subagents was told, said and did. `lives`: it is at work.
+    static func vibe(agent: String, in root: URL, lives: Bool) -> [ChatEvent]? {
+        guard agent.hasPrefix("child-"), VibeCrew.named(agent), let entries = Self.entries(root.appendingPathComponent("unified/\(agent)", isDirectory: true), of: agent) else { return nil }
+        return said(entries, in: root, by: Builder("vibe", agent: true, lives: lives))
+    }
+    /// The subagent that a call of the conversation's started. The running chat has another id of the call than the records do.
+    static func vibeAgent(of call: String, _ session: String, in root: URL) -> String? {
+        guard UUID(uuidString: session) != nil, let entries = Self.entries(root.appendingPathComponent("unified/\(session)", isDirectory: true), of: session) else { return nil }
+        return entries.last { $0["type"] as? String == "effect" && ($0["toolCallId"] as? String == call || $0["id"] as? String == call) }.flatMap { ($0["detail"] as? [String: Any])?["childSessionId"] as? String }
+    }
+    private static func said(_ entries: [[String: Any]], in root: URL, by builder: Builder) -> [ChatEvent] {
+        var built = builder
         for entry in entries {
             defer {
                 built.at(epoch: entry["createdAt"] as? Double)

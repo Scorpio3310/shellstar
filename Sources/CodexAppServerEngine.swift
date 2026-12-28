@@ -245,6 +245,8 @@ actor CodexAppServerEngine: ChatEngine {
     private var pastCalls: [String: String] = [:]
     /// The call whose steps are being said: a subagent's work belongs to the call that started it.
     private var nesting: String?
+    /// The subagent's thread whose own conversation is being said.
+    private var taping: String?
     private var ofChild = false
 
     private struct Thought {
@@ -1116,7 +1118,7 @@ actor CodexAppServerEngine: ChatEngine {
                     let shown = childItems[command.id]?.shown == true || childServers[command.id]?.shown == true
                     nested(event.threadId) { over(command, said: shown) }
                 }
-                childFinished(event.item, thread: event.threadId)
+                childFinished(event.item, thread: event.threadId, turn: event.turnId)
                 // A Stop waits for what the subagents ran, too.
                 settleLingering()
                 return
@@ -1126,7 +1128,7 @@ actor CodexAppServerEngine: ChatEngine {
             finished(event.item, turn: event.turnId)
             settleLingering()
         case .agentMessageDelta(let delta):
-            guard ours(delta.threadId) else { return }
+            guard ours(delta.threadId) else { return tape(delta.threadId) { emit(.textDelta(id: delta.itemId, delta.delta)) } }
             join(delta.turnId)
             emit(.textDelta(id: delta.itemId, delta.delta))
         case .planDelta(let delta):
@@ -1134,15 +1136,15 @@ actor CodexAppServerEngine: ChatEngine {
             join(delta.turnId)
             emit(.textDelta(id: ChatText.planID(delta.itemId), delta.delta))
         case .reasoningSummaryTextDelta(let delta):
-            guard ours(delta.threadId) else { return }
+            guard ours(delta.threadId) else { return tape(delta.threadId) { think(delta, summary: true) } }
             join(delta.turnId)
             think(delta, summary: true)
         case .reasoningTextDelta(let delta):
-            guard ours(delta.threadId) else { return }
+            guard ours(delta.threadId) else { return tape(delta.threadId) { think(delta, summary: false) } }
             join(delta.turnId)
             think(delta, summary: false)
         case .commandOutputDelta(let delta):
-            guard ours(delta.threadId) else { return }
+            guard ours(delta.threadId) else { return tape(delta.threadId) { emit(.toolOutputDelta(id: delta.itemId, delta.delta)) } }
             join(delta.turnId)
             emit(.toolOutputDelta(id: delta.itemId, delta.delta))
         case .fileChangePatchUpdated(let event):
@@ -1231,6 +1233,7 @@ actor CodexAppServerEngine: ChatEngine {
         dismissed.remove(thread)
         crew.began(event.turn.id, in: thread, root: root ?? turn)
         guard let agent = crew.agent(thread) else { return }
+        tape(thread) { emit(.turnStarted(id: event.turn.id)) }
         // It began as the person stopped what it belongs to.
         if agent.root.map(stopped.contains) == true || agent.parent.map(dismissed.contains) == true { return stopAgents([agent]) }
         if turn == nil, lingering == nil { openAside() }
@@ -1256,6 +1259,33 @@ actor CodexAppServerEngine: ChatEngine {
         emit(.toolUpdated(id: call, ChatToolUpdate(status: status)))
     }
 
+    /// Says what `say` says as a subagent's own, in a conversation of its thread: for the page that shows it, and nothing of it in the
+    /// chat's column.
+    private func tape(_ thread: String, _ say: () -> Void) {
+        guard crew.agent(thread) != nil, !stopping else { return }
+        let child = ofChild
+        (taping, ofChild) = (thread, true)
+        say()
+        (taping, ofChild) = (nil, child)
+    }
+    private func tape(_ item: CodexAppServer.ThreadItem, in thread: String, turn: String, whole: Bool) {
+        tape(thread) {
+            switch item {
+            // What it was told is with the call that did.
+            case .userMessage: break
+            case .contextCompaction(let id): emit(.compaction(id: id, ChatCompaction(automatic: true, done: whole)))
+            case .unknown("collabAgentToolCall", let raw):
+                guard let id = raw["id"]?.string, raw["tool"]?.string == "spawnAgent" else { break }
+                let prompt = raw["prompt"]?.string ?? ""
+                emit(.toolStarted(id: id, name: Self.spawning, kind: .other, title: Self.task(prompt)))
+                emit(.toolInput(id: id, Self.text(.object(["prompt": .string(prompt)]))))
+                emit(whole ? .toolFinished(id: id, output: nil, failed: raw["status"]?.string == "failed") : .toolUpdated(id: id, ChatToolUpdate(status: .running)))
+            case .unknown: break
+            default: if whole { finished(item, turn: turn) } else { started(item, turn: turn) }
+            }
+        }
+    }
+
     /// The subagent as the chat's list has it (`ChatAgent`), one that another subagent started too: it stands with the call of
     /// the main conversation that its work belongs to.
     private func show(_ agent: CodexCrew.Agent) {
@@ -1269,7 +1299,7 @@ actor CodexAppServerEngine: ChatEngine {
         case .stopped: (state, words) = (.stopped, nil)
         }
         let asks = approvals.values.contains { $0.thread == agent.thread } || questions.values.contains { $0.thread == agent.thread }
-        emit(.agent(ChatAgent(id: agent.thread, call: call, by: agent.parent == thread ? nil : agent.parent, task: agent.task, state: state, step: agent.step,
+        emit(.agent(ChatAgent(id: agent.thread, call: call, by: agent.parent == thread ? nil : agent.parent, task: agent.task, state: state, step: agent.step, waits: agent.waits,
                               began: agent.since, ended: agent.over, asks: asks && !agent.state.ended, says: words, stops: true)))
     }
     /// A subagent asks, or has its answer.
@@ -1313,13 +1343,17 @@ actor CodexAppServerEngine: ChatEngine {
     }
 
     private func childStarted(_ item: CodexAppServer.ThreadItem, thread: String, turn: String) {
+        if let id = Self.work(item) { crew.runs(id, in: thread) }
         does(item, in: thread)
+        tape(item, in: thread, turn: turn, whole: false)
         guard let id = Self.work(item) else { return }
         if case .fileChange(let change) = item { files[id] = change.changes.map(\.path) }
         childItems[id] = ChildItem(item: item, thread: thread, turn: turn)
     }
 
-    private func childFinished(_ item: CodexAppServer.ThreadItem, thread: String) {
+    private func childFinished(_ item: CodexAppServer.ThreadItem, thread: String, turn: String) {
+        tape(item, in: thread, turn: turn, whole: true)
+        if let id = Self.work(item), crew.ran(id, in: thread), let agent = crew.agent(thread) { show(agent) }
         switch item {
         case .agentMessage(let message): crew.said(message.text, in: thread)
         case .fileChange(let change) where change.status == .completed:
@@ -1353,6 +1387,7 @@ actor CodexAppServerEngine: ChatEngine {
         case .failed: .failed(ended.error?.message)
         default: .done
         }
+        tape(thread) { emit(.turnEnded(Self.stop(ended), usage: nil)) }
         let last = (ended.items ?? []).reversed().lazy.compactMap { if case .agentMessage(let message) = $0, !message.text.isEmpty { message.text } else { nil } }.first
         childEnded(ended.id, thread: thread, as: state, says: last)
     }
@@ -2013,7 +2048,7 @@ actor CodexAppServerEngine: ChatEngine {
 
     private func emit(_ event: ChatEvent) {
         tally.withLock { $0 += 1 }
-        continuation.yield(nesting.map { .child(of: $0, event) } ?? event)
+        continuation.yield(taping.map { .work(of: $0, event) } ?? nesting.map { .child(of: $0, event) } ?? event)
     }
     /// The warnings held for a turn, now.
     private func say(_ notes: [ChatNote]) {

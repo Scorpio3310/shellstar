@@ -946,6 +946,10 @@ actor ClaudeStreamEngine: ChatEngine {
             case .toolUse(let call):
                 begin(call.id, name: call.name, parent: parent)
                 settle(call.id, input: call.input)
+                if let parent, !call.server {
+                    crew.runs(call.id, of: parent)
+                    tellAgents()
+                }
                 if !call.server, let found = calls[call.id], !found.hidden, !found.asked, !found.finished {
                     item(.toolUpdated(id: call.id, ChatToolUpdate(status: .running)), parent: parent)
                 }
@@ -1081,6 +1085,10 @@ actor ClaudeStreamEngine: ChatEngine {
         guard !call.finished else { return }
         call.finished = true
         calls[id] = call
+        if let parent = call.parent {
+            crew.ran(id, of: parent)
+            tellAgents()
+        }
         if call.hidden {
             // AskUserQuestion that never reached the person.
             if call.name == "AskUserQuestion", result.isError, !call.asked, !result.text.isEmpty {
@@ -1270,6 +1278,7 @@ actor ClaudeStreamEngine: ChatEngine {
         for var agent in crew.news() {
             guard !agent.call.isEmpty else { continue }
             var call = agent.call
+            agent.start = call
             while let above = calls[call]?.parent { (agent.by, call) = (agent.by ?? crew.task(of: above) ?? above, above) }
             agent.call = call
             if agent.task.isEmpty { agent.task = calls[call]?.title ?? "" }

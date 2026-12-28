@@ -16,6 +16,7 @@ extension Tests {
         chatAgentRecords()
         chatAgentRowHeights()
         try await chatCardRows()
+        try await agentWork()
     }
 
     /// In the frame a row is as tall whatever its agent does, in a narrow column and in a wide one, so that nothing under it moves

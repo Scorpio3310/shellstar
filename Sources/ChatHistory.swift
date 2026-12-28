@@ -129,8 +129,10 @@ struct ChatRecordTimes {
 /// transcript names its records in camelCase where the stream uses snake_case.
 enum ClaudeHistory {
     /// `pictures`: where the pictures of the person's messages are kept to be shown. Without it a message shows none.
-    static func events(_ lines: [Substring], folder: String, cut: Bool = false, pictures: URL? = nil) -> [ChatEvent] {
+    /// `agent`: the lines are a subagent's own (`<id>/subagents/agent-<its id>.jsonl`), where all is a helper's.
+    static func events(_ lines: [Substring], folder: String, cut: Bool = false, pictures: URL? = nil, agent: Bool = false) -> [ChatEvent] {
         var reader = Reader(folders: [folder], waiting: cut, pictures: pictures)
+        reader.agent = agent
         // A conversation that went back to an earlier message is read as it is now.
         for line in current(lines) { reader.take(line) }
         return reader.end()
@@ -184,6 +186,8 @@ enum ClaudeHistory {
         /// Of a file that was cut, nothing counts before the first prompt.
         var waiting: Bool
         let pictures: URL?
+        /// The file is a subagent's own.
+        var agent = false
         var events: [ChatEvent] = []
         var session: String?
         var model: String?
@@ -218,7 +222,7 @@ enum ClaudeHistory {
             guard line.contains("\"type\":"), let record = ClaudeStreamJSON.parse(line), let type = record["type"]?.string else { return }
             if session == nil, let id = record["sessionId"]?.string { session = id }
             // A helper's turn is its own: the main conversation has its call and its result.
-            guard record["isSidechain"]?.bool != true else { return }
+            guard record["isSidechain"]?.bool != true || agent else { return }
             switch type {
             case "user": user(record, line)
             case "assistant": assistant(record, line)

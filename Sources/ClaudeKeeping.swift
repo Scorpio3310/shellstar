@@ -444,6 +444,7 @@ extension ClaudeKeeping {
             : "\(lower.count) projects have values of their own, the lowest \(number(least.days, "day")): " + deletes
     }
     static func size(_ bytes: Int64) -> String { "The chats take \(bytes.formatted(.byteCount(style: .file).locale(Locale(identifier: "en_US")))) now." }
+    static let kept = "Claude Code keeps its chats for 10 years now."
 }
 
 private extension Date {

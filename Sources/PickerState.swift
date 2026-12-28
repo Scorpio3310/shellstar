@@ -164,6 +164,8 @@ struct Services: Sendable {
     var toolServers: @Sendable (String, String) -> [NetToolServer] = { NetToolServer.read($0, folder: $1) }
     /// Whether a harness has written a conversation down, so that it can go on with it: harness, folder and id.
     var recorded: @Sendable (String, String, String) -> Bool = { ChatSurface.recorded(harness: $0, folder: $1, session: $2) }
+    /// Where the app looks when Claude Code deletes a chat, and the clock. See `ClaudeKeeper`.
+    var keeping = ClaudeKeeping.Source()
 }
 
 /// A change to a model that this window asked for and has not seen the end of.
@@ -270,6 +272,8 @@ final class PickerState {
     let setup: ChatSetup
     /// What each project gives its new chats of the network. See `NetworkBook`.
     let networks: NetworkBook
+    /// When Claude Code deletes which chat, and the person's answer to that.
+    let keeper: ClaudeKeeper
     init(store: Store = Store(), handoff: @escaping @MainActor ([String]) async throws -> Void = { try await TerminalApp.open($0) },
          chats: @escaping @Sendable (String) -> [Chat] = { Sessions.list(for: $0) },
          fetch: @escaping @Sendable (any Engine, String) async -> Catalog = { await $0.catalog(for: $1) }, services: Services = Services(),
@@ -279,6 +283,7 @@ final class PickerState {
         chatSource = chats
         self.fetch = fetch
         self.services = services
+        keeper = ClaudeKeeper(services.keeping, letGo: store.letsClaudeChatsGo)
         self.engines = engines
         let first = engines(store.engine, store)
         engine = first
@@ -1958,6 +1963,8 @@ final class PickerState {
         if !restoresChats { setRestoresChats(true) }
         setNotifications(true)
         setNoticesStuck(true)
+        // The question may come again. What Keep Chats wrote is Claude Code's, and stays.
+        letClaudeChatsGo(false)
         setUndoKept(true)
         setFontFamily(TerminalFont.system)
         setFontSize(TerminalFont.standard)

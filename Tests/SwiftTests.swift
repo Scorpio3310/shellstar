@@ -936,6 +936,10 @@ struct Tests {
                 try renderApproval(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "keeping" {
+                try renderKeeping(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "fence" {
                 try renderFence(state, suffix) { try render($0, $1, $2, appearance) }
                 continue

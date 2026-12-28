@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Keep Chats: which chat Claude Code deletes first and when, the words for it, and the one line in its settings that keeps them.
 /// Everything is in made-up folders with dated files and a clock of its own; the account's ~/.claude is never looked at.
-/// SHELLSTAR_TEST_ONLY=keeping runs these alone.
+/// SHELLSTAR_TEST_ONLY=keeping runs these alone, and SHELLSTAR_RENDER_ONLY=keeping draws the line and the sheet.
 extension Tests {
     static func claudeKeeping(_ root: URL) async throws {
         let base = root.appendingPathComponent("keeping")
@@ -13,6 +13,9 @@ extension Tests {
         try keepingStates(base.appendingPathComponent("states"))
         keepingText()
         try keepingFile(base.appendingPathComponent("file"))
+        try await keepingLooks(base.appendingPathComponent("looks"))
+        try await keepingPage(base.appendingPathComponent("page"))
+        try await keepingSheet(base.appendingPathComponent("sheet"))
     }
 
     // MARK: A Mac of its own
@@ -62,6 +65,9 @@ extension Tests {
         func put(_ text: String, _ file: URL) throws {
             try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(text.utf8).write(to: file)
+        }
+        var source: ClaudeKeeping.Source {
+            .init(looks: true, places: { [places] in places }, root: { [projects] in projects }, now: { Self.now }, calendar: Self.calendar)
         }
     }
 
@@ -208,7 +214,7 @@ extension Tests {
         let lower = ClaudeKeeping.lower(names.map(own.folder))
         check(lower.count == 1 && lower.first?.folder == own.folder("shop") && lower.first?.days == 5, "Of the projects those with a lower number are told, the local file's before the shared one's")
         check(ClaudeKeeping.lower(names.map(own.folder), than: 5).isEmpty && ClaudeKeeping.lower(names.map(own.folder), than: 6).count == 1, "Lower than what holds now, where nothing is kept yet")
-        check(ClaudeKeeping.Places.here.user == ClaudeSettings.user && ClaudeKeeping.Places.here.managed == ClaudeSettings.managed, "The app looks where Claude Code does")
+        check(ClaudeKeeping.Places.here.user == ClaudeSettings.user && ClaudeKeeping.Places.here.managed == ClaudeSettings.managed && !ClaudeKeeping.Source().looks, "The app looks where Claude Code does, and the checks nowhere by themselves")
     }
 
     // MARK: The one line
@@ -315,6 +321,7 @@ extension Tests {
         try linked.put(old, dots)
         try fm.createSymbolicLink(atPath: linked.settings.path, withDestinationPath: "../dotfiles/claude.json")
         let link = KeepingFile(linked.settings)
+        check(ClaudeKeeping.File(linked.settings).words.hasSuffix("claude/settings.json, a link to " + shortened(ClaudeKeeping.real(dots.path)!)), "The sheet says where a link leads: \(ClaudeKeeping.File(linked.settings).words)")
         check(ClaudeKeeping.write(to: linked.settings) == .kept && text(dots) == new && KeepingFile(linked.settings).target == link.target && KeepingFile(linked.settings).inode == link.inode && beside(dots) == ["claude.json"], "A link stays the link it was, and the file it leads to has the line")
         let whole = try fresh(nil), elsewhere = whole.root.appendingPathComponent("elsewhere")
         try fm.moveItem(at: whole.claude, to: elsewhere)
@@ -324,7 +331,7 @@ extension Tests {
 
         // No file yet.
         let none = try fresh(nil)
-        check(ClaudeKeeping.write(to: none.settings) == .kept && text(none.settings) == "{\n  \"cleanupPeriodDays\": 3650\n}\n" && KeepingFile(none.settings).mode & 0o777 == 0o600, "Where there is no file, one is made with the line alone, for this account")
+        check(!ClaudeKeeping.File(none.settings).there && ClaudeKeeping.write(to: none.settings) == .kept && text(none.settings) == "{\n  \"cleanupPeriodDays\": 3650\n}\n" && KeepingFile(none.settings).mode & 0o777 == 0o600, "Where there is no file, one is made with the line alone, for this account")
         let nothing = none.root.appendingPathComponent("new/.claude/settings.json")
         check(ClaudeKeeping.write(to: nothing) == .kept && beside(nothing) == ["settings.json"], "also where Claude Code has no folder yet")
 
@@ -455,5 +462,233 @@ extension Tests {
         }
         stop.set(true)
         check(wrong.get() == 0 && looks.get() > 60, "Whoever reads it while it is written finds the old file or the new one, never less: \(looks.get()) looks")
+    }
+
+    // MARK: In the app
+
+    private static func soon(_ done: () -> Bool) async -> Bool {
+        let clock = ContinuousClock(), end = clock.now + .seconds(20)
+        while !done() {
+            if clock.now >= end { return false }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return true
+    }
+    /// A window that is never shown.
+    @MainActor private final class KeepingWindow {
+        let window: NSWindow
+        init(_ view: some View, _ size: CGSize) {
+            window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: view)
+        }
+        var elements: [Element] { window.contentView?.layoutSubtreeIfNeeded(); return Tests.elements(window) }
+        func has(_ text: String) -> Bool { elements.contains { $0.text == text } }
+        func button(_ text: String) -> Element? { elements.first { $0.role == "AXButton" && $0.text == text } }
+        var buttons: [String] { elements.filter { $0.role == "AXButton" && !$0.text.isEmpty }.map(\.text) }
+        func end() { window.contentView = nil; window.close() }
+    }
+
+    private static func keepingLooks(_ root: URL) async throws {
+        let mac = try KeepingMac(root)
+        try mac.chat("shop", "Fix the login loop", days: 25)
+        let scans = Shared(0), clock = Shared(KeepingMac.now)
+        var source = mac.source
+        source.root = { [projects = mac.projects] in scans.update { $0 += 1 }; return projects }
+        source.now = { clock.get() }
+        let keeper = ClaudeKeeper(source, letGo: false), places = [mac.place("shop"), mac.place("site")]
+        await keeper.look(places, records: [])
+        check(keeper.state == .standard && keeper.line?.title == "Fix the login loop" && scans.get() == 1, "The app looks which chat goes first")
+        try mac.chat("site", "Older", days: 28)
+        clock.set(KeepingMac.now.addingTimeInterval(3000))
+        await keeper.look(places, records: [])
+        check(keeper.line?.title == "Fix the login loop" && scans.get() == 1 && keeper.now == clock.get(), "Within an hour it reads no chats again, but counts the days by the clock")
+        clock.set(KeepingMac.now.addingTimeInterval(3600))
+        await keeper.look(places, records: [])
+        check(keeper.line?.title == "Older" && scans.get() == 2, "after that it does")
+        try fm.removeItem(at: keeper.going!.file)
+        await keeper.look(places, records: [])
+        check(keeper.line?.title == "Fix the login loop" && scans.get() == 3, "and at once when the chat it names has gone or was gone on with: the line never says what is no longer so")
+        for (text, state) in [(#"{"cleanupPeriodDays":30}"#, .set(days: 30)), (#"{"cleanupPeriodDays":7}"#, .set(days: 7)), (#"{"cleanupPeriodDays":0}"#, .paused), (#"{"cleanupPeriodDays":"90"}"#, .paused), ("{", .paused)] as [(String, ClaudeKeeping.State)] {
+            try mac.put(text, mac.settings)
+            await keeper.look(places, records: [])
+            check(keeper.state == state && keeper.line == nil && scans.get() == 3, "With a number in the settings, or settings that can't be read, no line comes and no chat is read: \(text)")
+        }
+        try mac.put("{}", mac.settings)
+        for file in [mac.managed, mac.managed.deletingPathExtension().appendingPathExtension("d").appendingPathComponent("a.json"), mac.places.server] {
+            try mac.put(#"{"cleanupPeriodDays":30}"#, file)
+            await keeper.look(places, records: [])
+            check(keeper.line == nil, "Nor with the organization's, wherever it stands: \(file.lastPathComponent)")
+            try fm.removeItem(at: file)
+        }
+        await keeper.look(places, records: [])
+        check(keeper.line?.title == "Fix the login loop", "Once none is there any more, the line is back")
+        let refused = ClaudeKeeper(source, letGo: true), before = scans.get()
+        await refused.look(places, records: [])
+        check(refused.state == .standard && refused.line == nil && scans.get() == before, "After Don't Keep there is none, and no chat is read for it")
+        await refused.look(places, records: [], anyway: true)
+        check(refused.line == nil && refused.going?.title == "Fix the login loop", "The sheet, asked for in Settings, says the facts all the same")
+        let still = ClaudeKeeper(ClaudeKeeping.Source(), letGo: false)
+        await still.look(places, records: [])
+        check(still.state == nil && still.line == nil, "Until the app has looked it says nothing")
+    }
+
+    private static func keepingPage(_ root: URL) async throws {
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        let mac = try KeepingMac(root.appendingPathComponent("claude-mac")), page = try await PageMac(root, "page", projects: ["shop", "site"]), state = page.state
+        try mac.chat(page.path("shop"), "Fix the login loop", days: 29)
+        let line = "Claude Code deletes “Fix the login loop” tomorrow.", nothing = KeepingFile(mac.settings)
+        state.keeper.source = mac.source
+        page.open("shop")
+        state.chats = sample
+        let shown = KeepingWindow(ProjectDetail(state: state), CGSize(width: 1100, height: 900))
+        defer { shown.end() }
+        check(await soon { shown.has(line) }, "The page has the line: \(shown.elements.map(\.text).filter { $0.contains("Claude Code") })")
+        check(shown.button("Keep Chats…")?.enabled == true && shown.elements.first { $0.text == line }?.help == "Claude Code deletes a chat 30 days after its last use, the next time it runs.", "with its button, and what it goes by")
+        let texts = shown.elements.map(\.text)
+        check((texts.firstIndex(of: "Project Settings…") ?? 99) < (texts.firstIndex(of: line) ?? 0) && (texts.firstIndex(of: line) ?? 99) < (texts.firstIndex(of: "Keep Chats…") ?? 0), "VoiceOver reads it after the line under the field, whole, and then the button")
+        // The page's own reading of the chats may come last, and it finds none here.
+        func first() async -> CGFloat? {
+            var height: CGFloat?
+            _ = await soon {
+                if state.chats.isEmpty { state.chats = sample }
+                height = shown.elements.first { $0.text.contains(sample[0].title) }?.frame.minY
+                return height != nil
+            }
+            return height
+        }
+        let with = await first()
+        check(shown.has(line), "The line stands there while the chats are measured")
+        state.letClaudeChatsGo()
+        check(await soon { !shown.has(line) }, "After Don't Keep the line is gone")
+        let without = await first()
+        check(with != nil && with == without, "The chats stand at the same height with it and without: \(with ?? -1) and \(without ?? -2)")
+        await state.settled()
+        check(state.store.letsClaudeChatsGo && KeepingFile(mac.settings) == nothing, "The no is the app's own record, and nothing is written at Claude Code's")
+        let later = PickerState(store: state.store, handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .offline) }, services: { var made = inert; made.keeping = mac.source; return made }())
+        later.reload()
+        await later.lookAtKeeping()
+        check(later.keeper.letGo && later.keeper.line == nil, "It holds after a new start too")
+        state.resetSettings()
+        await state.settled()
+        check(!state.keeper.letGo && !state.store.letsClaudeChatsGo && KeepingFile(mac.settings) == nothing, "Reset to Defaults takes the no away, and leaves Claude Code's file alone")
+        await state.lookAtKeeping()
+        page.open("site")
+        check(await soon { shown.has("Claude Code deletes “Fix the login loop” in shop tomorrow.") }, "Another project's page has the same line, with where the chat is")
+
+        // Narrow: nothing is cut, and the button goes under the words.
+        let long = String(repeating: "Move the cart to signals ", count: 4)
+        for width in [420, 360] as [CGFloat] {
+            let going = ClaudeKeeping.Going(title: long, place: .init(folder: "/s", name: "a-project-with-a-long-name"), file: URL(fileURLWithPath: "/none"), all: [.init(time: KeepingMac.now.addingTimeInterval(-26 * 86400), folder: "/s")])
+            let narrow = KeepingWindow(KeepChatsLine(going: going, folder: "", now: KeepingMac.now, calendar: KeepingMac.calendar) {}.font(.system(size: ProjectLineType.size)).frame(width: width), CGSize(width: width, height: 200))
+            let words = narrow.elements.first { $0.text.hasPrefix("Claude Code") }?.frame ?? .zero, button = narrow.button("Keep Chats…")?.frame ?? .zero
+            check(words.width <= width && words.height > 25 && button.maxY <= words.minY && button.width > 60, "At \(Int(width)) points the words wrap and the button stands under them: \(words) \(button)")
+            narrow.end()
+        }
+    }
+
+    private static func keepingSheet(_ root: URL) async throws {
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        let page = try await PageMac(root, "sheet", projects: ["shop", "site"]), state = page.state
+        func fresh(_ name: String, _ text: String?) throws -> KeepingMac {
+            let mac = try KeepingMac(root.appendingPathComponent("sheet-" + name))
+            if let text { try mac.put(text, mac.settings) }
+            for (days, project) in [(26.0, "shop"), (25, "site")] { try mac.chat(page.path(project), "Fix the login loop", days: days) }
+            state.keeper.source = mac.source
+            return mac
+        }
+        var kept: [String] = []
+        func open(_ written: ClaudeKeeping.Written? = nil) async -> KeepingWindow {
+            let made = KeepingWindow(KeepChatsSheet(state: state, written: written) { kept.append($0) }, CGSize(width: 480, height: 420))
+            _ = await soon { made.elements.contains { $0.text.contains("chats in 2 projects") } }
+            return made
+        }
+        let old = "{\n  \"model\": \"x\"\n}\n"
+        var mac = try fresh("a", old), before = KeepingFile(mac.settings), sheet = await open()
+        let path = shortened(mac.settings.path)
+        check(sheet.has("Claude Code deletes a chat 30 days after its last use. 2 chats in 2 projects go in the next 7 days, the first on 1 January."), "The sheet says what goes and when: \(sheet.elements.map(\.text).filter { !$0.isEmpty })")
+        check(sheet.has("cleanupPeriodDays 3650, 10 years, in \(path)"), "VoiceOver reads the line, what it means and the file it goes into")
+        check(sheet.buttons == ["Don't Keep", "Cancel", "Keep Chats"], "Its buttons are in this order: \(sheet.buttons)")
+        check(await soon { sheet.elements.contains { $0.text.hasPrefix("This holds for every project, and outside Shellstar too.") && $0.text.contains(" The chats take ") } }, "and what comes with it, with the room they take once that is known")
+        check(KeepingFile(mac.settings) == before, "Nothing is written by opening it")
+        check(sheet.button("Cancel")?.press() == true && KeepingFile(mac.settings) == before && !state.keeper.letGo, "nor by Cancel, which is no answer either")
+        check(sheet.button("Don't Keep")?.press() == true && state.keeper.letGo && KeepingFile(mac.settings) == before, "Don't Keep writes nothing there")
+        await state.settled()
+        check(sheet.button("Keep Chats")?.press() == true, "Keep Chats can be pressed")
+        check(await soon { kept == ["Claude Code keeps its chats for 10 years now."] } && (try? String(contentsOf: mac.settings, encoding: .utf8)) == "{\n  \"cleanupPeriodDays\": 3650,\n  \"model\": \"x\"\n}\n", "and that writes the line")
+        await state.settled()
+        check(state.keeper.state == .set(days: 3650) && state.keeper.line == nil && !state.keeper.letGo && !state.store.letsClaudeChatsGo, "The app has read it again: no line any more, and no no")
+        sheet.end()
+
+        mac = try fresh("b", nil)
+        before = KeepingFile(mac.settings)
+        sheet = await open()
+        check(sheet.has("Keep Chats makes Claude Code's settings file, with one line in it:") && KeepingFile(mac.settings) == before, "Where there is no file it says that one is made, and makes none before")
+        sheet.end()
+
+        mac = try fresh("c", old)
+        chmod(mac.settings.path, 0o444)
+        before = KeepingFile(mac.settings)
+        sheet = await open()
+        _ = sheet.button("Keep Chats")?.press()
+        check(await soon { sheet.has("This file is read-only, so nothing was written. Add the line yourself, where the file is made.") } && kept.count == 1 && KeepingFile(mac.settings) == before, "When it can't write, the sheet stays and says why")
+        check(sheet.buttons == ["Show File", "Copy Line", "Close"] && !sheet.elements.contains { $0.text.hasPrefix("This holds") }, "with ways on: \(sheet.buttons)")
+        sheet.end()
+        for (written, buttons) in [(.changed, ["Show File", "Try Again", "Close"]), (.there(90), ["Close"]), (.broken, ["Show File", "Copy Line", "Close"]), (.unfit, ["Show File", "Copy Line", "Close"])] as [(ClaudeKeeping.Written, [String])] {
+            let failed = await open(written)
+            check(failed.buttons == buttons && failed.has(ClaudeKeeping.fault(written)!), "\(ClaudeKeeping.fault(written)!) \(failed.buttons)")
+            failed.end()
+        }
+        // A project with a lower number of its own.
+        chmod(mac.settings.path, 0o644)
+        try mac.put(#"{"cleanupPeriodDays":14}"#, URL(fileURLWithPath: page.path("site") + "/.claude/settings.json"))
+        sheet = await open()
+        check(await soon { sheet.elements.contains { $0.text.hasSuffix("site has a value of its own, 14 days: a chat begun there still deletes older ones, in every project.") } }, "It says which project deletes sooner all the same")
+        _ = sheet.button("Keep Chats")?.press()
+        check(await soon { kept.last == "Claude Code keeps its chats for 10 years now. site has a value of its own, 14 days: a chat begun there still deletes older ones, in every project." }, "and says it again once the line is written: ten years are not the whole truth then")
+        sheet.end()
+        await page.end()
+    }
+
+
+    // MARK: The pictures
+
+    static func renderKeeping(_ state: PickerState, _ suffix: String, render: (AnyView, String, CGSize) throws -> Void) throws {
+        let root = fm.temporaryDirectory.appendingPathComponent("shellstar-keeping-" + UUID().uuidString), mac = try KeepingMac(root)
+        defer { try? fm.removeItem(at: root) }
+        func draw(_ name: String, width: CGFloat? = nil, _ view: some View) throws {
+            let whole = view.frame(width: width).padding(24).background(ChatColumn.tone(NSColor(white: 0.945, alpha: 1), NSColor(white: 0.075, alpha: 1))).environment(\.appearsActive, true)
+            try render(AnyView(whole), "Keeping-" + name + "-" + suffix, NSHostingView(rootView: whole).fittingSize)
+        }
+        func going(_ days: Double, _ title: String = "Fix the login loop", more: Int = 0) -> ClaudeKeeping.Going {
+            let time = KeepingMac.now.addingTimeInterval((days - 30) * 86400)
+            return .init(title: title, place: .init(folder: "/s/studio-site", name: "studio-site"), file: URL(fileURLWithPath: "/none"),
+                         all: (0 ... more).map { .init(time: time, folder: $0 % 3 == 0 ? "/s/studio-site" : "/s/\($0 % 3)") })
+        }
+        func line(_ going: ClaudeKeeping.Going, shown: String = "/s/studio-site") -> some View {
+            KeepChatsLine(going: going, folder: shown, now: KeepingMac.now, calendar: KeepingMac.calendar) {}.font(.system(size: ProjectLineType.size)).foregroundStyle(ChatInk.secondary)
+        }
+        let lines = VStack(spacing: 16) {
+            line(going(6)); line(going(1)); line(going(0.2)); line(going(-3)); line(going(-3, more: 11)); line(going(1), shown: "")
+        }
+        try draw("lines", width: 560, lines.padding(18).background(ChatColumn.page, in: RoundedRectangle(cornerRadius: 16, style: .continuous)))
+        try draw("line-narrow", width: 340, line(going(4, String(repeating: "Move the cart to signals ", count: 3)), shown: "").padding(18).background(ChatColumn.page, in: RoundedRectangle(cornerRadius: 16, style: .continuous)))
+        func sheet(_ written: ClaudeKeeping.Written? = nil, own: String? = nil) -> some View {
+            KeepChatsSheet(state: state, written: written, size: 1_200_000_000, own: own).background(Color(nsColor: .windowBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ChatLift.edge))
+        }
+        let before = state.keeper.source
+        defer { state.keeper.source = before }
+        var source = mac.source
+        source.looks = false
+        // The path of a home, not of this Mac's temporary folder.
+        source.places = { var places = mac.places; places.user = URL(fileURLWithPath: home + "/.claude/settings.json"); return places }
+        state.keeper.source = source
+        state.keeper.say(.standard, going(6, more: 11), now: KeepingMac.now)
+        try draw("sheet", sheet())
+        try draw("sheet-own", sheet(own: ClaudeKeeping.own([("studio-site", 14)])))
+        for (name, written) in [("read-only", .readOnly), ("broken", .broken), ("changed", .changed), ("there", .there(90)), ("unfit", .unfit)] as [(String, ClaudeKeeping.Written)] { try draw("sheet-" + name, sheet(written)) }
     }
 }

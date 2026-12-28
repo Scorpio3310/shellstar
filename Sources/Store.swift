@@ -462,6 +462,13 @@ struct Store {
     func setNoticesStuck(_ on: Bool) throws {
         try locked { try write(on ? "on\n" : "off\n", "stuck-chats") }
     }
+    /// Whether the person lets Claude Code go on deleting old chats: Don't Keep in the sheet of Keep Chats. No file is a question
+    /// that hasn't been answered.
+    var letsClaudeChatsGo: Bool { fm.fileExists(atPath: file("claude-chats-let-go").path) }
+    func setLetsClaudeChatsGo(_ on: Bool) throws {
+        guard on != letsClaudeChatsGo else { return }
+        try locked { if on { try write("on\n", "claude-chats-let-go") } else { try fm.removeItem(at: file("claude-chats-let-go")) } }
+    }
     /// Whether Aster stands over the composer in the Chat view, whether a small star stands there for each agent, and whether it
     /// moves. All of it is so, unless the file says off.
     var aster: Bool { aster(AsterSettings.shows) }

@@ -45,6 +45,8 @@ struct ProjectPage: View {
     /// The sheet of Keep to This Folder.
     @State private var keeping = false
     @State private var networking = false
+    /// The sheet of Keep Chats…
+    @State private var saving = false
     @State private var folder: ChatProject?
     @State private var foot: CGFloat?
 
@@ -107,6 +109,16 @@ struct ProjectPage: View {
         .onChange(of: state.fence(for: project.path).choice) { state.followFence() }
         .sheet(isPresented: $keeping) { FenceSheet(state: state) }
         .sheet(isPresented: $networking) { NetworkSheet(state: state, path: project.path) }
+        // Words of the last step, as the line itself has gone then.
+        .sheet(isPresented: $saving) { KeepChatsSheet(state: state) { state.notice = $0 } }
+        // At once, and on: days pass on a page that stays open.
+        .task(id: project.path) {
+            while !Task.isCancelled {
+                await state.lookAtKeeping()
+                try? await Task.sleep(for: .seconds(600))
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await state.lookAtKeeping() } }
     }
 
     /// What the page's chat is made of.
@@ -175,7 +187,7 @@ struct ProjectPage: View {
     private func choose() { state.drafts.panel = state.harness.unavailable.isEmpty ? .model : .harness }
 
     /// What there is to say besides, a line each, and none without it: what would keep the chat from beginning, what became of
-    /// its worktree, what the app says of the last step, an update of the harness, and a merge that git was stopped in.
+    /// its worktree, what the app says of the last step, a chat that Claude Code is about to delete, an update of the harness, and a merge that git was stopped in.
     @ViewBuilder private var notes: some View {
         let word = ProjectWord.of(state)
         VStack(spacing: 7) {
@@ -187,6 +199,9 @@ struct ProjectPage: View {
                     .lineLimit(4).fixedSize(horizontal: false, vertical: true)
             }
             if state.screen == .projects { Feedback(state: state) }
+            if let going = state.keeper.line {
+                KeepChatsLine(going: going, folder: project.path, now: state.keeper.now, calendar: state.keeper.source.calendar) { saving = true }
+            }
             if let note = state.harnessNote(state.upgrade), !note.warns {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Image(systemName: "arrow.down.circle").accessibilityHidden(true)

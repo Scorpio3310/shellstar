@@ -1316,6 +1316,8 @@ struct ChatQueuedMessage: Equatable, Identifiable, Sendable {
     var at = Date()
     /// What was known of one that is kept as the composer closed: whether the harness had it then.
     var left: KeptComposer.Message.Left?
+    /// Why it waits for the person though it was given: "OpenCode answered with an error".
+    var why: String?
     /// The harness had it as the app went, and nothing says whether the model read it.
     var doubted = false
     /// The turn is stopped for it, and it says so to the model.

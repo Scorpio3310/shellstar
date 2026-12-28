@@ -293,6 +293,12 @@ struct ChatTranscript: Equatable, Sendable {
         // Heard above, for the chat alone (`ChatFollowing`), or an agent's own.
         case .agent, .unread, .unfollowed, .work:
             break
+        case .unsaid(let id, _, _):
+            guard let place = places[id], case .user = turns[place.turn].items[place.item].content else { return }
+            turns[place.turn].items.remove(at: place.item)
+            for (at, item) in turns[place.turn].items.enumerated() { places[item.id] = Place(turn: place.turn, item: at) }
+            places[id] = nil
+            weight = .of(turns)
         }
     }
 

@@ -184,6 +184,9 @@ actor AcpEngine: ChatEngine {
         var given = false
         /// The prompt it was given with.
         var request: Int?
+        /// How often its own request came back with an error, and when it was written.
+        var fell = 0
+        var at = Date()
         /// The same with the line that a step was stopped for it.
         var stopping: Added {
             var words = message
@@ -192,9 +195,15 @@ actor AcpEngine: ChatEngine {
                 guard case .object(var members) = part, let text = members["text"]?.string else { return part }
                 members["text"] = .string(ChatMidway.stopping(text))
                 return .object(members)
-            }, given: given, request: request)
+            }, given: given, request: request, fell: fell, at: at)
         }
     }
+    /// The messages whose own request has no answer yet, by that. The chat has them as read already: an error may still come (`fell`).
+    private var unsure: [Int: [Added]] = [:]
+    /// How a prompt of the turn was answered that went well, while another one is open.
+    private var well: Result<AcpJSON, Acp.Failure>?
+    /// The requests that nobody waits for any more: their answer took too long.
+    private var expired: Set<Int> = []
     /// The prompt under way is being cancelled, and not the turn: what waits goes in its place.
     private var passing = false
     /// The calls that ran as the person stopped the step for a message: they were stopped, whatever the agent says of them.
@@ -508,7 +517,9 @@ actor AcpEngine: ChatEngine {
             one.given = true
             added.append(one)
             let words: [String: AcpJSON] = ["sessionId": .string(session), "expectedRunId": .string(gooseRun), "prompt": .array(one.prompt)]
-            if (try? await request("_goose/unstable/session/steer", .object(words))) == nil, let place = added.firstIndex(where: { $0.id == one.id }) {
+            // One that has no answer in time may be there all the same: Goose says so as the model reads it.
+            let asked = nextID
+            if (try? await request("_goose/unstable/session/steer", .object(words))) == nil, !expired.contains(asked), let place = added.firstIndex(where: { $0.id == one.id }) {
                 added[place].given = false
                 stepped()
             }
@@ -553,11 +564,68 @@ actor AcpEngine: ChatEngine {
         }
         return id
     }
-    /// A prompt that was to join the turn was refused, and the turn goes on: the message waits for the end of the step instead.
-    private func refused(_ request: Int) {
-        guard let place = added.firstIndex(where: { $0.request == request }) else { return }
-        (added[place].given, added[place].request) = (false, nil)
-        stepped()
+    /// A message's own request came back with an error, before its step was over or long after: OpenCode 1 answers so now and then, and the
+    /// model never gets it. A message is where the model read it, or it waits: so it leaves the chat again, if it stood there, and is given
+    /// once more, after the step under way or, with nothing else open in the turn, at once. After a second error it waits for the person,
+    /// and at once where nothing says whether it arrived: given on a guess, the model might have it twice.
+    private func fell(_ ones: [Added], shown: Bool, in turn: String, _ result: Result<AcpJSON, Acp.Failure>) {
+        added.removeAll { one in ones.contains { $0.id == one.id } }
+        // The turn stays open until it is known what becomes of them.
+        let open = -nextID
+        nextID += 1
+        prompts[open] = turn
+        Task {
+            var left: [Added] = [], unknown: [Added] = []
+            for one in ones {
+                switch await arrived(one, result) {
+                case true?: if !shown { say(one) }
+                case false?: left.append(one)
+                case nil: unknown.append(one)
+                }
+            }
+            prompts[open] = nil
+            guard self.turn == turn, !ended else { return }
+            let ends = turn == stopped || stopping
+            let name = Harness.named(harness).name
+            for one in unknown { emit(.unsaid(id: one.id, kept: !ends, why: "\(name) answered with an error")) }
+            for one in left where ends || one.fell > 0 { emit(.unsaid(id: one.id, kept: !ends, why: "\(name) didn’t take it, twice")) }
+            let again: [Added] = ends ? [] : left.filter { $0.fell == 0 }.map { one in
+                var one = one
+                (one.fell, one.given, one.request) = (1, false, nil)
+                return one
+            }
+            if !again.isEmpty {
+                if !prompts.values.contains(turn), let session, let request = prompt(again.flatMap(\.prompt), in: turn, session) {
+                    if !shown { again.forEach(say) }
+                    unsure[request] = again
+                } else {
+                    if shown { for one in again { emit(.unsaid(id: one.id, kept: false, why: nil)) } }
+                    added += again
+                    stepped()
+                }
+            }
+            guard !prompts.values.contains(turn) else { return }
+            if turn == stopped { close(.cancelled) } else { answered(turn, well ?? result) }
+        }
+    }
+    private func say(_ one: Added) {
+        endSegment()
+        emit(.user(id: one.id, one.message))
+    }
+    /// Whether the agent has the message, though it answered with an error: an answer that only refuses it tells, and OpenCode's database.
+    /// Nil where neither does.
+    private func arrived(_ one: Added, _ result: Result<AcpJSON, Acp.Failure>) async -> Bool? {
+        if case .failure(let failure) = result, failure.refuses { return false }
+        if harness == "opencode", let session, let text = one.prompt.first?["text"]?.string {
+            let databases = databases
+            // It may be in the middle of something for a moment.
+            for look in 0 ..< 3 {
+                if look > 0 { try? await Task.sleep(for: .milliseconds(200)) }
+                let told = await VibeCrew.away { databases().compactMap { AcpHistory.opencodeHas(text, in: session, since: one.at, at: $0) } }
+                if !told.isEmpty { return told.contains(true) }
+            }
+        }
+        return nil
     }
 
     /// How long nothing more has to come after a call for its step to be over. In a program that the model wrote, as Mistral Vibe's,
@@ -598,9 +666,11 @@ actor AcpEngine: ChatEngine {
     private func readGiven(_ most: Int = .max) {
         let read = added.filter(\.given).prefix(most)
         guard !read.isEmpty else { return }
-        endSegment()
         added.removeAll { one in read.contains { $0.id == one.id } }
-        for one in read { emit(.user(id: one.id, one.message)) }
+        for one in read {
+            if let request = one.request, prompts[request] != nil { unsure[request, default: []].append(one) }
+            say(one)
+        }
     }
 
     /// Cancels the prompt under way for what waits. A turn that no prompt is in, which the agent began by itself, takes it as it is.
@@ -628,7 +698,9 @@ actor AcpEngine: ChatEngine {
         let cut = !met.isEmpty, going = added.filter { !$0.given }.map { cut ? $0.stopping : $0 }
         met = []
         // As the app goes, what waits stays with the chat, which keeps it.
-        guard !stopping, let session, !going.isEmpty, prompt(going.flatMap(\.prompt), in: turn, session) != nil else { return false }
+        guard !stopping, let session, !going.isEmpty, let request = prompt(going.flatMap(\.prompt), in: turn, session) else { return false }
+        // OpenCode 1 may answer this one with an error too.
+        if adding == .joins { unsure[request] = going }
         added.removeAll { !$0.given }
         endSegment()
         // One that the agent says nothing more of would keep the next step from ever being over.
@@ -933,6 +1005,8 @@ actor AcpEngine: ChatEngine {
             return ChatModelOption(id: choice.value, name: choice.name, description: choice.description, engineModel: local)
         }
         let efforts = (effortOption?.choices.map(\.value) ?? []).count > 1 ? effortOption?.choices.map(\.value) ?? [] : []
+        // This version may take a message in another way than the harness's others, as OpenCode 2 does.
+        let between = adding == .between
         offered.withLock { offered in
             if !modes.isEmpty { offered.modes = modes }
             offered.models = models
@@ -942,6 +1016,7 @@ actor AcpEngine: ChatEngine {
             can.effort = !efforts.isEmpty
             can.modes = !offered.modes.isEmpty
             can.compacts = Self.compactCommand(offered.commands) != nil
+            if between { can.adding = .kept }
             offered.capabilities = can
         }
     }
@@ -1009,6 +1084,7 @@ actor AcpEngine: ChatEngine {
 
     private func expire(_ id: Int, name: String) {
         guard let waiter = waiters.removeValue(forKey: id) else { return }
+        expired.insert(id)
         waiter.resume(throwing: greeted ? ChatEngineError.refused("\(name) did not answer in time.") : .unread(.silent))
     }
 
@@ -1216,7 +1292,11 @@ actor AcpEngine: ChatEngine {
         case .unreadable: break
         case .response(let id, let result):
             if let turn = prompts.removeValue(forKey: id) {
-                if case .failure = result, prompts.values.contains(turn) { return refused(id) }
+                let shown = unsure.removeValue(forKey: id), ones = shown ?? added.filter { $0.request == id && $0.given }
+                if case .failure = result, self.turn == turn {
+                    if !ones.isEmpty { return fell(ones, shown: shown != nil, in: turn, result) }
+                    if prompts.values.contains(turn) { return }
+                }
                 return answered(turn, result)
             }
             guard let waiter = waiters.removeValue(forKey: id) else { return }
@@ -1260,7 +1340,11 @@ actor AcpEngine: ChatEngine {
 
     /// A prompt's answer: the turn it went into ends, once every prompt of it has its answer.
     private func answered(_ turn: String, _ result: Result<AcpJSON, Acp.Failure>) {
-        guard prompts.values.contains(turn) == false, self.turn == turn else { return }
+        guard self.turn == turn else { return }
+        guard !prompts.values.contains(turn) else {
+            if case .success = result { well = result }
+            return
+        }
         if passing, turn != stopped, case .success = result, passed(turn) { return }
         let stop: ChatTurn.Stop
         switch result {
@@ -2409,7 +2493,7 @@ actor AcpEngine: ChatEngine {
         failedRequests = 0
         // What the agent had and has answered with the turn was read, though it said no word of it.
         if [.endTurn, .maxTokens].contains(stop), [.joins, .command].contains(adding) { readGiven() }
-        (added, passing, saying, ceased, met, heldBack, endedAt) = ([], false, nil, [], [], [], nil)
+        (added, passing, saying, ceased, met, heldBack, endedAt, unsure, well) = ([], false, nil, [], [], [], nil, [:], nil)
         turn = nil
         held = nil
         crewTold = nil

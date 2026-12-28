@@ -194,6 +194,8 @@ final class ChatSessionController {
     @ObservationIgnored let outside: OutsideWatch
     /// A queued message the person chose to send now: it goes as soon as the turn it stopped has ended.
     var jumping: ChatQueuedMessage?
+    /// The waiting messages that were read in the turn that runs, by the engine's ids: one may turn out not to have been (`unsaid`).
+    @ObservationIgnored var readNow: [String: ChatQueuedMessage] = [:]
     /// The app is on its way out and has written down what waits here: nothing of it is given to the harness any more.
     @ObservationIgnored var leaving = false { didSet { if !leaving, oldValue { give() } } }
     /// A count of the messages the person sent themselves, from the composer or with Send Now: the column goes to its
@@ -1627,6 +1629,7 @@ final class ChatSessionController {
         let event = named(answering(event, run: run))
         transcript.apply(event)
         if case .user(let id, _) = event, !queued.isEmpty { read(id) }
+        if case .unsaid(let id, let kept, let why) = event { unsaid(id, kept: kept, why: why) }
         if !replaying {
             switch event {
             case .usage, .turnEnded(_, .some): if let usage = transcript.usage { counted(usage, at: came) }

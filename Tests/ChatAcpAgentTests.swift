@@ -18,14 +18,14 @@ final class MadeProgram: Sendable {
         self.answer = answer
     }
 
-    /// An ACP agent that answers `initialize`, says `session` as it opens one, and `other` for the rest and for a
+    /// An ACP agent that answers `initialize`, says `session` as it opens one, and `other` for the rest, for `initialize` and for a
     /// session it loads, true for a request it has answered. One it hasn't is answered with nothing in it, but for a prompt, which waits.
     static func acp(_ session: String, version: Int = 1, _ other: @escaping @Sendable (MadeProgram, String, AcpJSON) -> Bool = { _, _, _ in false }) -> MadeProgram {
         MadeProgram { program, line in
             guard let said = AcpJSON.parse(line) else { return }
             switch said["method"]?.string {
             case "initialize"?:
-                program.reply(said, #"{"protocolVersion":\#(version),"agentCapabilities":{"loadSession":true}}"#)
+                if !other(program, "initialize", said) { program.reply(said, #"{"protocolVersion":\#(version),"agentCapabilities":{"loadSession":true}}"#) }
             case "session/new"?: program.reply(said, #"{"sessionId":"ses_1",\#(session)}"#)
             case "session/load"?:
                 if !other(program, "session/load", said) { program.reply(said, "{\(session)}") }

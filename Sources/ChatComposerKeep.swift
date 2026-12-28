@@ -189,6 +189,12 @@ struct KeptComposer: Codable, Equatable, Sendable {
         var room = Self.budget - draft.text.utf8.count, queued: [Message] = []
         // A failure that the project's check was to send back goes with the check, which a quit ends.
         var waiting = conversation.queued.filter { !$0.returned }
+        // What the model has read in the turn that runs is in the records, unless its harness never wrote it down.
+        waiting.insert(contentsOf: conversation.readNow.values.sorted { $0.at < $1.at }.map { read in
+            var read = read
+            read.left = Message.Left(written: read.at, step: true, given: true, said: max(0, ChatMidway.times(read.text, in: conversation.transcript.turns.suffix(1)) - 1))
+            return read
+        }, at: 0)
         // One that is on its way as the next message is neither in the queue nor in the records yet.
         if let next = conversation.jumping { waiting.insert(next, at: 0) }
         if let sent = conversation.underway {
@@ -198,7 +204,7 @@ struct KeptComposer: Codable, Equatable, Sendable {
         }
         for message in waiting.prefix(Self.most) {
             var kept = Message(message.text, message.attachments)
-            kept.left = message.left ?? Message.Left(written: message.at, step: message.when == .step, given: message.given != nil,
+            kept.left = message.left ?? Message.Left(written: message.at, step: message.when == .step, given: message.given != nil || message.why != nil,
                                                      said: ChatMidway.times(message.text, in: conversation.transcript.turns.suffix(1)))
             guard kept.text.utf8.count <= room else { continue }
             room -= kept.text.utf8.count

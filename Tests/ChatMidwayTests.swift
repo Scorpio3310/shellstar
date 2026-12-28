@@ -63,6 +63,7 @@ extension Tests {
         try await chatMidwayBetween()
         try await chatMidwayBetweenTurns()
         try await chatMidwayOwnWays()
+        try await chatMidwayFell()
         try await chatMidwayAgain()
         try await chatMidwayPi()
         try await chatMidwayCodex()
@@ -285,7 +286,18 @@ extension Tests {
         chat = await watch.wait { $0.openTurn == nil }
         check(open && chat.turns.map(\.stop) == [.endTurn], "opencode: the turn is over once all its prompts are: \(open) \(chat.turns.map(\.stop))")
         await engine.stop()
-        // OpenCode 2 refuses it. The turn goes on, and the message waits for the end of the step.
+        // OpenCode 2 has no such way, and says its version as it starts: the app keeps the message, and has it at once.
+        for (version, takes) in [("1.19.6", ChatTakes.given), ("2.6.7", .kept)] {
+            agent = StepAgent("opencode", other: { program, method, said in
+                guard method == "initialize" else { return false }
+                program.reply(said, #"{"protocolVersion":1,"agentInfo":{"name":"OpenCode","version":"\#(version)"},"agentCapabilities":{}}"#)
+                return true
+            })
+            (engine, watch) = try await begun(agent, "opencode")
+            check(engine.capabilities.adding == takes, "opencode \(version): what the chat may do with a message until it is read: \(engine.capabilities.adding)")
+            await engine.stop()
+        }
+        // One whose version isn't known refuses it. The turn goes on, and the message waits for the end of the step.
         agent = StepAgent("opencode", takes: { agent, said in if agent.prompts.count == 2 { agent.refuse(said, "Session already has an active ACP prompt") } })
         (engine, watch) = try await begun(agent, "opencode")
         agent.begin("a")
@@ -368,6 +380,138 @@ extension Tests {
 
     /// A conversation that the agent says again: a message read within a turn stays in it, by its line, and what Copilot in its Autopilot
     /// told itself, in messages that say nothing, is no message.
+    /// OpenCode 1 answers a message's own request with an error now and then, before the step is over or long after. The message is where
+    /// the model read it, or it waits: never both, and never neither.
+    static func chatMidwayFell() async throws {
+        let folder = fm.temporaryDirectory.appendingPathComponent("midway-fell-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        let error = "Internal error: OpenCode service failure", told = ChatMidway.told("Also the tax")
+        enum When: CaseIterable { case before, at, after, atEnd, twice, twiceAtEnd, there, unread, shapeless, forbidden, refused, stopped }
+        func row(_ id: String, _ session: String, _ text: String) -> String {
+            "INSERT INTO part VALUES ('\(id)', 'm', '\(session)', \(Int(Date().timeIntervalSince1970 * 1000)), 0, '{\"type\":\"text\",\"text\":\"\(text.replacingOccurrences(of: "\n", with: "\\n"))\"}')"
+        }
+        for when in When.allCases {
+            let agent = StepAgent("opencode"), database = folder.appendingPathComponent("\(when).db")
+            let engine = AcpEngine(harness: "opencode", grace: .milliseconds(600), databases: { [database] }) { _, _ in agent.program.agent }
+            let chat = ChatSessionController(harness: "opencode", folder: "/p", model: "demo-model") { _ in engine }
+            let was = ChatSessionController.graceful
+            defer { ChatSessionController.graceful = was }
+            ChatSessionController.graceful = .milliseconds(30)
+            // The session is there, and the message isn't, unless the case says otherwise. Another session has the same words.
+            let table = "CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT)"
+            if when == .shapeless { _ = Self.database(database, ["CREATE TABLE part (id TEXT, session TEXT)"]) }
+            else if when != .unread { _ = Self.database(database, [table, row("1", "ses_1", "Go"), row("2", "ses_2", told)] + (when == .there ? [row("3", "ses_1", told)] : [])) }
+            func users() -> [String] { Self.users(chat.transcript).filter { !$0.hasPrefix("“") } }
+            /// The message stands in the chat, or it waits.
+            func once() -> Bool { users().count { $0 == "Also the tax" } + chat.queued.count { $0.text == "Also the tax" } == 1 }
+            try await chat.send("Go")
+            agent.begin("a")
+            _ = await commandSoon { chat.transcript.item("a") != nil }
+            chat.draft = "Also the tax"
+            try await chat.enter()
+            _ = await commandSoon { agent.prompts.count == 2 && chat.queued.first?.given?.isEmpty == false }
+            var ones = [once()]
+            func read() async { _ = await commandSoon { users().last == "Also the tax" }; ones.append(once()) }
+            func waits(_ kept: Bool) async { _ = await commandSoon { chat.queued.first?.kept == kept && users().last != "Also the tax" }; ones.append(once()) }
+            func over() async { _ = await commandSoon { chat.status == .idle }; ones.append(once()) }
+            var well = false, how = ""
+            switch when {
+            case .before, .at:
+                if when == .at { agent.end("a") }
+                agent.refuse(agent.prompts[1], error)
+                if when == .before { try await Task.sleep(for: .milliseconds(60)); ones.append(once()); agent.end("a") }
+                // It goes in after the step then, in place of the prompt.
+                _ = await commandSoon { agent.prompts.count == 3 }
+                await read()
+                agent.over(2)
+                await over()
+                well = agent.words.last == told && agent.cancels == 1 && users() == ["Go", "a", "Also the tax"]
+            case .after:
+                agent.end("a")
+                await read()
+                agent.begin("b")
+                _ = await commandSoon { chat.transcript.item("b") != nil }
+                agent.refuse(agent.prompts[1], error)
+                await waits(false)
+                how = "\(users())"
+                agent.end("b")
+                await read()
+                agent.over(2)
+                await over()
+                well = how == "\(["Go", "a", "b"])" && agent.words.last == told && users() == ["Go", "a", "b", "Also the tax"]
+            case .atEnd, .twiceAtEnd:
+                agent.end("a")
+                await read()
+                agent.over(0)
+                try await Task.sleep(for: .milliseconds(60))
+                agent.refuse(agent.prompts[1], error)
+                // Nothing else is open in the turn: it goes at once.
+                _ = await commandSoon { agent.prompts.count == 3 }
+                ones.append(once())
+                if when == .atEnd { agent.over(2) } else { agent.refuse(agent.prompts[2], error) }
+                await over()
+                well = agent.words.last == told && agent.cancels == 0 && chat.turns.last?.stop == .endTurn && (when == .atEnd ? users().last == "Also the tax" && chat.queued.isEmpty : chat.queued.map(\.kept) == [true] && chat.resting)
+            case .twice:
+                agent.refuse(agent.prompts[1], error)
+                agent.end("a")
+                _ = await commandSoon { agent.prompts.count == 3 }
+                await read()
+                agent.refuse(agent.prompts[2], error)
+                await waits(true)
+                await over()
+                try await Task.sleep(for: .milliseconds(80))
+                well = agent.prompts.count == 3 && chat.queued.map(\.kept) == [true] && chat.resting && ChatQueuedRow.resting(1, doubted: chat.queued.count(where: \.doubted)) == "Not sent yet" && users() == ["Go", "a"]
+            case .there:
+                // OpenCode has written it down all the same: it isn't given twice.
+                agent.refuse(agent.prompts[1], error)
+                await read()
+                agent.end("a")
+                agent.over(0)
+                await over()
+                well = agent.prompts.count == 2 && users() == ["Go", "a", "Also the tax"] && chat.queued.isEmpty && chat.turns.last?.stop == .endTurn
+            case .unread, .shapeless, .forbidden:
+                // Nothing says whether it arrived: it isn't given on a guess, and waits for the person with the reason.
+                if when == .forbidden { try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: database.path) }
+                agent.end("a")
+                await read()
+                agent.refuse(agent.prompts[1], error)
+                _ = await commandSoon { chat.queued.first?.kept == true }
+                ones.append(once())
+                how = "\(chat.queued.first?.why ?? "-")"
+                agent.over(0)
+                await over()
+                try await Task.sleep(for: .milliseconds(80))
+                well = how == "OpenCode answered with an error" && agent.prompts.count == 2 && agent.cancels == 0 && users() == ["Go", "a"] && chat.queued.map(\.kept) == [true] && chat.resting
+                    && ChatQueuedRow.resting(1, doubted: 0) == "Not sent yet" && chat.turns.last?.stop == .endTurn && KeptComposer(chat)?.queued.first?.left?.given == true
+                // The person's Send gives it.
+                chat.sendResting()
+                _ = await commandSoon { agent.prompts.count == 3 }
+                await read()
+                well = well && agent.words.last == "Also the tax" && chat.queued.isEmpty
+            case .refused:
+                // An answer that turns the request down is no riddle, whatever the database says.
+                try fm.removeItem(at: database)
+                agent.refuse(agent.prompts[1], "Session already has an active ACP prompt")
+                agent.end("a")
+                await read()
+                agent.over(2)
+                await over()
+                well = agent.words.last == told && agent.cancels == 1 && users() == ["Go", "a", "Also the tax"]
+            case .stopped:
+                agent.end("a")
+                await read()
+                await chat.stop()
+                agent.refuse(agent.prompts[1], error)
+                _ = await commandSoon { chat.status == .idle }
+                well = agent.prompts.count == 2
+            }
+            how += " \(agent.words.count) prompts, \(agent.cancels) cancels, \(users()), waits \(chat.queued.map { "\($0.text) \($0.kept)" }), \(String(describing: chat.turns.last?.stop))"
+            check(well && (when == .stopped || ones.allSatisfy { $0 }), "opencode: an error for the message's own request, \(when): \(ones) \(how)")
+            await chat.end()
+        }
+    }
+
     static func chatMidwayAgain() async throws {
         let agent = StepAgent("copilot", other: { program, method, said in
             guard method == "session/load" else { return false }

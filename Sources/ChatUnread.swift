@@ -183,7 +183,7 @@ struct ChatFollowing: Equatable, Sendable {
             said(words: false)
         case .cleared:
             turns = [:]
-        case .session, .ended, .time, .usage, .messageStopped, .commands, .title, .unread, .unfollowed:
+        case .session, .ended, .time, .usage, .messageStopped, .commands, .title, .unread, .unfollowed, .unsaid:
             break
         }
         return nil

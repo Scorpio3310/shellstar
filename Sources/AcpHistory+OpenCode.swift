@@ -112,6 +112,22 @@ extension AcpHistory {
             return waits ?? .waits(nil)
         }
     }
+    /// Whether the session has a message with those words that was written down since then. Only that session's own parts are read, and the
+    /// database is opened for reading alone. Nil where it can't be told: it can't be opened, has another shape, or doesn't know the session.
+    static func opencodeHas(_ text: String, in session: String, since: Date, at url: URL) -> Bool? {
+        Usage.consult(url) { database -> Bool? in
+            guard Histories.columns(of: "part", in: database).isSuperset(of: ["session_id", "time_created", "data"]) else { return nil }
+            let query = """
+                SELECT CAST(COUNT(*) AS TEXT), CAST(COALESCE(SUM(time_created >= CAST(?2 AS INTEGER) AND json_valid(data) AND json_extract(data, '$.type') = 'text'
+                AND json_extract(data, '$.text') = ?3), 0) AS TEXT) FROM part WHERE session_id = ?1
+                """
+            guard let found = Histories.rows(database, query, [session, String(Int((since.timeIntervalSince1970 - 1) * 1000)), text], { row -> (all: String, same: String)? in
+                guard let all = Histories.text(row, 0), let same = Histories.text(row, 1) else { return nil }
+                return (all, same)
+            })?.first, found.all != "0" else { return nil }
+            return found.same != "0"
+        }
+    }
     /// What changes with everything OpenCode writes down of a session: how many parts it has, and when the newest was written.
     static func opencodeStamp(_ session: String, at url: URL) -> String? {
         guard OpenCodeStore.names(session) else { return nil }

@@ -468,6 +468,9 @@ enum ChatEvent: Equatable, Sendable {
 
     /// The person's message, as the app sent it or the program repeated it. The same id again replaces it.
     case user(id: String, ChatUserMessage)
+    /// The model didn't get that message after all, as its harness says only now: it leaves the chat and waits again. `kept`: it
+    /// waits for the person, as it was given twice or nothing says whether it arrived; `why` tells which.
+    case unsaid(id: String, kept: Bool, why: String?)
     /// More of the model's answer, added to the open item. An item that is whole already takes no more.
     case textDelta(id: String, String)
     /// The model's answer whole, which replaces what the pieces added up to.

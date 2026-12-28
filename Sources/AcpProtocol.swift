@@ -45,6 +45,9 @@ enum Acp {
             return said.isEmpty ? details : said
         }
 
+        /// The request itself was turned down, and nothing of it was begun.
+        var refuses: Bool { [-32600, Acp.notFound, -32602].contains(code) || message.contains("already has an active") }
+
         /// What it says for the chat: its words, and for `auth_required` words that say a sign-in (`ChatProblem.signsIn`)
         /// whatever the agent's own are, such as Mistral Vibe's "Sign in to Mistral to continue.", after the protocol's
         /// name for it.

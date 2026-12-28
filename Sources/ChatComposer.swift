@@ -808,6 +808,10 @@ struct ChatQueuedRow: View {
             Text(words).lineLimit(1).truncationMode(.tail).foregroundStyle(held ? AnyShapeStyle(Color.primary) : AnyShapeStyle(.primary))
             Spacer(minLength: 4)
             if let time { timing(time, now) }
+            if let why = message.why {
+                Text(why).font(.system(size: type.meta)).lineLimit(1).truncationMode(.tail).layoutPriority(1).padding(.horizontal, 6)
+                    .help(why + ". It was taken out of the chat, as nothing shows that the model has read it. Send gives it once more.")
+            }
             if message.doubted, count > 1 { Text("May have been read").font(.system(size: type.meta)).lineLimit(1).fixedSize().padding(.horizontal, 6) }
             if time?.fixed != true { buttons }
         }
@@ -820,7 +824,7 @@ struct ChatQueuedRow: View {
         .onHover { hovered = $0; over($0) }
         .contextMenu { if time?.fixed != true { menu(now) } }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Queued: " + words + (time.map { ". " + $0.words } ?? ""))
+        .accessibilityLabel("Queued: " + words + (time.map { ". " + $0.words } ?? "") + (message.why.map { ". " + $0 } ?? ""))
         .accessibilityActions {
             if time?.fixed != true {
                 Button("Edit", action: edit)

@@ -194,7 +194,13 @@ extension ChatSessionController {
         case .went: reached(message.id)
         case .waits(let id, let stays):
             // The model may have it already.
-            if transcript.item(id) != nil { reached(message.id) } else { change(message.id) { ($0.given, $0.stays) = (id, stays) } }
+            if transcript.item(id) != nil {
+                change(message.id) { $0.given = id }
+                reached(message.id)
+            } else if transcript.openTurn == nil, !stays {
+                // The turn ended before the harness had said that it takes it.
+                change(message.id) { ($0.given, $0.when) = (nil, .end) }
+            } else { change(message.id) { ($0.given, $0.stays) = (id, stays) } }
         }
         if transcript.openTurn == nil, phase == .running { afterTurn() }
     }
@@ -205,11 +211,21 @@ extension ChatSessionController {
     }
     private func reached(_ id: UUID) {
         guard let place = queued.firstIndex(where: { $0.id == id }) else { return }
-        wrote(queued.remove(at: place).text)
+        let message = queued.remove(at: place)
+        if let given = message.given, !given.isEmpty { readNow[given] = message }
+        wrote(message.text)
+    }
+    /// It didn't get to the model after all: it waits again, for its next try, or, `kept`, for the person's Send.
+    func unsaid(_ id: String, kept: Bool, why: String? = nil) {
+        let place = queued.firstIndex { $0.given == id }
+        guard var message = place.map({ queued.remove(at: $0) }) ?? readNow.removeValue(forKey: id) else { return }
+        (message.given, message.when, message.kept, message.why) = (kept ? nil : id, kept ? .end : .step, kept, kept ? why : nil)
+        queued.insert(message, at: place ?? 0)
     }
 
     /// The turn is over: what was given and not read is the app's again, unless the harness begins the next turn with it.
     func givenBack(_ stop: ChatTurn.Stop) {
+        readNow = [:]
         for place in queued.indices where queued[place].given != nil && queued[place].given != "" && (stop == .cancelled || !queued[place].stays) {
             (queued[place].given, queued[place].stays, queued[place].when) = (nil, false, .end)
         }

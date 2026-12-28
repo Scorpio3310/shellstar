@@ -13,6 +13,7 @@ extension Tests {
         try await partsDepends(temp)
         try await partsPlain(temp)
         try await partsEnd(temp)
+        try await partsDates(temp)
     }
 
     /// A shell with a list at the left and a main part, each of which scrolls by itself.
@@ -196,5 +197,27 @@ extension Tests {
             let there = await engineValue(tab, "(e => e.value ?? e.textContent)(document.getElementById('\(id)'))")
             check(there == whole, "Typing into \(name) goes on where its text ends: \(there)")
         }
+    }
+
+    /// A date as people write it is taken where it can mean one day, and else refused with the form the field wants.
+    static func partsDates(_ temp: URL) async throws {
+        for (kind, given, wanted) in [("date", "15.1.2027", "2027-01-15"), ("date", "3. 4. 2027", "2027-04-03"), ("date", "01/15/2027", "2027-01-15"), ("date", "15/01/2027", "2027-01-15"), ("date", "2027/1/5", "2027-01-05"),
+                                      ("date", "2027-01-15T10:00", "2027-01-15"), ("time", "2:30 PM", "14:30"), ("time", "12:05 am", "00:05"), ("time", "9.15", "09:15"), ("time", "7pm", "19:00"),
+                                      ("datetime-local", "15.1.2027 9:05", "2027-01-15T09:05"), ("month", "1/2027", "2027-01")] {
+            check(BrowserHub.fitted(kind, given) == wanted, "\(given) is \(wanted): \(BrowserHub.fitted(kind, given) ?? "-")")
+        }
+        for (kind, given) in [("date", "01/02/2027"), ("date", "2027-01-15"), ("date", "tomorrow"), ("time", "14:30"), ("time", "14:30 PM"), ("time", "7"), ("time", "25:00"), ("color", "red")] {
+            check(BrowserHub.fitted(kind, given) == nil, "\(given) is left as it is")
+        }
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/dates", title: "Dates", "<label>Delivery <input type=date></label><label>Hour <input type=time></label>")
+        await bench.open("/dates")
+        var reply = await bench.send(.fill, BrowserArguments(ref: "Delivery", text: "15.1.2027"))
+        check(reply.ok && reply.text.hasPrefix("Took \"15.1.2027\" as 2027-01-15. Set "), "The reply says how a date was taken: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Delivery", text: "01/02/2027"))
+        check(!reply.ok && reply.text.contains("is a date field and did not take \"01/02/2027\". Give it as a date such as 2026-12-14.") && !reply.text.contains("cannot do that"), "One that could be two days is refused in words that help: \(reply.text)")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Hour", text: "soon"))
+        check(!reply.ok && reply.text.contains("Give it as a time such as 14:30."), "And so is what is no time: \(reply.text)")
     }
 }

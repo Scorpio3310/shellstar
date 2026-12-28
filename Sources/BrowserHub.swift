@@ -1562,25 +1562,57 @@ struct BrowserDoing: Sendable, Equatable {
         return Put(done: "Turned \(ref) \(state).", step: "Clicked " + Self.called(element, ref), chosen: true)
     }
     /// A field keys cannot fill, such as a date: the page library sets its value instead.
-    private func setting(_ kind: String, _ ref: String, _ text: String, _ point: CGPoint, _ tab: Record, _ element: PageElement?) async throws -> Put {
-        let page = tab.page
+    private func setting(_ kind: String, _ ref: String, _ given: String, _ point: CGPoint, _ tab: Record, _ element: PageElement?) async throws -> Put {
+        let page = tab.page, text = Self.fitted(kind, given) ?? given
         await page.point(at: point)
-        try await page.setValue(ref, text: text)
-        let now = await value(of: ref, page)
         let form = Self.keyless[kind] ?? "the form the field wants"
-        if let now, now.isEmpty, !text.isEmpty {
-            throw Stop(.failed, "\(ref) is a \(kind) field and did not take \(Self.quoted(text)). Give it as \(form).")
-        }
+        let refusal = Stop(.failed, "\(ref) is a \(kind) field and did not take \(Self.quoted(given)). Give it as \(form).")
+        do { try await page.setValue(ref, text: text) } catch BrowserError.unsupported(let words) where words.contains("did not take") { throw refusal }
+        let now = await value(of: ref, page)
+        if let now, now.isEmpty, !text.isEmpty { throw refusal }
         var facts: [String] = []
         let done: String
         if let now, now.lowercased() != text.lowercased() {
             done = "Set \(ref), a \(kind) field. It now holds something else than was given."
             facts.append("Value now: " + Self.quoted(now, 200))
         } else {
-            done = text.isEmpty ? "Cleared \(ref), a \(kind) field." : "Set \(ref), a \(kind) field, to \(Self.quoted(text))."
+            done = text.isEmpty ? "Cleared \(ref), a \(kind) field." : (text == given ? "" : "Took \(Self.quoted(given)) as \(text). ") + "Set \(ref), a \(kind) field, to \(Self.quoted(text))."
         }
         return Put(done: done, facts: facts, step: "Filled " + Self.called(element, ref),
                    odd: facts.map { Self.called(element, ref) + " holds something else than was given. " + $0 })
+    }
+    /// A date or a time as people write it, `15.1.2027`, `01/15/2027`, `2:30 PM`, in the form the field takes. Nil for one that
+    /// has that form, and for one that could mean two days, such as 01/02/2027: the field then refuses it.
+    nonisolated static func fitted(_ kind: String, _ text: String) -> String? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        func day(_ text: String) -> String? {
+            if let iso = text.wholeMatch(of: /(\d{4})[.\/-](\d{1,2})[.\/-](\d{1,2})/), let month = Int(iso.2), let day = Int(iso.3) { return String(format: "%@-%02d-%02d", String(iso.1), month, day) }
+            guard let match = text.wholeMatch(of: /(\d{1,2})([.\/-])\s?(\d{1,2})[.\/-]\s?(\d{4})/), let first = Int(match.1), let second = Int(match.3) else { return nil }
+            // With dots the day comes first wherever dates are written so. With other marks it depends on who writes, and only a
+            // number past twelve tells.
+            let dayFirst = match.2 == "." || first > 12 || first == second
+            guard dayFirst || second > 12 else { return nil }
+            return String(format: "%@-%02d-%02d", String(match.4), dayFirst ? second : first, dayFirst ? first : second)
+        }
+        func hour(_ text: String) -> String? {
+            guard let match = text.lowercased().wholeMatch(of: /(\d{1,2})(?:[:.](\d{2}))?(?::\d{2})?\s?(am|pm|a\.m\.|p\.m\.)?/), var hour = Int(match.1), match.2 != nil || match.3 != nil else { return nil }
+            if let half = match.3 {
+                guard (1 ... 12).contains(hour) else { return nil }
+                hour = hour % 12 + (half.hasPrefix("p") ? 12 : 0)
+            }
+            return hour < 24 ? String(format: "%02d:%@", hour, match.2.map(String.init) ?? "00") : nil
+        }
+        let fit: String?
+        switch kind {
+        case "date": fit = day(String(text.prefix { $0 != "T" }))
+        case "time": fit = hour(text)
+        case "datetime-local":
+            let parts = text.split(maxSplits: 1) { $0 == "T" || $0 == " " }.map(String.init)
+            fit = parts.count == 2 ? day(parts[0]).flatMap { date in hour(parts[1]).map { date + "T" + $0 } } : nil
+        case "month": fit = text.wholeMatch(of: /(\d{1,2})[.\/-]\s?(\d{4})/).flatMap { match in Int(match.1).map { String(format: "%@-%02d", String(match.2), $0) } }
+        default: fit = nil
+        }
+        return fit == text ? nil : fit
     }
     /// The value a field holds now: the focused element's, else what a snapshot of it says.
     private func value(of ref: String, _ page: any Page) async -> String? {

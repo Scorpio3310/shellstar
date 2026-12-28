@@ -748,7 +748,7 @@ extension Tests {
               && reply.text.hasPrefix(#"Set e5, a date field, to "2026-12-14"."#),
               "A date field is set by the page library, not typed into, and the agent's pointer shows where")
         page.transform = { _, value in value.contains("-") ? value : "" }
-        reply = await bench.send(.fill, BrowserArguments(ref: "e5", text: "12/14/2026"))
+        reply = await bench.send(.fill, BrowserArguments(ref: "e5", text: "12/10/2026"))
         check(!reply.ok && reply.error == .failed && reply.text.contains("did not take") && reply.text.contains("2026-12-14"),
               "A date in the wrong form is refused with the form the field wants")
         page.transform = nil

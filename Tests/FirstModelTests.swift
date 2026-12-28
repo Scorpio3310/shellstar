@@ -322,7 +322,8 @@ extension Tests {
         let own = try String(contentsOf: URL(fileURLWithPath: "Sources/FirstModel.swift"), encoding: .utf8)
         check(!["URLSession", "URLRequest", "ServerLink", "NWConnection", "Process()", "contentsOf:"].contains { own.contains($0) }, "FirstModel.swift asks no server and starts no program")
         check(!["env[", "environment", "getenv"].contains { own.contains($0) }, "and goes by the Mac itself: no variable names another")
-        let pulls = try app.filter { let text = try String(contentsOf: $0, encoding: .utf8); return ["/api/pull", "hf/download", "huggingface.co/api", "registry.ollama.ai"].contains { text.contains($0) } }.map(\.lastPathComponent)
+        // As a part of a model's name the registry stands in OllamaEngine.swift, never as an address.
+        let pulls = try app.filter { let text = try String(contentsOf: $0, encoding: .utf8); return ["/api/pull", "hf/download", "huggingface.co/api", "://registry.ollama.ai"].contains { text.contains($0) } }.map(\.lastPathComponent)
         check(app.count > 100 && pulls.isEmpty, "No source of the app has an engine download a model, or asks where models are kept: \(pulls)")
     }
 }

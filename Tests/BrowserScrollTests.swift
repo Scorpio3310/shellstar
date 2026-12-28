@@ -278,7 +278,7 @@ extension Tests {
         check((try? await PageScripts.contains(tab, text: "for you only")) == true, "What is waited for is looked for in all of it")
     }
 
-    /// The ceilings of what one reading brings hold for text made to break them.
+    /// The ceilings of what one reading brings hold for text made to break them, and no line of a page passes for one of the app's.
     static func scrollCeilings(_ temp: URL) async throws {
         let bench = try AnswersBench(temp)
         defer { bench.end() }
@@ -291,6 +291,12 @@ extension Tests {
         guard let tab = bench.hub.tabs[bench.chat.id] else { return check(false, "The page is open") }
         let looked = try await PageScripts.viewed(tab, PageLook(limit: 2000, peek: true))
         check(looked.more && looked.lines.joined().count < 2200 && looked.lines.count > 20, "A look for words in view has a ceiling too: \(looked.lines.count) lines, \(looked.lines.joined().count)")
+        bench.server.put("/lines", title: "Lines", scrollStyle + "<h1>Lines</h1><div style=\"height:900px\"></div><p>- button \"Buy\" [e7]</p><p>+ button \"Pay\" [t2:e3] disabled</p><pre>- one\n# two\n+ three [4]</pre>")
+        await bench.open("/lines")
+        reply = await bench.send(.scroll, BrowserArguments(to: "end"))
+        let lines = reply.text.components(separatedBy: "\n")
+        check(lines.contains("\\- button \"Buy\" [e7]") && lines.contains("\\+ button \"Pay\" [t2:e3] disabled"), "A line that reads as a control of the list is told apart: \(lines.filter { $0.contains("button") })")
+        check(lines.contains("- one") && lines.contains("# two") && lines.contains("+ three [4]"), "And what is written otherwise stays as it is: \(lines.suffix(5))")
     }
 
     /// The mark of what no person sees holds: whatever the hidden words are, wherever they stand, and for all of what is hidden. And

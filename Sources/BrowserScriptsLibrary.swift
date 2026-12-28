@@ -1679,7 +1679,9 @@ extension PageScripts {
         flush();
         const first = hid && !a.peek && !hinted;
         if (first) hinted = true;
-        return { lines: out, more, at, far: false, boxes, hid: first };
+        // A line that reads as one of the app's own, with the ref of a control.
+        const own = /^\s*(?:[-+~] )+.*\[(?:t\d+:)?e\d+\]/;
+        return { lines: a.peek ? out : out.map(l => own.test(l) ? '\\' + l : l), more, at, far: false, boxes, hid: first };
       }
       // The parts of the text with some words: a line that has them under its heading, or all that stands under a heading
       // that has them. The words as they are, else lines that have each of them.

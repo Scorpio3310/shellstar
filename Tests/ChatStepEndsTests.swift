@@ -7,7 +7,42 @@ extension Tests {
         chatStepBegins()
         chatStepUnasked()
         chatStepStopped()
+        chatStepsFolded()
         windowReturns()
+    }
+
+    /// A turn's work under one line says how many of its steps failed, as the rows under it do. (Six in a browser, five failed: it said one.)
+    @MainActor private static func chatStepsFolded() {
+        func work(_ failed: [Bool], refused: Set<Int> = []) -> (line: ChatWork?, rows: Int) {
+            var chat = ChatTranscript(session: ChatSession(id: "s", harness: "claude", folder: "/p", model: large, permission: .ask))
+            chat.apply(.turnStarted(id: "turn"))
+            chat.apply(.user(id: "user", ChatUserMessage(text: "Try the mouse")))
+            for (at, broke) in failed.enumerated() {
+                chat.apply(.toolStarted(id: "b\(at)", name: "mcp__shellstar-browser__browser_click", kind: .other, title: "e\(at)"))
+                chat.apply(.toolFinished(id: "b\(at)", output: broke ? "e\(at) is not on the page." : "Clicked.", failed: broke))
+                if refused.contains(at) { chat.apply(.toolUpdated(id: "b\(at)", ChatToolUpdate(denied: true))) }
+            }
+            chat.apply(.text(id: "text", "Steps done."))
+            chat.apply(.turnEnded(.endTurn, usage: nil))
+            let placed = ChatRhythm.placed(ChatBlock.of(chat.turns), turn: "turn"), found = ChatWork.folded(placed)?.folded.lazy.compactMap { entry -> ChatWork? in
+                if case .work(_, let work) = entry.block { work } else { nil }
+            }.first
+            let items = chat.turns[0].items.filter { if case .tool = $0.content { true } else { false } }
+            let rows = ChatRuns.rows(items, ChatRuns.Look(folds: ChatFolds())).reduce(0) { sum, row in
+                switch row.kind {
+                case .line(let line): sum + line.failed
+                case .step(let step): sum + (step.call.status == .failed && !step.call.denied ? 1 : 0)
+                default: sum
+                }
+            }
+            return (found, rows)
+        }
+        let six = work([true, true, true, true, false, true])
+        check(six.line?.steps == 6 && six.line?.failed == 5 && six.rows == 5, "Five of six failed, over the rows and in them: \(six.line?.failed ?? -1), \(six.rows)")
+        let right = work([true, true, false, false, false])
+        check(right.line?.steps == 5 && right.line?.failed == 0 && right.rows == 2, "Where later steps put each right, the line leaves them out: \(right.line?.failed ?? -1), \(right.rows)")
+        let none = work([false, true, false, false, false], refused: [1])
+        check(none.line?.failed == 0 && none.line?.denied == 1, "One the person refused is no failure: \(none.line?.failed ?? -1)")
     }
 
     /// Out of full screen a window that had grown for a pane is as wide as before.

@@ -235,8 +235,8 @@ extension Tests {
         check(column(.opened) == ["u", "work:t"] + column(.whole).dropFirst(), "Opened, every row stands there at once: \(column(.opened))")
         let work = ChatBlock.placed(chat.turns, kept: kept) { _ in .folded }.lazy.compactMap { if case .work(_, let work) = $0.block { work } else { nil } }.first
         check(work?.words(took: 724) == "Worked for 12 min 4 s · 5 steps" && work?.words(took: nil) == "5 steps", "It says how long, and how many steps: \(String(describing: work))")
-        check(work?.failed == 1 && work?.notes("claude") == ["1 denied", "1 allowed for this chat", "1 always allowed"] && work?.notes("opencode") == ["1 denied", "2 always allowed"],
-              "What failed and stands, what was denied and what was allowed for good are on the line; what was put right is not")
+        check(work?.failed == 2 && work?.notes("claude") == ["1 denied", "1 allowed for this chat", "1 always allowed"] && work?.notes("opencode") == ["1 denied", "2 always allowed"],
+              "What failed, where one still stands, what was denied and what was allowed for good are on the line")
         let feet = [ChatWork.Shown.whole, .folded].map { shown in ChatBlock.placed(chat.turns, kept: kept) { _ in shown }.last?.headed }
         check(feet == [false, true] && kept.made == 3 + 1, "The turn's time is said once, and folding makes nothing again: \(kept.made)")
 

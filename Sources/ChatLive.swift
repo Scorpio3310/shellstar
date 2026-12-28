@@ -75,7 +75,8 @@ final class ChatStepClock {
 struct ChatWork: Equatable, Sendable {
     /// The tool calls in it.
     var steps = 0
-    /// Calls that failed and that no later call of their kind put right, but for a to-do list that was not taken: that is said quietly.
+    /// Calls that failed, as the rows under the line count them, where one of them stands. None where a later call of its kind put each
+    /// right, and never a to-do list that was not taken: that is said quietly.
     var failed = 0
     /// Calls the person or the mode refused, a subagent's too.
     var denied = 0
@@ -111,6 +112,7 @@ struct ChatWork: Equatable, Sendable {
                 for step in ChatSteps.of(items) {
                     work.steps += 1
                     if step.call.denied { work.denied += 1 }
+                    if step.call.status == .failed, !step.call.denied, !ChatToolWords.missed(step.call) { work.failed += 1 }
                     for answer in step.answers { work.count(answer.approval, inner: answer.inner) }
                 }
             case .approval(_, let approval): work.count(approval, inner: true)
@@ -118,7 +120,7 @@ struct ChatWork: Equatable, Sendable {
             }
         }
         guard let first, work.steps > few else { return nil }
-        work.failed = ChatFolds.failures(calls.filter { if case .tool(let call) = $0.content { !ChatToolWords.missed(call) } else { true } }).count
+        if ChatFolds.failures(calls.filter { if case .tool(let call) = $0.content { !ChatToolWords.missed(call) } else { true } }).isEmpty { work.failed = 0 }
         let line = ChatBlock.work(turn: turn, work)
         left.insert(line, at: first)
         var all = blocks

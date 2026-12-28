@@ -20,6 +20,7 @@ extension Tests {
         try await partsManners(temp)
         try await partsMoves(temp)
         try await partsMisses(temp)
+        try await partsSecrets(temp)
         try await partsSeveral(temp)
         try await partsKeeps(temp)
     }
@@ -391,6 +392,38 @@ extension Tests {
         func follow(_ box: CGRect?) {}
         func hide() {}
     }
+    /// What a person typed as a password is for no agent, whatever the page makes of its field.
+    static func partsSecrets(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        let eyed = "<label>Password <input id=p type=password></label><button onclick=\"p.type = p.type === 'text' ? 'password' : 'text'\">Eye</button>"
+        bench.server.put("/inner", title: "Inner", eyed)
+        bench.server.put("/sign", title: "Sign in", """
+            <label>Name <input id=n></label>\(eyed)<label>Pin <input id=m style="-webkit-text-security:disc"></label>
+            <label>Again <span id=s><input name=again type=password></span></label><iframe id=f src="/inner" style="width:400px;height:80px"></iframe>
+            <script>const type = (el, text) => { el.focus(); el.value = text; el.dispatchEvent(new Event('input', { bubbles: true, composed: true })) }</script>
+            """)
+        await bench.open("/sign")
+        guard let tab = bench.hub.tabs[bench.chat.id] else { return check(false, "The page is open") }
+        // As the person does it, before the agent has looked at the page again.
+        _ = await engineValue(tab, """
+            (type(n, 'ada'), type(p, 'hunter-1'), p.type = 'text', type(m, 'hunter-2'), type(s.firstChild, 'hunter-3'), s.innerHTML = '<input name=again value=hunter-3>',
+             type(f.contentDocument.getElementById('p'), 'hunter-4'), f.contentDocument.getElementById('p').type = 'text', 0)
+            """)
+        let shown = await engineValue(tab, "[p.value, p.type, m.value, s.firstChild.value, f.contentDocument.getElementById('p').value].join()")
+        check(shown == "hunter-1,text,hunter-2,hunter-3,hunter-4", "The page shows what was typed: \(shown)")
+        let list = await bench.send(.snapshot, BrowserArguments(all: true)).text, text = await bench.send(.text).text
+        check(list.contains("textbox \"Name\" = \"ada\"") && list.components(separatedBy: "= \"••••\"").count == 5 && !list.contains("hunter") && !text.contains("hunter"),
+              "A password stays one once it is shown, and one that the page masks by its style is one too: \(list)")
+        let reply = await bench.send(.fill, BrowserArguments(ref: "Pin", text: "4711"))
+        check(reply.ok && !reply.text.contains("4711"), "The agent's own is not repeated there either: \(reply.text)")
+        // Another page knows nothing of it.
+        bench.server.put("/plain", title: "Plain", "<label>Word <input id=p value=open></label>")
+        await bench.open("/plain")
+        let next = await bench.send(.snapshot).text
+        check(next.contains("textbox \"Word\" = \"open\""), "It ends with the page: \(next)")
+    }
+
     /// No click is made twice, and none on what it was not for.
     static func partsMisses(_ temp: URL) async throws {
         // A second function of a name takes the place of the first without a word, and what called that one fails.

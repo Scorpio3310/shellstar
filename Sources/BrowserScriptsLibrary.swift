@@ -394,7 +394,30 @@ extension PageScripts {
         return ['', false];
       }
 
-      const secret = el => el.type === 'password' || SECRET.test(el.getAttribute('autocomplete') || '');
+      // Once a password field, always one, for as long as the page stands: an eye beside it makes plain text of it, and some pages put
+      // another field in its place then, by the same name. What a person types is heard of as it is typed, before any look at the page.
+      const passwords = new WeakSet(), secrets = new Set();
+      const namesOf = el => [el.id && '#' + el.id, el.name && '=' + el.name].filter(Boolean);
+      function wasPassword(el, now) {
+        if (now || el.type === 'password') { passwords.add(el); for (const n of namesOf(el)) secrets.add(n); }
+        return passwords.has(el) || el.localName === 'input' && namesOf(el).some(n => secrets.has(n));
+      }
+      for (const type of ['focusin', 'input']) {
+        addEventListener(type, e => { const el = e.composedPath()[0]; if (el && el.type === 'password') wasPassword(el); }, true);
+      }
+      new MutationObserver(list => {
+        for (const m of list) if (m.target.localName === 'input' && /^password$/i.test(m.oldValue || '')) wasPassword(m.target, true);
+      }).observe(document, { subtree: true, attributes: true, attributeFilter: ['type'], attributeOldValue: true });
+      // One that the page masks by its style alone.
+      function masks(el) {
+        const view = viewOf(el) || window, style = view.getComputedStyle ? view.getComputedStyle(el) : null;
+        return !!style && !['', 'none'].includes(String(style.webkitTextSecurity || style.getPropertyValue('-webkit-text-security') || 'none'));
+      }
+      // Each frame knows of its own.
+      const secret = el => {
+        const view = viewOf(el), there = view && view !== window && view.__shellstar;
+        return (there && there.wasPassword || wasPassword)(el) || SECRET.test(el.getAttribute('autocomplete') || '') || masks(el);
+      };
       function valueOf(el, role, fromContent) {
         const tag = el.localName;
         if (tag === 'input') {
@@ -467,12 +490,9 @@ extension PageScripts {
       function hidesText(el) {
         const tag = el.localName;
         if (tag !== 'input' && tag !== 'textarea' && !el.isContentEditable) return false;
-        if (tag === 'input' && el.type === 'password') return true;
+        if (secret(el)) return true;
         const fill = String(el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
-        if (fill.some(t => t === 'one-time-code' || t.startsWith('cc-') || t.endsWith('password'))) return true;
-        const view = viewOf(el) || window, style = view.getComputedStyle ? view.getComputedStyle(el) : null;
-        const masked = style ? String(style.webkitTextSecurity || style.getPropertyValue('-webkit-text-security') || 'none') : 'none';
-        return masked !== 'none' && masked !== '';
+        return fill.some(t => t === 'one-time-code' || t.startsWith('cc-') || t.endsWith('password'));
       }
       const controlOf = el => el.localName === 'label' && el.control ? el.control : el;
 
@@ -2292,7 +2312,7 @@ extension PageScripts {
         finally { active = null; }
       }
       Object.defineProperty(globalThis, '__shellstar', {
-        value: Object.freeze(Object.assign({ call, version: 1 }, api)), configurable: true
+        value: Object.freeze(Object.assign({ call, version: 1, wasPassword }, api)), configurable: true
       });
     })();
     """#

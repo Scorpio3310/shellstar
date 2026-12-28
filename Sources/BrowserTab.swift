@@ -147,14 +147,6 @@ final class BrowserWebView: WKWebView {
     }
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
-        // The agent's right click is for a menu of the page's own. The system's would stand on the person's screen and hold
-        // the app until they close it.
-        if keepsMenu {
-            keepsMenu = false
-            menuKept = true
-            menu.removeAllItems()
-            return
-        }
         if walled { menu.items.removeAll { $0.identifier?.rawValue.hasPrefix("WKMenuItemIdentifierDownload") == true } }
     }
     override func mouseDown(with event: NSEvent) { if noticed(event) { super.mouseDown(with: event) } }
@@ -2342,6 +2334,15 @@ extension BrowserTab: WKNavigationDelegate, WKUIDelegate {
     }
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { take(download) }
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { take(download) }
+    /// The menu WebKit is about to open. The agent's right click is for a menu of the page's own: the system's would stand on the
+    /// person's screen and hold the app until they close it, so none opens. Private: without it, it would open.
+    @objc(_webView:getContextMenuFromProposedMenu:forElement:userInfo:completionHandler:)
+    func webView(_ webView: WKWebView, proposed menu: NSMenu, element: AnyObject, userInfo: AnyObject?, completionHandler: @escaping (NSMenu?) -> Void) {
+        guard surface.keepsMenu else { return completionHandler(menu) }
+        surface.keepsMenu = false
+        surface.menuKept = true
+        completionHandler(nil)
+    }
     /// Download Linked File and Download Image in the page's menu. Private: without it they do nothing.
     @objc(_webView:contextMenuDidCreateDownload:)
     func webView(_ webView: WKWebView, menuCreated download: WKDownload) { take(download, chosen: true) }

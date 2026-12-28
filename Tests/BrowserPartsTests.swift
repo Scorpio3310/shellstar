@@ -310,6 +310,11 @@ extension Tests {
         check(reply.contains("Right-clicked: button \"File\"") && reply.contains("menu of the page") && !reply.contains("no menu of its own"), "A right click gets the page's own menu: \(reply)")
         reply = await bench.send(.click, BrowserArguments(ref: "Plain", how: "right")).text
         check(reply.contains("asked for a menu") && reply.contains("The page has no menu of its own there.") && clock.now - begun < .seconds(6), "Where there is none the reply says so, and the system's does not open: \(reply)")
+        // A menu that opens with nothing in it ended the whole program now and then, and without a word: none may open.
+        for round in 1 ... 12 {
+            let again = await bench.send(.click, BrowserArguments(ref: "Plain", how: "right"))
+            guard again.ok, again.text.contains("no menu of its own") else { check(false, "The \(round). right click is as the first: \(again.text)"); break }
+        }
         let wrong = await bench.send(.click, BrowserArguments(ref: "Plain", how: "gently"))
         check(!wrong.ok && wrong.text.contains("how is double, right or hover"), "Another word is refused: \(wrong.text)")
         check(bench.steps.contains("Pointed at \"Report\"") && bench.steps.contains("Double-clicked \"Title\"") && bench.steps.contains("Right-clicked \"File\""), "The person reads each as what it was: \(bench.steps)")

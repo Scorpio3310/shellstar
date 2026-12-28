@@ -25,7 +25,7 @@ enum Command: Int, CaseIterable {
         case .resume: "Resume…"
         case .openFolder: "Open Folder…"
         case .terminal: "Open Terminal Menu"
-        case .changeModel: "Change Model…"
+        case .changeModel: "Browse Models…"
         case .changeRuns: "Model and Engine…"
         case .changeHarness: "Harness…"
         case .load: "Load Model"
@@ -78,7 +78,10 @@ enum Command: Int, CaseIterable {
         case .looseChat: ("n", [.command, .control])
         case .resume: ("o", [.command, .shift])
         case .openFolder: ("o", .command)
-        case .changeModel: ("k", .command)
+        // To a project, a chat or a command by a few letters of its name, as in most apps with many places.
+        case .goTo: ("k", .command)
+        // The whole list, as ⇧ with the browser's key gives the browser the whole area.
+        case .changeModel: ("k", [.command, .option, .shift])
         // The panels of the field. Tab leads there only with macOS's Keyboard Navigation on.
         case .changeRuns: ("k", [.command, .option])
         case .changeHarness: ("k", [.command, .control])
@@ -114,7 +117,7 @@ enum Command: Int, CaseIterable {
         // Beside the Return that sends it.
         case .sendLater: ("\r", [.command, .option])
         case .terminal, .showInFinder, .editor, .remove, .keepAwake, .updateHarness, .launchOptions, .goOn,
-             .commit, .mergeBack, .removeWorktree, .runCheck, .keepTask, .runLater, .goTo: nil
+             .commit, .mergeBack, .removeWorktree, .runCheck, .keepTask, .runLater: nil
         }
     }
 }
@@ -430,7 +433,7 @@ enum MainMenu {
         standard("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m", to: windows)
         standard("Zoom", #selector(NSWindow.performZoom(_:)), to: windows)
         windows.addItem(.separator())
-        add(.nextChat, .previousChat, .nextNeeding, to: windows)
+        add(.goTo, .nextChat, .previousChat, .nextNeeding, to: windows)
         add(.nextTab, .previousTab, to: windows)
         windows.addItem(.separator())
         // A window of its own, found the way Check for Updates is: up from the key window to the app's delegate.

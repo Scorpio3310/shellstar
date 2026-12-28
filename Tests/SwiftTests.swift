@@ -1290,6 +1290,8 @@ struct Tests {
         // list of all chats. goto-speed says how long that list and a letter take with five thousand chats.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "labels" { try await chatLabels(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "goto" { try await goTo(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "goto-speed" { try await goToSpeed(temp); return }
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "goto-pictures" { try await goToPictures(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "search-speed" { try await chatIndexSpeed(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "search-pictures" { try await chatIndexPictures(temp); return }
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "bench" { try await benchmark(temp); try await benchMatrix(temp); return }
@@ -1963,13 +1965,13 @@ struct Tests {
               && shortcut("Close Window") == "⌘W" && shortcut("Find") == "⌘F" && shortcut("Quit Shellstar") == "⌘Q"
               && shortcut("Minimize") == "⌘M" && shortcut("Hide Sidebar") == "⌃⌘S" && shortcut("Undo") == "⌘Z",
               "Standard commands have their standard shortcuts")
-        check(["About Shellstar", "Continue Last Chat", "Resume…", "Open Terminal Menu", "Change Model…", "Load Model", "Pin",
+        check(["About Shellstar", "Continue Last Chat", "Resume…", "Open Terminal Menu", "Browse Models…", "Load Model", "Pin",
                "Show in Finder", "Open in Editor", "Remove from History", "Reload", "Hide Others", "Zoom", "Bring All to Front",
                "Enter Full Screen"]
             .allSatisfy { title in items.contains { $0.title == title } }, "Window commands have menu items")
         let projectMenu = menus.bar.items.first { $0.title == "Project" }?.submenu?.items.map(\.title) ?? []
-        check(projectMenu.prefix(4) == ["Harness…", "Model and Engine…", "Change Model…", "Load Model"] && shortcut("Load Model") == "⌘L"
-              && shortcut("Harness…") == "⌃⌘K" && shortcut("Model and Engine…") == "⌥⌘K" && shortcut("Open in Editor") == "", "The field's two panels come first, then Load Model follows Change Model, with Command-L: \(projectMenu.prefix(4))")
+        check(projectMenu.prefix(4) == ["Harness…", "Model and Engine…", "Browse Models…", "Load Model"] && shortcut("Load Model") == "⌘L"
+              && shortcut("Harness…") == "⌃⌘K" && shortcut("Model and Engine…") == "⌥⌘K" && shortcut("Open in Editor") == "", "The field's two panels come first, then Load Model follows Browse Models, with Command-L: \(projectMenu.prefix(4))")
         let chatMenu = menus.bar.items.first { $0.title == "Chat" }?.submenu?.items.map(\.title) ?? []
         check(chatMenu == ["Run Later", "", "Commit…", "Merge Back…", "Remove Worktree…", "", "Run Check", "Keep as Benchmark Task…", "", "Go On in a Project…"], "The Chat menu has what comes of a chat: a new one onto the list for the night, its changes home, a check of them, or the chat into a project: \(chatMenu)")
         let fileMenu = menus.bar.items.first { $0.title == "File" }?.submenu?.items.map(\.title) ?? []

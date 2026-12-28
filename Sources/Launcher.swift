@@ -399,6 +399,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         state.ownDesk = OwnDesk(model: { [weak self] in self?.benchmark() }, show: { [weak self] in self?.showBenchmark(nil) })
         state.openNetworkHistory = { [weak self] in self?.showNetworkHistory(chat: $0) }
         state.openCheckSetup = { [weak self] in self?.showCheckSetup(path: $0, tool: $1, chat: $2) }
+        state.openGoTo = { [weak self] in self?.showGoTo($0) }
         state.quit = { [weak self] in self?.dismiss() }
         // A chat is looked at only while the window is on screen. Closed, the app waits in the menu bar,
         // and may well be the active app with nothing to show.
@@ -575,7 +576,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             // What is written goes to the field on show, not to the list beside it.
             if source === main, WritingField.takes(event, in: main, self.state) { return nil }
             // Once something in the panel of a project's page was clicked, its popover has the keyboard.
-            if source.parent === main, self.state.runsKey(event.keyCode) { return nil }
+            if source.parent === main, !(source is GoToWindow), self.state.runsKey(event.keyCode) { return nil }
             // Settings and panels keep their own keys. A sheet takes them while it is up.
             if self.state.screen == .projects {
                 guard source === main, main.attachedSheet == nil else { return event }
@@ -586,6 +587,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                          voiceOver: NSWorkspace.shared.isVoiceOverEnabled)
             return handled ? nil : event
         }
+        // Once the window is there and nobody waits for it.
+        Task { [weak self] in try? await Task.sleep(for: .seconds(3)); self?.goTo.prepare() }
         // Another copy that was asked to open gives way and posts this instead.
         DistributedNotificationCenter.default().addObserver(
             self, selector: #selector(summoned(_:)), name: Self.show, object: WindowClaim.key(state.store),
@@ -705,6 +708,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if window == nil { present(force: true, launch: false) } else { showWindow(forward: true) }
         state.openRecent(path)
     }
+    /// Window › Go To…, from whichever of the app's windows, also while this one is closed.
+    private func showGoTo(_ words: String) {
+        guard let window else { return }
+        if keyWindow() !== window, !goTo.shown { showWindow(forward: true) }
+        if goTo.shown { goTo.close() } else { goTo.open(words, over: window) }
+    }
+    /// The panel of ⌘K.
+    private(set) lazy var goTo = GoToPanel(state: state)
     /// Window › Network History…: what every chat sent and got, by harness, period and project.
     @objc func showNetworkHistory(_ sender: Any?) { showNetworkHistory(chat: nil) }
     /// The Network History window, made the first time: for one chat, from its row, or for every chat.
@@ -843,6 +854,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         // Its page is there to be written on: the window comes with it when it is closed, or behind another of the app's.
         if command == .looseChat, state.enabled(command), let window, keyWindow() !== window { showWindow(forward: true) }
+        if command == .goTo, window?.attachedSheet != nil { return }
         state.perform(command)
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -852,6 +864,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             item.title = command.title
             return true
         }
+        // It stands over the window, where a sheet or a question is answered first.
+        if command == .goTo, window?.attachedSheet != nil { return false }
         item.title = state.title(command)
         item.state = state.checked(command) ? .on : .off
         // Why it is off, where that is not plain to see.

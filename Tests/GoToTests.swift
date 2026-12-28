@@ -12,6 +12,8 @@ extension Tests {
         try await goToTrail(temp)
         try await goToLater(temp)
         try await goToThere(temp)
+        try await goToKeys(temp)
+        try await goToPages()
         try await goToRoll(temp)
         try await goToShelf(temp)
         try goToFolders(temp)
@@ -257,6 +259,146 @@ extension Tests {
         await desk.end()
     }
 
+    // MARK: Keys, and who has the keyboard
+
+    private static func goToKeys(_ temp: URL) async throws {
+        let desk = try await desk(temp, "keys", shop: ["Round the totals", "Rounded corners"]), state = desk.state
+        let target = GoToMenuTarget(), menus = MainMenu.make(target: target, action: #selector(GoToMenuTarget.hit(_:)))
+        var items: [NSMenuItem] = []
+        func walk(_ menu: NSMenu) { for item in menu.items { items.append(item); if let sub = item.submenu { walk(sub) } } }
+        walk(menus.bar)
+        func key(_ title: String) -> String? { items.first { $0.title == title }.map(GoToCommand.keys) }
+        check(key("Go To…") == "⌘K" && key("Browse Models…") == "⌥⇧⌘K" && items.filter { GoToCommand.keys($0) == "⌘K" }.count == 1, "goto: ⌘K is Go To… and only that, and the model list has ⇧⌥⌘K: \(key("Go To…") ?? "-"), \(key("Browse Models…") ?? "-")")
+        let keyed = items.map(GoToCommand.keys).filter { !$0.isEmpty }
+        check(Set(keyed).count == keyed.count && keyed.contains("⌥⌘B"), "goto: no two items share a key: \(Dictionary(grouping: keyed) { $0 }.filter { $0.value.count > 1 }.keys)")
+        check(!BrowserMenus.keys.contains { $0.key == "k" }, "goto: neither goes before a web page that has a use for it")
+        let commands = GoToCommand.all(in: menus.bar), rows = commands.map { "\($0.title) \($0.key)" }
+        check(commands.allSatisfy { command in items.contains { $0.title == command.title && GoToCommand.keys($0) == command.key } } && rows.contains("New Chat ⌘N") && rows.contains("Settings… ⌘,") && rows.contains("Show Next Chat ⌥⌘↓"),
+              "goto: every command is an item of the menu bar, with its title and its key")
+        let left = ["Go To…", "Cut", "Paste", "Undo", "Find", "Minimize", "Zoom", "Quit Shellstar", "Hide Others", "Bring All to Front", "Enter Full Screen", "Services", "Open Recent"]
+        check(!commands.contains { left.contains($0.title) }, "goto: without the Edit menu, what macOS brings, and Go To… itself: \(commands.map(\.title).filter(left.contains))")
+        check(["Check Setup…", "Show Browser", "Show Network"].allSatisfy { title in commands.contains { $0.title == title } }, "goto: with those the app's delegate and the browser's items do: \(commands.map(\.title))")
+
+        // A window that is never shown, with somebody at work in it.
+        let window = GoToSheeted(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        text.string = "What stands in the composer"
+        window.contentView?.addSubview(text)
+        window.makeFirstResponder(text)
+        text.setSelectedRange(NSRange(location: 5, length: 6))
+        let panel = GoToPanel(state: state)
+        var up = 0
+        panel.put = { _, _ in up += 1 }
+        panel.take = { _, _ in up -= 1 }
+        panel.menu = { menus.bar }
+        state.openGoTo = { panel.open($0, over: window) }
+        state.perform(.goTo)
+        check(panel.shown && up == 1 && panel.window.map { $0.firstResponder is NSTextView } == true, "goto: the panel is there, and its field has the keyboard")
+        check(panel.window.map { $0.frame.width == 620 && $0.frame.maxY == window.frame.maxY - 72 && abs($0.frame.midX - window.frame.midX) < 1 } == true, "goto: 620 points wide, 72 under the window's top: \(panel.window?.frame ?? .zero)")
+        check(GoToPanel.frame(300, over: NSRect(x: 0, y: 0, width: 778, height: 600)).width == 620 && GoToPanel.frame(300, over: NSRect(x: 0, y: 0, width: 600, height: 600)).width == 536, "goto: and narrower in a narrow window")
+        func press(_ code: UInt16, _ letters: String = "", _ held: NSEvent.ModifierFlags = [], again: Bool = false) -> Bool {
+            panel.key(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: held, timestamp: 0, windowNumber: 0, context: nil, characters: letters, charactersIgnoringModifiers: letters, isARepeat: again, keyCode: code)!)
+        }
+        _ = press(53, "\u{1B}")
+        check(!panel.shown && up == 0 && window.firstResponder === text && text.selectedRange() == NSRange(location: 5, length: 6) && text.string == "What stands in the composer",
+              "goto: after Esc whoever had the keyboard has it, with its words and its selection")
+        for (code, letters) in [(40, "k"), (13, "w"), (47, ".")] as [(UInt16, String)] {
+            panel.open(over: window)
+            check(press(code, letters, .command) && !panel.shown, "goto: ⌘\(letters) closes it")
+        }
+        panel.open(over: window)
+        panel.model.typed = "round"
+        check(panel.model.rows.count == 2 && press(125) && panel.model.chosen == panel.model.rows[1].id && press(126) && panel.model.chosen == panel.model.rows[0].id && !press(0, "a") && !press(18, "1"),
+              "goto: the arrows are the rows', letters and digits the field's")
+        // More rows than are in view: the first and the last keep the room beside the lines, however one gets to them.
+        func scroller(_ view: NSView?) -> NSScrollView? { view.flatMap { view in view as? NSScrollView ?? view.subviews.lazy.compactMap { scroller($0) }.first } }
+        func room() -> (above: CGFloat, below: CGFloat) {
+            panel.window?.contentView?.layoutSubtreeIfNeeded()
+            guard let view = scroller(panel.window?.contentView), let whole = view.documentView else { return (-1, -1) }
+            return (view.documentVisibleRect.minY, whole.frame.height - view.documentVisibleRect.maxY)
+        }
+        panel.model.typed = "s"
+        let many = panel.model.rows.count
+        check(await desk.soon { room().above == 0 && room().below > 20 } && many > 12, "goto: what is typed shows the list from its top: \(many) rows, \(room())")
+        for _ in 0 ..< 11 { _ = press(125); _ = room(); try? await Task.sleep(for: .milliseconds(20)) }
+        check(await desk.soon { room().above > 20 }, "goto: the arrows take the list along: \(room())")
+        for _ in 0 ..< 11 { _ = press(126); _ = room(); try? await Task.sleep(for: .milliseconds(20)) }
+        check(await desk.soon { panel.model.chosen == panel.model.rows.first?.id && room().above == 0 }, "goto: back at the first row it stands as before, off the line: \(room())")
+        for _ in 0 ..< many { _ = press(125); _ = room(); try? await Task.sleep(for: .milliseconds(5)) }
+        check(await desk.soon { panel.model.chosen == panel.model.rows.last?.id && abs(room().below) < 1 }, "goto: and the last one too: \(room())")
+        panel.model.typed = "round"
+        // While an input method composes, Return and Escape are its own.
+        guard let field = panel.window?.firstResponder as? NSTextView else { return check(false, "goto: the field's editor") }
+        field.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        check(!press(36, "\r") && !press(53, "\u{1B}") && !press(125) && panel.shown, "goto: while an input method composes, Return and Esc are its own")
+        field.unmarkText()
+        field.string = "round"
+        panel.model.typed = "round"
+        check(press(36, "\r", again: true) && panel.shown && state.terminals.chats.isEmpty, "goto: a held Return goes nowhere")
+        check(press(36, "\r") && press(36, "\r"), "goto: Return is the panel's")
+        check(await desk.soon { !panel.shown } && state.terminals.chats.count == 1, "goto: and twice in a row it opens one chat: \(state.terminals.chats.count)")
+        panel.open(over: window)
+        check(!press(0, "a", .command) && !press(8, "c", .command) && panel.shown, "goto: ⌘A and ⌘C are the field's")
+        check(!press(45, "n", .command) && !panel.shown, "goto: with another command's key the panel goes, and the menu has the key")
+
+        // A sheet or a question is answered first.
+        state.show(.models)
+        state.perform(.goTo)
+        check(!panel.shown && !state.enabled(.goTo), "goto: with a sheet up ⌘K does nothing")
+        state.show(.projects)
+        state.askName(NotedChat(sample[0], folder: desk.world.shop))
+        state.perform(.goTo)
+        check(!panel.shown && !state.enabled(.goTo) && !state.enabled(.newChat), "goto: nor while a chat's name is asked for")
+        state.naming = nil
+        let running = OpenChat.still(folder: desk.world.shop, model: large, phase: .running)
+        state.terminals.add(running)
+        state.requestClose(running)
+        state.perform(.goTo)
+        check(!panel.shown && state.closeRequest == running.id, "goto: nor with a question over the window")
+        state.cancelClose()
+        window.standIn = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: .borderless, backing: .buffered, defer: true)
+        window.standIn?.isReleasedWhenClosed = false
+        state.perform(.goTo)
+        check(state.enabled(.goTo) && !panel.shown, "goto: nor with a sheet that a page put up itself")
+        window.standIn = nil
+        state.perform(.goTo)
+        check(panel.shown, "goto: and without any of them it does")
+        panel.close()
+        window.close()
+        await desk.end()
+    }
+
+    /// In a page of the browser: a page that takes ⌘K keeps it, and one that doesn't leaves it to the menu.
+    private static func goToPages() async throws {
+        let before = NSApp.mainMenu, target = GoToMenuTarget(), menus = MainMenu.make(target: target, action: #selector(GoToMenuTarget.hit(_:)))
+        NSApp.mainMenu = menus.bar
+        defer { NSApp.mainMenu = before }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let web = BrowserWebView(frame: NSRect(x: 0, y: 0, width: 600, height: 400), configuration: WKWebViewConfiguration())
+        window.contentView?.addSubview(web)
+        defer { web.removeFromSuperview(); window.close() }
+        for takes in [true, false] {
+            web.loadHTMLString("<input id=i><script>window.n = 0; addEventListener('keydown', e => { if (e.metaKey && e.key == 'k') { n++; \(takes ? "e.preventDefault()" : "") } })</script>", baseURL: nil)
+            for _ in 0 ..< 400 { if !web.isLoading, (try? await web.evaluateJavaScript("typeof n")) as? String == "number" { break }; try await Task.sleep(for: .milliseconds(10)) }
+            window.makeFirstResponder(web)
+            _ = try? await web.evaluateJavaScript("i.focus(); 0")
+            (target.hits, target.last) = (0, nil)
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                                         characters: "k", charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40)!
+            if !window.performKeyEquivalent(with: event) { _ = NSApp.mainMenu?.performKeyEquivalent(with: event) }
+            var seen = 0
+            for _ in 0 ..< 200 {
+                seen = (try? await web.evaluateJavaScript("n")) as? Int ?? 0
+                if seen > 0, takes || target.hits > 0 { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try await Task.sleep(for: .milliseconds(150))
+            check(seen == 1 && target.hits == (takes ? 0 : 1) && (takes || target.last == Command.goTo.rawValue), "goto: \(takes ? "a page that takes ⌘K keeps it" : "one that has no use for it leaves it to Go To…"): the page \(seen), the menu \(target.hits)")
+        }
+    }
+
     // MARK: The list of all chats
 
     /// A repository made by hand, with a linked worktree beside it.
@@ -413,6 +555,12 @@ extension Tests {
         task.waitUntilExit()
         check(said == "16 1 /tmp/folder-150 /tmp/folder-220 /tmp/folder-206", "goto: the Terminal menu still shows the pinned one and fifteen: \(said)")
     }
+}
+
+/// A window that says it has a sheet, without one on the screen.
+final class GoToSheeted: NSWindow {
+    var standIn: NSWindow?
+    override var attachedSheet: NSWindow? { standIn }
 }
 
 /// Where a check's menu sends its items.

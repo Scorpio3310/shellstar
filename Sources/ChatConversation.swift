@@ -1700,7 +1700,11 @@ extension ChatSessionController {
             opening = true
         }
         do {
-            if let editing { try await rewind(editing) }
+            if let editing {
+                between = ChatQueuedMessage(text: text, attachments: files)
+                defer { between = nil }
+                try await rewind(editing)
+            }
             try await send(text, attachments: files)
         } catch {
             // What did not go comes back first, with what still waited after it, before what is written now.

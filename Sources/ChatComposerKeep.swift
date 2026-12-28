@@ -80,6 +80,8 @@ extension ChatSessionController {
             return
         }
         if own == nil, let engine = runningEngine {
+            between = message
+            defer { between = nil }
             do {
                 // What the project's check sends back is no answer of the person's.
                 if !message.returned, try await reply(message) { return }
@@ -200,6 +202,11 @@ struct KeptComposer: Codable, Equatable, Sendable {
             read.left = Message.Left(written: read.at, step: true, given: true, said: max(0, ChatMidway.times(read.asked, in: conversation.transcript.turns.suffix(1)) - 1))
             return read
         }, at: 0)
+        // Nor is one on its way out of the field or the queue. The harness may have it in that moment.
+        if var next = conversation.between, !next.own {
+            (next.when, next.given) = (.step, "")
+            waiting.insert(next, at: 0)
+        }
         // One that is on its way as the next message is neither in the queue nor in the records yet.
         if let next = conversation.jumping, !next.own { waiting.insert(next, at: 0) }
         if let sent = conversation.underway, !AwayWords.isOne(sent.text) {

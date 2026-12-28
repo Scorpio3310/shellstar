@@ -194,6 +194,9 @@ final class ChatSessionController {
     @ObservationIgnored var choosing: UUID?
     /// What the chat's commands change outside the project.
     @ObservationIgnored let outside: OutsideWatch
+    /// A message that has left the field or the queue and is nowhere else yet, while the conversation goes back or its files are fetched: a quit
+    /// in between keeps it.
+    @ObservationIgnored var between: ChatQueuedMessage?
     /// A queued message the person chose to send now: it goes as soon as the turn it stopped has ended.
     var jumping: ChatQueuedMessage?
     /// The waiting messages that were read in the turn that runs, by the engine's ids: one may turn out not to have been (`unsaid`).

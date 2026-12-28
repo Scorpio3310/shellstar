@@ -76,6 +76,7 @@ extension Tests {
         try await chatMidwayAfterStop()
         try await chatMidwayUnsure()
         try await chatMidwayLate()
+        try await chatMidwayBetweenPlaces()
         try await chatMidwayClaudeStopped()
         try await chatMidwayOrder()
         try await chatMidwayField()
@@ -895,6 +896,37 @@ extension Tests {
             }
             await chat.end()
         }
+    }
+
+    /// A quit while a message has left its place and isn't at the harness yet keeps it: one written again, while the conversation goes back,
+    /// and one sent with Send Now, while the harness takes it.
+    static func chatMidwayBetweenPlaces() async throws {
+        let fake = FakeChatEngine(harness: "claude", steers: true), chat = ChatSessionController(harness: "claude", folder: "/Users/person/midway", model: "m") { _ in fake }
+        try await chat.send("Go")
+        _ = await commandSoon { chat.status == .working }
+        chat.queued = [ChatQueuedMessage(text: "Also the tax", kept: true)]
+        await fake.dawdles()
+        let sends = Task { try await chat.sendNow(chat.queued[0].id) }
+        _ = await commandSoon { chat.queued.isEmpty }
+        let now = KeptComposer(chat)?.queued.map(\.text)
+        await fake.dawdles(false)
+        try await sends.value
+        _ = await commandSoon { users(chat.transcript).last == "Also the tax" }
+        check(now == ["Also the tax"] && KeptComposer(chat)?.queued.isEmpty != false, "A quit while Send Now is under way keeps the message, and after it there is nothing to keep: \(now ?? [])")
+        await fake.say(.turnEnded(.endTurn, usage: nil))
+        _ = await commandSoon { chat.status == .idle }
+        guard let first = chat.messages.first?.item.id else { return check(false, "The first message is there") }
+        chat.edit(first)
+        chat.draft = "Go slower"
+        await fake.dawdles()
+        let goes = Task { try await chat.submit() }
+        _ = await commandSoon { chat.draft.isEmpty }
+        let then = KeptComposer(chat)?.queued.map(\.text)
+        await fake.dawdles(false)
+        try await goes.value
+        _ = await commandSoon { users(chat.transcript).contains("Go slower") }
+        check(then == ["Go slower"] && KeptComposer(chat)?.queued.isEmpty != false, "The same for a message that is written again, while the conversation goes back: \(then ?? [])")
+        await chat.end()
     }
 
     /// After the person's Stop nothing goes by itself, also what is written while the harness still stops, and however the turn ends then.

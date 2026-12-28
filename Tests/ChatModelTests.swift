@@ -97,6 +97,7 @@ actor FakeChatEngine: ChatEngine {
     }
     func steer(_ message: ChatUserMessage) async throws -> Bool {
         guard steers, running else { return false }
+        await dawdled()
         asked.append("steer \(message.text)")
         continuation.yield(.user(id: "steer-\(turns)", message))
         return true
@@ -134,6 +135,10 @@ actor FakeChatEngine: ChatEngine {
         for one in added { continuation.yield(.user(id: one.id, one.message)) }
         added = []
     }
+    /// It takes its time over a message that goes into the turn, and over going back.
+    private var dawdling = false
+    func dawdles(_ now: Bool = true) { dawdling = now }
+    private func dawdled() async { while dawdling { try? await Task.sleep(for: .milliseconds(5)) } }
     /// It hears a Stop, and its turn ends only when the check says so, as a harness's that ends its agents first.
     private var slow = false
     func stopsLate(_ now: Bool = true) { slow = now }
@@ -207,6 +212,7 @@ actor FakeChatEngine: ChatEngine {
         return ChatRewindPreview(files: ["/Users/person/project/Cart.swift"], added: 3, removed: 1, possible: true)
     }
     func rewind(before message: String, turn: String, files: Bool) async throws {
+        await dawdled()
         asked.append("rewind \(message) \(turn)" + (files ? " files" : ""))
     }
     /// Claude Code takes words with a refusal; the others' refusal is a refusal alone.

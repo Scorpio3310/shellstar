@@ -266,6 +266,8 @@ struct Tests {
     /// The same for the app's helper, which lists on oMLX the harnesses that oMLX has no integration for.
     nonisolated static let ownSurveys = Mutex<[[String]]>([])
     nonisolated static let ownFound = Mutex<[Harness]?>(nil)
+    /// The rows of Show All with `sample`: one per chat, and a heading for each day, week or month.
+    static var chatRows: Int { sample.count + Set(sample.map { ChatShelf.day($0.time, now: Date()) }).count }
     /// The earlier chats for the pictures of a project's page, instead of `sample`.
     nonisolated static let pageRecords = Shared<[Chat]?>(nil)
     nonisolated static let sample = [
@@ -621,7 +623,7 @@ struct Tests {
             // A project's branch and the count of its changes, and its earlier chats, are read away from the main thread.
             func looked() -> Bool {
                 if name.hasPrefix("Projects") { return state.chosen == nil || state.repository?.changes != nil }
-                if name.hasPrefix("Chats") { return children(view).compactMap { $0 as? NSTableView }.first?.numberOfRows == sample.count }
+                if name.hasPrefix("Chats") { return children(view).compactMap { $0 as? NSTableView }.first?.numberOfRows == chatRows }
                 return true
             }
             settle(0) { looked() && ready() }
@@ -659,8 +661,8 @@ struct Tests {
             }
             if name.hasPrefix("Chats") {
                 check(controls.contains { $0 is NSSearchField && $0.bounds.width > 200 }
-                      && controls.compactMap({ $0 as? NSTableView }).first?.numberOfRows == sample.count,
-                      "Chat search field and one row per chat · " + name)
+                      && controls.compactMap({ $0 as? NSTableView }).first?.numberOfRows == chatRows,
+                      "Chat search field, one row per chat and a heading for each day · " + name)
             }
             if name.hasPrefix("ChatView") {
                 // The whole window's pictures have widths where the facts are signs.

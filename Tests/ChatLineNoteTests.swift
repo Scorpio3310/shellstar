@@ -328,7 +328,7 @@ extension Tests {
         // Somebody adds two lines over it, and Return comes right after.
         try shop.lay(2)
         try await talk.enter()
-        _ = await commandSoon { talk.status == .working }
+        _ = await commandSoon { talk.status == .working && talk.underway == nil }
         let whole = NoteShop.head("line 41") + "  Why not reuse lineTotal here?\n\n[My note on a line removed from src/cart.ts, after line 40]\n    `if (total < 0) return 0;`\n  Put it back.\n\nThe rest is fine.\n\n(I reverted your changes to src/x.ts in the Review sheet.)"
         var asked = await fake.asked
         check(asked.last == "send " + whole, "Notes go before the words and the app’s line after them, with the numbers of that moment: \(asked.last ?? "-")")

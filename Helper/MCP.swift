@@ -344,10 +344,11 @@ final class MCPServer: @unchecked Sendable {
 /// with the clients whose numbers were seen to follow what the model wrote (`keeps`). With any other the step is done.
 ///
 /// Claude Code, Codex and Mistral Vibe hand the calls of a turn over one at a time: the next one comes once the last is answered.
-/// What tells it from a new turn is the time. In the same turn it came 2 to 37 ms after the answer, with the app's own hook run in
-/// between, and seldom 105. Before a new turn the client asks the model, which has at least 25 tokens to write: more than 1,000 a
-/// second would be needed to come under `turn`. A hook of the person's or a question takes longer than that too, and then the step
-/// is done: one that is left out though its model knew better would be the worse fault.
+/// What tells it from a new turn is the time. In the same turn it came after 23 ms in the middle with Claude Code on a busy Mac and a
+/// hook around each step, one in ten after more than 65, seven of 160 after more than 100, the longest after 150. A new turn takes the
+/// client 25 to 34 ms, and then its model has to write: under 120 ms for that is hardly to be thought of. `turn` stands between the
+/// two, nearer to the first. What comes later, as after a question or a slow hook, is done: a step that is left out though its model
+/// knew better would be the worse fault.
 final class CallOrder: @unchecked Sendable {
     struct Step: Sendable {
         let number: Int
@@ -387,7 +388,7 @@ final class CallOrder: @unchecked Sendable {
     /// How many calls of any kind are not answered yet, and when the last answer went out.
     private var unanswered = 0, answered: TimeInterval?
     /// How soon after an answer a call still belongs to the turn before.
-    static let turn: TimeInterval = 0.06
+    static let turn: TimeInterval = 0.1
     /// The first number the client has not sent yet, and those beyond it that it has.
     private var next: Int64?, ahead: Set<Int64> = []
     /// How often in a row a number was waited for in vain. A client that leaves some out each time is not waited for again.

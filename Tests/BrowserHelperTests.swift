@@ -810,7 +810,7 @@ extension Tests {
             let result = session.answer(String(id))?["result"] as? [String: Any]
             let content = result?["content"] as? [[String: Any]] ?? []
             // After a failure a client asks its model first: what comes at once would count as sent before it.
-            if result?["isError"] as? Bool == true { try? await Task.sleep(for: .milliseconds(90)) }
+            if result?["isError"] as? Bool == true { try? await Task.sleep(for: .milliseconds(160)) }
             return (result?["isError"] as? Bool, content.compactMap { $0["text"] as? String }.joined(separator: "\n"), content)
         }
         _ = await call(4, "browser_snapshot", #"{"amount":"5","all":"true","scope":null}"#)
@@ -1105,17 +1105,26 @@ extension Tests {
             let single = [("browser_click", #"{"ref":"Ada"}"#), ("browser_fill", #"{"ref":"Emial","text":"a"}"#), ("browser_status", "{}"),
                        ("browser_click", #"{"ref":"Send"}"#), ("browser_text", "{}"), ("browser_press", #"{"key":"Enter"}"#)]
             var ran = await serial(place, single)
-            for _ in 0 ..< 40 where ran.longest > 45 { place += 10; ran = await serial(place, single) }
+            for _ in 0 ..< 40 where ran.longest > 85 { place += 10; ran = await serial(place, single) }
             check(ran.steps == ["Ada", "Emial", "status", "text"] && ran.answers[3].contains("Not done: browser_fill") && ran.answers[5].contains("Not done: browser_fill"),
                   "One at a time too, a failed step leaves the rest of its turn undone, past what only reads: \(ran.steps), \(Int(ran.longest)) ms at most")
+            // On a busy Mac, with a hook in between, the next one takes its time and is of the same turn all the same.
+            let late = [("browser_fill", #"{"ref":"Emial","text":"a"}"#), ("browser_click", #"{"ref":"Send"}"#)]
+            for _ in 0 ..< 40 {
+                place += 10
+                try await Task.sleep(for: .milliseconds(160))
+                ran = await serial(place, late, pause: .milliseconds(66))
+                if ran.longest < 92 { break }
+            }
+            check(ran.steps == ["Emial"] && ran.answers[1].contains("Not done: browser_fill"), "Nor is one that comes \(Int(ran.longest)) ms after the answer: \(ran.steps)")
             place += 10
-            ran = await serial(place, [("browser_fill", #"{"ref":"Emial","text":"a"}"#), ("browser_click", #"{"ref":"Send"}"#)], pause: .milliseconds(120))
+            ran = await serial(place, [("browser_fill", #"{"ref":"Emial","text":"a"}"#), ("browser_click", #"{"ref":"Send"}"#)], pause: .milliseconds(160))
             check(ran.steps == ["Emial", "Send"], "In the next turn, after the model has read of it, the step is done: \(ran.steps)")
             place += 10
             let misread = [("browser_fill", #"{"ref":"Email","text":{"a":1}}"#), ("browser_click", #"{"ref":"Send"}"#)]
-            try await Task.sleep(for: .milliseconds(120))
+            try await Task.sleep(for: .milliseconds(160))
             ran = await serial(place, misread)
-            for _ in 0 ..< 40 where ran.longest > 45 { place += 10; try await Task.sleep(for: .milliseconds(120)); ran = await serial(place, misread) }
+            for _ in 0 ..< 40 where ran.longest > 85 { place += 10; try await Task.sleep(for: .milliseconds(160)); ran = await serial(place, misread) }
             check(ran.steps.isEmpty && ran.answers[1].contains("Not done: browser_fill"), "A step with a wrong argument counts as one that failed: \(ran.steps) \(ran.answers)")
             // Side by side with one that is still at work, it doesn't end the waiting for that one.
             place += 10
@@ -1123,7 +1132,7 @@ extension Tests {
                 note(request)
                 return .later(request.command == .click ? 0.3 : 0.01, .success(request.id, "did \(request.command.rawValue)"))
             }
-            try await Task.sleep(for: .milliseconds(120))
+            try await Task.sleep(for: .milliseconds(160))
             took.set([])
             let first = place
             turn(first, [("click", #"{"ref":"Slow"}"#), ("fill", #"{"ref":"Email","text":{"a":1}}"#), ("text", "{}")])
@@ -1136,11 +1145,11 @@ extension Tests {
             }
             place += 10
             let elsewhere = [("browser_click", #"{"ref":"t2:e4"}"#), ("browser_fill", #"{"ref":"Emial","text":"a"}"#), ("browser_click", #"{"ref":"t2:e5"}"#)]
-            try await Task.sleep(for: .milliseconds(120))
+            try await Task.sleep(for: .milliseconds(160))
             ran = await serial(place, elsewhere)
-            for _ in 0 ..< 40 where ran.longest > 45 { place += 10; try await Task.sleep(for: .milliseconds(120)); ran = await serial(place, elsewhere) }
+            for _ in 0 ..< 40 where ran.longest > 85 { place += 10; try await Task.sleep(for: .milliseconds(160)); ran = await serial(place, elsewhere) }
             check(ran.steps == ["t2:e4", "Emial", "t2:e5"], "What names another tab goes on: \(ran.steps)")
-            try await Task.sleep(for: .milliseconds(120))
+            try await Task.sleep(for: .milliseconds(160))
         }
         // One that fails stops those after it, a wait too. What only reads goes on, and so does the next turn.
         took.set([])
@@ -1154,7 +1163,7 @@ extension Tests {
         check(said(9210) == ("Nothing on the page is called Emial.", true) && said(9213) == ("did text", false)
               && [9211, 9212, 9214].allSatisfy { said($0).error && said($0).text.hasPrefix("Not done: browser_fill, sent before it in the same turn, failed.") },
               "Each says so, with the step that failed: \(said(9211).text)")
-        try await Task.sleep(for: .milliseconds(90))
+        try await Task.sleep(for: .milliseconds(160))
         let next = await call(9216, "browser_click", #"{"ref":"Send"}"#)
         check(next.isError == false && took.get().last == "Send", "A step the model sends after it has read the answer is done")
         // Another tab's steps wait for nobody and are stopped by nobody; a question about the browser itself never waits.
@@ -1221,7 +1230,7 @@ extension Tests {
                 // Slow lines may come more than a turn apart on a busy Mac: there the third may be done, the first never not.
                 if !all || undone(0) || undone(1) || (keeps ? !slow && !undone(2) : undone(2)) { wrong.append("\(order)\(slow ? " slowly" : ""): \(took.get()), undone \([0, 1, 2].filter(undone))") }
                 number += 3
-                try await Task.sleep(for: .milliseconds(120))
+                try await Task.sleep(for: .milliseconds(160))
             }
             check(wrong.isEmpty, keeps ? "\(client): the first is done and the third not, in whatever order their lines come: \(wrong)" : "\(client): no step is held back: \(wrong)")
         }

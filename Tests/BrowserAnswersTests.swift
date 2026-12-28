@@ -261,6 +261,7 @@ extension Tests {
         try await scrollOwed(temp)
         try await scrollSnaps(temp)
         try await scrollWords(temp)
+        try await scrollStopped(temp)
     }
 
     /// A select's list is a menu of the system's: no click at a point and no key opens it, and the reply says what does it.

@@ -877,8 +877,10 @@ struct BrowserDoing: Sendable, Equatable {
             // A program's own `open` that did not happen is not the agent's step: the helper hands it on.
             if opener { return .failure(request.id, failure, (ignored + [text]).joined(separator: "\n")) }
             let logged = (error as? Stop)?.logged ?? false
-            if !logged, let record, isOpen(record), let summary = attempt(request, record) {
-                step(chat.id, request.command, summary, ok: false, tab: record.name)
+            // One that the person has stopped, or that nobody waits for any more, has not failed.
+            let stopped = error is CancellationError || Task.isCancelled
+            if !logged, let record, isOpen(record), let summary = stopped ? "Stopped" : attempt(request, record) {
+                step(chat.id, request.command, summary, ok: stopped, tab: record.name)
             }
             // The same call that failed just before fails again: a small model otherwise sends it over and over. Not
             // a wait or a page that took too long: waiting again for what has not come yet is no mistake.

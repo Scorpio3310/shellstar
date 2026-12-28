@@ -178,6 +178,24 @@ extension Tests {
               && BrowserHub.reached("to go on", "Scrolled down 2 screens, and the text \"to go on\" is in view.", named: "“to go on”") == "to “to go on”", "The page's words and the goal's own do not count")
     }
 
+    /// A step that the person stops is said to be stopped, and not to have failed.
+    static func scrollStopped(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/quiet", title: "Quiet", "<h1>Quiet</h1><p>Nothing goes on here.</p>")
+        await bench.open("/quiet")
+        for request in [BrowserArguments(text: "never to come", timeout: 20), BrowserArguments(timeout: 20)] {
+            let running = Task { await bench.send(.wait, request) }
+            try await Task.sleep(for: .milliseconds(300))
+            running.cancel()
+            let reply = await running.value, last = bench.hub.steps[bench.chat.id]?.last
+            check(!reply.ok && last?.summary == "Stopped" && last?.ok == true, "A wait that was stopped: \(last?.summary ?? "-"), \(last?.ok ?? false) \(reply.text)")
+        }
+        _ = await bench.send(.wait, BrowserArguments(text: "never to come", timeout: 0.4))
+        let late = bench.hub.steps[bench.chat.id]?.last
+        check(late?.summary == "Gave up waiting" && late?.ok == false, "One that came to its end is as before: \(late?.summary ?? "-")")
+    }
+
     /// What no person sees on the page: a scroll leaves it out and says so once, the page's text and list have it marked.
     static func scrollUnseen(_ temp: URL) async throws {
         let bench = try AnswersBench(temp)

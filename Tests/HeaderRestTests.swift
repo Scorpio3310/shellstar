@@ -181,6 +181,21 @@ extension Tests {
             }
         }
         check(lie.isEmpty, "With the browser over the chat and beside it again, Chat | Terminal and the pages never lie over each other" + lie.map { " · " + $0 }.joined())
+        // From the browser over the chat to another page: that one is beside the chat, and so is its part of the bar.
+        var across: [String] = []
+        for page in [SidePane.Page.network, .agents] {
+            pane.show(.browser)
+            state.browsers.expanded.insert(chat.id)
+            _ = try await rest(0.6)
+            state.network.covers[chat.id] = page
+            _ = try await rest(0.9)
+            let detail = probe(window.contentView)?.known ?? .zero, edge = detail.maxX - BrowserSplit.widths(detail.width, share: 0.45).pane
+            let pair = surfaceItem(window)?.view.flatMap { barPlace($0, in: window) } ?? .zero
+            if pair.width < 1 || pair.maxX > edge { across.append("\(page.rawValue): it ends at \(Int(pair.maxX)), the chat at \(Int(edge))") }
+            state.network.uncover(chat.id)
+            state.browsers.expanded.remove(chat.id)
+        }
+        check(across.isEmpty, "From the browser over the chat to its connections or its agents the bar is parted at the pane's edge" + across.map { " · " + $0 }.joined())
         NetworkTab.show(chat.id, false, network: state.network, browsers: state.browsers)
         // macOS's own button for the sidebar, once it is in the menu, is reckoned with as the bell and New Chat are. Taken out of its
         // toolbar by a check, it has macOS 27 throw an exception at the next layout.

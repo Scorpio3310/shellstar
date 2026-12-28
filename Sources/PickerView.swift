@@ -156,7 +156,7 @@ struct PickerView: View {
     /// How much of the bar is the pane's: as much as `BrowserSplitView` gives it of the detail area.
     private var paneRoom: SidePaneShare {
         guard paneOpen, let chat = state.terminals.shown else { return .closed }
-        if (browserHub ?? state.browsers).expanded.contains(chat.id), !(networkHub ?? state.network).tabs.contains(chat.id) { return .over }
+        if (browserHub ?? state.browsers).expanded.contains(chat.id), (networkHub ?? state.network).covers[chat.id] == nil { return .over }
         return .beside(BrowserSplit.widths(detail.width, share: state.paneDrag ?? paneShare).pane)
     }
 

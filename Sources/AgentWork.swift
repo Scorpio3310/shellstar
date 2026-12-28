@@ -131,7 +131,7 @@ enum AgentPageWords {
         case .failed: timed.map { "Failed after " + $0 } ?? "Failed"
         case .stopped: timed.map { "Stopped after " + $0 } ?? "Stopped"
         case .begun: "Started"
-        case .left: "Was still at work when the chat ended"
+        case .left: "Was still at work when the turn ended"
         }
         return state + (count > 1 ? " · agent \(place) of \(count)" : "")
     }

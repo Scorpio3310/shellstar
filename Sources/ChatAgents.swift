@@ -216,7 +216,7 @@ enum ChatAgentWords {
     /// "3 agents done", "2 agents done, 1 stopped". What failed is said apart, in its colour.
     static func over(_ agents: [ChatAgent]) -> (words: String, failed: Int) {
         let roll = ChatAgents.roll(agents)
-        let parts = [(roll.done, "done"), (agents.count { $0.state == .stopped }, "stopped"), (agents.count { $0.state == .begun }, "started"), (agents.count { $0.state == .left }, "still at work when the chat ended")]
+        let parts = [(roll.done, "done"), (agents.count { $0.state == .stopped }, "stopped"), (agents.count { $0.state == .begun }, "started"), (agents.count { $0.state == .left }, "still at work when the turn ended")]
             .filter { $0.0 > 0 }
         guard let first = parts.first else { return (count(max(roll.failed, 1)), roll.failed) }
         return (([count(first.0) + " " + first.1] + parts.dropFirst().map { "\($0.0) \($0.1)" }).joined(separator: ", "), roll.failed)

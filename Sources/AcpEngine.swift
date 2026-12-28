@@ -1568,8 +1568,8 @@ actor AcpEngine: ChatEngine {
         guard copilots.ended(call, state, says: says, at: at), let agent = copilots.agent(call) else { return }
         show(copilot: call)
         nesting = agent.by
-        emit(.toolFinished(id: call, output: state == .stopped ? nil : agent.says, failed: state == .failed))
-        if state == .stopped { emit(.toolUpdated(id: call, ChatToolUpdate(status: .cancelled))) }
+        emit(.toolFinished(id: call, output: [.stopped, .left].contains(state) ? nil : agent.says, failed: state == .failed))
+        if [.stopped, .left].contains(state) { emit(.toolUpdated(id: call, ChatToolUpdate(status: state == .left ? .ranOn : .cancelled))) }
         nesting = nil
     }
     /// What an agent was writing is whole.
@@ -1581,9 +1581,10 @@ actor AcpEngine: ChatEngine {
         endSegment()
         (segment, nesting) = (own, nil)
     }
-    /// The turn is over: Copilot's answer waits for every subagent, and Stop ends them.
+    /// The turn is over: Copilot's answer waits for every subagent, and Stop ends them. An error waits for none, and nobody says how they end.
     private func copilotsEnd(_ stop: ChatTurn.Stop) {
-        for agent in copilots.working { end(copilot: agent.call, stop == .cancelled ? .stopped : .done) }
+        let state: ChatAgent.State = switch stop { case .cancelled: .stopped; case .error: .left; default: .done }
+        for agent in copilots.working { end(copilot: agent.call, state) }
         (drafts, record) = ([:], nil)
     }
     private func show(copilot call: String) {

@@ -64,6 +64,7 @@ extension Tests {
         try await copilotCrewWaited()
         try await copilotCrewAsksAtOnce()
         try await copilotCrewStops()
+        try await copilotCrewFails()
         try copilotCrewBefore()
     }
 
@@ -274,6 +275,25 @@ extension Tests {
         let chat = watch.chat
         check(chat.turns.map(\.stop) == [.cancelled] && chat.agents.all.map(\.state) == [.stopped] && copilotRow(chat, "call-1")?.status == .cancelled && texts(chat, of: nil).isEmpty && texts(chat, of: "call-1") == ["I read"],
               "acp: Stop ends Copilot's agents with the turn, and a late word opens none: \(chat.turns.map(\.stop)) \(chat.agents.all.map(\.state)) \(texts(chat, of: "call-1"))")
+        await engine.stop()
+    }
+
+    /// The turn ends in an error with one at work: it isn't done, and nobody knows how it goes on.
+    static func copilotCrewFails() async throws {
+        let program = MadeProgram.copilot { program, method, said in
+            guard method == "session/prompt" else { return false }
+            program.starts("call-1", "Check the cart")
+            program.away("call-1", CopilotRecords.one)
+            program.says(CopilotRecords.one, "I read")
+            program.refuse(said, "The model refuses this.")
+            return true
+        }
+        let engine = AcpEngine(harness: "copilot", sessions: fm.temporaryDirectory) { _, _ in program.agent }, watch = AcpWatch(engine)
+        try await engine.start(ChatStart(folder: "/p", model: "demo-model", permission: .ask))
+        try await engine.send(ChatUserMessage(text: "Go"))
+        let chat = await watch.wait { $0.turns.first?.stop != nil }, failed = if case .error? = chat.turns.first?.stop { true } else { false }
+        check(failed && chat.agents.all.map(\.state) == [.left] && copilotRow(chat, "call-1")?.status == .ranOn && chat.agents.all.map { ChatAgentWords.under($0) } == ["Was still at work"],
+              "acp: a turn of Copilot's that ends in an error doesn't call its agents done: \(chat.agents.all.map(\.state)) \(copilotRow(chat, "call-1").map { "\($0.status)" } ?? "-")")
         await engine.stop()
     }
 

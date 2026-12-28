@@ -316,7 +316,7 @@ extension Tests {
         check(ChatApprovalWords.detail(named, apart: []) == named.detail && ChatApprovalWords.detail(named, apart: [], named: true) == "Commands like this start with ls" && ChatApprovalWords.detail(ChatApproval(kind: .execute, summary: "x", detail: "A subagent asks.", options: [.once]), apart: [], named: true) == nil,
               "Agents: a card that names its agent doesn't say again that one asks")
         let agents = ChatAgents.of(read.turns.first, told: ChatAgents(), folder: "/p")
-        check(agents.map(\.task) == ["Check the codes", "List the tests", "Build it", "Look on"] && !agents.contains(where: \.live) && ChatAgentWords.over(agents).words == "1 agent done, 1 stopped, 1 still at work when the chat ended",
+        check(agents.map(\.task) == ["Check the codes", "List the tests", "Build it", "Look on"] && !agents.contains(where: \.live) && ChatAgentWords.over(agents).words == "1 agent done, 1 stopped, 1 still at work when the turn ended",
               "Agents: and none of them is at work after a new start: \(ChatAgentWords.over(agents))")
     }
 }

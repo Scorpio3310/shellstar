@@ -161,7 +161,7 @@ struct AwayFacts: Equatable, Sendable {
         guard let check, check.sound else { return Hold(mark: .none, words: "Nothing checks what it does", fix: .check) }
         guard check.on else { return Hold(mark: .none, words: "is off for this project", code: check.name) }
         let tries = check.tries == 0 ? ProjectCheck.standardTries : check.tries
-        return Hold(words: "runs after each turn, and a failure goes back up to \(tries == 1 ? "once" : "\(tries) times")", code: check.name)
+        return Hold(words: "runs after each turn, and a failure goes back \(tries == 1 ? "once" : "up to \(tries) times")", code: check.name)
     }
     var holds: [Hold] { [power, server, checking] }
 

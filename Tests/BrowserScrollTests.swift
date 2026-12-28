@@ -196,6 +196,21 @@ extension Tests {
         check(late?.summary == "Gave up waiting" && late?.ok == false, "One that came to its end is as before: \(late?.summary ?? "-")")
     }
 
+    /// A tab that closes while its page still moves: on macOS 26 WebKit took the app down with it, within the first few.
+    static func scrollCloses(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/moves", title: "Moves", "<style>html{scroll-snap-type:y mandatory}body{margin:0}section{height:100vh;scroll-snap-align:start}</style>" + (1 ... 8).map { "<section>Section \($0)</section>" }.joined())
+        for round in 0 ..< 24 {
+            await bench.open("/moves")
+            await bench.hub.tabs[bench.chat.id]?.scroll(by: CGVector(dx: 0, dy: 680))
+            try await Task.sleep(for: .milliseconds(round % 8 * 30))
+            bench.hub.close(bench.chat.id)
+        }
+        try await Task.sleep(for: .milliseconds(2500))
+        check(true, "Tabs that close while their page still moves are let go of in peace")
+    }
+
     /// What no person sees on the page: a scroll leaves it out and says so once, the page's text and list have it marked.
     static func scrollUnseen(_ temp: URL) async throws {
         let bench = try AnswersBench(temp)

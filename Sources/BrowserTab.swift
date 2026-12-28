@@ -1873,6 +1873,13 @@ private struct Unchecked: @unchecked Sendable {
         webView.removeFromSuperview()
         window.contentView = nil
         window.close()
+        // WebKit on macOS 26 reaches into what is gone when a page is freed that still moves from a wheel, such as one that snaps to
+        // its section, and takes the app with it. It gets the time to come to rest.
+        let page = webView
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            withExtendedLifetime(page) {}
+        }
         for watch in watches where watch.failure == nil { watch.failure = .navigation("The browser tab was closed.") }
         forgetWork()
         wake()

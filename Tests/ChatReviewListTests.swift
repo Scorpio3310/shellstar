@@ -167,6 +167,7 @@ extension Tests {
         try await undoReviewTurns(root)
         try await undoReviewOwners(root)
         try await undoReviewCut(root)
+        try await undoReviewAtWork(root)
         try await undoReviewMany(root)
         try await undoReviewStrip(root)
         try await undoReviewStripBlind(root)
@@ -292,6 +293,26 @@ extension Tests {
         let shared = ChatReviewSheet.going(chat.standing, chat.allChanges.owners).map { ($0.path as NSString).lastPathComponent }
         check(shared.contains("own.txt") && !shared.contains("theirs.txt") && ChatReviewSheet.words(.all, chat).contains("theirs.txt stays, as it may be your work or another chat’s. Revert File takes it back."),
               "owners: with another chat at work too, Revert All leaves such a file and says so: \(shared) \(ChatReviewSheet.words(.all, chat))")
+    }
+    /// While a turn runs nothing goes back: it would be the turn's own change at its end, for its Undo to bring back.
+    @MainActor private static func undoReviewAtWork(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review at work"), bench = it.bench, chat = it.chat
+        try bench.write("a.txt", "1\n")
+        await it.keeper.store(bench.project).warm()
+        try await it.turn { try bench.write("a.txt", "2\n") }
+        let shown = it.file("a.txt")!
+        try await chat.send("Go on")
+        try await it.until { chat.openTurn != nil && chat.busy }
+        let problems = await chat.takeBack([shown])
+        var said = ""
+        do { try chat.revert([0], of: shown) } catch { said = (error as? LocalizedError)?.errorDescription ?? "" }
+        check(problems == ["a.txt stays as it is. It can be put back once the turn is over."] && said == "a.txt can be put back once the turn is over." && bench.read("a.txt") == "2\n", "at work: neither a file nor a part goes back under it: \(problems) \(said)")
+        await it.engine.say(.turnEnded(.endTurn, usage: nil))
+        try await it.until { !chat.busy }
+        let next = chat.turns.last?.id ?? ""
+        _ = await chat.undo.result(of: next)
+        check(chat.undo.turns[next] == nil && it.names == ["a.txt"], "at work: and the turn changed nothing: \(it.names)")
+        check(await chat.takeBack([it.file("a.txt")!]).isEmpty && bench.read("a.txt") == "1\n" && it.names.isEmpty, "at work: after it the file goes back")
     }
     /// The app went in the middle of a turn, and the person wrote on until it was opened again: the turn's last picture has that too.
     @MainActor private static func undoReviewCut(_ root: URL) async throws {

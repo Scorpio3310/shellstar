@@ -28,6 +28,8 @@ enum ChatRevert {
         case overwritten(String)
         /// The chat moved the file, and another is where it was.
         case taken(String)
+        /// A turn is at work: its last picture would have it as the turn's own change.
+        case atWork(String)
 
         var errorDescription: String? {
             switch self {
@@ -38,6 +40,7 @@ enum ChatRevert {
             case .nowhere(let name): "That part of \(name) only took lines out, and where from is not known, so it cannot be put back here."
             case .outside(let name): "\(name) is outside the chat’s folder, so it is not put back here."
             case .older(let name): "\(name) may have been there before the chat, so it does not go to the Trash. Delete it yourself if the chat made it."
+            case .atWork(let name): "\(name) can be put back once the turn is over."
             case .taken(let name): "Another \(name) is where that file was, so it could not be moved back."
             case .overwritten(let name): "\(name) was written over whole, and what it held before is not known, so it cannot be put back here."
             }
@@ -507,7 +510,7 @@ struct ChatReviewSheet: View {
                 Spacer()
                 if working { ProgressView().controlSize(.small).accessibilityLabel("Putting files back") }
                 if inside.count > 1 {
-                    Button("Revert All…") { ask(.all) }.disabled(working || Self.going(inside, conversation.allChanges.owners).isEmpty)
+                    Button("Revert All…") { ask(.all) }.help(conversation.busy ? ChatTurnChanges.wait : "").disabled(working || conversation.busy || Self.going(inside, conversation.allChanges.owners).isEmpty)
                 }
                 if let chat = state.terminals.chats.first(where: { $0.conversation === conversation }) {
                     GitCommitButton(desk: state.git, chat: state.gitChat(chat), leave: { dismiss() })
@@ -684,8 +687,8 @@ struct ChatReviewSheet: View {
                 if !outside, file.stays != DiffModel.innerStays {
                     Button("Revert File…") { ask(.file(file)) }
                         .controlSize(.small)
-                        .disabled(working || file.stays != nil)
-                        .help(file.stays ?? "Put this file back as it was before the chat changed it")
+                        .disabled(working || conversation.busy || file.stays != nil)
+                        .help(file.stays ?? (conversation.busy ? ChatTurnChanges.wait : nil) ?? "Put this file back as it was before the chat changed it")
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 9)
@@ -721,8 +724,8 @@ struct ChatReviewSheet: View {
                 Spacer()
                 if !outside, file.parts, file.stays == nil {
                     Button("Revert") { revert([index], of: file) }
-                        .controlSize(.small).disabled(working)
-                        .help("Put these lines back as they were")
+                        .controlSize(.small).disabled(working || conversation.busy)
+                        .help(conversation.busy ? ChatTurnChanges.wait : "Put these lines back as they were")
                 }
             }
             ChatDiffView(diff: DiffModel(path: file.path, hunks: [hunk], numbered: file.numbered), limit: 4000, answered: answered)

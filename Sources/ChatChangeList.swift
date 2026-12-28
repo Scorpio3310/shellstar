@@ -587,6 +587,7 @@ extension ChatSessionController {
         try revert([], of: left, known, whole: true)
     }
     private func revert(_ parts: [Int], of file: DiffModel, _ known: ChatChangedFile, whole: Bool) throws {
+        guard !busy, undo.ending.isEmpty else { throw ChatRevert.Failure.atWork((file.path as NSString).lastPathComponent) }
         let full = known.file, marks = known.marks, left = full.hunks.indices.filter { !reverted.contains(marks[$0]) }
         let chosen = whole ? left : parts.filter(left.indices.contains).map { left[$0] }
         try ChatRevert.revert(chosen.map { full.hunks[$0] }, of: file, folder: folder, whole: whole, since: began,
@@ -610,6 +611,10 @@ extension ChatSessionController {
     /// Takes back whole files, as they were before the chat changed them: from the pictures, byte for byte as an undo does it,
     /// where these have all that happened to the file; else by its lines. What stayed, and why, in words.
     func takeBack(_ files: [DiffModel]) async -> [String] {
+        // Under a turn at work nothing moves: its last picture would have that as the turn's own change, and its Undo would bring back
+        // what the person had just taken back.
+        for id in undo.ending { _ = await undo.result(of: id) }
+        guard !busy else { return files.map { "\(ChatRevert.relative($0.path, folder: folder)) stays as it is. \(DiffModel.waits)" } }
         await undo.judge(turns)
         let list = allChanges, known = Dictionary(list.files.map { ($0.file.path, $0) }) { first, _ in first }
         var problems: [String] = [], stayed: [String] = [], byLines: [DiffModel] = [], open: [UndoPath: DiffModel] = [:], wanted: [UndoBack] = [], shared: [DiffModel] = []

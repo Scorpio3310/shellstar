@@ -80,6 +80,9 @@ enum NetworkVaultWord: Equatable, Sendable {
     case replaced
     /// Nobody can read there now, as while the screen is locked. That says nothing of what is there.
     case locked
+    /// Something is there that another build of the app wrote. macOS would ask the person whether this one may read it, and this program has
+    /// it ask nothing.
+    case sealed
 }
 
 /// What the vault has of one conversation: what the person closed for it, and whether they opened the local network beside that.
@@ -170,7 +173,7 @@ struct HeldChat: Equatable, Sendable {
             (self.pending, self.early, self.chatsSaid, self.newSaid) = (pending, early, chatsSaid, newSaid)
             waitForOpen()
         case .empty: reading = .read
-        case .refused, .replaced:
+        case .refused, .replaced, .sealed:
             (reading, replaced) = (.refused, word == .replaced)
             (self.pending, self.early, self.chatsSaid, self.newSaid) = (pending, early, chatsSaid, newSaid)
         case .holds(let data):
@@ -427,31 +430,45 @@ struct HeldChat: Equatable, Sendable {
     /// For the Terminal menu, whose chats can't be kept off anything: whether the vault says that a conversation is, or without a
     /// name one of the harness in a folder. It has a program of its own, which waits for the answer but not for the person: nil
     /// when there is none in time, or the vault can't be read.
-    @concurrent nonisolated static func holds(_ tool: String, _ session: String, folder: String, vault: any NetworkVault = NetworkKeychain(), within limit: Duration = .seconds(3)) async -> Bool? {
+    @concurrent nonisolated static func holds(_ tool: String, _ session: String, folder: String, vault: any NetworkVault = NetworkBook.menu, within limit: Duration = .seconds(3)) async -> Bool? {
         switch await answer(vault, within: limit) {
         case .empty: return false
         case .holds(let data):
             guard let chats = decode(data)?.chats else { return nil }
             return session.isEmpty ? chats.contains { $0.key.hasPrefix(ChatSwitches.key(tool, "")) && $0.value.folder == folder } : chats[ChatSwitches.key(tool, session)] != nil
-        case .refused, .replaced, .locked, nil: return nil
+        case .refused, .replaced, .locked, .sealed, nil: return nil
         }
     }
     /// The same of a new chat in a folder, for which its project may close something.
-    @concurrent nonisolated static func holdsNew(in folder: String, vault: any NetworkVault = NetworkKeychain(), within limit: Duration = .seconds(3)) async -> Bool? {
+    @concurrent nonisolated static func holdsNew(in folder: String, vault: any NetworkVault = NetworkBook.menu, within limit: Duration = .seconds(3)) async -> Bool? {
         switch await answer(vault, within: limit) {
         case .empty: false
         case .holds(let data): decode(data).map { closes(folder, in: $0.projects) }
-        case .refused, .replaced, .locked, nil: nil
+        case .refused, .replaced, .locked, .sealed, nil: nil
         }
     }
     /// And whether new chats are to begin blocked, wherever they are.
-    @concurrent nonisolated static func holdsNewChats(vault: any NetworkVault = NetworkKeychain(), within limit: Duration = .seconds(3)) async -> Bool? {
+    @concurrent nonisolated static func holdsNewChats(vault: any NetworkVault = NetworkBook.menu, within limit: Duration = .seconds(3)) async -> Bool? {
         switch await answer(vault, within: limit) {
         case .empty: false
         case .holds(let data): decode(data)?.newBlocked
-        case .refused, .replaced, .locked, nil: nil
+        case .refused, .replaced, .locked, .sealed, nil: nil
         }
     }
+    /// Whether something is there that this program may not read. The menu says so then.
+    @concurrent nonisolated static func unread(vault: any NetworkVault = NetworkBook.menu, within limit: Duration = .seconds(3)) async -> Bool {
+        [.sealed, .replaced].contains(await answer(vault, within: limit))
+    }
+    /// What these four ask when nothing else is said. A check has a stand-in with nothing in it: none gets to a person's Keychain.
+    #if TESTING
+    nonisolated static var menu: any NetworkVault { Nothing() }
+    private struct Nothing: NetworkVault {
+        func read() -> NetworkVaultWord { .empty }
+        func write(_ data: Data?) -> Bool { false }
+    }
+    #else
+    nonisolated static var menu: any NetworkVault { NetworkKeychain() }
+    #endif
     private nonisolated static func answer(_ vault: any NetworkVault, within limit: Duration) async -> NetworkVaultWord? {
         let word = Mutex<NetworkVaultWord?>(nil)
         DispatchQueue(label: "Network vault").async { let said = vault.read(); word.withLock { $0 = said } }

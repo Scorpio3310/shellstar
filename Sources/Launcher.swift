@@ -126,6 +126,8 @@ struct Launcher {
             withExtendedLifetime(delegate) { app.run() }
             return
         }
+        // Every start of a chat runs this. macOS asks the person nothing for it.
+        (KeychainFile(path: "") as any KeychainPlace).silence()
         EndpointYes.patience = 3
         // The Chat view's OpenCode on oMLX, which omlx-cli starts: the helper makes it ask after the person's shell
         // files ran, then becomes omlx-cli. It needs nothing of the app's settings. See `OpenCodeRules.guarded`.
@@ -152,7 +154,8 @@ struct Launcher {
                 if store.keptOffline(args[1], args[2], folder: args[3]) { print("offline"); break }
                 // The file is no proof of the contrary: a chat's programs can write in it. The Keychain has what the person blocked.
                 Task.detached {
-                    if await NetworkBook.holds(args[1], args[2], folder: args[3]) == true { print("offline") }
+                    let said = await NetworkBook.holds(args[1], args[2], folder: args[3])
+                    if said == true { print("offline") } else if said == nil, await NetworkBook.unread() { print("unread") }
                     exit(0)
                 }
                 dispatchMain()
@@ -160,7 +163,8 @@ struct Launcher {
             case "--offline" where args.count == 2:
                 if NetworkBook.closes(args[1], store: store) { print("offline"); break }
                 Task.detached {
-                    if await NetworkBook.holdsNew(in: args[1]) == true { print("offline") }
+                    let said = await NetworkBook.holdsNew(in: args[1])
+                    if said == true { print("offline") } else if said == nil, await NetworkBook.unread() { print("unread") }
                     exit(0)
                 }
                 dispatchMain()

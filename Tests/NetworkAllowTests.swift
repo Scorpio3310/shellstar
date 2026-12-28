@@ -12,6 +12,7 @@ extension Tests {
         await networkAllowTry()
         try await networkAllowRecord(base)
         try await networkAllowLocked(base)
+        try await networkAllowNever()
         try await networkAllowKeychain(base)
         try await networkAllowProxy()
         try await networkAllowTakenBack()
@@ -244,6 +245,28 @@ extension Tests {
         check(late && heard() == ["answered"], "So is what came in between")
     }
 
+    /// No check of any group gets to the person's own Keychain: whoever tries ends the program, which this starts anew for each way there.
+    private static func networkAllowNever() async throws {
+        let new = await NetworkBook.holdsNewChats(), here = await NetworkBook.holdsNew(in: "/p"), chat = await NetworkBook.holds("claude", "", folder: "/p"), unread = await NetworkBook.unread()
+        check(new == false && here == false && chat == false && !unread, "A chat that a check starts without a vault has one with nothing in it")
+        for place in ["network", "endpoint", "write", "key", "keyset"] {
+            let (code, said) = try await netRun(URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path, [],
+                                                environment: ["HOME": NetworkKeychain.account, "SHELLSTAR_TEST_ONLY": "keychainreach", "SHELLSTAR_REACH": place, "SHELLSTAR_TEST_KEYCHAINS": "1", "SHELLSTAR_TEST_ON": "1"])
+            check(code == 1 && said.contains("FAILED: A check got to this account's own Keychain") && !said.contains("REACHED"), "A check that gets to the person's own Keychain ends there: \(place) \(code) \(said.suffix(200))")
+        }
+    }
+    /// `SHELLSTAR_TEST_ONLY=keychainreach`, as `networkAllowNever` starts it. Of a name that nobody has.
+    static func keychainReach(_ place: String) {
+        switch place {
+        case "network": _ = NetworkKeychain(service: "shellstar-check.nobody").read()
+        case "endpoint": _ = NetworkKeychain.endpoint.read()
+        case "write": _ = NetworkKeychain(service: "shellstar-check.nobody").write(nil)
+        case "key": _ = Keychain(service: "shellstar-check.nobody").read("nobody")
+        default: _ = Keychain(service: "shellstar-check.nobody").set("", for: "nobody")
+        }
+        print("REACHED")
+    }
+
     /// The record's keychain, attacked by a blocked chat's program. In a program of its own, whose HOME has throwaway keychains: there macOS
     /// reads and keeps the list of keychains, and this Mac's own is not touched.
     private static func networkAllowKeychain(_ root: URL) async throws {
@@ -321,6 +344,17 @@ extension Tests {
         // Another program can, in the login keychain, whose password it does not know.
         let taken = [try await free("delete-generic-password", item[0], item[1], item[2], item[3], login), try await forge(login)]
         check(vault.read() == .replaced && !vault.write(mine[0]) && vault.read() == .replaced, "One that another program puts in its place is not read, nor written over: \(taken)")
+        // One that another build of the app wrote, which macOS would ask the person about. This program asks nothing, as the helper doesn't.
+        // macOS takes no password for a keychain that is called login, so it is made by another name, in another home.
+        let second = root.appendingPathComponent("second-home"), builds = home + "/Library/Keychains/builds.keychain-db", another = NetworkKeychain(service: vault.service, home: second.path)
+        try fm.createDirectory(at: second.appendingPathComponent("Library/Keychains"), withIntermediateDirectories: true)
+        let other = [try await free("create-keychain", "-p", "builds", builds), try await free("unlock-keychain", "-p", "builds", builds), try await free("add-generic-password", item[0], item[1], item[2], item[3], "-w", forged, builds),
+                     try await free("set-generic-password-partition-list", "-S", "cdhash:" + String(repeating: "0", count: 40), item[0], item[1], item[2], item[3], "-k", "builds", builds)]
+        try fm.createSymbolicLink(atPath: second.path + "/Library/Keychains/login.keychain-db", withDestinationPath: builds)
+        let asked = clock.now, sealed = another.read()
+        check(other == [0, 0, 0, 0] && sealed == .sealed && clock.now - asked < .seconds(3), "One of another build isn't read, and nobody is asked: \(other), \(sealed)")
+        let menu = await NetworkBook.holdsNew(in: "/p", vault: another), unread = await NetworkBook.unread(vault: another)
+        check(menu == nil && unread, "The menu says that it can't be read: \(String(describing: menu)), \(unread)")
         try fm.moveItem(atPath: login, toPath: login + ".away")
         check(vault.read() == .refused && !vault.write(mine[0]) && foreign() == before, "Without a login keychain nothing is read, and nothing written elsewhere")
         print("KEYCHAIN done")

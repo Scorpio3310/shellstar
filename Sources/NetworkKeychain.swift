@@ -46,7 +46,9 @@ struct NetworkKeychain: NetworkVault {
             let writer = login.writer(of: item)
             guard writer != .other, !strict || writer == .app else { return .replaced }
             // macOS asks the person only about an item of which nobody knows whether the app wrote it.
-            guard let data = login.data(of: item, asking: writer == .unknown) else { return login.unlocked == false ? .locked : .refused }
+            guard let data = login.data(of: item, asking: writer == .unknown) else {
+                return login.unlocked == false ? .locked : writer == .unknown && !login.asks ? .sealed : .refused
+            }
             // Nor one that was changed while it was read.
             guard login.writer(of: item) == writer else { return .replaced }
             // Where nobody can say who wrote it, it may close, and opens nothing.
@@ -127,6 +129,11 @@ protocol KeychainPlace {
     func change(_ item: CFTypeRef, to data: Data) -> Bool
     func delete(_ item: CFTypeRef) -> Bool
     func add(_ data: Data, _ service: String, _ account: String, label: String) -> Bool
+    /// Whether macOS may ask the person anything for this program.
+    var asks: Bool { get }
+    /// From here on it asks nothing for this program: what would need a question can't be read. For the helper, which runs at each start of
+    /// a chat and is gone before anybody could answer: its questions stayed on the screen, one for each start.
+    func silence()
 }
 enum KeychainFind {
     case item(CFTypeRef), none
@@ -136,7 +143,25 @@ enum KeychainFind {
 struct KeychainFile: KeychainPlace {
     let path: String
 
+    #if TESTING
+    /// No check gets to the login keychain of the account it runs in, whatever its environment says: macOS has all keychains of a Mac in the
+    /// hands of one program, and asks the person about an item that another build wrote. The program ends before it could.
+    static func never(_ what: String) -> Never {
+        print("FAILED: A check got to this account's own Keychain (\(what)). No check may, on any Mac: hand it a stand-in.")
+        fflush(stdout)
+        exit(1)
+    }
+    #endif
+    @available(macOS, deprecated: 10.10) var asks: Bool {
+        var asks: DarwinBoolean = true
+        return SecKeychainGetUserInteractionAllowed(&asks) != errSecSuccess || asks.boolValue
+    }
+    @available(macOS, deprecated: 10.10) func silence() { SecKeychainSetUserInteractionAllowed(false) }
     @available(macOS, deprecated: 10.10) private var keychain: SecKeychain? {
+        #if TESTING
+        let folder = NetworkKeychain.account + "/Library/Keychains"
+        if [path, Self.real(path)].contains(where: { $0.hasPrefix(folder) || $0.hasPrefix(Self.real(folder)) }) { Self.never(path) }
+        #endif
         var opened: SecKeychain?, status = SecKeychainStatus()
         guard SecKeychainOpen(path, &opened) == errSecSuccess, let opened, SecKeychainGetStatus(opened, &status) == errSecSuccess else { return nil }
         return opened

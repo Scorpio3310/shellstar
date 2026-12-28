@@ -340,6 +340,8 @@ struct Tests {
             Task { do { try await browserLive() } catch { fatalError("FAILED: \(error)") } }
             RunLoop.main.run()
         }
+        // Before anything is set up, as this one is to end where it stands. See `networkAllowNever`.
+        if let place = ProcessInfo.processInfo.environment["SHELLSTAR_REACH"], ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "keychainreach" { keychainReach(place); return }
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent("shellstar-test-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: false)
         scratch.append(temp)

@@ -1850,7 +1850,7 @@ record_run() {  # EXITCODE, for the launch noted in RUN_DIR
 }
 
 start_session() {  # DIR [new|continue|resume] [validated window selection] [session id to resume]
-  local dir=$1 mode=${2:-new} note="" rc t0 preferred=${3:-} session=${4:-}
+  local dir=$1 mode=${2:-new} note="" kept="" rc t0 preferred=${3:-} session=${4:-}
   local -a args words
   if [ ! -d "$dir" ] || [[ $dir != /* || $dir == *[[:cntrl:]]* ]]; then TOAST="Can't open that folder"; return 1; fi
   # The model list is read for the harness that will run: the app's word, else the folder's own.
@@ -1889,14 +1889,22 @@ start_session() {  # DIR [new|continue|resume] [validated window selection] [ses
   if ((ASKS_BLOCK && !EMBEDDED)); then
     printf '\n  %sBlock Internet in New Chats is on, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
     ask_yn "Start this chat here, with the whole internet?" n || return 1
-  # A project may have it so for its own new chats, or have sites blocked for them.
-  elif ((!EMBEDDED)) && [ "$mode" = new ] && [ "$("$HELPER" --offline "$dir" 2>/dev/null)" = offline ]; then
-    printf '\n  %sThis project keeps its new chats off the internet or off some sites, and that holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
-    ask_yn "Start this chat here, with the whole internet?" n || return 1
-  # So does an earlier chat that ran with it, whatever Settings says of new ones.
-  elif ((!EMBEDDED)) && [ "$mode" != new ] && [ "$("$HELPER" --offline "$TOOL" "$session" "$dir" 2>/dev/null)" = offline ]; then
-    printf '\n  %sBlock Internet is on for this chat, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
-    ask_yn "Go on with it here, with the whole internet?" n || return 1
+  elif ((!EMBEDDED)); then
+    if [ "$mode" = new ]; then kept=$("$HELPER" --offline "$dir" 2>/dev/null) || kept=""
+    else kept=$("$HELPER" --offline "$TOOL" "$session" "$dir" 2>/dev/null) || kept=""; fi
+    case $kept:$mode in
+      # A project may have it so for its own new chats, or have sites blocked for them.
+      offline:new)
+        printf '\n  %sThis project keeps its new chats off the internet or off some sites, and that holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
+        ask_yn "Start this chat here, with the whole internet?" n || return 1 ;;
+      # So does an earlier chat that ran with it, whatever Settings says of new ones.
+      offline:*)
+        printf '\n  %sBlock Internet is on for this chat, and it holds only for chats in the Shellstar window.%s\n' "$WARN" "$RST"
+        ask_yn "Go on with it here, with the whole internet?" n || return 1 ;;
+      # The Keychain has it from another build, or from another program. macOS would ask at every start whether it may be read, so nobody has it ask.
+      unread:*)
+        printf '\n  %sShellstar can’t read in the Keychain which chats you keep off the internet, as another copy of it or another program wrote that. This one has the whole internet.%s\n' "$WARN" "$RST" ;;
+    esac
   fi
   # Here every chat goes to its project's engine. Where that is another computer, or the cloud, an earlier chat that has not been
   # there takes its whole conversation along.

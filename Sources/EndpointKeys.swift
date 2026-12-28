@@ -44,6 +44,9 @@ struct Keychain: KeyStore {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
     }
     func read(_ account: String) -> EndpointKeyWord {
+        #if TESTING
+        KeychainFile.never("the endpoint's key")
+        #else
         var found: CFTypeRef?
         var asked = query(account)
         asked[kSecReturnData as String] = true
@@ -53,8 +56,12 @@ struct Keychain: KeyStore {
         case errSecItemNotFound: return .none
         default: return .refused
         }
+        #endif
     }
     func set(_ key: String, for account: String) -> Bool {
+        #if TESTING
+        KeychainFile.never("the endpoint's key")
+        #else
         let status = SecItemDelete(query(account) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { return false }
         if key.isEmpty { return true }
@@ -62,6 +69,7 @@ struct Keychain: KeyStore {
         item[kSecValueData as String] = Data(key.utf8)
         item[kSecAttrLabel as String] = "\(appName) custom endpoint key"
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+        #endif
     }
 }
 

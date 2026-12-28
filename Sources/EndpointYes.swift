@@ -96,7 +96,7 @@ enum EndpointYes {
                 switch word {
                 case .locked: state.reading = .locked; return
                 case .holds(let data): state.origin = kept(data)
-                case .empty, .refused, .replaced: break
+                case .empty, .refused, .replaced, .sealed: break
                 }
                 state.reading = .done
             }

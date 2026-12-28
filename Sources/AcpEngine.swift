@@ -154,6 +154,8 @@ actor AcpEngine: ChatEngine {
         var asked = false
         /// The person's last answer about it was no.
         var refused = false
+        /// The call that started the agent whose it is, for one of Copilot CLI's.
+        var owner: String?
     }
     private var approvals: [String: Asked] = [:]
     private var questions: [String: Asked] = [:]
@@ -203,6 +205,14 @@ actor AcpEngine: ChatEngine {
     private var endsCrew = false
     /// How the subagents of the conversation that is being opened were left, by their sessions.
     private var before: [String: VibeCrew.Said] = [:]
+    /// Copilot CLI's subagents, what each is writing, by its call, and the conversation's record, which says whose words are whose.
+    private var copilots = CopilotCrew()
+    private var drafts: [String: Segment] = [:]
+    private var record: RecordTail?
+    private var reading = false
+    private let sessions: URL
+    /// How Copilot CLI's subagents of the conversation that is being opened were left, by their calls.
+    private var pastCopilots: [String: CopilotCrew.Past] = [:]
     /// The calls of OpenCode's whose agents may wait for an answer.
     private var watched: Set<String> = []
     /// The call whose subagent asks.
@@ -228,7 +238,7 @@ actor AcpEngine: ChatEngine {
     /// own requests wait instead, for an agent that fetches something first (see `AcpHarness.fetching`).
     init(harness: String, messages: String? = nil, patience: Duration = .seconds(120), grace: Duration = .seconds(5), lull: Duration = .seconds(30),
          aliases: @escaping @Sendable () async -> [String: String] = { [:] }, cut: @escaping @Sendable (String, String) -> Bool = { _, _ in false },
-         first: @escaping @Sendable (ChatStart) -> Duration? = { _ in nil }, vibe: URL? = nil, records: TimeInterval? = nil, connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
+         first: @escaping @Sendable (ChatStart) -> Duration? = { _ in nil }, vibe: URL? = nil, records: TimeInterval? = nil, sessions: URL = CopilotStore.root, connect: @escaping @Sendable (ChatStart, [String]) throws -> Connection) {
         self.harness = harness
         names = aliases
         self.cut = cut
@@ -239,6 +249,7 @@ actor AcpEngine: ChatEngine {
         self.lull = lull
         if let vibe { crew.root = vibe }
         if let records { crew.patience = records }
+        self.sessions = sessions
         tag = messages ?? "acp-" + UUID().uuidString.prefix(8).lowercased()
         offered = Mutex(Offered(modes: AcpHarness.modes(harness), capabilities: .standard(harness)))
         (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
@@ -295,8 +306,13 @@ actor AcpEngine: ChatEngine {
                     before = await VibeCrew.away { VibeLeft.ends(of: id, in: root) }
                     if ended { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
                 }
+                if harness == "copilot", !quiet {
+                    let root = sessions
+                    pastCopilots = await VibeCrew.away { CopilotCrew.past(id, in: root) }
+                    if ended { throw reason.map(ChatEngineError.refused) ?? ChatEngineError.notRunning }
+                }
                 loading = true
-                defer { (loading, before) = (false, [:]) }
+                defer { (loading, before, pastCopilots) = (false, [:], [:]) }
                 do {
                     result = try await request("session/load", .object(["sessionId": .string(id), "cwd": cwd, "mcpServers": servers]))
                     session = id
@@ -654,6 +670,7 @@ actor AcpEngine: ChatEngine {
         emit(.approval(id: approval, offered))
         emit(.approvalResolved(id: approval, .chosen(chosen.option)))
         settle(asked.tool, allowed: chosen.kind.allows)
+        copilotsAsk()
     }
 
     /// Answers Qwen Code's question: its Submit, with what was said to each part by the part's number, in the field it
@@ -1249,6 +1266,156 @@ actor AcpEngine: ChatEngine {
         return true
     }
 
+    // MARK: Copilot CLI's subagents
+
+    /// What a subagent thinks, writes or runs. It goes under the call that started it: none of it is the main conversation's.
+    private func of(_ agent: String, _ update: AcpJSON) {
+        heardAt = .now
+        // Without a record it is known all the same where only one can be meant.
+        if copilots.call(of: agent) == nil, record == nil, let only = copilots.only { place(agent, only) }
+        guard let call = copilots.call(of: agent) else {
+            // As a session loads, its call has the report from the record.
+            guard !loading, turn != nil else { return }
+            copilots.keep(update, of: agent)
+            return readCopilots()
+        }
+        guard loading || turn != nil else { return }
+        let own = segment
+        (segment, nesting) = (drafts[call], call)
+        switch update["sessionUpdate"]?.string {
+        case "agent_message_chunk", "agent_thought_chunk":
+            let thought = update["sessionUpdate"]?.string == "agent_thought_chunk"
+            chunk(update, thought: thought)
+            if Acp.text(update["content"])?.isEmpty == false { copilots.speaks(call, thought: thought) }
+        case "tool_call", "tool_call_update":
+            if let words = segment, !words.thought { copilots.said(call, words.text) }
+            tool(update)
+            if let id = update["toolCallId"]?.string, let known = tools[id] {
+                tools[id]?.owner = call
+                if known.done {
+                    copilots.ran(call, id)
+                } else {
+                    copilots.runs(call, id, ChatAgentWords.step(ChatToolCall(name: known.name, kind: known.kind, title: known.title), folder: begun?.folder ?? ""))
+                }
+            }
+        // A plan of its own, or a mode, is nothing that the chat shows.
+        default: break
+        }
+        (drafts[call], segment, nesting) = (segment, own, nil)
+        show(copilot: call)
+    }
+
+    /// The call of a subagent's, which has said what it is to do.
+    private func copilotBegan(_ id: String, _ input: AcpJSON) {
+        guard harness == "copilot", !loading, tools[id]?.name == AcpHarness.starting, copilots.agent(id) == nil else { return }
+        if copilots.working.isEmpty, let session, let path = CopilotCrew.record(session, in: sessions) { record = RecordTail(path, back: 256 << 10) }
+        copilots.began(id, by: nesting, task: input["description"]?.string ?? input["prompt"]?.string ?? tools[id]?.title ?? "")
+        show(copilot: id)
+        readCopilots()
+    }
+    /// A subagent's call has its answer. True where the subagent works on in the background: then nothing of the answer is for the
+    /// person, and the call goes on for as long as the subagent does.
+    private func copilotAnswered(_ id: String, _ output: String?, failed: Bool) -> Bool {
+        let background = failed ? nil : CopilotCrew.background(output)
+        if loading {
+            guard background != nil else { return false }
+            let past = pastCopilots[id] ?? CopilotCrew.Past()
+            if case .failed(let why) = past.kind { emit(.toolFinished(id: id, output: why, failed: true)) } else { emit(.toolFinished(id: id, output: past.says, failed: false)) }
+            if past.kind == .stopped || past.kind == .started { emit(.toolUpdated(id: id, ChatToolUpdate(status: past.kind == .stopped ? .cancelled : .ranOn))) }
+            return true
+        }
+        guard copilots.agent(id) != nil else { return false }
+        guard let background else {
+            // It may be through before the record was read.
+            if copilots.unplaced.count == 1, copilots.only == id, let agent = copilots.unplaced.keys.first { place(agent, id) }
+            finishDraft(id)
+            if copilots.ended(id, failed ? .failed : .done, says: output) { show(copilot: id) }
+            return false
+        }
+        place(background, id)
+        return true
+    }
+    /// It is known which call an agent belongs to: what came of it before is said now.
+    private func place(_ agent: String, _ call: String) {
+        for update in copilots.know(agent, call) { of(agent, update) }
+    }
+
+    /// Reads what the record says of the subagents, once a second while one works: whose words are whose, and how each ended.
+    private func readCopilots() {
+        guard !reading else { return }
+        reading = true
+        Task {
+            while !ended, turn != nil, !copilots.working.isEmpty, let tail = record {
+                let run = generation
+                let (next, words, whole) = await VibeCrew.away { () -> (RecordTail, [CopilotCrew.Word], [String]) in
+                    var tail = tail
+                    let lines = tail.more()
+                    return (tail, CopilotCrew.words(lines), CopilotCrew.whole(lines))
+                }
+                guard !ended, run == generation else { break }
+                record = next
+                for word in words { heard(word) }
+                // The reply the chat is still writing is over, and it waits for its agents.
+                if let open = segment, !open.thought, whole.contains(open.text.trimmingCharacters(in: .whitespacesAndNewlines)) { endSegment() }
+                // The record may be another one's, or not be there: of one agent alone it is known all the same whose the words are.
+                if words.isEmpty, copilots.unplaced.count == 1, let id = copilots.unplaced.keys.first, let only = copilots.only { place(id, only) }
+                try? await Task.sleep(for: copilots.unplaced.isEmpty ? Self.look : .milliseconds(100))
+            }
+            reading = false
+        }
+    }
+    private func heard(_ word: CopilotCrew.Word) {
+        place(word.agent, word.call)
+        let state: ChatAgent.State, why: String?
+        switch word.kind {
+        case .started: return
+        case .done: (state, why) = (.done, nil)
+        case .stopped: (state, why) = (.stopped, nil)
+        case .failed(let words): (state, why) = (.failed, words)
+        }
+        // A call that waits for its agent has the answer itself.
+        guard tools[word.call]?.done == true else { return }
+        end(copilot: word.call, state, says: why, at: word.at ?? Date())
+    }
+    private func end(copilot call: String, _ state: ChatAgent.State, says: String? = nil, at: Date = Date()) {
+        finishDraft(call)
+        guard copilots.ended(call, state, says: says, at: at), let agent = copilots.agent(call) else { return }
+        show(copilot: call)
+        nesting = agent.by
+        emit(.toolFinished(id: call, output: state == .stopped ? nil : agent.says, failed: state == .failed))
+        if state == .stopped { emit(.toolUpdated(id: call, ChatToolUpdate(status: .cancelled))) }
+        nesting = nil
+    }
+    /// What an agent was writing is whole.
+    private func finishDraft(_ call: String) {
+        guard let words = drafts.removeValue(forKey: call) else { return }
+        if !words.thought { copilots.said(call, words.text) }
+        let own = segment
+        (segment, nesting) = (words, call)
+        endSegment()
+        (segment, nesting) = (own, nil)
+    }
+    /// The turn is over: Copilot's answer waits for every subagent, and Stop ends them.
+    private func copilotsEnd(_ stop: ChatTurn.Stop) {
+        for agent in copilots.working { end(copilot: agent.call, stop == .cancelled ? .stopped : .done) }
+        (drafts, record) = ([:], nil)
+    }
+    private func show(copilot call: String) {
+        guard let agent = copilots.agent(call), !loading else { return }
+        let asks = approvals.values.contains { tools[$0.tool]?.owner == call } || questions.values.contains { tools[$0.tool]?.owner == call }
+        let news = ChatAgent(id: call, call: copilots.root(of: call), by: agent.by, task: agent.task, state: agent.state, step: agent.step, waits: asks ? nil : agent.waits, began: agent.began,
+                             ended: agent.ended, asks: asks && agent.state == .working, says: agent.state == .working ? nil : agent.says)
+        guard copilotsTold[call] != news else { return }
+        copilotsTold[call] = news
+        let own = nesting
+        nesting = nil
+        emit(.agent(news))
+        nesting = own
+    }
+    private var copilotsTold: [String: ChatAgent] = [:]
+    /// Something of theirs is asked, or has its answer.
+    private func copilotsAsk() { for agent in copilots.working { show(copilot: agent.call) } }
+
     // MARK: Mistral Vibe's subagents
 
     /// A subagent has begun. For Vibe the call is over with that; in the chat it goes on for as long as the agent is known to
@@ -1438,6 +1605,7 @@ actor AcpEngine: ChatEngine {
     }
 
     private func update(_ update: AcpJSON) {
+        if harness == "copilot", let agent = CopilotCrew.id(of: update) { return of(agent, update) }
         if finished(update) || shortens(update) { return }
         switch update["sessionUpdate"]?.string {
         case "agent_message_chunk": chunk(update, thought: false)
@@ -1683,6 +1851,7 @@ actor AcpEngine: ChatEngine {
             tools[id]?.input = input
             emit(.toolInput(id: id, Acp.plain(input)))
             watchAgent(id, input)
+            copilotBegan(id, input)
             if let todos = AcpHarness.todos(tool: tools[id]?.name ?? "", input: input) {
                 emit(.plan(id: "plan:" + (turn ?? id), todos))
             }
@@ -1695,6 +1864,8 @@ actor AcpEngine: ChatEngine {
         // A call that comes with no status runs: Goose and Hermes Agent say none, and only that it ended. One that is
         // to wait for an answer waits once it is asked about (see `permission`).
         if fresh, update["status"] == nil { status = .running }
+        // Copilot CLI leaves the call of an agent "pending" until its answer, though the agent works.
+        if status == .pending, copilots.agent(id)?.state == .working { status = .running }
         if let (asked, waiting) = approvals.first(where: { $0.value.tool == id && $0.value.approval != nil }) {
             // A call that waits for the person still waits when the agent says it runs, as OpenCode does for the second
             // call of a turn it asks about: the answer says when it runs (`settle`).
@@ -1732,6 +1903,8 @@ actor AcpEngine: ChatEngine {
         if status == .done || status == .failed {
             tools[id]?.done = true
             let output = Self.whole(text, update["rawOutput"]) ?? Acp.output(update["rawOutput"])
+            // One of Copilot CLI's in the background goes on; one that its call waited for is through with it.
+            if harness == "copilot", copilotAnswered(id, output, failed: status == .failed) { return }
             // A program of the model's (OpenCode 2) goes on after the person refused what it asked to do, and ends as done.
             // Its card asked whether it may run, so its row says that it was denied.
             let refused = tools[id]?.refused == true && Self.program(tools[id]?.input) != nil
@@ -1809,8 +1982,10 @@ actor AcpEngine: ChatEngine {
         var toolID = step ?? "permission-\(asking + 1)"
         // Two subagents of Vibe's may ask about a step of the same name (`VibeCrew.owner`). Each question has a row of its own.
         if harness == "vibe", let step, let before = askedAs[step]?.count { toolID = "\(step)#\(before + 1)" }
-        // Mistral Vibe asks for a subagent as if the main conversation asked: the card goes under the call that started it.
-        var asker: String?
+        // Mistral Vibe asks for a subagent as if the main conversation asked: the card goes under the call that started it. Of a call that
+        // Copilot CLI asks about it is known whose it is.
+        var asker = harness == "copilot" ? tools[toolID]?.owner : nil
+        defer { copilotsAsk() }
         if harness == "vibe", tools[toolID] == nil {
             switch found {
             case .unread where !crew.left.isEmpty: return whose(step ?? toolID, request, params, looked: looked)
@@ -2059,6 +2234,7 @@ actor AcpEngine: ChatEngine {
         crewTold = nil
         crew.begin()
         askedAs = [:]
+        copilots.begin()
         emit(.turnStarted(id: id))
         if !loading, !ends { attend(id) }
         return id
@@ -2088,6 +2264,7 @@ actor AcpEngine: ChatEngine {
         guard let ending = turn else { return }
         endSegment()
         endShortening(stop)
+        copilotsEnd(stop)
         replayed = nil
         // Once the turn is over, the word of the tries again says how many there were.
         if failedRequests > 0 {

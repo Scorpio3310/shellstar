@@ -424,6 +424,7 @@ extension Tests {
         try await acpNarrowest()
         try await acpWithdrawn()
         try await vibeCrew()
+        try await copilotCrew()
         try await openCodeAgentWaits()
     }
 

@@ -10,6 +10,7 @@ extension AcpHistory {
               let read = ChatHistory.lines(of: root.appendingPathComponent(session, isDirectory: true).appendingPathComponent("events.jsonl"))
         else { return nil }
         var built = Builder("copilot")
+        let agents = CopilotCrew.past(read.lines.map { Data($0.utf8) })
         for line in read.lines {
             guard let record = object(line), let type = record["type"] as? String, let data = record["data"] as? [String: Any] else { continue }
             // What a subagent is told, says and runs is in the same file, by its id. It is no turn of the chat's: the call that started
@@ -34,6 +35,13 @@ extension AcpHistory {
                 guard let id = data["toolCallId"] as? String else { continue }
                 let result = data["result"] as? [String: Any], failure = data["error"] as? [String: Any]
                 let output = (result?["content"] as? String ?? failure?["message"] as? String).map(copilotOutput)
+                // The answer about one in the background says only that it began.
+                if CopilotCrew.background(output) != nil {
+                    let agent = agents[id] ?? CopilotCrew.Past()
+                    if case .failed(let why) = agent.kind { built.result(id, output: why, failed: true) } else { built.result(id, output: agent.says, failed: false) }
+                    if agent.kind == .stopped || agent.kind == .started { built.became(id, agent.kind == .stopped ? .cancelled : .ranOn) }
+                    continue
+                }
                 built.result(id, output: output, failed: data["success"] as? Bool == false)
             case "abort":
                 built.stopped()

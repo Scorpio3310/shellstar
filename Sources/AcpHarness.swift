@@ -388,10 +388,10 @@ enum AcpHarness {
     }
 
     /// The tool that starts an agent, by OpenCode's name for it, and whether a call's input is one's: what kind of agent, and
-    /// what it is to do.
+    /// what it is to do. Copilot CLI, whose tool has the same name, says only the input too.
     static let starting = "task"
     static func starts(_ input: AcpJSON?) -> Bool {
-        input?["subagent_type"]?.string != nil && (input?["prompt"]?.string != nil || input?["description"]?.string != nil)
+        (input?["subagent_type"]?.string ?? input?["agent_type"]?.string) != nil && (input?["prompt"]?.string != nil || input?["description"]?.string != nil)
     }
 
     /// The questions of a permission request that is Qwen Code's way to ask them (`ask_user_question`), as parts.

@@ -143,6 +143,7 @@ extension Tests {
     static func awayWindow(_ root: URL) async throws {
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         try await awayRests(root.appendingPathComponent("rests"))
+        try await awayReturn(root.appendingPathComponent("return"))
         try await awayMidway(root.appendingPathComponent("midway"))
         try await awayOnItsWay(root.appendingPathComponent("way"))
         try await awayBetween(root.appendingPathComponent("between"))
@@ -227,6 +228,60 @@ extension Tests {
         check((try? picker.fenceRun(in: chat.folder, tool: "claude", session: "away-1", chat: chat, switches: NetSwitches())) == nil, "So the next start is not kept")
         check(chat.fenceChoice == nil && !picker.network.wanted(chat.id).blocked && note.flatMap { $0.away }.flatMap { picker.awayStill(chat, $0) } == nil, "and then says nothing of them any more")
         await bench.terminals.closeAll()
+    }
+
+    /// Return by the window's own key handling, after the person has changed what the sheet opened with: what begins is what stands there.
+    private static func awayReturn(_ root: URL) async throws {
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        enum Change: String, CaseIterable { case nothing, unaskedOn, unaskedOff, blockedOff, hour, drawing }
+        for change in Change.allCases {
+            let bench = try Bench(root.appendingPathComponent(change.rawValue)), chat = await bench.open(), picker = bench.picker, choice = AwayChoice()
+            guard let conversation = chat.conversation else { return check(false, "Return: a chat in the Chat view") }
+            // Two seconds are two seconds here: the sheet has to stand still.
+            picker.awayPause = { try? await Task.sleep(for: $0 / 20) }
+            if change == .unaskedOff {
+                picker.switchFence(chat, on: true)
+                _ = await until(.seconds(10)) { chat.fence?.on == true && conversation.running }
+                await picker.choose(.inFolder, for: conversation)
+            }
+            conversation.draft = "Add the export"
+            picker.leavingAlone = chat.id
+            bench.log.all = []
+            let window = keyWindow(AwaySheet(state: picker, chat: chat, choice: choice), CGSize(width: AwaySheet.width, height: 560))
+            try await settle(window)
+            func turn(_ title: String) { check(elements(window).first { $0.role == "AXCheckBox" && $0.text == title }?.press() == true, "Return, \(change.rawValue): the switch “\(title)” is there: \(elements(window).filter { $0.role == "AXCheckBox" }.map(\.text))") }
+            switch change {
+            case .nothing: break
+            case .unaskedOn, .unaskedOff: turn("Don’t ask in coffee-store")
+            case .blockedOff: turn("Block the internet")
+            case .hour: choice.until = .after(hours: 2)
+            // What stands there is another thing than what would begin.
+            case .drawing: choice.shown?.limits.unasked = true
+            }
+            if change != .drawing { try await settle(window) }
+            let stands = AwayLimits(unasked: change == .unaskedOn, blocked: change != .blockedOff), from = Date()
+            press(window)
+            if change == .drawing {
+                try await settle(window)
+                check(chat.away == nil && bench.log.all.isEmpty && elements(window).contains { $0.text == AwaySheet.changed }, "Return: what the sheet doesn't show doesn't begin, and it says so: \(bench.log.all)")
+                press(window)
+            }
+            check(await until(.seconds(20)) { bench.log.all.contains { $0.hasPrefix("send") } }, "Return, \(change.rawValue): it begins: \(bench.log.all)")
+            let record = AwayFile.read(picker.store.file(AwayFile.name)).last
+            check(chat.away?.record.limits == stands && record?.limits == stands && conversation.permission == (stands.unasked ? .inFolder : .ask), "Return, \(change.rawValue): with what stood there: \(String(describing: record?.limits)), \(conversation.permission.rawValue)")
+            let hours = (record?.until.timeIntervalSince(from) ?? 0) / 3_600, opens = AwayUntil.opening(from).date(from).timeIntervalSince(from) / 3_600
+            check(abs(hours - (change == .hour ? 2 : opens)) < 0.02, "Return, \(change.rawValue): and until the hour that stood there: \(hours)")
+            if !stands.unasked {
+                await bench.asks(.execute, "npm test")
+                for _ in 0 ..< 10 { try? await Task.sleep(for: .milliseconds(20)) }
+                check(conversation.pendingApproval != nil && !bench.log.all.contains { $0.hasPrefix("respond") }, "Return, \(change.rawValue): a command is asked about: \(bench.log.all)")
+            }
+            chat.away?.back()
+            _ = await until { chat.away == nil }
+            closed(window)
+            await bench.terminals.closeAll()
+        }
     }
 
     /// A turn that began before: stopped at its first card, started again and told to go on. What waits stays, and goes after it.

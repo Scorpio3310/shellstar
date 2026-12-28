@@ -194,6 +194,26 @@ struct AwayFacts: Equatable, Sendable {
     }
 }
 
+/// What the person has set in the sheet, in one place that is there for as long as the sheet is: each drawing shows it, and each press reads
+/// it at that moment. SwiftUI may give a button's key the action of an earlier drawing, so no action brings a value along.
+@MainActor @Observable final class AwayChoice {
+    /// Nil until a switch is pressed: then the sheet stands as the chat is (`AwayFacts.opens`).
+    var limits: AwayLimits?
+    /// Nil until another is chosen: then as the sheet opens (`AwayUntil.opening`).
+    var until: AwayUntil?
+    /// What the last drawing has shown as switched on, and until when. Nothing else is ever begun.
+    @ObservationIgnored var shown: Shown?
+    struct Shown: Equatable {
+        var limits: AwayLimits
+        var until: AwayUntil
+    }
+
+    init(_ limits: AwayLimits? = nil) { self.limits = limits }
+
+    func limits(_ facts: AwayFacts) -> AwayLimits { limits ?? AwayLimits(unasked: facts.opens) }
+    func until(_ now: Date, _ calendar: Calendar) -> AwayUntil { until ?? .opening(now, calendar) }
+}
+
 /// The sheet. It stays open while a chat at rest starts again, and closes only once everything that is switched on is proved.
 struct AwaySheet: View {
     let state: PickerState
@@ -203,8 +223,7 @@ struct AwaySheet: View {
     /// The pictures stand still at a time of their own, with facts of their own.
     var at: Date?
     var given: AwayFacts?
-    @State private var limits: AwayLimits?
-    @State private var until: AwayUntil?
+    @State private var choice: AwayChoice
     @State private var answers: Bool?
     @State private var loose: [NetStray] = []
     @State private var runner: AwayRunner?
@@ -213,10 +232,10 @@ struct AwaySheet: View {
 
     static let width: CGFloat = 520
 
-    init(state: PickerState, chat: OpenChat, room: CGFloat = .infinity, clock: LaterClock = LaterClock(), at: Date? = nil, given: AwayFacts? = nil, limits: AwayLimits? = nil,
+    init(state: PickerState, chat: OpenChat, room: CGFloat = .infinity, clock: LaterClock = LaterClock(), at: Date? = nil, given: AwayFacts? = nil, limits: AwayLimits? = nil, choice: AwayChoice? = nil,
          starting: Bool = false, trouble: String? = nil) {
         (self.state, self.chat, self.room, self.clock, self.at, self.given) = (state, chat, room, clock, at, given)
-        _limits = State(initialValue: limits)
+        _choice = State(initialValue: choice ?? AwayChoice(limits))
         _starting = State(initialValue: starting)
         _trouble = State(initialValue: trouble)
     }
@@ -236,8 +255,12 @@ struct AwaySheet: View {
             .onChange(of: chat.conversation == nil) { _, gone in if gone { close() } }
     }
 
+    /// The chat as it is now.
+    private var facts: AwayFacts { given ?? state.awayFacts(chat, answers: answers, loose: loose) }
+
     private func content(_ now: Date) -> some View {
-        let facts = given ?? state.awayFacts(chat, answers: answers, loose: loose), limits = limits ?? AwayLimits(unasked: facts.opens), choice = until ?? .opening(now, clock.calendar)
+        let facts = facts, limits = choice.limits(facts), until = choice.until(now, clock.calendar)
+        choice.shown = .init(limits: facts.means(limits), until: until)
         return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .firstTextBaseline) {
@@ -248,11 +271,11 @@ struct AwaySheet: View {
                 Text(facts.goesOn(limits)).lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true).padding(.top, 8)
                 VStack(alignment: .leading, spacing: 14) {
                     let asking = facts.asking(limits)
-                    choiceRow(facts.title, asking.words, warns: asking.warns, on: facts.means(limits).unasked, off: facts.stays != nil, set: { set(\.unasked, $0, limits) }) {
+                    choiceRow(facts.title, asking.words, warns: asking.warns, on: facts.means(limits).unasked, off: facts.stays != nil, set: { set(\.unasked, $0) }) {
                         if limits.unasked, facts.stays == nil, !facts.loose.isEmpty { Button("Stop It") { Task { await state.awayStopLoose(chat, loose) } }.controlSize(.small) }
                     }
                     switch facts.net(limits) {
-                    case .choice(let words): choiceRow("Block the internet", words, warns: false, on: limits.blocked, off: false, set: { set(\.blocked, $0, limits) }) { EmptyView() }
+                    case .choice(let words): choiceRow("Block the internet", words, warns: false, on: limits.blocked, off: false, set: { set(\.blocked, $0) }) { EmptyView() }
                     case .holds(let words): holdRow(.init(words: words))
                     case .leaves(let words): holdRow(.init(mark: .needs, words: words))
                     }
@@ -265,7 +288,7 @@ struct AwaySheet: View {
                     }
                     .accessibilityElement(children: .combine)
                     Spacer(minLength: 24)
-                    hours(now, choice)
+                    hours(now, until)
                 }
                 .padding(.top, 14)
                 Divider().padding(.vertical, 14)
@@ -277,14 +300,14 @@ struct AwaySheet: View {
             .disabled(starting)
             .padding(18)
             Divider()
-            foot(facts, limits, choice, now)
+            foot(facts, limits, until)
         }
     }
 
-    private func set(_ path: WritableKeyPath<AwayLimits, Bool>, _ on: Bool, _ from: AwayLimits) {
-        var next = from
+    private func set(_ path: WritableKeyPath<AwayLimits, Bool>, _ on: Bool) {
+        var next = choice.limits(facts)
         next[keyPath: path] = on
-        (limits, trouble) = (next, nil)
+        (choice.limits, trouble) = (next, nil)
     }
 
     private func choiceRow(_ title: String, _ words: String, warns: Bool, on: Bool, off: Bool, set: @escaping (Bool) -> Void, @ViewBuilder fix: () -> some View) -> some View {
@@ -323,17 +346,17 @@ struct AwaySheet: View {
         }
     }
 
-    private func hours(_ now: Date, _ choice: AwayUntil) -> some View {
+    private func hours(_ now: Date, _ until: AwayUntil) -> some View {
         Menu {
-            Picker("Stop at the latest", selection: Binding(get: { choice }, set: { until = $0 })) {
-                ForEach(AwayUntil.choices(now, chosen: choice, clock.calendar), id: \.self) { Text($0.title(now, clock)).tag($0) }
+            Picker("Stop at the latest", selection: Binding(get: { until }, set: { choice.until = $0 })) {
+                ForEach(AwayUntil.choices(now, chosen: until, clock.calendar), id: \.self) { Text($0.title(now, clock)).tag($0) }
             }
             .pickerStyle(.inline).labelsHidden()
-        } label: { Text(clock.time(choice.date(now, clock.calendar))).monospacedDigit() }
-            .fixedSize().accessibilityLabel("Stop at the latest").accessibilityValue(clock.time(choice.date(now, clock.calendar)))
+        } label: { Text(clock.time(until.date(now, clock.calendar))).monospacedDigit() }
+            .fixedSize().accessibilityLabel("Stop at the latest").accessibilityValue(clock.time(until.date(now, clock.calendar)))
     }
 
-    private func foot(_ facts: AwayFacts, _ limits: AwayLimits, _ choice: AwayUntil, _ now: Date) -> some View {
+    private func foot(_ facts: AwayFacts, _ limits: AwayLimits, _ until: AwayUntil) -> some View {
         let slow = runner?.trouble == .slow, words = trouble ?? (slow ? AwayRunner.Trouble.slow.words("") : nil), refusal = facts.refusal(limits)
         return VStack(alignment: .leading, spacing: 10) {
             if let words {
@@ -344,7 +367,7 @@ struct AwaySheet: View {
                 Spacer(minLength: 8)
                 if slow { Button("Keep Waiting") { runner?.waitOn() } }
                 Button("Cancel") { close() }.keyboardShortcut(.cancelAction)
-                Button { go(facts.means(limits), choice) } label: {
+                Button { if AwayRule.press.holds { go() } else { go(facts.means(limits), until) } } label: {
                     HStack(spacing: 6) {
                         if starting { ProgressView().controlSize(.small) }
                         Text(starting ? "Starting…" : "Go On")
@@ -359,7 +382,16 @@ struct AwaySheet: View {
         .padding(.horizontal, 16).padding(.vertical, 14)
     }
 
-    private func go(_ limits: AwayLimits, _ choice: AwayUntil) {
+    static let changed = "Something here has just changed, so nothing began. Look at it once more, then press Go On."
+
+    /// Go On, by a click or by Return: as the sheet stands at this moment, and only if that is what its last drawing has shown.
+    private func go() {
+        let facts = facts, limits = choice.limits(facts), now = AwayChoice.Shown(limits: facts.means(limits), until: choice.until(at ?? Date(), clock.calendar))
+        guard !starting, facts.refusal(limits) == nil else { return }
+        guard choice.shown == now else { return trouble = Self.changed }
+        go(now.limits, now.until)
+    }
+    private func go(_ limits: AwayLimits, _ until: AwayUntil) {
         guard !starting else { return }
         (starting, trouble) = (true, nil)
         Task {
@@ -369,7 +401,9 @@ struct AwaySheet: View {
                 return
             }
             // What counts is the moment the button was pressed.
-            guard state.leavingAlone == chat.id, let made = state.away(chat, limits, until: choice.date(Date(), clock.calendar)) else { return starting = false }
+            guard state.leavingAlone == chat.id, let made = state.away(chat, limits, until: until.date(Date(), clock.calendar)) else { return starting = false }
+            // The chat may have changed while that was tried, as into Plan. Nothing has begun yet.
+            guard made.record.limits == limits else { return (starting, trouble) = (false, Self.changed) }
             runner = made
             let began = await made.begin()
             starting = false

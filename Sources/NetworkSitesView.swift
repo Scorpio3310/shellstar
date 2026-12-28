@@ -1,6 +1,7 @@
 import SwiftUI
 
-// Your Sites on a chat's Network page and in its project's sheet: one list, one switch a site, and Add Site….
+// Your Sites on a chat's Network page, in its project's sheet and in the popover on the project's page: one list, one switch a
+// site, and Add Site….
 
 extension NetworkWords {
     /// What is so of a site now, and whose word it is. `above`: the blocked site that has this one under it. `harness`: for one that
@@ -141,6 +142,8 @@ struct YourSites: View {
     let harness: String
     /// The blocked sites, which take the names under them with them.
     var off: Set<String> = []
+    /// In a popover: the names with their switches alone, on its own ground. The menu and Add Site… are in the project's sheet.
+    var flat = false
     /// Single sites can be blocked: one that is reached has a switch, and not only one that was let through.
     var blocks = true
     /// Blocking one asks first, as the chat starts again for it.
@@ -171,12 +174,16 @@ struct YourSites: View {
             HStack(alignment: .firstTextBaseline) {
                 Self.heading
                 Spacer(minLength: 8)
-                Button("Add Site…") { adding = true }.controlSize(.small)
-                    .panel(isPresented: $adding, arrowEdge: .bottom) { sheet() }
+                if !flat {
+                    Button("Add Site…") { adding = true }.controlSize(.small)
+                        .panel(isPresented: $adding, arrowEdge: .bottom) { sheet() }
+                }
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, flat ? 14 : 4)
             if rows.isEmpty {
-                Text(NetworkWords.noSites(blocked: blocked)).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary).padding(.horizontal, 4)
+                Text(flat ? "None yet" : NetworkWords.noSites(blocked: blocked)).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary).padding(.horizontal, flat ? 14 : 4)
+            } else if flat {
+                VStack(alignment: .leading, spacing: 0) { ForEach(rows) { row($0) } }
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(rows) { stand in
@@ -201,10 +208,10 @@ struct YourSites: View {
         // In the words of the rows under Stopped and Went Out. Where the switch only takes back what was allowed, Block is there beside it.
         let step = !switches || on && blocks ? nil : Choice(title: on ? "Block Again" : asks ? "Allow…" : "Unblock") { turn(!on) }
         let bars = !blocks || !switches || stand.word == .blocked ? nil : Choice(title: asksBlock ? "Block…" : "Block") { (block ?? { set($0, false) })(stand) }
-        let items = [step, bars, change == nil ? nil : Choice(title: "Change Address…") { changing = stand.id }].compactMap { $0 } + choices
+        let items = flat ? [] : [step, bars, change == nil ? nil : Choice(title: "Change Address…") { changing = stand.id }].compactMap { $0 } + choices
         return HStack(spacing: 10) {
-            Image(systemName: stand.here && on ? "laptopcomputer" : on ? "checkmark.circle.fill" : "nosign").font(.system(size: stand.here ? 12 : 14))
-                .foregroundStyle(on && blocked && !stand.here ? AnyShapeStyle(.tint) : AnyShapeStyle(ChatInk.secondary)).frame(width: 16).accessibilityHidden(true)
+            if !flat { Image(systemName: stand.here && on ? "laptopcomputer" : on ? "checkmark.circle.fill" : "nosign").font(.system(size: stand.here ? 12 : 14))
+                .foregroundStyle(on && blocked && !stand.here ? AnyShapeStyle(.tint) : AnyShapeStyle(ChatInk.secondary)).frame(width: 16).accessibilityHidden(true) }
             VStack(alignment: .leading, spacing: 1) {
                 Text(NetName.shown(stand.name)).font(.system(size: 13)).lineLimit(1).truncationMode(.head)
                 Text(line).font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
@@ -227,7 +234,7 @@ struct YourSites: View {
                     .panel(isPresented: Binding(get: { asked == Asked(id: stand.id) }, set: { if !$0 { asked = nil } }), arrowEdge: .bottom) { question(stand, false) { asked = nil } }
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .padding(.horizontal, flat ? 14 : 12).padding(.vertical, flat ? 6 : 8)
         .contentShape(Rectangle())
         .onHover { if $0 { over = stand.id } else if over == stand.id { over = nil } }
         .contextMenu { menu(items, stand) }
@@ -447,17 +454,73 @@ struct SitesDoubt: View {
     }
 }
 
-/// Project Settings… › Network: what the project's new chats start with. Each switch counts as it is switched.
+/// The switches of a project's new chats: Block Internet, and what goes with it. Each counts as it is switched. In the project's
+/// sheet, and in the popover on its page (`flat`), which has a ground of its own.
+struct ProjectSwitches: View {
+    let state: PickerState
+    let path: String
+    var flat = false
+
+    var body: some View {
+        let book = state.networks, known = book.of(path), stands = state.stands(project: path)
+        let blocked = known.network.blocked ?? state.network.newChat.blocked, quiet = known.network.quiet ?? state.network.newChat.quiet
+        let both = VStack(alignment: .leading, spacing: 0) {
+            NetworkSwitch(title: "Block Internet", line: NetworkWords.project(blocked: blocked, lan: known.network.lan == true, allowed: stands.count(where: \.allowed), shares: stands.contains(where: \.shares)), help: NetworkWords.blockHelp, on: blocked) { on in
+                book.save(path) { $0.blocked = on == state.network.newChat.blocked ? nil : on }
+            }
+            if !flat { Divider().padding(.leading, 12) }
+            // As on a chat's page: with the internet blocked there is nothing to skip.
+            if blocked {
+                NetworkSwitch(title: "Local Network", line: NetworkWords.lan(on: known.network.lan == true, blocked: true), help: NetworkWords.lanHelp, on: known.network.lan == true) { on in
+                    book.save(path) { $0.lan = on ? true : nil }
+                }
+            } else {
+                NetworkSwitch(title: NetworkWords.skip, line: NetworkWords.skip(on: quiet, wait: nil, blocked: false, harness: state.tool, name: state.harness.name), help: NetworkWords.skipHelp, on: quiet) { on in
+                    book.save(path) { $0.quiet = on == state.network.newChat.quiet ? nil : on }
+                }
+            }
+        }
+        if flat { both.padding(.horizontal, 2) } else { both.networkGroup() }
+    }
+}
+
+/// A project's sites with their switches, in the same two places.
+struct ProjectSites: View {
+    let state: PickerState
+    let path: String
+    var flat = false
+
+    var body: some View {
+        let book = state.networks, known = book.of(path), network = book.doubted(path) ?? known.network, blocked = known.network.blocked ?? state.network.newChat.blocked
+        let name = URL(fileURLWithPath: ProjectInstructions.owner(path)).lastPathComponent, stands = state.stands(project: path)
+        let allows = AddSite.Allows(harness: Harness.named(state.tool).name, allowed: Set(stands.filter(\.allowed).map(\.name)), keeps: book.keepingChats != .unkept, refuses: { state.network.refuses?($0) == true }, tryOut: state.tryOut)
+        YourSites(stands: stands, blocked: blocked, whose: false, project: name, harness: Harness.named(state.tool).name, off: network.off, flat: flat) { stand, on in
+            book.save(path) { if !on, blocked, stand.allowed { $0.takeBack(stand.name) } else { $0.set(stand.name, on: on) } }
+        } block: { stand in
+            book.save(path) { $0.set(stand.name, on: false) }
+        } question: { stand, _, close in
+            NetQuestion(site: stand.name, whom: NetAllowance.both(stand.name), harness: Harness.named(state.tool).name, project: name, projectOnly: true, keeps: book.keepingChats != .unkept, tryOut: state.tryOut,
+                        allow: { _, shares in state.allow(NetAllowance.both(stand.name), project: path, shares: shares) }, close: close)
+        } choices: { stand in
+            [.init(title: "Remove", destructive: true) { state.takeBack(stand.name, project: path) }]
+        } change: { stand in
+            AddSite(allows: allows, change: .init(stand: stand, stands: stands, blocked: blocked) { name, _, shares in state.change(stand, to: name, project: path, shares: shares) }) { _, _ in }
+        } sheet: {
+            AddSite(costs: NetworkSheet.costs(state.tool), blocked: network.off, allows: blocked ? allows : nil,
+                    allow: { site, _, shares in state.allow(NetAllowance.both(site), project: path, shares: shares) },
+                    add: { site, _ in book.save(path) { $0.set(site, on: false) } })
+        }
+    }
+}
+
+/// The whole of a project's Network: what its new chats start with, and the list of its sites with all that can be done with one.
 struct NetworkSheet: View {
     let state: PickerState
     let path: String
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let book = state.networks, known = book.of(path), wanted = book.doubted(path), network = wanted ?? known.network
-        let blocked = known.network.blocked ?? state.network.newChat.blocked, quiet = known.network.quiet ?? state.network.newChat.quiet
-        let name = URL(fileURLWithPath: ProjectInstructions.owner(path)).lastPathComponent, stands = state.stands(project: path)
-        let allows = AddSite.Allows(harness: Harness.named(state.tool).name, allowed: Set(stands.filter(\.allowed).map(\.name)), keeps: book.keepingChats != .unkept, refuses: { state.network.refuses?($0) == true }, tryOut: state.tryOut)
+        let book = state.networks, known = book.of(path), name = URL(fileURLWithPath: ProjectInstructions.owner(path)).lastPathComponent
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Network").font(.title2.bold())
@@ -465,40 +528,8 @@ struct NetworkSheet: View {
                 Text(name).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
             if known.doubted { SitesDoubt { book.settle(path, trust: $0) } }
-            VStack(alignment: .leading, spacing: 0) {
-                NetworkSwitch(title: "Block Internet", line: NetworkWords.project(blocked: blocked, lan: known.network.lan == true, allowed: stands.count(where: \.allowed), shares: stands.contains(where: \.shares)), help: NetworkWords.blockHelp, on: blocked) { on in
-                    book.save(path) { $0.blocked = on == state.network.newChat.blocked ? nil : on }
-                }
-                Divider().padding(.leading, 12)
-                // As on a chat's page: with the internet blocked there is nothing to skip.
-                if blocked {
-                    NetworkSwitch(title: "Local Network", line: NetworkWords.lan(on: known.network.lan == true, blocked: true), help: NetworkWords.lanHelp, on: known.network.lan == true) { on in
-                        book.save(path) { $0.lan = on ? true : nil }
-                    }
-                } else {
-                    NetworkSwitch(title: NetworkWords.skip, line: NetworkWords.skip(on: quiet, wait: nil, blocked: false, harness: state.tool, name: state.harness.name), help: NetworkWords.skipHelp, on: quiet) { on in
-                        book.save(path) { $0.quiet = on == state.network.newChat.quiet ? nil : on }
-                    }
-                }
-            }
-            .networkGroup().disabled(known.doubted)
-            YourSites(stands: stands, blocked: blocked, whose: false, project: name, harness: Harness.named(state.tool).name, off: network.off) { stand, on in
-                book.save(path) { if !on, blocked, stand.allowed { $0.takeBack(stand.name) } else { $0.set(stand.name, on: on) } }
-            } block: { stand in
-                book.save(path) { $0.set(stand.name, on: false) }
-            } question: { stand, _, close in
-                NetQuestion(site: stand.name, whom: NetAllowance.both(stand.name), harness: Harness.named(state.tool).name, project: name, projectOnly: true, keeps: book.keepingChats != .unkept, tryOut: state.tryOut,
-                            allow: { _, shares in state.allow(NetAllowance.both(stand.name), project: path, shares: shares) }, close: close)
-            } choices: { stand in
-                [.init(title: "Remove", destructive: true) { state.takeBack(stand.name, project: path) }]
-            } change: { stand in
-                AddSite(allows: allows, change: .init(stand: stand, stands: stands, blocked: blocked) { name, _, shares in state.change(stand, to: name, project: path, shares: shares) }) { _, _ in }
-            } sheet: {
-                AddSite(costs: Self.costs(state.tool), blocked: network.off, allows: blocked ? allows : nil,
-                               allow: { site, _, shares in state.allow(NetAllowance.both(site), project: path, shares: shares) },
-                               add: { site, _ in book.save(path) { $0.set(site, on: false) } })
-            }
-            .disabled(known.doubted)
+            ProjectSwitches(state: state, path: path).disabled(known.doubted)
+            ProjectSites(state: state, path: path).disabled(known.doubted)
             Text("Counts for new chats. What you change in one chat stays in that chat, until you choose Always in \(name) there.")
                 .font(.system(size: 11.5)).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {

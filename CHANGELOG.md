@@ -9,6 +9,7 @@
 ### Mended
 
 - **What an agent presses in the browser stays in the page.** A key of its could reach Shellstar itself: it could turn down a question in your name, or stop the agent for two minutes. Now its keys end in the page, and only yours reach the app.
+- **Steps an agent takes in one go are done in the order it wrote them.** Sent together they could reach the page in any order, the button before the fields. Now one waits for the other, and one that fails stops those after it.
 
 ## 1.0.3
 

@@ -1,8 +1,8 @@
 import Foundation
 
 /// The stdio MCP server (`shellstar-browser --mcp`): one JSON-RPC 2.0 message per line on standard input and
-/// on standard output, and nothing but those messages on standard output. Calls run side by side, so that
-/// a ping or a quick snapshot is answered while a `wait` or an approval is still pending.
+/// on standard output, and nothing but those messages on standard output. A ping and a question about the browser itself are
+/// answered while a `wait` or an approval is still pending; steps go to the app in the order they came (`CallOrder`).
 final class MCPServer: @unchecked Sendable {
     /// The protocol versions this server speaks. A client asking for another one is answered with the default,
     /// and decides itself whether it can go on.
@@ -15,7 +15,7 @@ final class MCPServer: @unchecked Sendable {
         + "A page on this Mac (localhost) is for browser_open, not curl, also when a fetch tool says to use curl. "
         + "Files, tests and JSON APIs need no browser. "
         + "The reply lists the page's controls, each with a ref (e12). Act by an element's name or its ref and read each reply: it shows what "
-        + "changed, so browser_snapshot is only for the whole list again. " + BrowserWire.untrusted
+        + "changed, so browser_snapshot is only for the whole list again. Calls you send together run in order; one that fails stops the rest. " + BrowserWire.untrusted
         + " When the person has the browser, wait or ask them."
 
     enum Code {
@@ -33,6 +33,7 @@ final class MCPServer: @unchecked Sendable {
     /// Calls still waiting for the app, by their id as it came, so that a cancellation finds them.
     private var running: [JSONValue: Flag] = [:]
     private var counter = 0
+    private let order = CallOrder()
     /// Every message still being answered. Standard input closing waits for them.
     private let pending = DispatchGroup()
 
@@ -255,9 +256,19 @@ final class MCPServer: @unchecked Sendable {
             running[id] = flag
             return BrowserRequest(id: counter, command: tool.command, arguments: arguments, client: client ?? HelperInfo.name)
         }
-        let link = link, heard = said
+        let link = link, heard = said, order = order
+        // Its place is taken here, where the lines come in one after another, not on its own thread.
+        let step = CallOrder.Step(request, tool: tool)
+        if let step { order.enter(step) }
         Thread.detachNewThread { [self] in
-            let outcome = link.send(request, cancelled: { flag.raised }).map { $0.saying(heard) }
+            let outcome: Result<BrowserReply, LinkFailure>
+            if let step, let failed = order.wait(step, cancelled: { flag.raised }) {
+                outcome = .success(.failure(request.id, .failed, CallOrder.words(failed)))
+            } else {
+                outcome = link.send(request, cancelled: { flag.raised }).map { $0.saying(heard) }
+            }
+            // Before the answer goes out: what comes after it was written with the answer known.
+            if let step { order.leave(step, failed: flag.raised || (try? outcome.get().ok) != true) }
             lock.withLock { if running[id] === flag { running[id] = nil } }
             // A call the client cancelled gets no answer at all.
             if flag.raised { answer(nil); return }
@@ -297,6 +308,61 @@ final class MCPServer: @unchecked Sendable {
     }
     static func error(_ id: JSONValue, _ code: Int64, _ message: String) -> JSONValue {
         .object(["jsonrpc": "2.0", "id": id, "error": .object(["code": .integer(code), "message": .string(message)])])
+    }
+}
+
+/// The steps of a session in the order their lines came. A client may hand over at once all that its model wrote in one turn,
+/// and each call has a connection of its own: Send could reach the page before the form was filled. A step waits here until the
+/// ones before it are answered. One that fails stops the steps of its turn after it, as the model wrote them for a page on which
+/// it had gone well; what only reads goes on. Steps that name two different tabs do not wait for each other.
+final class CallOrder: @unchecked Sendable {
+    struct Step: Sendable {
+        let number: Int
+        let tool: String
+        /// The tab it names, itself or in its ref. Nil: the agent's own, which only the app knows.
+        let tab: String?
+        /// It does something, or waits for what a step before it does.
+        let acts: Bool
+
+        /// Nil for a question about the browser itself, which the app answers whatever else runs.
+        init?(_ request: BrowserRequest, tool: BrowserTool) {
+            let arguments = request.arguments, action = arguments.action?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+            if [.status, .show].contains(request.command) || request.command == .tabs && ["", "list"].contains(action) && arguments.url == nil { return nil }
+            number = request.id
+            self.tool = tool.command.toolName
+            let named = arguments.tab ?? arguments.element.flatMap { ref in ref.range(of: "^t[0-9]+(?=:e)", options: .regularExpression).map { String(ref[$0]) } }
+            tab = request.command == .tabs ? nil : named?.trimmingCharacters(in: .whitespaces).lowercased()
+            acts = !tool.readOnly || request.command == .wait
+        }
+    }
+    private let condition = NSCondition()
+    /// The steps that came and are not answered yet.
+    private var open: [Step] = []
+    /// Open steps that are not to be done, by number, with the tool of the one that failed.
+    private var stopped: [Int: String] = [:]
+
+    func enter(_ step: Step) { condition.withLock { open.append(step) } }
+    /// Waits for its turn. The tool of the step that failed before it, when it is not to be done.
+    func wait(_ step: Step, cancelled: () -> Bool) -> String? {
+        condition.withLock {
+            while !cancelled(), open.contains(where: { $0.number < step.number && ($0.tab == nil || step.tab == nil || $0.tab == step.tab) }) {
+                condition.wait(until: Date().addingTimeInterval(0.2))
+            }
+            return step.acts ? stopped[step.number] : nil
+        }
+    }
+    func leave(_ step: Step, failed: Bool) {
+        condition.withLock {
+            open.removeAll { $0.number == step.number }
+            let first = stopped.removeValue(forKey: step.number) ?? step.tool
+            if failed, step.acts {
+                for later in open where later.number > step.number && later.tab == step.tab && stopped[later.number] == nil { stopped[later.number] = first }
+            }
+            condition.broadcast()
+        }
+    }
+    static func words(_ failed: String) -> String {
+        "Not done: \(failed), sent before it in the same turn, failed. Read its answer first, then send this again if it still fits."
     }
 }
 

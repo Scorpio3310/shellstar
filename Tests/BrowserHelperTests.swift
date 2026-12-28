@@ -1023,6 +1023,53 @@ extension Tests {
         check(await until { session.answer("33") != nil } && session.answer("slow") == nil, "A cancelled call gets no answer")
         app.respond { .reply(.success($0.id, "did \($0.command.rawValue)")) }
 
+        // What a model writes in one turn, sent at once: the app gets it in that order, one after another, however long each takes.
+        func turn(_ first: Int, _ calls: [(String, String)]) {
+            session.send(bytes: calls.enumerated().flatMap { index, call in
+                Array(#"{"jsonrpc":"2.0","id":\#(first + index),"method":"tools/call","params":{"name":"browser_\#(call.0)","arguments":\#(call.1)}}"#.utf8) + [0x0A]
+            })
+        }
+        func said(_ id: Int) -> (text: String, error: Bool) {
+            let result = session.answer("\(id)")?["result"] as? [String: Any]
+            return ((result?["content"] as? [[String: Any]])?.first?["text"] as? String ?? "", result?["isError"] as? Bool ?? false)
+        }
+        let took = Shared<[String]>([])
+        @Sendable func note(_ request: BrowserRequest) { took.update { $0.append(request.arguments.ref ?? request.arguments.url ?? request.command.rawValue) } }
+        app.respond { request in
+            note(request)
+            return .later(request.arguments.ref == "Ada" ? 0.3 : 0.01, .success(request.id, "did \(request.arguments.ref ?? "")"))
+        }
+        let names = ["Ada", "Bo", "Cy", "Di", "Ed", "Flo", "Gus", "Hal"]
+        turn(9200, names.map { ("click", #"{"ref":"\#($0)"}"#) })
+        check(await until { (9200 ..< 9208).allSatisfy { session.answer("\($0)") != nil } } && took.get() == names,
+              "Eight clicks sent at once reach the app in the order they were written: \(took.get())")
+        // One that fails stops those after it, a wait too. What only reads goes on, and so does the next turn.
+        took.set([])
+        app.respond { request in
+            note(request)
+            return .later(0.05, request.command == .fill ? .failure(request.id, .noElement, "Nothing on the page is called Emial.") : .success(request.id, "did \(request.command.rawValue)"))
+        }
+        turn(9210, [("fill", #"{"ref":"Emial","text":"a@b.c"}"#), ("click", #"{"ref":"Send"}"#), ("wait", #"{"text":"Thanks"}"#), ("text", "{}"), ("press", #"{"key":"Enter"}"#)])
+        check(await until { (9210 ..< 9215).allSatisfy { session.answer("\($0)") != nil } } && took.get() == ["Emial", "text"],
+              "After a step that failed the others of its turn are not sent, but what only reads is: \(took.get())")
+        check(said(9210) == ("Nothing on the page is called Emial.", true) && said(9213) == ("did text", false)
+              && [9211, 9212, 9214].allSatisfy { said($0).error && said($0).text.hasPrefix("Not done: browser_fill, sent before it in the same turn, failed.") },
+              "Each says so, with the step that failed: \(said(9211).text)")
+        let next = await call(9216, "browser_click", #"{"ref":"Send"}"#)
+        check(next.isError == false && took.get().last == "Send", "A step sent once the answer is there is done")
+        // Another tab's steps wait for nobody and are stopped by nobody; a question about the browser itself never waits.
+        took.set([])
+        app.respond { request in
+            note(request)
+            return request.arguments.tab == "t1" ? .later(0.6, .failure(request.id, .failed, "No.")) : .reply(.success(request.id, "did \(request.command.rawValue)"))
+        }
+        turn(9220, [("click", #"{"ref":"One","tab":"t1"}"#), ("click", #"{"ref":"Two","tab":"t2"}"#), ("click", #"{"ref":"t2:e5"}"#), ("status", "{}"), ("tabs", #"{"action":"list"}"#), ("click", #"{"ref":"Three","tab":"t1"}"#)])
+        check(await until { (9220 ..< 9226).allSatisfy { session.answer("\($0)") != nil } } && [9221, 9222, 9223, 9224].allSatisfy { !said($0).error } && said(9225).error
+              && (session.index(of: "9222") ?? .max) < (session.index(of: "9220") ?? -1) && (session.index(of: "9223") ?? .max) < (session.index(of: "9220") ?? -1)
+              && !took.get().contains("Three"),
+              "Steps in another tab and questions about the browser are answered while a step in the first one still runs, and go on when it fails: \(took.get())")
+        app.respond { .reply(.success($0.id, "did \($0.command.rawValue)")) }
+
         // A line longer than a message may be is one parse error, and the server goes on.
         session.send(String(repeating: "x", count: BrowserWire.lineLimit + 1000))
         session.send(#"{"jsonrpc":"2.0","id":34,"method":"ping"}"#)

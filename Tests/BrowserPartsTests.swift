@@ -548,12 +548,29 @@ extension Tests {
               i.addEventListener('blur', () => { clearTimeout(t); setTimeout(() => { show(false); if (!free && i.value !== ok) i.value = ok = old }, roles ? 100 : 30) });
             }
             """
+        // A plain field with a list under it, whose lines stay and are shown or not, and one for labels, which makes one of its text when it is left.
+        let town = "<div><label>Town <input id=town></label><ul id=townl role=listbox hidden><li role=option>Kranj<li role=option>Kranjska Gora<li role=option>Celje</ul></div>"
+        let labels = "<div><label>Labels <input id=labels></label><span id=made></span><ul id=labelsl role=listbox hidden><li role=option>blue<li role=option>light blue</ul></div>"
+        let plainer = """
+            function under(id, choose, left) {
+              const i = $(id), l = $(id + 'l'); let t;
+              i.addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => {
+                for (const o of l.children) o.hidden = !i.value || !o.textContent.toLowerCase().includes(i.value.toLowerCase());
+                l.hidden = !Array.from(l.children).some(o => !o.hidden) }, 150) });
+              for (const o of l.children) o.addEventListener('mousedown', e => { e.preventDefault(); hits++; l.hidden = true; choose(i, o.textContent) });
+              i.addEventListener('blur', () => { clearTimeout(t); setTimeout(() => { l.hidden = true; left(i) }, 100) });
+            }
+            let town = '';
+            under('town', (i, name) => i.value = town = name, i => { if (i.value !== town) i.value = town = '' });
+            const label = (i, name) => { if (name) { const b = document.createElement('b'); b.textContent = name; $('made').append(b); i.value = '' } };
+            under('labels', label, i => label(i, i.value));
+            """
         bench.server.put("/trip", title: "Trip", field("city", "City") + field("from", "From") + field("plain", "Plain", roles: false) + "<button id=clear hidden>Clear</button>" + field("free", "Free")
             + "<div><label>Tags <input id=tags></label><span id=chips></span></div><div><label>Amount <input id=amount></label></div>"
             + "<div><label>Class <select id=class><option>Any<option>First</select></label> <label><input type=checkbox id=box> Meals</label></div>"
-            + "<div><label>Note <input id=note></label> <label>Reset <input id=reset></label></div>" + field("to", "To") + "<button id=send onclick=\"sent = 1\">Send</button><script>\(script)"
+            + "<div><label>Note <input id=note></label> <label>Reset <input id=reset></label></div>" + field("to", "To") + town + labels + "<button id=send onclick=\"sent = 1\">Send</button><script>\(script)"
             + "wire('city'); wire('from', { old: 'Paris' }); $('plain').addEventListener('input', () => { $('clear').hidden = !$('plain').value });"
-            + " wire('plain', { roles: false }); wire('free', { free: true }); wire('to');"
+            + " wire('plain', { roles: false }); wire('free', { free: true }); wire('to'); \(plainer)"
             + "$('tags').addEventListener('blur', () => { if ($('tags').value) { const c = document.createElement('b'); c.textContent = $('tags').value; $('chips').append(c); $('tags').value = '' } });"
             + "$('amount').addEventListener('blur', () => { if ($('amount').value) $('amount').value = '12.50' });"
             + "$('reset').addEventListener('input', () => { $('class').selectedIndex = 0; $('box').checked = false })</script>")
@@ -593,7 +610,41 @@ extension Tests {
         now = await holds("to")
         check(reply.ok && now == "London" && reply.text.contains("Chose \"London\" from the suggestions of \"To\"."), "The last field keeps it too, when the form's button is clicked: \(now) \(reply.text)")
         reply = await fill([("Note", "g"), ("To", "Lon")])
-        check(reply.ok && reply.text.contains("\"To\" shows suggestions, and the page may want one of them."), "And of one whose text is none of them the reply says that it shows some: \(reply.text)")
+        check(!reply.ok && reply.text.hasPrefix("Filled 1 of 2 fields.") && reply.text.contains("\"To\" did not keep \"Lon\": the page wants one of its suggestions: \"London\", \"Londonderry\", \"New London\""),
+              "And of one whose text is none of them the reply names them, as of any other field: \(reply.text)")
+
+        // So it is with a field that says nothing of its suggestions, as the last of a form and filled alone.
+        func alone(_ name: String, _ text: String) async -> BrowserReply { await bench.send(.fill, BrowserArguments(ref: name, text: text)) }
+        func sent(_ id: String) async throws -> String {
+            _ = await bench.send(.click, BrowserArguments(ref: "Send"))
+            try await Task.sleep(for: .milliseconds(250))
+            return await holds(id)
+        }
+        let wants = "\"Town\" did not keep \"Kran\": the page wants one of its suggestions: \"Kranj\", \"Kranjska Gora\""
+        reply = await fill([("Note", "g"), ("Town", "Kranj")])
+        now = try await sent("town")
+        check(reply.ok && now == "Kranj" && reply.text.hasPrefix("Filled 2 fields.") && reply.text.contains("Chose \"Kranj\" from the suggestions of \"Town\"."), "A plain field with a list under it keeps its text as the last one: \(now) \(reply.text)")
+        reply = await fill([("Note", "g"), ("Town", "Kran")])
+        check(!reply.ok && reply.text.hasPrefix("Filled 1 of 2 fields.") && reply.text.contains(wants), "With no such suggestion it is an error: \(reply.text)")
+        reply = await alone("Town", "Celje")
+        now = try await sent("town")
+        check(reply.ok && now == "Celje" && reply.text.contains("Chose \"Celje\" from the suggestions of \"Town\"."), "Filled alone it keeps its text too: \(now) \(reply.text)")
+        reply = await alone("Town", "Kran")
+        check(!reply.ok && reply.text.hasPrefix("The page did not keep what was typed") && reply.text.contains(wants) && reply.text.contains("option \"Kranjska Gora\" [e"), "Alone it is an error as well, and the list is open: \(reply.text)")
+        reply = await alone("Town", "Kranj")
+        now = try await sent("town")
+        check(reply.ok && now == "Kranj", "The next text is given to the list that was open: \(now) \(reply.text)")
+        func made() async -> String { await engineValue(tab, "Array.from(document.getElementById('made').children).map(b => b.textContent).join()") }
+        reply = await fill([("Note", "g"), ("Labels", "blue")])
+        now = await made()
+        check(reply.ok && now == "blue" && reply.text.contains("\"Labels\" is empty again, and \"blue\" stands beside it now."), "A field for labels has the word once as the last one: \(now) \(reply.text)")
+        reply = await alone("Labels", "light blue")
+        now = await made()
+        check(reply.ok && now == "blue,light blue", "And once when it is filled alone: \(now) \(reply.text)")
+        reply = await alone("Free", "Londo")
+        let there = await engineValue(tab, "document.activeElement.id")
+        now = await holds("free")
+        check(reply.ok && now == "Londo" && there == "free" && reply.text.contains("option \"Londonderry\" [e"), "One that takes any text has the focus and shows its list again: \(there) \(now) \(reply.text)")
 
         reply = await fill([("Note", "g"), ("To", "Atlantis")])
         now = await holds("to")
@@ -605,17 +656,22 @@ extension Tests {
         reply = await fill([("Tags", "red"), ("Note", "h")])
         let chips = await engineValue(tab, "Array.from(document.getElementById('chips').children).map(c => c.textContent).join()")
         check(reply.ok && chips == "red" && reply.text.contains("\"Tags\" is empty again, and \"red\" stands beside it now."), "A field for tags does not get a word twice: \(chips) \(reply.text)")
+        reply = await alone("Tags", "green")
+        now = await holds("tags")
+        check(reply.ok && now == "green", "A field for which the page suggests nothing is not left: \(now) \(reply.text)")
         reply = await fill([("Amount", "12,5"), ("Note", "i")])
         check(reply.ok && reply.text.contains("\"Amount\" holds something else than was given. Value now: \"12.50\""), "What the page writes in another way when the field is left is said: \(reply.text)")
         reply = await fill([("Class", "First"), ("Meals", "true"), ("Reset", "x")])
         check(!reply.ok && reply.text.hasPrefix("Filled 1 of 3 fields.") && reply.text.contains("\"Class\" is back at \"Any\".") && reply.text.contains("\"Meals\" is off again."), "A choice and a box that a later field undid are said too: \(reply.text)")
 
         // In a search any words do, and a suggestion may lead away.
-        bench.server.put("/find", title: "Find", "<form role=search onsubmit='return false'><label>Pages <input id=note></label>" + field("words", "Words") + "</form><script>\(script)wire('words', { free: true })</script>")
+        bench.server.put("/find", title: "Find", "<form role=search onsubmit='return false'><label>Pages <input id=note></label>" + field("words", "Words") + "</form>" + field("seek", "Seek") + "<script>\(script)wire('words', { free: true }); wire('seek', { free: true })</script>")
         await bench.open("/find")
         reply = await fill([("Pages", "all"), ("Words", "London")])
+        let single = await alone("Words", "London"), seek = await alone("Seek", "London")
         hits = await engineValue(tab, "String(hits)")
         after = await holds("words")
+        check(single.ok && seek.ok && seek.text.contains("option \"London\" [e"), "Nor in one that is filled alone, also when it doesn't say that it is one: \(single.text) \(seek.text)")
         check(reply.ok && hits == "0" && after == "London" && !reply.text.contains("from the suggestions") && !reply.text.contains("may want"), "In a search no suggestion is chosen: \(reply.text)")
     }
 

@@ -298,6 +298,8 @@ struct PagePick: Codable, Sendable, Equatable {
 struct PageSurroundings: Codable, Sendable, Equatable {
     /// It shows suggestions of the page's own, and may want one of them.
     var offers = false
+    /// A search, or a list of the browser's own: any words do.
+    var free = false
     /// How often the words around it have the text it is given.
     var named = 0
 }

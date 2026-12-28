@@ -1655,12 +1655,12 @@ extension PageScripts {
       function around(a) {
         return (a.refs || []).map((ref, i) => {
           let el;
-          try { el = controlOf(resolve(ref)); } catch (_) { return { offers: false, named: 0 }; }
+          try { el = controlOf(resolve(ref)); } catch (_) { return { offers: false, free: false, named: 0 }; }
           let box = el;
           for (let n = up(el), k = 0; n && n.nodeType === 1 && k < 6 && n.querySelectorAll(ANY_FIELD).length < 2; n = up(n), k++) box = n;
           const text = fold((a.texts || [])[i] || ''), named = text && box !== el ? fold(lines(box).join(' ')).split(text).length - 1 : 0;
           const own = el.localName === 'select' || el.hasAttribute('list') || el.type === 'search' || !!el.closest('[role=search], search');
-          return { named, offers: !own && (roleOf(el) === 'combobox' || /^(list|both)$/.test(el.getAttribute('aria-autocomplete') || '') || el.getAttribute('aria-haspopup') === 'listbox') };
+          return { named, free: own, offers: !own && (roleOf(el) === 'combobox' || /^(list|both)$/.test(el.getAttribute('aria-autocomplete') || '') || el.getAttribute('aria-haspopup') === 'listbox') };
         });
       }
       // Puts the caret at the end of a field's text, where typing goes on. False where only a key can, as in a field for a

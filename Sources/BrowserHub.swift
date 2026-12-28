@@ -1395,15 +1395,23 @@ struct BrowserDoing: Sendable, Equatable {
         guard let text = arguments.text else {
             throw Stop(.badRequest, "\(say.tool(.fill)) needs the text to put in \(ref). Give an empty text to clear the field.")
         }
-        let mark = mark(tab)
+        let mark = mark(tab), known = Set(tab.view?.order ?? []), before = recalled(tab, ref)
+        let around = (try? await tab.page.around([ref], texts: [text]))?.first ?? PageSurroundings()
         let put = try await put(text, into: ref, tab, say)
+        let given = Given(ref: ref, called: Self.called(recalled(tab, ref), ref), around: around, before: before?.value ?? "", after: put.now, typed: put.typed, on: put.on)
+        let kept = tab.page.generation == mark.generation ? try await keep([given], besides: known, left: .now, alone: true, tab, say) : Kept()
+        guard kept.lost.isEmpty else {
+            step(chat.id, .fill, "Could not fill \(given.called)", ok: false, tab: tab.name)
+            throw Stop(.failed, await finish(tab, mark, settle: Self.short, done: "The page did not keep what was typed into \(ref).", facts: kept.facts, say: say), logged: true)
+        }
         // The first of a form's fields filled alone: what else the form has is named, once a page. A model that was asked for
         // more than the text sends the form without it otherwise, with the option that was chosen before.
         let listed = (tab.view?.order ?? []).compactMap { tab.known?.elements[$0] }
         let left = tab.told == tab.page.generation ? [] : Self.unfilled(listed, besides: [ref])
         if !left.isEmpty { tab.told = tab.page.generation }
-        var reply = await finish(tab, mark, settle: put.chosen ? Self.long : Self.short, done: put.done, effect: put.chosen,
-                                 facts: put.facts + (left.isEmpty ? [] : ["Not filled yet: " + left.joined(separator: ", ")]), say: say)
+        let chosen = put.chosen || kept.chosen
+        var reply = await finish(tab, mark, settle: chosen ? Self.long : Self.short, done: put.done, effect: chosen,
+                                 facts: put.facts + kept.facts + (left.isEmpty ? [] : ["Not filled yet: " + left.joined(separator: ", ")]), say: say)
         if left.count > 1 {
             reply += "\n\(say.tool(.fill)) fills several in one call, boxes too, with fields: {\"name of a field\": \"its text\", \"name of a box\": true}."
         }
@@ -1524,10 +1532,11 @@ struct BrowserDoing: Sendable, Equatable {
     /// The look at a form's fields once all are filled. A page may empty one again when it is left: one with suggestions often
     /// takes only what was chosen from them. That one is typed into once more, and the suggestion with the same text is
     /// clicked if there is exactly one. Which of others is meant is the agent's to say.
-    /// `known`: what was on the page before.
-    private func keep(_ given: [Given], besides known: Set<String>, left: ContinuousClock.Instant, _ tab: Record, _ say: Speech) async throws -> Kept {
+    /// `known`: what was on the page before. `alone`: one field was filled by itself, which may be a search that doesn't say so. In
+    /// it a suggestion may lead away, so one is clicked only when the page has emptied the field.
+    private func keep(_ given: [Given], besides known: Set<String>, left: ContinuousClock.Instant, alone: Bool = false, _ tab: Record, _ say: Speech) async throws -> Kept {
         let page = tab.page, clock = ContinuousClock()
-        var kept = Kept(), taken: [String: String] = [:], elsewhere: Set<String> = [], wanted: [String: [String]] = [:], showing = false, looked = false
+        var kept = Kept(), taken: [String: String] = [:], elsewhere: Set<String> = [], wanted: [String: [String]] = [:], missed: [String: String] = [:], showing: [PageElement] = [], looked = false
         func go() throws {
             if let stop = Turn.current?.stop { throw stop }
             try Task.checkCancellation()
@@ -1538,26 +1547,35 @@ struct BrowserDoing: Sendable, Equatable {
             guard let there = try? await aim(option.ref, tab), there.visible, there.enabled, !there.covered else { return false }
             page.mark(there)
             if await page.click(at: CGPoint(x: there.x, y: there.y), .plain, on: option.ref) != nil {
-                kept.facts.append("The click on \(Self.quoted(option.name, 60)) in the suggestions of \(field.called) did not reach it, as the page moved.")
+                missed[field.ref] = "The click on \(Self.quoted(option.name, 60)) in the suggestions of \(field.called) did not reach it, as the page moved."
                 return false
             }
             await page.settle(timeout: Self.short)
             taken[field.ref] = option.name
             return true
         }
+        // What was there before the typing. A list that was open for an earlier text may give a suggestion of that one again.
+        func old(_ text: String) -> Set<String> {
+            let words = Self.line(text).lowercased()
+            return known.filter { ref in tab.known?.elements[ref].map { $0.role != "option" || !Self.line($0.name).lowercased().contains(words) } ?? true }
+        }
         // A field with the focus seems to hold its text: what it keeps shows when it is left.
         func leave() async throws {
             _ = try? await page.evaluate(Self.leave, arguments: [:], in: PageScripts.world)
             try await Task.sleep(for: Self.leaving)
         }
-        // The last one still has the focus, and would be emptied only by the click on the form's button.
-        if let last = given.last, last.around.offers, let text = last.typed, !text.isEmpty {
-            let some = try await suggestions(text, besides: known, within: .seconds(1), options: true, page)
-            if let one = Self.same(text, some), try await take(one, for: last) {} else if !some.isEmpty { showing = true } else {
-                looked = true
+        // The last one still has the focus, and would be emptied only by the click on the form's button. So it is left here, if the
+        // page suggests something for it or says that it does.
+        if let last = given.last, !last.around.free, let text = last.typed, !text.isEmpty {
+            let offers = last.around.offers
+            if !offers { await page.settle(timeout: Self.short) }
+            let some = try await suggestions(text, besides: old(text), within: offers ? .seconds(1) : .zero, options: offers, page)
+            if !alone, offers, let one = Self.same(text, some), try await take(one, for: last) {} else if offers || !some.isEmpty {
+                (showing, looked) = (some, some.isEmpty)
                 try await leave()
             }
         }
+        if alone, showing.isEmpty, !looked { return kept }
         // Pages leave the list open for a moment when its field is left, so that a click in it still counts.
         if given.dropLast().contains(where: { $0.typed?.isEmpty == false }) {
             let rest = (given.dropLast().contains { $0.around.offers } ? Self.leaving : Self.glance) - (clock.now - left)
@@ -1569,7 +1587,7 @@ struct BrowserDoing: Sendable, Equatable {
             try go()
             if looked, field.ref == given.last?.ref { continue }
             // Its list may show still.
-            if let one = Self.same(text, seen.elements.filter { $0.role == "option" && !known.contains($0.ref) }), try await take(one, for: field) {
+            if let one = Self.same(text, seen.elements.filter { $0.role == "option" && !old(text).contains($0.ref) }), try await take(one, for: field) {
                 now = await sight(page)
                 continue
             }
@@ -1588,6 +1606,7 @@ struct BrowserDoing: Sendable, Equatable {
         guard let seen = now else { return kept }
         for field in given {
             let fate = await fate(of: field, in: seen, page)
+            if taken[field.ref] == nil, let words = missed[field.ref] { kept.facts.append(words) }
             if let name = taken[field.ref] {
                 var words = "Chose \(Self.quoted(name)) from the suggestions of \(field.called)."
                 switch fate {
@@ -1605,10 +1624,13 @@ struct BrowserDoing: Sendable, Equatable {
             } else if let fate {
                 switch fate {
                 case .kept:
-                    guard field.ref == given.last?.ref else { continue }
-                    if showing { kept.facts.append("\(field.called) shows suggestions, and the page may want one of them.") }
-                    // It takes any text: the focus goes back, for the Return that may come next.
-                    if looked { _ = try? await page.evaluate(Self.comeBack, arguments: [:], in: PageScripts.world) }
+                    guard field.ref == given.last?.ref, looked || !showing.isEmpty else { continue }
+                    // It takes any text: the focus goes back, for the Return that may come next. A list that closed when the field was
+                    // left opens again only for typing.
+                    if showing.contains(where: { one in !seen.elements.contains { $0.ref == one.ref } }), let text = field.typed {
+                        _ = try? await put(text, into: field.ref, tab, say)
+                    } else { _ = try? await page.evaluate(Self.comeBack, arguments: [:], in: PageScripts.world) }
+                    if showing.contains(where: { $0.role == "option" }) { kept.facts.append("\(field.called) shows suggestions, and the page may want one of them.") }
                 case .empty: kept.facts.append("\(field.called) is empty again.")
                 case .back(let value): kept.facts.append("\(field.called) is back at \(Self.quoted(value, 200)).")
                 case .turned: kept.facts.append("\(field.called) is \(field.on == true ? "off" : "on") again.")

@@ -15,7 +15,7 @@
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-  <img src="docs/images/hero-light.png" alt="The Shellstar window: projects and their chats in the sidebar, a Claude Code chat at work, with its steps in one line between two texts, the test it runs, the 2 files changed in this chat and the composer, over it Aster, a small violet star at a screen, Chat and Terminal and the signs for the browser and the network at the top, and the status bar with the engine, the context, the speed and the model's memory" width="840">
+  <img src="docs/images/hero-light.png" alt="The Shellstar window: projects and their chats in the sidebar, a Claude Code chat at work, with its steps in one line between two texts, the test it runs, the 2 files changed in this chat and the composer, over it Aster, a small violet star at a screen, Chat and Terminal and the button for the side pane at the top, and the status bar with the engine, the context, the speed and the model's memory" width="840">
 </picture></p>
 
 <p align="center">
@@ -188,7 +188,7 @@ The button at the end of the toolbar opens a browser beside the chat (⌥⌘B). 
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/network-dark.png">
-  <img src="docs/images/network-light.png" alt="A Claude Code chat with 2 steps that failed, beside its Network page: Only registry.npmjs.org can be reached. Block Internet is on, Your Sites has the one site that is allowed, under Stopped are zod.dev and github.com, each with Allow…, and under Went Out is what npm view fetched" width="840">
+  <img src="docs/images/network-light.png" alt="A Claude Code chat with 2 steps that failed, beside its Network page: Only registry.npmjs.org can be reached. Block Internet is on, Your Sites has the one site that is allowed, under Stopped are zod.dev and github.com, each with Allow…, and the model's server, which is shut but for the model itself, and under Went Out is what npm view fetched" width="840">
 </picture></p>
 
 ### Harness Benchmark

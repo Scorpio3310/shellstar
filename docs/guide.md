@@ -508,7 +508,7 @@ Claude Code is what a folder starts until you choose otherwise. The panel that o
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/harness-dark.png">
-  <img src="images/harness-light.png" alt="A Qwen Code chat in the Chat view: Worked for 12 s, 5 steps, open to what it wrote and did, Read 2 files, then Edited a file, ran a command, its reply with a code block, and the file it changed with Undo, Review and Commit…" width="840">
+  <img src="images/harness-light.png" alt="A Qwen Code chat in the Chat view: Worked for 13 s, 5 steps, open to what it wrote and did, Read 2 files, then Edited a file, ran a command, its reply with a code block, and the file it changed with Undo, Review and Commit…" width="840">
 </picture></p>
 
 - On oMLX, oMLX configures the harnesses it has an integration for (Claude Code to Copilot CLI) and starts them. The launcher only says which one, and passes on **Continue** or **Resume** in the harness's own words. Qwen Code, Oh My Pi and Goose are not among oMLX's, so the app sets them up itself on oMLX too, with oMLX's address, key and models. On Ollama and on a custom endpoint the app sets every harness up, for that chat alone, and writes no file of the harness's own. **Harness** is in the Terminal menu as well (T).

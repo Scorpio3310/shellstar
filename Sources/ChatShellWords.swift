@@ -52,7 +52,10 @@ enum ChatShellWords {
         rest = rest.drop { $0 == " " }
         guard path.hasPrefix("/"), !path.components(separatedBy: "/").contains(".."), rest.hasPrefix("&&") else { return nil }
         rest = rest.dropFirst(2).drop { $0 == " " || $0.isNewline }
-        guard !rest.isEmpty, rest.first != "&", let there = real(path), let own = real(folder) else { return nil }
+        guard !rest.isEmpty, rest.first != "&" else { return nil }
+        if path == folder { return ("", String(rest)) }
+        // The window waits for this: a disk on the network, whose server may have gone, isn't asked.
+        guard !FarDisk.holds(path), let there = real(path), let own = real(folder) else { return nil }
         if there == own { return ("", String(rest)) }
         return there.hasPrefix(own + "/") ? (String(there.dropFirst(own.count + 1)), String(rest)) : nil
     }

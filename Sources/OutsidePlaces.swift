@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 // What Shellstar looks at outside a chat's project. After a command, it asks macOS whether the files and folders named in it, or in
 // the script it runs, have changed; it looks nowhere else and keeps only their names with the chat.
@@ -14,6 +15,7 @@ import Foundation
 //     when a command names it.
 //  5. A script is read only where the command names it, up to a megabyte, wherever it lies. What only its text leads to is never sure.
 //  6. What git, a package manager or a build keeps for itself is left out of what is found (`OutsideRules.leftOut`).
+//  7. A disk on the network (`FarDisk`) is not asked about, nor is it touched to find that out.
 
 /// The places outside the project that one command names.
 struct OutsidePlaces: Equatable, Sendable {
@@ -50,6 +52,53 @@ struct OutsidePlaces: Equatable, Sendable {
     static let most = 64
 }
 
+/// The disks on the network. One whose server has gone answers nobody, and whoever asks it for anything waits, for minutes or without end:
+/// the window too, where a row's words are made. So the way of a path that a command names is followed a link at a time, and ends before
+/// such a disk.
+enum FarDisk {
+    #if TESTING
+    /// Folders that stand for such disks.
+    static let made = Mutex<[String]>([])
+    #endif
+    /// Where they are, by the list that macOS keeps itself: no disk is asked for it.
+    static func mounts() -> [String] {
+        var far: [String] = []
+        #if TESTING
+        far = made.withLock { $0 }
+        #endif
+        let count = getfsstat(nil, 0, MNT_NOWAIT)
+        guard count > 0 else { return far }
+        var list = Array(repeating: statfs(), count: Int(count) + 4)
+        let found = list.withUnsafeMutableBufferPointer { getfsstat($0.baseAddress, Int32($0.count * MemoryLayout<statfs>.stride), MNT_NOWAIT) }
+        for disk in list.prefix(max(0, Int(found))) where disk.f_flags & UInt32(MNT_LOCAL) == 0 {
+            far.append(withUnsafeBytes(of: disk.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) })
+        }
+        return far
+    }
+    /// Whether a whole path leads to one of them, also behind a link.
+    static func holds(_ path: String) -> Bool {
+        let far = Set(mounts().map { $0.lowercased() })
+        guard !far.isEmpty else { return false }
+        var left = path.split(separator: "/").map(String.init)[...], at = "", links = 0, link = [CChar](repeating: 0, count: Int(PATH_MAX))
+        while let part = left.popFirst() {
+            if part == "." { continue }
+            if part == ".." { at = (at as NSString).deletingLastPathComponent; if at == "/" { at = "" }; continue }
+            let next = at + "/" + part
+            if far.contains(next.lowercased()) { return true }
+            // What is asked here is the folder that the name is in, and that is on this Mac.
+            let length = readlink(next, &link, link.count)
+            guard length > 0 else { at = next; continue }
+            let to = String(decoding: link.prefix(length).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            links += 1
+            // A circle leads nowhere.
+            guard links <= 32 else { return false }
+            if to.hasPrefix("/") { at = "" }
+            left = (to.split(separator: "/").map(String.init) + left)[...]
+        }
+        return false
+    }
+}
+
 /// Which places may be asked about, for a chat in `project`.
 struct OutsideRules: Sendable {
     let project: String
@@ -59,7 +108,7 @@ struct OutsideRules: Sendable {
     private let temporary: [String]
 
     init(project: String, home: String = Fence.home, temporary: [String] = [NSTemporaryDirectory(), "/tmp", "/var/tmp"]) {
-        self.project = TurnUndo.real(project)
+        self.project = FarDisk.holds(project) ? project : TurnUndo.real(project)
         self.home = TurnUndo.real(home)
         homes = Array(Set([home, NSHomeDirectory()].map(TurnUndo.real)))
         self.temporary = temporary.map(TurnUndo.real)
@@ -118,11 +167,12 @@ struct OutsideRules: Sendable {
               let path = Self.whole(String(word), in: folder) else { return nil }
         return inside(path) || closed(path) || wide(path) ? nil : path
     }
-    /// A path as it is on the disk, but for its own name, which may be a link's.
+    /// A path as it is on the disk, but for its own name, which may be a link's. Nil for one on a disk on the network.
     static func whole(_ word: String, in folder: String?) -> String? {
         guard word.hasPrefix("/") || folder != nil else { return nil }
         let path = ((word.hasPrefix("/") ? word : (folder ?? "") + "/" + word) as NSString).standardizingPath
         guard path.hasPrefix("/"), path.count > 1 else { return path == "/" ? path : nil }
+        guard !FarDisk.holds(path) else { return nil }
         let real = TurnUndo.real((path as NSString).deletingLastPathComponent)
         return (real == "/" ? "" : real) + "/" + (path as NSString).lastPathComponent
     }
@@ -154,7 +204,8 @@ extension OutsidePlaces {
     static func of(_ line: String, in folder: String? = nil, _ rules: OutsideRules, before: Bool = false) -> OutsidePlaces {
         var places = OutsidePlaces()
         places.early = before
-        places.take(line, in: folder.map(TurnUndo.real) ?? rules.project, rules, script: false, depth: 0)
+        let start: String? = if let folder { FarDisk.holds(folder) ? nil : TurnUndo.real(folder) } else { rules.project }
+        places.take(line, in: start, rules, script: false, depth: 0)
         return places
     }
 

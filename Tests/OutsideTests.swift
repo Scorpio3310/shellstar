@@ -15,6 +15,7 @@ extension Tests {
         try await outsideAgents(root)
         try await outsideMissing(root)
         try await outsideOthers(root)
+        try await outsideFar(root)
         #if !ALONE
         try await outsideWired(root)
         #endif
@@ -562,6 +563,27 @@ extension Tests {
         check(older.isEmpty && renamed.isEmpty, "A file that changed last before the command is none of its changes, whatever macOS tells of it: \(older.map(\.path))")
         check(changes.map(\.path) == [place + "/lib/three.txt", place + "/notes/plan.txt"] && changes.map(\.sure) == [false, true],
               "In the folder of a command that ran longer than a minute, a change may be anybody's, and a file that it names itself is still the chat's: \(changes.map(\.sure))")
+    }
+
+    // MARK: Disks on the network
+
+    /// Folders that stand for disks on the network: neither a row's words nor what is asked after a command goes into them.
+    @MainActor static func outsideFar(_ root: URL) async throws {
+        let place = TurnUndo.real(root.path) + "/far"
+        for folder in ["shop/nas/x", "site/src", "disk/x"] { try fm.createDirectory(atPath: place + "/" + folder, withIntermediateDirectories: true) }
+        try fm.createSymbolicLink(atPath: place + "/shop/link", withDestinationPath: "nas/x")
+        try fm.createSymbolicLink(atPath: place + "/site/link", withDestinationPath: "../disk")
+        fm.createFile(atPath: place + "/disk/x/run.py", contents: Data("open('\(place)/site/src/b.txt', 'w')\n".utf8))
+        FarDisk.made.withLock { $0 = [place + "/shop/nas", place + "/disk"] }
+        defer { FarDisk.made.withLock { $0 = [] } }
+        func row(_ folder: String, in project: String = "shop") -> String { ChatShellWords.row("cd \(place)/\(folder) && ls", tool: "bash", folder: place + "/" + project) }
+        let rows = ["shop/nas", "shop/nas/x", "shop/link", "disk/x"].map { row($0) }
+        check(rows.allSatisfy { $0.hasPrefix("cd ") } && row("shop") == "ls" && row("disk/x", in: "disk/x") == "ls", "A row's words ask no disk on the network where it leads, also behind a link: \(rows.filter { !$0.hasPrefix("cd ") })")
+        let rules = OutsideRules(project: place + "/shop", home: place + "/home")
+        let asked = ["cp a \(place)/disk/a", "echo x > ../site/link/x/a", "cd ../disk && make", "cd nas && touch ../../disk/a", "git -C ../disk add a", "python3 \(place)/disk/x/run.py ../site/src/a"].map { OutsidePlaces.of($0, rules).all }
+        check(asked.flatMap(\.self) == [place + "/site/src/a"] && OutsidePlaces.of("make", in: place + "/disk", rules).isEmpty, "Nor is one asked about after a command, or read for a script: \(asked.flatMap(\.self))")
+        let mounts = FarDisk.mounts()
+        check(mounts.allSatisfy { $0.hasPrefix("/") } && !mounts.contains("/") && !mounts.contains("/System/Volumes/Data") && !FarDisk.holds(place + "/site/src/a"), "This Mac's own disks are none of them: \(mounts.count)")
     }
 
     #if !ALONE

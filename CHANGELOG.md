@@ -15,6 +15,9 @@
 - **Claude Code's chats no longer go unnoticed.** Claude Code deletes a chat 30 days after its last use. A week before the first one goes, the project's page says which and when, and **Keep Chats…** shows the one line it adds to Claude Code's own settings to keep them for ten years. Nothing is written before you press it. **Settings › Chats** has it too.
 - **Say something while it works, and it is read on the way.** While a turn runs, **Return** adds your message to it: the model reads it after the step under way and goes on with its task. Until now it waited until everything was finished, on a local model for half an hour. The message says when it is read, "Read after this step", and a click there has the other time, **When It Finishes**, and **Stop This Step and Send**, which says what it ends. In every harness, and the engine doesn't read the conversation again for it. For the model a line goes along, so that a small one doesn't take a question for the end of its task: it is under your message, at "Read while it worked".
 - **What fills the context, in every harness, also while it works.** Click **Context** in the status bar: the system prompt and tools, your messages, the replies, the model's thinking, the tool calls and what they brought back. It was there for Claude Code and Codex alone, and in the Chat view it was gone during a turn. Claude Code's own count now stays while the turn works, and the messages grow by what comes. Codex has the parts its records say. For the other harnesses they are the app's estimate, marked **≈ Estimate**, and always add up to the harness's own total.
+- **The line over the composer counts files in repositories inside the project too,** as in a folder that holds several of your projects, or in a worktree: "6 files changed in this chat", and beside it "2 outside the project". Until now such a repository was one word, "not copied", however much a command had changed there. Your repositories are only read for it.
+- **Review shows the files by where they are:** the project's own, each repository's, and those outside. It takes back files in the repositories as well. What Undo leaves, the turn's card says.
+- **"At least 6 files"** stands there where something is known to be missing, such as while a program that a turn started still runs. Point at it for the reason. "edits only" and "not copied" are gone.
 
 ### Mended
 
@@ -35,6 +38,12 @@
 - **A message sent now no longer costs the step that runs,** without a word. In all harnesses but Claude Code and Codex the turn was stopped for it, and a small model then often forgot what it was doing.
 - **A Copilot chat that is opened again has no empty messages.** In Autopilot Copilot tells itself to go on, and each time stood there as an empty message of yours after a new start.
 - **Compact is one line in the chat, in every harness of the Chat view that has it.** Mistral Vibe, Qwen Code, Oh My Pi, Goose, Copilot CLI and Pi showed the command as if you had written it, and some a tool that seemed to have stopped. The figure from before goes with it, and the popover says that it is counted again with your next message.
+- **What subagents edited stays in the lists.** Files outside the project, in a repository inside it or ignored by git were gone from them after a visit to the terminal or a quit.
+- **`.env` and files over 20 MB count as changed files,** by their names. Their lines aren't shown, and nothing of them is copied.
+- **What a program changes after its turn is over is no longer lost.** Review names it apart, as it may be your own work.
+- **In a large folder your own changes no longer count as the chat's** when a message went before the folder was looked through.
+- A repository inside the project with more than 20,000 files isn't said to have changed when nothing in it did.
+- Review says how many files that git ignores changed, and in which folders.
 
 ## 1.0.3
 

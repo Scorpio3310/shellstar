@@ -312,6 +312,20 @@ struct UndoSaid: Codable, Equatable, Sendable {
     static let most = 500
 }
 
+/// A file outside the project that a turn's commands changed, as far as that can be known. The harness's own word of a file, which
+/// has its lines, comes before this.
+struct UndoOutside: Codable, Equatable, Sendable {
+    /// The whole path, and the one it had before.
+    var path: String
+    var old: String?
+    var kind: UndoFile.Kind
+    /// It is this chat's work. One that may be another program's is named apart, and counts nowhere.
+    var sure: Bool
+    /// Its lines, where these are known.
+    var added: Int?
+    var removed: Int?
+}
+
 /// Files that no picture has, as git ignores them or as they are in a folder that tools fill, and that changed while turns ran: how
 /// many, and where.
 struct UndoPassed: Equatable, Sendable {
@@ -402,6 +416,8 @@ struct UndoTurn: Codable, Equatable, Identifiable, Sendable {
     var ignored: [String]?
     /// What the harness said it changed in it, wherever that is.
     var said: [UndoSaid]?
+    /// What its commands changed outside the project.
+    var outside: [UndoOutside]?
     /// What changed after it was over and before the next message, while something that it had started ran on: that program's work,
     /// or the person's. The first few.
     var later: [UndoFile]?
@@ -421,6 +437,12 @@ struct UndoTurn: Codable, Equatable, Identifiable, Sendable {
     var told: [String]?
     var back: [String]?
 
+    /// The repositories inside of which it is only known that something changed there: one that came or went with the turn, or that has
+    /// no pictures.
+    var unlisted: [String] {
+        let known = (inner ?? []).map(\.shown) + aside.filter(\.file).map(\.shown)
+        return aside.filter { $0.why == .repository }.map(\.shown).filter { name in !known.contains { $0 == name || $0.hasPrefix(name + "/") } }
+    }
     /// Not every file in a repository inside is named here.
     var shortened: Bool { inner?.contains { $0.count > $0.files.count } == true }
     /// How many files it changed, wherever they are in the project's folder: also the ones that no undo puts back.
@@ -950,6 +972,18 @@ actor TurnUndo {
             // The oldest go. Of the time before them nothing is said any more.
             if all.count > limits.still, let last = all.dropLast(limits.still).last { book.since = max(book.since ?? last.ended, last.ended) }
             book.still = Array(all.suffix(limits.still))
+        }
+    }
+    /// What a turn's commands changed outside the project is known a moment after its end.
+    func outside(_ id: UUID, _ files: [UndoOutside]) {
+        _ = try? held { () throws(UndoReason) in
+            _ = try opened()
+            update { book in
+                let some = files.isEmpty ? nil : files
+                for index in book.turns.indices where book.turns[index].id == id { book.turns[index].outside = some }
+                for index in book.still?.indices ?? 0 ..< 0 where book.still![index].id == id { book.still![index].outside = some }
+                for index in book.bare?.indices ?? 0 ..< 0 where book.bare![index].id == id { book.bare![index].outside = some }
+            }
         }
     }
     /// A turn that there are no pictures of has ended, in a folder that can have none: what its harness said is written down all the
@@ -2417,7 +2451,7 @@ actor TurnUndo {
         case .keep(let moment): (keep, went) = (true, moment)
         }
         var part = Self.unknown(turn, .gone)
-        (part.missing, part.said, part.later, part.undone, part.others) = (nil, nil, nil, nil, [])
+        (part.missing, part.said, part.outside, part.later, part.undone, part.others) = (nil, nil, nil, nil, nil, [])
         (part.before, part.after, part.prefix, part.headBefore, part.headAfter) = (was, now, nil, a.head, b.head)
         return child(path).assumeIsolated { [part] in $0.between(part, keep: keep, went: went, most: most) }
     }

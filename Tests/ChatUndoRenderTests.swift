@@ -127,14 +127,20 @@ extension Tests {
         func preparing(_ files: [DiffModel]) -> ChatTurnChanges { ChatTurnChanges(files, nil, folder: folder, preparing: true) }
         // The line over the composer of what the whole chat changed.
         let names = ChatChangesStrip.names(three + lots.files.map { DiffModel(path: folder + "/" + $0.shown) }, folder: folder)
-        func strip(_ count: Int = 9, _ names: String = names, outside: String? = nil, asides: [UndoAside] = [], blind: UndoReason? = nil) -> AnyView {
-            AnyView(ChatChangesLine(count: count, added: 214, removed: 31, names: names, outside: outside, asides: asides, blind: blind) {}
+        func strip(_ count: Int = 9, _ names: String = names, outside: String? = nil, least: Bool = false) -> AnyView {
+            AnyView(ChatChangesLine(count: count, least: least, added: 214, removed: 31, names: names, outside: outside) {}
                 .environment(\.chatDocked, true).background(ChatColumn.card, in: RoundedRectangle(cornerRadius: ChatRadius.card, style: .continuous)))
         }
         states += [
-            ("strip", 680, page { strip(); strip(1, "validate.ts"); strip(1_204, blind: .off); strip(asides: never.aside); strip(outside: "2 outside the project") }),
-            ("strip-narrow", 398, page { strip(); strip(1, "validate.ts"); strip(1_204, blind: .off); strip(asides: never.aside); strip(outside: "2 outside the project") }),
+            ("strip", 680, page { strip(); strip(1, "validate.ts"); strip(1_204, least: true); strip(outside: "2 outside the project"); strip(outside: "2 outside the project", least: true) }),
+            ("strip-narrow", 398, page { strip(); strip(1, "validate.ts"); strip(1_204, least: true); strip(outside: "2 outside the project"); strip(outside: "2 outside the project", least: true) }),
         ]
+        // A turn that changed files in two repositories inside, and one outside.
+        var inner = undoTurn([undoFile("README.md", 9, 1), undoFile("deploy.sh", 3, 2)])
+        inner.inner = [UndoInner(path: UndoPath("shop-web"), shown: "shop-web", via: UndoPath("shop-web"), files: [undoFile("shop-web/data/menu.json", 214, 0, .new), undoFile("shop-web/index.html", 38, 12), undoFile("shop-web/styles/menu.css", 22, 4)], count: 3, added: 274, removed: 16),
+                       UndoInner(path: UndoPath("shop-api"), shown: "shop-api", via: UndoPath("shop-api"), files: [undoFile("shop-api/routes/menu.ts", 17, 3)], count: 1, added: 17, removed: 3)]
+        inner.aside = ["shop-api", "shop-web"].map { UndoAside(shown: $0, why: .repository) }
+        states.append(("repositories-inside", 640, page { card(changes([DiffModel.writing("print(1)\n", path: "/tmp/menu-tools/build.py")], inner)) }))
         states += [
             ("cant-many", 460, page { card(changes([], late), review: false) }),
             ("cant-unknown", 460, page { card(changes([], unknown), review: false) }),

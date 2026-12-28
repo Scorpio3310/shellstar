@@ -166,6 +166,8 @@ extension Tests {
         try await undoReviewUncopied(root)
         try await undoReviewInner(root)
         try await undoReviewPassed(root)
+        try await undoReviewPlaces(root)
+        try await undoReviewOutside(root)
         try await undoReviewGlance(root)
         try await undoReviewGlanceGives(root)
         if env["SHELLSTAR_TEST_LARGE"] != nil { try await undoReviewGlanceCost(root) }
@@ -380,8 +382,10 @@ extension Tests {
         try await it.turn([try edit("b.txt")])
         check(it.strip == ["a.txt", "b.txt"] && chat.blind == .off, "strip: with Keep Copies for Undo off it has the harness's edits, and says why no more: \(it.strip) \(String(describing: chat.blind))")
         check(ChatChangesStrip.blind(.off) == "What some commands changed isn’t counted: Keep Copies for Undo is off in Settings › Chats.", "strip: in the words of the cards")
-        check(ChatChangesStrip.help(.off) == "Every turn since the chat began, but not what you changed in between. What some commands changed isn’t counted: Keep Copies for Undo is off in Settings › Chats."
-              && ChatChangesStrip.help(nil).contains("also what commands made"), "strip: its help says that commands count only where they do")
+        check(chat.least == [ChatChangesStrip.blind(.off)] && ChatChangesStrip.words(2, least: true) == "At least 2 files changed in this chat" && ChatChangesStrip.words(1, least: true) == "At least 1 file changed in this chat",
+              "strip: so it says at least: \(chat.least)")
+        check(ChatChangesStrip.help(commands: false, chat.least, ran: chat.ranCommands) == "Every turn since the chat began, but not what you changed in between. What some commands changed isn’t counted: Keep Copies for Undo is off in Settings › Chats. A script can change files elsewhere that Shellstar doesn’t see."
+              && ChatChangesStrip.help() == "Every turn since the chat began, also what commands made, but not what you changed in between.", "strip: its help says that commands count only where they do, and what a script can do")
         try bench.write("new.txt", "x\n")
         try await it.turn([.writing("x\n", path: bench.path("new.txt"))])
         check(it.strip == ["a.txt", "b.txt", "new.txt"], "strip: a file it made counts: \(it.strip)")
@@ -396,7 +400,7 @@ extension Tests {
         await known.keeper.store(known.bench.project).warm()
         try await known.turn { try known.bench.write("a.txt", "2\n") }
         try await known.turn()
-        check(known.strip == ["a.txt"] && known.chat.blind == nil, "strip: with pictures nothing is said, also of a command that changed nothing")
+        check(known.strip == ["a.txt"] && known.chat.blind == nil && known.chat.least.isEmpty, "strip: with pictures nothing is said, also of a command that changed nothing")
         let later = try await known.again()
         check(later.blind == nil, "strip: nor after a new start")
 
@@ -703,6 +707,107 @@ extension Tests {
               "agents: in a folder too large for copies too: \(large.names) \(total(later)) \(String(describing: later.blind))")
         large.chat.undo.arrange(large.chat.turns)
         check(large.chat.undo.unmoved.isEmpty && large.chat.blind == .files(3), "agents: where a turn without copies is never taken for one that changed nothing: \(large.chat.undo.unmoved)")
+    }
+
+    /// Review has a group for each place, the line says how many files are outside, and both say "At least" where something is known to
+    /// be missing, with the reason.
+    @MainActor private static func undoReviewPlaces(_ root: URL) async throws {
+        var limits = UndoLimits()
+        limits.repositories = 2
+        let it = try ReviewBench(root, "review places", limits: limits), bench = it.bench, chat = it.chat
+        for name in ["api", "web"] {
+            try bench.write(name + "/a.txt", "1\n")
+            try bench.git(["init", "-q", name])
+        }
+        try bench.write("notes.txt", "1\n")
+        await it.keeper.store(bench.project).warm()
+        let runs = Mutex<[String]>([]), script = bench.base.appendingPathComponent("tools/build.py").path
+        chat.undo.leaves = { _ in runs.withLock { $0 } }
+        chat.undo.patrol = { _ in .milliseconds(10) }
+        func places() -> [String] { chat.places.map { "\($0.kind) \(ChatReviewSheet.title($0)): \($0.files.map { ($0.path as NSString).lastPathComponent }.joined(separator: " "))" } }
+
+        let one = try await it.turn { try bench.write("notes.txt", "2\n") }
+        check(chat.places.map(\.kind) == [.project] && it.card(one).foot == "By a command it ran, or by you meanwhile.", "places: the project's own files alone are one place: \(places())")
+        let two = try await it.turn([.writing("print(1)\n", path: script)]) {
+            try fm.createDirectory(atPath: (script as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try "print(1)\n".write(toFile: script, atomically: false, encoding: .utf8)
+            for name in ["api", "web"] { try bench.write(name + "/a.txt", "2\n") }
+            try bench.write("web/b.txt", "x\n")
+            try bench.write("notes.txt", "3\n")
+        }
+        check(places() == ["project project: notes.txt", "repository api: a.txt", "repository web: a.txt b.txt", "outside Outside the Project: build.py"], "places: then the repositories, and what is outside: \(places())")
+        check(chat.places.flatMap(\.files).count == it.sum().0 && chat.least.isEmpty && ChatReviewSheet.counted(5, outside: 1, least: false) == "5 files, 1 outside the project" && ChatReviewSheet.counted(2, outside: 2, least: true) == "At least 2 files outside the project",
+              "places: every file has one, and nothing is missing: \(chat.least)")
+        check(it.card(two).foot == "Undo leaves the 3 files in api and web and the one outside the project as they are. Review can take back those in the two repositories.", "places: the card says what Undo leaves, and what Review can do: \(it.card(two).foot ?? "nothing")")
+        let three = try await it.turn { try bench.write("web/b.txt", "y\n") }
+        check(it.card(three).foot == "By a command it ran, or by you meanwhile. Undo is for the project’s own files. Review can take back the one in web." && it.card(three).undo == .none, "places: also where there is nothing to undo: \(it.card(three).foot ?? "nothing")")
+        await chat.undo.undo(two, edits: [])
+        if chat.undo.asking != nil { await chat.undo.confirm(Set(chat.undo.asking!.plan.ticked)) }
+        check(it.card(two).undo == .partly && it.card(two).foot == "Review can take them back.", "places: and after an undo: \(it.card(two).foot ?? "nothing")")
+
+        // Something is missing: a repository that came with the turn, one that can't be looked at, a program that goes on, and what it did.
+        // It comes at once: of a folder that a look saw before it became a repository the files are known.
+        let made = bench.base.appendingPathComponent("made").path
+        try fm.createDirectory(atPath: made, withIntermediateDirectories: true)
+        try "1\n".write(toFile: made + "/a.txt", atomically: false, encoding: .utf8)
+        try bench.git(["init", "-q", made])
+        let four = try await it.turn { try fm.moveItem(atPath: made, toPath: bench.path("new")); runs.withLock { $0 = ["python3"] } }
+        try await it.until { chat.undo.writing != nil }
+        check(chat.least == ["python3 is still running, and may be changing files.", "Something changed in new, a repository of its own, and which files isn’t known."] && !it.strip.isEmpty, "places: what is missing is said, each with its reason: \(chat.least)")
+        check(it.card(four).rows.map(\.path) == ["new"] && it.card(four).foot?.hasSuffix("Changes in new, a repository of its own, are not undone.") == true, "places: and on the card: \(it.card(four).foot ?? "nothing")")
+        try bench.write("late.txt", "x\n")
+        runs.withLock { $0 = [] }
+        try await it.until { chat.undo.writing == nil && !chat.allChanges.maybe.isEmpty }
+        check(places().last == "maybe May Be by This Chat: late.txt" && chat.least.contains("1 file may have been changed by this chat or by somebody else.") && !it.names.contains("late.txt"), "places: what may be the chat's stands apart and doesn't count: \(places())")
+        check(ChatChangesStrip.unlisted([], unread: ["a", "b"]) == ["a and b are too large to look through, so changes there may be missing."] && ChatChangesStrip.writing(["make", "node"]).hasPrefix("make and node are still running"), "places: in plain words")
+
+        // A turn whose message went before its picture: while it runs, nobody knows what its commands do.
+        chat.undo.rest = { _ in .milliseconds(20) }
+        try await chat.send("Late")
+        try await it.until { chat.openTurn != nil }
+        check(chat.undo.dark == nil && !chat.least.contains(ChatChangesStrip.blind(.late)), "places: with a picture nothing is said of that")
+        await it.engine.say(.turnEnded(.endTurn, usage: nil))
+        try await it.until { !chat.busy }
+    }
+
+    /// What is found outside the project by other means than the harness's word: sure files count, the others are named apart; both are
+    /// written down with their turn, also when they come after its end.
+    @MainActor private static func undoReviewOutside(_ root: URL) async throws {
+        let it = try ReviewBench(root, "review outside"), bench = it.bench, chat = it.chat
+        try bench.write("a.txt", "1\n")
+        await it.keeper.store(bench.project).warm()
+        let base = bench.base.path + "/elsewhere"
+        func out(_ name: String, _ kind: UndoFile.Kind = .changed, sure: Bool = true) -> UndoOutside { UndoOutside(path: base + "/" + name, kind: kind, sure: sure) }
+        try fm.createDirectory(atPath: base, withIntermediateDirectories: true)
+        for name in ["own.txt", "made.txt", "other.txt", "off.txt"] { try "x\n".write(toFile: base + "/" + name, atomically: false, encoding: .utf8) }
+        // While the turn runs, beside the harness's own word of one of them.
+        try await chat.send("Go")
+        try await it.until { chat.openTurn != nil }
+        let open = chat.turns.last?.id ?? "", own = DiffModel.writing("x\n", path: base + "/own.txt")
+        await it.engine.say(.toolStarted(id: "w", name: "Write", kind: .edit, title: own.path), .toolUpdated(id: "w", ChatToolUpdate(diffs: [own])), .toolFinished(id: "w", output: "", failed: false))
+        try await it.until { it.strip.count == 1 }
+        chat.undo.outside([out("own.txt"), out("made.txt", .new), out("other.txt", sure: false)], in: open)
+        check(it.strip == [own.path, base + "/made.txt"] && it.file(own.path)?.hunks.count == 1 && chat.allChanges.outside.count == 2, "outside: a sure one counts, and one that the harness said has its lines, once: \(it.strip)")
+        check(chat.allChanges.maybe.map(\.path) == [base + "/other.txt"] && chat.least.count == 1, "outside: one that isn't sure is apart: \(chat.allChanges.maybe.map(\.path))")
+        await it.engine.say(.turnEnded(.endTurn, usage: nil))
+        try await it.until { !chat.busy }
+        _ = await chat.undo.result(of: open)
+        // More of it after the end, of a turn that changed nothing in the project.
+        chat.undo.outside([out("own.txt"), out("made.txt", .new), out("late.txt", .deleted), out("other.txt", sure: false)], in: open)
+        check(it.names == [own.path, base + "/made.txt", base + "/late.txt"] && it.shows(open) && it.card(open).count == 3 && it.card(open).undo == .none, "outside: what comes after the turn's end is the turn's too, on its card and in the lists: \(it.names) \(it.card(open).count)")
+        await it.keeper.store(bench.project).outside(UUID(), [])
+        let again = try await it.again()
+        check(again.standing.map(\.path) == chat.standing.map(\.path) && again.allChanges.maybe.map(\.path) == chat.allChanges.maybe.map(\.path), "outside: and is there after a new start: \(again.standing.map(\.path))")
+        chat.undo.outside([], in: open)
+        check(it.names == [own.path] && chat.allChanges.maybe.isEmpty, "outside: an empty list takes them away: \(it.names)")
+        // With Keep Copies for Undo off nothing is written down.
+        it.keeper.keeps = false
+        let off = try await it.turn()
+        chat.undo.outside([out("off.txt")], in: off)
+        check(it.names.contains(base + "/off.txt"), "outside: without copies it shows while the chat is open")
+        await it.keeper.store(bench.project).warm()
+        let paper = try String(contentsOf: it.keeper.store(bench.project).place.appendingPathComponent("turns.json"), encoding: .utf8)
+        check(!paper.contains("off.txt") && !paper.contains("made.txt"), "outside: and is written down nowhere")
     }
 
     /// What git ignores doesn't count, and Review says how much of it changed while the chat's turns ran, and where: each file once.

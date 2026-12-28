@@ -137,6 +137,10 @@ struct ChatListed {
     var asides: [UndoAside] = []
     /// What may be this chat's work or the person's: it is named apart and doesn't count.
     var maybe: [DiffModel] = []
+    /// The repositories inside the project that have any of it, by their names there.
+    var repositories: [String] = []
+    /// What is known to be missing, but for what the turn that runs may have done: each in a sentence.
+    var least: [String] = []
     /// Why what a command changed is not known, in one of the turns that are over.
     var blind: UndoReason?
     /// The turns made files that git ignores.
@@ -163,6 +167,7 @@ extension ChatUndo {
         if let kept = without[turn.id] { return kept.before.isEmpty ? kept.missing : nil }
         if let reason = unpictured(turn.id) ?? gaps[turn.id] ?? off { return reason }
         guard keeps else { return .off }
+        if turn.open, dark == turn.id { return .late }
         guard !turn.open, looking == 0, let ended = turn.ended ?? turn.began else { return nil }
         if Date().timeIntervalSince(ended) > age { return .gone }
         return since.map { (turn.began ?? ended) > $0 } == true ? .unseen : nil
@@ -249,6 +254,7 @@ extension ChatUndo {
             if file.binary { (file.hunks, file.words, file.stays) = ([], UndoLines.binary, "It is not text, and there is no copy of it as it was.") } else if file.hunks.isEmpty, file.created, file.words == nil { file.words = UndoLines.empty }
             all.append((name, file, file.binary || file.words == DiffModel.unkept ? [] : keys[file.path] ?? [], nil))
         }
+        for file in outside(turn.id, but: Set(edits.keys)) where !had.contains(Self.key(file.path, folder: folder)) { all.append((Self.key(file.path, folder: folder), file, [], nil)) }
         // As the turn's card has them: what the harness said first, in its order, then the others by name. When a command
         // wrote a file nobody knows.
         var order: [UndoPath: Int] = [:]
@@ -258,6 +264,18 @@ extension ChatUndo {
         return all.enumerated().sorted { (order[$0.element.key] ?? .max, $0.offset) < (order[$1.element.key] ?? .max, $1.offset) }.map(\.element)
     }
 
+    /// What a turn's commands are known to have changed outside the project, without what the harness said itself.
+    func outside(_ turn: String, but own: Set<UndoPath>) -> [DiffModel] {
+        (outsides[turn] ?? []).filter { $0.sure && !own.contains(Self.key($0.path, folder: folder)) }.map { Self.outside($0, DiffModel.elsewhere) }
+    }
+    private static func outside(_ file: UndoOutside, _ words: String) -> DiffModel {
+        var model = DiffModel(path: file.path, oldPath: file.old, created: file.kind == .new, deleted: file.kind == .deleted)
+        (model.words, model.stays, model.parts) = (words, DiffModel.elsewhereStays, false)
+        model.counted = .init(added: file.added ?? 0, removed: file.removed ?? 0)
+        return model
+    }
+    /// The files outside the project that another program may have changed.
+    func unsure(_ turn: String) -> [DiffModel] { (outsides[turn] ?? []).filter { !$0.sure }.map { Self.outside($0, DiffModel.unsure) } }
     /// A file that is not sure to be the chat's, with why.
     static func maybe(_ file: UndoFile, _ why: String, folder: String) -> DiffModel {
         var model = DiffModel(path: folder + "/" + (file.renamed ?? file.shown), oldPath: file.renamed == nil ? nil : folder + "/" + file.shown, created: file.kind == .new, deleted: file.kind == .deleted)
@@ -299,6 +317,10 @@ extension DiffModel {
     }
     /// Of a file that changed after a turn was over, while something it had left ran on.
     static let after = "It changed after the turn was over: by something the turn left running, or by you."
+    /// Of a file outside the project that a command changed, and of one that another program may have changed.
+    static let elsewhere = "A command changed it. Which lines isn’t known."
+    static let elsewhereStays = "It is outside the project, and there is no copy of it as it was."
+    static let unsure = "It changed while a command of the chat ran: by that, or by another program."
     static let reading = "Reading the changes…"
     /// Of a file that a command of the turn that runs has changed.
     static let later = "Its lines show once the turn is over."
@@ -309,6 +331,15 @@ extension DiffModel {
     static let unkept = "Only how many lines changed was kept, and not which."
     static let unkeptPart = "Only some of the changed lines were kept."
     static let unkeptStays = "The lines weren’t all kept, so it can’t be put back here."
+}
+
+/// One place in which the chat changed files, for Review.
+struct ChangedPlace: Identifiable, Equatable {
+    enum Kind: Equatable { case project, repository, outside, maybe }
+    var kind: Kind
+    var name: String
+    var files: [DiffModel]
+    var id: String { "\(kind):" + name }
 }
 
 extension UndoSaid {
@@ -349,7 +380,13 @@ extension ChatSessionController {
             list.by.formUnion(file.by)
         }
         var seen = Set<String>()
-        list.asides = (turns.compactMap { undo.turns[$0.id] }.filter { $0.undone == nil }.flatMap(\.aside) + (undo.glanced?.aside ?? [])).filter { seen.insert($0.shown).inserted }
+        let kept = turns.compactMap { undo.turns[$0.id] ?? undo.without[$0.id] }
+        list.asides = (kept.flatMap(\.aside) + (undo.glanced?.aside ?? [])).filter { seen.insert($0.shown).inserted }
+        list.repositories = list.asides.filter { !$0.file }.map(\.shown)
+        // Of the turn that runs, as the last look has it.
+        var now = UndoTurn(harness: "", turn: "", began: .distantPast, ended: .distantPast)
+        (now.aside, now.inner) = (undo.glanced?.aside ?? [], undo.glanced?.inner)
+        list.least = ChatChangesStrip.unlisted((kept + [now]).flatMap(\.unlisted), unread: kept.flatMap { $0.unread ?? [] })
         // What the harness wrote itself is there by its word.
         let named = turns.flatMap { undo.turns[$0.id].flatMap { $0.undone == nil ? $0.ignored : nil } ?? [] } + (undo.glanced?.ignored ?? [])
         if !named.isEmpty {
@@ -359,11 +396,13 @@ extension ChatSessionController {
                 return !own.contains { $0 == name || $0.below(name) }
             }
         }
-        if !undo.later.isEmpty {
+        if !undo.later.isEmpty || !undo.outsides.isEmpty {
             var had = Set(files.flatMap { [$0.file.path, $0.file.oldPath].compactMap(\.self) }.map { ChatUndo.key($0, folder: folder) })
             for turn in turns {
-                for file in undo.later[turn.id] ?? [] where had.insert(UndoPath(file.renamed ?? file.shown).folded).inserted { list.maybe.append(ChatUndo.maybe(file, DiffModel.after, folder: folder)) }
+                let some = (undo.later[turn.id] ?? []).map { ChatUndo.maybe($0, DiffModel.after, folder: folder) } + undo.unsure(turn.id)
+                for file in some where had.insert(ChatUndo.key(file.path, folder: folder)).inserted { list.maybe.append(file) }
             }
+            if !list.maybe.isEmpty { list.least.append(ChatChangesStrip.maybe(list.maybe.count)) }
         }
         list.blind = turns.lazy.filter { !$0.open }.compactMap(undo.blind).first
         changeList = list
@@ -527,6 +566,27 @@ extension ChatSessionController {
         let paths = Set(files.map(\.path)), by = allChanges.files.filter { paths.contains($0.file.path) }.reduce(into: Set<String>()) { $0.formUnion($1.by) }
         var had = Set<String>()
         return turns.filter { by.contains($0.id) }.flatMap { (undo.turns[$0.id] ?? undo.without[$0.id])?.others ?? [] }.filter { had.insert($0).inserted }
+    }
+    /// Why there may be more than the lists have, each reason in a sentence. Empty where nothing is known to be missing.
+    var least: [String] {
+        [blind.map(ChatChangesStrip.blind), undo.writing.map { ChatChangesStrip.writing($0.names) }].compactMap(\.self) + allChanges.least
+    }
+    /// Whether the chat ran commands, which may have changed something elsewhere that nobody saw.
+    var ranCommands: Bool { turns.contains(where: ChatUndo.ran) }
+    /// What the chat changed, by where it is: the project's own files, those of each repository inside it, those outside, and what may be
+    /// somebody else's work.
+    var places: [ChangedPlace] {
+        let list = allChanges, (inside, outside) = standingParted, roots = list.repositories.sorted { $0.count > $1.count }
+        var own: [DiffModel] = [], inner: [String: [DiffModel]] = [:]
+        for file in inside {
+            let name = roots.isEmpty ? "" : ChatRevert.relative(file.path, folder: folder)
+            if let root = roots.first(where: { name.hasPrefix($0 + "/") }) { inner[root, default: []].append(file) } else { own.append(file) }
+        }
+        var all = [ChangedPlace(kind: .project, name: (folder as NSString).lastPathComponent, files: own)]
+        for (name, files) in inner.sorted(by: { $0.key < $1.key }) { all.append(ChangedPlace(kind: .repository, name: name, files: files)) }
+        all.append(ChangedPlace(kind: .outside, name: "", files: outside))
+        all.append(ChangedPlace(kind: .maybe, name: "", files: list.maybe))
+        return all.filter { !$0.files.isEmpty }
     }
     /// Why the list has the harness's edits alone for some of the chat's turns: what their commands changed is not known.
     var blind: UndoReason? { allChanges.blind ?? transcript.openTurn.flatMap(undo.blind) }

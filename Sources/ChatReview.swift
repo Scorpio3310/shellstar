@@ -302,22 +302,40 @@ struct ChatChangesStrip: View {
 
     var body: some View {
         let list = conversation.steadyChanges ?? conversation.allChanges
-        ChatChangesLine(count: files.count, added: list.added, removed: list.removed, names: Self.names(files, folder: conversation.folder),
-                        outside: list.outside.isEmpty ? nil : ChatFileBadge.outside(files.count { list.outside.contains($0.path) }, of: files.count),
-                        asides: list.asides.filter { !$0.file }, blind: conversation.blind) { reviewing = true }
+        let least = conversation.least, outside = files.filter { list.outside.contains($0.path) }
+        // The project's own names first: they are what the person looks for.
+        let named = outside.isEmpty ? files : files.filter { !list.outside.contains($0.path) } + outside
+        ChatChangesLine(count: files.count, least: !least.isEmpty, added: list.added, removed: list.removed, names: Self.names(named, folder: conversation.folder),
+                        outside: ChatFileBadge.outside(outside.count, of: files.count),
+                        help: Self.help(commands: conversation.blind == nil, least, ran: conversation.ranCommands)) { reviewing = true }
             .sheet(isPresented: $reviewing, onDismiss: { state.git.dismissed() }) {
                 ChatReviewSheet(state: state, conversation: conversation)
             }
     }
-    static func words(_ count: Int) -> String { short(count) + " in this chat" }
-    static func short(_ count: Int) -> String { (count == 1 ? "1 file" : ChatCounts.words(count) + " files") + " changed" }
-    /// What it counts, and what it can't.
-    static func help(_ blind: UndoReason?, _ asides: [UndoAside] = []) -> String {
-        [blind == nil ? "Every turn since the chat began, also what commands made, but not what you changed in between."
-            : "Every turn since the chat began, but not what you changed in between.", blind.map(Self.blind), ChatTurnChanges.aside(asides)].compactMap(\.self).joined(separator: " ")
+    static func words(_ count: Int, least: Bool = false) -> String { short(count, least: least) + " in this chat" }
+    static func short(_ count: Int, least: Bool = false) -> String { files(count, least: least) + " changed" }
+    static func files(_ count: Int, least: Bool = false) -> String { (least ? "At least " : "") + (count == 1 ? "1 file" : ChatCounts.words(count) + " files") }
+    /// What it counts, and what it can't. `commands`: also what they changed, in every turn.
+    static func help(commands: Bool = true, _ least: [String] = [], ran: Bool = false) -> String {
+        ([commands ? "Every turn since the chat began, also what commands made, but not what you changed in between."
+            : "Every turn since the chat began, but not what you changed in between."] + least + (ran ? [elsewhere] : [])).joined(separator: " ")
     }
     /// Why it has the edits alone, for some of the turns.
     static func blind(_ reason: UndoReason) -> String { "What some commands changed isn’t counted: " + reason.because }
+    /// In a chat that ran commands: nobody tells the app of a file that a script writes by a path of its own.
+    static let elsewhere = "A script can change files elsewhere that \(appName) doesn’t see."
+    static func writing(_ names: [String]) -> String {
+        some(names) + (names.count == 1 ? " is still running, and may be changing files." : " are still running, and may be changing files.")
+    }
+    static func maybe(_ count: Int) -> String { (count == 1 ? "1 file" : ChatCounts.words(count) + " files") + " may have been changed by this chat or by somebody else." }
+    /// The repositories inside the project of which it isn't known what changed there, and those too large to be sure of.
+    static func unlisted(_ names: [String], unread: [String]) -> [String] {
+        func once(_ names: [String]) -> [String] { var had = Set<String>(); return names.filter { had.insert($0).inserted } }
+        let names = once(names), unread = once(unread).filter { !names.contains($0) }
+        return [names.isEmpty ? nil : "Something changed in " + some(names) + (names.count == 1 ? ", a repository of its own, and which files isn’t known." : ", repositories of their own, and which files isn’t known."),
+                unread.isEmpty ? nil : some(unread) + (unread.count == 1 ? " is" : " are") + " too large to look through, so changes there may be missing."].compactMap(\.self)
+    }
+    private static func some(_ names: [String]) -> String { ChatRevert.list(names.prefix(3) + (names.count > 3 ? ["\(names.count - 3) more"] : [])) }
 
     /// What the strip shows: all that the chat has changed and that is not back as it was, Review's own list. While a turn runs,
     /// whenever that is anything. At rest only where it says more than the newest turn's card, which stands right over it: a chat
@@ -328,7 +346,8 @@ struct ChatChangesStrip: View {
         guard conversation.editing == nil, let list = conversation.steadyChanges, !list.standing.isEmpty else { return [] }
         // The picture after a turn is being taken still: what its commands changed comes with that.
         if !conversation.repeating, conversation.openTurn != nil || !conversation.undo.ending.isEmpty { return list.standing }
-        guard let newest = list.turns.last?.id, list.by != [newest] else { return [] }
+        // What isn't sure, or goes on after the turn, no card says.
+        guard let newest = list.turns.last?.id, list.by != [newest] || !list.maybe.isEmpty || conversation.undo.writing != nil else { return [] }
         return list.standing
     }
 
@@ -342,25 +361,24 @@ struct ChatChangesStrip: View {
 /// What the strip says, on one line.
 struct ChatChangesLine: View {
     let count: Int
+    /// Something is known to be missing: `help` says what.
+    var least = false
     let added: Int
     let removed: Int
     let names: String
     var outside: String?
-    /// What changed and is never copied.
-    var asides: [UndoAside] = []
-    /// Why only the harness's edits are known, for some of the turns.
-    var blind: UndoReason?
+    var help = ""
     let review: () -> Void
     @Environment(\.chatType) private var type
 
     var body: some View {
         // Where the chat is narrow the files' names go first, then "in this chat", and never the button.
         ViewThatFits(in: .horizontal) {
-            line(ChatChangesStrip.words(count), names: true)
-            line(ChatChangesStrip.words(count))
-            line(ChatChangesStrip.short(count))
-            line(ChatChangesStrip.short(count), brief: true)
-            line(ChatChangesStrip.short(count), notes: false)
+            line(ChatChangesStrip.words(count, least: least), names: true)
+            line(ChatChangesStrip.words(count, least: least))
+            line(ChatChangesStrip.short(count, least: least))
+            line(ChatChangesStrip.short(count, least: least), brief: true)
+            line(ChatChangesStrip.short(count, least: least), notes: false)
         }
         .font(.system(size: type.step))
         .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 6)
@@ -378,15 +396,11 @@ struct ChatChangesLine: View {
                     Text(names).foregroundStyle(ChatInk.secondary).lineLimit(1).truncationMode(.tail).frame(minWidth: 60, idealWidth: 60, maxWidth: .infinity, alignment: .leading)
                         .layoutPriority(-1)
                 }
-                if notes {
-                    if let outside { ChatFileBadge(words: brief ? outside.replacingOccurrences(of: " the project", with: "") : outside) }
-                    if !asides.isEmpty { Text("\(asides.count) not copied").foregroundStyle(ChatInk.secondary).fixedSize() }
-                    if blind != nil { Text("edits only").foregroundStyle(ChatInk.secondary).fixedSize() }
-                }
+                if notes, let outside { ChatFileBadge(words: brief ? outside.replacingOccurrences(of: " the project", with: "") : outside) }
             }
             // One for all of it: of two, one within the other, only the outer one shows.
             .contentShape(Rectangle())
-            .help(ChatChangesStrip.help(blind, asides))
+            .help(help)
             if !shown { Spacer(minLength: 0) }
             Button("Review", action: review)
                 .controlSize(.small).fixedSize()
@@ -437,14 +451,14 @@ struct ChatReviewSheet: View {
     }
 
     var body: some View {
-        let files = conversation.standing
+        let files = conversation.standing, places = conversation.places, least = conversation.least
         let (inside, outside) = conversation.standingParted
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Changes in This Chat").font(.headline)
                     HStack(spacing: 6) {
-                        Text(files.count == 1 ? "1 file" : ChatCounts.words(files.count) + " files").foregroundStyle(ChatInk.secondary)
+                        Text(Self.counted(files.count, outside: outside.count, least: !least.isEmpty)).foregroundStyle(ChatInk.secondary)
                         let added = files.reduce(0) { $0 + $1.added }, removed = files.reduce(0) { $0 + $1.removed }
                         // An empty file is a change without lines.
                         if added + removed > 0 { ChatCounts(added: added, removed: removed) }
@@ -476,7 +490,7 @@ struct ChatReviewSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(ChatColumn.removedGround)
             }
-            if files.isEmpty {
+            if places.isEmpty {
                 ContentUnavailableView("Nothing Changed", systemImage: "checkmark.circle",
                                        description: Text("What the chat changed has been taken back, or it changed nothing."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -487,24 +501,22 @@ struct ChatReviewSheet: View {
                             Label(others, systemImage: "person.2").font(.callout).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
                                 .padding(.horizontal, 12).padding(.bottom, 12)
                         }
-                        cards(inside)
-                        // A write outside the chat's folder shows with the rest, where the person looks, and is not
-                        // put back from here: Open shows it.
-                        if !outside.isEmpty {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Outside the Project").font(.subheadline.weight(.semibold))
-                                Text("Changed outside the chat’s folder. Review doesn’t take these back; open them to check.")
-                                    .font(.callout).foregroundStyle(ChatInk.secondary)
+                        // Each place by itself. The project's own files alone need no word for it.
+                        ForEach(places) { place in
+                            if places.count > 1 || place.kind != .project {
+                                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                    Text(Self.title(place)).font(.subheadline.weight(.semibold)).fixedSize()
+                                    Text(Self.caption(place)).font(.callout).foregroundStyle(ChatInk.secondary).lineLimit(2)
+                                }
+                                .padding(.horizontal, 1).padding(.top, place == places.first ? 0 : 6).padding(.bottom, 8)
+                                .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
                             }
-                            .padding(.top, inside.isEmpty ? 0 : 8).padding(.bottom, 12)
-                            .accessibilityElement(children: .combine)
-                            cards(outside, outside: true)
+                            cards(place)
                         }
-                        // What changed and has no copy is no file of the list. It is named all the same.
-                        ForEach([ChatTurnChanges.aside(conversation.asides.filter { !$0.file }), conversation.blind.map(ChatChangesStrip.blind),
-                                 UndoPassed.words(conversation.undo.passes) ?? (conversation.allChanges.ignored ? Self.ignored : nil)].compactMap(\.self), id: \.self) { aside in
-                            Text(aside).font(.callout).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
-                                .padding(.horizontal, 12).padding(.bottom, 12)
+                        // What is missing, and what isn't counted.
+                        ForEach(notes(least), id: \.self) { words in
+                            Text(words).font(.callout).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 2).padding(.bottom, 8)
                         }
                     }
                     .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 4)
@@ -530,13 +542,40 @@ struct ChatReviewSheet: View {
         }
     }
 
-    private func cards(_ files: [DiffModel], outside: Bool = false) -> some View {
+    /// "At least 6 files, 2 outside the project", "2 files outside the project".
+    static func counted(_ count: Int, outside: Int, least: Bool) -> String {
+        ChatChangesStrip.files(count, least: least) + (outside == 0 ? "" : outside == count ? " outside the project" : ", \(outside) outside the project")
+    }
+    /// What a place is called over its files, and what is to be known of it.
+    static func title(_ place: ChangedPlace) -> String {
+        switch place.kind {
+        case .project, .repository: place.name
+        case .outside: "Outside the Project"
+        case .maybe: "May Be by This Chat"
+        }
+    }
+    static func caption(_ place: ChangedPlace) -> String {
+        switch place.kind {
+        case .project: "The project’s own files"
+        case .repository: "A repository in this folder"
+        case .outside: "Shown here, and never taken back."
+        case .maybe: "Or by you or another program. Not counted, and not taken back here."
+        }
+    }
+    /// What is said under the files. Those that may be the chat's have a place of their own.
+    private func notes(_ least: [String]) -> [String] {
+        let maybe = conversation.allChanges.maybe.count, passed = UndoPassed.words(conversation.undo.passes) ?? (conversation.allChanges.ignored ? Self.ignored : nil)
+        return least.filter { $0 != ChatChangesStrip.maybe(maybe) } + [passed, conversation.ranCommands ? ChatChangesStrip.elsewhere : nil].compactMap(\.self)
+    }
+
+    private func cards(_ place: ChangedPlace) -> some View {
+        let files = place.files
         // What a card comes out at: where it is guessed wrong, the files under it jump once it is measured.
         let measures = ChatDiffBox.Measures(ChatType.standard.code)
         return LongRows(items: files, id: \.path, guess: { file in
             guard !folded.contains(file.path) else { return 49 }
             return 49 + (Self.words(file) == nil ? 0 : 30) + file.hunks.reduce(0) { $0 + 43 + measures.height($1.lines.count) }
-        }) { file in fileCard(file, outside: outside).padding(.bottom, 12) }
+        }) { file in fileCard(file, in: place).padding(.bottom, 12) }
     }
     /// What a file's card says in place of its lines.
     private static func words(_ file: DiffModel) -> String? { file.words }
@@ -546,8 +585,10 @@ struct ChatReviewSheet: View {
         guard let shown = head.bounds(of: .scrollView(axis: .vertical)), let card = head.bounds(of: .named("card")) else { return 0 }
         return max(0, min(shown.minY, card.maxY - head.size.height))
     }
-    private func fileCard(_ file: DiffModel, outside: Bool = false) -> some View {
-        let open = !folded.contains(file.path)
+    private func fileCard(_ file: DiffModel, in place: ChangedPlace) -> some View {
+        let open = !folded.contains(file.path), outside = place.kind == .outside || place.kind == .maybe
+        // In a repository inside, a file goes by its name there.
+        let home = place.kind == .repository ? conversation.folder + "/" + place.name : conversation.folder
         let url = ChatFiles.resolve(file.path, folder: conversation.folder)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
@@ -562,7 +603,7 @@ struct ChatReviewSheet: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(open ? "Hide the changes" : "Show the changes")
-                ChatPathLink(path: file.path, shown: ChatToolWords.short(file.path, folder: conversation.folder))
+                ChatPathLink(path: file.path, shown: ChatToolWords.short(file.path, folder: home))
                     .font(.system(.callout, design: .monospaced))
                     .lineLimit(1).truncationMode(.middle)
                 if file.created { ChatFileBadge(words: "New") } else if file.deleted { ChatFileBadge(words: "Deleted") } else if let old = file.oldPath {
@@ -574,7 +615,8 @@ struct ChatReviewSheet: View {
                     Button("Open") { ChatFiles.open(url, line: file.hunks.first.map { max(1, $0.newStart) }, editor: state.editor) }
                         .controlSize(.small)
                 }
-                if !outside {
+                // What a repository inside has without lines to show isn't put back from here, and has no button for it.
+                if !outside, file.stays != DiffModel.innerStays {
                     Button("Revert File…") { asking = .file(file) }
                         .controlSize(.small)
                         .disabled(working || file.stays != nil)
@@ -664,7 +706,7 @@ struct ChatReviewSheet: View {
             let (inside, outside) = conversation.standingParted, stay = inside.filter { $0.stays != nil }
             return [inside.count == stay.count ? nil : "Every file goes back as it was before the chat changed it, and files the chat made go to the Trash.",
                     stay.isEmpty ? nil : ChatUndo.list(stay.map { ChatRevert.relative($0.path, folder: conversation.folder) }) + (stay.count == 1 ? " can’t be put back and stays as it is." : " can’t be put back and stay as they are."),
-                    outside.isEmpty ? nil : "Files outside the project stay as they are.", ChatTurnChanges.aside(conversation.asides)].compactMap(\.self).joined(separator: " ")
+                    outside.isEmpty ? nil : "Files outside the project stay as they are."].compactMap(\.self).joined(separator: " ")
         case .file(let file):
             if file.created { return "The chat made this file. It goes to the Trash." }
             let moved = file.oldPath.map { "The chat moved this file. It goes back to \(ChatRevert.relative($0, folder: conversation.folder))." }

@@ -228,3 +228,129 @@ private struct ChatHugged: Layout {
         }
     }
 }
+
+// MARK: In Review
+
+/// A part of a file whose lines can be answered, with the notes on it.
+struct ChatAnswered {
+    let conversation: ChatSessionController
+    let hunk: DiffModel.Hunk
+    let path: String
+    let numbered: Bool
+    var notes: [(note: ChatLineNote, rows: ClosedRange<Int>)] = []
+    /// The rows that the open field is on.
+    var open: ClosedRange<Int>?
+
+    var harness: String { Harness.named(conversation.harness).name }
+    @MainActor func write(_ rows: ClosedRange<Int>) {
+        guard let note = ChatLineNote(rows, of: hunk, path: path, numbered: numbered) else { return }
+        conversation.note(on: note)
+    }
+}
+
+/// The lines of a part, each note and the field in the room under the last of its lines. They stand over the box, where the code begins,
+/// and stay there while the code scrolls sideways.
+struct ChatNotedLines: View {
+    let content: ChatDiffText.Content
+    let answered: ChatAnswered
+    /// How tall each one came out. Until then it is taken for one line.
+    @State private var heights: [String: CGFloat] = [:]
+    @Environment(\.chatType) private var type
+
+    private struct Spot: Identifiable {
+        /// Nil for the field.
+        var note: ChatLineNote?
+        var row: Int
+        var id: String { note?.id.uuidString ?? "field" }
+    }
+    /// The room over and under each, and at the box's right edge.
+    private static let gap: CGFloat = 4, edge: CGFloat = 9
+
+    /// About what the notes on a file take, before they are measured.
+    @MainActor static func guess(_ conversation: ChatSessionController, _ file: DiffModel) -> CGFloat {
+        let notes = conversation.notes
+        guard !notes.isEmpty else { return 0 }
+        return ChatLineNote.placed(notes, in: file, folder: conversation.folder).values.joined().reduce(0) { $0 + ChatNoteRow.guess($1.note.words) + 2 * gap }
+    }
+
+    var body: some View {
+        let conversation = answered.conversation, open = answered.open, again = conversation.noting?.again == true ? conversation.noting?.note.id : nil
+        // By their rows, in the order they were written; a note that is written again is the field.
+        let spots = (answered.notes.compactMap { $0.note.id == again && open != nil ? nil : Spot(note: $0.note, row: $0.rows.upperBound) } + (open.map { [Spot(row: $0.upperBound)] } ?? []))
+            .filter { content.lines.indices.contains($0.row) }.enumerated().sorted { ($0.element.row, $0.offset) < ($1.element.row, $1.offset) }.map(\.element)
+        let measures = ChatDiffBox.Measures(content.size), tall = { (spot: Spot) in (heights[spot.id] ?? spot.note.map { ChatNoteRow.guess($0.words) } ?? ChatNoteField.least) + 2 * Self.gap }
+        let rooms = ChatDiffRooms(spots.reduce(into: [:]) { $0[$1.row, default: 0] += tall($1) })
+        let answers = ChatDiffAnswers(rooms: rooms, said: Dictionary(answered.notes.map { ($0.rows.upperBound, $0.note.words) }) { $0 + " " + $1 }, name: answered.harness, open: open,
+                                      write: answered.write, leave: { conversation.leaveNoting() }, close: { keeping in
+            guard conversation.noting?.chip == false else { return false }
+            if keeping { conversation.keepNoting() } else { conversation.noting = nil }
+            return true
+        })
+        ZStack(alignment: .topLeading) {
+            ChatDiffText(content: content, answers: answers)
+            ForEach(Array(spots.enumerated()), id: \.element.id) { index, spot in
+                let over = spots[..<index].filter { $0.row == spot.row }.reduce(0) { $0 + tall($1) }
+                Group {
+                    if let note = spot.note {
+                        ChatNoteRow(note: note, change: { conversation.write(note.id) }, remove: { conversation.detach(ChatAttachment(note).id) })
+                    } else {
+                        ChatNoteField(conversation: conversation, harness: answered.harness)
+                    }
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights[spot.id] = $0 }
+                .padding(.leading, ChatDiffBox.gutter(content, measures)).padding(.trailing, Self.edge)
+                .offset(y: ChatDiffBox.pad + rooms.top(spot.row, measures.line) + measures.line + over + Self.gap)
+            }
+        }
+    }
+}
+
+/// A note under its line: the words, all of them, the pencil and ×. A click on the words is the pencil.
+private struct ChatNoteRow: View {
+    let note: ChatLineNote
+    let change: () -> Void
+    let remove: () -> Void
+    @Environment(\.chatType) private var type
+
+    /// About how tall it is: a line of the sheet at its usual width has some ninety letters.
+    static func guess(_ words: String) -> CGFloat {
+        14 + words.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { $0 + CGFloat(1 + $1.count / 90) } * 16
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: ChatRadius.well, style: .continuous)
+        HStack(alignment: .top, spacing: 2) {
+            Button(action: change) {
+                Text(note.words).font(.system(size: type.words - 1)).multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.vertical, 3)
+            .accessibilityLabel("Note on " + note.spoken + ": " + note.words)
+            .accessibilityHint("Changes it")
+            ChatIconButton(symbol: "pencil", label: "Change the Note", action: change)
+            ChatIconButton(symbol: "xmark", label: "Remove the Note", action: remove)
+        }
+        .padding(.leading, 10).padding(.trailing, 4).padding(.vertical, 4)
+        .background(ChatColumn.card, in: shape)
+        .overlay(shape.strokeBorder(ChatColumn.line))
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// Beside Review's title, while notes wait.
+struct ChatNotesGo: View {
+    let count: Int
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(ChatLineNote.going(count)).fixedSize()
+            Text(ChatLineNote.going(count, short: true)).fixedSize().help(ChatLineNote.going(count))
+        }
+        .font(.callout).foregroundStyle(ChatInk.secondary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(ChatLineNote.going(count))
+    }
+}

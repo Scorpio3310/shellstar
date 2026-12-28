@@ -487,6 +487,8 @@ struct ChatDiffView: View {
     var tabs: ChatToolTabs? = nil
     /// The most lines it shows, until all are asked for.
     var limit = 80
+    /// In Review: its lines can be answered.
+    var answered: ChatAnswered? = nil
     @State private var all = false
     @Environment(\.chatType) private var type
 
@@ -514,7 +516,10 @@ struct ChatDiffView: View {
             if diff.binary {
                 Text("A binary file changed.").font(type.stepFont).foregroundStyle(ChatInk.secondary).padding(8)
             }
-            if !lines.isEmpty { ChatDiffText(content: ChatDiffText.Content(lines: lines, path: diff.path, numbered: diff.numbered, size: type.code)) }
+            if !lines.isEmpty {
+                let content = ChatDiffText.Content(lines: lines, path: diff.path, numbered: diff.numbered, size: type.code)
+                if let answered { ChatNotedLines(content: content, answered: answered) } else { ChatDiffText(content: content) }
+            }
             if more > 0 {
                 Text(more == 1 ? "1 more line" : "\(more) more lines").font(type.metaFont).foregroundStyle(ChatInk.secondary).padding(.horizontal, 12).padding(.bottom, 8)
             }

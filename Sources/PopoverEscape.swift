@@ -11,9 +11,11 @@ extension View {
         popover(isPresented: isPresented, arrowEdge: arrowEdge) { content().background(PopoverEscape { isPresented.wrappedValue = false }) }
     }
     /// The one button a sheet has left, such as Done: Return presses it, and Escape does.
-    func closesSheet(_ close: @escaping () -> Void) -> some View {
-        keyboardShortcut(.defaultAction)
-            .background { Button("", action: close).keyboardShortcut(.cancelAction).opacity(0).allowsHitTesting(false).accessibilityHidden(true) }
+    func closesSheet(_ close: @escaping () -> Void) -> some View { closesSheet(true, close) }
+    /// Not where `on` is false: a field in the sheet has both keys then.
+    func closesSheet(_ on: Bool, _ close: @escaping () -> Void) -> some View {
+        keyboardShortcut(on ? .defaultAction : nil)
+            .background { if on { Button("", action: close).keyboardShortcut(.cancelAction).opacity(0).allowsHitTesting(false).accessibilityHidden(true) } }
     }
 }
 

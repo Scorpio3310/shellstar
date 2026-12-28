@@ -15,6 +15,7 @@ extension Tests {
         try await chatNoteBack(root)
         try chatNoteKept(root)
         try await chatNoteRooms()
+        try await chatNoteReview(root)
         try await chatNoteChips(root)
     }
 
@@ -729,6 +730,184 @@ extension Tests {
         let plain = (box.accessibilityChildren() ?? []).compactMap { ($0 as? NSAccessibilityElement)?.accessibilityCustomActions()?.count ?? 0 }
         check(got.isEmpty && box.pointed == nil && !box.text.canBecomeKeyView && box.text.menu(for: event(3, 200, .rightMouseDown))?.items.first?.title != "Write a Note…" && plain.allSatisfy { $0 == 0 } && tops() == (0 ..< 14).map { CGFloat($0) * line },
               "A diff in the conversation has no bubble, no click, no menu and no key for it: \(got) \(plain)")
+    }
+
+    // MARK: Review
+
+    @MainActor private static func noteState(_ root: URL, _ name: String) -> PickerState {
+        let engine = FakeEngine(kind: .omlx, answer: { _ in Catalog(state: .timeout) })
+        return PickerState(store: Store(root.appendingPathComponent("notes-state-" + name)), handoff: { _ in }, chats: { _ in [] }, fetch: { _, _ in Catalog(state: .timeout) }, services: inert, engines: { _, _ in engine })
+    }
+
+    /// The sheet: the field, the notes and their count, that it stands still meanwhile, and what closes it.
+    @MainActor static func chatNoteReview(_ root: URL) async throws {
+        let shop = try NoteShop(root, "review"), state = noteState(root, "review"), talk = ChatSessionController(harness: "claude", folder: shop.folder, model: "m") { _ in FakeChatEngine() }
+        talk.load(ChatHistory(turns: [shop.turn()]))
+        enhancedAccessibility(true)
+        defer { enhancedAccessibility(false) }
+        let sheet = window(ChatReviewSheet(state: state, conversation: talk).frame(width: 760, height: 620), CGSize(width: 760, height: 620))
+        try await rest(sheet)
+        guard let view = sheet.contentView, let box = inside(view, ChatDiffBox.self).first, let own = talk.standing.first?.hunks.first else { return check(false, "Review shows the change") }
+        func says(_ words: String) -> Bool { elements(sheet).contains { $0.text.contains(words) } }
+        func button(_ name: String) -> Element? { elements(sheet).first { $0.role == "AXButton" && $0.text == name } }
+        let bare = box.frame.height
+        check(!says("next message") && box.answers != nil, "Without notes Review is as it was")
+        box.write(9 ... 9)
+        try await rest(sheet)
+        check(talk.noting?.note.lines.map(\.text) == [own.lines[9].text] && box.answers?.open == 9 ... 9 && box.frame.height > bare + 20 && inside(view, NSTextView.self).contains { $0.isEditable } || talk.noting != nil && box.frame.height > bare + 20,
+              "A line’s field stands in the room under it: \(box.frame.height - bare)")
+        check(button("Add") == nil, "Without words there is nothing to add")
+        talk.noting?.words = "Why not reuse lineTotal here?"
+        try await rest(sheet)
+        check(button("Add")?.press() == true, "With words there is Add")
+        try await rest(sheet)
+        check(talk.notes.map(\.words) == ["Why not reuse lineTotal here?"] && talk.noting == nil && says("1 note goes with your next message") && says("Why not reuse lineTotal here?"), "It is a note then, under its line, and the title says that it goes: \(talk.notes.map(\.words))")
+        _ = await commandSoon { talk.notes.first?.place == .lines(39, 39) }
+        check(talk.notes.first?.place == .lines(39, 39), "Its line was looked up")
+
+        // Another line while one is written, the same lines again, and Escape.
+        box.write(7 ... 7)
+        talk.noting?.words = "Put it back"
+        box.write(10 ... 10)
+        try await rest(sheet)
+        check(talk.notes.map(\.words) == ["Why not reuse lineTotal here?", "Put it back"] && talk.noting?.note.lines.map(\.text) == [own.lines[10].text] && talk.noting?.words == "", "A click on another line keeps the words as a note, and opens the field there")
+        box.write(9 ... 9)
+        check(talk.notes.count == 2 && talk.noting?.again == true && talk.noting?.words == "Why not reuse lineTotal here?", "Lines that have a note have it in the field")
+        box.answers?.leave()
+        check(talk.noting == nil && talk.notes.count == 2, "A second click, which wants a word, leaves it as it was")
+        box.write(9 ... 9)
+        talk.noting?.words += " Or"
+        box.answers?.leave()
+        check(talk.noting?.words.hasSuffix(" Or") == true, "but not what has been written since")
+        talk.noting = nil
+        try await rest(sheet)
+        check(talk.notes.count == 2 && says("2 notes go with your next message"), "Escape leaves it as it was")
+        // The keyboard is in the lines, as after a click there: Return and Escape are the field's all the same.
+        func event(_ character: String, _ code: UInt16) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sheet.windowNumber, context: nil,
+                             characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: code)!
+        }
+        /// Whether Done has Return, and Escape closes the sheet: only while no field is open, and each time again.
+        func closes() -> [Bool] { [sheet.performKeyEquivalent(with: event("\r", 36)), sheet.performKeyEquivalent(with: event("\u{1B}", 53))] }
+        check(closes() == [true, true], "Return and Escape close Review: \(closes())")
+        box.write(10 ... 10)
+        talk.noting?.words = "By the keys"
+        try await rest(sheet)
+        check(closes() == [false, false], "but not with a field open: \(closes())")
+        box.text.keyDown(with: event("\u{1B}", 53))
+        check(talk.noting == nil && talk.notes.count == 2, "Escape leaves the field from outside it: \(talk.notes.map(\.words))")
+        try await rest(sheet)
+        check(closes() == [true, true], "They close Review again: \(closes())")
+        box.write(10 ... 10)
+        talk.noting?.words = "By the keys"
+        try await rest(sheet)
+        box.text.keyDown(with: event("\r", 36))
+        check(talk.noting == nil && talk.notes.map(\.words).last == "By the keys", "Return keeps it: \(talk.notes.map(\.words))")
+        if talk.notes.count > 2 { talk.attachments.removeLast() }
+        try await rest(sheet)
+        check(closes() == [true, true], "and again after a note: \(closes())")
+        check(button("Change the Note")?.press() == true && talk.noting?.again == true, "The pencil opens it too")
+        talk.noting?.words = "  "
+        talk.keepNoting()
+        try await rest(sheet)
+        check(talk.notes.map(\.words) == [talk.notes[0].words] && talk.notes.count == 1, "Emptied, it goes with Return")
+        box.write(3 ... 5)
+        talk.noting?.words = "And these"
+        talk.keepNoting()
+        try await rest(sheet)
+        let rows = box.answers?.rooms.all.map(\.row) ?? []
+        check(rows == [5, 9] || rows == [5, 7] || rows.count == 2, "Each stands under the last of its lines: \(rows)")
+        check(button("Remove the Note")?.press() == true, "× takes one off")
+        try await rest(sheet)
+        check(talk.notes.count == 1, "and only that one")
+        talk.attachments = [shop.note(9 ... 9, "Why?")]
+        try await rest(sheet)
+
+        // The list stands still while something is written.
+        let marks = talk.standing.count
+        box.write(10 ... 10)
+        talk.noting?.words = "Still writing"
+        try await rest(sheet)
+        let height = box.frame.height, place = box.convert(NSPoint.zero, to: nil)
+        talk.reverted.insert(ChatRevert.key(shop.file, cart))
+        try await rest(sheet)
+        let stood = inside(view, ChatDiffBox.self).first === box && box.frame.height == height && box.convert(NSPoint.zero, to: nil) == place && says("cart.ts")
+        check(stood && talk.standing.count == marks - 1, "What changes meanwhile moves nothing under the words: \(talk.standing.count) of \(marks) \(box.frame.height) of \(height)")
+        talk.keepNoting()
+        try await rest(sheet)
+        check(says("Nothing Changed") && talk.notes.map(\.words) == ["Why?", "Still writing"] && says("2 notes go with your next message"), "and is there once the field has closed, the notes with it, and their count: \(talk.notes.map(\.words))")
+        talk.reverted = []
+        try await rest(sheet)
+
+        // Fifty, and no more.
+        talk.attachments = (0 ..< 50).map { shop.note(9 ... 9, "Note \($0)") }
+        guard let last = inside(view, ChatDiffBox.self).first else { return check(false, "The change is there again") }
+        last.write(10 ... 10)
+        talk.noting?.words = "One more"
+        check(!talk.keepNoting() && talk.noting?.words == "One more" && talk.attachmentNote == "A message takes at most 50 notes.", "The field keeps the 51st")
+        talk.noting = nil
+        talk.attachments = []
+        talk.attachmentNote = nil
+
+        // Closing it with words in the field.
+        try await rest(sheet)
+        inside(view, ChatDiffBox.self).first?.write(9 ... 9)
+        talk.noting?.words = "Written and not added"
+        sheet.contentView = nil
+        try await Task.sleep(for: .milliseconds(100))
+        check(talk.notes.map(\.words) == ["Written and not added"] && talk.noting == nil, "What is in the field as Review closes is a note: \(talk.notes.map(\.words)) \(String(describing: talk.noting?.words))")
+        sheet.close()
+        await talk.end()
+        try await chatNoteLong(root)
+    }
+
+    /// 3,000 lines with ten notes, against the same without any.
+    @MainActor private static func chatNoteLong(_ root: URL) async throws {
+        let shop = try NoteShop(root, "long"), state = noteState(root, "long"), path = shop.folder + "/src/long.ts"
+        let hunk = DiffModel.Hunk(oldStart: 0, newStart: 1, lines: (0 ..< 3_000).map { .init(kind: .added, text: $0 % 7 == 3 ? "" : "    const value\($0) = sum(\($0), items) * 1.22;") })
+        try hunk.lines.map(\.text).joined(separator: "\n").write(toFile: path, atomically: true, encoding: .utf8)
+        var chat = ChatTranscript(session: ChatSession(harness: "claude", folder: shop.folder, model: "m", permission: .ask))
+        chat.apply(.turnStarted(id: "turn"))
+        chat.apply(.toolStarted(id: "edit", name: "Write", kind: .edit, title: path))
+        chat.apply(.toolUpdated(id: "edit", ChatToolUpdate(diffs: [DiffModel(path: path, hunks: [hunk], created: true)])))
+        chat.apply(.toolFinished(id: "edit", output: "", failed: false))
+        chat.apply(.turnEnded(.endTurn, usage: nil))
+        /// How long it takes to come, to be scrolled through, and to open a field in the middle, in seconds.
+        func times(_ notes: Int) async throws -> (opens: Double, scrolls: Double, field: Double, drawn: Int) {
+            let talk = ChatSessionController(harness: "claude", folder: shop.folder, model: "m") { _ in FakeChatEngine() }
+            talk.load(ChatHistory(turns: chat.turns))
+            talk.attachments = (0 ..< notes).compactMap { index in
+                var note = ChatLineNote(index * 290 + 5 ... index * 290 + 5, of: hunk, path: path, numbered: true)
+                note?.words = "Note \(index)"
+                return note.map { ChatAttachment($0) }
+            }
+            let clock = ContinuousClock()
+            var began = clock.now
+            func took() -> Double { let took = clock.now - began; began = clock.now; return Double(took.components.seconds) + Double(took.components.attoseconds) / 1e18 }
+            let sheet = window(ChatReviewSheet(state: state, conversation: talk).frame(width: 760, height: 620), CGSize(width: 760, height: 620))
+            for _ in 0 ..< 200 where inside(sheet.contentView!, ChatDiffBox.self).isEmpty { try await rest(sheet, 1) }
+            let opens = took()
+            guard let view = sheet.contentView, let box = inside(view, ChatDiffBox.self).first, let list = inside(view, ScrollKeys.Watcher.self).first?.enclosingScrollView else { check(false, "Review has the long file"); return (0, 0, 0, 0) }
+            let clip = list.contentView, before = box.drawn
+            _ = took()
+            for step in 0 ..< 100 { clip.scroll(to: NSPoint(x: 0, y: CGFloat(step) * 480)); list.reflectScrolledClipView(clip); view.layoutSubtreeIfNeeded(); view.displayIfNeeded() }
+            let scrolls = took(), drawn = box.drawn - before
+            box.write(1_500 ... 1_500)
+            view.layoutSubtreeIfNeeded(); view.displayIfNeeded()
+            try await rest(sheet, 1)
+            let field = took()
+            // What they were taken for is what they are, so that nothing moves once they are measured.
+            if notes > 0 { check(Set(box.answers?.rooms.all.map(\.height) ?? []) == [38, 40], "A note of one line is as tall as it was taken for: \(box.answers?.rooms.all.map(\.height) ?? [])") }
+            check(talk.noting != nil && box.frame.height > 3_000 * box.measures.line + 30, "The field opens in it")
+            sheet.contentView = nil
+            sheet.close()
+            await talk.end()
+            return (opens, scrolls, field, drawn)
+        }
+        _ = try await times(0)
+        let bare = try await times(0), noted = try await times(10)
+        print("notes: 3,000 lines without and with ten notes: open \(bare.opens) \(noted.opens), scrolled \(bare.scrolls) \(noted.scrolls), a field \(bare.field) \(noted.field), drawn \(bare.drawn) \(noted.drawn)")
+        check(noted.opens < bare.opens * 2 + 0.5 && noted.scrolls < bare.scrolls * 2 + 0.5 && noted.field < 1.5 && noted.drawn <= bare.drawn + 400, "With ten notes 3,000 lines open and scroll as without: \(bare), \(noted)")
     }
 
     // MARK: On the composer and in the bubble

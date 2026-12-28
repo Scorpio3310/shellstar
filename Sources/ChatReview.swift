@@ -469,6 +469,9 @@ struct ChatReviewSheet: View {
     @State private var asking: Asking?
     /// Whole files are being put back.
     @State private var working = false
+    /// The list as it shows, and how many notes waited as the sheet came.
+    @State private var list = ChatReviewList()
+    @State private var noted: Set<UUID> = []
 
     /// A revert of more than a part, which is asked about first.
     enum Asking: Identifiable, Equatable {
@@ -478,12 +481,15 @@ struct ChatReviewSheet: View {
     }
 
     var body: some View {
-        let files = conversation.standing, places = conversation.places, least = conversation.least
-        let (inside, outside) = conversation.standingParted
+        let shown = list.now(conversation), files = shown.files, places = shown.places, least = shown.least, inside = shown.inside, outside = shown.outside
+        let waiting = conversation.notes.count
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Changes in This Chat").font(.headline)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("Changes in This Chat").font(.headline).fixedSize()
+                        if waiting > 0 { ChatNotesGo(count: waiting) }
+                    }
                     HStack(spacing: 6) {
                         Text(Self.counted(files.count, outside: outside.count, least: !least.isEmpty)).foregroundStyle(ChatInk.secondary)
                         let added = files.reduce(0) { $0 + $1.added }, removed = files.reduce(0) { $0 + $1.removed }
@@ -491,7 +497,7 @@ struct ChatReviewSheet: View {
                         if added + removed > 0 { ChatCounts(added: added, removed: removed) }
                         if files.count > 1 {
                             let every = Set(files.map(\.path)), shut = every.isSubset(of: folded)
-                            Button(shut ? "Open All" : "Fold All") { folded = shut ? [] : every }
+                            Button(shut ? "Open All" : "Fold All") { keep(); folded = shut ? [] : every }
                                 .buttonStyle(ChatActionStyle())
                                 .help(shut ? "Show every file’s changes" : "Show the files’ names alone")
                         }
@@ -506,7 +512,8 @@ struct ChatReviewSheet: View {
                 if let chat = state.terminals.chats.first(where: { $0.conversation === conversation }) {
                     GitCommitButton(desk: state.git, chat: state.gitChat(chat), leave: { dismiss() })
                 }
-                Button("Done") { dismiss() }.closesSheet { dismiss() }
+                // While the field is open Return and Escape are its own, and its button is the blue one.
+                Button("Done") { dismiss() }.closesSheet(conversation.noting == nil) { dismiss() }
             }
             .padding(.horizontal, 18).padding(.vertical, 14)
             Divider()
@@ -524,7 +531,7 @@ struct ChatReviewSheet: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        if let others = Self.others(conversation.others(files)) {
+                        if let others = shown.others {
                             Label(others, systemImage: "person.2").font(.callout).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true)
                                 .padding(.horizontal, 12).padding(.bottom, 12)
                         }
@@ -554,7 +561,15 @@ struct ChatReviewSheet: View {
         .frame(minWidth: 640, idealWidth: 760, minHeight: 420, idealHeight: 620)
         .background(ChatColumn.page)
         // Of very many files the names come first.
-        .onAppear { if files.count > Self.many { folded = Set(files.map(\.path)) } }
+        .onAppear {
+            if files.count > Self.many { folded = Set(files.map(\.path)) }
+            noted = Set(conversation.notes.map(\.id))
+        }
+        // However it closes, what is written in an open field is a note, and the composer has the keys for the rest of the message.
+        .onDisappear {
+            conversation.keepNoting()
+            if !noted.isSuperset(of: conversation.notes.map(\.id)) { ChatAttachments.focus(conversation) }
+        }
         .task(id: conversation.undo.carded) {
             await conversation.undo.read()
             await conversation.undo.pass(conversation.allChanges.files.map(\.file))
@@ -595,13 +610,18 @@ struct ChatReviewSheet: View {
         return least.filter { $0 != ChatChangesStrip.maybe(maybe) } + [passed, conversation.ranCommands ? ChatChangesStrip.elsewhere : nil].compactMap(\.self)
     }
 
+    /// What is written in an open field becomes a note, before the list changes under it.
+    private func keep() {
+        if !conversation.keepNoting() { problem = ChatLineNote.full }
+    }
+
     private func cards(_ place: ChangedPlace) -> some View {
         let files = place.files
         // What a card comes out at: where it is guessed wrong, the files under it jump once it is measured.
         let measures = ChatDiffBox.Measures(ChatType.standard.code)
         return LongRows(items: files, id: \.path, guess: { file in
             guard !folded.contains(file.path) else { return 49 }
-            return 49 + (Self.words(file) == nil ? 0 : 30) + file.hunks.reduce(0) { $0 + 43 + measures.height($1.lines.count) }
+            return 49 + (Self.words(file) == nil ? 0 : 30) + file.hunks.reduce(0) { $0 + 43 + measures.height($1.lines.count) } + ChatNotedLines.guess(conversation, file)
         }) { file in fileCard(file, in: place).padding(.bottom, 12) }
     }
     /// What a file's card says in place of its lines.
@@ -617,9 +637,11 @@ struct ChatReviewSheet: View {
         // In a repository inside, a file goes by its name there.
         let home = place.kind == .repository ? conversation.folder + "/" + place.name : conversation.folder
         let url = ChatFiles.resolve(file.path, folder: conversation.folder)
+        let own = ChatLineNote.placed(conversation.notes, in: file, folder: conversation.folder), written = conversation.noting.flatMap { $0.chip ? nil : $0 }.map { ChatLineNote.placed([$0.note], in: file, folder: conversation.folder) } ?? [:]
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Button {
+                    keep()
                     if open { tops.show(file.path) }
                     withAnimation(ChatMotion.snappy) {
                         if open { folded.insert(file.path) } else { folded.remove(file.path) }
@@ -660,7 +682,7 @@ struct ChatReviewSheet: View {
                 }
                 ForEach(Array(file.hunks.enumerated()), id: \.offset) { index, hunk in
                     if index > 0 { Divider() }
-                    hunkView(hunk, of: file, index: index, outside: outside)
+                    hunkView(hunk, of: file, index: index, outside: outside, answered: ChatAnswered(conversation: conversation, hunk: hunk, path: file.path, numbered: file.numbered, notes: own[index] ?? [], open: written[index]?.first?.rows))
                 }
             }
         }
@@ -672,7 +694,7 @@ struct ChatReviewSheet: View {
         .coordinateSpace(.named("card"))
     }
 
-    private func hunkView(_ hunk: DiffModel.Hunk, of file: DiffModel, index: Int, outside: Bool) -> some View {
+    private func hunkView(_ hunk: DiffModel.Hunk, of file: DiffModel, index: Int, outside: Bool, answered: ChatAnswered) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(file.numbered ? ChatReviewSheet.place(hunk) : "Change \(index + 1)")
@@ -684,7 +706,7 @@ struct ChatReviewSheet: View {
                         .help("Put these lines back as they were")
                 }
             }
-            ChatDiffView(diff: DiffModel(path: file.path, hunks: [hunk], numbered: file.numbered), limit: 4000)
+            ChatDiffView(diff: DiffModel(path: file.path, hunks: [hunk], numbered: file.numbered), limit: 4000, answered: answered)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
     }
@@ -745,6 +767,12 @@ struct ChatReviewSheet: View {
     }
 
     private func revert(_ parts: [Int], of file: DiffModel) {
+        keep()
+        // It may have changed while the list stood still for a note.
+        guard conversation.standing.first(where: { $0.path == file.path })?.hunks == file.hunks else {
+            problem = "\((file.path as NSString).lastPathComponent) has changed meanwhile. Look at that part again."
+            return
+        }
         do {
             try conversation.revert(parts, of: file)
             problem = nil
@@ -758,12 +786,31 @@ struct ChatReviewSheet: View {
         case .all: conversation.standingParted.inside
         case .file(let file): [file]
         }
+        keep()
         working = true
         Task {
             defer { working = false }
             let failed = await conversation.takeBack(files)
             problem = failed.isEmpty ? nil : failed.joined(separator: " ")
         }
+    }
+}
+
+/// What Review shows. While a field is open that stands still: a line that a turn changes meanwhile would go from under the words
+/// that are being written about it.
+@MainActor private final class ChatReviewList {
+    struct Shown {
+        var files: [DiffModel], places: [ChangedPlace], least: [String], inside: [DiffModel], outside: [DiffModel], others: String?
+    }
+    private var last: Shown?
+
+    func now(_ conversation: ChatSessionController) -> Shown {
+        if let last, let open = conversation.noting, !open.chip, !ChatLineNote.lacks("still") { return last }
+        let (inside, outside) = conversation.standingParted
+        let files = conversation.standing
+        let now = Shown(files: files, places: conversation.places, least: conversation.least, inside: inside, outside: outside, others: ChatReviewSheet.others(conversation.others(files)))
+        last = now
+        return now
     }
 }
 

@@ -692,6 +692,26 @@ extension Tests {
         check(names(ProjectChats.entries(open: [works, idle], earlier: kept, most: 6, pinned: { $0 === idle }).shown).prefix(4) == ["Works", "Idle", kept[3].id, sample[0].id],
               "What is pinned stands after what is at work and before the others, open or not: \(names(ProjectChats.entries(open: [works, idle], earlier: kept, most: 6, pinned: { $0 === idle }).shown))")
 
+        // How long ago each was goes on by itself, with nothing else that changes.
+        let mac = try await PageMac(root, "page-ages", projects: ["shop"]), page = mac.state
+        mac.open("shop")
+        _ = await soon { !page.readingChats }
+        for _ in 0 ..< 60 { _ = await Histories.reading {} }
+        page.chats = [Chat(id: sample[0].id, title: "A moment ago", time: Date().addingTimeInterval(-58))]
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 200), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: ProjectChats(state: page, every: 0.1))
+        enhancedAccessibility(true)
+        func ages() -> [String] { window.contentView?.layoutSubtreeIfNeeded(); return elements(window).map(\.text).filter { $0.contains("A moment ago") } }
+        _ = await soon(.seconds(1)) { ages().contains { $0.contains("now") } }
+        let first = ages()
+        check(first.contains { $0.contains("now") } && !first.contains { $0.contains("1 min") }, "A chat of a moment ago says so: \(first)")
+        check(await soon(.seconds(15)) { ages().contains { $0.contains("1 min") } }, "and a minute old it says that, while the page is just open: \(ages())")
+        enhancedAccessibility(false)
+        window.contentView = nil
+        window.close()
+        await mac.end()
+
         // The second line.
         check(ProjectChats.note(waits)?.text == SidebarWords.ask(waits) && ProjectChats.note(works)?.text == "Working", "Under the title stands what it asks, or that it is at work")
         check(ProjectChats.note(idle) == nil, "and nothing where nothing is known")

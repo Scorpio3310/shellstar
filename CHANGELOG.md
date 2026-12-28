@@ -62,6 +62,7 @@
 - **The match chosen with ⌘F can be seen where text was selected.** The selection hid it.
 - A bar in a table's cell, as in `a \| b`, no longer cuts the cell in two, `<br>` breaks its line, and `:-:` sets a column to the middle.
 - A name you gave a chat with `/rename` stays when it is closed, in every harness.
+- How long ago a chat was used goes on while the project's page is open. It stood still until something else changed.
 - Shellstar remembers 200 folders, no longer 15, and **Show All** has the chats in a project's worktrees too.
 
 ## 1.0.3

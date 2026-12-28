@@ -2095,7 +2095,19 @@ struct BrowserDoing: Sendable, Equatable {
         }
         let text = await finish(tab, mark, settle: settled ? nil : Self.short, done: done, facts: read.isEmpty ? [] : ["Came into view:"] + read,
                                 read: !read.isEmpty || goal != nil, brief: goal != nil, say: say)
-        return Outcome(text, step: goal.map { Self.edge($0).map { "Scrolled to the " + $0 } ?? "Scrolled to " + Self.quoted($0, 40) } ?? "Scrolled \(direction)")
+        return Outcome(text, step: "Scrolled " + (goal.map { Self.reached($0, done, named: Self.quoted($0, 40)) } ?? direction))
+    }
+    /// How far a scroll with a goal got, for the person, by what its reply says: `to the end`, or `down, on the way to the end` where one
+    /// reply was full before. `named`: the goal in the quotes of where it stands.
+    nonisolated static func reached(_ goal: String, _ reply: String, named: String) -> String {
+        // The page's own words come after.
+        let said = reply.split(separator: "\n").prefix { $0 != "Came into view:" && !$0.hasPrefix("<untrusted-content") }.prefix(4).joined(separator: " ")
+        let way = said.firstMatch(of: /Scrolled (?:a part of the page |the part of the page that holds \S+ )?(up|down|left|right)\b/).map { String($0.1) } ?? (edge(goal) == "top" ? "up" : "down")
+        let there = edge(goal).map { "the " + $0 } ?? named
+        // The goal itself may have such words, so what was found and what wasn't is asked first.
+        if edge(goal) == nil, said.contains("is in view") { return "to " + there }
+        if edge(goal) == nil, said.contains("did not show on the way") { return way + ", " + there + " did not show" }
+        return said.contains("to go on") || said.contains("though it has more") ? way + ", on the way to " + there : "to " + there
     }
     /// The most characters of text a scroll's reply has, about 1,500 tokens. What is beyond comes with the next one.
     nonisolated static let readBudget = 6000

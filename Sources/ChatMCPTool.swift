@@ -221,7 +221,7 @@ enum ChatMCPTool {
         case .select:
             let choice = text("value")
             return said("Choose", "Choosing", "Chose", choice.map { $0 + (element("a list").map { " in \($0)" } ?? "") } ?? element("a list"))
-        case .scroll: return said("Scroll", "Scrolling", "Scrolled", element().map { "to \($0)" } ?? text("to").map { goal in BrowserHub.edge(goal).map { "to the " + $0 } ?? "to \u{201C}\(goal)\u{201D}" } ?? text("direction") ?? "down")
+        case .scroll: return said("Scroll", "Scrolling", "Scrolled", element().map { "to \($0)" } ?? text("to").map { goal in BrowserHub.reached(goal, stage == .done ? output : "", named: "\u{201C}\(goal)\u{201D}") } ?? text("direction") ?? "down")
         case .find:
             let what = text("text") ?? text("name") ?? text("role").map { kinds[$0.lowercased()] ?? "elements" }
             return said("Look for", "Looking for", "Looked for", what ?? "elements")

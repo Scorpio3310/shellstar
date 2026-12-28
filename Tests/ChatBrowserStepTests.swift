@@ -95,6 +95,10 @@ extension Tests {
             ("scroll", #"{"to":"end"}"#, "Scrolled down 3 screens. This is the bottom of the page.", "Scrolling to the end", "Scrolled to the end", ""),
             ("scroll", #"{"to":"top"}"#, "Scrolled up 3 screens. This is the top of the page.", "Scrolling to the top", "Scrolled to the top", ""),
             ("scroll", #"{"to":"Prices"}"#, "Scrolled down 2 screens, and the text \"Prices\" is in view.", "Scrolling to \u{201C}Prices\u{201D}", "Scrolled to \u{201C}Prices\u{201D}", ""),
+            // One reply is full before it gets there, or the text isn't on the page.
+            ("scroll", #"{"to":"top"}"#, "Scrolled up 14 screens. Now about 50% down the page. This is as much as one reply takes: scroll again with to: top to go on.", "Scrolling to the top", "Scrolled up, on the way to the top", ""),
+            ("scroll", #"{"to":"end"}"#, "Scrolled the part of the page that holds e9 down 14 screens. Now about 50% of the way, and there is more below. This is as much as one reply takes: scroll again with to: end to go on.", "Scrolling to the end", "Scrolled down, on the way to the end", ""),
+            ("scroll", #"{"to":"Prices"}"#, "Scrolled down 3 screens. This is the bottom of the page. The text \"Prices\" did not show on the way.", "Scrolling to \u{201C}Prices\u{201D}", "Scrolled down, \u{201C}Prices\u{201D} did not show", ""),
             ("wait", #"{"ref":"e20"}"#, "e20 is there (after 0.4 s).", "Waiting for Reviews", "Waited for Reviews", ""),
             ("wait", #"{"text":"nothing"}"#, "The page shows the text \"nothing\" (after 0.4 s).", "Waiting for \u{201C}nothing\u{201D}", "Waited for \u{201C}nothing\u{201D}", ""),
             ("text", "{}", page("# Cart\nTotal €15.75"), "Reading the page’s text", "Read the page’s text", ""),

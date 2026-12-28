@@ -156,6 +156,28 @@ extension Tests {
         }
     }
 
+    /// What the person reads of a scroll says how far it got, in the pane as in the chat.
+    static func scrollWords(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/words", title: "Words", scrollStyle + "<h1>Words</h1>" + (1 ... 120).map { "<p>What the keeper of the harbour wrote down that day, on two lines or so and in his own words, which end with number\($0).</p>" }.joined())
+        await bench.open("/words")
+        var steps: [String] = [], calls = 0, text = ""
+        repeat {
+            text = await bench.send(.scroll, BrowserArguments(to: "end")).text
+            steps.append(bench.steps.last ?? "-")
+            calls += 1
+        } while text.contains("to go on") && calls < 9
+        check(calls > 1 && steps.dropLast().allSatisfy { $0 == "Scrolled down, on the way to the end" } && steps.last == "Scrolled to the end", "On the way to the end, and at it: \(steps)")
+        _ = await bench.send(.scroll, BrowserArguments(direction: "up", to: "number40."))
+        let found = bench.steps.last ?? "-"
+        _ = await bench.send(.scroll, BrowserArguments(to: "how to go on"))
+        let missed = bench.steps.last ?? "-"
+        check(found == "Scrolled to \"number40.\"" && missed == "Scrolled down, \"how to go on\" did not show", "A text that was found, and one that is not there: \(found), \(missed)")
+        check(BrowserHub.reached("top", "Tab t2.\nScrolled up 3 screens. This is the top of the page.\nCame into view:\nSign in to go on", named: "") == "to the top"
+              && BrowserHub.reached("to go on", "Scrolled down 2 screens, and the text \"to go on\" is in view.", named: "“to go on”") == "to “to go on”", "The page's words and the goal's own do not count")
+    }
+
     /// What no person sees on the page: a scroll leaves it out and says so once, the page's text and list have it marked.
     static func scrollUnseen(_ temp: URL) async throws {
         let bench = try AnswersBench(temp)

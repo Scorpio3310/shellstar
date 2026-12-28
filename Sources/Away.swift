@@ -48,6 +48,8 @@ enum AwayRule: String, CaseIterable {
     case card
     /// From its end on what is kept with the chat is the mode that its composer shows.
     case shown
+    /// Back in the seconds of a start in the middle: the turn goes on, and nothing of the queue is left standing.
+    case between
     /// While it is on its own, the stricter of that one and the one from before is kept.
     case stricter
 

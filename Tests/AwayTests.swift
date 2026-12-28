@@ -523,6 +523,7 @@ extension Tests {
     func say(_ word: AwayWord) async -> Bool { log.append("say \(word)"); (began, spoke) = (time, true); return true }
     func halt() async { log.append("halt") }
     func keepQueue() { log.append("keep") }
+    func letGo() {}
     func quit() async { log.append("quit") }
     func backToMode() { log.append("mode") }
 }

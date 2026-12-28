@@ -31,6 +31,8 @@ import Foundation
     func halt() async
     /// What waits stays in the queue, and nothing of it goes by itself.
     func keepQueue()
+    /// Somebody is there again: what the app held back in the queue has Send beside it.
+    func letGo()
     /// Ends the program and what the chat left running.
     func quit() async
     /// The mode from before.
@@ -116,6 +118,9 @@ final class AwayRunner: Identifiable {
     @ObservationIgnored private var limiting: Task<AwayEnd?, Never>?
     @ObservationIgnored private var waitsFrom: TimeInterval = 0
     @ObservationIgnored private var beaten: TimeInterval = 0
+    /// The app stopped the turn for a start in the middle, and its word to go on hasn't gone. And that the person pressed Stop.
+    @ObservationIgnored private var between = false
+    @ObservationIgnored private var stopped = false
 
     /// `kept`: the chat is to be kept to its folder, by these limits or anyway.
     init(_ record: AwayRecord, chat: any AwayChat, harness: String, engine: String, kept: Bool, port: Port) {
@@ -262,12 +267,19 @@ final class AwayRunner: Identifiable {
                 guard await chat.say(.again) else { return await finish(fault ?? unsent) }
             case .restart:
                 // Interrupted first, so that the harness writes down where it was; then the start, the proofs, and only then the app's word.
+                between = true
                 await chat.cut()
-                if let end = await limit() { return await finish(end) }
+                let end = await limit()
+                if !AwayRule.between.holds, let end { return await finish(end) }
+                // The person came back in these seconds. The app stopped the turn, so the app has it go on, but not after their Stop.
+                guard on else {
+                    if record.end == .person, !stopped, await chat.say(.seen) { return }
+                    return chat.letGo()
+                }
+                if let end { return await finish(end) }
                 before = chat.turns
-                // The person came back in these seconds. The app stopped the turn, so the app has it go on.
-                guard on else { if record.end == .person { _ = await chat.say(.seen) }; return }
                 guard await chat.say(.goOn) else { return await finish(fault ?? unsent) }
+                between = false
             }
         }
     }
@@ -287,7 +299,10 @@ final class AwayRunner: Identifiable {
     // MARK: Its end
 
     /// The person is back, or has done something with the chat that ends it: the bar, Stop, another mode, a switch taken off.
-    func back() { Task { await ends() } }
+    func back(stopped: Bool = false) {
+        if stopped { self.stopped = true }
+        Task { await ends() }
+    }
     func ends() async { await finish(.person) }
     /// The app quits. Called before its chats are ended, whose ends are then no ends of theirs.
     func close() {
@@ -311,7 +326,7 @@ final class AwayRunner: Identifiable {
         // The mode first: from here on the chat asks as it did, whatever still runs.
         chat.backToMode()
         try? port.save(record)
-        if end.keeps { chat.keepQueue() }
+        if end.keeps { chat.keepQueue() } else if !between, AwayRule.between.holds { chat.letGo() }
         if end.stops { await chat.halt() }
         if end.quits { await chat.quit() }
         _ = port.hold(false)

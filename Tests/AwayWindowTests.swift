@@ -145,6 +145,7 @@ extension Tests {
         try await awayRests(root.appendingPathComponent("rests"))
         try await awayMidway(root.appendingPathComponent("midway"))
         try await awayOnItsWay(root.appendingPathComponent("way"))
+        try await awayBetween(root.appendingPathComponent("between"))
         try await awayHour(root.appendingPathComponent("hour"))
         try await awayLost(root.appendingPathComponent("lost"))
         try await awayChecked(root.appendingPathComponent("checked"))
@@ -253,6 +254,49 @@ extension Tests {
         // Check 15.
         check(conversation.draft == "and maybe" && !bench.log.all.contains { $0.contains("and maybe") }, "What the person was writing was never sent")
         check(bench.notices.count == 1, "and it calls once: \(bench.notices.map(\.body))")
+        await bench.terminals.closeAll()
+    }
+
+    /// Back in the seconds in which the turn is being stopped for its start: the app has it go on, but not after the person's Stop. And back
+    /// while the engine is away. What waits is never left standing.
+    private static func awayBetween(_ root: URL) async throws {
+        for stop in [false, true] {
+            let bench = try Bench(root.appendingPathComponent(stop ? "stop" : "back")), chat = await bench.open()
+            guard let conversation = chat.conversation else { return }
+            await bench.turn(chat, "Add the export")
+            conversation.draft = "Then the docs"
+            conversation.queue(.end)
+            guard await bench.go(chat) != nil else { return check(false, "It begins in the middle of a turn") }
+            await bench.engine.lags(true)
+            await bench.asks(.execute, "npm test")
+            check(await until { bench.log.all.contains("interrupt") }, "It is being stopped at its card: \(bench.log.all)")
+            if stop { chat.interrupt() } else { chat.away?.back() }
+            _ = await until { chat.away == nil }
+            await bench.engine.lags(false)
+            if stop {
+                _ = await until { conversation.resting }
+                for _ in 0 ..< 15 { try? await Task.sleep(for: .milliseconds(20)) }
+                check(!bench.log.all.dropFirst().contains { $0.hasPrefix("send") } && conversation.queued.map(\.text) == ["Then the docs"] && conversation.resting, "After Stop nothing goes on, and what waits has Send beside it: \(bench.log.all), \(conversation.resting)")
+                conversation.sendResting()
+                check(await until { bench.log.all.last == "send Then the docs" }, "which sends it: \(bench.log.all)")
+            } else {
+                check(await until { bench.log.all.last == "send " + AwayWords.again }, "Back just then, the turn the app stopped goes on: \(bench.log.all)")
+                await bench.engine.say(.turnEnded(.endTurn, usage: nil))
+                check(await until { bench.log.all.last == "send Then the docs" }, "and what waited goes after it: \(bench.log.all.last ?? "-")")
+            }
+            await bench.terminals.closeAll()
+        }
+        let bench = try Bench(root.appendingPathComponent("engine")), chat = await bench.open()
+        guard let conversation = chat.conversation else { return }
+        conversation.draft = "Add the export"
+        guard await bench.go(chat) != nil, await until(.seconds(30), { conversation.busy }) else { return check(false, "It begins") }
+        conversation.draft = "Then the docs"
+        conversation.queue(.end)
+        bench.answers = false
+        await bench.engine.say(.turnEnded(.error("API Error: Connection error."), usage: nil))
+        _ = await until { !conversation.busy }
+        chat.away?.back()
+        check(await until { chat.away == nil && conversation.resting } && conversation.queued.map(\.text) == ["Then the docs"], "Back while its engine is away, what waits has Send beside it: \(conversation.queued.map(\.kept))")
         await bench.terminals.closeAll()
     }
 

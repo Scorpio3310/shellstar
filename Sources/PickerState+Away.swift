@@ -449,6 +449,7 @@ extension PickerState {
     }
 
     func keepQueue() { if AwayRule.kept.holds { conversation?.keepQueue() } }
+    func letGo() { conversation?.letGo() }
     func halt() async {
         guard let conversation, conversation.active, conversation.busy else { return }
         await conversation.stop()

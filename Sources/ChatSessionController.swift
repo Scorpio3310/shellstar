@@ -1019,7 +1019,8 @@ final class ChatSessionController {
         // It waits in the queue, which shows it.
         guard mayGo(text, attachments) else { underway = nil; return }
         wrote(text)
-        if transcript.openTurn == nil { watch.goes() }
+        // What was stopped for a start is over with the next message, also where no start came.
+        if transcript.openTurn == nil { watch.goes(); cutting = false }
         let files = untold, servers = endedServers
         do {
             // What comes from elsewhere is copied in first, so that the picture before the turn has it: it is not the turn's work.
@@ -1231,11 +1232,17 @@ final class ChatSessionController {
     }
     /// What waits stays in the queue until the person sends it, also what the engine's line would have sent.
     func keepQueue() {
+        cutting = false
         for index in queued.indices { queued[index].kept = true }
         holdsBack = false
         guard held != nil else { return }
         held = nil
         line?.giveUp()
+    }
+    /// The app doesn't have the chat go on after all, as whoever is there does that: what it held back in the queue has Send beside it.
+    func letGo() {
+        cutting = false
+        if transcript.openTurn == nil, holdsBack { keepQueue() }
     }
     /// Stops the turn that runs. The program stays, for the next message. What waits for the engine goes back into the
     /// composer.

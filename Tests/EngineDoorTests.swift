@@ -463,6 +463,8 @@ extension Tests {
         check(LocalServices.shut(tool: "claude", home: root.path, closed: true)[engine.port] == .engine && LocalServices.shut(tool: "claude", home: root.path)[engine.port] == nil, "The chat's proxy has the same list, and a chat with the whole internet has the engines")
         let lines = try LocalServices.lines(tool: "claude", home: root.path).joined(separator: "\n")
         check(lines.contains(LocalSettings.location().file.path) && lines.contains(#"/\.omlx/settings\.json$"#), "oMLX's settings with its key are shut to it")
+        let quiet = lines.split(separator: "\n").filter { $0.hasPrefix("(deny file-read-metadata (with no-report) ") }
+        check(quiet.contains { $0.contains(LocalSettings.location().file.path) }, "and to ask whether they are there is no try to read them: \(quiet.count)")
     }
 
     private static func doorLaunch(_ root: URL) async throws {

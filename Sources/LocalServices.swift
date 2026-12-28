@@ -127,8 +127,9 @@ enum LocalServices {
     static func lines(tool: String, home: String, environment: [String: String] = env, tag: String? = nil) throws -> [String] {
         // Where the app's own variables say it is, and where it is without any: the person's shell may say another.
         func file(_ path: String, usual: String, _ kind: Kind) throws -> String {
-            "(deny file-read* file-write* " + mark(tag, kind) + (try Set([path, BenchSandbox.real(path)]).sorted().map { "(literal " + (try quoted($0)) + ")" }.joined(separator: " "))
-                + " (regex #\"" + usual + "\"))"
+            let at = (try Set([path, BenchSandbox.real(path)]).sorted().map { "(literal " + (try quoted($0)) + ")" }.joined(separator: " ")) + " (regex #\"" + usual + "\")"
+            // Who only asks whether it is there, as a helper of the app's own does at its start, is refused without a word: it has not tried to read it.
+            return "(deny file-read* file-write* " + mark(tag, kind) + at + ")\n(deny file-read-metadata " + mark(nil, kind) + at + ")"
         }
         return ["; The person's services that run commands, by the files with their keys and by their sockets.",
                 docker(tag: tag)]

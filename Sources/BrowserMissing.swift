@@ -135,8 +135,9 @@ extension PickerState {
         let network = hub ?? network
         let pass = SitePass(browser: true, shares: shares)
         for site in names.compactMap(Self.listed) where network.refuses?(site) != true && network.list(chat.id).above(site) == nil {
-            if always, !networks.of(chat.folder).network.off.contains(where: { site.hasSuffix("." + $0) }) { networks.save(chat.folder) { $0.allow(site, pass) } }
-            network.arrange(chat.id, allowing: true) { $0.allow(site, pass, given: always) }
+            let takes = always && !networks.of(chat.folder).network.off.contains { site.hasSuffix("." + $0) }
+            if takes { networks.save(chat.folder) { $0.allow(site, pass) } }
+            network.arrange(chat.id, allowing: true) { $0.allow(site, pass, given: takes) }
         }
         noteSwitches()
     }

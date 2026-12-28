@@ -85,7 +85,9 @@ extension PickerState {
         // Only with the internet closed to all but what is let through does it say anything.
         guard allowRefused(chat, on: hub) == nil else { return }
         if always { allow(asked, project: chat.folder, shares: shares) }
-        (hub ?? network).allow(chat.id, asked, shares: shares, given: always)
+        // Where the project has a site above it blocked, its list doesn't take it: then it is this chat's word alone.
+        let took = always && asked.allSatisfy { networks.of(chat.folder).network.passes[$0.site]?.covers($0) == true }
+        (hub ?? network).allow(chat.id, asked, shares: shares, given: took)
         noteSwitches()
     }
     func allow(_ asked: Set<NetAllowance>, project path: String, shares: Bool) {

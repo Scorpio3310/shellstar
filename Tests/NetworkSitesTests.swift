@@ -380,6 +380,15 @@ extension Tests {
               "What is changed in a chat stays in it: \(hub.list(given.id))")
         state.say("a.example", on: false, in: given, always: true)
         check(state.networks.of(folder.path).network.off == ["youtube.com", "a.example"] && hub.list(given.id).given == ["github.com", "a.example"] && hub.list(open.id).isEmpty, "Always is for this one and the new ones")
+        // Where the project has a site above it blocked, its list doesn't take it, and the page doesn't call it the project's.
+        state.allow(NetAllowance.both("music.youtube.com"), in: given, always: true, shares: false)
+        state.allowInBrowser(["m.youtube.com"], in: given, always: true, shares: false)
+        let apart = hub.list(given.id)
+        check(Set(apart.passes.keys) == ["music.youtube.com", "m.youtube.com"] && apart.given == ["github.com", "a.example"] && state.networks.of(folder.path).network.passes.isEmpty, "What the project doesn't take is this chat's alone: \(apart), \(state.networks.of(folder.path).network.passes)")
+        state.allow(NetAllowance.both("music.example"), in: given, always: true, shares: false)
+        check(hub.list(given.id).given.contains("music.example") && state.networks.of(folder.path).network.passes["music.example"] != nil, "and what it takes is the project's")
+        for site in ["music.youtube.com", "m.youtube.com", "music.example"] { state.takeBack(site, in: given) }
+        state.takeBack("music.example", project: folder.path)
 
         // The first site of a chat that runs starts it again, once, in the same conversation.
         state.show(open)

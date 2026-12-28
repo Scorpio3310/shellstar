@@ -1069,7 +1069,7 @@ enum ChatMarkdown {
         case code(String)
         case rule
         /// A table: its header's cells, and each row's.
-        case table([String], [[String]])
+        case table([String], [[String]], [NSTextAlignment] = [])
 
         var heads: Bool { if case .heading = self { true } else { false } }
     }
@@ -1088,11 +1088,13 @@ enum ChatMarkdown {
             if inner.hasSuffix("|") { inner = inner.dropLast() }
             return inner.split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\u{1}", with: "|") }
         }
+        func side(_ cell: String) -> NSTextAlignment { cell.count < 2 || !cell.hasSuffix(":") ? .natural : cell.hasPrefix(":") ? .center : .right }
         func closeTable() {
             defer { table = [] }
             guard !table.isEmpty else { return }
             if table.count >= 2, table[1].allSatisfy({ "|-: ".contains($0) }), table[1].contains("-") {
-                blocks.append(.table(cells(table[0]), table.dropFirst(2).map(cells)))
+                let sides = cells(table[1]).map(side)
+                blocks.append(.table(cells(table[0]).map(ChatTable.broken), table.dropFirst(2).map { cells($0).map(ChatTable.broken) }, sides.allSatisfy { $0 == .natural } ? [] : sides))
             } else {
                 paragraph.append(contentsOf: table); flush()
             }
@@ -1185,9 +1187,9 @@ struct ChatMarkdownView: View {
                         .padding(.top, index > 0 && blocks.first?.heads == true ? 8 : 0)
                 case .code(let code):
                     ChatCodeBlock(code: code, mark: mark, first: firsts[index], markdown: text)
-                case .table(let header, let rows):
+                case .table(let header, let rows, let sides):
                     ChatTableView(content: ChatTableText.Content(
-                        header: header, rows: rows, size: size - 1, secondary: secondary, live: streaming && index == segments.count - 1,
+                        header: header, rows: rows, sides: sides, size: size - 1, secondary: secondary, live: streaming && index == segments.count - 1,
                         mark: mark, first: firsts[index], folder: streaming ? nil : links?.folder),
                         markdown: text, conversation: conversation, links: links)
                         .padding(.vertical, 2)

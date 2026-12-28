@@ -18,6 +18,7 @@ extension Tests {
         chatTableOdd()
         chatTableHeld()
         chatTableChosen()
+        chatTableBreaks()
         try await chatTableInColumn()
     }
 
@@ -131,7 +132,7 @@ extension Tests {
         let (view, scroll) = { ($0.text, $0) }(ChatTableScroll())
         var tops: [CGFloat] = [], moved = 0, before = 0, most = 0, words = 0
         for end in ends {
-            guard case .table(let header, let rows)? = ChatMarkdown.blocks(String(whole[..<end])).last else { continue }
+            guard case .table(let header, let rows, _)? = ChatMarkdown.blocks(String(whole[..<end])).last else { continue }
             view.show(ChatTableText.Content(header: header, rows: rows, live: true))
             _ = scroll.fit(680)
             words += 1
@@ -200,7 +201,7 @@ extension Tests {
     // MARK: Too wide
 
     @MainActor private static func chatTableWide() {
-        guard case .table(let header, let rows)? = ChatMarkdown.blocks(MadeTables.codes).first(where: { if case .table = $0 { true } else { false } }) else { return check(false, "A wide table is a table") }
+        guard case .table(let header, let rows, _)? = ChatMarkdown.blocks(MadeTables.codes).first(where: { if case .table = $0 { true } else { false } }) else { return check(false, "A wide table is a table") }
         for room in [366, 680] as [CGFloat] {
             let (view, scroll, size) = table(ChatTableText.Content(header: header, rows: rows), room: room)
             scroll.frame = NSRect(origin: .zero, size: size)
@@ -348,7 +349,7 @@ extension Tests {
         let whole = MadeTables.markdown((["A", "`B`"], [["one \\| two", "**three**"], ["`four", "5"]])), (view, scroll) = { ($0.text, $0) }(ChatTableScroll())
         var steps = 0
         for end in whole.indices {
-            guard case .table(let header, let rows)? = ChatMarkdown.blocks(String(whole[..<end])).last else { continue }
+            guard case .table(let header, let rows, _)? = ChatMarkdown.blocks(String(whole[..<end])).last else { continue }
             view.show(ChatTableText.Content(header: header, rows: rows, live: true))
             let size = scroll.fit(366)
             if view.string == ChatTable.string(header, rows), size.height > 20, size.width <= 366 { steps += 1 } else { check(false, "At \(whole[..<end].suffix(12)): \(view.string)") }
@@ -446,6 +447,37 @@ extension Tests {
         running?.setSelectedRange(NSRange(location: 0, length: 20))
         _ = prose(ChatFindMark(query: "prices", current: 0))
         check(running != nil && running?.selectedRange().length == 0, "Nor in running text: \(running?.selectedRange().length ?? -1)")
+    }
+
+    /// "<br>" is a cell's break, and ":-:" sets a column to the middle.
+    @MainActor private static func chatTableBreaks() {
+        let host = NSHostingView(rootView: AnyView(EmptyView()))
+        host.frame = NSRect(x: 0, y: 0, width: 680, height: 400)
+        func shown(_ text: String) -> ChatTableTextView? {
+            host.rootView = AnyView(ChatMarkdownView(text: text).frame(width: 680))
+            host.layoutSubtreeIfNeeded()
+            func find(_ view: NSView) -> ChatTableTextView? { view as? ChatTableTextView ?? view.subviews.lazy.compactMap(find).first }
+            return find(host)
+        }
+        guard let view = shown("| Name | State | Total | Note |\n|:---|:-:|--:|---|\n| a<br>b | done | x | one <BR/> **two**<br />three |\n| c | open | y | `a<br>b` and 1 < 2 |") else { return check(false, "A table is there") }
+        let string = view.string, note = "one\u{2028}two\u{2028}three"
+        check(string.contains("a\u{2028}b\n") && string.contains(note + "\n") && string.contains("a<br>b and 1 < 2\n"), "A break is one, and in code it is written: \(string.debugDescription)")
+        check(view.tops.count > 3 && view.tops[2] - view.tops[1] > view.tops[3] - view.tops[2] + 12, "The row is as tall as its lines: \(view.tops)")
+        let all = NSRange(location: 0, length: (string as NSString).length), copied = view.copied(all)
+        check(copied?.text.contains("a b\tdone\tx\tone two three\n") == true && copied?.html?.contains("<td>a<br>b</td>") == true && copied?.html?.contains("<td>one<br><b>two</b><br>three</td>") == true
+              && copied?.html?.contains("<code>a&lt;br&gt;b</code>") == true, "Copied it is a blank between tabs and a break in the table: \(copied?.text.debugDescription ?? "-") \(copied?.html ?? "-")")
+        check(view.copied((string as NSString).range(of: note))?.text == "one\ntwo\nthree", "and a new line in a cell's own words")
+        func side(_ words: String) -> NSTextAlignment? { (view.textStorage?.attribute(.paragraphStyle, at: (string as NSString).range(of: words).location, effectiveRange: nil) as? NSParagraphStyle)?.alignment }
+        check([side("State"), side("done"), side("Total"), side("x\n"), side("Name"), side("c\n")] == [.center, .center, .right, .right, .natural, .natural],
+              "A column stands where the line under the header says: \([side("State"), side("done"), side("Total"), side("x\n"), side("Name"), side("c\n")].map { $0?.rawValue ?? -1 })")
+        // Figures stand at the right by themselves, also where the model wrote ":--" for every column; the last header in the middle keeps clear of the button.
+        guard let last = shown("| Item | Count | State of it |\n|:--|:--|:-:|\n| a | 12 | yes |") else { return check(false, "A table is there") }
+        let words = last.string as NSString, layout = last.layoutManager!, head = words.range(of: "State of it"), cell = words.range(of: "yes")
+        func middle(_ range: NSRange) -> CGFloat { layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil), in: last.textContainer!).midX }
+        let end = layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: head, actualCharacterRange: nil), in: last.textContainer!).maxX + last.textContainerOrigin.x
+        check((last.textStorage?.attribute(.paragraphStyle, at: words.range(of: "12").location, effectiveRange: nil) as? NSParagraphStyle)?.alignment == .right, "Figures are at the right where nothing else is said")
+        check(abs(middle(head) - middle(cell)) < 2 && end <= last.frame.width - 27, "A header in the middle stands over its cells and beside the button: \(middle(head)), \(middle(cell)), \(end) of \(last.frame.width)")
+        check(ChatBlock.of([ChatTurn(id: "t", items: [ChatItem(id: "u", content: .user(ChatUserMessage(text: "x"))), ChatItem(id: "a", content: .assistant(ChatText(text: "| A |\n|---|\n| one<br>two |", streaming: false)))])]).flatMap { ChatPiece.texts($0) }.joined().contains("one two"), "Search over all chats finds the words on both sides of a break")
     }
 
     // MARK: In the column

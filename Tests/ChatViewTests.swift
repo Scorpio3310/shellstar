@@ -882,7 +882,7 @@ extension Tests {
 
     static func chatViewReports() {
         let blocks = ChatMarkdown.blocks(CartScript.context)
-        guard case .table(let header, let rows)? = blocks.last else { return check(false, "/context's table is a table") }
+        guard case .table(let header, let rows, _)? = blocks.last else { return check(false, "/context's table is a table") }
         check(blocks.first == .heading(2, "Context Usage") && header == ["Category", "Tokens", "Percentage"] && rows.count == 5
               && rows[0] == ["System prompt", "1.9k", "1.5%"] && ChatTableView.figures(rows, 1) && !ChatTableView.figures(rows, 0),
               "Claude Code's answer to /context is Markdown with a table, whose columns of figures are at the right")

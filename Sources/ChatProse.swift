@@ -11,7 +11,7 @@ extension ChatMarkdown {
         /// Blocks of running text.
         case prose([Block])
         case code(String)
-        case table([String], [[String]])
+        case table([String], [[String]], [NSTextAlignment] = [])
         case rule
 
         /// What find looks through in it, as it is drawn. A rule has nothing.
@@ -19,7 +19,7 @@ extension ChatMarkdown {
             switch self {
             case .prose(let blocks): ChatProse.string(blocks)
             case .code(let code): code
-            case .table(let header, let rows): ChatTable.string(header, rows)
+            case .table(let header, let rows, _): ChatTable.string(header, rows)
             case .rule: nil
             }
         }
@@ -35,7 +35,7 @@ extension ChatMarkdown {
         for block in blocks(text) {
             switch block {
             case .code(let code): flush(); segments.append(.code(code))
-            case .table(let header, let rows): flush(); segments.append(.table(header, rows))
+            case .table(let header, let rows, let sides): flush(); segments.append(.table(header, rows, sides))
             case .rule: flush(); segments.append(.rule)
             default: prose.append(block)
             }

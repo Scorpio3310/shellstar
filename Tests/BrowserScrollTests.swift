@@ -277,4 +277,25 @@ extension Tests {
         guard let tab = bench.hub.tabs[bench.chat.id] else { return check(false, "The page is open") }
         check((try? await PageScripts.contains(tab, text: "for you only")) == true, "What is waited for is looked for in all of it")
     }
+
+    /// The mark of what no person sees holds, whatever the hidden words are.
+    static func scrollMarks(_ temp: URL) async throws {
+        let bench = try AnswersBench(temp)
+        defer { bench.end() }
+        bench.server.put("/marks", title: "Marks", scrollStyle + """
+            <h1>Marks</h1><p>First <span style="opacity:0">x] words nobody sees [y</span> after</p><p>Second&#xFDD1;<span style="opacity:0"> words nobody sees</span></p><p>Third &#xFDD0;part</p>
+            <div style="height:2000px"></div><p>Last line</p>
+            """)
+        let opened = await bench.open("/marks")
+        guard let tab = bench.hub.tabs[bench.chat.id] else { return check(false, "The page is open") }
+        for scrolled in [false, true] {
+            if scrolled { _ = await engineValue(tab, "(scrollTo(0, 1500), '')") }
+            let text = await bench.send(.text).text
+            for (what, text) in scrolled ? [("the text, scrolled", text)] : [("the text", text), ("the list", opened)] {
+                let lines = text.components(separatedBy: "\n")
+                check(lines.contains("First [not visible: x) words nobody sees (y] after"), "Hidden words don't end their mark, in \(what): \(lines.filter { $0.contains("First") })")
+                check(lines.contains { $0.hasPrefix("Second") && $0.hasSuffix("[not visible: words nobody sees]") } && lines.contains("Third part"), "A page's own marks count for nothing, in \(what): \(lines.filter { $0.contains("Second") || $0.contains("Third") })")
+            }
+        }
+    }
 }

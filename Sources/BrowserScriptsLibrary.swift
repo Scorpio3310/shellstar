@@ -678,7 +678,7 @@ extension PageScripts {
         const visit = (node, c) => {
           const type = node.nodeType;
           if (type === 3) {
-            if (o.all && !c.mute && !c.invisible) run += !left && node.data.trim() && (c.dark || c.el && unseen(node, c.el, c.drawn, c.shifted)) ? mark(node.data) : node.data;
+            if (o.all && !c.mute && !c.invisible) run += !left && node.data.trim() && (c.dark || c.el && unseen(node, c.el, c.drawn, c.shifted)) ? mark(node.data) : unmarks(node.data);
             return;
           }
           if (type === 9 || type === 11) { for (const k of node.childNodes) visit(k, c); return; }
@@ -1295,9 +1295,15 @@ extension PageScripts {
         if (!text.includes(HID)) return text;
         const s = text.replace(/\ufdd1(\s*)\ufdd0/g, '$1'), all = /^\ufdd0([^\ufdd0\ufdd1]*)\ufdd1$/.exec(s);
         if (all) return clean(all[1]) && '[not visible] ' + clean(all[1]);
-        return clean(s.replace(/\ufdd0([^\ufdd0\ufdd1]*)\ufdd1/g, (_, part) => clean(part) ? '[not visible: ' + clean(part) + ']' : ' '));
+        // A bracket in the hidden words would end the mark before they do.
+        return clean(s.replace(/\ufdd0([^\ufdd0\ufdd1]*)\ufdd1/g, (_, part) => {
+          const words = clean(part).replace(/[[\uff3b\u3010\u3014\u27e6]/g, '(').replace(/[\]\uff3d\u3011\u3015\u27e7]/g, ')');
+          return words ? '[not visible: ' + words + ']' : ' ';
+        }));
       }
-      const mark = text => text.trim() ? HID + text.replace(/[\ufdd0\ufdd1]/g, '') + HAD : text;
+      // The marks are the app's own: a page that has such characters has them for nothing else.
+      const unmarks = text => text.replace(/[\ufdd0\ufdd1]/g, '');
+      const mark = text => text.trim() ? HID + unmarks(text) + HAD : text;
       // An element that hides all that is in it, whatever that is.
       function veils(el, style) {
         if (style.display !== 'contents' && parseFloat(style.opacity) < 0.05) return !going(el, k => parseFloat(k.opacity) >= 0.05);
@@ -1387,7 +1393,7 @@ extension PageScripts {
           const type = node.nodeType;
           if (type === 3) {
             if (c.invisible) return;
-            const hid = !all && node.data.trim() && (c.dark || c.el && unseen(node, c.el, c.style, c.shifted)), put = text => { run += hid ? mark(text) : text; };
+            const hid = !all && node.data.trim() && (c.dark || c.el && unseen(node, c.el, c.style, c.shifted)), put = text => { run += hid ? mark(text) : unmarks(text); };
             if (!c.pre) { put(node.data); return; }
             node.data.split('\n').forEach((part, i) => { if (i) flush(); put(part); });
             return;

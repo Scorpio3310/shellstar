@@ -1,21 +1,22 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/icon-dark.png" width="140">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/icon-light.png" width="140">
-    <img alt="Shellstar" src="docs/images/icon-light.png" width="140">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/icon-dark.png" width="96">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/icon-light.png" width="96">
+    <img alt="Shellstar" src="docs/images/icon-light.png" width="96">
   </picture>
 </p>
 
 <h1 align="center">Shellstar</h1>
-<p align="center"><b>Your coding agents, on your own Mac</b><br>Claude Code, Codex, OpenCode and eight more harnesses on a model of your own, through oMLX, Ollama or your own server. One native window for every project and every chat.</p>
+<p align="center"><b>Coding agents on local models, in one Mac window</b><br>Give Claude Code, Codex, OpenCode or one of eight more a task, on a model that runs on your own Mac.<br>See what each one does and what it connects to, and keep only the changes you want.</p>
 
 <p align="center"><a href="https://github.com/Scorpio3310/shellstar/releases/latest"><img src="https://img.shields.io/badge/Download-Shellstar%20for%20Mac-0A84FF?style=for-the-badge&logo=apple&logoColor=white" alt="Download Shellstar for Mac"></a></p>
 
-<p align="center">
-  <img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT">
-  <img src="https://img.shields.io/badge/platform-macOS%2026%2B%20%7C%20Apple%20Silicon-black?logo=apple" alt="Platform: macOS 26 or later, Apple Silicon">
-  <img src="https://img.shields.io/badge/Swift-6-orange?logo=swift" alt="Swift 6">
-</p>
+<p align="center">Free and open source, under the MIT licence. For an Apple silicon Mac with macOS 26 or later.<br>You bring the agent and the model, on <a href="https://github.com/jundot/omlx">oMLX</a>, <a href="https://ollama.com">Ollama</a>, LM Studio or llama-server.</p>
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
+  <img src="docs/images/hero-light.png" alt="The Shellstar window: projects and their chats in the sidebar, a Claude Code chat at work, with its steps in one line between two texts, the test it runs, the 2 files changed in this chat and the composer, over it Aster, a small violet star at a screen, Chat and Terminal and the signs for the browser and the network at the top, and the status bar with the engine, the context, the speed and the model's memory" width="840">
+</picture></p>
 
 <p align="center">
   <a href="#why-shellstar">Why Shellstar</a> ·
@@ -26,13 +27,6 @@
   <a href="docs/how-it-works.md">How it works</a> ·
   <a href="#development">Development</a>
 </p>
-
----
-
-<p align="center"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-  <img src="docs/images/hero-light.png" alt="The Shellstar window: projects and their chats in the sidebar, a Claude Code chat at work, with its steps in one line between two texts, the test it runs, the 2 files changed in this chat and the composer, over it Aster, a small violet star at a screen, Chat and Terminal and the signs for the browser and the network at the top, and the status bar with the engine, the context, the speed and the model's memory" width="840">
-</picture></p>
 
 ## Why Shellstar
 
@@ -46,34 +40,34 @@ A coding harness is the program that lets a model work in your project: read the
   <img src="docs/images/why-local-light.png" alt="The foot of a chat at work: the composer with the harness, the model on oMLX and Ask First, Aster over it, and the status bar with oMLX, the context, the writing speed and the model's memory" width="400">
 </picture><br><b>Runs on your Mac</b><br>The model runs on oMLX, Ollama or your own server. No API key, no bill per token, and your code is not sent to a cloud model.</td>
 <td valign="top" width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-network-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/why-network-light.png">
+  <img src="docs/images/why-network-light.png" alt="The Network page: Only registry.npmjs.org can be reached, with the switches Block Internet, which is on, and Local Network, and Your Sites, where registry.npmjs.org is allowed" width="400">
+</picture><br><b>See what goes online</b><br>Each chat says whether anything leaves your Mac, and lists the sites it reaches and why. Block Internet keeps a harness and what it runs to your Mac.</td>
+</tr></tbody>
+<tbody><tr>
+<td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-harnesses-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-harnesses-light.png">
   <img src="docs/images/why-harnesses-light.png" alt="The harness's button in the field with its list open: Claude Code, Codex, OpenCode, Hermes Agent, Pi, Qwen Code, Oh My Pi and Goose, and More Harnesses… with 3 to install" width="400">
 </picture><br><b>Eleven harnesses, one click</b><br>Each folder remembers its engine, harness and model. Write your task and press Return, with no launch command to type.</td>
-</tr></tbody>
-<tbody><tr>
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-chat-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-chat-light.png">
   <img src="docs/images/why-chat-light.png" alt="A Claude Code chat in the Chat view: what it did in one line, Read 2 files, ran a command, then 3 agents at work, each with its task, what it runs now, its time and Stop, and at the foot Aster with three small stars" width="400">
 </picture><br><b>One Chat view for every harness</b><br>Every harness but OpenClaw reads as a conversation: steps fold into one line, agents at work share a frame, and approvals and plans are cards. ⌘J shows the same chat in its terminal.</td>
+</tr></tbody>
+<tbody><tr>
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-sidebar-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-sidebar-light.png">
   <img src="docs/images/why-sidebar-light.png" alt="The sidebar: four projects and their chats, one at work, one going in circles, one finished, and one that asks Run npm test -- auth?" width="400">
 </picture><br><b>Every chat at a glance</b><br>Your projects and their chats in one list: which one works, which waits for you and what it asks, which goes in circles.</td>
-</tr></tbody>
-<tbody><tr>
 <td valign="top" width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-instructions-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/why-instructions-light.png">
   <img src="docs/images/why-instructions-light.png" alt="Instructions for design-system: the project's AGENTS.md, and Read By, which says how each harness reads it" width="400">
 </picture><br><b>Instructions once, for every harness</b><br>Write a project's AGENTS.md, or notes just for you, and every harness that can read them gets them when a chat starts.</td>
-<td valign="top" width="50%"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/why-network-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/images/why-network-light.png">
-  <img src="docs/images/why-network-light.png" alt="The Network page: Only registry.npmjs.org can be reached, with the switches Block Internet, which is on, and Local Network, and Your Sites, where registry.npmjs.org is allowed" width="400">
-</picture><br><b>See what goes online</b><br>Each chat says whether anything leaves your Mac, and lists the sites it reaches and why. Block Internet keeps a harness and what it runs to your Mac.</td>
 </tr></tbody>
 <tbody><tr>
 <td valign="top" width="50%"><picture>
@@ -184,9 +178,9 @@ The button at the end of the toolbar opens a browser beside the chat (⌥⌘B). 
 
 ### Network
 
-**Network**, beside it over the same pane, has the chat’s connections: whether anything leaves your Mac, which sites the chat has reached and why, and how much went each way.
+**Network**, beside it over the same pane, has the chat's connections: whether anything leaves your Mac, which sites the chat has reached and why, and how much went each way.
 
-- **Block Internet** runs the harness and what it starts in a sandbox that reaches only this Mac and the local model. Only the model's own requests reach the model's server, which has the internet itself. It doesn't cover a proxy or tunnel that already runs on this Mac; [the guide](docs/guide.md#network) says what else is outside it.
+- **Block Internet** runs the harness and what it starts in a sandbox that reaches only this Mac and the local model. The model's server has the internet itself, so it gets only the model's own requests from such a chat. It doesn't cover a proxy or a tunnel that already runs on this Mac; [the guide](docs/guide.md#block-internet) says what else stays open. OpenClaw can't be held this way.
 - **Your Sites** lets single sites through while the internet is blocked, or blocks single ones while it is open, for one chat or for a project's new chats. A stopped attempt has **Allow…** beside it.
 - **Skip Statistics and Updates** asks the harness, through its own switches, to do without both.
 
@@ -219,7 +213,7 @@ The [full guide](docs/guide.md) has the rest, from every key to every pane of Se
 - **Your repositories.** The app commits and merges only when you choose **Commit…** or **Merge Back…**, and it never pushes.
 - **What a harness, its tools and your scripts connect to is up to them.** The Network page shows you, and **Block Internet** keeps them to this Mac, within the limits above.
 
-[What stays on your Mac](docs/guide.md#what-stays-on-your-mac) in the guide names every file the app reads or keeps, and every request it makes.
+[What stays on your Mac](docs/guide.md#what-stays-on-your-mac) in the guide names what the app reads and keeps, and every request it makes. [Removing Shellstar](docs/guide.md#removing-shellstar) says how to remove that.
 
 ## Development
 

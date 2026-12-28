@@ -379,6 +379,22 @@ extension Tests {
         let told = standing.tell(standing.shown!)
         standing.stand((name: "Place Order", times: 6, key: false))
         check(told && standing.shown?.count == 6 && !standing.tell(standing.shown!), "It goes on counting, told once")
+        standing.record(clicked, at: at(1))
+        for step in 1 ... 2 { standing.record(ran("on \(step)", "x"), at: at(2)) }
+        check(standing.shown?.count == 6, "Two other steps may be part of it")
+        standing.record(ran("on 3", "x"), at: at(3))
+        check(standing.shown == nil && standing.ending == nil, "Three, none of them in the browser, and it has moved on")
+        standing.stand((name: "Place Order", times: 7, key: false))
+        check(standing.shown?.count == 7 && !standing.tell(standing.shown!), "The next click brings it back, and nobody is called twice")
+        // The steps of another agent are not its own.
+        var clicks = clicked
+        clicks.agent = "a"
+        standing.record(clicks, at: at(4))
+        for step in 1 ... 5 { standing.record(acts("b", "on \(step)"), at: at(5)) }
+        check(standing.shown?.count == 7, "Another agent that goes on hides no circle: \(String(describing: standing.shown))")
+        for step in 6 ... 12 { standing.record(acts("b", "on \(step)"), at: at(6)) }
+        check(standing.shown == nil, "but once the others have gone on for long it goes")
+        standing.stand((name: "Place Order", times: 8, key: false))
         standing.stand(nil)
         check(standing.shown == nil, "Something else done in the browser ends it")
         var failedEdit = ran("edit 9", nil, file: "g")

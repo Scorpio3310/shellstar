@@ -151,6 +151,8 @@ struct StuckWatch: Sendable {
     private var loose: Set<String> = []
     private var reply: StuckFinding?
     private var click: StuckFinding?
+    /// The agent whose click it was, and how many other steps it and the rest have done since.
+    private var clicker = "", away = 0, others = 0
     /// The findings of the turn, in the order they came.
     private var order: [String] = []
     private var dismissed: Set<String> = []
@@ -175,9 +177,11 @@ struct StuckWatch: Sendable {
         if step.loose == true {
             let fresh = loose.insert(step.call).inserted && step.changes == true
             for other in tracks.keys { tracks[other]?.idle += 1; if fresh { tracks[other]?.renew() } }
+            others += 1
             return update()
         }
         let who = step.agent ?? ""
+        if step.clicks == true { (clicker, away, others) = (who, 0, 0) } else if who == clicker { away += 1 } else { others += 1 }
         var track = tracks[who] ?? Track()
         for other in tracks.keys where other != who { tracks[other]?.idle += 1 }
         let known = track.calls[step.call]
@@ -227,8 +231,9 @@ struct StuckWatch: Sendable {
     }
 
     /// The browser's own count of the same click or key, with nothing seen of it (`BrowserHub.Still`). Nil once the agent did
-    /// something else there.
+    /// something else there. What it does elsewhere the browser doesn't see: after three such steps this goes too, until it clicks again.
     mutating func stand(_ step: (name: String, times: Int, key: Bool)?) {
+        (away, others) = (0, 0)
         click = step.flatMap { $0.times >= Self.repeats ? StuckFinding(kind: .clicking, count: $0.times, name: $0.name, key: $0.key, subject: "clicking " + $0.name) : nil }
         update()
     }
@@ -286,7 +291,7 @@ struct StuckWatch: Sendable {
 
     private mutating func update() {
         var found = tracks.keys.sorted().flatMap { self.found($0) }
-        if let click { found.append(click) }
+        if let click, away < Self.past, others < Self.past * max(1, tracks.count) { found.append(click) }
         if let reply { found.append(reply) }
         found.sort { ($0.kind, $0.subject) < ($1.kind, $1.subject) }
         for finding in found where !order.contains(finding.subject) { order.append(finding.subject) }

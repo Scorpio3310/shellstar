@@ -11,11 +11,33 @@ extension Tests {
     private static func words(_ text: AttributedString?) -> String { text.map { String($0.characters) } ?? "" }
 
     static func updateWindow(_ root: URL) async throws {
+        updateBetween()
         try updateRows()
         updateIcons()
         updateGreetings()
         try await updateGreeting()
         try await updateWindowShown(root)
+    }
+
+    /// Somebody who is more than one version behind hears of those between, from the list that was asked for anyway.
+    private static func updateBetween() {
+        func release(_ version: String, _ prerelease: Bool = false) -> UpdateRelease { var one = updateRelease(version, ""); one.prerelease = prerelease; return one }
+        let list = ["1.0.6-beta.1", "1.0.5", "1.0.4", "1.0.4-beta.2", "1.0.3", "1.0.2"].map { release($0, $0.contains("beta")) }
+        func between(_ running: String, _ newest: String, _ channel: UpdateChannel = .stable) -> [String] { UpdateFeed.between(list, running, release(newest), channel: channel) }
+        check(between("1.0.3", "1.0.5") == ["1.0.4"] && between("1.0.4", "1.0.5") == [] && between("1.0.2", "1.0.5") == ["1.0.3", "1.0.4"] && between("1.0.5", "1.0.5") == [] && between("dev", "1.0.5") == [],
+              "The versions between are those that came out after the one that runs, the oldest first")
+        check(between("1.0.3", "1.0.6-beta.1", .beta) == ["1.0.4-beta.2", "1.0.4", "1.0.5"], "On Beta the betas are among them, on Stable they are not")
+        var offered = list[1]
+        offered.between = ["1.0.4"]
+        check(UpdateFeed.offer(list, running: "1.0.3") == .found(offered) && UpdateFeed.offer(list, running: "1.0.5") == .none, "What GitHub's list has to offer comes with them")
+        func says(_ versions: [String]) -> (words: String, links: [String]) {
+            var one = release("1.2.0")
+            one.between = versions
+            return (one.alsoNew.map { String($0.characters) } ?? "nothing", one.alsoNew?.runs.filter { $0.link == UpdateFeed.page }.map { String(one.alsoNew![$0.range].characters) } ?? [])
+        }
+        check(says([]).words == "nothing" && says(["1.0.4"]) == ("1.0.4 is new to you too.", ["1.0.4"]) && says(["1.0.4", "1.0.5"]).words == "1.0.4 and 1.0.5 are new to you too."
+              && says(["1.0.4", "1.0.5", "1.0.6"]).words == "1.0.4, 1.0.5 and 1.0.6 are new to you too." && says(["1.0.4", "1.0.5", "1.0.6", "1.1.0"]) == ("4 versions before it are new to you too.", ["4 versions before it"]),
+              "One line names them, with a link to the releases' page, and many by their number: \(says(["1.0.4", "1.0.5"]).words)")
     }
 
     // MARK: Rows
@@ -56,6 +78,17 @@ extension Tests {
               && mixed?.title.runs.contains { $0.inlinePresentationIntent == .code } == true, "A row's title is neither bold nor a link, and a command in it still looks like one")
         check(rows("- **A page.** See [it](https://github.com/x) or [this](file:///etc/hosts).").first?.text?.runs.compactMap(\.link).map(\.absoluteString) == ["https://github.com/x"], "Links that open are links to web pages over https alone")
 
+        // A picture as GitHub writes it when it is dropped into the notes.
+        let dropped = "<img width=\"1360\" height=\"533\" alt=\"Image\" src=\"https://github.com/user-attachments/assets/1a2b#clock,hare\" />"
+        let pictured = ReleaseRows(dropped + "\n\n### New\n\n- **One.** First.\n- **Two.** Second. " + dropped + "\n\n" + dropped + "\n\n### Mended\n\n- Three")
+        check(pictured?.rows.map { words($0.title) } == ["One", "Two", "1 thing mended"] && words(pictured?.rows[1].text).trimmingCharacters(in: .whitespaces) == "Second." && pictured?.foot == [] && pictured?.rows.map(\.symbol) == ["clock", "hare", "checkmark"],
+              "A picture that was dropped into the notes stands nowhere as HTML, and carries the icons as well: \(pictured?.rows.map { [words($0.title), words($0.text)] } ?? [])")
+        check(ReleaseRows("### New\n- One\n\n![A look](https://example.com/a.png)\n\n### Mended\n- Two")?.rows.count == 2, "Nor does one of Markdown's among the items turn the rows into text")
+        let said = ReleaseNotes.blocks("<!-- For\nthe next one -->\n<p align=\"center\">\n<IMG src='https://example.com/a b.png' alt='The [new] window'>\n</p>\n\nWords, 1 < 2.\n\n<https://example.com>")
+        check(said.count == 3 && said[0] == .paragraph(ReleaseNotes.inline("![The new window](https://example.com/a%20b.png)")) && said[1] == .paragraph(ReleaseNotes.inline("Words, 1 < 2.")) && said[2] == .paragraph(ReleaseNotes.inline("<https://example.com>")),
+              "In notes that are shown as text it says what the picture shows, and lines of nothing but tags go: \(said)")
+        check(ReleaseNotes.blocks(dropped + "\n\nWords") == [.paragraph(ReleaseNotes.inline("Words"))], "One without words leaves no empty line there")
+
         // Notes of other shapes are text.
         for (notes, what) in [("", "none"), ("Fixes", "words alone"), ("- One\n- Two", "no heading"), ("## New\n- One\n## Good to know\n- Two", "another heading"), ("## New\nWords first.\n- One", "words before the items"),
                               ("## New\n- One\n\nWords.\n\n## Mended\n- Two", "words between"), ("## New\n1. One", "numbers"), ("## New\n- One\n1. Two", "numbers after the items"), ("## Mended\n- Two\n## New\nWords alone.", "words in the place of items"), ("## New\n## Mended", "no item"), ("## New\n- One\n## New\n- Two", "a heading twice")] {
@@ -66,6 +99,10 @@ extension Tests {
         let end = ReleaseRows("## New\n- One\n\n[Every change](https://github.com/x) has the rest.")
         check(end?.foot.map(words) == ["Every change has the rest."], "A line after the last item stands under the rows")
         let long = ReleaseRows("## New\n" + String(repeating: "- **An item.** Of the notes\n", count: 10_000))
+        let home = URL(string: "https://github.com/Scorpio3310/shellstar/releases/tag/v1.0.4")!, linked = ReleaseRows("### New\n" + String(repeating: "- **One item.** More.\n", count: 10_000), page: home)
+        check(linked?.foot.count == 1 && words(linked?.foot.first) == ReleaseNotes.rest && linked?.foot.first?.runs.compactMap(\.link) == [home]
+              && ReleaseNotes.blocks(String(repeating: "Words\n\n", count: 10_000), page: home).last == .paragraph(ReleaseNotes.rest(on: home)) && ReleaseNotes.rest(on: URL(string: "http://example.com")).runs.allSatisfy { $0.link == nil },
+              "Where they are cut there is a link to the release's page")
         check((long?.rows.count ?? 0) < 1000 && long?.foot.map(words) == [ReleaseNotes.rest], "Notes of 270,000 characters are cut after 20,000 here too, and say so under the rows")
     }
 
@@ -229,6 +266,18 @@ extension Tests {
         try await settle(window)
         shown = elements(window)
         check(button("Download") != nil && button("Install and Relaunch") == nil && shown.contains { $0.text == UpdatePlace.translocated.reason }, "A copy that can't replace itself says why, and offers Download")
+
+        // Two versions behind.
+        check(!shown.contains { $0.text.contains("new to you too") }, "Of versions between nothing is said where there is none")
+        let one = window.frame.height
+        var second = updateRelease("1.0.5", notes)
+        second.between = ["1.0.4"]
+        updates.phase = .available(second)
+        try await settle(window)
+        shown = elements(window)
+        let too = shown.first { $0.text == "1.0.4 is new to you too." }, download = button("Download")
+        check(too != nil && window.frame.height > one && download.flatMap { button in too.map { $0.frame.minY >= button.frame.maxY && $0.frame.maxY <= (shown.first { $0.text == titles[5] }?.frame.minY ?? 0) } } == true,
+              "One is named under the rows and over the buttons: \(too?.frame ?? .zero)")
 
         // Another version: nothing of the last one's stays open.
         _ = button(titles[0])?.press()

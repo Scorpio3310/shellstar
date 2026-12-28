@@ -24,8 +24,8 @@ struct ReleaseRows: Equatable {
     let foot: [AttributedString]
 
     /// Nil where the notes have another shape. What stands before the first heading, the release's picture, isn't shown.
-    init?(_ notes: String) {
-        let blocks = ReleaseNotes.blocks(notes)
+    init?(_ notes: String, page: URL? = nil) {
+        let blocks = ReleaseNotes.blocks(notes, page: page)
         guard let first = blocks.firstIndex(where: { if case .heading = $0 { true } else { false } }) else { return nil }
         var parts: [Part: [AttributedString]] = [:], part = Part.new, foot: [AttributedString] = []
         for block in blocks[first...] {
@@ -39,6 +39,8 @@ struct ReleaseRows: Equatable {
                 guard foot.isEmpty else { return nil }
                 parts[part]?.append(text)
             case .paragraph(let text):
+                // A picture among the items isn't shown either.
+                if text.runs.allSatisfy({ $0.imageURL != nil }) { continue }
                 guard parts[part]?.isEmpty == false else { return nil }
                 foot.append(text)
             case .numbered: return nil
@@ -58,11 +60,11 @@ struct ReleaseRows: Equatable {
     private enum Part: String { case new, mended }
 
     /// The rows of the notes that were read last: the window is drawn again and again as a download goes on.
-    @MainActor private static var last: (notes: String, rows: ReleaseRows?)?
-    @MainActor static func shown(_ notes: String) -> ReleaseRows? {
-        if let last, last.notes == notes { return last.rows }
-        let made = ReleaseRows(notes)
-        last = (notes, made)
+    @MainActor private static var last: (notes: String, page: URL?, rows: ReleaseRows?)?
+    @MainActor static func shown(_ notes: String, page: URL? = nil) -> ReleaseRows? {
+        if let last, last.notes == notes, last.page == page { return last.rows }
+        let made = ReleaseRows(notes, page: page)
+        last = (notes, page, made)
         return made
     }
 
@@ -115,7 +117,7 @@ struct ReleaseRows: Equatable {
     /// as SF Symbols' names in the order of the items under "New": `…/1.0.4.png#list.bullet,clock,terminal`. Nil in the place of
     /// one that this macOS doesn't have.
     static func symbols(_ notes: String) -> [String?] {
-        let head = notes.prefix(ReleaseNotes.most).split(separator: "\n", omittingEmptySubsequences: false).prefix { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }.joined(separator: "\n")
+        let head = ReleaseNotes.pictures(String(notes.prefix(ReleaseNotes.most))).split(separator: "\n", omittingEmptySubsequences: false).prefix { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }.joined(separator: "\n")
         guard let picture = head.firstMatch(of: /!\[[^\]]*\]\(\s*<?[^)\s>#]*#([^)\s>"]+)/) else { return [] }
         return picture.1.split(separator: ",", omittingEmptySubsequences: false).prefix(100).map { part in
             let name = part.trimmingCharacters(in: .whitespaces)

@@ -127,6 +127,17 @@ struct UpdateRelease: Equatable, Sendable {
     let digest: String?
     /// Whether GitHub marks it as a pre-release. Only the Stable channel reads it: see `UpdateChannel.takes`.
     var prerelease = false
+    /// The versions between the one that runs and this one, the oldest first: what they brought is new to the person too.
+    var between: [String] = []
+
+    /// The line that says so, with a link to the releases' page. Nil when there is none between.
+    var alsoNew: AttributedString? {
+        let names = between.map { AppVersion.words($0) }
+        guard let last = names.last else { return nil }
+        var words = AttributedString(names.count == 1 ? last : names.count < 4 ? names.dropLast().joined(separator: ", ") + " and " + last : "\(names.count) versions before it")
+        words.link = UpdateFeed.page
+        return words + AttributedString(names.count == 1 ? " is new to you too." : " are new to you too.")
+    }
 }
 
 /// Which releases the app's own updates take, as Settings › About › Update Channel chooses. Stable at first.
@@ -298,6 +309,24 @@ enum UpdateFeed {
             .max { $0.version < $1.version }?.release
     }
 
+    /// The versions on the channel that came out between the one that runs and `release`, the oldest first, as far as the list goes.
+    static func between(_ releases: [UpdateRelease], _ running: String, _ release: UpdateRelease, channel: UpdateChannel = .stable) -> [String] {
+        guard let current = AppVersion(running), let newest = AppVersion(release.version) else { return [] }
+        let channel = channel.effective(running: running)
+        var found: [AppVersion: String] = [:]
+        for one in releases {
+            if let version = AppVersion(one.version), version > current, version < newest, channel.takes(version, flagged: one.prerelease) { found[version] = one.version }
+        }
+        return found.sorted { $0.key < $1.key }.map(\.value)
+    }
+
+    /// What a list of releases means for the version that runs: the newest one for it, with those between, or none.
+    static func offer(_ releases: [UpdateRelease], running: String, channel: UpdateChannel = .stable) -> UpdateCheck {
+        guard var release = newest(in: releases, than: running, channel: channel) else { return .none }
+        release.between = between(releases, running, release, channel: channel)
+        return .found(release)
+    }
+
     /// Asks the list for a release newer than `running` on the channel. No answer, a refusal and an answer that cannot
     /// be read are problems to report; 404 is an answer: there is nothing to have.
     @concurrent static func ask(_ url: URL, running: String, channel: UpdateChannel = .stable, timeout: TimeInterval = 15) async -> UpdateCheck {
@@ -317,7 +346,7 @@ enum UpdateFeed {
             }
         } catch { return .failed(.unreachable) }
         guard let found = releases(in: data, loopback: url.scheme == "http" && loopback(url)) else { return .failed(.unreadable) }
-        return newest(in: found, than: running, channel: channel).map(UpdateCheck.found) ?? .none
+        return offer(found, running: running, channel: channel)
     }
     /// A session that keeps nothing: no cookie, no cache, no credential. Its only words about the app are its name
     /// and version, in the User-Agent that GitHub asks every request to have, and nothing about the person.

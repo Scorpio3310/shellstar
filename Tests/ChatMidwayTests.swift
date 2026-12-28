@@ -440,6 +440,29 @@ extension Tests {
         check(early != .refused && held == 1 && agent.words.last == "/steer " + ChatMidway.told("Also the tax") && users(chat) == ["Go", "“I look.”", "a", "Also the tax"] && chat.openTurn != nil,
               "hermes: the message goes as /steer once a call is under way, and what Hermes says of it isn't shown: \(held) \(agent.words) \(users(chat))")
         await engine.stop()
+        // One that Hermes hasn't answered by the step's end isn't said to be read: a Stop gives it back, and the turn's end doesn't.
+        for stops in [false, true] {
+            let slow = MidwayBox<AcpJSON?>(nil)
+            agent = StepAgent("hermes", takes: { _, said in slow.set(said) })
+            (engine, watch) = try await begun(agent, "hermes")
+            agent.begin("a")
+            await watch.wait { $0.item("a") != nil }
+            _ = try await engine.add(message("Also the tax"), stopping: false)
+            _ = await commandSoon { slow.value != nil }
+            agent.end("a")
+            try await Task.sleep(for: AcpEngine.pause + .milliseconds(80))
+            let quiet = users(watch.chat)
+            if stops {
+                agent.program.words("Your /steer was not sent because the turn was stopped: Also the tax")
+                await engine.interrupt()
+            } else {
+                if let said = slow.value { agent.over(said) }
+                agent.over(0)
+            }
+            chat = await watch.wait { $0.openTurn == nil }
+            check(quiet == ["Go", "a"] && users(chat) == ["Go", "a"] + (stops ? [] : ["Also the tax"]), "hermes: one it hasn't answered yet isn't read, \(stops ? "and a Stop leaves it to the chat" : "and is by the turn's end"): \(quiet) \(users(chat))")
+            await engine.stop()
+        }
 
         // Qwen Code asks for it.
         agent = StepAgent("qwen")

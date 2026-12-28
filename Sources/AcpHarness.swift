@@ -252,8 +252,10 @@ enum AcpHarness {
     static func run(_ update: AcpJSON) -> AcpJSON? { update["_meta"]?["goose"]?["activeRunId"] }
     /// Whether Goose says a message of the person's back that it was given while it worked.
     static func steered(_ update: AcpJSON) -> Bool { update["_meta"]?["goose"]?["steer"]?.bool == true }
-    /// Hermes Agent's word that it has the message, which it says in the reply.
-    static func addedWords(_ harness: String, _ text: String) -> Bool { harness == "hermes" && text.hasPrefix("\u{23E9} Steer queued for the active turn: ") }
+    /// Hermes Agent's word that it has the message, or that a Stop kept it from the model, which it says in the reply. The composer has it then.
+    static func addedWords(_ harness: String, _ text: String) -> Bool {
+        harness == "hermes" && ["\u{23E9} Steer queued for the active turn: ", "Your /steer was not sent because the turn was stopped: "].contains(where: text.hasPrefix)
+    }
 
     /// Words an agent says in its reply that only say the turn was stopped, which the column says already: Copilot
     /// CLI's "Info: Operation cancelled by user", glued to the reply it cut short.

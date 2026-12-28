@@ -641,8 +641,9 @@ actor AcpEngine: ChatEngine {
         steps += 1
         let step = steps
         guard stands else { return }
-        // The agent gives the model what it has by itself. Goose says so (`user`).
-        if adding != .steers { readGiven() }
+        // The agent gives the model what it has by itself. Goose says so (`user`), and Hermes Agent has it once it has answered: until then
+        // it may stay for the step after, or for the next prompt, which Hermes begins with it before the turn is over.
+        if adding != .steers { readGiven(answered: adding == .command) }
         guard added.contains(where: { !$0.given }), adding != .asks else { return }
         Task {
             try? await Task.sleep(for: Self.pause)
@@ -664,8 +665,8 @@ actor AcpEngine: ChatEngine {
     private var stands: Bool { turn.map { $0 != stopped && !busy($0) } ?? false }
 
     /// The messages the agent had are with the model now.
-    private func readGiven(_ most: Int = .max) {
-        let read = added.filter(\.given).prefix(most)
+    private func readGiven(_ most: Int = .max, answered: Bool = false) {
+        let read = added.filter { one in one.given && !(answered && one.request.map { prompts[$0] != nil } ?? false) }.prefix(most)
         guard !read.isEmpty else { return }
         added.removeAll { one in read.contains { $0.id == one.id } }
         for one in read {

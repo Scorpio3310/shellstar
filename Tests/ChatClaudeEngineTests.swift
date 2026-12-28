@@ -1090,9 +1090,9 @@ extension Tests {
 
     static func chatClaudePlansAndRewinds() async throws {
         let plan = "# Plan\\n\\n1. Test\\n2. Ship"
-        func planned(_ option: ChatApproval.Option, saying words: String = "") async throws -> (ClaudeScript, ClaudeEngineLog) {
+        func planned(_ option: ChatApproval.Option, saying words: String = "", input: String? = nil) async throws -> (ClaudeScript, ClaudeEngineLog) {
             let (engine, script, log) = try await scripted(.plan)
-            script.play([asking("p1", tool: "ExitPlanMode", input: #"{"plan":"\#(plan)","planFilePath":"/tmp/plan.md"}"#, call: "toolu_plan")])
+            script.play([asking("p1", tool: "ExitPlanMode", input: input ?? #"{"plan":"\#(plan)","planFilePath":"/tmp/plan.md"}"#, call: "toolu_plan")])
             check(await log.wait { $0.pendingApproval != nil }, "A plan waits for its answer")
             try await engine.respond(to: "p1", with: option, saying: words)
             return (script, log)
@@ -1115,6 +1115,14 @@ extension Tests {
         check(silent.answer(to: "p1")?["response"]?["message"]?.string?.hasPrefix("The person did not accept the plan yet") == true
               && silent.answer(to: "p1")?["response"]?["interrupt"] == nil,
               "Keep planning without words asks the model to ask what to change")
+        // Claude Code sends no plan where its file was not written (Keep to This Folder) or can't be read.
+        for (input, words) in [("{}", ""), (#"{"plan":" \n","planFilePath":"/tmp/plan.md"}"#, "Two steps")] {
+            let (bare, log) = try await planned(.deny, saying: words, input: input)
+            let asked = log.events.compactMap { if case .approval(_, let approval) = $0 { approval } else { nil } }.first
+            let told = bare.answer(to: "p1")?["response"]?["message"]?.string ?? ""
+            check(asked?.planless == true && asked?.summary == "Start without a plan" && asked?.options == [.session, .once, .deny], "no plan: the approval knows that none came: \(String(describing: asked))")
+            check(told.hasPrefix("The person was shown no plan") && told.hasSuffix("then call this tool again.") && told.contains("They said: Two steps") == !words.isEmpty, "no plan: the model is asked for it: \(told)")
+        }
 
         // Going back to before a message: the files first, then the conversation.
         let (engine, script, _) = try await scripted(patience: .milliseconds(800))

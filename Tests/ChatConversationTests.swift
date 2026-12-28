@@ -378,6 +378,22 @@ extension Tests {
         var started = approval
         started.resolution = .chosen(.session)
         check(ChatApprovalWords.planned(started) == "Started on the plan, accepting edits", "A plan started on says how")
+
+        // A card without a plan says so, and offers no start on one.
+        for blank in ["", " \n\t"] {
+            var bare = approval
+            bare.plan = blank
+            check(bare.planless && ChatApprovalWords.planTitle(bare, harness: "claude") == "Claude Code sent no plan" && ChatApprovalWords.planRefusal(bare) == "Ask for the Plan"
+                  && ChatApprovalWords.planStart(bare) == "Start Anyway" && ChatApprovalWords.start(bare) == .once, "no plan: the card says that none came, and would ask before each change")
+            bare.resolution = .chosen(.deny)
+            check(ChatApprovalWords.planned(bare) == "Asked for the plan" && ChatApprovalWords.planned(bare, feedback: "Two steps") == "Kept planning: Two steps", "no plan: its line says what was asked for")
+            bare.resolution = .chosen(.once)
+            check(ChatApprovalWords.planned(bare) == "Started without a plan, asking first", "no plan: and that it was started without one")
+        }
+        var whole = approval
+        whole.plan = "1. Test"
+        check(!approval.planless && !whole.planless && ChatApprovalWords.planTitle(whole, harness: "claude") == "Start on this plan?" && ChatApprovalWords.planRefusal(whole) == "Keep Planning"
+              && ChatApprovalWords.planStart(whole) == "Start" && ChatApprovalWords.start(whole) == .session, "A card with its plan is as it was")
         check(ChatTimes.length(41) == "41 s" && ChatTimes.length(125) == "2 min 5 s" && ChatTimes.length(3_720) == "1 h 2 min",
               "How long a turn took, in a few words")
     }
@@ -1227,6 +1243,10 @@ extension Tests {
         check(ChatApprovalWords.planKey(.session, first: true, feedback: "", finding: false) == .command
               && ChatApprovalWords.planKey(.once, first: true, feedback: "", finding: false) == .command
               && ChatApprovalWords.planKey(.deny, first: true, feedback: "", finding: false) == .escape, "A plan's keys")
+        check(ChatApprovalWords.planKey(.session, first: true, feedback: "", finding: false, planless: true) == .none
+              && ChatApprovalWords.planKey(.once, first: true, feedback: "", finding: false, planless: true) == .none
+              && ChatApprovalWords.planKey(.deny, first: true, feedback: "", finding: false, planless: true) == .escape
+              && ChatApprovalWords.planKey(.deny, first: true, feedback: "Smaller steps", finding: false, planless: true) == .command, "no plan: nothing starts by a key, and saying no is as it was")
         check(ChatApprovalWords.planKey(.deny, first: true, feedback: "Smaller steps", finding: false) == .command
               && ChatApprovalWords.planKey(.once, first: true, feedback: "Smaller steps", finding: false) == .none
               && ChatApprovalWords.planKey(.session, first: true, feedback: "Smaller steps", finding: false) == .none,

@@ -340,6 +340,9 @@ struct ChatApproval: Equatable, Sendable {
     /// and its answers are a plan's: `session` starts on it accepting edits, `once` starts asking before edits, and
     /// `deny` keeps planning, with what the person wrote (see `ChatEngine.respond(to:with:saying:)`).
     var plan: String? = nil
+    /// It asks to start, and no plan came with it. Claude Code sends what its own file of the plan holds, and nothing where
+    /// that was not written or can't be read.
+    var planless: Bool { plan.map { $0.allSatisfy(\.isWhitespace) } ?? false }
     /// What an answer that is remembered saves or lets through, in the harness's own words, one for each rule: Claude
     /// Code's `Bash(npm run:*)`, the words a command starts with for Codex. Empty where the harness says none.
     var rules: [String] = []

@@ -10,6 +10,8 @@
 //   [ask]            an AskUserQuestion call, then text that repeats the answer ("You answered (error): …" when the
 //                    call was refused); [ask multi] one question of several choices, [ask two] both questions
 //   [todo]           a TodoWrite plan, then text
+//   [plan]           in Plan mode: the plan into the file Claude Code names for it, then ExitPlanMode without a word, as models
+//                    do; [plan said] gives it in the reply instead of the file. Then text that repeats the answer
 //   [think]          a thinking block, then text
 //   [slow]           text that streams for about 15 seconds (for interrupts)
 //   [workflow <n> <command>]  a Workflow call with n agents side by side, each of which makes a Bash call with the command
@@ -71,7 +73,7 @@ const checks = { question: 'Which checks should run?', header: 'Checks', multiSe
 function plan(body) {
   const { prompt, results, lastResult, lastError } = scene(body);
   const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
-  const word = hasTools ? (prompt.match(/\[(bash|loop|write|many|edit|ask|todo|think|slow|late|tool|grep|glob|workflow|agents)(?:\s+([^\]]+))?\]/) || []) : [];
+  const word = hasTools ? (prompt.match(/\[(bash|loop|write|many|edit|ask|todo|plan|think|slow|late|tool|grep|glob|workflow|agents)(?:\s+([^\]]+))?\]/) || []) : [];
   const arg = (word[2] || '').trim();
   const id = 'toolu_fake' + String(count).padStart(4, '0');
   const tool = (name, input) => ({ type: 'tool_use', id, name, input });
@@ -112,6 +114,12 @@ function plan(body) {
     case 'todo':
       return results === 0 ? [tool('TodoWrite', { todos: [{ content: 'Read the notes', status: 'in_progress', activeForm: 'Reading the notes' },
         { content: 'Write the summary', status: 'pending', activeForm: 'Writing the summary' }] })] : [text('The plan is set.')];
+    case 'plan': {
+      const file = (JSON.stringify(body).match(/\/[^"\\]*?\/plans\/[^"\\\/ ]*?\.md/) || [])[0], said = arg === 'said';
+      const steps = [tool('ToolSearch', { query: 'select:ExitPlanMode' }), ...(said ? [] : [tool('Write', { file_path: file || 'no-plan-file.md', content: '# The plan\n\n1. Canned step\n' })]), tool('ExitPlanMode', {})];
+      if (results >= steps.length) return [text('Planning ended: ' + lastResult.trim().slice(0, 300))];
+      return said && results === steps.length - 1 ? [text('The plan: 1. Canned step.'), steps[results]] : [steps[results]];
+    }
     case 'think':
       return [{ type: 'thinking', thinking: 'The person wants a greeting. A short one will do.', signature: 'fake-signature-' + count }, text('Hi! I thought about it first.')];
     case 'grep': case 'glob': {

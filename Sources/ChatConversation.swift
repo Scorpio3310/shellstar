@@ -1121,13 +1121,14 @@ enum ChatApprovalWords {
         return .none
     }
     /// The same for a plan's answers: ⌘↩ Start, in the mode chosen beside it, and Esc Keep Planning; with what to
-    /// change written in the composer, ⌘↩ keeps planning with it, and Start takes none.
-    static func planKey(_ option: ChatApproval.Option, first: Bool, feedback: String, finding: Bool) -> ChatCardKey {
+    /// change written in the composer, ⌘↩ keeps planning with it, and Start takes none. Without a plan (`planless`)
+    /// nothing starts by a key.
+    static func planKey(_ option: ChatApproval.Option, first: Bool, feedback: String, finding: Bool, planless: Bool = false) -> ChatCardKey {
         guard first else { return .none }
         if !feedback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return option == .deny ? .command : .none }
         switch option {
         case .deny: return finding ? .none : .escape
-        case .session, .once: return .command
+        case .session, .once: return planless ? .none : .command
         case .always: return .none
         }
     }
@@ -1140,11 +1141,11 @@ enum ChatApprovalWords {
     static func planning(_ approval: ChatApproval) -> [ChatApproval.Option] {
         [.deny, .once, .session].filter(approval.options.contains)
     }
-    /// The modes a plan's Start can go on in, and the one chosen until the person picks another.
+    /// The modes a plan's Start can go on in, and the one chosen until the person picks another: Ask First where no plan came.
     static func starts(_ approval: ChatApproval) -> [ChatApproval.Option] { planning(approval).filter { $0 != .deny } }
     static func start(_ approval: ChatApproval) -> ChatApproval.Option? {
         let starts = starts(approval)
-        return starts.contains(.session) ? .session : starts.first
+        return starts.contains(.session) && !approval.planless ? .session : starts.first
     }
     /// An answer of a plan's card in words: the mode that the work goes on in, by the names of the composer's menu.
     static func plan(_ option: ChatApproval.Option) -> String {
@@ -1154,9 +1155,22 @@ enum ChatApprovalWords {
         case .deny: "Keep Planning"
         }
     }
+    /// What the card of a plan asks, its refusal and its start. Without a plan it asks for none to be started on.
+    static func planTitle(_ approval: ChatApproval, harness: String) -> String { approval.planless ? "\(name(harness)) sent no plan" : "Start on this plan?" }
+    static func planRefusal(_ approval: ChatApproval) -> String { approval.planless ? "Ask for the Plan" : plan(.deny) }
+    static func planStart(_ approval: ChatApproval) -> String { approval.planless ? "Start Anyway" : "Start" }
+    /// In the plan's place where none came: a model that can't write its file gives the plan in its reply.
+    static let noPlan = "It asks to start all the same. If the plan isn’t in its reply above, ask for it, or write below what to do instead."
     /// What an answer of a plan does, for its help.
-    static func planHelp(_ option: ChatApproval.Option, harness: String) -> String {
-        switch option {
+    static func planHelp(_ option: ChatApproval.Option, harness: String, planless: Bool = false) -> String {
+        if planless {
+            switch option {
+            case .session, .always: return "Start with no plan shown, and make changes without asking"
+            case .once: return "Start with no plan shown, and ask before each change"
+            case .deny: return "Ask \(name(harness)) for the plan, and start nothing"
+            }
+        }
+        return switch option {
         case .session, .always: "Start on the plan, and make its changes without asking"
         case .once: "Start on the plan, and ask before each change"
         case .deny: "Plan on. To say what to change, write it in the message field and press Return"
@@ -1165,11 +1179,11 @@ enum ChatApprovalWords {
     /// One line for a plan that has been answered, with what the person wrote when they asked for more planning.
     static func planned(_ approval: ChatApproval, feedback: String? = nil) -> String {
         switch approval.resolution {
-        case .chosen(.session), .chosen(.always): return "Started on the plan, accepting edits"
-        case .chosen(.once): return "Started on the plan, asking first"
+        case .chosen(.session), .chosen(.always): return approval.planless ? "Started without a plan, accepting edits" : "Started on the plan, accepting edits"
+        case .chosen(.once): return approval.planless ? "Started without a plan, asking first" : "Started on the plan, asking first"
         case .chosen(.deny):
             let words = (feedback ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return words.isEmpty ? "Kept planning" : "Kept planning: " + words
+            return words.isEmpty ? approval.planless ? "Asked for the plan" : "Kept planning" : "Kept planning: " + words
         case .cancelled: return "Plan not answered"
         case nil: return "Waiting"
         }
@@ -1816,7 +1830,7 @@ extension ChatSessionController {
     /// would lose the second with the first key.
     func hint(_ name: String, fits: (String) -> Bool = { _ in true }) -> String {
         if let waiting = answering {
-            return waiting.approval.plan != nil ? "Tell \(name) what to change in the plan…" : "Tell \(name) what to do instead…"
+            return waiting.approval.plan != nil && !waiting.approval.planless ? "Tell \(name) what to change in the plan…" : "Tell \(name) what to do instead…"
         }
         if questioned != nil { return "Answer in your own words…" }
         if ChatComposerAction.of(status, draft: "") == .stop { return (adds ? "Add" : "Queue") + " a message for \(name)…" }

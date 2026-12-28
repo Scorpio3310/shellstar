@@ -64,6 +64,9 @@
 #
 # "words", for claude, codex and qwen, answers a question with choices with a message from the composer.
 #
+# "plan", for claude, has a plan written into Claude Code's own file and put to the person, in an open and in a kept chat, where that
+# file can't be written: the card has the plan, or says that none came and what asks for it.
+#
 # "away", for each, leaves a chat alone by the window's own way, with the app's launcher (SHELLSTAR_LIVE_APP): done, stopped at a card and started
 # again, had to ask, the hour, in circles, and with the model's server away. SHELLSTAR_LIVE_NIGHTS=<words> takes only those, and "killed" is
 # one of its own: the app is killed in the middle, and this script counts what the harness still does.
@@ -81,7 +84,7 @@ fail() { echo "LIVE ${harness:-?} not run: $*" >&2; exit 2; }
 
 [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ] || fail "real harnesses run only in a virtual machine"
 [[ $version =~ ^(newest|installed|[0-9]+(\.[0-9]+){1,3})$ ]] || fail "$version is no version"
-case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" away"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" left"|*" words"|*" door"|*" outside"|*" speed"|*" shell"|*" midway"|*" notes"|"vibe hurry"|"copilot hurry"|"omp hurry"|"opencode hurry"|*" context"|"codex agents"|"vibe agents"|"opencode agents") ;; *) fail "the third word is more, for claude and codex, shared, search, history, words, files, stops, quit, left, speed, shell, midway or notes, agents for codex, vibe and opencode, or hurry for vibe, copilot, omp and opencode" ;; esac
+case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" away"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" left"|*" words"|"claude plan"|*" door"|*" outside"|*" speed"|*" shell"|*" midway"|*" notes"|"vibe hurry"|"copilot hurry"|"omp hurry"|"opencode hurry"|*" context"|"codex agents"|"vibe agents"|"opencode agents") ;; *) fail "the third word is more, for claude and codex, plan, for claude, shared, search, history, words, files, stops, quit, left, speed, shell, midway or notes, agents for codex, vibe and opencode, or hurry for vibe, copilot, omp and opencode" ;; esac
 [ "$steps" != speed ] || [ -n "${SHELLSTAR_LIVE_SERVER:-}" ] || fail "SHELLSTAR_LIVE_SERVER is no address of a model server"
 # What is written while a turn runs is read before the next answer, which has to take a moment, as with a real model.
 [ "$steps" != midway ] && [ "$steps" != notes ] || export SHELLSTAR_LIVE_THINKS=1200

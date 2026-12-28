@@ -83,6 +83,26 @@ extension Tests {
             check(told == ["respond a \(picked)"], "A plan: ⌘Return starts in the mode that stands beside Start, \(picked): \(told)")
             closed(window)
         }
+        // A card without a plan: ⌘Return and Return start nothing, and Esc says no as ever.
+        let harness = FakeChatEngine(harness: "claude"), talk = ChatSessionController(harness: "claude", folder: "/someone/cart", model: "m") { _ in harness }
+        var asked = ChatApproval(tool: nil, kind: .other, summary: "Start without a plan", options: [.session, .once, .deny])
+        asked.plan = ""
+        let approval = asked, chat = OpenChat.still(folder: "/someone/cart", model: "m", tool: "claude", phase: .running)
+        Task { try await talk.send("Plan it"); await harness.say(.approval(id: "a", approval)) }
+        _ = await until { talk.pendingApproval != nil }
+        check(talk.hint("Claude Code") == "Tell Claude Code what to do instead…", "no plan: the field speaks of none: \(talk.hint("Claude Code"))")
+        let window = keyWindow(ChatPlanCard(state: state, chat: chat, conversation: talk, id: "a", approval: approval, plan: "").frame(width: 600), CGSize(width: 600, height: 400))
+        try await settle(window)
+        press(window, .command)
+        press(window)
+        try await settle(window)
+        var told = await harness.asked.filter { $0.hasPrefix("respond") }
+        check(told.isEmpty, "no plan: nothing starts by the keyboard: \(told)")
+        press(window, escape: true)
+        try await settle(window)
+        told = await harness.asked.filter { $0.hasPrefix("respond") }
+        check(told == ["respond a deny"], "no plan: Esc says no: \(told)")
+        closed(window)
     }
 
     /// Custom Size: the size that stands in the fields, with the keyboard in a field as well, which keeps Return to itself.

@@ -569,6 +569,10 @@ extension Tests {
             try await liveWords(run)
             try run.finish(shape: nil, compared: false)
         }
+        if given["SHELLSTAR_LIVE_STEPS"] == "plan" {
+            await livePlan(run)
+            try run.finish(shape: nil, compared: false)
+        }
         if given["SHELLSTAR_LIVE_STEPS"] == "speed" {
             await liveSpeed(run)
             try run.finish(shape: nil, compared: false)
@@ -1237,6 +1241,25 @@ extension Tests {
             run.say("\(end) with \(kind == "agents" ? "agents" : kind == "unasked" ? "a command without asking" : "a command") at work\(way.map { ", \($0) by the app" } ?? "")", began && gone && session != nil && more == 0 && !busy && !asks && !anew && ended && went.ended && took < .seconds(5) && run.last(again).contains("Hello"),
                     "began \(began) gone \(gone) kept \(session != nil), by itself \(more) calls, the command again \(anew), agents \(agents), busy \(busy) asks \(asks), opened after \(opened), answered \(went.ended) after \(took), \(run.last(again)) \(notes)")
             await run.end(again)
+        }
+    }
+
+    /// Claude Code writes its plan into a file of its own and then asks to start with no word of it: in a kept chat that file can't
+    /// be written, and what comes has no plan.
+    @MainActor private static func livePlan(_ run: LiveRun) async {
+        for (name, kept, prompt) in [("open", false, "[plan]"), ("kept", true, "[plan]"), ("kept, in the reply", true, "[plan said]")] {
+            let chat = run.chat(permission: .plan, kept: kept), before = run.asked
+            let sending = Task { try? await chat.send(prompt + " Do it") }
+            guard await run.until(.seconds(60), { chat.pendingApproval != nil }), let card = chat.pendingApproval else { run.say("plan, \(name)", false, "no card, " + run.last(chat)); continue }
+            _ = await sending.value
+            let writes = chat.turns.flatMap(\.items).compactMap { if case .tool(let call) = $0.content, call.name == "Write" { call } else { nil } }
+            let shown = card.approval.planless ? "none" : card.approval.plan ?? "no card of a plan"
+            run.say("plan, \(name)", card.approval.planless == kept && (kept || shown.contains("1. Canned step")) && ChatApprovalWords.start(card.approval) == (kept ? .once : .session),
+                    "plan \(shown.debugDescription) title \(ChatApprovalWords.planTitle(card.approval, harness: run.harness).debugDescription) written \(writes.map { "\($0.status)" })")
+            do { try await chat.decide(card.id, .deny) } catch { run.say("plan, \(name), refused", false, "\(error)") }
+            let ended = await run.until(.seconds(60)) { chat.turns.last?.stop != nil && !chat.busy }, told = run.asked(after: before)
+            run.say("plan, \(name), refused", ended && told.contains("The person was shown no plan") == kept && told.contains("wants to keep planning"), run.last(chat))
+            await run.end(chat)
         }
     }
 

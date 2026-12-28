@@ -401,7 +401,7 @@ actor ClaudeStreamEngine: ChatEngine {
         let answer: ClaudeStreamPermissionAnswer = switch option {
         case .once where planning: ask.permission.allow(remember: [ClaudeStreamTools.mode(.ask)])
         case .session where planning, .always where planning: ask.permission.allow(remember: [ClaudeStreamTools.mode(.acceptEdits)])
-        case .deny where planning: ask.permission.deny(ClaudeStreamTools.keepPlanning(words))
+        case .deny where planning: ask.permission.deny(ClaudeStreamTools.keepPlanning(words, planless: ClaudeStreamTools.planless(ask.permission)))
         case .once: ask.permission.allow()
         case .session: ask.permission.allow(remember: ClaudeStreamTools.remembered(ask.permission.suggestions, always: false))
         case .always: ask.permission.allow(remember: ClaudeStreamTools.remembered(ask.permission.suggestions, always: true))
@@ -1682,7 +1682,7 @@ enum ClaudeStreamTools {
         case "WebFetch": named ? "Fetch \(title)" : "Fetch a page"
         case "WebSearch": named ? "Search the web for \(title)" : "Search the web"
         case "Glob", "Grep", "LS": named ? "Look for \(title)" : "Look through files"
-        case "ExitPlanMode": "Start on the plan"
+        case "ExitPlanMode": planless(permission) ? "Start without a plan" : "Start on the plan"
         case "Task", "Agent": named ? "Start an agent: \(title)" : "Start an agent"
         case "Workflow": named ? "Run a workflow: \(title)" : "Run a workflow"
         default: permission.title.map { TerminalText.plain($0, limit: 200) }.flatMap { $0.isEmpty ? nil : $0 }
@@ -1836,9 +1836,17 @@ enum ClaudeStreamTools {
     static func mode(_ mode: ClaudeStreamPermissionMode) -> ClaudeStreamJSON {
         .object(["type": .string("setMode"), "mode": .string(mode.rawValue), "destination": .string("session")])
     }
-    /// What the model reads when the person keeps planning: their words, or that it is to ask what to change.
-    static func keepPlanning(_ words: String) -> String {
+    /// It came without a plan: Claude Code sends what its file of the plan holds, and nothing where there is none to read.
+    static func planless(_ permission: ClaudeStreamPermission) -> Bool { (permission.input["plan"]?.string ?? "").allSatisfy(\.isWhitespace) }
+    /// What the model reads when the person keeps planning: their words, or that it is to ask what to change. Where no plan
+    /// came, that it is to show one, by the ways Claude Code itself names: its file, or the reply.
+    static func keepPlanning(_ words: String, planless: Bool = false) -> String {
         let said = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        if planless {
+            return "The person was shown no plan, as none came with this call, and wants to keep planning. "
+                + (said.isEmpty ? "" : "They said: " + said + "\n\n")
+                + "Write the whole plan to your plan file, or in your reply if that file can’t be written, and then call this tool again."
+        }
         return said.isEmpty ? "The person did not accept the plan yet and wants to keep planning. Ask what to change, or improve the plan."
             : "The person did not accept the plan and wants to keep planning. They said: " + said
     }

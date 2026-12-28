@@ -1143,7 +1143,7 @@ struct ChatPlanCard: View {
             ChatPlanLine(conversation: conversation, id: id,
                          words: ChatApprovalWords.planned(approval, feedback: conversation.feedback[id]),
                          accepted: approval.resolution.map { if case .chosen(let option) = $0 { option != .deny } else { false } } ?? false,
-                         plan: plan)
+                         plan: approval.planless ? ChatApprovalWords.planTitle(approval, harness: conversation.harness) + "." : plan)
         }
     }
 
@@ -1154,14 +1154,16 @@ struct ChatPlanCard: View {
         let keys = conversation.transcript.pendingApproval?.id == id
         // The mode Start goes on in, until the person picks another.
         let starts = ChatApprovalWords.starts(approval), start = conversation.starts[id] ?? ChatApprovalWords.start(approval)
-        return ChatAskingCard(symbol: "list.bullet.clipboard", title: "Start on this plan?", since: conversation.meter.clock.asked[id]) {
-            ChatPlanText(plan: plan)
+        // Where no plan came the card says so, and Start is neither blue nor on a key.
+        let planless = approval.planless
+        return ChatAskingCard(symbol: "list.bullet.clipboard", title: ChatApprovalWords.planTitle(approval, harness: conversation.harness), since: conversation.meter.clock.asked[id]) {
+            if planless { Text(ChatApprovalWords.noPlan).foregroundStyle(ChatInk.secondary).fixedSize(horizontal: false, vertical: true) } else { ChatPlanText(plan: plan) }
         } leading: {
             if approval.options.contains(.deny) {
                 // With what to change written, Keep Planning takes ⌘↩, and Start takes no keys.
                 let key = ChatApprovalWords.planKey(.deny, first: keys, feedback: words, finding: conversation.find.shown)
-                Button(ChatApprovalWords.plan(.deny)) { keepPlanning() }
-                    .help((words.isEmpty ? ChatApprovalWords.planHelp(.deny, harness: conversation.harness)
+                Button(ChatApprovalWords.planRefusal(approval)) { keepPlanning() }
+                    .help((words.isEmpty ? ChatApprovalWords.planHelp(.deny, harness: conversation.harness, planless: planless)
                            : "Plan on, and tell \(chat.harness.name) what you wrote below") + key.hint)
                     .modifier(ChatCardShortcut(key: key))
             }
@@ -1177,12 +1179,12 @@ struct ChatPlanCard: View {
                 }
             }
             if let start {
-                let key = ChatApprovalWords.planKey(start, first: keys, feedback: words, finding: conversation.find.shown)
+                let key = ChatApprovalWords.planKey(start, first: keys, feedback: words, finding: conversation.find.shown, planless: planless)
                 // The mode that stands beside it at the press: ⌘↩ may have the action of an earlier drawing.
-                let button = Button("Start") { if let start = conversation.starts[id] ?? ChatApprovalWords.start(approval) { answer(start) } }
-                    .help(ChatApprovalWords.planHelp(start, harness: conversation.harness) + key.hint)
+                let button = Button(ChatApprovalWords.planStart(approval)) { if let start = conversation.starts[id] ?? ChatApprovalWords.start(approval) { answer(start) } }
+                    .help(ChatApprovalWords.planHelp(start, harness: conversation.harness, planless: planless) + key.hint)
                     .modifier(ChatCardShortcut(key: key))
-                if words.isEmpty, conversation.sending == nil { button.buttonStyle(.borderedProminent) } else { button }
+                if words.isEmpty, conversation.sending == nil, !planless { button.buttonStyle(.borderedProminent) } else { button }
             }
         }
         .disabled(sending)

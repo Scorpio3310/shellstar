@@ -11,10 +11,12 @@ struct Speed: Equatable {
     var about = false
 
     /// "58 tok/s", "≈ 24 tok/s". An estimate has no tenths, but for a model so slow that they are most of it.
-    var text: String { (about ? "≈ " + (generation < 3 ? Speed.rounded(generation) : String(Int(generation.rounded()))) : Speed.rounded(generation)) + " tok/s" }
+    var text: String { (about ? "≈ " + (generation < 3 ? Speed.rounded(generation) : String(Speed.whole(generation))) : Speed.rounded(generation)) + " tok/s" }
     static func rounded(_ value: Double) -> String {
-        value < 10 ? String(format: "%.1f", value) : String(Int(value.rounded()))
+        value < 10 ? String(format: "%.1f", value) : String(whole(value))
     }
+    /// A speed in whole tokens, whatever a file or an engine gave for it.
+    static func whole(_ value: Double) -> Int { Int(min(max(0, value), 1e12).rounded()) }
 }
 
 /// How fast a model works at this very moment, as oMLX measures it over the last seconds.

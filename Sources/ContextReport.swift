@@ -124,7 +124,7 @@ struct ContextReport: Equatable, Sendable {
 extension ContextReport {
     /// Characters a token, roughly, for prose and code alike. Only the estimates use it: the totals are counted by the model.
     static let charactersPerToken = 4
-    static func tokens(characters: Int) -> Int { (max(0, characters) + charactersPerToken - 1) / charactersPerToken }
+    static func tokens(characters: Int) -> Int { characters > 0 ? (characters - 1) / charactersPerToken + 1 : 0 }
 
     /// An estimate around an exact total. `fixed` is the part of the total that does not grow with the conversation: the
     /// system prompt, the tools and the memory files. `memory` is what the memory files are thought to take of it, and
@@ -317,7 +317,7 @@ extension ContextReport {
     /// as in the status bar, and Codex's part is said apart (`usable`). Any other window of Codex's is the one it was
     /// given, and stands. `harness` when the window is the one Codex said.
     static func codexWindow(own: Int?, listed: Int?) -> (window: Int?, usable: Int?, harness: Bool) {
-        let own = own.flatMap { $0 > 0 ? $0 : nil }, listed = listed.flatMap { $0 > 0 ? $0 : nil }
+        let own = own.flatMap { $0 > 0 ? $0.asTokens : nil }, listed = listed.flatMap { $0 > 0 ? $0.asTokens : nil }
         guard let own else { return (listed, nil, false) }
         guard let listed, own < listed, abs(own - listed * codexShare / 100) <= 1 else { return (own, nil, true) }
         return (listed, own, false)

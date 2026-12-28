@@ -79,7 +79,7 @@ final class ChatSessionController {
     /// The app remembers a harness that was lost (`HarnessUnread`).
     @ObservationIgnored var lost: @MainActor (ChatUnread.Loss) -> Void = { _ in }
     /// The turns from before this run.
-    private(set) var earlier: [ChatTurn] = [] { didSet { earlierWeight = .of(earlier) } }
+    private(set) var earlier: [ChatTurn] = [] { didSet { earlierWeight = .of(earlier, harness: harness) } }
     @ObservationIgnored private var earlierWeight = ContextWeight()
     /// The turns the column showed before the harness said them again as it went on (`ChatCapabilities.replays`): what
     /// it says again may leave out some of what they had (see `carried`).
@@ -538,7 +538,7 @@ final class ChatSessionController {
         if compacted, let base = ledger.base, context < base.fixed || harness == "pi" && usage.prompt == nil { return }
         countedAt = date
         if counting != model { (ledger, counting) = (ContextLedger(), model) }
-        let last = ContextWeight.newest(transcript.turns, late: harness == "codex")
+        let last = ContextWeight.newest(transcript.turns, late: harness == "codex", harness: harness)
         // What came along with the messages matters only for telling the system prompt apart. Codex, OpenCode and Pi get a file's path alone.
         let known = ledger.base?.sure == true, pathsAlone = ["codex", "opencode", "pi"].contains(harness)
         let sent: [ChatUserMessage] = known ? [] : turns.flatMap(\.items).compactMap { if $0.parent == nil, case .user(let message) = $0.content { message } else { nil } }

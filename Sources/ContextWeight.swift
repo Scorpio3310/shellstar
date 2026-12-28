@@ -27,14 +27,17 @@ struct ContextWeight: Equatable, Sendable {
     }
     static func += (one: inout Self, other: Self) { one = one + other }
     private func with(_ other: Self, _ sign: Int) -> Self {
-        Self(user: user + sign * other.user, assistant: assistant + sign * other.assistant, calls: calls + sign * other.calls,
-             results: results + sign * other.results, summary: summary + sign * other.summary, count: count + sign * other.count, thinking: thinking + sign * other.thinking)
+        // However long a text is said to be, what comes of it can be added again.
+        func sum(_ one: Int, _ other: Int) -> Int { min(max(one, -Self.most), Self.most) + sign * min(max(other, -Self.most), Self.most) }
+        return Self(user: sum(user, other.user), assistant: sum(assistant, other.assistant), calls: sum(calls, other.calls), results: sum(results, other.results),
+                    summary: sum(summary, other.summary), count: sum(count, other.count), thinking: sum(thinking, other.thinking))
     }
+    private static let most = 1 << 56
 }
 
 extension ContextWeight {
-    /// One item's.
-    init(_ item: ChatItem) {
+    /// One item's, in a chat of `harness`.
+    init(_ item: ChatItem, harness: String = "") {
         guard item.parent == nil else { return }
         switch item.content {
         // With what goes along in the message: a file's text, an element's line.
@@ -45,7 +48,7 @@ extension ContextWeight {
         case .tool(let call):
             // Where a harness doesn't say a call's input, what it says of the call stands for it.
             calls = Self.length(call.name, comes: true) + Self.length(call.input.isEmpty ? call.title : call.input, comes: call.inputState == .streaming)
-            results = Self.said(of: call.output) ?? Self.length(call.output, comes: [.pending, .running].contains(call.status))
+            results = (harness == "hermes" ? Self.said(of: call.output) : nil) ?? Self.length(call.output, comes: [.pending, .running].contains(call.status))
             count = 1
         case .thinking(let thought): thinking = Self.length(thought.text, comes: thought.streaming)
         case .plan, .approval, .question, .notice, .compaction: break
@@ -62,24 +65,26 @@ extension ContextWeight {
         }
     }
     /// How long an output was that the harness says only the start of. Hermes Agent ends the first 500 characters of one with
-    /// "... (23996 chars total, truncated)", and the model has all of it (Hermes Agent 1.0.4).
+    /// "... (23996 chars total, truncated)", and the model has all of it (Hermes Agent 1.0.4). A page or a file may have such words as well, so they
+    /// are heard of Hermes Agent alone, and never for less than what is there nor for more than any context holds.
     private static func said(of output: String) -> Int? {
         guard output.utf8.count < 2_000, let end = output.range(of: " chars total, truncated)", options: .backwards),
               let start = output[..<end.lowerBound].range(of: "... (", options: .backwards) else { return nil }
-        return Int(output[start.upperBound ..< end.lowerBound])
+        guard let whole = Int(output[start.upperBound ..< end.lowerBound]), whole >= output.count else { return nil }
+        return min(whole, 1 << 26)
     }
     /// What came last in a conversation: the newest reply, back to the message or the tool results it answers, and what the replies
     /// before it thought since the person's message. `message`: that message, by its id.
     /// `late`: the count comes after the reply's own calls have ended, as Codex's does. What they gave back is then in the
     /// reply's `results`, as it is not in the context yet.
-    static func newest(_ turns: [ChatTurn], late: Bool = false) -> (reply: ContextWeight, turn: Int, message: String?) {
+    static func newest(_ turns: [ChatTurn], late: Bool = false, harness: String = "") -> (reply: ContextWeight, turn: Int, message: String?) {
         var reply = ContextWeight(), turn = 0, answered = false, ending = late
         for made in turns.reversed() {
             for item in made.items.reversed() where item.parent == nil {
                 switch item.content {
                 case .user: return (reply, turn, item.id)
                 case .compaction(let compaction) where compaction.came: return (reply, turn, nil)
-                case .tool(let call) where !answered && (ending || [.pending, .running].contains(call.status) && call.output.isEmpty): reply += ContextWeight(item)
+                case .tool(let call) where !answered && (ending || [.pending, .running].contains(call.status) && call.output.isEmpty): reply += ContextWeight(item, harness: harness)
                 case .tool: answered = true
                 case .assistant, .thinking:
                     ending = false
@@ -91,12 +96,12 @@ extension ContextWeight {
         return (reply, turn, nil)
     }
     /// Turns read back, from the last compaction on.
-    static func of(_ turns: [ChatTurn]) -> ContextWeight {
+    static func of(_ turns: [ChatTurn], harness: String = "") -> ContextWeight {
         var all = ContextWeight()
         for turn in turns.reversed() {
             for item in turn.items.reversed() {
                 if item.parent == nil, case .compaction(let compaction) = item.content, compaction.done { return all }
-                all += ContextWeight(item)
+                all += ContextWeight(item, harness: harness)
             }
         }
         return all

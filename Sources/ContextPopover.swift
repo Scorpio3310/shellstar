@@ -113,12 +113,12 @@ extension ContextPanel {
         init?(_ rows: [Row], harness: String, speed: Double?) {
             let before = rows.filter { $0.kind != .messages }, all = before.reduce(0) { $0 + $1.tokens }
             guard all > 0 else { return nil }
-            let speed = speed ?? 0, seconds = speed > 0 ? Double(all) / speed : 0, said = seconds >= 2 ? Self.time(Int(seconds.rounded())) : nil
+            let speed = speed ?? 0, seconds = speed > 0 ? Double(all) / speed : 0, said = (2 ..< 86_400).contains(seconds) ? Self.time(Int(seconds.rounded())) : nil
             tokens = all
             exact = before.allSatisfy { $0.exact == true }
             time = said
             help = "What \(harness), your instructions and Shellstar send before your first message. The engine reads it once and keeps it in its cache."
-                + (said.map { " \($0) at \(ContextPanel.number(Int(speed.rounded()))) tokens a second, as measured on this Mac." } ?? "")
+                + (said.map { " \($0) at \(ContextPanel.number(Speed.whole(speed))) tokens a second, as measured on this Mac." } ?? "")
         }
         /// "19 s", "1 min 20 s", "2 min".
         static func time(_ seconds: Int) -> String {

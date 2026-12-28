@@ -695,8 +695,8 @@ enum CodexHistory {
                 close(payload["reason"]?.string == "interrupted" ? .cancelled : .error(payload["reason"]?.string))
             case "token_count":
                 guard !waiting, let info = payload["info"], let last = info["last_token_usage"] else { return }
-                let input = last["input_tokens"]?.int ?? 0, cached = last["cached_input_tokens"]?.int ?? 0
-                let output = last["output_tokens"]?.int ?? 0, total = last["total_tokens"]?.int ?? 0
+                let input = (last["input_tokens"]?.int ?? 0).asTokens, cached = (last["cached_input_tokens"]?.int ?? 0).asTokens
+                let output = (last["output_tokens"]?.int ?? 0).asTokens, total = (last["total_tokens"]?.int ?? 0).asTokens
                 events.append(.usage(ChatUsage(input: max(0, input - cached), cachedInput: cached, output: output,
                                                context: total > 0 ? total : input + output, window: info["model_context_window"]?.int)))
             case "error":

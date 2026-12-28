@@ -298,7 +298,7 @@ struct ChatTranscript: Equatable, Sendable {
             turns[place.turn].items.remove(at: place.item)
             for (at, item) in turns[place.turn].items.enumerated() { places[item.id] = Place(turn: place.turn, item: at) }
             places[id] = nil
-            weight = .of(turns)
+            weight = .of(turns, harness: session.harness)
         }
     }
 
@@ -314,7 +314,7 @@ struct ChatTranscript: Equatable, Sendable {
         places[id] = Place(turn: turn, item: turns[turn].items.count)
         let item = ChatItem(id: id, content: fresh, parent: parent)
         turns[turn].items.append(item)
-        weight += ContextWeight(item)
+        weight += ContextWeight(item, harness: session.harness)
     }
     /// What the refs in a browser call's input are called.
     mutating func name(_ id: String, _ names: [String: String]) {
@@ -322,16 +322,16 @@ struct ChatTranscript: Equatable, Sendable {
     }
     private mutating func change(_ id: String, _ change: (inout ChatItem.Content) -> Void) {
         guard let place = places[id] else { return }
-        let before = ContextWeight(turns[place.turn].items[place.item])
+        let before = ContextWeight(turns[place.turn].items[place.item], harness: session.harness)
         change(&turns[place.turn].items[place.item].content)
-        weight += ContextWeight(turns[place.turn].items[place.item]) - before
+        weight += ContextWeight(turns[place.turn].items[place.item], harness: session.harness) - before
     }
     /// The same for an item that may be whole with it. One that was whole weighs what it did.
     private mutating func weigh(_ turn: Int, _ item: Int, _ change: (inout ChatItem.Content) -> Void) {
         guard ContextWeight.comes(turns[turn].items[item]) else { return change(&turns[turn].items[item].content) }
-        let before = ContextWeight(turns[turn].items[item])
+        let before = ContextWeight(turns[turn].items[item], harness: session.harness)
         change(&turns[turn].items[item].content)
-        weight += ContextWeight(turns[turn].items[item]) - before
+        weight += ContextWeight(turns[turn].items[item], harness: session.harness) - before
     }
 
     /// The person stops the turn: what fails in it from now on is what that ended.
@@ -445,7 +445,7 @@ struct ChatTranscript: Equatable, Sendable {
             for (item, entry) in made.items.enumerated() { places[entry.id] = Place(turn: turn, item: item) }
         }
         retrying = false
-        weight = .of(turns)
+        weight = .of(turns, harness: session.harness)
         settle()
     }
 
@@ -457,7 +457,7 @@ struct ChatTranscript: Equatable, Sendable {
         for (turn, made) in turns.enumerated() {
             for (item, entry) in made.items.enumerated() { places[entry.id] = Place(turn: turn, item: item) }
         }
-        weight = .of(turns)
+        weight = .of(turns, harness: session.harness)
         settle()
     }
 

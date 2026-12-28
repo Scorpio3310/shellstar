@@ -271,7 +271,7 @@ enum CodexStore {
         guard turn != nil || count != nil else { return nil }
         var facts = ChatFacts(model: Histories.word(turn?["model"], limit: 120), effort: Histories.word(turn?["effort"], limit: 16))
         if let last = (count?["info"] as? [String: Any])?["last_token_usage"] as? [String: Any] {
-            facts.tokens = max(0, (last["total_tokens"] as? NSNumber)?.intValue ?? 0)
+            facts.tokens = HookEvents.count(last["total_tokens"]) ?? 0
         }
         cache.withLock {
             if $0.count > 128 { $0.removeAll() }
@@ -384,7 +384,7 @@ enum OpenCodeStore {
             guard let text = Histories.text(row, 0), text.utf8.count <= 1 << 20,
                   let record = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
                   record["role"] as? String == "assistant" || Histories.number(row, 1) == 1, let tokens = record["tokens"] as? [String: Any] else { return nil }
-            func count(_ value: Any?) -> Int { max(0, (value as? NSNumber)?.intValue ?? 0) }
+            func count(_ value: Any?) -> Int { HookEvents.count(value) ?? 0 }
             let cache = tokens["cache"] as? [String: Any]
             // What the reply read and wrote. A reply that was cut off before it counted says nothing.
             let whole = count(tokens["input"]) + count(tokens["output"]) + count(tokens["reasoning"]) + count(cache?["read"]) + count(cache?["write"])

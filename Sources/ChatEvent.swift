@@ -55,18 +55,33 @@ struct ChatSession: Equatable, Sendable {
     var ended: Bool { if case .ended = status { true } else { false } }
 }
 
+extension Int {
+    /// A count of tokens that a file, an engine or a harness gave: never less than none, and no more than counts as one
+    /// (`HookWire.mostTokens`), so that no sum of such counts can run over.
+    var asTokens: Int { Swift.min(Swift.max(0, self), HookWire.mostTokens) }
+}
+/// Such a count, held to that however it is set.
+@propertyWrapper struct ToldTokens: Equatable, Sendable {
+    private var count: Int?
+    init(wrappedValue: Int?) { count = wrappedValue?.asTokens }
+    var wrappedValue: Int? {
+        get { count }
+        set { count = newValue?.asTokens }
+    }
+}
+
 /// What a request to the model took, as the program says it. Fields the program does not give are nil.
 struct ChatUsage: Equatable, Sendable {
     /// Tokens of the prompt that were read anew, and that came from the server's cache.
-    var input: Int?
-    var cachedInput: Int?
-    var output: Int?
+    @ToldTokens var input: Int? = nil
+    @ToldTokens var cachedInput: Int? = nil
+    @ToldTokens var output: Int? = nil
     /// What the conversation takes of the model's context window now, and the window itself.
-    var context: Int?
+    @ToldTokens var context: Int? = nil
     /// Of `context`, the newest request's whole prompt, where the harness says it apart from the reply. The same as `context` for one that
     /// leaves the reply out (`AcpHarness.countsPrompt`).
-    var prompt: Int?
-    var window: Int?
+    @ToldTokens var prompt: Int? = nil
+    @ToldTokens var window: Int? = nil
     /// What the program says the turn cost, in US dollars.
     var cost: Double?
 

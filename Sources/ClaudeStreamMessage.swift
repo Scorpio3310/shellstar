@@ -988,19 +988,19 @@ struct ClaudeStreamContextUsage: Sendable, Equatable {
     var raw: ClaudeStreamJSON
 
     init?(_ json: ClaudeStreamJSON?) {
-        guard let json, let categories = json["categories"]?.array, let total = json["totalTokens"]?.int, let window = json["maxTokens"]?.int else { return nil }
+        guard let json, let categories = json["categories"]?.array, let total = json["totalTokens"]?.int?.asTokens, let window = json["maxTokens"]?.int?.asTokens else { return nil }
         parts = categories.compactMap { part in
-            guard let id = part["id"]?.string, let tokens = part["tokens"]?.int else { return nil }
+            guard let id = part["id"]?.string, let tokens = part["tokens"]?.int?.asTokens else { return nil }
             return Part(id: id, name: part["name"]?.string ?? id, tokens: tokens, kind: part["kind"]?.string ?? "used")
         }
         self.total = total
         self.window = window
         percentage = json["percentage"]?.double
-        compactsAt = json["isAutoCompactEnabled"]?.bool == false ? nil : json["autoCompactThreshold"]?.int
+        compactsAt = json["isAutoCompactEnabled"]?.bool == false ? nil : json["autoCompactThreshold"]?.int?.asTokens
         model = json["model"]?.string
         func entries(_ list: ClaudeStreamJSON?, name: String, source: String) -> [Entry] {
             (list?.array ?? []).compactMap { entry in
-                guard let label = entry[name]?.string ?? entry["name"]?.string, let tokens = entry["tokens"]?.int else { return nil }
+                guard let label = entry[name]?.string ?? entry["name"]?.string, let tokens = entry["tokens"]?.int?.asTokens else { return nil }
                 return Entry(name: label, tokens: tokens, source: entry[source]?.string)
             }
         }
@@ -1008,9 +1008,9 @@ struct ClaudeStreamContextUsage: Sendable, Equatable {
         memoryFiles = entries(json["memoryFiles"], name: "path", source: "type")
         mcpTools = entries(json["mcpTools"], name: "name", source: "serverName")
         messages = json["messageBreakdown"].map { breakdown in
-            Messages(toolCalls: breakdown["toolCallTokens"]?.int ?? 0, toolResults: breakdown["toolResultTokens"]?.int ?? 0,
-                     attachments: breakdown["attachmentTokens"]?.int ?? 0, assistant: breakdown["assistantMessageTokens"]?.int ?? 0,
-                     user: breakdown["userMessageTokens"]?.int ?? 0)
+            func tokens(_ name: String) -> Int { (breakdown[name]?.int ?? 0).asTokens }
+            return Messages(toolCalls: tokens("toolCallTokens"), toolResults: tokens("toolResultTokens"), attachments: tokens("attachmentTokens"),
+                            assistant: tokens("assistantMessageTokens"), user: tokens("userMessageTokens"))
         }
         raw = json
     }

@@ -432,7 +432,7 @@ extension CodexAppServer {
             init() {}
             init(from decoder: any Decoder) throws {
                 let values = try decoder.container(keyedBy: CodingKeys.self)
-                func count(_ key: CodingKeys) -> Int { (try? values.decodeIfPresent(Int.self, forKey: key)) ?? 0 }
+                func count(_ key: CodingKeys) -> Int { ((try? values.decodeIfPresent(Int.self, forKey: key)) ?? 0).asTokens }
                 inputTokens = count(.inputTokens)
                 cachedInputTokens = count(.cachedInputTokens)
                 cacheWriteInputTokens = count(.cacheWriteInputTokens)

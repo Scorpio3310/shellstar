@@ -57,9 +57,9 @@ struct EngineTurnActivity: Equatable, Sendable {
         func number(_ value: Any?) -> Double? {
             guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite,
                   number.doubleValue >= 0 else { return nil }
-            return number.doubleValue
+            return min(number.doubleValue, 1e12)
         }
-        func count(_ value: Any?) -> Int? { number(value).map { Int(min($0, 1e12)) } }
+        func count(_ value: Any?) -> Int? { number(value).map { Int($0) } }
         var found = EngineTurnActivity()
         if entry["is_loading"] as? Bool == true {
             found.loading = Loading(seconds: number(entry["loading_elapsed_seconds"]), left: number(entry["loading_remaining_seconds_estimate"]))

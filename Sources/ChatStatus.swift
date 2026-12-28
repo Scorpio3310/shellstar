@@ -73,7 +73,7 @@ enum LiveSession {
         var facts = ChatFacts(model: word(message?["model"], limit: 120), effort: word(reply["effort"] ?? reply["perTurnEffort"], limit: 16))
         if let usage = message?["usage"] as? [String: Any] {
             facts.tokens = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"]
-                .reduce(0) { $0 + max(0, (usage[$1] as? NSNumber)?.intValue ?? 0) }
+                .reduce(0) { $0 + (HookEvents.count(usage[$1]) ?? 0) }
         }
         cache.withLock {
             // One entry for each chat that was ever shown is plenty. Past that, start over.

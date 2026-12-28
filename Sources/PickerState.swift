@@ -104,9 +104,9 @@ struct Services: Sendable {
     var weight: @Sendable (_ tool: String, _ folder: String, _ session: String) -> ContextWeight? = { weigh($0, $1, $2) }
     static func weigh(_ tool: String, _ folder: String, _ session: String) -> ContextWeight? {
         guard let turns = ChatHistory.read(harness: tool, folder: folder, session: session, pictures: nil)?.turns else { return nil }
-        var weight = ContextWeight.of(turns)
+        var weight = ContextWeight.of(turns, harness: tool)
         // Of the thinking only the newest turn's may still be in the context.
-        let newest = ContextWeight.newest(turns)
+        let newest = ContextWeight.newest(turns, harness: tool)
         weight.thinking = newest.reply.thinking + newest.turn
         return weight
     }

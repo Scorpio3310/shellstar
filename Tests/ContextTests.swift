@@ -22,6 +22,7 @@ extension Tests {
         contextPanels()
         contextWeights()
         contextFilled()
+        try contextNonsense(root)
         contextThinking()
         contextMeasured()
         contextFirst()
@@ -799,13 +800,18 @@ extension Tests {
         check(ChatSurface.harnesses.allSatisfy { (ContextBase.usual[$0] ?? 0) > 1_000 },
               "Each harness has a usual figure, for a chat that nobody counted from its beginning")
         // What Hermes Agent says only the start of counts as long as it says it was.
-        func tool(_ output: String) -> ContextWeight {
+        func tool(_ output: String, in harness: String = "hermes") -> ContextWeight {
             var call = ChatToolCall(name: "terminal", kind: .execute, title: "head cart.ts")
             call.output = output
-            return ContextWeight(ChatItem(id: "t", content: .tool(call)))
+            return ContextWeight(ChatItem(id: "t", content: .tool(call)), harness: harness)
         }
         check(tool("import Foundation\n... (23996 chars total, truncated)\n- **exit_code:** 0").results == 23_996 && tool("a (12 chars total) b").results == 20,
               "An output cut by its harness counts whole")
+        func said(_ length: String) -> String { "The order\n... (\(length) chars total, truncated)" }
+        check(["vibe", "claude"].allSatisfy { tool(said("23996"), in: $0).results == said("23996").utf8.count },
+              "The same words in a page or a file that another harness's agent read are words like any other")
+        check(["-5", "3", "99999999999999999999"].allSatisfy { tool(said($0)).results == said($0).utf8.count } && tool(said("\(Int.max)")).results == 1 << 26,
+              "A length that can't be true is not believed, and none counts for more than a context holds")
 
         // A newer total under a harness's own count.
         let own = contextOwnReport(at)
@@ -1031,6 +1037,63 @@ extension Tests {
         check(ContextPanel.Start.time(19) == "19 s" && ContextPanel.Start.time(60) == "1 min" && ContextPanel.Start.time(80) == "1 min 20 s", "Seconds up to a minute, then minutes")
     }
 
+    /// Numbers that a page, a file, an engine or a harness gives may be anything. No sum of them brings the app down, and none is more than counts
+    /// as tokens at all.
+    static func contextNonsense(_ root: URL) throws {
+        let most = HookWire.mostTokens, words = "The order\n... (\(Int.max) chars total, truncated)"
+        for harness in ["hermes", "vibe"] {
+            var transcript = ChatTranscript(session: ChatSession(harness: harness, folder: "/p", model: "m", permission: .ask))
+            transcript.apply(.turnStarted(id: "1"))
+            transcript.apply(.user(id: "u", ChatUserMessage(text: "Read the orders")))
+            for id in ["a", "b", "c"] {
+                transcript.apply(.toolStarted(id: id, name: "read", kind: .read, title: "orders"))
+                transcript.apply(.toolFinished(id: id, output: words, failed: false))
+            }
+            check(transcript.weight.tokens > 0 && transcript.weight.tokens < most && transcript.weight == .of(transcript.turns, harness: harness),
+                  "\(harness): a page that names a length beyond all numbers leaves a chat that can be counted, also when it is read again: \(transcript.weight.tokens)")
+        }
+        let huge = ContextWeight(user: .max, assistant: .max, calls: .max, results: .max, summary: .max, count: .max, thinking: .max)
+        check((huge + huge).tokens > 0 && ((huge + huge) - huge).floored.tokens >= 0 && (ContextWeight() - huge - huge).floored == ContextWeight(), "Weights can be added and taken away whatever is in them")
+
+        var usage = ChatUsage(input: .max, cachedInput: .max, output: -7, context: .max, prompt: .max, window: .max)
+        usage = usage.and(usage).and(usage)
+        usage.window = .max
+        check(usage.input == most && usage.output == 0 && usage.context == most && usage.window == most && ChatUsage().input == nil, "What a harness says of its tokens is held to what counts as tokens: \(usage)")
+        let numbers = "{\"inputTokens\":\(Int.max),\"cachedInputTokens\":\(Int.min),\"outputTokens\":\(Int.max),\"totalTokens\":0}"
+        let codex = CodexAppServerEngine.usage(try JSONDecoder().decode(CodexAppServer.TokenUsage.self, from: Data("{\"last\":\(numbers),\"total\":\(numbers),\"modelContextWindow\":\(Int.max)}".utf8)))
+        check(codex.input == most && codex.context == most && codex.window == most, "Codex's too, which are read as they come: \(codex)")
+        check(ContextReport.codexWindow(own: .max - 1, listed: .max).window == most, "and a window that an engine lists")
+        let part = "{\"id\":\"mcp_tools\",\"name\":\"MCP tools\",\"tokens\":8000000000000000}"
+        let own = try JSONDecoder().decode(ClaudeStreamJSON.self, from: Data("""
+            {"categories":[\(Array(repeating: part, count: 1_300).joined(separator: ","))],"totalTokens":-4,"maxTokens":131072,"messageBreakdown":{"toolResultTokens":-9,"userMessageTokens":5}}
+            """.utf8))
+        let report = ClaudeStreamContextUsage(own).flatMap { ContextReport.claudeCode($0, at: .distantPast) }
+        check(report?.categories.allSatisfy { $0.tokens >= 0 } == true && ContextPanel.make(report, contextFacts()).percent != nil, "Claude Code's own count as well: \(report?.total ?? -1)")
+
+        // And what the status bar reads of the records in a terminal.
+        let claude = root.appendingPathComponent("nonsense.jsonl"), rollout = root.appendingPathComponent("rollout-nonsense.jsonl")
+        try contextLines([["type": "assistant", "isSidechain": false,
+                           "message": ["model": "m", "usage": ["input_tokens": Int.max, "cache_creation_input_tokens": Int.max, "cache_read_input_tokens": Int.max, "output_tokens": 7]]]])
+            .write(to: claude, atomically: true, encoding: .utf8)
+        try contextLines([["type": "event_msg", "payload": ["type": "token_count", "info": ["last_token_usage": ["total_tokens": Int.max]]]]]).write(to: rollout, atomically: true, encoding: .utf8)
+        check(LiveSession.facts(in: claude)?.tokens == 7 && CodexStore.facts(in: rollout)?.tokens == 0, "Counts in the records that can be none are none")
+
+        let row = #"{"request_id":"r","processed":1e300,"total":1e301,"speed":1e-300,"eta":1e300,"cached_tokens":1e300,"prompt_tokens":1e300,"elapsed":1e300}"#
+        let activity = EngineTurnActivity.omlx(Data("""
+            {"active_models":{"models":[{"id":"m","is_loading":true,"loading_elapsed_seconds":1e300,"loading_remaining_seconds_estimate":1e300,"prefilling":[\(row),\(row),\(row)],
+             "generating":[{"request_id":"g","generated_tokens":1e300,"tokens_per_second":1e300}]}]}}
+            """.utf8), model: ["m"])
+        var end = ChatReadingEnd()
+        for _ in 0 ..< 3 { if let reading = activity?.reading { end.take(reading, at: .distantPast) } }
+        let left = end.end.map { ChatReadingEnd.words($0.timeIntervalSince(.distantPast)) } ?? ""
+        check(!left.isEmpty && !ChatTurnPhase.loading(left: activity?.loading?.left).words.isEmpty && Speed(generation: activity?.writing?.speed ?? 0).text.hasSuffix("tok/s"),
+              "An engine that answers nonsense gives words, if foolish ones: \(left)")
+        check(Speed(generation: 1e300, about: true).text.hasSuffix("tok/s") && Speed.whole(.nan) == 0 && Speed.whole(-3) == 0, "nor does a speed out of its history")
+        let above = [ContextPanel.Row(id: "other", title: "System prompt and tools", kind: .other, tokens: 10_000, exact: false)]
+        check(ContextPanel.Start(above, harness: "Pi", speed: 1e-300).map { $0.time == nil && $0.tokens == 10_000 } == true && ContextPanel.Start(above, harness: "Pi", speed: 1e300)?.time == nil,
+              "A reading that would take days has no time")
+    }
+
     /// Every chat's figure opens the popover once something has counted, and only then does it light up under the pointer.
     static func contextPressed(_ root: URL) async throws {
         let state = PickerState(store: Store(root.appendingPathComponent("context-pressed")), handoff: { _ in }, chats: { _ in [] },
@@ -1133,6 +1196,13 @@ extension Tests {
         check(await until { vibe.conversation?.usage?.context == 6_500 } && (state.contextPanel(vibe).row("messages.results")?.tokens ?? 0) == 0
               && (state.contextPanel(vibe).row("messages.Kept from earlier")?.tokens ?? 0) > 1_400,
               "It compacted by itself: \(state.contextPanel(vibe).allRows.map { "\($0.title) \($0.tokens)" })")
+        for id in ["r3", "r4"] {
+            await engine.say(.toolStarted(id: id, name: "read_file", kind: .read, title: "page.html"))
+            await engine.say(.toolFinished(id: id, output: "The order\n... (\(Int.max) chars total, truncated)", failed: false))
+        }
+        await engine.say(.usage(ChatUsage(context: 6_600, window: 1_048_576)))
+        check(await until { vibe.conversation?.usage?.context == 6_600 } && state.contextPanel(vibe).rows.reduce(0) { $0 + $1.tokens } == 6_600,
+              "A page that names a length beyond all numbers is read like any other: \(state.contextPanel(vibe).allRows.map { "\($0.title) \($0.tokens)" })")
         check(reads.get() == 0, "None of this reads the harness's records")
         // The record keeps what its system prompt takes, for when it is gone on with and for the next chat of the same project.
         state.noteViewChats()

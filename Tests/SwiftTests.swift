@@ -958,6 +958,10 @@ struct Tests {
                 try renderFence(state, suffix) { try render($0, $1, $2, appearance) }
                 continue
             }
+            if only == "away" {
+                try renderAway(state, suffix) { try render($0, $1, $2, appearance) }
+                continue
+            }
             if only == "runlater" {
                 try renderRunLater(suffix) { try render($0, $1, $2, appearance) }
                 continue
@@ -1277,6 +1281,8 @@ struct Tests {
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "benchown" { try await benchOwn(temp); return }
         // SHELLSTAR_TEST_ONLY=runlater runs the checks of the list that runs while nobody is there alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "runlater" { try await runLater(temp); return }
+        // SHELLSTAR_TEST_ONLY=away runs the checks of a chat that goes on without the person alone.
+        if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "away" { try await away(temp); return }
         // SHELLSTAR_TEST_ONLY=chatcodex runs the checks of the Chat view's wire to Codex alone.
         if ProcessInfo.processInfo.environment["SHELLSTAR_TEST_ONLY"] == "chatcodex" { try await chatCodex(); return }
         // SHELLSTAR_TEST_ONLY=acp runs the checks of the Chat view's ACP engine alone.
@@ -2204,6 +2210,7 @@ struct Tests {
         try await chatLabels(temp)
         try await goTo(temp)
         try await runLater(temp)
+        try await away(temp)
     }
 
     // MARK: Which version a harness is, and its update

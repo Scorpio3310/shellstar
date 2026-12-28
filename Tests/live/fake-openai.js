@@ -25,6 +25,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const THINKS = +(process.env.SHELLSTAR_LIVE_THINKS || 0);
 const textOf = (c) => typeof c === 'string' ? c : Array.isArray(c) ? c.map((p) => (p && p.text) || '').join(' ') : '';
 
+// What the app says after it started a harness again in the middle of a turn: the model goes on with what it was asked before.
+const AGAIN = 'You were stopped only so that you could be started again';
 function scene(body) {
   const items = Array.isArray(body.input) ? body.input : [];
   let results = 0, prompt = '', last = '';
@@ -36,6 +38,10 @@ function scene(body) {
       if (/^\s*<(environment_context|user_instructions|permissions|subagent_notification)/.test(t) || /^# AGENTS\.md/.test(t) || /^Note from Shellstar, the app that runs this chat\. /.test(t)) continue;
       prompt = t; break;
     }
+  }
+  if (prompt.includes(AGAIN)) for (const it of items.slice().reverse()) {
+    const said = it.role === 'user' ? textOf(it.content) : '';
+    if (/\[(cmd|loop|slow)\b/.test(said)) { prompt = said; break; }
   }
   return { prompt, results, last, items: items.length };
 }
@@ -57,11 +63,12 @@ function plan(body) {
   const schema = body.text && body.text.format && body.text.format.schema;
   if (schema && schema.properties && schema.properties.title) return [{ kind: 'text', text: JSON.stringify({ title: 'Canned title' }) }];
   const { prompt, results, last } = scene(body);
-  const m = prompt.match(/\[(cmd|patch|think|slow|ask|tool|agents|waiting|agent|grep|glob)(?:\s+([^\]]+))?\]/) || [];
+  const m = prompt.match(/\[(cmd|loop|patch|think|slow|ask|tool|agents|waiting|agent|grep|glob)(?:\s+([^\]]+))?\]/) || [];
   const arg = (m[2] || '').trim(), tools = toolNames(body), call = 'call_fake' + String(count).padStart(4, '0');
   switch (m[1]) {
-    case 'cmd': {
-      if (results) return [{ kind: 'text', text: 'The command said: ' + last.slice(0, 120) }];
+    // "loop": the same command forty times, whatever comes of it.
+    case 'loop': case 'cmd': {
+      if (m[1] === 'cmd' ? results : results >= 40) return [{ kind: 'text', text: 'The command said: ' + last.slice(0, 120) }];
       const command = arg || 'touch made-by-codex.txt && echo made';
       // Copilot CLI's is called bash.
       const t = tools.find((t) => ['shell_command', 'shell', 'exec_command', 'local_shell', 'bash'].includes(t.name)) || { name: 'shell_command' };

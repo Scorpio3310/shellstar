@@ -28,6 +28,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const THINKS = +(process.env.SHELLSTAR_LIVE_THINKS || 0);
 const textOf = (c) => typeof c === 'string' ? c : Array.isArray(c) ? c.map((p) => (p && (p.text || p.content)) || '').join(' ') : '';
 
+// What the app says after it started a harness again in the middle of a turn: the model goes on with what it was asked before.
+const AGAIN = 'You were stopped only so that you could be started again';
 function scene(body) {
   const messages = Array.isArray(body.messages) ? body.messages : [];
   let results = 0, prompt = '', last = '';
@@ -39,10 +41,14 @@ function scene(body) {
       const parts = Array.isArray(m.content) ? m.content.filter((p) => !/^\s*<system-reminder>/.test((p && p.text) || '')) : [];
       const t = textOf(parts.length ? parts : m.content);
       // Harness-made user messages (reminders, environment) are passed over unless they carry a keyword.
-      if (!/\[(cmd|write|edit|ask|todo|think|slow|tool|grep|glob)\b/.test(t) && /^\s*<(system-reminder|environment|context)/.test(t) && i > 0) continue;
+      if (!/\[(cmd|loop|write|edit|ask|todo|think|slow|tool|grep|glob)\b/.test(t) && /^\s*<(system-reminder|environment|context)/.test(t) && i > 0) continue;
       prompt = t; break;
     }
     if (m.role === 'assistant' && results === 0 && i === messages.length - 1) break;
+  }
+  if (prompt.includes(AGAIN)) for (const m of messages.slice().reverse()) {
+    const said = m.role === 'user' ? textOf(m.content) : '';
+    if (/\[(cmd|loop|slow)\b/.test(said)) { prompt = said; break; }
   }
   return { prompt, results, last, count: messages.length };
 }
@@ -114,7 +120,7 @@ const args = (tool, ctx) => value('', tool.parameters || tool.input_schema || { 
 const EDIT_FILL = ['old_str', 'new_str', 'old_string', 'new_string', 'old_text', 'new_text', 'oldtext', 'newtext', 'before', 'after'];
 function plan(body) {
   const list = tools(body), { prompt, results, last } = scene(body);
-  const m = prompt.match(/\[(cmd|twice|write|edit|ask|todo|think|slow|tool|agents|grep|glob)(?:\s+([^\]]+))?\]/) || [];
+  const m = prompt.match(/\[(cmd|loop|twice|write|edit|ask|todo|think|slow|tool|agents|grep|glob)(?:\s+([^\]]+))?\]/) || [];
   const arg = (m[2] || '').trim(), call = 'call_fake' + String(count).padStart(4, '0');
   if (!list.length) return [{ kind: 'text', text: m[1] ? 'Canned title' : 'Hello from the canned model.' }];
   // Commands one after another, whatever is said meanwhile: "[chain a.txt b.txt]". One whose output didn't come is run again.
@@ -130,8 +136,9 @@ function plan(body) {
   }
   const done = (what) => [{ kind: 'text', text: what + (last ? ': ' + short(last).slice(0, 160) : '.') }];
   switch (m[1]) {
-    case 'cmd': {
-      if (results) return done('The command said');
+    // "loop": the same command forty times, whatever comes of it.
+    case 'loop': case 'cmd': {
+      if (m[1] === 'cmd' ? results : results >= 40) return done('The command said');
       const t = find(list, SHELL) || findLike(list, /shell|bash|exec|command|terminal/i);
       if (!t) return [{ kind: 'text', text: 'There is no shell tool among: ' + list.map((t) => t.name).join(', ') }];
       return [{ kind: 'call', name: t.name, call, arguments: JSON.stringify(args(t, { command: arg || 'echo made-by-the-harness > made.txt && echo made', fill: ['description'] })) }];

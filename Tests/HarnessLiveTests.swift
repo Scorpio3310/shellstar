@@ -509,6 +509,7 @@ extension Tests {
         let given = ProcessInfo.processInfo.environment
         guard virtual else { print("LIVE: real harnesses run only in a virtual machine"); exit(2) }
         if given["SHELLSTAR_LIVE_STEPS"] == "history-read" { try await liveHistoryRead(given) }
+        if given["SHELLSTAR_LIVE_STEPS"] == "away" { await liveAway(given) }
         guard let run = try LiveRun(given) else { print("LIVE: SHELLSTAR_LIVE, _COMMAND, _ENV, _PROJECT and _OUT are needed"); exit(2) }
         if given["SHELLSTAR_LIVE_STEPS"] == "shared" {
             await liveShared(run, given)

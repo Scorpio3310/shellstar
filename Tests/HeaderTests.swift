@@ -104,8 +104,10 @@ extension Tests {
               "The room begins at the detail area, or with the sidebar hidden after what stands at the window's left edge")
         check(plan(900, wanted: 800, both).said == 2, "A very long name doesn't take the facts their words: it is cut")
         // The longest words there are, with every fact: all of it fits, and the capsule's words are the last to be cut.
-        let crowd = plan(narrowest, HeaderFact.allCases, capsule: 345), fits: CGFloat = HeaderRoom.wide ? 215 : 230, alone = plan(narrowest, capsule: fits)
-        let taken = crowd.title + crowd.capsule + ChatSurfacePicker.compactWidth + HeaderPlan.button + HeaderFacts.width(HeaderFact.allCases, said: 0) + (HeaderPlan.gap + HeaderPlan.between) * 2
+        // Kept Awake and On Its Own are never there together.
+        let every = HeaderFact.allCases.filter { $0 != .awake }
+        let crowd = plan(narrowest, every, capsule: 345), fits: CGFloat = HeaderRoom.wide ? 215 : 230, alone = plan(narrowest, capsule: fits)
+        let taken = crowd.title + crowd.capsule + ChatSurfacePicker.compactWidth + HeaderPlan.button + HeaderFacts.width(every, said: 0) + (HeaderPlan.gap + HeaderPlan.between) * 2
         check(crowd.compact && crowd.said == 0 && crowd.capsule < 345 && crowd.capsule >= 200 && crowd.title >= 44 && taken <= narrowest,
               "In the narrowest window the longest capsule, with every fact, takes no more than there is: \(taken) of \(narrowest) points, \(crowd)")
         check(alone.capsule == fits && alone.title >= HeaderPlan.least, "A capsule that fits keeps its words")
@@ -135,7 +137,7 @@ extension Tests {
         check(plan(400 + 360, .beside(400)).pages?.parted == true && plan(400 + 360, .beside(400)).title >= HeaderPlan.shortest && !plan(400 + 360, .beside(400)).compact,
               "Beside the narrowest chat there is Chat | Terminal in words is whole, and some of the name")
         // The engine stopped, in the narrowest chat beside a pane: with every fact there is no room for a name.
-        let crowd = plan(400 + 360, .beside(400), HeaderFact.allCases, capsule: 345)
+        let crowd = plan(400 + 360, .beside(400), HeaderFact.allCases.filter { $0 != .awake }, capsule: 345)
         check(crowd.pages?.parted == false && crowd.title >= HeaderPlan.shortest, "Where the chat's half has no room for any of the name, the bar isn't parted: \(crowd)")
         let over = plan(1100, .over), less = stride(from: CGFloat(1100), through: 500, by: -5).map { plan($0, .over, [.blocked, .awake]) }
         check(over.pages == HeaderPlan.Pages(compact: false, parted: false) && over.title == 260, "With the browser over the chat the pages stand before the button, after Chat | Terminal")
@@ -789,14 +791,17 @@ extension Tests {
         let window = LauncherWindow.make(root: PickerView(state: state).environment(\.terminalStandIn, AnyView(TerminalPlaceholder())), size: LauncherLayout.minimum)
         defer { window.contentViewController = nil; window.close(); terminals.close(chat) }
         var out: [String] = []
-        for trouble in [Catalog.State.offline, .auth, .timeout, .ready, .auth] {
+        // Kept Awake and On Its Own never stand beside each other. A chat that is alone has the second in the first's place.
+        let stage = AwayStage()
+        for (trouble, alone) in [(Catalog.State.offline, false), (.auth, false), (.timeout, true), (.ready, false), (.offline, true), (.ready, true), (.auth, false)] {
+            chat.away = alone ? stage.runner : nil
             for hidden in [false, true] {
                 state.catalog = Catalog(state: trouble, engine: "Custom Endpoint")
                 state.columns = hidden ? .detailOnly : .all
                 try await settle(window)
                 for _ in 0 ..< 100 where !barInView(window) { try await Task.sleep(for: .milliseconds(50)); window.contentView?.superview?.layoutSubtreeIfNeeded() }
                 let found = elements(window), facts = ChatHeader.Facts(state), name = ToolbarMarker.item(window, .title)?.view?.frame.width ?? 0
-                let whole = HeaderFact.allCases.allSatisfy { fact in found.contains { $0.text == fact.words } }
+                let whole = HeaderFact.allCases.allSatisfy { fact in found.contains { $0.text == fact.words } == (fact == .alone ? alone : fact == .awake ? !alone : true) }
                     && (trouble == .ready || found.contains { $0.text == "Custom Endpoint status" && $0.value == facts.status })
                 // Whole words, all of them or the short ones: the capsule is as wide as one of the two, drawn by itself, where it
                 // takes a point or two more than in a toolbar. The two are dozens of points apart.

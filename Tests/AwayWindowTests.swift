@@ -1,0 +1,505 @@
+import AppKit
+import SwiftUI
+import Foundation
+
+/// What the harnesses' stand-ins were asked, in the order it came.
+@MainActor private final class AwayLog { var all: [String] = [] }
+
+/// An engine that says what a check tells it to, for a chat that is left alone. Each start of the chat has one of its own.
+private actor AwayEngine: ChatEngine {
+    nonisolated let harness = "claude"
+    nonisolated let events: AsyncStream<ChatEvent>
+    private let continuation: AsyncStream<ChatEvent>.Continuation
+    private let log: AwayLog
+    private var card: String?
+    /// It runs, and hasn't said yet that it is there, as Claude Code in its first seconds.
+    private let mute: Bool
+    /// It takes a message and says nothing of it any more.
+    private let deaf: Bool
+    init(_ log: AwayLog, mute: Bool = false, deaf: Bool = false) {
+        (self.log, self.mute, self.deaf) = (log, mute, deaf)
+        (events, continuation) = AsyncStream.makeStream(of: ChatEvent.self)
+    }
+    private func note(_ words: String) async { await MainActor.run { [log] in log.all.append(words) } }
+    func start(_ start: ChatStart) async throws { if !mute { continuation.yield(.session(id: "away-1", model: start.model, permission: start.permission)) } }
+    func send(_ message: ChatUserMessage) async throws {
+        await note("send " + message.text)
+        guard !deaf else { return }
+        continuation.yield(.turnStarted(id: UUID().uuidString))
+        continuation.yield(.user(id: UUID().uuidString, message))
+    }
+    func interrupt() async {
+        await note("interrupt")
+        if let card { continuation.yield(.approvalResolved(id: card, .cancelled)) }
+        continuation.yield(.turnEnded(.cancelled, usage: nil))
+    }
+    func respond(to approval: String, with option: ChatApproval.Option) async throws {
+        await note("respond \(option)")
+        continuation.yield(.approvalResolved(id: approval, .chosen(option)))
+    }
+    func answer(_ question: String, with answers: [[String]]) async throws { await note("answer") }
+    func setModel(_ model: String) async throws {}
+    func setPermission(_ permission: ChatPermission) async throws { await note("mode \(permission.rawValue)") }
+    func stop() async { say(.ended(error: nil)); continuation.finish() }
+    func say(_ event: ChatEvent) {
+        if case .approval(let id, _) = event { card = id }
+        continuation.yield(event)
+    }
+    func die(_ why: String?) { say(.ended(error: why)); continuation.finish() }
+}
+
+/// Go On Without Me in the window: the chat as it is, its conversation, its queue, its kept row and the one call, with stand-ins for
+/// the harness and for what macOS says of it.
+extension Tests {
+    @MainActor private final class Bench {
+        let bench: TerminalBench, log = AwayLog(), folder: URL
+        var picker: PickerState { bench.picker }
+        var terminals: OpenChats { bench.terminals }
+        var engine: AwayEngine
+        var holds = true, shut = true, answers = true, mute = false, deaf = false
+        var notices: [ChatNotice] = [], awake: [Bool] = [], ahead: TimeInterval = 0
+
+        init(_ root: URL, _ name: String = "coffee-store") throws {
+            bench = try TerminalBench(root)
+            engine = AwayEngine(log)
+            folder = try bench.project(name, "")
+            wire()
+        }
+        private func wire() {
+            terminals.effects.notify = { self.notices.append($0) }
+            terminals.effects.awake = { self.awake.append($0); return $0 }
+            // Two seconds pass in some milliseconds.
+            picker.laterMoment = {
+                var now = LaterMoment.now()
+                now.date += self.ahead; now.awake += self.ahead; now.clock += self.ahead
+                return now
+            }
+            picker.awayPause = { pause in
+                self.ahead += pause / .seconds(1)
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            picker.laterMac = { _ in LaterMac(free: 100_000_000_000) }
+            picker.awayShut = { _ in self.shut }
+            picker.awayEngine = { _ in self.answers }
+            terminals.chatMode.engine = { chat, start in
+                let on = self.picker.fence(of: chat).on, run = on ? FenceRun(project: chat.folder, harness: chat.tool) : nil
+                chat.fence = ChatFence(run, leader: { 2 }, keeps: { _, _ in self.holds })
+                _ = run?.ask()
+                self.log.all.append("start \(start.permission.rawValue)\(on ? " kept" : "")\(self.picker.network.next(chat.id).blocked ? " blocked" : "")")
+                self.engine = AwayEngine(self.log, mute: self.mute, deaf: self.deaf)
+                self.mute = false
+                return self.engine
+            }
+        }
+        func open() async -> OpenChat {
+            picker.choose(folder.path)
+            picker.pickModel(large)
+            await picker.settled()
+            let chat = picker.openInChat(in: folder.path, model: large, tool: "claude", engine: picker.engine, switches: NetSwitches())
+            _ = await until { chat.conversation?.running == true }
+            log.all = []
+            return chat
+        }
+        func turn(_ chat: OpenChat, _ text: String) async {
+            chat.conversation?.draft = text
+            try? await chat.conversation?.enter()
+            _ = await until { chat.conversation?.busy == true }
+        }
+        func asks(_ kind: ChatToolCall.Kind, _ words: String, _ id: String = "a1") async {
+            await engine.say(.toolStarted(id: "c-" + id, name: "Bash", kind: kind, title: words))
+            await engine.say(.approval(id: id, ChatApproval(tool: "c-" + id, kind: kind, summary: words, options: [.once, .deny])))
+        }
+        func go(_ chat: OpenChat, unasked: Bool = true, blocked: Bool = true, hours: Double = 8) async -> AwayRunner? {
+            guard let runner = picker.away(chat, AwayLimits(unasked: unasked, blocked: blocked), until: picker.laterMoment().date + hours * 3_600) else { return nil }
+            _ = await runner.begin()
+            return runner
+        }
+        func line(_ chat: OpenChat) -> ChatNote? {
+            for item in chat.conversation?.items.reversed() ?? [] { if case .notice(let note) = item.content, note.away != nil { return note } }
+            return nil
+        }
+    }
+
+    static func awayWindow(_ root: URL) async throws {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        try await awayRests(root.appendingPathComponent("rests"))
+        try await awayMidway(root.appendingPathComponent("midway"))
+        try await awayOnItsWay(root.appendingPathComponent("way"))
+        try await awayHour(root.appendingPathComponent("hour"))
+        try await awayLost(root.appendingPathComponent("lost"))
+        try await awayChecked(root.appendingPathComponent("checked"))
+        try await awayBack(root.appendingPathComponent("back"))
+        try await awayCrash(root.appendingPathComponent("crash"))
+        for mode in [ChatPermission.ask, .acceptEdits, .inFolder] { try await awayKilled(root.appendingPathComponent("killed-" + mode.rawValue), mode) }
+        await awayFactsInTheBar()
+    }
+
+    /// A chat at rest, from what stands in its composer to a question nobody answers.
+    private static func awayRests(_ root: URL) async throws {
+        // Go On in the seconds in which its program only starts.
+        let early = try Bench(root.appendingPathComponent("early"))
+        early.mute = true
+        let new = await early.open()
+        new.conversation?.draft = "Add the CSV export"
+        check(new.conversation?.status == .starting && early.picker.awayRefusal(new) == nil, "A chat whose program only starts can be left alone: \(String(describing: new.conversation?.status))")
+        let first = await early.go(new)
+        _ = await until { early.log.all.contains { $0.hasPrefix("send") } }
+        check(first?.begun == true && first?.counts == true && early.log.all == ["start ask kept blocked", "send Add the CSV export\n\n" + LaterTask.alone], "and has the message, kept and blocked: \(early.log.all)")
+        new.away?.back()
+        _ = await until { new.away == nil }
+        await early.terminals.closeAll()
+
+        let bench = try Bench(root), picker = bench.picker, chat = await bench.open()
+        guard let conversation = chat.conversation else { return check(false, "Go On Without Me: a chat in the Chat view") }
+        check(picker.awayRefusal(chat) == "Write first what it should do" && !picker.enabled(.goOnAlone), "With nothing to do it can't be left alone")
+        conversation.draft = "/rename Export"
+        check(picker.awayRefusal(chat) != nil, "nor with a command that only opens something")
+        conversation.draft = "Add the CSV export"
+        picker.show(chat)
+        check(picker.awayRefusal(chat) == nil && picker.enabled(.goOnAlone), "With words in the composer it can: \(picker.awayRefusal(chat) ?? "-")")
+        let facts = picker.awayFacts(chat, answers: true, lid: true)
+        check(!facts.opens && facts.goesOn(AwayLimits()) == "It begins with what you wrote: “Add the CSV export”" && facts.starts(AwayLimits(unasked: true)) && facts.mode == "Ask First", "The sheet opens with Don't ask off, and says what it begins with: \(facts.goesOn(AwayLimits()))")
+        picker.perform(.goOnAlone)
+        check(picker.leavingAlone == chat.id && !picker.enabled(.goOnAlone), "The menu opens the sheet")
+        picker.leavingAlone = nil
+
+        guard let runner = await bench.go(chat) else { return check(false, "It begins") }
+        _ = await until { bench.log.all.contains { $0.hasPrefix("send") } }
+        check(bench.log.all == ["start ask kept blocked", "send Add the CSV export\n\n" + LaterTask.alone], "The harness starts again kept and blocked, asking first, and then has the message, with the line that nobody can answer: \(bench.log.all)")
+        check(conversation.draft.isEmpty && conversation.permission == .inFolder && chat.away === runner && bench.awake == [true], "The composer is empty, the chat doesn't ask, and the Mac stays awake: \(conversation.permission), \(bench.awake)")
+        // The list has a chat once its first turn is there, a moment after the message went.
+        _ = await until { !picker.keepable().isEmpty }
+        check(picker.keepable().first?.mode == "ask" && picker.keepable().first?.kept == true && picker.keepable().first?.blocked == true, "What is kept with the chat is the mode from before, and the limits: \(picker.keepable().map { $0.mode ?? "-" })")
+        check(!chat.unattended, "It isn't put behind the person's other chats")
+        check(picker.quitQuestion?.hasPrefix("Quit? “") == true && picker.quitQuestion?.hasSuffix(", and stops.") == true, "A quit asks: \(picker.quitQuestion ?? "-")")
+        check(picker.title(.goOnAlone) == "I’m Back" && picker.enabled(.goOnAlone), "and the menu offers the way back")
+
+        await bench.asks(.execute, "npm test")
+        check(await until { bench.log.all.last == "respond once" }, "A command in its folder is allowed by the mode the person switched on: \(bench.log.all.last ?? "-")")
+        // Check 5: anything else waits.
+        await bench.asks(.fetch, "Fetch a page", "a2")
+        check(await until { chat.away == nil }, "A page from the web is the person's to allow")
+        check(!bench.log.all.dropFirst(3).contains { $0.hasPrefix("respond") || $0 == "answer" || $0 == "interrupt" } && conversation.pendingApproval != nil && conversation.running, "Nobody answered it, its card stays and so does its program: \(bench.log.all)")
+        check(runner.record.end == .asks(because: nil) && conversation.permission == .ask && chat.modeBefore == nil && bench.awake == [true, false], "It asks again as before, and the Mac may sleep: \(String(describing: runner.record.end)), \(conversation.permission)")
+        check(bench.notices.count == 1 && bench.notices[0].body.contains("Fetch a page"), "One notification, with what it asks: \(bench.notices.map(\.body))")
+        let note = bench.line(chat)
+        check(note?.text.hasSuffix("Then it had to ask you.") == true && note.flatMap { $0.away }.flatMap { picker.awayStill(chat, $0) } == "Still kept to coffee-store, internet blocked.", "The line says so, and what is still on: \(note?.text ?? "-")")
+        // Check 11: what was limited stays.
+        check(chat.fenceChoice?.on == true && picker.network.wanted(chat.id).blocked, "The limits stay")
+        await bench.engine.say(.approvalResolved(id: "a2", .chosen(.once)))
+        await bench.engine.say(.turnEnded(.endTurn, usage: nil))
+        _ = await until { !conversation.busy }
+        bench.log.all = []
+        picker.noteSwitches()
+        check(picker.filedSwitches("claude", "away-1").kept == true, "The app's record has the conversation as kept")
+        if let record = note?.away { picker.awayPutBack(chat, record) }
+        check(await until { bench.log.all == ["start ask"] }, "Put Back takes off both with one start: \(bench.log.all)")
+        check(await until { chat.fenceChoice == nil } && picker.filedSwitches("claude", "away-1").kept == nil, "and the record too, which would keep it again at the next start")
+        check((try? picker.fenceRun(in: chat.folder, tool: "claude", session: "away-1", chat: chat, switches: NetSwitches())) == nil, "So the next start is not kept")
+        check(chat.fenceChoice == nil && !picker.network.wanted(chat.id).blocked && note.flatMap { $0.away }.flatMap { picker.awayStill(chat, $0) } == nil, "and then says nothing of them any more")
+        await bench.terminals.closeAll()
+    }
+
+    /// A turn that began before: stopped at its first card, started again and told to go on. What waits stays, and goes after it.
+    private static func awayMidway(_ root: URL) async throws {
+        let bench = try Bench(root), chat = await bench.open()
+        guard let conversation = chat.conversation else { return }
+        await bench.turn(chat, "Add the export")
+        conversation.draft = "Then the docs"
+        conversation.queue(.end)
+        conversation.draft = "and maybe"
+        let waits = conversation.queued.map(\.text)
+        guard let runner = await bench.go(chat) else { return check(false, "It begins in the middle of a turn") }
+        check(!runner.counts && conversation.permission == .ask && bench.log.all.count == 1, "The turn that runs goes on as it is: \(bench.log.all)")
+        await bench.asks(.execute, "npm test")
+        check(await until { bench.log.all.count >= 4 }, "It is started again at its first card: \(bench.log.all)")
+        check(Array(bench.log.all.dropFirst()) == ["interrupt", "start ask kept blocked", "send " + AwayWords.goOn], "Interrupted, started with the limits, and then the app's own words; nothing was answered: \(bench.log.all)")
+        check(conversation.queued.map(\.text) == waits && conversation.draft == "and maybe", "What waits is as it was, and so is the composer: \(conversation.queued.map(\.text)), \(conversation.draft)")
+        check(runner.counts && conversation.permission == .inFolder, "and the limits count")
+        bench.notices = []
+        await bench.engine.say(.turnEnded(.endTurn, usage: nil))
+        check(await until { bench.log.all.last == "send Then the docs\n\n" + LaterTask.alone || bench.log.all.last == "send Then the docs" }, "Then the message that waited: \(bench.log.all.last ?? "-")")
+        check(bench.notices.isEmpty && !chat.attention, "Nobody is called in between")
+        await bench.engine.say(.turnEnded(.endTurn, usage: nil))
+        check(await until { chat.away == nil } && runner.record.end == .done(.none), "With nothing left it is done: \(String(describing: runner.record.end))")
+        // Check 15.
+        check(conversation.draft == "and maybe" && !bench.log.all.contains { $0.contains("and maybe") }, "What the person was writing was never sent")
+        check(bench.notices.count == 1, "and it calls once: \(bench.notices.map(\.body))")
+        await bench.terminals.closeAll()
+    }
+
+    /// The hour, in the middle of a turn with a message that waits.
+    private static func awayHour(_ root: URL) async throws {
+        let bench = try Bench(root), chat = await bench.open()
+        guard let conversation = chat.conversation else { return }
+        await bench.turn(chat, "Add the export")
+        conversation.draft = "Then the docs"
+        conversation.queue(.end)
+        guard let runner = await bench.go(chat, unasked: false, blocked: false, hours: 0.05) else { return check(false, "It begins") }
+        // Check 1: with the switch off no mode changes.
+        check(conversation.permission == .ask && chat.fenceChoice == nil && bench.log.all.count == 1, "With both switches off nothing of the chat changes: \(bench.log.all)")
+        check(await until { chat.away == nil } && runner.record.end == .hour, "The hour ends it: \(String(describing: runner.record.end))")
+        _ = await until { !conversation.busy }
+        for _ in 0 ..< 10 { try? await Task.sleep(for: .milliseconds(20)) }
+        check(Array(bench.log.all.dropFirst()) == ["interrupt"] && conversation.queued.map(\.text) == ["Then the docs"] && conversation.queued.allSatisfy(\.kept) && conversation.resting, "Its turn is stopped, and what waits stays until the person sends it: \(bench.log.all), \(conversation.queued.map(\.kept))")
+        check(bench.line(chat)?.text.hasSuffix("Stopped at the hour you set.") == true && bench.notices.count == 1, "with its line: \(bench.line(chat)?.text ?? "-")")
+        await bench.terminals.closeAll()
+    }
+
+    /// The engine goes away under it, and another error.
+    private static func awayLost(_ root: URL) async throws {
+        let bench = try Bench(root), chat = await bench.open()
+        guard let conversation = chat.conversation else { return }
+        conversation.draft = "Add the export"
+        guard let runner = await bench.go(chat, blocked: false) else { return check(false, "It begins") }
+        _ = await until { conversation.busy }
+        conversation.draft = "Then the docs"
+        conversation.queue(.end)
+        conversation.draft = ""
+        bench.answers = false
+        await bench.engine.say(.turnEnded(.error("API Error: Connection error."), usage: nil))
+        let sent = bench.log.all.count
+        for _ in 0 ..< 15 { try? await Task.sleep(for: .milliseconds(40)) }
+        check(chat.away != nil && bench.log.all.count == sent && conversation.queued.count == 1, "While its engine is away nothing is sent: \(bench.log.all)")
+        check(bench.notices.isEmpty, "and nobody is called: \(bench.notices.map(\.body))")
+        bench.answers = true
+        check(await until { bench.log.all.count > sent } && bench.log.all.last == "send Add the export\n\n" + LaterTask.alone, "Once it is back the message goes again, as nothing had come of it: \(bench.log.all.last ?? "-")")
+        await bench.engine.say(.text(id: "w", "I look at the orders."))
+        bench.answers = false
+        await bench.engine.say(.turnEnded(.error("API Error: Connection error."), usage: nil))
+        let again = bench.log.all.count
+        bench.answers = true
+        check(await until { bench.log.all.count > again } && bench.log.all.last == "send " + AwayWords.goOn, "In the middle of its work it is told to go on: \(bench.log.all.last ?? "-")")
+        // Any other error is the end.
+        let count = bench.log.all.count
+        await bench.engine.say(.turnEnded(.error("API Error: 400 prefill_memory_exceeded"), usage: nil))
+        check(await until { chat.away == nil }, "Another error ends it")
+        if case .error(let title)? = runner.record.end { check(title == TurnError.memoryExceeded, "with the card's own title: \(title)") } else { check(false, "with an error: \(String(describing: runner.record.end))") }
+        check(bench.log.all.count == count && conversation.queued.map(\.kept) == [true], "and nothing more is sent: \(bench.log.all.suffix(2))")
+        await bench.terminals.closeAll()
+
+        // A fence that doesn't hold.
+        let open = try Bench(root.appendingPathComponent("open")), other = await open.open()
+        open.holds = false
+        other.conversation?.draft = "Add the export"
+        let away = open.picker.away(other, AwayLimits(unasked: true, blocked: false), until: Date() + 86_400)
+        let start = Task { await away?.begin() }
+        check(await until(.seconds(30)) { away?.trouble == .slow || away?.on == false }, "A fence that nothing says to hold is waited for")
+        check(!open.log.all.contains { $0.hasPrefix("send") }, "and nothing is sent: \(open.log.all)")
+        away?.back()
+        _ = await start.value
+        check(other.conversation?.permission == .ask && other.away == nil && open.awake.last == false, "Cancel puts its mode back")
+        await open.terminals.closeAll()
+    }
+
+    /// With the project's check: a failure goes back by itself, also where the project sends none back and while something half written
+    /// stands in the composer.
+    private static func awayChecked(_ root: URL) async throws {
+        let bench = try Bench(root), values = ["HOME": root.path, "PATH": "/usr/bin:/bin"]
+        bench.terminals.chatMode.checker = { chat, conversation in
+            chat.chatMode.trust = ChatFolderGate(ask: { _, _ in nil }, keep: { _ in })
+            var port = bench.picker.checkPort(for: chat, conversation)
+            port.fence = { .open }
+            return ChatChecker(port: port, runner: CheckRunner(shell: ChatShell(path: "/bin/sh", flags: []), environment: values))
+        }
+        try bench.picker.store.assign(bench.folder.path, check: ProjectCheck(command: "grep -rq plum .", tries: 0))
+        bench.picker.checks = bench.picker.store.checks()
+        let chat = await bench.open()
+        guard let conversation = chat.conversation else { return }
+        conversation.draft = "Make it right"
+        guard let runner = await bench.go(chat) else { return check(false, "It begins") }
+        func turn(_ id: String, _ text: String) async throws {
+            try text.write(toFile: bench.folder.path + "/two.txt", atomically: true, encoding: .utf8)
+            await bench.engine.say(.toolStarted(id: id, name: "Write", kind: .edit, title: "two.txt"))
+            await bench.engine.say(.toolUpdated(id: id, ChatToolUpdate(diffs: [DiffModel.writing(text, path: "two.txt")])))
+            await bench.engine.say(.toolFinished(id: id, output: nil, failed: false))
+            await bench.engine.say(.turnEnded(.endTurn, usage: nil))
+        }
+        _ = await until { conversation.busy }
+        conversation.draft = "and then"
+        try await turn("one", "wrong\n")
+        let back = await until(.seconds(40)) { bench.log.all.last?.contains("The check `grep -rq plum .` failed") == true }
+        check(back && chat.away != nil && conversation.draft == "and then", "A failure goes back while something half written stands in the composer, and that stays there: \(bench.log.all.last ?? "-"), \(conversation.draft)")
+        guard back else { chat.away?.back(); return await bench.terminals.closeAll() }
+        _ = await until { conversation.busy }
+        // It has been at it for two minutes.
+        bench.ahead += 120
+        try await turn("two", "plum\n")
+        check(await until(.seconds(40)) { chat.away == nil } && runner.record.end == .done(.passed("grep -rq plum .")), "Once it has passed it is done, and says so: \(String(describing: runner.record.end))")
+        check(!bench.log.all.contains { $0.contains("and then") } && bench.notices.count == 1 && bench.notices[0].body.contains("passed"), "with one call: \(bench.notices.map(\.body))")
+        await bench.terminals.closeAll()
+    }
+
+    /// What ends it by the person's hand.
+    private static func awayBack(_ root: URL) async throws {
+        for name in ["I'm Back", "Stop", "Keep to This Folder", "Block Internet"] {
+            let bench = try Bench(root.appendingPathComponent(name.filter(\.isLetter))), chat = await bench.open()
+            chat.conversation?.draft = "Add the export"
+            guard let runner = await bench.go(chat) else { return check(false, "\(name): it begins") }
+            _ = await until { chat.conversation?.busy == true }
+            switch name {
+            case "I'm Back": bench.picker.awayAct(chat)
+            case "Stop": chat.interrupt()
+            case "Keep to This Folder": bench.picker.switchFence(chat, on: false)
+            default: bench.picker.switchNetwork(chat.id, blocked: false, quiet: false)
+            }
+            check(await until { chat.away == nil } && runner.record.end == .person, "\(name) ends it: \(String(describing: runner.record.end))")
+            check(chat.conversation?.permission == .ask && bench.awake.last == false && bench.notices.isEmpty, "\(name): it asks again, the Mac may sleep, and whoever did that isn't called")
+            await bench.terminals.closeAll()
+        }
+        // Check 9: a mode chosen meanwhile stays.
+        let bench = try Bench(root.appendingPathComponent("mode")), chat = await bench.open()
+        chat.conversation?.draft = "Add the export"
+        guard let runner = await bench.go(chat) else { return }
+        _ = await until { chat.conversation?.busy == true }
+        await runner.ends()
+        try? await chat.conversation?.setPermission(.acceptEdits)
+        check(chat.conversation?.permission == .acceptEdits && chat.away == nil, "A mode chosen by hand stays")
+        // From another mode than asking, that one comes back.
+        try? await chat.conversation?.setPermission(.auto)
+        await bench.engine.say(.turnEnded(.endTurn, usage: nil))
+        _ = await until { chat.conversation?.busy == false }
+        chat.conversation?.draft = "More"
+        guard await bench.go(chat) != nil else { return check(false, "It begins again") }
+        check(chat.conversation?.permission == .inFolder && bench.picker.keepable().first?.mode == "auto", "From Auto it goes on without asking in its folder, and Auto is what is kept")
+        chat.away?.back()
+        check(await until { chat.conversation?.permission == .auto && chat.modeBefore == nil }, "and Auto it is again: \(String(describing: chat.conversation?.permission))")
+        // One that doesn't ask in its folder, and is to ask while nobody is there.
+        await bench.engine.say(.turnEnded(.endTurn, usage: nil))
+        _ = await until { chat.conversation?.busy == false }
+        try? await chat.conversation?.setPermission(.inFolder)
+        chat.conversation?.draft = "Go on"
+        guard await bench.go(chat, unasked: false) != nil else { return check(false, "It begins, asking") }
+        check(chat.conversation?.permission == .ask && bench.picker.keepable().first?.mode == "in-folder", "With the switch off it asks while nobody is there: \(String(describing: chat.conversation?.permission))")
+        chat.away?.back()
+        check(await until { chat.conversation?.permission == .inFolder && chat.away == nil }, "and doesn't ask again afterwards, as before")
+        // Check 2: Plan, by no path.
+        await bench.engine.say(.turnEnded(.endTurn, usage: nil))
+        _ = await until { chat.conversation?.busy == false }
+        try? await chat.conversation?.setPermission(.plan)
+        chat.conversation?.draft = "Plan it"
+        guard await bench.go(chat) != nil else { return check(false, "In Plan it begins") }
+        check(chat.conversation?.permission == .plan, "Plan stays Plan, whatever was asked for: \(String(describing: chat.conversation?.permission))")
+        chat.away?.back()
+        _ = await until { chat.away == nil }
+        await bench.terminals.closeAll()
+    }
+
+    /// The app goes in the middle: what the next one finds.
+    private static func awayCrash(_ root: URL) async throws {
+        let bench = try Bench(root), chat = await bench.open()
+        chat.conversation?.draft = "Add the export"
+        guard let runner = await bench.go(chat) else { return check(false, "It begins") }
+        _ = await until { chat.conversation?.busy == true }
+        await bench.asks(.fetch, "Fetch a page")
+        check(await until { runner.record.question == "Fetch a page" }, "What it asks is written down")
+        let file = bench.picker.store.file(AwayFile.name)
+        check(AwayFile.read(file).first?.end == nil && AwayFile.read(file).first?.session == "away-1", "The file has it as on")
+        let kept = bench.picker.keepable()
+        check(kept.first?.mode == "ask", "The list has the mode from before")
+        // Killed: nothing more was written. The next app reads both.
+        let next = AwayBook(file), found = next.records.first
+        check(found?.end == .closed && AwayFile.read(file).first?.end == .closed, "A new start finds it over")
+        let words = found.flatMap { AwayWords.line($0) } ?? "-"
+        check(found?.question == "Fetch a page" && (words.contains("Then Shellstar was closed. It had asked: “Fetch a page”") || (found?.lasted ?? 0) < 60), "and says what was asked: \(words)")
+        // A quit says the same.
+        bench.picker.freeze()
+        check(chat.away == nil && runner.record.end == .closed && bench.awake.last == false && bench.notices.isEmpty, "A quit ends it, and calls nobody")
+        check(bench.picker.keepable().first?.mode == "ask", "and still keeps the mode from before")
+        bench.picker.thaw()
+        await bench.terminals.closeAll()
+
+        // The line of a chat that is listed again stands under its last turn.
+        let again = OpenChat.still(folder: bench.folder.path, model: large, phase: .ended(nil), session: "away-1"), controller = ChatSessionController(harness: "claude", folder: bench.folder.path, model: large, session: "away-1") { _ in throw ChatEngineError.notRunning }
+        again.enterChat(controller, resting: true)
+        var record = awayRecord(.closed) { $0.folder = bench.folder.path }
+        record.lasted = 7_200
+        controller.note(away: record, "On its own.")
+        check(controller.awayLine != nil && controller.items.isEmpty, "Before its turns are read the line waits")
+        controller.load(ChatHistory(turns: [ChatTurn(id: "t", items: [ChatItem(id: "u", content: .user(ChatUserMessage(text: "Add the export")))], stop: .endTurn)]))
+        check(controller.awayLine == nil && controller.turns.last?.items.last?.id == "away-" + record.id.uuidString, "and then stands at their end")
+    }
+
+    /// The app goes while a message is on its way to a harness that hasn't said it yet. The next app has the person's words back, without
+    /// the line for when nobody is there, and never the app's own as theirs.
+    private static func awayOnItsWay(_ root: URL) async throws {
+        func waits(_ chat: OpenChat) -> [String] { KeptComposer(chat.conversation)?.queued.map(\.text) ?? [] }
+        let bench = try Bench(root.appendingPathComponent("first")), chat = await bench.open()
+        bench.deaf = true
+        chat.conversation?.draft = "Add the export"
+        _ = await bench.go(chat)
+        guard await until(.seconds(10), { bench.log.all.last?.hasPrefix("send Add the export") == true }) else { return check(false, "A message on its way: \(bench.log.all)") }
+        check(waits(chat) == ["Add the export"], "The person's message that is on its way is kept as they wrote it: \(waits(chat))")
+        chat.away?.back()
+        await bench.terminals.closeAll()
+
+        let again = try Bench(root.appendingPathComponent("again")), other = await again.open()
+        await again.turn(other, "Add the export")
+        await again.asks(.execute, "npm test")
+        _ = await until { other.conversation?.pendingApproval != nil }
+        again.deaf = true
+        _ = await again.go(other)
+        guard await until(.seconds(10), { again.log.all.last?.hasPrefix("send " + AwayWords.again) == true }) else { return check(false, "The app's own on its way: \(again.log.all)") }
+        check(waits(other).isEmpty, "The app's own is nobody's: \(waits(other))")
+        other.away?.back()
+        await again.terminals.closeAll()
+    }
+
+    /// The app is gone in the middle of the night, by a crash or a power cut. What it had written by then is all that the next one knows.
+    private static func awayKilled(_ root: URL, _ mode: ChatPermission) async throws {
+        let bench = try Bench(root.appendingPathComponent("one")), chat = await bench.open()
+        // Only a chat that is kept to its folder can have the mode that doesn't ask there.
+        if mode == .inFolder {
+            bench.picker.switchFence(chat, on: true)
+            _ = await until(.seconds(10)) { chat.fence?.on == true && chat.conversation?.running == true }
+        }
+        try? await chat.conversation?.setPermission(mode)
+        check(chat.conversation?.permission == mode, "Killed, \(mode.rawValue): it begins in that mode")
+        chat.conversation?.draft = "Add the export"
+        guard let runner = await bench.go(chat), await until(.seconds(10), { chat.conversation?.busy == true && chat.conversation?.permission == .inFolder }) else { return check(false, "Killed, \(mode.rawValue): it is on its own, and doesn't ask") }
+        await bench.asks(.execute, "npm test")
+        check(await until { bench.log.all.contains("respond once") }, "Killed, \(mode.rawValue): on its own nobody is asked for a command")
+        let kept = try JSONDecoder().decode([KeptChat].self, from: JSONEncoder().encode(bench.picker.keepable())), file = try Data(contentsOf: bench.picker.store.file(AwayFile.name))
+
+        let next = try Bench(root.appendingPathComponent("two"))
+        let there = next.picker.store.file(AwayFile.name)
+        try fm.createDirectory(at: there.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try file.write(to: there)
+        next.terminals.chatMode.recorded = { _, _, _ in true }
+        next.terminals.chatMode.history = { _, _, _ in ChatHistory(turns: [ChatTurn(id: "t", items: [ChatItem(id: "u", content: .user(ChatUserMessage(text: "Add the export")))], stop: .endTurn)]) }
+        next.picker.revive(kept)
+        guard let back = next.terminals.chats.first, let conversation = back.conversation else { return check(false, "Killed, \(mode.rawValue): the chat is there again") }
+        for _ in 0 ..< 25 { try? await Task.sleep(for: .milliseconds(20)) }
+        check(back.away == nil && !back.wakeful && next.awake.last != true && next.log.all.isEmpty, "Killed, \(mode.rawValue): nothing goes on by itself, and the Mac may sleep: \(next.log.all)")
+        check(conversation.permission == mode && next.picker.keepable().first?.mode == mode.rawValue, "Killed, \(mode.rawValue): the chat has the mode from before: \(conversation.permission.rawValue), \(next.picker.keepable().first?.mode ?? "-")")
+        check(next.picker.aways.record(of: back)?.end == .closed, "Killed, \(mode.rawValue): its time alone is over")
+        guard await until(.seconds(10), { next.line(back) != nil }), let line = next.line(back), let record = line.away else { return check(false, "Killed, \(mode.rawValue): a line says so") }
+        check(line.text.hasPrefix("On its own from ") && line.text.contains("Then Shellstar was closed."), "Killed, \(mode.rawValue): a line says so: \(line.text)")
+        check(next.picker.awayStill(back, record) == (mode == .inFolder ? "The internet is still blocked." : "Still kept to coffee-store, internet blocked."), "Killed, \(mode.rawValue): and what is still on, with Put Back: \(next.picker.awayStill(back, record) ?? "-")")
+        next.picker.show(back)
+        conversation.draft = "Go on"
+        try? await conversation.enter()
+        guard await until(.seconds(10), { next.log.all.last == "send Go on" }) else { return check(false, "Killed, \(mode.rawValue): the next message goes: \(next.log.all)") }
+        await next.asks(.execute, "rm -rf dist")
+        for _ in 0 ..< 25 { try? await Task.sleep(for: .milliseconds(20)) }
+        // One that didn't ask in its folder before doesn't now either, as the person has it. Every other asks.
+        let answered = next.log.all.contains { $0.hasPrefix("respond") }
+        check(answered == (mode == .inFolder) && (conversation.pendingApproval != nil) == (mode != .inFolder), "Killed, \(mode.rawValue): and the next command \(mode == .inFolder ? "runs as before" : "is asked about"): \(next.log.all)")
+        // What was added stays until the person puts it back: the careful side.
+        check(next.log.all.first?.contains("kept blocked") == true, "Killed, \(mode.rawValue): still kept and off the internet: \(next.log.all)")
+        runner.back()
+        await bench.terminals.closeAll()
+        await next.terminals.closeAll()
+    }
+
+    // Check 17.
+    private static func awayFactsInTheBar() async {
+        for leaves in [false, true] { for blocked in [false, true] { for open in [false, true] {
+            let both = HeaderFact.all(leaves: leaves, blocked: blocked, awake: true, alone: true, networkOpen: open)
+            check(both.contains(.alone) && !both.contains(.awake), "On Its Own stands in the place of Kept Awake: \(both)")
+        } } }
+        let facts = HeaderFact.all(leaves: true, blocked: true, awake: true, alone: true, networkOpen: false)
+        let plan = HeaderPlan.of(room: 778 - 240, wanted: 260, facts: facts, offered: true)
+        check(plan.title >= 104 && plan.said < facts.count, "In the narrowest window the last fact is its sign: \(plan)")
+    }
+}

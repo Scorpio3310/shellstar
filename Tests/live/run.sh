@@ -64,6 +64,10 @@
 #
 # "words", for claude, codex and qwen, answers a question with choices with a message from the composer.
 #
+# "away", for each, leaves a chat alone by the window's own way, with the app's launcher (SHELLSTAR_LIVE_APP): done, stopped at a card and started
+# again, had to ask, the hour, in circles, and with the model's server away. SHELLSTAR_LIVE_NIGHTS=<words> takes only those, and "killed" is
+# one of its own: the app is killed in the middle, and this script counts what the harness still does.
+#
 # Only in a virtual machine: it runs what it downloads. It needs Node.js and build/SwiftTests (Tests/build-checks.sh), or
 # another one in SHELLSTAR_LIVE_CHECKS. Everything is in ~/shellstar-check/live/<harness>, or in SHELLSTAR_LIVE_DIR, which
 # has to be short: macOS takes a socket's path only up to 103 bytes, and Oh My Pi has one below its home. The out folder
@@ -77,11 +81,13 @@ fail() { echo "LIVE ${harness:-?} not run: $*" >&2; exit 2; }
 
 [ "$(sysctl -n kern.hv_vmm_present 2>/dev/null)" = 1 ] || fail "real harnesses run only in a virtual machine"
 [[ $version =~ ^(newest|installed|[0-9]+(\.[0-9]+){1,3})$ ]] || fail "$version is no version"
-case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" left"|*" words"|*" door"|*" outside"|*" speed"|*" shell"|*" midway"|*" notes"|"vibe hurry"|"copilot hurry"|"omp hurry"|"opencode hurry"|*" context"|"codex agents"|"vibe agents"|"opencode agents") ;; *) fail "the third word is more, for claude and codex, shared, search, history, words, files, stops, quit, left, speed, shell, midway or notes, agents for codex, vibe and opencode, or hurry for vibe, copilot, omp and opencode" ;; esac
+case "$harness $steps" in *" "|"claude more"|"codex more"|*" shared"|*" away"|*" search"|*" history"|*" files"|*" stops"|*" quit"|*" left"|*" words"|*" door"|*" outside"|*" speed"|*" shell"|*" midway"|*" notes"|"vibe hurry"|"copilot hurry"|"omp hurry"|"opencode hurry"|*" context"|"codex agents"|"vibe agents"|"opencode agents") ;; *) fail "the third word is more, for claude and codex, shared, search, history, words, files, stops, quit, left, speed, shell, midway or notes, agents for codex, vibe and opencode, or hurry for vibe, copilot, omp and opencode" ;; esac
 [ "$steps" != speed ] || [ -n "${SHELLSTAR_LIVE_SERVER:-}" ] || fail "SHELLSTAR_LIVE_SERVER is no address of a model server"
 # What is written while a turn runs is read before the next answer, which has to take a moment, as with a real model.
 [ "$steps" != midway ] && [ "$steps" != notes ] || export SHELLSTAR_LIVE_THINKS=1200
 [ "$steps" != hurry ] || export SHELLSTAR_LIVE_THINKS=${SHELLSTAR_LIVE_THINKS:-120} SHELLSTAR_LIVE_TURNS=${SHELLSTAR_LIVE_TURNS:-20}
+# A chat that is alone is looked at every two seconds: a model that answers at once would be through a circle in between.
+[ "$steps" != away ] || export SHELLSTAR_LIVE_THINKS=600
 command -v node > /dev/null || fail "it needs Node.js"
 checks=${SHELLSTAR_LIVE_CHECKS:-$root/build/SwiftTests}
 [ -x "$checks" ] || fail "there is no $checks: run Tests/build-checks.sh"
@@ -174,6 +180,9 @@ to=$project
 [ "$steps" = speed ] && server=speed-proxy to=$SHELLSTAR_LIVE_SERVER
 node "$root/Tests/live/$server.js" "$port" "$work/out/server" "$to" > "$work/out/server/errors.log" 2>&1 &
 serving=$!
+# For the steps that take the server away and bring it back.
+export SHELLSTAR_LIVE_SERVING=$serving
+SHELLSTAR_LIVE_SERVES=$(node -e 'console.log(JSON.stringify([process.execPath, ...process.argv.slice(1)]))' "$root/Tests/live/$server.js" "$port" "$work/out/server" "$to"); export SHELLSTAR_LIVE_SERVES
 # At the end nothing of the run goes on: the model server, and the gateway that Hermes Agent starts beside a chat and leaves.
 # It is known by this run's folder in its command, or by the process that has it there.
 finish() {
@@ -272,7 +281,7 @@ if [ -n "${SHELLSTAR_LIVE_VARS:-}" ]; then while IFS= read -r one; do export "${
 if [ -n "${SHELLSTAR_LIVE_SETTINGS:-}" ]; then mkdir -p "$HOME/.$harness" && echo "$SHELLSTAR_LIVE_SETTINGS" > "$HOME/.$harness/settings.json"; fi
 
 key=shellstar; [ "$steps" != door ] || key=the-engines-key
-if [ "$steps" = shared ] || [ "$steps" = door ] || [ "$steps" = search ] || [ "$steps" = history ] || [ "$steps" = files ] || [ "$steps" = shell ] || [ "$steps ${SHELLSTAR_LIVE_APP:+app}" = "left app" ]; then
+if [ "$steps" = shared ] || [ "$steps" = door ] || [ "$steps" = away ] || [ "$steps" = search ] || [ "$steps" = history ] || [ "$steps" = files ] || [ "$steps" = shell ] || [ "$steps ${SHELLSTAR_LIVE_APP:+app}" = "left app" ]; then
   # The app's own settings for the project: its launcher sets the harness up by itself, on this server as a custom endpoint.
   [ -x "${SHELLSTAR_LIVE_APP:-}/Contents/MacOS/Launcher" ] || fail "SHELLSTAR_LIVE_APP is no app"
   if [ -n "${SHELLSTAR_LIVE_OMLX:-}" ]; then export OMLX_BASE_PATH=$HOME/.omlx; mkdir -p "$OMLX_BASE_PATH"; fi
@@ -328,6 +337,13 @@ export SHELLSTAR_LIVE_ENGINE=$base SHELLSTAR_LIVE_KEY=$key SHELLSTAR_LIVE_PROJEC
 [ -f "$shape" ] && export SHELLSTAR_LIVE_SHAPE=$shape
 "$checks" < /dev/null > "$work/out/steps.log" 2>&1
 status=$?
+# The night in which the app is killed in the middle: what its harness still does by itself, with nobody there to allow anything.
+if [ "$steps" = away ] && [ "$status" = 137 ] && [ -f "$project/killed.txt" ]; then
+  ran() { wc -l < "$project/killed.txt" | tr -d ' '; }
+  at=$(ran); sleep 30; later=$(ran)
+  if [ "$at" = "$later" ]; then status=0 word=ok; else status=1 word=FAIL; fi
+  echo "LIVE $harness killed $word $at commands had run when the app was killed, and $later half a minute later" >> "$work/out/steps.log"
+fi
 if [ "$steps" = history ]; then
   # The app started again: another process, with nothing in its environment but what the app has.
   (

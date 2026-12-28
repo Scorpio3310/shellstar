@@ -3,6 +3,7 @@
 // Tests/live/run.sh starts it: node fake-anthropic.js <port> <folder for its log and the requests' bodies>.
 // What it answers depends on a word in brackets in the person's last prompt:
 //   [bash <command>] a Bash call (by default one that writes a file, so it is asked about), then text
+//   [loop <command>]  the same Bash call forty times, whatever comes of it
 //   [write <path>]   a Write call that creates <path>, then text
 //   [many <n>]       n Write calls at once, many-1.txt and on in the folder the harness works in, then text
 //   [edit <path>]    a Read of <path>, then an Edit of it ("canned line" -> "edited line"), then text
@@ -28,6 +29,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // With SHELLSTAR_LIVE_THINKS, the milliseconds before each answer's first word: a local model reads before it writes.
 const THINKS = +(process.env.SHELLSTAR_LIVE_THINKS || 0);
 
+// What the app says after it started a harness again in the middle of a turn: the model goes on with what it was asked before.
+const AGAIN = 'You were stopped only so that you could be started again';
 function texts(content) {
   if (typeof content === 'string') return [content];
   if (!Array.isArray(content)) return [];
@@ -55,6 +58,10 @@ function scene(body) {
     const words = texts(m.content).filter((t) => !t.trimStart().startsWith('<system-reminder>'));
     if (words.length) { prompt = words.join('\n'); break; }
   }
+  if (prompt.includes(AGAIN)) for (const m of msgs.slice().reverse()) {
+    const said = m.role === 'user' ? texts(m.content).join('\n') : '';
+    if (/\[(bash|loop|slow)\b/.test(said)) { prompt = said; break; }
+  }
   return { prompt, results, lastResult, lastError };
 }
 const colour = { question: 'Which colour should the button be?', header: 'Colour', multiSelect: false,
@@ -64,7 +71,7 @@ const checks = { question: 'Which checks should run?', header: 'Checks', multiSe
 function plan(body) {
   const { prompt, results, lastResult, lastError } = scene(body);
   const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
-  const word = hasTools ? (prompt.match(/\[(bash|write|many|edit|ask|todo|think|slow|late|tool|grep|glob|workflow|agents)(?:\s+([^\]]+))?\]/) || []) : [];
+  const word = hasTools ? (prompt.match(/\[(bash|loop|write|many|edit|ask|todo|think|slow|late|tool|grep|glob|workflow|agents)(?:\s+([^\]]+))?\]/) || []) : [];
   const arg = (word[2] || '').trim();
   const id = 'toolu_fake' + String(count).padStart(4, '0');
   const tool = (name, input) => ({ type: 'tool_use', id, name, input });
@@ -73,6 +80,8 @@ function plan(body) {
     case 'bash':
       return results === 0 ? [text('I will run a command.'), tool('Bash', { command: arg || 'echo hello > bash-out.txt && cat bash-out.txt', description: 'Write a greeting to a file' })]
         : [text('The command printed: ' + lastResult.trim().slice(0, 80))];
+    // The same command again and again, whatever comes of it.
+    case 'loop': return results < 40 ? [text('I try it again.'), tool('Bash', { command: arg, description: 'Try it' })] : [text('I give up.')];
     case 'workflow': {
       if (results) return [text('The workflow is under way.')];
       const [, n, command] = arg.match(/^(\d+)\s*(.*)$/) || [0, 1, arg];

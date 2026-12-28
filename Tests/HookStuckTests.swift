@@ -137,6 +137,11 @@ extension Tests {
               && report("claude", "PostToolUseFailure", Ends.claudeFailed, key: nil) == nil,
               "A call the person interrupted did not fail; another tool's end is a step only; without a key nothing is sent")
 
+        for stopped in ["false", "true"] {
+            let search = report("claude", "PostToolUseFailure", #"{"tool_name":"WebSearch","tool_input":{"query":"a"},"tool_use_id":"toolu_05","error":"Interrupted","is_interrupt":\#(stopped)}"#)
+            check(search?.tool == HookTool(phase: .post, name: "WebSearch", id: "toolu_05") && (search?.step == nil) == (stopped == "true"), "A web search that failed or was stopped had gone out, so the network hears of it: \(String(describing: search?.tool))")
+        }
+
         // Codex: no word of how a call went.
         let codex = #"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":["bash","-lc","npm run test:contrast"]},"tool_response":"Error","tool_use_id":"c1"}"#
         let codexStep = report("codex", "PostToolUse", codex)

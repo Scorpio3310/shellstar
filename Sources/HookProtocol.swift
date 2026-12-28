@@ -387,9 +387,10 @@ enum HookEvents {
     static let networkTools: Set<String> = ["Bash", "WebFetch", "WebSearch"]
     /// Claude Code's hooks around its tools (see `HookWiring.claudeHooks`). It says what it does through the terminal, so
     /// these only tell of the call: before and after a tool that may reach the network, what it was for. The end of
-    /// any other tool, and a call that failed, tell only their fingerprints.
+    /// any other tool, and a call that failed, tell only their fingerprints. But for a web search: what the model's server was asked had gone out
+    /// by the time that it failed or was stopped.
     static func claudeTool(_ event: String, _ payload: [String: Any]) -> HookReport? {
-        guard event != "PostToolUseFailure" else { return nil }
+        if event == "PostToolUseFailure", payload["tool_name"] as? String != "WebSearch" { return nil }
         if event == "PostToolUse", !networkTools.contains(payload["tool_name"] as? String ?? "") { return nil }
         return tool(event == "PreToolUse" ? .pre : .post, name: payload["tool_name"], input: payload["tool_input"], id: payload["tool_use_id"])
             .map { HookReport(tool: $0) }

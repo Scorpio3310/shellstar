@@ -413,6 +413,20 @@ extension Tests {
         check(own.files(.said).count == 1 && kept.done == ["a.txt"] && inside.read("a.txt") == "1\n" && inside.read("../other/b.txt") == "2\n",
               "Undo stays in it")
 
+        // One with more in it than is gone through: what was looked at is as it was, so it isn't said to have changed.
+        var limits = UndoLimits()
+        limits.repository = 40
+        let large = try UndoBench(root, "large repository", limits: limits)
+        try large.write("a.txt", "1\n")
+        for number in 10 ..< 90 { try large.write("big/z/f\(number).txt", "\(number)\n") }
+        for name in ["big/a.txt", "big/y/behind.txt"] { try large.write(name, "1\n") }
+        try large.git(["init", "-q", "big"])
+        let beside = try await large.turn { try large.write("a.txt", "2\n") }!
+        check(beside.files.map(\.shown) == ["a.txt"] && beside.aside.isEmpty && beside.unread == ["big"], "A repository too large to go through isn't said to have changed when nothing did, but to be one of those: \(beside.aside) \(beside.unread ?? [])")
+        check(try await large.turn {} == nil, "Nor is a turn that changed nothing said to have changed it")
+        let seen = try await large.turn { try large.write("big/a.txt", "2\n") }!
+        check(seen.aside == [UndoAside(shown: "big", why: .repository)] && seen.unread == nil, "What changed in the part that was looked at is seen: \(seen.aside)")
+
         // A linked worktree, whose repository is elsewhere, and a repository in it.
         let tree = bench.base.appendingPathComponent("linked").path
         try bench.git(["worktree", "add", "-q", tree, one])

@@ -115,6 +115,8 @@ struct UndoLimits: Sendable {
     var bytes: Int64 = 2_000_000_000
     /// A file larger than this is never copied.
     var file: Int64 = 20_000_000
+    /// So many files and folders of a repository inside the project are gone through to see whether it changed.
+    var repository = 20_000
     /// The first picture of a folder, and any later one. Nobody waits for them, and a Mac that runs a model is a busy one:
     /// this only ends a git that hangs.
     var first: Duration = .seconds(180)
@@ -168,8 +170,8 @@ struct UndoNotes: Codable, Equatable, Sendable {
         var path: UndoPath
         var why: UndoAside.Why
         var print: String
-        /// Too large to look through whole: nobody can say that it did not change.
-        var unsure: Bool?
+        /// How far it was gone through, where it is too large for all of it: nobody can say of the rest that it did not change.
+        var most: Int?
     }
     /// The files and the folders whose permission bits are not the usual ones.
     var files: [Perms] = []
@@ -348,6 +350,8 @@ struct UndoTurn: Codable, Equatable, Identifiable, Sendable {
     var removed: Int?
     /// What it changed that is never copied, and so never undone.
     var aside: [UndoAside] = []
+    /// The repositories in the project that were too large to go through whole. In what was looked at nothing changed.
+    var unread: [String]?
     /// Files and folders that git ignores and that came with it, the first few: none of the lists has them.
     var ignored: [String]?
     /// What the harness said it changed in it, wherever that is.
@@ -798,7 +802,7 @@ actor TurnUndo {
     private static func unknown(_ turn: UndoTurn, _ reason: UndoReason) -> UndoTurn {
         var turn = turn
         turn.missing = reason
-        (turn.before, turn.after, turn.files, turn.count, turn.added, turn.removed, turn.aside) = ("", "", [], 0, nil, nil, [])
+        (turn.before, turn.after, turn.files, turn.count, turn.added, turn.removed, turn.aside, turn.unread) = ("", "", [], 0, nil, nil, [], nil)
         return turn
     }
 
@@ -1668,6 +1672,8 @@ actor TurnUndo {
         /// How many names in folders of nothing but ignored files are worth writing down one by one, and how many files
         /// of the repositories inside are looked at.
         var patience = 5_000, prints = 60_000
+        /// And how many of one of them.
+        let each: Int
 
         mutating func note(_ path: UndoPath, _ why: UndoAside.Why?, _ entry: UndoFolder.Entry) {
             notes.apart.append(path)
@@ -1676,8 +1682,8 @@ actor TurnUndo {
         /// A repository of its own, which is not looked into for files.
         mutating func repository(_ path: UndoPath, _ disk: UndoFolder) {
             notes.apart.append(path)
-            let (print, whole) = TurnUndo.print(path, disk, most: &prints)
-            notes.marks.append(.init(path: path, why: .repository, print: print, unsure: whole ? nil : true))
+            let most = min(prints, each), (print, whole) = TurnUndo.print(path, disk, most: most, left: &prints)
+            notes.marks.append(.init(path: path, why: .repository, print: print, most: whole ? nil : most))
         }
         /// A folder that holds none of the picture's files: its folders and files by name, when they are few.
         mutating func loose(_ path: UndoPath, _ entry: UndoFolder.Entry, _ disk: UndoFolder, below prefix: UndoPath?) -> Bool {
@@ -1840,7 +1846,7 @@ actor TurnUndo {
     /// that very name, its permission bits, and what else is there.
     private func walk(_ known: [UndoPath: Bool], _ tracked: Set<UndoPath>, _ repositories: Set<UndoPath>, _ deadline: ContinuousClock.Instant) throws(UndoReason) -> Look {
         guard let disk = try? UndoFolder(top) else { throw .failed }
-        var look = Look(), folders = Set<UndoPath>()
+        var look = Look(each: limits.repository), folders = Set<UndoPath>()
         for path in known.keys { Self.climb(path, into: &folders) }
         for path in repositories { Self.climb(path, into: &folders) }
         var stack: [UndoPath?] = [prefix]
@@ -1907,10 +1913,8 @@ actor TurnUndo {
 
     /// Whether a repository inside the project has changed, by its files' sizes and times and the length of its own log.
     /// git is not asked: it would run what that repository's settings name.
-    private static func print(_ path: UndoPath, _ disk: UndoFolder, most: inout Int) -> (String, whole: Bool) {
-        var digest = SHA256(), todo = [path], whole = true
-        let most0 = min(most, 20_000)
-        var left = most0
+    private static func print(_ path: UndoPath, _ disk: UndoFolder, most: Int, left all: inout Int) -> (String, whole: Bool) {
+        var digest = SHA256(), todo = [path], whole = true, left = most
         while let folder = todo.popLast() {
             guard left > 0, let listed = try? disk.list(folder) else { whole = false; continue }
             left -= listed.count + 1
@@ -1929,7 +1933,7 @@ actor TurnUndo {
                 }
             }
         }
-        most -= most0 - max(0, left)
+        all -= most - max(0, left)
         return (digest.finalize().prefix(12).map { String(format: "%02x", $0) }.joined(), whole)
     }
 
@@ -1982,10 +1986,16 @@ actor TurnUndo {
         turn.files = Array(files.prefix(most ?? limits.shown))
         (turn.added, turn.removed) = (files.reduce(0) { $0 + ($1.added ?? 0) }, files.reduce(0) { $0 + ($1.removed ?? 0) })
         let old = Dictionary(before.notes.marks.map { ($0.path, $0) }) { $1 }, new = Dictionary(after.notes.marks.map { ($0.path, $0) }) { $1 }
-        turn.aside = Set(old.keys).union(new.keys).sorted().compactMap { path in
-            guard let mark = new[path] ?? old[path], old[path] != new[path] || mark.unsure == true else { return nil }
-            return UndoAside(shown: named.shown(path), why: mark.why)
+        var aside: [UndoAside] = [], unread: [String] = []
+        for path in Set(old.keys).union(new.keys).sorted() {
+            guard let mark = new[path] ?? old[path] else { continue }
+            // Gone through to another point than before, it can't be compared; to the same one, what is behind that is not known.
+            let far = old[path]?.most, near = new[path]?.most
+            if old[path] != nil, new[path] != nil, far != near || old[path] == new[path] {
+                if far != nil || near != nil { unread.append(named.shown(path)) }
+            } else { aside.append(UndoAside(shown: named.shown(path), why: mark.why)) }
         }
+        (turn.aside, turn.unread) = (aside, unread.isEmpty ? nil : unread)
         let ignored = Set(after.notes.apart).subtracting(before.notes.apart).filter { new[$0] == nil }.sorted().prefix(20).map(named.shown)
         turn.ignored = ignored.isEmpty ? nil : Array(ignored)
     }

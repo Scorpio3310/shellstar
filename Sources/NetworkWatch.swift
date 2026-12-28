@@ -139,6 +139,8 @@ enum NetworkWiring {
         }
         hub.gates?(hub.rules)
         sync()
+        // Off, what was kept before still goes when its time is up.
+        if hub.history == nil, fm.fileExists(atPath: historyFile.path) { NetworkHistory(file: historyFile)?.tidy() }
         observe()
     }
 

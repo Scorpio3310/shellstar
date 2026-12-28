@@ -613,6 +613,7 @@ extension Tests {
         check(one.count == 1 && one.first?.host == "api.anthropic.com", "One chat's lines are that chat's alone")
         try networkHistoryWent(base)
         try networkHistoryCleared(base)
+        try await networkHistoryOff(base)
         let choices = try await history.choices()
         check(choices.harnesses == ["claude", "codex"] && choices.projects == ["/p/one", "/p/two"], "The pickers offer the harnesses and projects the history has")
 
@@ -680,6 +681,27 @@ extension Tests {
         history.tidy(now: now)
         history.settle()
         check(had == "0,1" && stored() == "0", "and what one before 1.0.4 left without a record goes: \(had), \(stored())")
+    }
+
+    /// With Keep Network History off, what was kept before still goes after 30 days, and no file is made where there is none.
+    private static func networkHistoryOff(_ base: URL) async throws {
+        let file = base.appendingPathComponent("off/network.sqlite"), none = base.appendingPathComponent("none/network.sqlite"), old = Date(timeIntervalSinceNow: -40 * 86_400), id = UUID()
+        do {
+            guard let history = NetworkHistory(file: file) else { return check(false, "The history opens") }
+            history.began(NetworkHistory.Chat(id: id, project: "/p/one", harness: "claude", model: "m", engine: "oMLX", started: old, blocked: false))
+            history.keep(NetFlow(id: 1, chat: id, started: old, ended: old, host: "old.example", address: "old.example:443", port: 443, seenBy: .proxy, chain: ["claude"], cause: .unknown, sent: 1, received: 1, outcome: .closed))
+            history.ended(id, at: old)
+            history.settle()
+        }
+        let hub = NetworkHub(), had = NetworkHistory(file: file)?.flows(chat: id).flows.count
+        hub.policy = NetworkPolicy(watch: true, keepHistory: false)
+        for each in [file, none] {
+            let watch = NetworkWatch(hub: hub, historyFile: each, wires: false, scanOnly: true)
+            defer { watch.stop() }
+            check(hub.history == nil, "Off, nothing is kept")
+        }
+        let gone = await networkWaitUntil(.seconds(10)) { NetworkHistory(file: file)?.flows(chat: id).flows.isEmpty == true }
+        check(had == 1 && gone && !fm.fileExists(atPath: none.path), "What was kept before goes when its time is up: \(had ?? -1)")
     }
 
     private static func networkHistory(_ base: URL) throws {

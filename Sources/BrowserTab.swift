@@ -1351,6 +1351,16 @@ private struct Unchecked: @unchecked Sendable {
             deliver(mouse(right ? .rightMouseDown : .leftMouseDown, at: location(), clicks: clicks))
             // The button comes up once the page has seen it go down: what the page does at that comes before the click.
             await until(.milliseconds(300)) { shown.done && self.mousedowns > before }
+            guard struck != nil, mousedowns == before else { return mousedowns > before }
+            // A page at work meets the press only once it is through, and what is there may be something else by then. Let go now, that would
+            // be clicked: the button stays down until the page has seen it. One that answers, and has not, tells of no press at all.
+            let through = Answered()
+            Task {
+                _ = await answers()
+                through.done = true
+            }
+            await until(Self.pressLimit) { through.done || self.mousedowns > before || left }
+            await until(.milliseconds(300)) { self.mousedowns > before || left }
             return mousedowns > before
         }
         func up(_ clicks: Int = 1) async {
@@ -1362,17 +1372,19 @@ private struct Unchecked: @unchecked Sendable {
         }
         surface.keepsMenu = right
         // A page may move as the pointer leaves what it stood on, a row that is taller under it: the button comes up where the
-        // element is now, or beside what the press met in its place. A page that has not even seen the press is not asked.
+        // element is now, or beside what the press met in its place. A page that has not even seen the press is not asked yet.
         let met = await down() && !right ? await look(true) : nil
         await up()
         // The page's own events say whether it has come: it may have drawn itself anew at the last moment. One that it takes away
         // at the press, as an option of a list, has had what it wants and gets no click.
         var missed: PagePress?
-        if right || met != nil, let now = await look(true) {
+        if let now = await look(true), right || met != nil || now.press != nil {
             let astray = if right { (now.menu ?? now.press).map { $0 != .it } ?? false }
                 else if now.press != .it { now.press != nil || !now.under }
                 else { now.click != .it && (now.anew || now.click != nil && !now.gone) }
             if astray { missed = now }
+        } else if struck != nil, !right, met == nil, !closed, !left {
+            missed = PagePress(pressed: true, unheard: true)
         }
         if how == .double, missed == nil, !closed, await look()?.gone != true, await proceeds(), !closed, !left {
             _ = await down(2)
@@ -1382,6 +1394,8 @@ private struct Unchecked: @unchecked Sendable {
         pointer?.rest()
         return missed
     }
+    /// How long the button stays down for a page that is at work and has not seen the press.
+    private static let pressLimit = Duration.seconds(3)
     /// What is asked of the page beside a click, if it answers soon: one that works on at the press does not hold the click up.
     private func soon(_ ask: @escaping @MainActor () async -> PagePress?) async -> PagePress? {
         await withCheckedContinuation { continuation in

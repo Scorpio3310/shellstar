@@ -319,6 +319,8 @@ struct PagePress: Codable, Sendable, Equatable {
     /// The page has drawn it anew since the press. A browser gives such a one no click, but the page may have acted on the press.
     var anew = false
     var x: Double?, y: Double?
+    /// The page was at work all the while and has not said what the press met. The app's own word, not the page's.
+    var unheard: Bool?
     /// The element is not to be found there, nor in any other place.
     var gone: Bool { !under && x == nil }
     var place: CGPoint? { x.flatMap { x in y.map { CGPoint(x: x, y: $0) } } }

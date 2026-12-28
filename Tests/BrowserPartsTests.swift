@@ -369,10 +369,15 @@ extension Tests {
         var tab: BrowserTab?, script = "", move = "up()"
         /// Or at the last moment, when it is asked for the so-manieth time whether the agent may go on.
         var turns = 0, at = 1
+        /// The page is at work with it as the press comes: nobody waits for it here.
+        var aside = false
         func last(_ proceeds: @escaping @MainActor () async -> Bool) {
             tab?.proceeds = { [self] in
                 turns += 1
-                if turns == at { _ = try? await tab?.evaluate(move, in: .page) }
+                if turns == at, aside {
+                    Task { _ = try? await tab?.evaluate(move, in: .page) }
+                    try? await Task.sleep(for: .milliseconds(50))
+                } else if turns == at { _ = try? await tab?.evaluate(move, in: .page) }
                 return await proceeds()
             }
         }
@@ -444,6 +449,30 @@ extension Tests {
         (mover.turns, mover.at) = (0, 2)
         (reply, said) = await click("", "right")
         check(!reply.ok && reply.text.contains("was not right-clicked") && reply.text.contains("The menu of something else may have been asked for."), "A right click that misses says what may have come of it: \(reply.text)")
+        // The page is at work as the press comes, and moves before it sees it, as on a busy Mac: the button is let go only then.
+        func work(_ time: Int, _ then: String = "up()") -> String { "(() => { const t = Date.now(); while (Date.now() - t < \(time)); \(then) })()" }
+        (mover.turns, mover.at, mover.move, mover.aside) = (0, 1, work(900), true)
+        (reply, said) = await click("")
+        check(!reply.ok && said == "0,0,0,1,0" && reply.text.contains("was not clicked: the page moved") && reply.text.contains("button \"Delete\""),
+              "A page that is at work at the press and has moved by then: nothing else is clicked, and the reply says so: \(said) \(reply.text)")
+        (mover.turns, mover.move) = (0, work(900, ""))
+        (reply, said) = await click("")
+        check(reply.ok && said == "1,0,1,1,0" && !reply.text.contains("has not said"), "One that only was at work gets its click, and leaves no doubt: \(said) \(reply.text)")
+        (mover.turns, mover.move) = (0, work(900))
+        _ = await engineValue(tab, "(reset(), g('name').value = g('town').value = '', opened = 0)")
+        reply = await bench.send(.fill, BrowserArguments(ref: "Name", text: "Ida"))
+        let typed = await engineValue(tab, "[g('name').value, g('town').value].join('|')")
+        check(reply.ok && typed == "Ida|", "Nor does another field get the text: \(typed) \(reply.text)")
+        (mover.turns, mover.move) = (0, work(6500, ""))
+        (reply, said) = await click("")
+        check(reply.ok && reply.text.contains("has not said what it met") && reply.text.contains("See whether it did before another."), "Of one that says nothing for long nobody claims to know: \(reply.text)")
+        for _ in 0 ..< 100 where said != "1,0,1,1,0" {
+            try await Task.sleep(for: .milliseconds(50))
+            said = await engineValue(tab, "said()")
+        }
+        check(said == "1,0,1,1,0", "It gets that click once it is through, and once: \(said)")
+        _ = await engineValue(tab, "(opened = 0, g('name').value = '')")
+        (mover.move, mover.aside) = ("up()", false)
         // A field takes nothing but the focus: it is gone after, so that no other gets its text.
         (mover.turns, mover.at) = (0, 1)
         _ = await engineValue(tab, "reset()")

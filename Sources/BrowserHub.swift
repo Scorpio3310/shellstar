@@ -1298,7 +1298,10 @@ struct BrowserDoing: Sendable, Equatable {
         let page = tab.page, mark = mark ?? self.mark(tab)
         guard var met = await page.click(at: point, how, on: ref) else { return nil }
         // Pressed once, a field may have opened a list, which a second press would close: whether it has the focus says the rest.
-        if field, met.press == .it, (try? await page.focused())?.ref == ref { return nil }
+        if field, met.press == .it || met.unheard == true, (try? await page.focused())?.ref == ref { return nil }
+        if met.unheard == true, !field {
+            return "The page was at work at the click and has not said what it met, so it may not have reached \(ref), or not yet. See whether it did before another."
+        }
         // Whether the page has acted on the press alone nobody knows.
         if how != .right, met.press == .it, !field {
             return (met.anew ? "The page drew it anew between the press and the release" : "It moved between the press and the release") + ", so the click may not have reached it. See whether it did before another."
@@ -1311,7 +1314,7 @@ struct BrowserDoing: Sendable, Equatable {
         }
         let verb = switch how { case .plain: "clicked"; case .double: "double-clicked"; case .right: "right-clicked"; case .hover: "pointed at" }
         let done = "\(ref) was not \(verb): " + (!met.pressed ? "it is gone from where it was as the pointer came to it. Nothing was clicked. Look for it again, by its name or with \(say.tool(.snapshot))."
-            : "the page moved as the pointer came to it. " + (met.click == .other ? "Something else was clicked." : how == .right ? "The menu of something else may have been asked for." : "What the pointer met in its place was not clicked.")
+            : met.unheard == true ? "the page is at work and has not said what the click met." : "the page moved as the pointer came to it. " + (met.click == .other ? "Something else was clicked." : how == .right ? "The menu of something else may have been asked for." : "What the pointer met in its place was not clicked.")
                 + " If \(ref) is still what you want, click it again.")
         // What it brought is told here, and not with the next step.
         _ = tab.tab.takeMenu()
@@ -1546,7 +1549,7 @@ struct BrowserDoing: Sendable, Equatable {
             remember(tab, [option])
             guard let there = try? await aim(option.ref, tab), there.visible, there.enabled, !there.covered else { return false }
             page.mark(there)
-            if await page.click(at: CGPoint(x: there.x, y: there.y), .plain, on: option.ref) != nil {
+            if let met = await page.click(at: CGPoint(x: there.x, y: there.y), .plain, on: option.ref), met.unheard != true {
                 missed[field.ref] = "The click on \(Self.quoted(option.name, 60)) in the suggestions of \(field.called) did not reach it, as the page moved."
                 return false
             }
